@@ -177,6 +177,12 @@ if (dettato IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(dettato_components tests/dettato/components.cpp)
 endif()
 
+# ditto
+if (ditto IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(ditto_components tests/ditto/components.cpp)
+    add_engine_test_target(ditto_session_test tests/ditto/session_test.cpp)
+endif()
+
 # dots_tts
 if (dots_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(dots_tts_flow_parity tests/dots_tts/dots_tts_flow_parity.cpp)

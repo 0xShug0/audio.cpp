@@ -1,0 +1,229 @@
+{
+  "schema_version": 1,
+  "family": "ditto",
+  "display_name": "DITTO",
+  "description": "Audio-driven talking-portrait generation with complete DITTO facial motion and LivePortrait rendering.",
+  "category": "audio_generation",
+  "status": "experimental",
+  "tasks": [
+    "sfx"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {},
+  "runtime": {
+    "tags": [
+      "gguf",
+      "stream"
+    ]
+  },
+  "options": {
+    "load": [],
+    "session": [
+      {
+        "name": "exec_plan",
+        "type": "string",
+        "default": "{}",
+        "required": false,
+        "description": "JSON execution plan. renderer.impl is ggml (default) or cudnn (CUDA only). cudnn uses F16 renderer weights/activations, matching official CUDA autocast. HuBERT and LMDM remain F32. No artifacts or params are used."
+      }
+    ],
+    "request": [
+      {
+        "name": "reference_image_file",
+        "type": "string",
+        "description": "Source portrait image; provide this or reference_video_file.",
+        "required": false
+      },
+      {
+        "name": "reference_video_file",
+        "type": "string",
+        "description": "Source portrait video; provide this or reference_image_file.",
+        "required": false
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "default": 0,
+        "description": "Motion noise seed.",
+        "required": false
+      },
+      {
+        "name": "num_inference_steps",
+        "type": "int",
+        "default": 50,
+        "min": 1,
+        "max": 1000,
+        "description": "DDIM denoising steps.",
+        "required": false
+      },
+      {
+        "name": "guidance_scale",
+        "type": "float",
+        "default": 2.0,
+        "min": 0,
+        "description": "Classifier-free motion guidance.",
+        "required": false
+      },
+      {
+        "name": "emotion_id",
+        "type": "int",
+        "min": 0,
+        "max": 7,
+        "description": "Optional emotion override; otherwise retain checkpoint conditioning.",
+        "required": false
+      },
+      {
+        "name": "conditioning",
+        "type": "enum",
+        "values": [
+          "checkpoint",
+          "source"
+        ],
+        "default": "checkpoint",
+        "description": "Reference shape and eye conditioning.",
+        "required": false
+      },
+      {
+        "name": "relative_motion",
+        "type": "bool",
+        "default": true,
+        "description": "Apply driving motion relative to the first generated frame.",
+        "required": false
+      },
+      {
+        "name": "drive_eyes",
+        "type": "bool",
+        "description": "Animate eye motion; defaults on for images and off for videos.",
+        "required": false
+      },
+      {
+        "name": "paste_back",
+        "type": "bool",
+        "default": true,
+        "description": "Composite the animated crop into the source image or video.",
+        "required": false
+      },
+      {
+        "name": "crop_mode",
+        "type": "enum",
+        "values": [
+          "auto",
+          "aligned"
+        ],
+        "default": "auto",
+        "description": "Detect and align a face, or use an aligned 512-pixel portrait.",
+        "required": false
+      },
+      {
+        "name": "fade_in_duration_sec",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "description": "Expression fade-in duration.",
+        "required": false
+      },
+      {
+        "name": "fade_out_duration_sec",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "description": "Expression fade-out duration.",
+        "required": false
+      }
+    ]
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "ditto_f32",
+      "display_name": "DITTO F32",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "DITTO-GGUF",
+      "files": [
+        "DITTO-GGUF/ditto-f32.gguf"
+      ],
+      "strip_prefix": "DITTO-GGUF"
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/ditto.md"
+    ],
+    "recommended_package": "ditto_f32"
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "face_detector_config": "model:face-detector.json",
+        "face_landmark_config": "model:face-landmark.json",
+        "eye_config": "model:eye-config.json"
+      },
+      "tensors": {
+        "renderer": {
+          "source": "weights:",
+          "prefix": "renderer"
+        },
+        "face": {
+          "source": "weights:",
+          "prefix": "face"
+        },
+        "eye": {
+          "source": "weights:",
+          "prefix": "eye"
+        },
+        "hubert": {
+          "source": "weights:",
+          "prefix": "hubert"
+        },
+        "lmdm": {
+          "source": "weights:",
+          "prefix": "lmdm"
+        }
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "config": "model:config.json",
+        "face_detector_config": "model:face-detector.json",
+        "face_landmark_config": "model:face-landmark.json",
+        "eye_config": "model:eye-config.json"
+      },
+      "tensors": {
+        "renderer": "model:renderer.safetensors",
+        "face": "model:face.safetensors",
+        "eye": "model:eye.safetensors",
+        "hubert": "model:hubert.safetensors",
+        "lmdm": "model:lmdm.safetensors"
+      }
+    }
+  ]
+}
