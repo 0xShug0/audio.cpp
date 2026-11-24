@@ -12,7 +12,6 @@
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/model_spec/schema.h"
 #include "engine/framework/modules/structural_modules.h"
-#include "engine/framework/modules/vision/face_modules.h"
 
 #include <ggml-alloc.h>
 

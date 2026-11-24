@@ -213,7 +213,7 @@ def main():
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--staging', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--precision', choices=['f32', 'f16'], default='f32')
+    parser.add_argument('--precision', choices=['f32', 'f16', 'q8_0'], default='f16')
     parser.add_argument('--converter', type=Path, default=ROOT/'build/debug/bin/audiocpp_gguf')
     parser.add_argument('--overwrite', action='store_true')
     parser.add_argument('--log', type=Path, required=True)
@@ -253,7 +253,7 @@ def main():
             for name,tensor in model.state_dict().items():
                 if any(name.startswith(b+'.') for b in batchnorm):
                     continue
-                if args.precision == 'f16' and tensor.ndim >= 4 and name.endswith('.weight'):
+                if args.precision != 'f32' and tensor.ndim >= 4 and name.endswith('.weight'):
                     tensor = tensor.half()
                 if tensor.ndim == 5:
                     tensor = tensor.reshape(tensor.shape[0]*tensor.shape[1],*tensor.shape[2:])
@@ -286,19 +286,25 @@ def main():
                       crop_vy_ratio=float(defaults['crop_vy_ratio']),blink_frames=len(defaults['delta_eye_arr']),
                       delta_pitch=float(defaults['overall_ctrl_info'].get('delta_pitch',0)))
         with tempfile.TemporaryDirectory(prefix='face-convert-',dir=args.staging) as temporary:
-            for script,checkpoint,filename in [('prepare_scrfd_weights.py','det_10g.onnx','face-detector.json'),
-                                               ('prepare_landmark_weights.py','2d106det.onnx','face-landmark.json')]:
+            for script,checkpoint,filename in [('latentsync_scrfd_weights_prepare.py','det_10g.onnx','face-detector.json'),
+                                               ('latentsync_landmark_weights_prepare.py','2d106det.onnx','face-landmark.json')]:
                 output = Path(temporary)/checkpoint
-                subprocess.run([sys.executable,str(ROOT/'tests/latentsync'/script),'--checkpoint',str(aux/checkpoint),
+                subprocess.run([sys.executable,str(ROOT/'tools/gguf/latentsync'/script),'--checkpoint',str(aux/checkpoint),
                                 '--output',str(output)],stdout=log,stderr=subprocess.STDOUT,check=True)
                 banks['face'].update(load_file(output/'weights.safetensors'))
                 shutil.copyfile(output/'config.json',args.staging/filename)
         (args.staging/'config.json').write_text(json.dumps(config,indent=2)+'\n')
         for name,bank in banks.items():
+            if args.precision == 'f16':
+                bank = {key: value.half() if value.ndim == 2 and
+                        (key.endswith('.weight') or key.endswith('.in_proj_weight')) else value
+                        for key, value in bank.items()}
             save_file(bank,args.staging/f'{name}.safetensors')
         command=[str(args.converter.resolve()),'--family','ditto','--root',str(args.staging.resolve()),
-                 '--model-spec',str(ROOT/'model_specs/ditto.json'),'--type','native','--output',str(args.output.resolve()),'--log']
+                 '--model-spec',str(ROOT/'model_specs/ditto.json'),'--type',
+                 'q8_0' if args.precision == 'q8_0' else 'native','--output',str(args.output.resolve()),'--log']
         for name in banks:command+=['--input',f'{name}={args.staging.resolve()}/{name}.safetensors']
+        if args.precision == 'q8_0':command+=['--keep-type','lmdm/null_cond*=f32']
         if args.overwrite:command+=['--overwrite']
         subprocess.run(command,stdout=log,stderr=subprocess.STDOUT,check=True)
     print(args.output)

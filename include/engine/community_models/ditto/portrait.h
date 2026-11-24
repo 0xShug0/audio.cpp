@@ -26,7 +26,7 @@ class PortraitPreparationRuntime {
     ~PortraitPreparationRuntime();
     std::vector<float> prepare(const std::filesystem::path & image, bool crop, std::array<float, 8> * eyes = nullptr,
                                SourceComposition * composition = nullptr);
-    std::vector<float> prepare_rgb(const std::vector<uint8_t> & image, int height, int width, bool crop,
+    std::vector<float> prepare_rgb(const uint8_t * image, int height, int width, int64_t stride, bool crop,
                                    std::array<float, 8> * eyes = nullptr,
                                    std::vector<float> * tracking_landmarks = nullptr,
                                    SourceComposition * composition = nullptr);

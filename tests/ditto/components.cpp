@@ -1,7 +1,7 @@
 #include "engine/community_models/ditto/lmdm.h"
 #include "engine/community_models/ditto/pipeline.h"
 #include "engine/framework/modules/speech_encoders/wav2vec2_encoder.h"
-#include "engine/framework/modules/vision/liveportrait_runtime.h"
+#include "engine/framework/vision/runtimes/liveportrait_runtime.h"
 #include "engine/framework/debug/profiler.h"
 #include <algorithm>
 #include <cmath>

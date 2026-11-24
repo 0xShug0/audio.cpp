@@ -1,6 +1,6 @@
 #pragma once
 #include "engine/community_models/ditto/portrait.h"
-#include "engine/framework/modules/vision/liveportrait_runtime.h"
+#include "engine/framework/vision/runtimes/liveportrait_runtime.h"
 #include <functional>
 #include <optional>
 

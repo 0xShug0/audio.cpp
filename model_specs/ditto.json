@@ -4,7 +4,7 @@
   "display_name": "DITTO",
   "description": "Audio-driven talking-portrait generation with complete DITTO facial motion and LivePortrait rendering.",
   "category": "audio_generation",
-  "status": "experimental",
+  "status": "supported",
   "tasks": [
     "sfx"
   ],
@@ -141,23 +141,33 @@
   "package_defaults": {
     "download": {
       "kind": "huggingface_snapshot",
-      "repo": "audio-cpp/audio.cpp-gguf",
+      "repo": "audio-cpp/DITTO-GGUF",
       "revision": "main",
       "gated": false
     }
   },
   "packages": [
     {
-      "id": "ditto_f32",
-      "display_name": "DITTO F32",
+      "id": "ditto_f16",
+      "display_name": "DITTO F16",
       "default": true,
       "format": "gguf",
-      "precision": "f32",
+      "precision": "f16",
       "target_directory": "DITTO-GGUF",
       "files": [
-        "DITTO-GGUF/ditto-f32.gguf"
-      ],
-      "strip_prefix": "DITTO-GGUF"
+        "ditto-f16.gguf"
+      ]
+    },
+    {
+      "id": "ditto_q8_0",
+      "display_name": "DITTO Q8_0",
+      "default": false,
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "DITTO-GGUF",
+      "files": [
+        "ditto-q8_0.gguf"
+      ]
     }
   ],
   "dependencies": [],
@@ -168,7 +178,7 @@
     "docs": [
       "docs/models/ditto.md"
     ],
-    "recommended_package": "ditto_f32"
+    "recommended_package": "ditto_f16"
   },
   "sources": [
     {

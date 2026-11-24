@@ -1,7 +1,7 @@
 #include "engine/community_models/ditto/pipeline.h"
 #include "engine/community_models/ditto/lmdm.h"
 #include "engine/framework/debug/profiler.h"
-#include "engine/framework/io/video.h"
+#include "engine/framework/vision/media/video.h"
 #include "engine/framework/modules/speech_encoders/wav2vec2_encoder.h"
 #include "engine/framework/sampling/torch_random.h"
 #include <algorithm>
@@ -486,14 +486,14 @@ std::shared_ptr<const PreparedSource> Pipeline::prepare_source(const std::filesy
     auto result = std::make_shared<PreparedSource>();
     result->video = video;
     std::vector<float> tracking;
-    const auto prepare = [&](const std::vector<uint8_t> * pixels, int height, int width) {
+    const auto prepare = [&](const io::RgbVideoFrame * pixels, int height, int width) {
         PreparedPortrait p;
         if (source_conditioning && result->frames.empty())
             p.eyes.emplace();
         if (paste_back)
             p.composition.emplace();
         const auto prepared_pixels =
-            pixels ? impl_->source_preparation.prepare_rgb(*pixels, height, width, crop, p.eyes ? &*p.eyes : nullptr,
+            pixels ? impl_->source_preparation.prepare_rgb(pixels->rgb.get(), height, width, pixels->stride, crop, p.eyes ? &*p.eyes : nullptr,
                                                            &tracking, p.composition ? &*p.composition : nullptr)
                    : impl_->source_preparation.prepare(path, crop, p.eyes ? &*p.eyes : nullptr,
                                                        p.composition ? &*p.composition : nullptr);
@@ -505,9 +505,10 @@ std::shared_ptr<const PreparedSource> Pipeline::prepare_source(const std::filesy
         result->frames.push_back(std::move(p));
     };
     if (video) {
-        const auto decoded = io::load_video_rgb(path);
-        for (const auto & frame : decoded.frames)
-            prepare(&frame.rgb, static_cast<int>(decoded.height), static_cast<int>(decoded.width));
+        io::read_video_rgb(path, [&](io::RgbVideoFrame frame, int64_t width, int64_t height) {
+            prepare(&frame, static_cast<int>(height), static_cast<int>(width));
+            return true;
+        }, 0.0, 2);
         // DITTO smooths every source-motion field, including canonical keypoints,
         // after tracking the source video. Appearance features remain unsmoothed.
         const auto window = io::json::require_i64(impl_->assets->config, "source_smoothing_window");

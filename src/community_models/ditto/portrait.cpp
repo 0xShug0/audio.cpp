@@ -5,8 +5,8 @@
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
-#include "engine/framework/modules/vision/face_modules.h"
-#include "engine/framework/modules/vision/liveportrait_runtime.h"
+#include "engine/framework/vision/modules/face_modules.h"
+#include "engine/framework/vision/runtimes/liveportrait_runtime.h"
 #include "engine/framework/modules/weight_binding.h"
 #include <algorithm>
 #include <cmath>
@@ -499,7 +499,7 @@ class PortraitPreparationRuntime::Impl {
     core::TensorValue detector_input, landmark_input, landmark_output;
     std::vector<core::TensorValue> detector_outputs;
 
-    std::vector<float> prepare_pixels(const uint8_t * pixels, int height, int width, bool crop,
+    std::vector<float> prepare_pixels(const uint8_t * pixels, int height, int width, int64_t stride, bool crop,
                                       std::array<float, 8> * eyes, std::vector<float> * tracking_landmarks,
                                       SourceComposition * composition);
     Impl(core::ExecutionContext & e, std::shared_ptr<const ModelAssets> a, modules::LivePortraitRuntime & p)
@@ -559,28 +559,29 @@ std::vector<float> PortraitPreparationRuntime::prepare(const std::filesystem::pa
         stbi_load(path.string().c_str(), &width, &height, &channels, 3), stbi_image_free);
     if (!pixels)
         throw std::runtime_error("Cannot read DITTO reference image: " + path.string());
-    auto result = impl_->prepare_pixels(pixels.get(), height, width, crop, eyes, nullptr, composition);
+    auto result = impl_->prepare_pixels(pixels.get(), height, width, static_cast<int64_t>(width) * 3, crop, eyes, nullptr, composition);
     debug::timing_log_scalar("ditto.source_registration_ms", debug::elapsed_ms(started));
     return result;
 }
-std::vector<float> PortraitPreparationRuntime::prepare_rgb(const std::vector<uint8_t> & pixels, int height, int width, bool crop,
+std::vector<float> PortraitPreparationRuntime::prepare_rgb(const uint8_t * pixels, int height, int width, int64_t stride, bool crop,
                                               std::array<float, 8> * eyes, std::vector<float> * tracking_landmarks,
                                               SourceComposition * composition) {
     const auto started = std::chrono::steady_clock::now();
-    if (height <= 0 || width <= 0 || pixels.size() != 3ull * height * width)
+    if (height <= 0 || width <= 0 || !pixels || stride < static_cast<int64_t>(width) * 3)
         throw std::invalid_argument("DITTO requires interleaved RGB24 source frames");
-    auto result = impl_->prepare_pixels(pixels.data(), height, width, crop, eyes, tracking_landmarks, composition);
+    auto result = impl_->prepare_pixels(pixels, height, width, stride, crop, eyes, tracking_landmarks, composition);
     debug::timing_log_scalar("ditto.source_registration_ms", debug::elapsed_ms(started));
     return result;
 }
-std::vector<float> PortraitPreparationRuntime::Impl::prepare_pixels(const uint8_t * pixels, int height, int width, bool crop,
+std::vector<float> PortraitPreparationRuntime::Impl::prepare_pixels(const uint8_t * pixels, int height, int width, int64_t stride, bool crop,
                                                        std::array<float, 8> * eyes,
                                                        std::vector<float> * tracking_landmarks,
                                                        SourceComposition * composition) {
     std::vector<float> image(3ull * height * width);
     for (int c = 0; c < 3; ++c)
-        for (int i = 0; i < height * width; ++i)
-            image[c * height * width + i] = pixels[i * 3 + c];
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                image[(c * height + y) * width + x] = pixels[static_cast<int64_t>(y) * stride + x * 3 + c];
     // Match DITTO's source loader: cap the longest side and use even dimensions
     // before detection, tracking and paste-back transforms are established.
     const double factor = std::min(1.0, 1920.0 / std::max(height, width));
