@@ -6,7 +6,7 @@ The integration is experimental. The official Python implementation is the refer
 
 ## Inputs and output
 
-Provide speech audio and either `reference_image_file` or `reference_video_file`. Video sources require FFmpeg on `PATH`. Source videos cycle forward and backward when the driving audio is longer. Output artifacts contain RGB24 frames at 25 FPS; the input audio can be muxed into the resulting video.
+Provide speech audio and either `reference_image_file` or `reference_video_file`. Video sources use FFmpeg shared libraries (`libavformat`, `libavcodec`, `libavutil` and `libswscale`) in-process; no FFmpeg executable is launched. Source videos cycle forward and backward when the driving audio is longer. Output artifacts contain RGB24 frames at 25 FPS; the input audio can be muxed into the resulting video.
 
 Audio is mixed to mono and resampled to 16 kHz with the shared libsoxr HQ frontend, matching Python's librosa frontend.
 

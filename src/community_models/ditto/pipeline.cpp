@@ -506,8 +506,8 @@ std::shared_ptr<const PreparedSource> Pipeline::prepare_source(const std::filesy
     };
     if (video) {
         const auto decoded = io::load_video_rgb(path);
-        for (const auto & pixels : decoded.frames)
-            prepare(&pixels, decoded.height, decoded.width);
+        for (const auto & frame : decoded.frames)
+            prepare(&frame.rgb, static_cast<int>(decoded.height), static_cast<int>(decoded.width));
         // DITTO smooths every source-motion field, including canonical keypoints,
         // after tracking the source video. Appearance features remain unsmoothed.
         const auto window = io::json::require_i64(impl_->assets->config, "source_smoothing_window");
