@@ -43,6 +43,14 @@ const std::vector<std::pair<std::string, double>> & vocab() {
             {"セブン", -6.0},
             {"イレブン", -6.0},
             {"セブンイレブン", -8.0},    // in Python's FORCE_SPLITS
+            // 檎 has no piece of its own and is spelled with byte pieces, which
+            // score 0 as in the v4 Small vocab. It still costs the unknown score
+            // (lowest score minus 10), so 林檎 beats 林 and three bytes.
+            {"林", -5.0},
+            {"林檎", -13.5},
+            {"<0xE6>", 0.0},
+            {"<0xAA>", 0.0},
+            {"<0x8E>", 0.0},
         });
         return out;
     }();
@@ -114,6 +122,17 @@ void test_rare_pieces_are_split_in_the_text_only(const fs::path & path) {
             "padded caption");
 }
 
+void test_unknown_character_costs_the_unknown_score(const fs::path & path) {
+    for (const auto * repo : {"sbintuitions/modernbert-ja-310m", "sbintuitions/sarashina2.2-0.5b"}) {
+        const auto tokenizer = make_tokenizer(path, repo);
+        require(tokenizer.encode("林檎") == ids_of({"林檎"}), "piece over a character with no piece, text");
+        require(tokenizer.encode_caption("林檎") == ids_of({"林檎"}),
+                "piece over a character with no piece, caption");
+        require(tokenizer.encode("檎") == ids_of({"<0xE6>", "<0xAA>", "<0x8E>"}),
+                "character with no piece spelled with byte pieces");
+    }
+}
+
 void test_other_tokenizers_keep_every_piece(const fs::path & path) {
     const auto tokenizer = make_tokenizer(path, "sbintuitions/sarashina2.2-0.5b");
     require(tokenizer.encode("浦和レッズ") == ids_of({"浦和レッズ"}), "other tokenizer keeps the rare piece");
@@ -127,6 +146,7 @@ int main() {
     const auto path = write_tokenizer();
     try {
         test_rare_pieces_are_split_in_the_text_only(path);
+        test_unknown_character_costs_the_unknown_score(path);
         test_other_tokenizers_keep_every_piece(path);
         fs::remove(path);
         std::cout << "irodori_text_tokenizer_test passed\n";

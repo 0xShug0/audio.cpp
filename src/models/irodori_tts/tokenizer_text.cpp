@@ -90,6 +90,10 @@ constexpr double kSplitScoreThreshold = -13.0;
 constexpr size_t kSplitMinChars = 4;
 constexpr double kDisabledScore = -1e9;
 
+// Hugging Face tokenizers (like SentencePiece) scores a character with no piece
+// of its own at the lowest score of the vocab minus this.
+constexpr double kUnkPenalty = 10.0;
+
 struct ForcedSplit {
     std::string word;
     std::vector<std::string> pieces;
@@ -289,6 +293,7 @@ struct IrodoriTextTokenizer::Impl {
         if (assets->config.text_vocab_size != static_cast<int64_t>(pieces.size())) {
             throw std::runtime_error("Irodori-TTS text_vocab_size does not match tokenizer vocab size");
         }
+        unk_score = *std::min_element(scores.begin(), scores.end()) - kUnkPenalty;
         if (assets->config.text_tokenizer_repo == kSplitTokenizerRepo) {
             enable_rare_piece_split();
         }
@@ -301,6 +306,9 @@ struct IrodoriTextTokenizer::Impl {
                 split_scores[id] = kDisabledScore;
             }
         }
+        // As in Python, where the split tokenizer is a new Unigram model whose
+        // lowest score is the disabled one.
+        split_unk_score = *std::min_element(split_scores.begin(), split_scores.end()) - kUnkPenalty;
         for (const auto & split : forced_splits()) {
             const auto word_it = token_to_id.find(split.word);
             if (word_it == token_to_id.end()) {
@@ -314,7 +322,8 @@ struct IrodoriTextTokenizer::Impl {
                     spelled += piece;
                     continue;
                 }
-                for (const int32_t id : encode_piece_sequence(normalize_text_for_metaspace(piece), split_scores)) {
+                for (const int32_t id :
+                     encode_piece_sequence(normalize_text_for_metaspace(piece), split_scores, split_unk_score)) {
                     ids.push_back(id);
                     spelled += pieces[static_cast<size_t>(id)];
                 }
@@ -354,7 +363,7 @@ struct IrodoriTextTokenizer::Impl {
     }
 
     std::vector<int32_t> encode_piece_sequence(
-        const std::string & normalized, const std::vector<double> & piece_scores) const {
+        const std::string & normalized, const std::vector<double> & piece_scores, double piece_unk_score) const {
         const auto chars = utf8_chars(normalized);
         const size_t n = chars.size();
         std::vector<std::string> suffix(n + 1);
@@ -368,21 +377,6 @@ struct IrodoriTextTokenizer::Impl {
         std::vector<int32_t> best_id(n + 1, unk);
         best[n] = 0.0;
         for (size_t i = n; i-- > 0;) {
-            auto byte_fallback = [&]() {
-                double score = 0.0;
-                std::vector<int32_t> ids;
-                for (const unsigned char byte : chars[i]) {
-                    const auto it = token_to_id.find(byte_token(byte));
-                    if (it == token_to_id.end()) {
-                        ids.push_back(unk);
-                    } else {
-                        ids.push_back(it->second);
-                    }
-                    score += piece_scores[static_cast<size_t>(ids.back())];
-                }
-                return std::pair<double, std::vector<int32_t>>(score, std::move(ids));
-            };
-
             for (size_t j = i + 1; j <= n; ++j) {
                 const size_t byte_len = suffix[i].size() - suffix[j].size();
                 const std::string piece = suffix[i].substr(0, byte_len);
@@ -397,11 +391,18 @@ struct IrodoriTextTokenizer::Impl {
                     best_id[i] = it->second;
                 }
             }
-            if (best[i] == kNegInf) {
-                const auto fallback = byte_fallback();
-                best[i] = fallback.first + best[i + 1];
-                next[i] = i + 1;
-                best_id[i] = fallback.second.empty() ? unk : fallback.second.front();
+            // A character with no piece of its own can also stay unknown, at
+            // piece_unk_score, as in Hugging Face tokenizers. It is written out as
+            // its UTF-8 byte pieces below. Their own scores are not used: they are
+            // all 0 in the v4 Small vocab, so the unknown character cost nothing
+            // and won over a piece that covers it (林檎).
+            if (token_to_id.find(chars[i]) == token_to_id.end()) {
+                const double candidate = piece_unk_score + best[i + 1];
+                if (candidate > best[i]) {
+                    best[i] = candidate;
+                    next[i] = i + 1;
+                    best_id[i] = unk;
+                }
             }
         }
 
@@ -432,7 +433,8 @@ struct IrodoriTextTokenizer::Impl {
         const bool split = split_rare_pieces && !split_scores.empty();
         const auto ids = encode_piece_sequence(
             uses_metaspace ? normalize_text_for_metaspace(text) : normalize_text_for_llm_jp(text),
-            split ? split_scores : scores);
+            split ? split_scores : scores,
+            split ? split_unk_score : unk_score);
         std::vector<int32_t> out;
         out.reserve(ids.size() + 1);
         if (assets->config.text_add_bos) {
@@ -463,6 +465,8 @@ struct IrodoriTextTokenizer::Impl {
     int32_t eos = -1;
     int32_t pad = 4;
     int32_t unk = 0;
+    double unk_score = 0.0;
+    double split_unk_score = 0.0;
     bool uses_metaspace = false;
 };
 
