@@ -392,6 +392,14 @@ if (pocket_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(pocket_tts_text_prompt_test tests/unittests/test_pocket_tts_text_prompt.cpp)
 endif()
 
+# Text chunking (PocketTTS Small)
+if (pocket_tts_small IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(pocket_tts_small_text_chunking_test tests/pocket_tts_small/test_text_chunking.cpp)
+    target_compile_definitions(pocket_tts_small_text_chunking_test PRIVATE
+        ENGINE_TEST_ASSET_ROOT="${ENGINE_UNITTEST_ASSET_ROOT}"
+    )
+endif()
+
 # prepared_graph
 add_engine_test(prepared_graph_test
     tests/unittests/test_prepared_graph.cpp
