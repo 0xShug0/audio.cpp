@@ -26,6 +26,8 @@ modules::LivePortraitRuntimeConfig renderer_config(const runtime::SessionOptions
     const auto & renderer = plan.at("renderer");
     modules::LivePortraitRuntimeConfig config;
     config.cudnn = renderer.impl == "cudnn";
+    config.implicit_gemm = options.backend.type == core::BackendType::Metal;
+    if (config.implicit_gemm) config.weight_type = assets::TensorStorageType::F32;
     config.hourglass_blocks = static_cast<int>(io::json::require_i64(model, "hourglass_blocks"));
     config.motion_down = static_cast<int>(io::json::require_i64(model, "motion_down"));
     if (renderer.backend && *renderer.backend != options.backend.type)

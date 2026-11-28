@@ -95,6 +95,7 @@ class LivePortraitRuntime::Impl {
             return Conv3dModule(c).build(ctx, value, {w, b});
         }
         Conv2dConfig c;
+        c.implicit_gemm = config.implicit_gemm;
         c.in_channels = w.shape.dims[1];
         c.out_channels = w.shape.dims[0];
         c.kernel_height = w.shape.dims[2];
