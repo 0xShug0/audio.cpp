@@ -102,29 +102,15 @@ std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::pa
 
 namespace {
 
-std::vector<int64_t> zap_tuple(const io::json::Value & object, const std::string & key, size_t count) {
-    const auto & value = object.require(key);
-    std::vector<int64_t> out;
-    if (value.is_string()) {
-        const auto & text = value.as_string();
-        size_t start = 0;
-        while (start <= text.size()) {
-            const auto end = std::min(text.find(',', start), text.size());
-            out.push_back(std::stoll(text.substr(start, end - start)));
-            start = end + 1;
-        }
-    } else if (value.is_array()) {
-        for (const auto & item : value.as_array()) out.push_back(item.as_i64());
-    } else {
-        out.push_back(value.as_i64());
+// Encoder list settings (frontend channels and per-stack values), stored by the converter as integer arrays.
+std::vector<int64_t> encoder_array(const io::json::Value & encoder, const std::string & key, size_t count) {
+    const auto & value = encoder.require(key);
+    // GGUFs converted before this normalization embed the checkpoint's "a,b,c" strings and must be re-converted.
+    if (!value.is_array() || value.as_array().empty() || (count != 0 && value.as_array().size() != count)) {
+        throw std::runtime_error("GigaAM-v4 encoder option " + key +
+            " must be an integer array of the expected length; re-convert with tools/gguf/gigaam_asr_convert.py");
     }
-    if (out.size() == 1 && count > 1) {
-        out.assign(count, out[0]);
-    }
-    if (count != 0 && out.size() != count) {
-        throw std::runtime_error("GigaAM-v4 encoder option " + key + " has the wrong number of values");
-    }
-    return out;
+    return io::json::number_array_as<int64_t>(value);
 }
 
 }  // namespace
@@ -147,22 +133,17 @@ void load_zapformer_config(GigaAMAssets & out, const io::json::Value & config) {
     auto & z = out.zapformer_encoder;
     out.zapformer = true;
     z.features = json::optional_i64(encoder, "in_channels", 64);
-    const auto frontend = zap_tuple(encoder, "frontend_channels", 3);
+    const auto frontend = encoder_array(encoder, "frontend_channels", 3);
     std::copy(frontend.begin(), frontend.end(), z.frontend_channels);
-    const auto ds = zap_tuple(encoder, "downsampling_factor", 0);
+    const auto ds = encoder_array(encoder, "downsampling_factor", 0);
     const auto n = ds.size();
-    const auto dims = zap_tuple(encoder, "encoder_dim", n);
-    const auto layers = zap_tuple(encoder, "num_encoder_layers", n);
-    const auto heads = zap_tuple(encoder, "num_heads", n);
-    const auto vdims = zap_tuple(encoder, "value_head_dim", n);
-    const auto multiples = zap_tuple(encoder, "feedforward_multiple", n);
-    const auto kernels = zap_tuple(encoder, "conv_params", n);
-    std::vector<int64_t> qdims;
-    if (encoder.find("query_head_dim") != nullptr && !encoder.require("query_head_dim").is_null()) {
-        qdims = zap_tuple(encoder, "query_head_dim", n);
-    } else {
-        for (size_t i = 0; i < n; ++i) qdims.push_back(dims[i] / heads[i]);
-    }
+    const auto dims = encoder_array(encoder, "encoder_dim", n);
+    const auto layers = encoder_array(encoder, "num_encoder_layers", n);
+    const auto heads = encoder_array(encoder, "num_heads", n);
+    const auto qdims = encoder_array(encoder, "query_head_dim", n);
+    const auto vdims = encoder_array(encoder, "value_head_dim", n);
+    const auto multiples = encoder_array(encoder, "feedforward_multiple", n);
+    const auto kernels = encoder_array(encoder, "conv_params", n);
     z.embed_dim = dims[0];
     for (size_t i = 0; i < n; ++i) {
         if (qdims[i] % 2 != 0 || (kernels[i] != 0 && kernels[i] % 2 == 0)) {

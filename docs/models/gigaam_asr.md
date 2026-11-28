@@ -64,6 +64,9 @@ python tools/gguf/gigaam_asr_convert.py models/GigaAM-v4-rnnt \
 Add `--type q8_0` and use `-q8_0.gguf` for the Q8_0 package: only encoder
 matrices are quantized, the frontend, depthwise convolutions and both heads keep
 their checkpoint precision. One GGUF holds both heads and both tokenizers.
+The embedded config stores the v4 encoder settings (`encoder_dim`, `num_heads`,
+`downsampling_factor` and the other per-stack values, `frontend_channels`) as
+integer arrays; v4 GGUFs converted before this normalization must be re-converted.
 It preserves checkpoint tensor dtypes and embeds configuration, model spec, and
 the SentencePiece tokenizer where needed. In v3 packages, the encoder is F16
 while frontend and decoder tensors retain their original precision.
