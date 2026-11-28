@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "family": "talkinghead",
+  "display_name": "TalkingHead",
+  "description": "Distilled Ditto audio-driven portrait animation with a HuBERT student and one-step motion generator.",
+  "category": "audio_generation",
+  "status": "experimental",
+  "tasks": [
+    "sfx"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {},
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "options": {
+    "load": [],
+    "session": [
+      {
+        "name": "exec_plan",
+        "type": "string",
+        "default": "{}",
+        "required": false,
+        "description": "JSON execution plan. renderer.impl is ggml (default) or cudnn (CUDA only). cudnn uses F16 renderer weights/activations, matching official CUDA autocast. Audio and motion students remain F32. No artifacts or params are used."
+      }
+    ],
+    "request": [
+      {
+        "name": "reference_image_file",
+        "type": "string",
+        "description": "Source portrait image; provide this or reference_video_file.",
+        "required": false
+      },
+      {
+        "name": "reference_video_file",
+        "type": "string",
+        "description": "Source portrait video; provide this or reference_image_file.",
+        "required": false
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "default": 1,
+        "description": "Motion noise seed.",
+        "required": false
+      },
+      {
+        "name": "emotion",
+        "type": "enum",
+        "values": ["angry", "disgust", "fear", "happy", "neutral", "sad", "surprise", "contempt"],
+        "description": "Optional emotion override; otherwise retain checkpoint conditioning.",
+        "required": false
+      },
+      {
+        "name": "gestures",
+        "type": "string",
+        "description": "Optional auto prosody gestures, or a JSON array of upstream gesture objects with t, type, dur and amp fields.",
+        "required": false
+      },
+      {
+        "name": "conditioning",
+        "type": "enum",
+        "values": [
+          "checkpoint",
+          "source"
+        ],
+        "default": "checkpoint",
+        "description": "Reference shape and eye conditioning.",
+        "required": false
+      },
+      {
+        "name": "relative_motion",
+        "type": "bool",
+        "default": true,
+        "description": "Apply driving motion relative to the first generated frame.",
+        "required": false
+      },
+      {
+        "name": "drive_eyes",
+        "type": "bool",
+        "description": "Animate eye motion; defaults on for images and off for videos.",
+        "required": false
+      },
+      {
+        "name": "paste_back",
+        "type": "bool",
+        "default": true,
+        "description": "Composite the animated crop into the source image or video.",
+        "required": false
+      },
+      {
+        "name": "crop_mode",
+        "type": "enum",
+        "values": [
+          "auto",
+          "aligned"
+        ],
+        "default": "auto",
+        "description": "Detect and align a face, or use an aligned 512-pixel portrait.",
+        "required": false
+      },
+      {
+        "name": "fade_in_duration_sec",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "description": "Expression fade-in duration.",
+        "required": false
+      },
+      {
+        "name": "fade_out_duration_sec",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "description": "Expression fade-out duration.",
+        "required": false
+      },
+      {
+        "name": "head_motion",
+        "type": "float",
+        "min": 0,
+        "description": "Head movement strength around the source pose; defaults to one for photos and zero for videos.",
+        "required": false
+      }
+    ]
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/TalkingHead-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/talkinghead.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "eye_config": "model:eye-config.json"
+      },
+      "tensors": {
+        "portrait_motion": {
+          "source": "weights:",
+          "prefix": "portrait_motion"
+        },
+        "renderer": {
+          "source": "weights:",
+          "prefix": "renderer"
+        },
+        "eye": {
+          "source": "weights:",
+          "prefix": "eye"
+        },
+        "lmdm": {
+          "source": "weights:",
+          "prefix": "lmdm"
+        },
+        "audio": {
+          "source": "weights:",
+          "prefix": "audio"
+        }
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "config": "model:config.json",
+        "eye_config": "model:eye-config.json"
+      },
+      "tensors": {
+        "portrait_motion": "model:portrait_motion.safetensors",
+        "renderer": "model:renderer.safetensors",
+        "eye": "model:eye.safetensors",
+        "lmdm": "model:lmdm.safetensors",
+        "audio": "model:audio.safetensors"
+      }
+    }
+  ]
+}

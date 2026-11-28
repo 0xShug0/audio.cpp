@@ -13,6 +13,12 @@ struct LivePortraitRuntimeConfig {
     assets::TensorStorageType weight_type = assets::TensorStorageType::Native;
     bool cudnn = false;
     bool f16_activations = false;
+    // Explicit renderer variants; defaults retain the original five-level,
+    // four-channel-compression graph. The caller maps checkpoint nb here.
+    // Learned widths and kernels still use converted weights, as before;
+    // spectral normalization must already be folded by conversion.
+    int hourglass_blocks = 5;
+    int motion_down = 1;
 };
 
 // LivePortrait's learned appearance/warping/decoding pipeline. Inputs use planar

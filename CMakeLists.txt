@@ -1750,6 +1750,16 @@ audiocpp_add_model(dettato
     LOADERS engine::community_models::dettato::make_dettato_loader
 )
 
+audiocpp_add_model(talkinghead
+    SOURCES src/community_models/talkinghead/assets.cpp src/community_models/talkinghead/audio_encoder.cpp
+        src/community_models/talkinghead/lmdm.cpp src/community_models/talkinghead/portrait.cpp
+        src/community_models/talkinghead/motion_extractor.cpp
+        src/community_models/talkinghead/gestures.cpp
+        src/community_models/talkinghead/pipeline.cpp src/community_models/talkinghead/session.cpp
+    INCLUDES engine/community_models/talkinghead/session.h
+    LOADERS engine::community_models::talkinghead::make_talkinghead_loader
+)
+
 audiocpp_add_model(foundation_1
     SOURCES src/models/foundation_1/assets.cpp src/models/foundation_1/pipeline.cpp src/models/foundation_1/session.cpp
     INCLUDES engine/models/foundation_1/pipeline.h

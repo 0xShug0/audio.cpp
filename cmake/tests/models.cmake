@@ -11,6 +11,12 @@ if (neutts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(fsq_codec_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+# talkinghead
+if (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(talkinghead_components tests/talkinghead/components.cpp)
+    add_engine_test_target(talkinghead_gestures_test tests/talkinghead/gestures.cpp)
+endif()
+
 # ace_step
 if (ace_step IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(ace_step_reference_audio_test tests/ace_step/reference_audio.cpp --log)
