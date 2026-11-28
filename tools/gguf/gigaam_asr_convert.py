@@ -14,12 +14,51 @@ VARIANTS = (
 )
 
 
+ZAPFORMER_STACK_KEYS = (
+    "encoder_dim", "num_encoder_layers", "num_heads", "query_head_dim", "value_head_dim",
+    "feedforward_multiple", "conv_params",
+)
+
+
+def zapformer_values(encoder, key, count=None):
+    """The checkpoint's _zap_tuple: "a,b,c", a scalar or a list; a single value repeats `count` times."""
+    if key not in encoder:
+        raise ValueError(f"GigaAM-v4 encoder config has no {key}")
+    value = encoder[key]
+    if isinstance(value, str):
+        values = [int(item) for item in value.split(",")]
+    elif isinstance(value, int):
+        values = [value]
+    else:
+        values = [int(item) for item in value]
+    if count is not None and len(values) == 1:
+        values *= count
+    if count is not None and len(values) != count:
+        raise ValueError(f"GigaAM-v4 encoder option {key} has {len(values)} values, expected {count}")
+    return values
+
+
+def normalize_zapformer_encoder(encoder):
+    """Rewrite the per-stack encoder settings as integer arrays with one value per stack."""
+    stacks = zapformer_values(encoder, "downsampling_factor")
+    out = {
+        "downsampling_factor": stacks,
+        "frontend_channels": zapformer_values(encoder, "frontend_channels", 3),
+    }
+    for key in ZAPFORMER_STACK_KEYS:
+        if key != "query_head_dim" or encoder.get(key) is not None:
+            out[key] = zapformer_values(encoder, key, len(stacks))
+    if "query_head_dim" not in out:
+        out["query_head_dim"] = [d // h for d, h in zip(out["encoder_dim"], out["num_heads"])]
+    encoder.update(out)
+
+
 def convert_v4(args, cfg):
     """GigaAM-v4 dual-head Zapformer snapshot (ai-sage/GigaAM-v4, rnnt revision).
 
     Stages tensors without running model code: drops the "model." prefix and the RoPE tables, stores scalars as [1],
-    adds "<stack>.proj.weight_t" (the transposed OrthogonalLinear used by the stack bypass) and embeds the config and
-    both SentencePiece tokenizers.
+    adds "<stack>.proj.weight_t" (the transposed OrthogonalLinear used by the stack bypass) and embeds the config, with
+    the per-stack encoder settings as integer arrays, and both SentencePiece tokenizers.
     """
     import numpy as np
     from safetensors.numpy import load_file, save_file
@@ -29,6 +68,7 @@ def convert_v4(args, cfg):
     for name, head in cfg["heads"].items():
         if not head["_target_"].endswith("RNNTHead"):
             raise ValueError(f"Only RNN-T heads are supported for now, got {head['_target_']} for {name}")
+    normalize_zapformer_encoder(cfg["encoder"])
 
     state = load_file(str(args.source / "model.safetensors"))
     tensors = {}
