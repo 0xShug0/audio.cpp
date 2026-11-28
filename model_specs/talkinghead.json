@@ -9,7 +9,8 @@
     "sfx"
   ],
   "modes": [
-    "offline"
+    "offline",
+    "streaming"
   ],
   "languages": [
     "language_agnostic"

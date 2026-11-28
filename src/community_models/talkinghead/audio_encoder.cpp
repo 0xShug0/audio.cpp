@@ -237,4 +237,53 @@ std::vector<float> HubertStudentRuntime::encode(const std::vector<float> & wav16
     return result;
 }
 
+std::vector<float> HubertStudentRuntime::encode_range(const std::vector<float> & complete_waveform,
+                                                     size_t first_frame, size_t frame_count) {
+    constexpr size_t hop25 = 640;
+    constexpr size_t receptive_field = 400;
+    constexpr size_t max_frames = 80;
+    const size_t total_frames = complete_waveform.size() / hop25 + (complete_waveform.size() % hop25 != 0);
+    if (frame_count > max_frames)
+        throw std::invalid_argument("TalkingHead HuBERT student: range is limited to 80 frames");
+    if (first_frame > total_frames || frame_count > total_frames - first_frame)
+        throw std::invalid_argument("TalkingHead HuBERT student: range exceeds complete waveform");
+    if (frame_count == 0) return {};
+    const auto & c = state_->config;
+    const auto limit = std::numeric_limits<int64_t>::max();
+    if (total_frames > static_cast<size_t>((limit - receptive_field) / hop25) ||
+        frame_count > static_cast<size_t>(limit / 1024) ||
+        c.past > (limit - 16) / c.layers || c.future > (limit - 16) / c.layers)
+        throw std::invalid_argument("TalkingHead HuBERT student: contextual range length overflow");
+
+    // A 25-fps output consumes tokens 2f and 2f+1. Each transformer
+    // layer expands dependencies by past/future tokens, and the positional
+    // convolution expands the final input dependency by 15 tokens per side.
+    // Round the left edge down to an even token so pairing remains aligned.
+    const size_t left = static_cast<size_t>((c.layers * c.past + 16) / 2);
+    const size_t right = static_cast<size_t>((c.layers * c.future + 16) / 2);
+    const size_t range_end = first_frame + frame_count;
+    const size_t window_first = first_frame > left ? first_frame - left : 0;
+    const size_t window_end = range_end + std::min(right, total_frames - range_end);
+    const size_t sample_first = window_first * hop25;
+    const size_t sample_end = window_end * hop25 + receptive_field;
+    // The full reference pads to max(wav.size(), total_frames*640+400).
+    // Do not synthesize frontend tokens beyond that real padded end:
+    // positional-convolution boundary zeros must remain boundary zeros,
+    // rather than projections of an invented all-zero waveform tail.
+    std::vector<float> window(sample_end - sample_first, 0.f);
+    if (sample_first < complete_waveform.size()) {
+        const size_t available = std::min(sample_end, complete_waveform.size()) - sample_first;
+        std::copy_n(complete_waveform.begin() + static_cast<std::ptrdiff_t>(sample_first),
+                    available, window.begin());
+    }
+    // Frontend token t reads [320*t,320*t+400). This window therefore
+    // produces 2*(window_end-window_first)+1 tokens, retaining the extra
+    // right-context token present in the padded full-waveform graph.
+    const auto encoded = encode(window, static_cast<int64_t>(window_end - window_first));
+    std::vector<float> result(frame_count * 1024);
+    std::copy_n(encoded.begin() + static_cast<std::ptrdiff_t>((first_frame - window_first) * 1024),
+                result.size(), result.begin());
+    return result;
+}
+
 }  // namespace engine::community_models::talkinghead

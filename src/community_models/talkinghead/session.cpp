@@ -34,7 +34,8 @@ modules::LivePortraitRuntimeConfig renderer_config(const runtime::SessionOptions
     return config;
 }
 class Session final : public runtime::RuntimeSessionBase,
-                      public runtime::IOfflineVoiceTaskSession {
+                      public runtime::IOfflineVoiceTaskSession,
+                      public runtime::IStreamingVoiceTaskSession {
     public:
     Session(runtime::TaskSpec task, runtime::SessionOptions options, std::shared_ptr<const ModelAssets> assets,
             std::shared_ptr<const model_spec::ModelContract> contract)
@@ -62,6 +63,60 @@ class Session final : public runtime::RuntimeSessionBase,
         if (!request.audio_input || request.audio_input->samples.empty())
             throw runtime::InvalidRequestError("TalkingHead requires driving speech audio");
         begin(request);
+        const auto waveform = driving_audio(request);
+        pipeline_.generate(portrait_, waveform, options_, [&](VideoFrame f) { publish(std::move(f)); });
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started_));
+        runtime::TaskResult result;
+        result.output_artifacts = std::move(pending_);
+        pending_.clear();
+        return result;
+    }
+
+    runtime::StreamingPolicy streaming_policy() const override {
+        return {runtime::StreamingInputKind::None, runtime::StreamingOutputKind::PullEvents};
+    }
+    void start_stream(const runtime::TaskRequest & request) override {
+        if (!request.audio_input || request.audio_input->samples.empty())
+            throw runtime::InvalidRequestError("TalkingHead requires driving speech audio");
+        reset();
+        begin(request);
+        pipeline_.start_stream(portrait_, driving_audio(request), options_);
+        streaming_ = true;
+    }
+    std::optional<runtime::StreamEvent> next_stream_event() override {
+        if (!streaming_) throw std::logic_error("TalkingHead stream has not started");
+        std::optional<VideoFrame> frame;
+        try { frame = pipeline_.next_frame(); }
+        catch (...) {
+            reset();
+            throw;
+        }
+        if (!frame) {
+            exhausted_ = true;
+            return std::nullopt;
+        }
+        runtime::StreamEvent event;
+        event.output_artifacts.push_back(frame_artifact(std::move(*frame)));
+        return event;
+    }
+    runtime::StreamEvent process_audio_chunk(const runtime::AudioChunk &) override {
+        throw runtime::InvalidRequestError("TalkingHead streaming requires complete driving audio");
+    }
+    runtime::TaskResult finalize() override {
+        if (!streaming_ || !exhausted_)
+            throw std::logic_error("TalkingHead finalize requires all output frames to be consumed");
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started_));
+        reset();
+        return {};
+    }
+    void reset() override {
+        pipeline_.reset();
+        pending_.clear();
+        streaming_ = exhausted_ = false;
+    }
+
+    private:
+    std::vector<float> driving_audio(const runtime::TaskRequest & request) {
         const auto & input = *request.audio_input;
         const auto mono = audio::mixdown_interleaved_to_mono_average(input.samples, input.channels);
         audio::SoxrResampleOptions resampling;
@@ -71,16 +126,8 @@ class Session final : public runtime::RuntimeSessionBase,
         resampling.require_full_input = true;
         resampling.reject_empty_output = true;
         resampling.warning_context = "talkinghead";
-        const auto waveform = audio::resample_mono_soxr_or_sinc(mono, input.sample_rate, 16000, resampling);
-        pipeline_.generate(portrait_, waveform, options_, [&](VideoFrame f) { publish(std::move(f)); });
-        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started_));
-        runtime::TaskResult result;
-        result.output_artifacts = std::move(pending_);
-        pending_.clear();
-        return result;
+        return audio::resample_mono_soxr_or_sinc(mono, input.sample_rate, 16000, resampling);
     }
-
-    private:
     void begin(const runtime::TaskRequest & request) {
         require_prepared("TalkingHead run");
         started_ = std::chrono::steady_clock::now();
@@ -159,7 +206,7 @@ class Session final : public runtime::RuntimeSessionBase,
             source_key_ = key;
         }
     }
-    void publish(VideoFrame frame) {
+    runtime::VoiceArtifact frame_artifact(VideoFrame frame) {
         const auto index = index_++;
         if (index == 0)
             debug::log_message(debug::LogLevel::Info, "talkinghead",
@@ -175,7 +222,10 @@ class Session final : public runtime::RuntimeSessionBase,
                                                       {"frames", "1"},
                                                       {"fps", "25"},
                                                       {"chunk_index", std::to_string(index)}});
-        pending_.push_back(std::move(artifact));
+        return artifact;
+    }
+    void publish(VideoFrame frame) {
+        pending_.push_back(frame_artifact(std::move(frame)));
     }
     runtime::TaskSpec task_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
@@ -185,6 +235,7 @@ class Session final : public runtime::RuntimeSessionBase,
     using SourceKey = std::tuple<std::filesystem::path, std::filesystem::file_time_type, bool, bool, bool, bool>;
     std::optional<SourceKey> source_key_;
     std::vector<runtime::VoiceArtifact> pending_;
+    bool streaming_ = false, exhausted_ = false;
     size_t index_ = 0;
     std::chrono::steady_clock::time_point started_;
 };

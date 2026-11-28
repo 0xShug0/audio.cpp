@@ -72,6 +72,10 @@ int main(int argc, char ** argv) {
             near(*overlap[i][1], 0, "opposite gestures cancel");
         }
         near(*overlap[3][0], 8, "overlapping nods add");
+        const auto windowed = th::gesture_offsets({{.08, "nod", .2, 8}}, 3, 3);
+        near(*windowed[0][0], 4, "window starts inside the original gesture");
+        near(*windowed[1][0], 0, "window preserves gesture midpoint");
+        near(*windowed[2][0], -4, "window preserves gesture phase after midpoint");
         require(th::gesture_offsets({}, 0).empty(), "zero frames");
         std::vector<float> waveform(3 * 16000, 0);
         std::fill_n(waveform.begin(), 2 * 16000, .25f);

@@ -7,7 +7,7 @@
 
 namespace engine::community_models::talkinghead {
 
-std::vector<GestureOffset> gesture_offsets(const std::vector<Gesture> & gestures, size_t frames) {
+std::vector<GestureOffset> gesture_offsets(const std::vector<Gesture> & gestures, size_t frames, size_t first_frame) {
     constexpr double pi = 3.141592653589793238462643383279502884;
     // Accumulate as Python doubles and convert once, preserving overlap sums.
     std::vector<std::array<std::optional<double>, 3>> accumulated(frames);
@@ -44,13 +44,14 @@ std::vector<GestureOffset> gesture_offsets(const std::vector<Gesture> & gestures
         const auto count = std::max<int64_t>(2, static_cast<int64_t>(std::nearbyint(gesture.duration_sec * 25.0)));
         for (int64_t j = 0; j < count; ++j) {
             const auto index = start + j;
-            if (index < 0 || static_cast<uint64_t>(index) >= frames)
+            if (index < 0 || static_cast<uint64_t>(index) < first_frame ||
+                static_cast<uint64_t>(index) - first_frame >= frames)
                 continue;
             const double u = static_cast<double>(j) / static_cast<double>(count - 1);
             const double envelope = .5 - .5 * std::cos(2.0 * pi * u);
             const double value = gesture.amplitude * sign * envelope *
                                  (oscillations >= 1.0 ? std::sin(2.0 * pi * oscillations * u) : 1.0);
-            auto & offset = accumulated[static_cast<size_t>(index)][axis];
+            auto & offset = accumulated[static_cast<size_t>(index) - first_frame][axis];
             offset = offset.value_or(0.0) + value;
         }
     }

@@ -46,6 +46,10 @@ class Pipeline {
                                                          bool paste_back, bool source_conditioning);
     void generate(const std::shared_ptr<const PreparedSource> & source, const std::vector<float> & waveform,
                   const GenerateOptions & options, const FrameSink & emit);
+    // Complete driving audio, bounded feature/motion workspace and one RGB frame per pull.
+    void start_stream(const std::shared_ptr<const PreparedSource> & source, std::vector<float> waveform,
+                      const GenerateOptions & options);
+    std::optional<VideoFrame> next_frame();
     void reset();
 
     private:

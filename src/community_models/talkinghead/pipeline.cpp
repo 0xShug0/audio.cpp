@@ -79,6 +79,14 @@ class Pipeline::Impl {
     std::vector<size_t> blink_indices;
     std::vector<GestureOffset> gesture_motion;
     size_t window_start_frame = 0;
+    std::vector<float> stream_audio, stream_poses;
+    std::vector<Gesture> stream_gestures;
+    size_t stream_frames = 0, motion_start = 0, pose_index = 0;
+    bool streaming = false;
+    std::mt19937 noise_random, blink_random;
+    std::normal_distribution<float> noise_distribution{0.f, 1.f};
+    size_t blink_start = 0, blink_end_open = 0;
+
     using ComposedFrame = std::pair<VideoFrame, double>;
     std::mutex compositor_mutex;
     std::condition_variable compositor_ready;
@@ -281,33 +289,101 @@ class Pipeline::Impl {
             const std::vector<float> noise(noises.begin() + sampled_windows * 80 * 265,
                                            noises.begin() + (sampled_windows + 1) * 80 * 265);
             const auto prediction = lmdm->predict(noise, initial_motion, audio_window);
-            if (motion_buffer.empty()) {
-                motion_buffer = prediction;
-                smooth_motion(0, 80);
-            } else {
-                const auto previous_length = motion_buffer.size() / 265;
-                for (size_t i = 0; i < 10; ++i)
-                    for (size_t j = 0; j < 265; ++j) {
-                        const auto alpha = static_cast<float>(i) / 10;
-                        auto & value = motion_buffer[(previous_length - 10 + i) * 265 + j];
-                        value = value * (1.f - alpha) + prediction[i * 265 + j] * alpha;
-                    }
-                motion_buffer.insert(motion_buffer.end(), prediction.begin() + 10 * 265, prediction.end());
-                smooth_motion(previous_length - 10, previous_length + 1);
-            }
-            const auto index = motion_buffer.size() / 265 - 11;
-            ++sampled_windows;
-            if (condition_fix_interval > 0 && sampled_windows % static_cast<size_t>(condition_fix_interval) == 0) {
-                initial_motion = reference_motion;
-                std::copy(motion_buffer.begin() + index * 265 + condition_fix_range[0],
-                          motion_buffer.begin() + index * 265 + condition_fix_range[1],
-                          initial_motion.begin() + condition_fix_range[0]);
-            } else
-                initial_motion.assign(motion_buffer.begin() + index * 265, motion_buffer.begin() + (index + 1) * 265);
+            append_motion_window(prediction);
             window_start_frame += 70;
             conditioning_buffer.erase(conditioning_buffer.begin(),
                                       conditioning_buffer.begin() + std::min<size_t>(70, available) * 1103);
         }
+    }
+    void append_motion_window(const std::vector<float> & prediction) {
+        if (motion_buffer.empty()) {
+            motion_buffer = prediction;
+            smooth_motion(0, 80);
+        } else {
+            const auto previous_length = motion_buffer.size() / 265;
+            for (size_t i = 0; i < 10; ++i)
+                for (size_t j = 0; j < 265; ++j) {
+                    const auto alpha = static_cast<float>(i) / 10;
+                    auto & value = motion_buffer[(previous_length - 10 + i) * 265 + j];
+                    value = value * (1.f - alpha) + prediction[i * 265 + j] * alpha;
+                }
+            motion_buffer.insert(motion_buffer.end(), prediction.begin() + 10 * 265, prediction.end());
+            smooth_motion(previous_length - 10, previous_length + 1);
+        }
+        const auto index = motion_buffer.size() / 265 - 11;
+        ++sampled_windows;
+        if (condition_fix_interval > 0 && sampled_windows % static_cast<size_t>(condition_fix_interval) == 0) {
+            initial_motion = reference_motion;
+            std::copy(motion_buffer.begin() + index * 265 + condition_fix_range[0],
+                      motion_buffer.begin() + index * 265 + condition_fix_range[1],
+                      initial_motion.begin() + condition_fix_range[0]);
+        } else
+            initial_motion.assign(motion_buffer.begin() + index * 265, motion_buffer.begin() + (index + 1) * 265);
+    }
+    // Append one capacity-independent motion window. Keep raw overlap until its
+    // consumers and the final smoothing kernel no longer need it.
+    void advance_stream_motion() {
+        const size_t start = window_start_frame;
+        const size_t available = std::min<size_t>(80, stream_frames - start);
+        const auto features = audio_encoder->encode_range(stream_audio, start, available);
+        std::vector<float> audio_window(80 * 1103);
+        for (size_t i = 0; i < 80; ++i) {
+            const size_t frame = start + std::min(i, available - 1);
+            auto * output = audio_window.data() + i * 1103;
+            std::copy_n(features.data() + std::min(i, available - 1) * 1024, 1024, output);
+            std::copy_n(emotion_conditioning.data() + (frame % (emotion_conditioning.size() / 8)) * 8, 8, output + 1024);
+            for (size_t eye = 0; eye < 2; ++eye) {
+                const auto & values = eye ? eye_ball_conditioning : eye_open_conditioning;
+                const size_t dimensions = eye ? 6 : 2, count = values.size() / dimensions;
+                const size_t phase = frame / count;
+                const size_t index = use_first_eye_frame ? 0 : phase % 2 ? count - 1 - frame % count : frame % count;
+                std::copy_n(values.data() + index * dimensions, dimensions, output + (eye ? 1034 : 1032));
+            }
+            std::copy_n(shape_conditioning.data(), 63, output + 1040);
+        }
+        std::vector<float> noise(80 * 265);
+        for (auto & value : noise) value = noise_distribution(noise_random);
+        const auto prediction = lmdm->predict(noise, initial_motion, audio_window);
+        append_motion_window(prediction);
+        window_start_frame += 70;
+    }
+    void prepare_stream_poses() {
+        const size_t half = static_cast<size_t>(io::json::require_i64(assets->config, "smoothing_window") / 2);
+        size_t committed = 0;
+        while (committed <= rendered) {
+            advance_stream_motion();
+            const bool final = window_start_frame >= stream_frames;
+            const size_t end = std::min(stream_frames, motion_start + motion_buffer.size() / 265);
+            committed = final ? stream_frames : window_start_frame - half;
+            if (final) motion_buffer.resize((end - motion_start) * 265);
+        }
+        const size_t count = committed - rendered;
+        stream_poses.resize(count * 265);
+        for (size_t frame = rendered; frame < committed; ++frame) {
+            auto * destination = stream_poses.data() + (frame - rendered) * 265;
+            std::copy_n(motion_buffer.data() + (frame - motion_start) * 265, 265, destination);
+            const size_t first = frame > half ? frame - half : 0;
+            const size_t end = std::min(stream_frames, frame + half + 1);
+            for (size_t feature = 0; feature < 202; ++feature) {
+                float sum = 0;
+                for (size_t i = first; i < end; ++i) sum += motion_buffer[(i - motion_start) * 265 + feature];
+                destination[feature] = sum / static_cast<float>(end - first);
+            }
+        }
+        // Both next-window smoothing and final smoothing need preceding rows.
+        const size_t keep = committed > half ? committed - half : 0;
+        motion_buffer.erase(motion_buffer.begin(), motion_buffer.begin() + (keep - motion_start) * 265);
+        motion_start = keep;
+        pose_index = 0;
+        gesture_motion = gesture_offsets(stream_gestures, count, rendered);
+    }
+    size_t stream_blink() {
+        if (blink_delta.empty()) return 0;
+        const size_t count = blink_delta.size() / 63;
+        while (rendered >= blink_start + count)
+            blink_start += count + std::uniform_int_distribution<size_t>(60, 100)(blink_random);
+        return stream_frames > blink_end_open && blink_start < stream_frames - blink_end_open &&
+               rendered >= blink_start ? rendered - blink_start : 0;
     }
     void render(const std::vector<float> & poses, const FrameSink & emit, size_t total_frames) {
         const size_t frames = poses.size() / 265;
@@ -365,7 +441,7 @@ class Pipeline::Impl {
                         if (lip || (eye && drive_eyes && blink_delta.empty()))
                             mixed[4][i] = mix(4, i, true);
                         else if (eye && drive_eyes) {
-                            const size_t blink = blink_indices.at(rendered % blink_indices.size());
+                            const size_t blink = streaming ? stream_blink() : blink_indices.at(rendered % blink_indices.size());
                             mixed[4][i] = current_source[4][i] + blink_delta[blink * 63 + i];
                         }
                     }
@@ -378,7 +454,7 @@ class Pipeline::Impl {
                 } else if (prepared_source->video) {
                     for (size_t axis = 0; axis < 3; ++axis) mixed[axis] = current_source[axis];
                 }
-                const auto & offset = gesture_motion.empty() ? GestureOffset{} : gesture_motion.at(rendered);
+                const auto & offset = gesture_motion.empty() ? GestureOffset{} : gesture_motion.at(streaming ? pose_index : rendered);
                 mixed[0] = {head_pose_degrees(mixed[0]) +
                     offset[0].value_or(io::json::require_f32(assets->config, "delta_pitch"))};
                 for (size_t axis = 1; axis < 3; ++axis)
@@ -504,7 +580,46 @@ void Pipeline::generate(const std::shared_ptr<const PreparedSource> & source, co
     debug::timing_log_scalar("talkinghead.render_ms", debug::elapsed_ms(render_start));
     debug::timing_log_scalar("talkinghead.pipeline.wall_ms", debug::elapsed_ms(start));
 }
+
+void Pipeline::start_stream(const std::shared_ptr<const PreparedSource> & source, std::vector<float> waveform,
+                            const GenerateOptions & options) {
+    if (waveform.empty()) throw std::invalid_argument("TalkingHead requires nonempty driving audio");
+    reset();
+    impl_->initialize(source, options);
+    impl_->stream_frames = (waveform.size() + 639) / 640;
+    impl_->stream_gestures = options.automatic_gestures ? auto_gestures(waveform, options.seed) : options.gestures;
+    impl_->stream_audio = std::move(waveform);
+    impl_->noise_random.seed(static_cast<uint32_t>(options.seed));
+    impl_->noise_distribution.reset();
+    impl_->blink_random.seed(static_cast<uint32_t>(options.seed));
+    const size_t blink_frames = impl_->blink_delta.size() / 63;
+    impl_->blink_end_open = std::max(std::uniform_int_distribution<size_t>(60, 100)(impl_->blink_random), blink_frames);
+    impl_->blink_start = std::uniform_int_distribution<size_t>(60, 100)(impl_->blink_random);
+    impl_->motion_start = impl_->pose_index = 0;
+    impl_->streaming = true;
+}
+std::optional<VideoFrame> Pipeline::next_frame() {
+    if (!impl_->streaming) throw std::logic_error("TalkingHead stream has not started");
+    try {
+        if (impl_->rendered == impl_->stream_frames) return std::nullopt;
+        if (impl_->pose_index == impl_->stream_poses.size() / 265) impl_->prepare_stream_poses();
+        const auto first = impl_->stream_poses.begin() + impl_->pose_index * 265;
+        std::vector<float> pose(first, first + 265);
+        std::optional<VideoFrame> output;
+        impl_->render(pose, [&](VideoFrame frame) { output = std::move(frame); }, impl_->stream_frames);
+        ++impl_->pose_index;
+        return output;
+    } catch (...) {
+        reset();
+        throw;
+    }
+}
+
 void Pipeline::reset() {
+    impl_->streaming = false;
+    impl_->stream_audio = std::vector<float>{};
+    impl_->stream_poses.clear();
+    impl_->stream_gestures.clear();
     impl_->prepared_source.reset();
     impl_->first_driving.reset();
     impl_->fade_destination.reset();

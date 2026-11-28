@@ -19,6 +19,17 @@ audiocpp_cli --family talkinghead --task gen --backend cuda \
   --out-dir output --log
 ```
 
+For long driving audio, add `--mode streaming`. The complete audio is supplied
+upfront, but video frames are delivered one at a time through the framework's
+streaming event API. Audio features use fixed-size contextual windows; motion
+keeps its overlapping state and releases consumed rows. Generated RGB frames
+are not accumulated in the session. This removes the duration-dependent neural
+workspace and output-frame storage of offline mode without restarting motion at
+chunk boundaries. The input audio, source-video frames and optional automatic
+gesture analysis still use host memory proportional to their input lengths.
+This is streaming **output**, not live audio input, and has no fixed output-duration
+cap. Consumers must encode or discard each frame rather than retain every event.
+
 The result contains 25-fps RGB video artifacts. The CLI writes raw RGB24 frames
 as `talkinghead_video_000000.rgb`, etc., and logs the output dimensions. The C++
 session and HTTP response include width, height and frame-rate metadata.
