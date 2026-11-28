@@ -36,39 +36,10 @@ TensorValue linear(core::ModuleBuildContext & ctx, const TensorValue & x, const 
     return modules::LinearModule({in, out, w.bias.has_value()}).build(ctx, x, w);
 }
 
-TensorValue scale(core::ModuleBuildContext & ctx, const TensorValue & x, float s) {
-    return core::wrap_tensor(ggml_scale(ctx.ggml, contiguous(ctx, x.tensor), s), x.shape, GGML_TYPE_F32);
-}
-
-TensorValue add(core::ModuleBuildContext & ctx, const TensorValue & a, const TensorValue & b) {
-    return core::wrap_tensor(ggml_add(ctx.ggml, a.tensor, b.tensor), a.shape, GGML_TYPE_F32);
-}
-
-TensorValue mul(core::ModuleBuildContext & ctx, const TensorValue & a, const TensorValue & b) {
-    return core::wrap_tensor(ggml_mul(ctx.ggml, a.tensor, b.tensor), a.shape, GGML_TYPE_F32);
-}
-
-TensorValue sigmoid(core::ModuleBuildContext & ctx, const TensorValue & x) {
-    return core::wrap_tensor(ggml_sigmoid(ctx.ggml, contiguous(ctx, x.tensor)), x.shape, GGML_TYPE_F32);
-}
-
-TensorValue silu(core::ModuleBuildContext & ctx, const TensorValue & x) {
-    return core::wrap_tensor(ggml_silu(ctx.ggml, contiguous(ctx, x.tensor)), x.shape, GGML_TYPE_F32);
-}
-
-// RMSNormTorch: x * rsqrt(mean(x^2) + eps) * weight.
-TensorValue rms_norm(core::ModuleBuildContext & ctx, const TensorValue & x, const modules::NormWeights & w, float eps) {
-    auto * y = ggml_rms_norm(ctx.ggml, contiguous(ctx, x.tensor), eps);
-    if (w.weight) {
-        y = ggml_mul(ctx.ggml, y, w.weight->tensor);
-    }
-    return core::wrap_tensor(y, x.shape, GGML_TYPE_F32);
-}
-
 TensorValue feed_forward(core::ModuleBuildContext & ctx, const TensorValue & x, const modules::LinearWeights & in,
     const modules::LinearWeights & out, int64_t dim, int64_t hidden) {
     auto y = linear(ctx, x, in, dim, hidden);
-    y = silu(ctx, y);
+    y = modules::SiluModule().build(ctx, y);
     return linear(ctx, y, out, hidden, dim);
 }
 
@@ -93,18 +64,20 @@ TensorValue build_layer(core::ModuleBuildContext & ctx, const TensorValue & x0, 
     const int64_t hidden = d * c.feedforward_multiple;
     const int64_t n = lc.frames;
 
-    auto x = add(ctx, x0, feed_forward(ctx, x0, w.ff1_in, w.ff1_out, d, hidden));
+    const RMSNormModule norm({d, 1e-6f, true, false});
+    auto x = AddModule().build(ctx, x0, feed_forward(ctx, x0, w.ff1_in, w.ff1_out, d, hidden));
 
     // Attention: queries and keys come from the layer input, values and gates from the feed-forward output.
-    auto qk = linear(ctx, rms_norm(ctx, x0, w.attention_norm, 1e-6f), w.qk, d, 2 * heads * qd);
+    auto qk = linear(ctx, norm.build(ctx, x0, w.attention_norm), w.qk, d, 2 * heads * qd);
     auto q = core::reshape_tensor(ctx, columns(ctx, qk, 0, heads * qd), TensorShape::from_dims({1, n, heads, qd}));
     auto k = core::reshape_tensor(ctx, columns(ctx, qk, heads * qd, heads * qd), TensorShape::from_dims({1, n, heads, qd}));
     const RoPEModule rope({qd, GGML_ROPE_TYPE_NORMAL, rope_theta});
     q = rope.build(ctx, q, lc.positions);
     k = rope.build(ctx, k, lc.positions);
     auto vg = linear(ctx, x, w.vg, d, 3 * heads * vd);
-    auto v = mul(ctx, columns(ctx, vg, 0, heads * vd), sigmoid(ctx, columns(ctx, vg, heads * vd, heads * vd)));
-    const auto gate_out = sigmoid(ctx, columns(ctx, vg, 2 * heads * vd, heads * vd));
+    auto v = MulModule().build(ctx, columns(ctx, vg, 0, heads * vd),
+        SigmoidModule().build(ctx, columns(ctx, vg, heads * vd, heads * vd)));
+    const auto gate_out = SigmoidModule().build(ctx, columns(ctx, vg, 2 * heads * vd, heads * vd));
     v = core::reshape_tensor(ctx, v, TensorShape::from_dims({1, n, heads, vd}));
     if (lc.valid_frames < n) {
         k = first_frames_4d(ctx, k, lc.valid_frames);
@@ -115,34 +88,34 @@ TensorValue build_layer(core::ModuleBuildContext & ctx, const TensorValue & x0, 
     v = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
     auto a = ScaledDotProductAttentionModule({qd, ScaledDotProductAttentionLowering::Flash}).build(ctx, q, k, v);
     a = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, a), TensorShape::from_dims({1, n, heads * vd}));
-    a = linear(ctx, mul(ctx, a, gate_out), w.attention_out, heads * vd, d);
-    x = add(ctx, x, a);
+    a = linear(ctx, MulModule().build(ctx, a, gate_out), w.attention_out, heads * vd, d);
+    x = AddModule().build(ctx, x, a);
 
     if (w.has_conv) {
         auto ug = linear(ctx, x, w.conv_in, d, 2 * d);
         auto u = columns(ctx, ug, 0, d);
-        const auto gate = sigmoid(ctx, columns(ctx, ug, d, d));
+        const auto gate = SigmoidModule().build(ctx, columns(ctx, ug, d, d));
         if (lc.valid != nullptr) {
-            u = mul(ctx, u, *lc.valid);
+            u = MulModule(true).build(ctx, u, *lc.valid);
         }
         // Full-context weighted mean over the valid frames (the padded frame is zero).
         auto * ut = ggml_cont(ctx.ggml, ggml_transpose(ctx.ggml, ggml_reshape_2d(ctx.ggml, u.tensor, d, n)));
-        auto * mean = ggml_scale(ctx.ggml, ggml_sum_rows(ctx.ggml, ut), 1.0f / static_cast<float>(lc.valid_frames));
-        mean = ggml_mul(ctx.ggml, ggml_reshape_1d(ctx.ggml, mean, d), w.mean_weights.tensor);
+        auto mean = wrap(ggml_reshape_1d(ctx.ggml, ggml_sum_rows(ctx.ggml, ut), d), {d});
+        mean = ScaleBiasModule({1.0f / static_cast<float>(lc.valid_frames), 0.0f}).build(ctx, mean);
+        mean = MulModule().build(ctx, mean, w.mean_weights);
         auto y = TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, u);
         y = DepthwiseConv1dModule({d, c.conv_kernel, 1, static_cast<int>((c.conv_kernel - 1) / 2), 1, true})
             .build(ctx, y, w.depthwise);
         y = TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, y);
         y = core::ensure_backend_addressable_layout(ctx, y);
-        y = core::wrap_tensor(ggml_add(ctx.ggml, y.tensor, mean), y.shape, GGML_TYPE_F32);
-        y = silu(ctx, mul(ctx, y, gate));
-        x = add(ctx, x, linear(ctx, y, w.conv_out, d, d));
-        x = add(ctx, x, feed_forward(ctx, x, w.ff2_in, w.ff2_out, d, hidden));
+        y = AddModule(false, true).build(ctx, y, mean);
+        y = SiluModule().build(ctx, MulModule().build(ctx, y, gate));
+        x = AddModule().build(ctx, x, linear(ctx, y, w.conv_out, d, d));
+        x = AddModule().build(ctx, x, feed_forward(ctx, x, w.ff2_in, w.ff2_out, d, hidden));
     }
     // norm(residual + 0.25 * (x - residual))
-    auto * delta = ggml_scale(ctx.ggml, ggml_sub(ctx.ggml, x.tensor, x0.tensor), 0.25f);
-    return rms_norm(ctx, core::wrap_tensor(ggml_add(ctx.ggml, x0.tensor, delta), x0.shape, GGML_TYPE_F32),
-        w.output_norm, 1e-6f);
+    const auto delta = core::wrap_tensor(ggml_sub(ctx.ggml, x.tensor, x0.tensor), x0.shape, GGML_TYPE_F32);
+    return norm.build(ctx, AddModule().build(ctx, x0, ScaleBiasModule({0.25f, 0.0f}).build(ctx, delta)), w.output_norm);
 }
 
 TensorValue conv2d(core::ModuleBuildContext & ctx, const TensorValue & x, const modules::Conv2dWeights & w,
@@ -198,9 +171,10 @@ core::TensorValue build_zapformer_encoder(
     x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
         TensorShape::from_dims({1, 1, mel_frames, mels}));
     x = Pad2dModule({1, 1, 2, 0}).build(ctx, x);  // mel +-1, two causal frames on the left
-    x = silu(ctx, conv2d(ctx, x, weights.conv1, 1, c1, 3, 1, 0, 0));
-    x = silu(ctx, conv2d(ctx, x, weights.conv2, c1, c2, 3, 2, 1, 0));
-    x = silu(ctx, conv2d(ctx, x, weights.conv3, c2, c3, 3, 2, 1, 0));
+    const SiluModule silu{};
+    x = silu.build(ctx, conv2d(ctx, x, weights.conv1, 1, c1, 3, 1, 0, 0));
+    x = silu.build(ctx, conv2d(ctx, x, weights.conv2, c1, c2, 3, 2, 1, 0));
+    x = silu.build(ctx, conv2d(ctx, x, weights.conv3, c2, c3, 3, 2, 1, 0));
     {
         auto y = Pad2dModule({1, 1, 2, 0}).build(ctx, x);
         DepthwiseConv2dConfig dw;
@@ -209,9 +183,9 @@ core::TensorValue build_zapformer_encoder(
         dw.kernel_width = 3;
         dw.use_bias = true;
         y = DepthwiseConv2dModule(dw).build(ctx, y, weights.convnext_depthwise);
-        y = silu(ctx, conv2d(ctx, y, weights.convnext_pointwise1, c3, 3 * c3, 1, 1, 0, 0));
+        y = silu.build(ctx, conv2d(ctx, y, weights.convnext_pointwise1, c3, 3 * c3, 1, 1, 0, 0));
         y = conv2d(ctx, y, weights.convnext_pointwise2, 3 * c3, c3, 1, 1, 0, 0);
-        x = add(ctx, x, y);
+        x = AddModule().build(ctx, x, y);
     }
     const int64_t frames = x.shape.dims[2];
     const int64_t bins = x.shape.dims[3];
@@ -237,14 +211,15 @@ core::TensorValue build_zapformer_encoder(
         const int64_t ds = c.downsampling;
         const int64_t n = padded / ds;
         if (ds > 1 && has_padding) {
-            x = mul(ctx, x, inputs.valid);
+            x = MulModule(true).build(ctx, x, inputs.valid);
         }
         x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
             TensorShape::from_dims({1, n, embed * ds}));
         const auto input = x;
-        auto h = scale(ctx, linear(ctx, x, w.proj, embed * ds, c.dim), w.proj_scale);
-        auto bypass = scale(ctx, h, w.residual_scales.at(0));
-        x = scale(ctx, h, w.input_scale);
+        const ScaleBiasModule proj_scale({w.proj_scale, 0.0f});
+        const auto h = proj_scale.build(ctx, linear(ctx, x, w.proj, embed * ds, c.dim));
+        auto bypass = ScaleBiasModule({w.residual_scales.at(0), 0.0f}).build(ctx, h);
+        x = ScaleBiasModule({w.input_scale, 0.0f}).build(ctx, h);
         LayerContext lc;
         lc.frames = n;
         // valid[::ds]: with ds > 1 every kept frame is real, because the padding is shorter than ds.
@@ -254,17 +229,16 @@ core::TensorValue build_zapformer_encoder(
         lc.valid = ds == 1 && has_padding ? &inputs.valid : nullptr;
         for (size_t i = 0; i < w.layers.size(); ++i) {
             x = build_layer(ctx, x, lc, c, w.layers[i], config.rope_theta);
-            bypass = add(ctx, bypass, scale(ctx, x, w.residual_scales.at(i + 1)));
+            bypass = AddModule().build(ctx, bypass, ScaleBiasModule({w.residual_scales.at(i + 1), 0.0f}).build(ctx, x));
         }
-        x = add(ctx, input, scale(ctx, linear(ctx, bypass, w.proj_t, c.dim, embed * ds), w.proj_scale));
+        x = AddModule().build(ctx, input, proj_scale.build(ctx, linear(ctx, bypass, w.proj_t, c.dim, embed * ds)));
         x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
             TensorShape::from_dims({1, padded, embed}));
     }
     // RmsNorm without weight: x * scale / sqrt(mean(x^2) + eps^2).
-    auto * y = ggml_scale(ctx.ggml, ggml_rms_norm(ctx.ggml, contiguous(ctx, x.tensor), weights.out_eps * weights.out_eps),
-        weights.out_scale);
+    x = RMSNormModule({embed, weights.out_eps * weights.out_eps, false, false}).build(ctx, x, {});
     // The even padding stays: callers read only the first zapformer_encoder_frames() frames.
-    return wrap(y, {1, padded, embed});
+    return ScaleBiasModule({weights.out_scale, 0.0f}).build(ctx, x);
 }
 
 }  // namespace engine::models::gigaam_asr
