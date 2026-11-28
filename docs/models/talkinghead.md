@@ -101,14 +101,17 @@ full package uses the larger decoder and a full-resolution distilled warp.
 Renderer variants are selected by the package configuration, not by changing
 backend behavior globally. Learned graphs and weights are session-owned.
 
-For the existing cuDNN renderer on CUDA, use the F16 package and add:
+CUDA automatically uses the cuDNN renderer when the build enables both
+`GGML_CUDA_CUDNN_CONV2D` and `GGML_CUDA_CUDNN_CONV3D`. This selects F16
+renderer weights and activations. To explicitly require it, use:
 
 ```bash
 --session-option 'talkinghead.exec_plan={"renderer":{"impl":"cudnn"}}'
 ```
 
 This explicitly requires cuDNN; it does not silently fall back. CPU and Vulkan
-use the default GGML renderer. On an RTX 5090, one 8.52-second request through
+use the GGML renderer. Explicit `renderer.impl=ggml` overrides automatic cuDNN
+selection. On an RTX 5090, one 8.52-second request through
 the CUDA F16/cuDNN server took 2.30 seconds cold and 1.80 seconds warm, with
 1,348 MiB sampled peak process VRAM. The same F16 clip took 5.33 seconds on
 Vulkan. A shorter 2-second CPU check took 73.73 seconds on a Ryzen 7900X with

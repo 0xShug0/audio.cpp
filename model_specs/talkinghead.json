@@ -29,7 +29,7 @@
         "type": "string",
         "default": "{}",
         "required": false,
-        "description": "JSON execution plan. renderer.impl is ggml (default) or cudnn (CUDA only). cudnn uses F16 renderer weights/activations, matching official CUDA autocast. Audio and motion students remain F32. No artifacts or params are used."
+        "description": "JSON execution plan. renderer.impl is ggml or cudnn (CUDA only). CUDA defaults to cudnn when both cuDNN Conv2D and Conv3D are compiled in; otherwise ggml. cudnn uses F16 renderer weights/activations, matching official CUDA autocast. Audio and motion students remain F32. No artifacts or params are used."
       }
     ],
     "request": [

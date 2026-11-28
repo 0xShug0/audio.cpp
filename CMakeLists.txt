@@ -1760,6 +1760,10 @@ audiocpp_add_model(talkinghead
     LOADERS engine::community_models::talkinghead::make_talkinghead_loader
 )
 
+if (TARGET engine_model_talkinghead AND ENGINE_ENABLE_CUDA AND GGML_CUDA_CUDNN_CONV2D AND GGML_CUDA_CUDNN_CONV3D)
+    target_compile_definitions(engine_model_talkinghead PRIVATE ENGINE_TALKINGHEAD_CUDNN=1)
+endif()
+
 audiocpp_add_model(foundation_1
     SOURCES src/models/foundation_1/assets.cpp src/models/foundation_1/pipeline.cpp src/models/foundation_1/session.cpp
     INCLUDES engine/models/foundation_1/pipeline.h

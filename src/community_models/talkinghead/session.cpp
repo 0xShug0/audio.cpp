@@ -14,10 +14,14 @@
 namespace engine::community_models::talkinghead {
 namespace {
 modules::LivePortraitRuntimeConfig renderer_config(const runtime::SessionOptions & options, const io::json::Value & model) {
+    const char * default_renderer = "ggml";
+#ifdef ENGINE_TALKINGHEAD_CUDNN
+    if (options.backend.type == core::BackendType::Cuda) default_renderer = "cudnn";
+#endif
     const auto plan = runtime::parse_exec_plan(
         options.options, "talkinghead.exec_plan",
         {{"renderer",
-          "ggml",
+          default_renderer,
           {{"ggml", {options.backend.type}, {}, {}, {}}, {"cudnn", {core::BackendType::Cuda}, {}, {}, {}}}}});
     const auto & renderer = plan.at("renderer");
     modules::LivePortraitRuntimeConfig config;
