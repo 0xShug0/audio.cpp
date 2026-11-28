@@ -1,7 +1,7 @@
 # TalkingHead
 
 > [!WARNING]
-> If SOXR is unavailable, a built-in resampler is used. Output may differ from the SOXR path.
+> Offline resampling falls back to a built-in resampler if SOXR is unavailable. Live resampling requires SOXR; native mono/stereo 16 kHz input does not.
 
 [Ampixa TalkingHead](https://github.com/Ampixa/talkinghead) is a distilled Ditto
 pipeline that animates a portrait from speech. The audio encoder and motion
@@ -19,16 +19,35 @@ audiocpp_cli --family talkinghead --task gen --backend cuda \
   --out-dir output --log
 ```
 
-For long driving audio, add `--mode streaming`. The complete audio is supplied
-upfront, but video frames are delivered one at a time through the framework's
-streaming event API. Audio features use fixed-size contextual windows; motion
-keeps its overlapping state and releases consumed rows. Generated RGB frames
-are not accumulated in the session. This removes the duration-dependent neural
-workspace and output-frame storage of offline mode without restarting motion at
-chunk boundaries. The input audio, source-video frames and optional automatic
-gesture analysis still use host memory proportional to their input lengths.
-This is streaming **output**, not live audio input, and has no fixed output-duration
-cap. Consumers must encode or discard each frame rather than retain every event.
+For long driving audio, add `--mode streaming`. The framework feeds the input
+as audio chunks and receives RGB frames while input is still arriving. The model
+retains only contextual audio, overlapping motion and an end-of-clip tail rather
+than the entire recording or generated video. Native 16 kHz samples pass through;
+other rates use the framework's stateful SOXR resampler, flushed once at EOF.
+The sample rate and channel count must stay fixed within one stream.
+
+The first motion window needs about 3.9 seconds of audio, including encoder
+lookahead. A short recording is flushed when input ends. The retained tail keeps
+blinks and expression fades consistent with complete-audio generation; a long
+`fade_out_duration_sec` increases buffering. `gestures=auto` needs whole-recording
+statistics and is supported in offline mode only. Scripted gestures are supported
+with live input. Source-video frames remain cached, and clients that retain every
+output frame will still consume memory proportional to output duration.
+
+The CLI demonstrates chunked processing of a file. For a live producer, use the
+existing C++ streaming interface; the request at stream start contains the portrait
+and controls, not the future audio:
+
+```cpp
+stream->set_stream_event_sink([](const runtime::StreamEvent & event) {
+    // Consume or encode event.output_artifacts here, without retaining the full video.
+});
+stream->start_stream(request);
+while (auto chunk = source.read()) {
+    stream->process_audio_chunk(*chunk); // Interleaved float audio; e.g. 100 ms chunks.
+}
+stream->finish_stream(); // Flush resampler, final motion window and retained frames.
+```
 
 The result contains 25-fps RGB video artifacts. The CLI writes raw RGB24 frames
 as `talkinghead_video_000000.rgb`, etc., and logs the output dimensions. The C++
@@ -59,7 +78,7 @@ command, not by launching a process from the model runtime.
 | `seed` | 1 | Motion noise seed. The native framework RNG is deterministic within a backend, but differs from upstream NumPy's RNG. |
 | `emotion` | checkpoint | `angry`, `disgust`, `fear`, `happy`, `neutral`, `sad`, `surprise` or `contempt`. |
 | `head_motion` | 1 for images, 0 for videos | Pose strength relative to the source. |
-| `gestures` | unset | `auto` for prosody gestures, or a JSON list with `t`, `type`, optional `dur` and `amp` fields. |
+| `gestures` | unset | `auto` for offline prosody gestures, or a JSON list with `t`, `type`, optional `dur` and `amp` fields. |
 | `conditioning` | `checkpoint` | Released conditioning template, or `source` for the portrait's shape and eye attributes. |
 | `relative_motion` | true | Apply driving motion relative to its first frame. |
 | `drive_eyes` | true for images, false for videos | Animate blinks and gaze. |

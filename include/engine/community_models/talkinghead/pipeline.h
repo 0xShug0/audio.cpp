@@ -50,6 +50,10 @@ class Pipeline {
     void start_stream(const std::shared_ptr<const PreparedSource> & source, std::vector<float> waveform,
                       const GenerateOptions & options);
     std::optional<VideoFrame> next_frame();
+    // Live mono 16-kHz chunks. Frames are emitted as context becomes available;
+    // final=true flushes the actual last partial window and the retained tail.
+    void start_audio_stream(const std::shared_ptr<const PreparedSource> & source, const GenerateOptions & options);
+    void push_audio(const std::vector<float> & samples, bool final, const FrameSink & emit);
     void reset();
 
     private:

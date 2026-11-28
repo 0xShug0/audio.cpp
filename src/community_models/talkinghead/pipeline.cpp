@@ -68,7 +68,7 @@ class Pipeline::Impl {
     std::unique_ptr<LmdmRuntime> lmdm;
     GenerateOptions options;
     size_t rendered = 0;
-    std::vector<float> audio_buffer, conditioning_buffer, motion_buffer, initial_motion;
+    std::vector<float> conditioning_buffer, motion_buffer, initial_motion;
     std::vector<float> emotion_conditioning, shape_conditioning, eye_open_conditioning, eye_ball_conditioning,
         reference_motion;
     int condition_fix_interval = 0;
@@ -83,6 +83,8 @@ class Pipeline::Impl {
     std::vector<Gesture> stream_gestures;
     size_t stream_frames = 0, motion_start = 0, pose_index = 0;
     bool streaming = false;
+    bool live_audio = false, audio_final = true;
+    size_t received_samples = 0, audio_first_frame = 0;
     std::mt19937 noise_random, blink_random;
     std::normal_distribution<float> noise_distribution{0.f, 1.f};
     size_t blink_start = 0, blink_end_open = 0;
@@ -170,6 +172,18 @@ class Pipeline::Impl {
         clip_bounds = assets->lmdm->require_f32("conditioning.clip_bounds");
         prepare_motion();
     }
+    void initialize_stream(const std::shared_ptr<const PreparedSource> & source, const GenerateOptions & request) {
+        initialize(source, request);
+        stream_gestures = request.gestures;
+        noise_random.seed(static_cast<uint32_t>(request.seed));
+        noise_distribution.reset();
+        blink_random.seed(static_cast<uint32_t>(request.seed));
+        const size_t blink_frames = blink_delta.size() / 63;
+        blink_end_open = std::max(std::uniform_int_distribution<size_t>(60, 100)(blink_random), blink_frames);
+        blink_start = std::uniform_int_distribution<size_t>(60, 100)(blink_random);
+        motion_start = pose_index = 0;
+        streaming = true;
+    }
     void prepare_motion() {
         if (!audio_encoder) {
             HubertStudentConfig c;
@@ -221,7 +235,6 @@ class Pipeline::Impl {
         const auto blink_frames = assets->config.require("blink_frames").as_i64();
         blink_delta = blink_frames ? assets->lmdm->require_f32("conditioning.eye_delta", {blink_frames, 63})
                                    : std::vector<float>{};
-        audio_buffer.clear();
         conditioning_buffer.clear();
         motion_buffer.clear();
         window_start_frame = 0;
@@ -260,14 +273,14 @@ class Pipeline::Impl {
             }
         }
     }
-    void process_audio(size_t target_frames) {
-        auto padded_audio = audio_buffer;
-        padded_audio.resize((std::max)(padded_audio.size(), target_frames * 640 + 400), 0.f);
-        const auto features = audio_encoder->encode(padded_audio, static_cast<int64_t>(target_frames));
-        conditioning_buffer.resize(target_frames * 1103);
-        for (size_t frame = 0; frame < target_frames; ++frame) {
-            auto * output = conditioning_buffer.data() + frame * 1103;
-            std::copy_n(features.data() + frame * 1024, 1024, output);
+    void build_conditioning(const std::vector<float> & features, size_t first_frame,
+                            size_t output_frames, std::vector<float> & destination) const {
+        destination.resize(output_frames * 1103);
+        for (size_t i = 0; i < output_frames; ++i) {
+            const size_t feature = std::min(i, features.size() / 1024 - 1);
+            const size_t frame = first_frame + feature;
+            auto * output = destination.data() + i * 1103;
+            std::copy_n(features.data() + feature * 1024, 1024, output);
             std::copy_n(emotion_conditioning.data() + (frame % (emotion_conditioning.size() / 8)) * 8, 8, output + 1024);
             for (int eye = 0; eye < 2; ++eye) {
                 const auto & values = eye ? eye_ball_conditioning : eye_open_conditioning;
@@ -278,6 +291,12 @@ class Pipeline::Impl {
             }
             std::copy_n(shape_conditioning.data(), 63, output + 1040);
         }
+    }
+    void process_audio(const std::vector<float> & waveform, size_t target_frames) {
+        auto padded_audio = waveform;
+        padded_audio.resize((std::max)(padded_audio.size(), target_frames * 640 + 400), 0.f);
+        const auto features = audio_encoder->encode(padded_audio, static_cast<int64_t>(target_frames));
+        build_conditioning(features, 0, target_frames, conditioning_buffer);
         const size_t windows = (target_frames + 69) / 70;
         const auto noises = sampling::generate_normal_noise(windows * 80 * 265, static_cast<uint32_t>(options.seed));
         std::vector<float> audio_window(80 * 1103);
@@ -324,35 +343,25 @@ class Pipeline::Impl {
     // consumers and the final smoothing kernel no longer need it.
     void advance_stream_motion() {
         const size_t start = window_start_frame;
-        const size_t available = std::min<size_t>(80, stream_frames - start);
-        const auto features = audio_encoder->encode_range(stream_audio, start, available);
-        std::vector<float> audio_window(80 * 1103);
-        for (size_t i = 0; i < 80; ++i) {
-            const size_t frame = start + std::min(i, available - 1);
-            auto * output = audio_window.data() + i * 1103;
-            std::copy_n(features.data() + std::min(i, available - 1) * 1024, 1024, output);
-            std::copy_n(emotion_conditioning.data() + (frame % (emotion_conditioning.size() / 8)) * 8, 8, output + 1024);
-            for (size_t eye = 0; eye < 2; ++eye) {
-                const auto & values = eye ? eye_ball_conditioning : eye_open_conditioning;
-                const size_t dimensions = eye ? 6 : 2, count = values.size() / dimensions;
-                const size_t phase = frame / count;
-                const size_t index = use_first_eye_frame ? 0 : phase % 2 ? count - 1 - frame % count : frame % count;
-                std::copy_n(values.data() + index * dimensions, dimensions, output + (eye ? 1034 : 1032));
-            }
-            std::copy_n(shape_conditioning.data(), 63, output + 1040);
-        }
+        const size_t available = audio_final ? std::min<size_t>(80, stream_frames - start) : 80;
+        const auto features = audio_encoder->encode_range(stream_audio, start, available, audio_first_frame);
+        std::vector<float> audio_window;
+        build_conditioning(features, start, 80, audio_window);
         std::vector<float> noise(80 * 265);
         for (auto & value : noise) value = noise_distribution(noise_random);
         const auto prediction = lmdm->predict(noise, initial_motion, audio_window);
         append_motion_window(prediction);
         window_start_frame += 70;
     }
-    void prepare_stream_poses() {
+    bool prepare_stream_poses() {
         const size_t half = static_cast<size_t>(io::json::require_i64(assets->config, "smoothing_window") / 2);
         size_t committed = 0;
         while (committed <= rendered) {
+            if (!audio_final && received_samples <
+                (window_start_frame + 80 + audio_encoder->context_frames().second) * 640 + 400)
+                return false;
             advance_stream_motion();
-            const bool final = window_start_frame >= stream_frames;
+            const bool final = audio_final && window_start_frame >= stream_frames;
             const size_t end = std::min(stream_frames, motion_start + motion_buffer.size() / 265);
             committed = final ? stream_frames : window_start_frame - half;
             if (final) motion_buffer.resize((end - motion_start) * 265);
@@ -363,7 +372,8 @@ class Pipeline::Impl {
             auto * destination = stream_poses.data() + (frame - rendered) * 265;
             std::copy_n(motion_buffer.data() + (frame - motion_start) * 265, 265, destination);
             const size_t first = frame > half ? frame - half : 0;
-            const size_t end = std::min(stream_frames, frame + half + 1);
+            const size_t known_end = audio_final ? stream_frames : motion_start + motion_buffer.size() / 265;
+            const size_t end = std::min(known_end, frame + half + 1);
             for (size_t feature = 0; feature < 202; ++feature) {
                 float sum = 0;
                 for (size_t i = first; i < end; ++i) sum += motion_buffer[(i - motion_start) * 265 + feature];
@@ -376,14 +386,22 @@ class Pipeline::Impl {
         motion_start = keep;
         pose_index = 0;
         gesture_motion = gesture_offsets(stream_gestures, count, rendered);
+        if (live_audio && !audio_final) {
+            const size_t past = audio_encoder->context_frames().first;
+            const size_t next_first = window_start_frame > past ? window_start_frame - past : 0;
+            stream_audio.erase(stream_audio.begin(), stream_audio.begin() + (next_first - audio_first_frame) * 640);
+            audio_first_frame = next_first;
+        }
+        return true;
     }
     size_t stream_blink() {
         if (blink_delta.empty()) return 0;
         const size_t count = blink_delta.size() / 63;
         while (rendered >= blink_start + count)
             blink_start += count + std::uniform_int_distribution<size_t>(60, 100)(blink_random);
-        return stream_frames > blink_end_open && blink_start < stream_frames - blink_end_open &&
-               rendered >= blink_start ? rendered - blink_start : 0;
+        const bool eligible = !audio_final || (stream_frames > blink_end_open &&
+                                               blink_start < stream_frames - blink_end_open);
+        return eligible && rendered >= blink_start ? rendered - blink_start : 0;
     }
     void render(const std::vector<float> & poses, const FrameSink & emit, size_t total_frames) {
         const size_t frames = poses.size() / 265;
@@ -569,8 +587,7 @@ void Pipeline::generate(const std::shared_ptr<const PreparedSource> & source, co
     const auto gestures = options.automatic_gestures ? auto_gestures(waveform, options.seed) : options.gestures;
     if (!gestures.empty()) impl_->gesture_motion = gesture_offsets(gestures, frames);
     impl_->prepare_blinks(frames);
-    impl_->audio_buffer.insert(impl_->audio_buffer.end(), waveform.begin(), waveform.end());
-    impl_->process_audio(frames);
+    impl_->process_audio(waveform, frames);
     impl_->motion_buffer.resize(frames * 265);
     impl_->smooth_motion(0, frames);
     const auto poses = std::move(impl_->motion_buffer);
@@ -585,24 +602,22 @@ void Pipeline::start_stream(const std::shared_ptr<const PreparedSource> & source
                             const GenerateOptions & options) {
     if (waveform.empty()) throw std::invalid_argument("TalkingHead requires nonempty driving audio");
     reset();
-    impl_->initialize(source, options);
+    impl_->initialize_stream(source, options);
     impl_->stream_frames = (waveform.size() + 639) / 640;
     impl_->stream_gestures = options.automatic_gestures ? auto_gestures(waveform, options.seed) : options.gestures;
     impl_->stream_audio = std::move(waveform);
-    impl_->noise_random.seed(static_cast<uint32_t>(options.seed));
-    impl_->noise_distribution.reset();
-    impl_->blink_random.seed(static_cast<uint32_t>(options.seed));
-    const size_t blink_frames = impl_->blink_delta.size() / 63;
-    impl_->blink_end_open = std::max(std::uniform_int_distribution<size_t>(60, 100)(impl_->blink_random), blink_frames);
-    impl_->blink_start = std::uniform_int_distribution<size_t>(60, 100)(impl_->blink_random);
-    impl_->motion_start = impl_->pose_index = 0;
-    impl_->streaming = true;
 }
 std::optional<VideoFrame> Pipeline::next_frame() {
     if (!impl_->streaming) throw std::logic_error("TalkingHead stream has not started");
     try {
-        if (impl_->rendered == impl_->stream_frames) return std::nullopt;
-        if (impl_->pose_index == impl_->stream_poses.size() / 265) impl_->prepare_stream_poses();
+        if (impl_->audio_final && impl_->rendered == impl_->stream_frames) return std::nullopt;
+        if (!impl_->audio_final) {
+            const size_t retained_tail = std::max(impl_->blink_delta.empty() ? size_t{0} : impl_->blink_end_open,
+                impl_->options.fade_out_frames ? impl_->options.fade_out_frames + 1 : size_t{0});
+            const size_t available = impl_->received_samples / 640;
+            if (available <= retained_tail || impl_->rendered >= available - retained_tail) return std::nullopt;
+        }
+        if (impl_->pose_index == impl_->stream_poses.size() / 265 && !impl_->prepare_stream_poses()) return std::nullopt;
         const auto first = impl_->stream_poses.begin() + impl_->pose_index * 265;
         std::vector<float> pose(first, first + 265);
         std::optional<VideoFrame> output;
@@ -615,15 +630,52 @@ std::optional<VideoFrame> Pipeline::next_frame() {
     }
 }
 
+void Pipeline::start_audio_stream(const std::shared_ptr<const PreparedSource> & source,
+                                  const GenerateOptions & options) {
+    if (options.automatic_gestures)
+        throw std::invalid_argument("TalkingHead live audio does not support gestures=auto; use scripted gestures or offline mode");
+    reset();
+    impl_->initialize_stream(source, options);
+    impl_->stream_frames = 0;
+    impl_->audio_final = false;
+    impl_->live_audio = true;
+}
+void Pipeline::push_audio(const std::vector<float> & samples, bool final, const FrameSink & emit) {
+    if (!impl_->streaming || !impl_->live_audio || impl_->audio_final)
+        throw std::logic_error("TalkingHead audio input stream is not active");
+    try {
+        // A large caller chunk must not become a large retained audio queue.
+        // Consume/emit in 25-fps steps with synchronous backpressure.
+        for (size_t offset = 0; offset < samples.size();) {
+            const size_t count = std::min<size_t>(640, samples.size() - offset);
+            impl_->stream_audio.insert(impl_->stream_audio.end(), samples.begin() + offset, samples.begin() + offset + count);
+            impl_->received_samples += count;
+            offset += count;
+            while (auto frame = next_frame()) emit(std::move(*frame));
+        }
+        if (final) {
+            if (!impl_->received_samples) throw std::invalid_argument("TalkingHead requires nonempty driving audio");
+            impl_->audio_final = true;
+            impl_->stream_frames = (impl_->received_samples + 639) / 640;
+            while (auto frame = next_frame()) emit(std::move(*frame));
+        }
+    } catch (...) {
+        reset();
+        throw;
+    }
+}
+
 void Pipeline::reset() {
     impl_->streaming = false;
+    impl_->live_audio = false;
+    impl_->audio_final = true;
+    impl_->received_samples = impl_->audio_first_frame = 0;
     impl_->stream_audio = std::vector<float>{};
     impl_->stream_poses.clear();
     impl_->stream_gestures.clear();
     impl_->prepared_source.reset();
     impl_->first_driving.reset();
     impl_->fade_destination.reset();
-    impl_->audio_buffer.clear();
     impl_->conditioning_buffer.clear();
     impl_->motion_buffer.clear();
     impl_->gesture_motion.clear();

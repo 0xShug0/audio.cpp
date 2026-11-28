@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace engine::community_models::talkinghead {
@@ -39,6 +40,9 @@ public:
 
     std::vector<float> encode(const std::vector<float> & wav16k, int64_t n25);
 
+    // Past/future context in 25-fps frames, including positional convolution.
+    std::pair<size_t, size_t> context_frames() const;
+
     // Contextual [first_frame, first_frame+frame_count) from the COMPLETE
     // unpadded waveform. Equivalent mathematical context to encode(padded,
     // ceil(samples/640)), where padded ends at total_frames*640+400.
@@ -46,8 +50,10 @@ public:
     // ceil((layers*past/future+15)/2) frame halos. One graph is retained;
     // equal-size interior requests reuse its shape regardless of position or
     // waveform length. Returns frame_count*1024; an empty range returns {}.
-    std::vector<float> encode_range(const std::vector<float> & complete_waveform,
-                                    size_t first_frame, size_t frame_count);
+    // For rolling input, buffer_first_frame is the global first retained frame;
+    // the caller supplies real future context until the final flush.
+    std::vector<float> encode_range(const std::vector<float> & waveform,
+                                    size_t first_frame, size_t frame_count, size_t buffer_first_frame = 0);
 
 private:
     struct State;

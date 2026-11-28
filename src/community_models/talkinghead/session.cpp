@@ -1,6 +1,7 @@
 #include "engine/community_models/talkinghead/session.h"
 #include "engine/community_models/talkinghead/pipeline.h"
 #include "engine/framework/audio/conversion.h"
+#include "engine/framework/audio/streaming_resampler.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
@@ -64,7 +65,9 @@ class Session final : public runtime::RuntimeSessionBase,
             throw runtime::InvalidRequestError("TalkingHead requires driving speech audio");
         begin(request);
         const auto waveform = driving_audio(request);
-        pipeline_.generate(portrait_, waveform, options_, [&](VideoFrame f) { publish(std::move(f)); });
+        pipeline_.generate(portrait_, waveform, options_, [&](VideoFrame frame) {
+            pending_.push_back(frame_artifact(std::move(frame)));
+        });
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started_));
         runtime::TaskResult result;
         result.output_artifacts = std::move(pending_);
@@ -73,49 +76,80 @@ class Session final : public runtime::RuntimeSessionBase,
     }
 
     runtime::StreamingPolicy streaming_policy() const override {
-        return {runtime::StreamingInputKind::None, runtime::StreamingOutputKind::PullEvents};
+        return {runtime::StreamingInputKind::AudioChunks, runtime::StreamingOutputKind::FinalResult, 1600, .1};
     }
     void start_stream(const runtime::TaskRequest & request) override {
-        if (!request.audio_input || request.audio_input->samples.empty())
-            throw runtime::InvalidRequestError("TalkingHead requires driving speech audio");
         reset();
         begin(request);
-        pipeline_.start_stream(portrait_, driving_audio(request), options_);
+        pipeline_.start_audio_stream(portrait_, options_);
         streaming_ = true;
     }
-    std::optional<runtime::StreamEvent> next_stream_event() override {
+    void set_stream_event_sink(runtime::StreamEventCallback sink) override {
+        sink_ = std::move(sink);
+    }
+    runtime::StreamEvent process_audio_chunk(const runtime::AudioChunk & chunk) override {
         if (!streaming_) throw std::logic_error("TalkingHead stream has not started");
-        std::optional<VideoFrame> frame;
-        try { frame = pipeline_.next_frame(); }
-        catch (...) {
+        try {
+            if (chunk.sample_rate <= 0 || chunk.channels <= 0 || chunk.samples.size() % chunk.channels != 0)
+                throw runtime::InvalidRequestError("TalkingHead audio chunks require a valid sample rate and complete interleaved frames");
+            if (!resampler_) {
+                source_rate_ = chunk.sample_rate;
+                source_channels_ = chunk.channels;
+                resampler_ = std::make_unique<audio::StreamingSoxrResampler>(source_rate_, 16000);
+            } else if (chunk.sample_rate != source_rate_ || chunk.channels != source_channels_)
+                throw runtime::InvalidRequestError("TalkingHead audio format cannot change within a stream");
+            const auto mono = audio::mixdown_interleaved_to_mono_average(chunk.samples, chunk.channels);
+            input_frames_ += mono.size();
+            const auto normalized = resampler_->process(mono);
+            normalized_samples_ += normalized.size();
+            return publish_audio(normalized, false);
+        } catch (...) {
             reset();
             throw;
         }
-        if (!frame) {
-            exhausted_ = true;
-            return std::nullopt;
-        }
-        runtime::StreamEvent event;
-        event.output_artifacts.push_back(frame_artifact(std::move(*frame)));
-        return event;
-    }
-    runtime::StreamEvent process_audio_chunk(const runtime::AudioChunk &) override {
-        throw runtime::InvalidRequestError("TalkingHead streaming requires complete driving audio");
     }
     runtime::TaskResult finalize() override {
-        if (!streaming_ || !exhausted_)
-            throw std::logic_error("TalkingHead finalize requires all output frames to be consumed");
-        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started_));
-        reset();
-        return {};
+        if (!streaming_ || !resampler_) throw std::logic_error("TalkingHead finalize requires audio input");
+        try {
+            auto tail = resampler_->process({}, true);
+            // Match the existing offline ExactExpected duration policy. SOXR's
+            // natural rounded length can otherwise lose the last video frame.
+            const size_t expected = static_cast<size_t>(std::ceil(double(input_frames_) * 16000 / source_rate_));
+            if (normalized_samples_ > expected)
+                throw std::runtime_error("TalkingHead resampler exceeded the input duration before EOF");
+            tail.resize(expected - normalized_samples_, 0.f);
+            auto event = publish_audio(tail, true);
+            runtime::TaskResult result;
+            result.output_artifacts = std::move(event.output_artifacts);
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started_));
+            reset();
+            return result;
+        } catch (...) {
+            reset();
+            throw;
+        }
     }
     void reset() override {
         pipeline_.reset();
+        resampler_.reset();
+        input_frames_ = normalized_samples_ = 0;
         pending_.clear();
-        streaming_ = exhausted_ = false;
+        streaming_ = false;
     }
 
     private:
+    runtime::StreamEvent publish_audio(const std::vector<float> & audio, bool final) {
+        runtime::StreamEvent collected;
+        pipeline_.push_audio(audio, final, [&](VideoFrame frame) {
+            auto artifact = frame_artifact(std::move(frame));
+            if (sink_) {
+                runtime::StreamEvent event;
+                event.output_artifacts.push_back(std::move(artifact));
+                sink_(event);
+            } else collected.output_artifacts.push_back(std::move(artifact));
+        });
+        return collected;
+    }
     std::vector<float> driving_audio(const runtime::TaskRequest & request) {
         const auto & input = *request.audio_input;
         const auto mono = audio::mixdown_interleaved_to_mono_average(input.samples, input.channels);
@@ -213,7 +247,7 @@ class Session final : public runtime::RuntimeSessionBase,
                 "RGB output: " + std::to_string(frame.width) + "x" + std::to_string(frame.height) + ", 25 fps");
         auto number = std::to_string(index);
         number.insert(number.begin(), number.size() < 6 ? 6 - number.size() : 0, '0');
-        auto artifact = runtime::make_voice_artifact(runtime::ArtifactKind::Custom,
+        return runtime::make_voice_artifact(runtime::ArtifactKind::Custom,
                                                      "talkinghead_video_" + number, std::move(frame.rgb),
                                                      {{"format", "rgb24"}, {"extension", "rgb"},
                                                       {"mime", "application/octet-stream"},
@@ -222,10 +256,6 @@ class Session final : public runtime::RuntimeSessionBase,
                                                       {"frames", "1"},
                                                       {"fps", "25"},
                                                       {"chunk_index", std::to_string(index)}});
-        return artifact;
-    }
-    void publish(VideoFrame frame) {
-        pending_.push_back(frame_artifact(std::move(frame)));
     }
     runtime::TaskSpec task_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
@@ -235,7 +265,11 @@ class Session final : public runtime::RuntimeSessionBase,
     using SourceKey = std::tuple<std::filesystem::path, std::filesystem::file_time_type, bool, bool, bool, bool>;
     std::optional<SourceKey> source_key_;
     std::vector<runtime::VoiceArtifact> pending_;
-    bool streaming_ = false, exhausted_ = false;
+    std::unique_ptr<audio::StreamingSoxrResampler> resampler_;
+    runtime::StreamEventCallback sink_;
+    int source_rate_ = 0, source_channels_ = 0;
+    size_t input_frames_ = 0, normalized_samples_ = 0;
+    bool streaming_ = false;
     size_t index_ = 0;
     std::chrono::steady_clock::time_point started_;
 };

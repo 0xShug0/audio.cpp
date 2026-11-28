@@ -237,12 +237,18 @@ std::vector<float> HubertStudentRuntime::encode(const std::vector<float> & wav16
     return result;
 }
 
-std::vector<float> HubertStudentRuntime::encode_range(const std::vector<float> & complete_waveform,
-                                                     size_t first_frame, size_t frame_count) {
+std::pair<size_t, size_t> HubertStudentRuntime::context_frames() const {
+    const auto & c = state_->config;
+    return {static_cast<size_t>((c.layers * c.past + 16) / 2),
+            static_cast<size_t>((c.layers * c.future + 16) / 2)};
+}
+
+std::vector<float> HubertStudentRuntime::encode_range(const std::vector<float> & waveform,
+                                                     size_t first_frame, size_t frame_count, size_t buffer_first_frame) {
     constexpr size_t hop25 = 640;
     constexpr size_t receptive_field = 400;
     constexpr size_t max_frames = 80;
-    const size_t total_frames = complete_waveform.size() / hop25 + (complete_waveform.size() % hop25 != 0);
+    const size_t total_frames = buffer_first_frame + waveform.size() / hop25 + (waveform.size() % hop25 != 0);
     if (frame_count > max_frames)
         throw std::invalid_argument("TalkingHead HuBERT student: range is limited to 80 frames");
     if (first_frame > total_frames || frame_count > total_frames - first_frame)
@@ -259,21 +265,22 @@ std::vector<float> HubertStudentRuntime::encode_range(const std::vector<float> &
     // layer expands dependencies by past/future tokens, and the positional
     // convolution expands the final input dependency by 15 tokens per side.
     // Round the left edge down to an even token so pairing remains aligned.
-    const size_t left = static_cast<size_t>((c.layers * c.past + 16) / 2);
-    const size_t right = static_cast<size_t>((c.layers * c.future + 16) / 2);
+    const auto [left, right] = context_frames();
     const size_t range_end = first_frame + frame_count;
     const size_t window_first = first_frame > left ? first_frame - left : 0;
     const size_t window_end = range_end + std::min(right, total_frames - range_end);
-    const size_t sample_first = window_first * hop25;
-    const size_t sample_end = window_end * hop25 + receptive_field;
+    if (window_first < buffer_first_frame)
+        throw std::invalid_argument("TalkingHead HuBERT student: required audio history was discarded");
+    const size_t sample_first = (window_first - buffer_first_frame) * hop25;
+    const size_t sample_end = (window_end - buffer_first_frame) * hop25 + receptive_field;
     // The full reference pads to max(wav.size(), total_frames*640+400).
     // Do not synthesize frontend tokens beyond that real padded end:
     // positional-convolution boundary zeros must remain boundary zeros,
     // rather than projections of an invented all-zero waveform tail.
     std::vector<float> window(sample_end - sample_first, 0.f);
-    if (sample_first < complete_waveform.size()) {
-        const size_t available = std::min(sample_end, complete_waveform.size()) - sample_first;
-        std::copy_n(complete_waveform.begin() + static_cast<std::ptrdiff_t>(sample_first),
+    if (sample_first < waveform.size()) {
+        const size_t available = std::min(sample_end, waveform.size()) - sample_first;
+        std::copy_n(waveform.begin() + static_cast<std::ptrdiff_t>(sample_first),
                     available, window.begin());
     }
     // Frontend token t reads [320*t,320*t+400). This window therefore
