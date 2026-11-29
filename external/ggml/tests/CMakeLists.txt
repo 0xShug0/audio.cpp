@@ -160,10 +160,12 @@ endif()
 add_definitions(-UNDEBUG)
 
 if (GGML_METAL AND TARGET ggml-metal AND NOT GGML_BACKEND_DL)
-    add_executable(test-metal-transpose-cast test-metal-transpose-cast.cpp)
-    target_link_libraries(test-metal-transpose-cast PRIVATE ggml ggml-metal)
-    add_test(NAME test-metal-transpose-cast COMMAND $<TARGET_FILE:test-metal-transpose-cast>)
-    set_tests_properties(test-metal-transpose-cast PROPERTIES LABELS "extended;metal" SKIP_RETURN_CODE 77)
+    foreach(TEST_TARGET test-metal-conv-pack-input-f16 test-metal-conv-implicit-f16)
+        add_executable(${TEST_TARGET} ${TEST_TARGET}.cpp)
+        target_link_libraries(${TEST_TARGET} PRIVATE ggml ggml-metal)
+        add_test(NAME ${TEST_TARGET} COMMAND $<TARGET_FILE:${TEST_TARGET}>)
+        set_tests_properties(${TEST_TARGET} PROPERTIES LABELS "extended;metal" SKIP_RETURN_CODE 77)
+    endforeach()
 endif()
 
 #

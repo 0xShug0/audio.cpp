@@ -2605,6 +2605,72 @@ kernel void kernel_conv_2d_implicit_f32(
     }
 }
 
+// F16 private packs retain native weights; accumulation and output stay F32.
+kernel void kernel_conv_2d_implicit_f16(
+        device const half * input,
+        device const half * weights,
+        device float * output,
+        threadgroup half * shared [[threadgroup(0)]],
+        uint3 group [[threadgroup_position_in_grid]],
+        ushort tid [[thread_index_in_threadgroup]],
+        ushort sg [[simdgroup_index_in_threadgroup]]) {
+    const int channels = c2_k/(c2_kh*c2_kw);
+    const int positions = c2_ow*c2_oh;
+    input += ulong(group.z)*c2_iw*c2_ih*channels;
+    output += ulong(group.z)*positions*c2_oc;
+    threadgroup half * sa = shared, * sb = shared + 2048;
+    const int r0 = group.y*64, r1 = group.x*32;
+    const int n0 = min(64, positions - r0), n1 = min(32, c2_oc - r1);
+    const int row = r0 + min(int(tid/2), n0 - 1);
+    const int oy = row/c2_ow, ox = row%c2_ow;
+    const int weight_row = r1 + min(int(tid/4), n1 - 1);
+    simdgroup_half8x8 ma[4], mb[2];
+    simdgroup_float8x8 mc[8];
+    for (short i = 0; i < 8; ++i) mc[i] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+    for (int base = 0; base < c2_k; base += 32) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const int k0 = base + 16*(tid%2), channel = k0%channels, tap = k0/channels;
+        const int ix = ox*c2_sw + (tap%c2_kw)*c2_dw - c2_pw;
+        const int iy = oy*c2_sh + (tap/c2_kw)*c2_dh - c2_ph;
+        half4 values[4];
+        if (ix >= 0 && ix < c2_iw && iy >= 0 && iy < c2_ih) {
+            device const half4 * data = (device const half4 *)(input + (iy*c2_iw + ix)*channels + channel);
+            for (short j = 0; j < 4; ++j) values[j] = data[j];
+        } else {
+            for (short j = 0; j < 4; ++j) values[j] = 0;
+        }
+        for (short i = 0; i < 16; ++i) {
+            const short sx = 2*(tid%2) + i/8, sy = (tid/2)/8;
+            sa[64*(8*sx + sy) + 8*(i%8) + (tid/2)%8] = values[i/4][i%4];
+        }
+        for (short i = 0; i < 8; ++i) {
+            const short sx = tid%4, sy = (tid/4)/8;
+            sb[64*(4*sx + sy) + 8*((tid/4)%8) + i] = weights[weight_row*c2_k + base + 8*(tid%4) + i];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup const half * a = sa + 4*64*(sg%2), * b = sb + 2*64*(sg/2);
+        for (short k = 0; k < 4; ++k) {
+            simdgroup_barrier(mem_flags::mem_none);
+            for (short i = 0; i < 4; ++i) simdgroup_load(ma[i], a + 64*i, 8, 0, false);
+            simdgroup_barrier(mem_flags::mem_none);
+            for (short i = 0; i < 2; ++i) simdgroup_load(mb[i], b + 64*i, 8, 0, false);
+            simdgroup_barrier(mem_flags::mem_none);
+            for (short i = 0; i < 8; ++i) simdgroup_multiply_accumulate(mc[i], mb[i/4], ma[i%4], mc[i]);
+            a += 8*64; b += 4*64;
+        }
+    }
+    if (n0 == 64 && n1 == 32) {
+        device float * dst = output + r0 + 32*(sg&1) + (r1 + 16*(sg>>1))*positions;
+        for (short i = 0; i < 8; ++i) simdgroup_store(mc[i], dst + 8*(i%4) + 8*positions*(i/4), positions, 0, false);
+    } else {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup float * temp = (threadgroup float *)shared + 32*(sg&1) + 16*(sg>>1)*64;
+        for (short i = 0; i < 8; ++i) simdgroup_store(mc[i], temp + 8*(i%4) + 8*64*(i/4), 64, 0, false);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int i = tid; i < n0*n1; i += 128) output[r0 + i%n0 + (r1 + i/n0)*positions] = ((threadgroup float *)shared)[(i/n0)*64 + i%n0];
+    }
+}
+
 // Keep the four causal taps in registers instead of materializing left padding.
 kernel void kernel_ssm_conv_causal_silu_f32(
         constant ggml_metal_kargs_ssm_conv_causal_silu & args,
@@ -8498,8 +8564,8 @@ kernel void kernel_cpy_transpose_f32(
     }
 }
 
-// Shared-memory transpose coalesces both F32 reads and F16 writes.
-kernel void kernel_cpy_transpose_f32_f16(
+// Implicit-convolution input packing coalesces F32 reads and F16 writes.
+kernel void kernel_conv_2d_pack_input_f16(
         constant ggml_metal_kargs_cpy & args,
         device const char * src0,
         device char * dst,
