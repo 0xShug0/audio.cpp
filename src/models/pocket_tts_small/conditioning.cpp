@@ -7,6 +7,7 @@
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/core/backend.h"
+#include "unicode.h"
 
 #include <algorithm>
 #include <cctype>
@@ -324,16 +325,50 @@ std::string decode_range(
             tokens.begin() + static_cast<ptrdiff_t>(end)));
 }
 
-// "3.5": a period between two digits does not end a sentence.
+// "3.5": a period between two digits does not end a sentence. Like the reference, only the
+// tokens next to the boundary are decoded. Decoding the period together with the next token
+// keeps the space between them: in "I counted to 3. 14 people were there." the period ends a
+// sentence.
 bool is_decimal_period_boundary(
     const std::vector<tokenizers::SentencePiecePiece> & pieces,
     const std::vector<int32_t> & tokens,
     size_t segment_start) {
-    const std::string prefix = decode_range(pieces, tokens, 0, segment_start);
-    const std::string suffix = decode_range(pieces, tokens, segment_start, tokens.size());
-    return prefix.size() >= 2 && prefix.back() == '.' &&
-        std::isdigit(static_cast<unsigned char>(prefix[prefix.size() - 2])) != 0 && !suffix.empty() &&
-        std::isdigit(static_cast<unsigned char>(suffix.front())) != 0;
+    const std::string before = decode_range(pieces, tokens, segment_start >= 2 ? segment_start - 2 : 0, segment_start);
+    const std::string after = decode_range(pieces, tokens, segment_start - 1, segment_start + 1);
+    return before.size() >= 2 && before.back() == '.' &&
+        std::isdigit(static_cast<unsigned char>(before[before.size() - 2])) != 0 && after.size() >= 2 &&
+        std::isdigit(static_cast<unsigned char>(after[1])) != 0;
+}
+
+// Python's `\w`: a letter, a number or '_'.
+bool is_word_char(uint32_t value) {
+    if (value == '_') {
+        return true;
+    }
+    const unicode_cpt_flags flags = unicode_cpt_flags_from_cpt(value);
+    return flags.is_letter || flags.is_number;
+}
+
+// The reference's `\d\.\d+\W*$`: the text ends on a decimal number, as in "... a fee of $822.95,"
+// or "... is 3.14.". The digits are ASCII digits.
+bool ends_with_decimal_number(const std::string & text) {
+    size_t end = text.size();
+    while (end > 0) {
+        size_t start = end - 1;
+        while (start > 0 && (static_cast<unsigned char>(text[start]) & 0xC0) == 0x80) {
+            --start;
+        }
+        if (is_word_char(decode_utf8_at(text, start).value)) {
+            break;
+        }
+        end = start;
+    }
+    size_t digits = end;
+    while (digits > 0 && std::isdigit(static_cast<unsigned char>(text[digits - 1])) != 0) {
+        --digits;
+    }
+    return digits < end && digits >= 2 && text[digits - 1] == '.' &&
+        std::isdigit(static_cast<unsigned char>(text[digits - 2])) != 0;
 }
 
 // A segment starts at the first token that is not a boundary token after a run of boundary
@@ -472,6 +507,24 @@ std::vector<std::string> TextConditioner::split_into_sentence_chunks(
             refined.push_back(sentence);
         }
     }
+
+    // Never end a chunk on a decimal number: "... $822.95," would become the chunk
+    // "... $822.95." and the model takes the decimal point for the sentence end, stopping
+    // before the decimals. Like the reference, such a segment stays with the next one.
+    std::vector<TextSegment> glued;
+    for (TextSegment & segment : refined) {
+        if (glued.empty() || !ends_with_decimal_number(glued.back().text)) {
+            glued.push_back(std::move(segment));
+            continue;
+        }
+        std::string & previous = glued.back().text;
+        while (!previous.empty() && std::isspace(static_cast<unsigned char>(previous.back()))) {
+            previous.pop_back();
+        }
+        previous += " " + strip_ascii_whitespace(segment.text);
+        glued.back().token_count += segment.token_count;
+    }
+    refined = std::move(glued);
 
     std::vector<std::string> chunks;
     std::string current;
