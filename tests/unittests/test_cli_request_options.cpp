@@ -171,6 +171,27 @@ void test_duration_entry_points() {
         const auto configured = minitts::cli::build_request_from_cli(static_cast<int>(args.size()), args.data());
         require_eq(std::stof(configured.options.at(key)), 30.f, "YAML duration option forwarded");
     }
+    for (const auto * top : {"duration_sec", "duration_seconds"}) {
+        for (const auto * nested : {"duration_sec", "duration_seconds"}) {
+            for (const auto * number : {"12", "12.5", "0.1"}) {
+                const auto json = engine::io::json::parse(std::string("{\"") + top + "\":" + number +
+                    ",\"options\":{\"" + nested + "\":" + number + "}}");
+                const auto request = minitts::cli::build_request_from_json(json, ".");
+                require_eq(*engine::runtime::parse_float_option(request.options, {"duration_sec", "duration_seconds"}),
+                           std::stof(number), "equal duration aliases use consistent numeric serialization");
+            }
+            bool rejected = false;
+            try {
+                const auto json = engine::io::json::parse(std::string("{\"") + top +
+                    "\":12,\"options\":{\"" + nested + "\":13}}");
+                const auto request = minitts::cli::build_request_from_json(json, ".");
+                (void) engine::runtime::parse_float_option(request.options, {"duration_sec", "duration_seconds"});
+            } catch (const std::runtime_error &) {
+                rejected = true;
+            }
+            engine::test::require(rejected, "different duration values remain conflicts");
+        }
+    }
     const char * argv[] = {"cli", "--duration-seconds", "30"};
     require_eq(std::stof(minitts::cli::build_request_from_cli(3, const_cast<char **>(argv)).options.at("duration_sec")),
                30.f, "duration shortcut retains canonical option");
