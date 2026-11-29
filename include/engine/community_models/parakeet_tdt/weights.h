@@ -6,6 +6,7 @@
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/community_models/parakeet_tdt/assets.h"
+#include "engine/community_models/parakeet_tdt/encoder_input_block.h"
 #include "engine/community_models/parakeet_tdt/predictor.h"
 
 #include <memory>
@@ -47,6 +48,7 @@ struct ParakeetFastConformerLayerWeights {
 
 struct ParakeetFastConformerWeights {
     ParakeetSubsamplingWeights subsampling;
+    std::shared_ptr<const EncoderInputBlock> input_block;  // optional, family-specific
     std::vector<ParakeetFastConformerLayerWeights> layers;
 };
 

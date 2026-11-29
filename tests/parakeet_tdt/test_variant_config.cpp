@@ -1,4 +1,5 @@
 #include "engine/community_models/parakeet_tdt/assets.h"
+#include "engine/community_models/parakeet_tdt/frame_cleaner.h"
 #include "engine/community_models/parakeet_tdt/routing.h"
 #include "engine/community_models/parakeet_tdt/session.h"
 #include "engine/community_models/parakeet_tdt/word_timestamps.h"
@@ -103,6 +104,31 @@ void test_token_duration_timestamps() {
     engine::test::require_eq(words[1].span.end_sample, int64_t(10), "last word clamped to actual audio length");
     engine::test::require(token_duration_word_timestamps({{" ", 0, 1, true}}, 10).empty(), "whitespace produces no word");
 }
+void test_fluid_speech() {
+    using namespace engine::community_models::parakeet_tdt;
+    engine::test::require(&implementation_for_family("fluid_speech") == &kFluidSpeechImplementation &&
+                             kFluidSpeechImplementation.load_encoder_input_block == load_frame_cleaner,
+                         "Fluid Speech selects the frame cleaner");
+    engine::test::require(kParakeetImplementation.load_encoder_input_block == nullptr, "stock Parakeet has no input block");
+    engine::test::require_eq(make_fluid_speech_loader()->family(), std::string("fluid_speech"), "Fluid Speech public family");
+    engine::test::require(engine::model_spec::model_contract("fluid_speech").has_value(), "Fluid Speech family contract");
+    const auto parse = [](const std::string & extra) {
+        return parse_frame_cleaner_config(engine::io::json::parse(R"({"encoder_config":{"hidden_size":8)" + extra + "}}"));
+    };
+    const auto config = parse(R"(,"frame_cleaner_dim":8,"frame_cleaner_kernel":15)");
+    engine::test::require(config.dim == 8 && config.kernel == 15, "frame cleaner sizes");
+    for (const auto * bad : {"", R"(,"frame_cleaner_dim":8)", R"(,"frame_cleaner_kernel":15)",
+                             R"(,"frame_cleaner_dim":0,"frame_cleaner_kernel":15)",
+                             R"(,"frame_cleaner_dim":8,"frame_cleaner_kernel":14)"}) {
+        bool threw = false;
+        try {
+            (void)parse(bad);
+        } catch (const std::exception &) {
+            threw = true;
+        }
+        engine::test::require(threw, "invalid frame cleaner config rejected");
+    }
+}
 }  // namespace
 
 int main() {
@@ -118,6 +144,7 @@ int main() {
         engine::test::require_eq(engine::community_models::parakeet_tdt::make_haas_asr_loader()->family(),
                                 std::string("haas_asr"), "Haas public family");
         engine::test::require(engine::model_spec::model_contract("haas_asr").has_value(), "Haas family contract");
+        test_fluid_speech();
         const auto phonon_contract = engine::model_spec::model_contract("phonon2_asr");
         const auto bark_contract = engine::model_spec::model_contract("underdog_bark3");
         engine::test::require(phonon_contract.has_value() && bark_contract.has_value(), "dedicated family contracts");

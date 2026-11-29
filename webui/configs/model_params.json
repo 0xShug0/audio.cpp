@@ -92,6 +92,14 @@
     {"name":"offline_mode","type":"choice","label":"Offline mode","info":"Offline encoder scheduling. full_context encodes the whole utterance, long_form uses bounded overlapping windows, and auto selects long_form beyond audio_chunk_threshold_sec.","scope":"session","session_option":"haas_asr.offline_mode","default":"full_context","choices":["full_context","long_form","auto"]},
     {"name":"perf_mode","type":"choice","label":"Perf mode","info":"Encoder attention implementation. Default off uses the validated relative-attention path; flash_attention enables the fused implementation, which was numerically validated but slower on the tested hardware.","scope":"session","session_option":"haas_asr.perf_mode","default":"off","choices":["off","flash_attention"]}
   ],
+  "fluid_speech": [
+    {"name":"return_timestamps","type":"bool","label":"Word timestamps","info":"Include word timestamps in the displayed response."},
+    {"name":"max_tokens","type":"number","label":"Max tokens","info":"Maximum TDT generated tokens; 0 or omitted uses the model-derived limit.","default":0,"minimum":0,"step":1},
+    {"name":"audio_chunk_mode","type":"choice","label":"Audio chunk mode","info":"Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed.","default":"auto","choices":["auto","fixed","vad","none"]},
+    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration; omitted inherits the session duration. Fixed/long_form windows use the session setting, not this request override.","minimum":0.001,"step":0.1},
+    {"name":"offline_mode","type":"choice","label":"Offline mode","info":"Offline encoder scheduling. full_context encodes the whole utterance, long_form uses bounded overlapping windows, and auto selects long_form beyond audio_chunk_threshold_sec.","scope":"session","session_option":"fluid_speech.offline_mode","default":"full_context","choices":["full_context","long_form","auto"]},
+    {"name":"perf_mode","type":"choice","label":"Perf mode","info":"Encoder attention implementation. Default off uses the relative-attention path validated against NeMo; flash_attention enables the fused implementation.","scope":"session","session_option":"fluid_speech.perf_mode","default":"off","choices":["off","flash_attention"]}
+  ],
   "phonon2_asr": [
     {"name":"return_timestamps","type":"bool","label":"Word timestamps","info":"Include word timestamps in the displayed response."},
     {"name":"hotwords","type":"text","label":"Hotwords","info":"Optional native vocabulary bias: comma-separated terms or a JSON list; up to 25 terms.","lines":2},

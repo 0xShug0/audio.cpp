@@ -1,5 +1,6 @@
 #include "engine/community_models/parakeet_tdt/routing.h"
 #include "engine/community_models/parakeet_tdt/bark3.h"
+#include "engine/community_models/parakeet_tdt/frame_cleaner.h"
 #include "engine/community_models/parakeet_tdt/kda_predictor.h"
 #include "engine/community_models/parakeet_tdt/phonon_streaming.h"
 #include "engine/community_models/parakeet_tdt/session.h"
@@ -73,12 +74,19 @@ const ParakeetImplementation kHaasImplementation = [] {
     return impl;
 }();
 
+const ParakeetImplementation kFluidSpeechImplementation = [] {
+    auto impl = kParakeetImplementation;
+    impl.load_encoder_input_block = load_frame_cleaner;
+    return impl;
+}();
+
 // Implementation registrations
 const runtime::ModelRouteEntry<std::string_view, ParakeetImplementation> entries[] = {
     {"parakeet_tdt", &kParakeetImplementation},
     {"phonon2_asr", &kPhononImplementation},
     {"underdog_bark3", &kBarkImplementation},
     {"haas_asr", &kHaasImplementation},
+    {"fluid_speech", &kFluidSpeechImplementation},
 };
 const runtime::ModelRouteTable<std::string_view, ParakeetImplementation> table(
     "Parakeet implementation family", entries);
@@ -120,6 +128,10 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_underdog_bark3_loader() {
 
 std::shared_ptr<runtime::IVoiceModelLoader> make_haas_asr_loader() {
     return make_family_loader("haas_asr");
+}
+
+std::shared_ptr<runtime::IVoiceModelLoader> make_fluid_speech_loader() {
+    return make_family_loader("fluid_speech");
 }
 
 }  // namespace engine::community_models::parakeet_tdt
