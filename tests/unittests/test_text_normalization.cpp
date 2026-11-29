@@ -22,6 +22,21 @@ void test_english_numbers() {
         "English letter-digit token verbalization");
 }
 
+void test_english_grouped_digits_and_large_numbers() {
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("About 1,500 people paid $2,000,000, or 1,500.25 each."),
+        std::string("About one thousand five hundred people paid two million dollars, or one thousand five hundred point two five each."),
+        "English thousands separators");
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("The city has 1500000 people and 7000000000 neighbors."),
+        std::string("The city has one million five hundred thousand people and seven billion neighbors."),
+        "English cardinals of a million and more");
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("Not grouped: 12,5 and 1,2,3 and 1,500,25 on May 5,2026."),
+        std::string("Not grouped: twelve,five and one,two,three and one,five hundred,twenty five on May fifth twenty twenty six."),
+        "English comma runs that are not thousands separators");
+}
+
 void test_english_index_tts_style() {
     engine::text::EnglishTextNormalizationOptions options;
     options.expand_common_contractions = true;
@@ -50,6 +65,7 @@ void test_japanese_katakana() {
 int main() {
     try {
         test_english_numbers();
+        test_english_grouped_digits_and_large_numbers();
         test_english_index_tts_style();
         test_japanese_katakana();
         std::cout << "text_normalization_test passed\n";

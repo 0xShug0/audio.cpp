@@ -78,13 +78,26 @@ std::string english_cardinal(int64_t value) {
     if (value < 1000) {
         return english_cardinal_under_1000(static_cast<int>(value));
     }
-    if (value < 1000000) {
-        const int64_t thousands = value / 1000;
-        const int64_t rest = value % 1000;
-        return rest == 0 ? english_cardinal(thousands) + " thousand"
-                         : english_cardinal(thousands) + " thousand " + english_cardinal(rest);
+    // Short scale, up to the int64 range.
+    static const std::pair<int64_t, const char *> scales[] = {
+        {1000000000000000000, "quintillion"},
+        {1000000000000000, "quadrillion"},
+        {1000000000000, "trillion"},
+        {1000000000, "billion"},
+        {1000000, "million"},
+        {1000, "thousand"},
+    };
+    for (const auto & [scale, name] : scales) {
+        if (value >= scale) {
+            const int64_t rest = value % scale;
+            std::string out = english_cardinal(value / scale) + " " + name;
+            if (rest != 0) {
+                out += " " + english_cardinal(rest);
+            }
+            return out;
+        }
     }
-    return std::to_string(value);
+    return english_cardinal_under_1000(static_cast<int>(value));
 }
 
 std::string english_cardinal_from_digits(std::string_view digits) {
@@ -443,6 +456,18 @@ std::string normalize_english_numbers(std::string text) {
             std::string domain = match[2].str();
             return match[1].str() + " comma slash slash " +
                    std::regex_replace(domain, std::regex(R"(\.)"), " dot ");
+        });
+    // Thousands separators: "1,500" and "$2,000,000" are one number, read
+    // like "1500" (wetext's cardinal grammar deletes the commas too). Only
+    // groups of exactly three digits after the first, and not when the run
+    // continues with more digits or commas ("1,2,3", "12,5", "1,500,25").
+    text = normalize_english_regex(
+        std::move(text),
+        std::regex(R"((^|[^0-9,]|[^0-9],)([1-9][0-9]{0,2}(?:,[0-9]{3})+)(?![0-9]|,[0-9]))"),
+        [](const std::smatch & match) {
+            std::string digits = match[2].str();
+            digits.erase(std::remove(digits.begin(), digits.end(), ','), digits.end());
+            return match[1].str() + digits;
         });
     // Telephone runs: "135-4567-8900" -> digit-by-digit groups (wetext en).
     text = normalize_english_regex(
