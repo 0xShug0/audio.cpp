@@ -150,6 +150,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy_transpose_f3
     return res;
 }
 
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy_transpose_f32_f16(ggml_metal_library_t lib) {
+    const char * name = "kernel_cpy_transpose_f32_f16";
+    auto res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_pool_1d(ggml_metal_library_t lib, const ggml_tensor * op, ggml_op_pool op_pool) {
     GGML_ASSERT(ggml_is_contiguous(op->src[0]));
     GGML_ASSERT(op->src[0]->type == GGML_TYPE_F32 && op->src[0]->type == op->type);
@@ -2095,7 +2104,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d(ggml_met
             ggml_get_op_params_i32(op, 4), ggml_get_op_params_i32(op, 5),
             int32_t(w->ne[0]*w->ne[1]*w->ne[2]), int32_t(w->ne[3]),
         };
-        const char * base = "kernel_conv_2d_implicit_f32";
+        const bool f16 = w->type == GGML_TYPE_F16;
+        const char * base = f16 ? "kernel_conv_2d_implicit_f16" : "kernel_conv_2d_implicit_f32";
         std::string name = base;
         for (int value : values) name += "_" + std::to_string(value);
         auto res = ggml_metal_library_get_pipeline(lib, name.c_str());
@@ -2105,7 +2115,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d(ggml_met
             res = ggml_metal_library_compile_pipeline(lib, base, name.c_str(), cv);
             ggml_metal_cv_free(cv);
         }
-        res.smem = (64*32 + 32*32)*sizeof(float);
+        const bool tail = (op->ne[0]*op->ne[1]) % 64 != 0 || op->ne[2] % 32 != 0;
+        res.smem = f16 ? (tail ? 8192 : 6144) : (64*32 + 32*32)*sizeof(float);
         return res;
     }
 

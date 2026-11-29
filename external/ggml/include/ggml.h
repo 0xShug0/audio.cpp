@@ -2437,8 +2437,9 @@ extern "C" {
     GGML_API void ggml_conv_2d_direct_set_cudnn(struct ggml_tensor * tensor);
     GGML_API void ggml_conv_2d_direct_set_cudnn_bias(struct ggml_tensor * tensor, struct ggml_tensor * bias);
 
-    // Explicit F32 Metal MMA lowering, IC divisible by 32. Adds channel-fast
-    // packed inputs as allocator-visible sources; other backends retain W/X.
+    // Explicit Metal MMA lowering: F32 input, F16/F32 weights, IC divisible by 32.
+    // Allocator-visible channel-fast packs use F16 for F16 weights; accumulation
+    // and output stay F32. Other backends retain the original W/X.
     GGML_API void ggml_conv_2d_direct_set_metal_implicit(struct ggml_context * ctx, struct ggml_tensor * tensor);
 
     // Explicit CUDA-only F16/F32 input, F16 weight, F16/F32 output lowering. Requires
