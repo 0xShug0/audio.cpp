@@ -150,6 +150,9 @@ static void ggml_set_op_params(struct ggml_tensor * tensor, const void * params,
     memcpy(tensor->op_params, params, params_size);
 }
 
+// CPY op_params[0]: private Metal convolution packing hint; other backends ignore it.
+enum { GGML_CPY_METAL_CONV_2D_PACK_INPUT_F16 = 1 };
+
 static int32_t ggml_get_op_params_i32(const struct ggml_tensor * tensor, uint32_t i) {
     assert(i < GGML_MAX_OP_PARAMS / sizeof(int32_t));
     return ((const int32_t *)(tensor->op_params))[i];

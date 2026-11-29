@@ -707,7 +707,8 @@ core::TensorValue Conv2dModule::build(
     const auto height = output_shape.dims[2];
     const auto width = output_shape.dims[3];
     if (config_.implicit_gemm && ctx.backend_type == core::BackendType::Metal &&
-        input.type == GGML_TYPE_F32 && weights.weight.type == GGML_TYPE_F32 &&
+        input.type == GGML_TYPE_F32 &&
+        (weights.weight.type == GGML_TYPE_F32 || weights.weight.type == GGML_TYPE_F16) &&
         config_.in_channels % 32 == 0 && !config_.cuda_cudnn) {
         auto * w = regular_conv_weight(ctx, weights.weight, "Conv2dModule").tensor;
         auto * result = ggml_conv_2d_direct(ctx.ggml, w, input.tensor,

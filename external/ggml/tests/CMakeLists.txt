@@ -159,6 +159,15 @@ endif()
 # undefine NDEBUG so asserts don't get disabled in tests
 add_definitions(-UNDEBUG)
 
+if (GGML_METAL AND TARGET ggml-metal AND NOT GGML_BACKEND_DL)
+    foreach(TEST_TARGET test-metal-conv-pack-input-f16 test-metal-conv-implicit-f16)
+        add_executable(${TEST_TARGET} ${TEST_TARGET}.cpp)
+        target_link_libraries(${TEST_TARGET} PRIVATE ggml ggml-metal)
+        add_test(NAME ${TEST_TARGET} COMMAND $<TARGET_FILE:${TEST_TARGET}>)
+        set_tests_properties(${TEST_TARGET} PROPERTIES LABELS "extended;metal" SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
 #
 # test-backend-ops
 

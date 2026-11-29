@@ -2180,6 +2180,21 @@ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
         return 1;
     }
 
+    // Only the implicit-convolution builder opts into this private packing helper.
+    if (ggml_get_op_params_i32(op, 0) == GGML_CPY_METAL_CONV_2D_PACK_INPUT_F16 &&
+        op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F16 &&
+        ggml_are_same_shape(op->src[0], op) && ggml_is_contiguous(op) &&
+        nb01 == sizeof(float) && ne00 > 1 && ne01 > 1) {
+        auto pipeline_pack = ggml_metal_library_get_pipeline_conv_2d_pack_input_f16(lib);
+        ggml_metal_encoder_set_pipeline(enc, pipeline_pack);
+        ggml_metal_encoder_set_bytes(enc, &args, sizeof(args), 0);
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op), 2);
+        ggml_metal_encoder_set_threadgroup_memory_size(enc, 32*33*sizeof(float), 0);
+        ggml_metal_encoder_dispatch_threadgroups(enc, (ne00 + 31)/32, (ne01 + 31)/32, ne02*ne03, 32, 8, 1);
+        return 1;
+    }
+
     if (ggml_metal_cpy_2d_fast_supported(op)) {
         auto pipeline_2d = ggml_metal_library_get_pipeline_cpy_2d(lib, op->type);
 

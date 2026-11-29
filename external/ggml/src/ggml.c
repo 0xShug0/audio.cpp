@@ -5994,11 +5994,17 @@ void ggml_conv_2d_direct_set_cudnn(struct ggml_tensor * tensor) {
 
 void ggml_conv_2d_direct_set_metal_implicit(struct ggml_context * ctx, struct ggml_tensor * tensor) {
     GGML_ASSERT(tensor && tensor->op == GGML_OP_CONV_2D && ggml_get_op_params_i32(tensor, 7) == 0);
-    GGML_ASSERT(tensor->src[0]->type == GGML_TYPE_F32 && tensor->src[1]->type == GGML_TYPE_F32);
+    GGML_ASSERT((tensor->src[0]->type == GGML_TYPE_F32 || tensor->src[0]->type == GGML_TYPE_F16) &&
+                tensor->src[1]->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(tensor->src[0]) && tensor->src[0]->ne[2] % 32 == 0);
     // Retain the ordinary inputs for a correct CPU fallback.
     tensor->src[2] = ggml_cont(ctx, ggml_permute(ctx, tensor->src[0], 1, 2, 0, 3));
-    tensor->src[3] = ggml_cont(ctx, ggml_permute(ctx, tensor->src[1], 1, 2, 0, 3));
+    struct ggml_tensor * input = ggml_permute(ctx, tensor->src[1], 1, 2, 0, 3);
+    tensor->src[3] = tensor->src[0]->type == GGML_TYPE_F16
+        ? ggml_cast(ctx, input, GGML_TYPE_F16) : ggml_cont(ctx, input);
+    if (tensor->src[0]->type == GGML_TYPE_F16) {
+        ggml_set_op_params_i32(tensor->src[3], 0, GGML_CPY_METAL_CONV_2D_PACK_INPUT_F16);
+    }
     ggml_set_op_params_i32(tensor, 8, 1);
 }
 
