@@ -51,6 +51,9 @@ class LivePortraitRuntime::Impl {
         : execution(e), config(c), weights(e.backend(), e.backend_type(), "liveportrait.weights", 16ull << 20) {
         if (config.f16_activations && !config.cudnn)
             throw std::invalid_argument("LivePortrait F16 activations require explicit cuDNN convolution");
+        if (config.motion_down != 1 &&
+            (config.motion_down < 1 || 64 % config.motion_down != 0 || 64 / config.motion_down < 2))
+            throw std::invalid_argument("LivePortrait motion_down must divide 64 and leave at least two pixels");
         for (const auto & tensor : source.tensors()) {
             // Autocast applies to convolution/linear weights, not learned
             // pointwise GRN gamma/beta or normalization parameters.
@@ -92,6 +95,7 @@ class LivePortraitRuntime::Impl {
             return Conv3dModule(c).build(ctx, value, {w, b});
         }
         Conv2dConfig c;
+        c.implicit_gemm = config.implicit_gemm;
         c.in_channels = w.shape.dims[1];
         c.out_channels = w.shape.dims[0];
         c.kernel_height = w.shape.dims[2];
@@ -125,7 +129,7 @@ class LivePortraitRuntime::Impl {
     }
 
     TensorValue upsample(core::ModuleBuildContext & ctx, const TensorValue & input, int64_t height,
-                         int64_t width) const {
+                         int64_t width, bool bilinear = false) const {
         if (input.shape.dims[2] == height && input.shape.dims[3] == width)
             return input;
         auto shape = input.shape;
@@ -134,7 +138,7 @@ class LivePortraitRuntime::Impl {
         auto * source =
             input.tensor->type == GGML_TYPE_F32 ? input.tensor : ggml_cast(ctx.ggml, input.tensor, GGML_TYPE_F32);
         auto * output = ggml_interpolate(ctx.ggml, source, width, height, input.tensor->ne[2], input.tensor->ne[3],
-                                         GGML_SCALE_MODE_NEAREST);
+                                         bilinear ? GGML_SCALE_MODE_BILINEAR : GGML_SCALE_MODE_NEAREST);
         if (input.tensor->type == GGML_TYPE_F16)
             output = ggml_cast(ctx.ggml, output, GGML_TYPE_F16);
         return core::wrap_tensor(output, shape, output->type);
@@ -245,12 +249,13 @@ class LivePortraitRuntime::Impl {
     }
 
     TensorValue gaussian(core::ModuleBuildContext & ctx, const TensorValue & points, const TensorValue & grid) const {
+        const int64_t voxels = config.motion_down == 1 ? 65536 : grid.shape.dims[1];
         const auto delta = core::wrap_tensor(
-            ggml_sub(ctx.ggml, RepeatModule({TensorShape::from_dims({21, 65536, 3})}).build(ctx, grid).tensor,
-                     RepeatModule({TensorShape::from_dims({21, 65536, 3})})
+            ggml_sub(ctx.ggml, RepeatModule({TensorShape::from_dims({21, voxels, 3})}).build(ctx, grid).tensor,
+                     RepeatModule({TensorShape::from_dims({21, voxels, 3})})
                          .build(ctx, core::reshape_tensor(ctx, points, TensorShape::from_dims({21, 1, 3})))
                          .tensor),
-            TensorShape::from_dims({21, 65536, 3}));
+            TensorShape::from_dims({21, voxels, 3}));
         auto distance = ReduceSumModule({2}).build(ctx, MulModule().build(ctx, delta, delta));
         distance = ScaleBiasModule({-50, 0}).build(ctx, distance);
         return core::wrap_tensor(ggml_exp(ctx.ggml, distance.tensor), distance.shape);
@@ -259,13 +264,21 @@ class LivePortraitRuntime::Impl {
     void prepare_warp(WarpGraph & warp, bool render = false) {
         if (warp.owner)
             return;
+        const int64_t motion_size = config.motion_down == 1 ? 64 : 64 / config.motion_down;
+        const int64_t voxels = config.motion_down == 1 ? 65536 : 16 * motion_size * motion_size;
+        const int levels = config.hourglass_blocks;
+        // Only explicitly selected variants add architecture validation. The
+        // default path retains the original fixed shapes and five iterations.
+        if ((levels != 5 || config.motion_down != 1) &&
+            (levels < 1 || levels > 6 || motion_size % (int64_t{1} << levels) != 0))
+            throw std::invalid_argument("LivePortrait hourglass levels do not divide the motion resolution");
         warp.owner = std::make_unique<core::PreparedGraph>(
             execution, core::PreparedGraphConfig{render ? "liveportrait.render" : "liveportrait.warp", 96ull << 20,
                                                  49152, 2ull << 20});
         auto & ctx = warp.owner->build_context();
         auto & persistent = warp.owner->persistent_build_context();
-        warp.grid = core::make_tensor(persistent, GGML_TYPE_F32, TensorShape::from_dims({1, 65536, 3}));
-        warp.background = core::make_tensor(persistent, GGML_TYPE_F32, TensorShape::from_dims({1, 65536, 3}));
+        warp.grid = core::make_tensor(persistent, GGML_TYPE_F32, TensorShape::from_dims({1, voxels, 3}));
+        warp.background = core::make_tensor(persistent, GGML_TYPE_F32, TensorShape::from_dims({1, voxels, 3}));
         warp.input =
             core::make_tensor(render ? persistent : ctx, GGML_TYPE_F32, TensorShape::from_dims({32, 16, 64, 64}));
         warp.source = core::make_tensor(render ? persistent : ctx, GGML_TYPE_F32, TensorShape::from_dims({21, 3}));
@@ -274,6 +287,18 @@ class LivePortraitRuntime::Impl {
             ggml_set_input(value.tensor);
         auto compressed = convolution(ctx, warp.input, "warp.dense_motion_network.compress", 1, 0, true);
         compressed = ReluModule().build(ctx, affine(ctx, compressed, "warp.dense_motion_network.norm", true));
+        if (config.motion_down > 1) {
+            auto shape = compressed.shape;
+            shape.dims[2] = shape.dims[3] = motion_size;
+            auto * data = compressed.tensor->type == GGML_TYPE_F32
+                              ? compressed.tensor : ggml_cast(ctx.ggml, compressed.tensor, GGML_TYPE_F32);
+            compressed = core::wrap_tensor(
+                ggml_pool_2d(ctx.ggml, data, GGML_OP_POOL_AVG, config.motion_down, config.motion_down,
+                             config.motion_down, config.motion_down, 0, 0), shape);
+            if (config.f16_activations)
+                compressed = core::wrap_tensor(ggml_cast(ctx.ggml, compressed.tensor, GGML_TYPE_F16),
+                                               shape, GGML_TYPE_F16);
+        }
         auto source_heatmap = gaussian(ctx, warp.source, warp.grid);
         if (render) {
             // Source-only results persist across frame executions. The source entry
@@ -291,25 +316,25 @@ class LivePortraitRuntime::Impl {
         const auto driving = render ? build_stitch(ctx, warp.source, warp.driving) : warp.driving;
         auto displacement =
             core::wrap_tensor(ggml_sub(ctx.ggml, warp.source.tensor, driving.tensor), warp.source.shape);
-        displacement = RepeatModule({TensorShape::from_dims({21, 65536, 3})})
+        displacement = RepeatModule({TensorShape::from_dims({21, voxels, 3})})
                            .build(ctx, core::reshape_tensor(ctx, displacement, TensorShape::from_dims({21, 1, 3})));
         auto sparse = AddModule().build(
-            ctx, RepeatModule({TensorShape::from_dims({21, 65536, 3})}).build(ctx, warp.grid), displacement);
+            ctx, RepeatModule({TensorShape::from_dims({21, voxels, 3})}).build(ctx, warp.grid), displacement);
         sparse = ConcatModule({0}).build(ctx, warp.grid, sparse);
         auto deformed = sample_volume(ctx, compressed, sparse);
         auto heatmap =
             core::wrap_tensor(ggml_sub(ctx.ggml, gaussian(ctx, driving, warp.grid).tensor, source_heatmap.tensor),
-                              TensorShape::from_dims({21, 65536, 1}));
+                              TensorShape::from_dims({21, voxels, 1}));
         auto zero = SliceModule({2, 0, 1}).build(ctx, warp.background);
         heatmap = ConcatModule({0}).build(ctx, zero, heatmap);
         heatmap = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, heatmap),
-                                       TensorShape::from_dims({22, 1, 65536}));
-        deformed = core::reshape_tensor(ctx, deformed, TensorShape::from_dims({22, 4, 65536}));
+                                       TensorShape::from_dims({22, 1, voxels}));
+        deformed = core::reshape_tensor(ctx, deformed, TensorShape::from_dims({22, 4, voxels}));
         auto x = ConcatModule({1}).build(ctx, heatmap, deformed);
         x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
-                                 TensorShape::from_dims({110, 16, 64, 64}));
+                                 TensorShape::from_dims({110, 16, motion_size, motion_size}));
         std::vector<TensorValue> skips{x};
-        for (int layer = 0; layer < 5; ++layer) {
+        for (int layer = 0; layer < levels; ++layer) {
             x = normalized_convolution(
                 ctx, x, "warp.dense_motion_network.hourglass.encoder.down_blocks." + std::to_string(layer), true);
             auto shape = x.shape;
@@ -324,7 +349,7 @@ class LivePortraitRuntime::Impl {
             skips.push_back(x);
         }
         skips.pop_back();
-        for (int layer = 0; layer < 5; ++layer) {
+        for (int layer = 0; layer < levels; ++layer) {
             x = upsample(ctx, x, x.shape.dims[2] * 2, x.shape.dims[3] * 2);
             x = normalized_convolution(
                 ctx, x, "warp.dense_motion_network.hourglass.decoder.up_blocks." + std::to_string(layer), true);
@@ -341,7 +366,7 @@ class LivePortraitRuntime::Impl {
         auto mask = convolution(ctx, x, "warp.dense_motion_network.mask", 1, -1, true);
         mask = TransposeModule({{1, 0, 2, 3}, 2})
                    .build(ctx, core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, mask),
-                                                    TensorShape::from_dims({22, 65536})));
+                                                    TensorShape::from_dims({22, voxels})));
         const auto mask_type = mask.tensor->type;
         mask = core::wrap_tensor(ggml_cast(ctx.ggml, mask.tensor, GGML_TYPE_F32), mask.shape);
         mask = SoftmaxModule().build(ctx, core::ensure_backend_addressable_layout(ctx, mask));
@@ -351,16 +376,30 @@ class LivePortraitRuntime::Impl {
         }
         mask = TransposeModule({{1, 0, 2, 3}, 2}).build(ctx, mask);
         mask = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, mask),
-                                    TensorShape::from_dims({22, 65536, 1}));
+                                    TensorShape::from_dims({22, voxels, 1}));
         auto deformation = ReduceSumModule({0}).build(ctx, MulModule(true).build(ctx, sparse, mask));
         deformation = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, deformation),
-                                           TensorShape::from_dims({1, 65536, 3}));
+                                           TensorShape::from_dims({1, voxels, 3}));
+        if (config.motion_down > 1) {
+            // Fold depth into channels, as upstream does: interpolate H/W only.
+            deformation = core::ensure_backend_addressable_layout(
+                ctx, TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, deformation));
+            deformation = core::reshape_tensor(ctx, deformation,
+                                               TensorShape::from_dims({1, 48, motion_size, motion_size}));
+            deformation = upsample(ctx, deformation, 64, 64, true);
+            deformation = core::reshape_tensor(ctx, deformation, TensorShape::from_dims({1, 3, 65536}));
+            deformation = core::ensure_backend_addressable_layout(
+                ctx, TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, deformation));
+        }
         auto output = sample_volume(ctx, warp.input, deformation);
         output = core::reshape_tensor(ctx, output, TensorShape::from_dims({1, 512, 64, 64}));
         output = normalized_convolution(ctx, output, "warp.third", false, .01f);
         output = convolution(ctx, output, "warp.fourth", 1, 0);
-        auto occlusion = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, x.shape.dims[0] * 16, 64, 64}));
+        auto occlusion = core::reshape_tensor(
+            ctx, x, TensorShape::from_dims({1, x.shape.dims[0] * 16, motion_size, motion_size}));
         occlusion = SigmoidModule().build(ctx, convolution(ctx, occlusion, "warp.dense_motion_network.occlusion"));
+        if (config.motion_down > 1)
+            occlusion = upsample(ctx, occlusion, 64, 64, true);
         warp.output = MulModule(true).build(ctx, output, occlusion);
         if (render)
             warp.output = build_decoder(ctx, warp.output);
@@ -369,13 +408,13 @@ class LivePortraitRuntime::Impl {
         ggml_set_output(warp.output.tensor);
         ggml_build_forward_expand(warp.owner->graph(), warp.output.tensor);
         warp.owner->allocate_persistent();
-        std::vector<float> grid(65536 * 3);
+        std::vector<float> grid(voxels * 3);
         for (int z = 0; z < 16; ++z)
-            for (int y = 0; y < 64; ++y)
-                for (int x = 0; x < 64; ++x) {
-                    const auto at = static_cast<size_t>(((z * 64 + y) * 64 + x) * 3);
-                    grid[at] = 2.f * (static_cast<float>(x) / 63) - 1;
-                    grid[at + 1] = 2.f * (static_cast<float>(y) / 63) - 1;
+            for (int y = 0; y < motion_size; ++y)
+                for (int x = 0; x < motion_size; ++x) {
+                    const auto at = static_cast<size_t>(((z * motion_size + y) * motion_size + x) * 3);
+                    grid[at] = 2.f * (static_cast<float>(x) / static_cast<float>(motion_size - 1)) - 1;
+                    grid[at + 1] = 2.f * (static_cast<float>(y) / static_cast<float>(motion_size - 1)) - 1;
                     grid[at + 2] = 2.f * (static_cast<float>(z) / 15) - 1;
                 }
         core::write_tensor_f32(warp.grid, grid);
