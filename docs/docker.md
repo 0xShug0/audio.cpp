@@ -187,6 +187,15 @@ on the first plan step — rather than falling back silently.
 
 See the fully working [examples](#examples) below.
 
+## Optional model runtime dependencies
+
+Models such as Kokoro require eSpeak-ng inside the container; installing it on
+the host is not enough. CPU, CUDA and Vulkan users can follow the
+[eSpeak-ng Docker instructions](espeak_phonemizer.md#docker) to build a derived
+image with the shared library, dependencies and data. Rockchip images already
+include eSpeak-ng. Japanese Kokoro also requires MeCab and matching dictionary
+resources, as described in that guide.
+
 ## Examples
 
 Examples for Docker, including CUDA and CPU, are available in `examples/docker`.

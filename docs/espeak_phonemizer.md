@@ -1,9 +1,8 @@
 # Shared eSpeak-ng phonemizer
 
 `engine::audio::EspeakPhonemizer` is a reusable, optional runtime adapter for
-eSpeak-ng. SanoTTS (E2M and Piper frontends) and Inflect v2 use it. Other models,
-including the separate Kokoro preview, can use the same adapter without copying
-dynamic-library loading or process-global state management.
+eSpeak-ng. Kokoro, SanoTTS (E2M and Piper frontends) and Inflect v2 use it,
+sharing dynamic-library loading and process-global state management.
 
 By default users provide an installed shared library and its matching data. With no explicit
 session paths, the adapter first tries common install locations (Homebrew
@@ -13,6 +12,45 @@ soname, and eSpeak then falls back to its build-time data path; pass
 Alternatively, `AUDIOCPP_STATIC_ESPEAK=ON` builds the pinned eSpeak-ng 1.52.0 source
 and statically links its code into both CLI and server. No eSpeak DLL or `.so` is
 required in that mode. Existing explicit library/data session options still work.
+
+## Docker
+
+The published CPU, CUDA and Vulkan images do not install eSpeak-ng. A host
+installation is not visible inside the container. Install the runtime packages
+in a derived image so they remain available when containers are recreated:
+
+```dockerfile
+FROM ghcr.io/0xshug0/audio.cpp:full-cuda12
+
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libespeak-ng1 espeak-ng-data \
+ && rm -rf /var/lib/apt/lists/*
+USER ubuntu
+```
+
+Save this as `Dockerfile` in an empty directory and build it:
+
+```sh
+docker build -t audiocpp-with-espeak .
+```
+
+Use `audiocpp-with-espeak` instead of the original image in your `docker run`
+command or Compose configuration. Replace the `FROM` tag with `full-cpu`,
+`full-cuda13` or `full-vulkan` as appropriate. These images run as `ubuntu`;
+restore that user after installing packages. The Rockchip image already includes
+eSpeak-ng and its data.
+
+The packages install the matching shared library, dependencies and dictionaries
+at standard locations; no eSpeak path overrides are needed for this setup.
+Installing packages in a running container is temporary: they are lost when it
+is removed and recreated. Mounting only `libespeak-ng.so.1` and its data is not
+sufficient when dependencies such as `libpcaudio.so.0` are absent; host libraries
+must also match the container's architecture and ABI.
+
+Kokoro's Japanese frontend additionally needs MeCab and matching UniDic/G2P
+resources; installing eSpeak alone does not enable Japanese voices. See
+[Kokoro runtime resources](models/kokoro_tts.md#runtime-resources).
 
 ## Static build with separate data
 
@@ -127,8 +165,7 @@ the client is constructed. Keep the library and data files available while clien
 use them. No neural-model weights or audio buffers are cached here.
 
 All in-process eSpeak consumers must use this service: independent direct eSpeak
-calls cannot participate in its lock. Kokoro migration is intentionally left to
-its separate preview PR rather than including a model port in this refactor.
+calls cannot participate in its lock.
 
 ## Validation
 
