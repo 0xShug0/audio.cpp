@@ -13,6 +13,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -65,7 +66,9 @@ void test_oversized_chunk_size_is_rejected_not_allocated() {
     bool threw = false;
     try {
         (void) engine::audio::read_wav_f32(std::string_view(wav));
-    } catch (const std::runtime_error &) {
+    } catch (const std::runtime_error & error) {
+        require(std::string_view(error.what()) == "failed to read WAV data chunk",
+                "unbacked data should fail with a data read error");
         threw = true;
     }
     require(threw, "a data chunk larger than the file must be rejected");
@@ -76,7 +79,9 @@ void test_truncated_chunk_is_rejected() {
     bool threw = false;
     try {
         (void) engine::audio::read_wav_f32(std::string_view(wav));
-    } catch (const std::runtime_error &) {
+    } catch (const std::runtime_error & error) {
+        require(std::string_view(error.what()) == "failed to read WAV data chunk",
+                "unbacked data should fail with a data read error");
         threw = true;
     }
     require(threw, "a truncated data chunk must be rejected");

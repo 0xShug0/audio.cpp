@@ -21,14 +21,14 @@ void require(bool condition, const std::string & message) {
 }
 
 template <typename T>
-void write_le(std::ofstream & output, T value) {
+void write_le(std::ostream & output, T value) {
     output.write(reinterpret_cast<const char *>(&value), sizeof(T));
     if (!output) {
         throw std::runtime_error("failed to write test WAV");
     }
 }
 
-void write_bytes(std::ofstream & output, const char * bytes, std::streamsize count) {
+void write_bytes(std::ostream & output, const char * bytes, std::streamsize count) {
     output.write(bytes, count);
     if (!output) {
         throw std::runtime_error("failed to write test WAV");
@@ -252,10 +252,170 @@ void require_throws_containing(
     throw std::runtime_error(label + ": expected a throw, got none");
 }
 
+void write_test_fmt(std::ostream & out, uint16_t format, uint16_t bits) {
+    out.write("fmt ", 4);
+    write_le<uint32_t>(out, 16);
+    write_le(out, format);
+    write_le<uint16_t>(out, 1);
+    write_le<uint32_t>(out, 48000);
+    write_le<uint32_t>(out, 48000 * (bits / 8));
+    write_le<uint16_t>(out, bits / 8);
+    write_le(out, bits);
+}
+
+void write_test_data(std::ostream & out, std::string_view payload, uint32_t declared_size) {
+    out.write("data", 4);
+    write_le(out, declared_size);
+    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+}
+
+std::ostringstream wav_header() {
+    std::ostringstream out;
+    out.write("RIFF", 4);
+    write_le<uint32_t>(out, 0);
+    out.write("WAVE", 4);
+    return out;
+}
+
+class NoEndSeekBuffer : public std::stringbuf {
+public:
+    explicit NoEndSeekBuffer(const std::string & bytes) : std::stringbuf(bytes, std::ios::in) {}
+
+    bool tried_end = false;
+
+protected:
+    pos_type seekoff(off_type off, std::ios_base::seekdir dir, std::ios_base::openmode mode) override {
+        if (dir == std::ios::end) {
+            tried_end = true;
+            return pos_type(off_type(-1));
+        }
+        return std::stringbuf::seekoff(off, dir, mode);
+    }
+};
+
+class SequentialBuffer : public std::streambuf {
+public:
+    explicit SequentialBuffer(std::string & bytes) {
+        setg(bytes.data(), bytes.data(), bytes.data() + bytes.size());
+    }
+};
+
+void require_sample_bits(const engine::audio::WavData & wav, const std::vector<float> & expected,
+                         const std::string & label) {
+    require(wav.sample_rate == 48000 && wav.channels == 1, label + " format");
+    require(wav.samples.size() == expected.size(), label + " sample count");
+    for (size_t i = 0; i < expected.size(); ++i) {
+        if (std::memcmp(&wav.samples[i], &expected[i], sizeof(float)) != 0) {
+            throw std::runtime_error(label + " sample " + std::to_string(i) + " differs");
+        }
+    }
+}
+
+void test_multiblock(uint16_t format, uint16_t bits) {
+    const size_t width = bits / 8;
+    const size_t count = (2u << 20) / width + 19;
+    std::string payload;
+    payload.reserve(count * width + 1);
+    std::vector<float> expected;
+    expected.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t pattern = static_cast<uint32_t>(i) * 0x9E3779B9u;
+        uint32_t representation;
+        float sample;
+        if (format == 3) {
+            // Include negative zero, NaNs with payloads, and arbitrary bit patterns.
+            representation = i % 13 == 0 ? 0x80000000u : pattern;
+            std::memcpy(&sample, &representation, sizeof(sample));
+        } else {
+            const int32_t scale = 1 << (bits - 1);
+            const int32_t value = static_cast<int32_t>(pattern & (2 * scale - 1)) - scale;
+            sample = static_cast<float>(value) / static_cast<float>(scale);
+            representation = static_cast<uint32_t>(value);
+        }
+        for (size_t byte = 0; byte < width; ++byte) {
+            payload.push_back(static_cast<char>((representation >> (8 * byte)) & 0xFFu));
+        }
+        expected.push_back(sample);
+    }
+    if (format == 3) {
+        payload.append("\x01\x02\x03", 3);  // A partial float is consumed and ignored.
+    }
+
+    auto out = wav_header();
+    write_test_fmt(out, format, bits);
+    write_test_data(out, payload, static_cast<uint32_t>(payload.size()));
+    auto bytes = out.str();
+    const auto label = "multi-block " + std::to_string(bits) + "-bit WAV";
+    require_sample_bits(engine::audio::read_wav_f32(std::string_view(bytes)), expected, label);
+
+    NoEndSeekBuffer buffer(bytes);
+    std::istream stream(&buffer);
+    require_sample_bits(engine::audio::read_wav_f32(stream), expected, label + " without end seek");
+    require(buffer.tried_end, "the reader should probe for the end of the stream");
+
+    SequentialBuffer sequential_buffer(bytes);
+    std::istream sequential_stream(&sequential_buffer);
+    require_sample_bits(engine::audio::read_wav_f32(sequential_stream), expected,
+                        label + " on a forward-only stream");
+}
+
+void test_chunk_ordering() {
+    auto out = wav_header();
+    write_test_data(out, std::string_view("\0\x40", 2), 2);
+    write_test_fmt(out, 1, 16);
+    require_sample_bits(engine::audio::read_wav_f32(std::string_view(out.str())), {0.5F},
+                        "data before fmt");
+
+    write_test_data(out, std::string_view("\0\xC0", 2), 2);
+    require_sample_bits(engine::audio::read_wav_f32(std::string_view(out.str())), {-0.5F},
+                        "streamed data replaces fallback data");
+
+    write_test_fmt(out, 1, 8);
+    const auto bytes = out.str();
+    NoEndSeekBuffer buffer(bytes);
+    std::istream stream(&buffer);
+    require_sample_bits(engine::audio::read_wav_f32(stream), {-1.0F, 0.5F},
+                        "last fmt applies to the last data chunk");
+}
+
+void test_data_error_precedence(uint16_t format, uint16_t bits, const std::string & alignment_error) {
+    const auto check_error = [&](const std::string & bytes, const std::string & expected) {
+        try {
+            (void)engine::audio::read_wav_f32(std::string_view(bytes));
+        } catch (const std::runtime_error & error) {
+            require(error.what() == expected, "expected \"" + expected + "\", got \"" + error.what() + "\"");
+            return;
+        }
+        throw std::runtime_error("expected error: " + expected);
+    };
+
+    const uint32_t width = bits / 8;
+    auto out = wav_header();
+    write_test_fmt(out, format, bits);
+    write_test_data(out, std::string(width, '\0'), width + 1);
+    check_error(out.str(), "failed to read WAV data chunk");
+    out.put('\0');
+    check_error(out.str(), alignment_error);
+
+    if ((width + 1) % 2 != 0) {
+        out.put('\0');  // Pad the first data chunk before writing its replacement.
+    }
+    write_test_data(out, std::string(width, '\0'), width);
+    require_sample_bits(engine::audio::read_wav_f32(std::string_view(out.str())), {0.0F},
+                        "aligned data replaces a misaligned chunk");
+}
+
 }  // namespace
 
 int main() {
     try {
+        test_multiblock(1, 16);
+        test_multiblock(1, 24);
+        test_multiblock(3, 32);
+        test_chunk_ordering();
+        test_data_error_precedence(1, 24, "malformed PCM24 WAV data chunk");
+        test_data_error_precedence(1, 32, "malformed PCM32 WAV data chunk");
+        test_data_error_precedence(3, 64, "malformed float64 WAV data chunk");
         const auto root = std::filesystem::temp_directory_path() / "audio_cpp_wav_reader_test";
         std::filesystem::remove_all(root);
         std::filesystem::create_directories(root);
