@@ -159,6 +159,13 @@ endif()
 # undefine NDEBUG so asserts don't get disabled in tests
 add_definitions(-UNDEBUG)
 
+if (GGML_METAL AND TARGET ggml-metal AND NOT GGML_BACKEND_DL)
+    add_executable(test-metal-transpose-cast test-metal-transpose-cast.cpp)
+    target_link_libraries(test-metal-transpose-cast PRIVATE ggml ggml-metal)
+    add_test(NAME test-metal-transpose-cast COMMAND $<TARGET_FILE:test-metal-transpose-cast>)
+    set_tests_properties(test-metal-transpose-cast PROPERTIES LABELS "extended;metal" SKIP_RETURN_CODE 77)
+endif()
+
 #
 # test-backend-ops
 

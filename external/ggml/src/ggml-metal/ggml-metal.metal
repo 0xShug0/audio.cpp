@@ -8498,6 +8498,35 @@ kernel void kernel_cpy_transpose_f32(
     }
 }
 
+// Shared-memory transpose coalesces both F32 reads and F16 writes.
+kernel void kernel_cpy_transpose_f32_f16(
+        constant ggml_metal_kargs_cpy & args,
+        device const char * src0,
+        device char * dst,
+        threadgroup float * tile [[threadgroup(0)]],
+        uint3 group [[threadgroup_position_in_grid]],
+        ushort3 tid [[thread_position_in_threadgroup]]) {
+    const int64_t i2 = group.z % args.ne02;
+    const int64_t i3 = group.z / args.ne02;
+    for (int y = 0; y < 4; ++y) {
+        const int64_t i0 = int64_t(group.x)*32 + tid.y + 8*y;
+        const int64_t i1 = int64_t(group.y)*32 + tid.x;
+        if (i0 < args.ne00 && i1 < args.ne01) {
+            auto src = (device const float *)(src0 + i3*args.nb03 + i2*args.nb02 + i1*args.nb01 + i0*args.nb00);
+            tile[(tid.y + 8*y)*33 + tid.x] = *src;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int y = 0; y < 4; ++y) {
+        const int64_t i0 = int64_t(group.x)*32 + tid.x;
+        const int64_t i1 = int64_t(group.y)*32 + tid.y + 8*y;
+        if (i0 < args.ne0 && i1 < args.ne1) {
+            auto out = (device half *)(dst + i3*args.nb3 + i2*args.nb2 + i1*args.nb1 + i0*args.nb0);
+            *out = half(tile[tid.x*33 + tid.y + 8*y]);
+        }
+    }
+}
+
 template [[host_name("kernel_cpy_f32_f32")]]   kernel kernel_cpy_t kernel_cpy_t_t<float,   float>;
 template [[host_name("kernel_cpy_f32_f16")]]   kernel kernel_cpy_t kernel_cpy_t_t<float,   half>;
 template [[host_name("kernel_cpy_f32_i32")]]   kernel kernel_cpy_t kernel_cpy_t_t<float,   int32_t>;
