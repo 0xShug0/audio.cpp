@@ -392,6 +392,6 @@ and rejected are in
 
 ## Related Families
 
-[Phonon-2 ASR](phonon2_asr.md), [Underdog Bark 3](underdog_bark3.md), and
-[Haas Japanese ASR](haas.md) have dedicated families and usage guides while
+[Phonon-2 ASR](phonon2_asr.md), [Underdog Bark 3](underdog_bark3.md),
+[Haas Japanese ASR](haas.md), and [Fluid Speech Pro](fluid_speech.md) have dedicated families and usage guides while
 sharing the Parakeet implementation. Select their own `--family` values.

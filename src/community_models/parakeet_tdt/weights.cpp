@@ -211,6 +211,8 @@ std::shared_ptr<const ParakeetWeights> load_parakeet_weights(
     auto w = std::make_shared<ParakeetWeights>();
     w->store = std::make_shared<engine::core::BackendWeightStore>(backend, backend_type, "parakeet_tdt.weights", ctx_bytes);
     w->encoder = load_encoder_weights(*w->store, *assets.source, assets.config, matmul_st, conv_st);
+    if (assets.impl->load_encoder_input_block)
+        w->encoder.input_block = assets.impl->load_encoder_input_block(*w->store, assets, matmul_st);
     w->decoder = load_decoder_weights(*w->store, *assets.source, assets, matmul_st);
     w->store->upload();
     assets.source->release_storage();

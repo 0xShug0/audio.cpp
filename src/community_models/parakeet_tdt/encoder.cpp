@@ -543,6 +543,7 @@ void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
     // does) is folded into this projection's weight and bias at load time — see
     // load_subsampling in weights.cpp.
     x = engine::modules::LinearModule({enc.subsampling_channels * stage3_features, enc.hidden_size, true}).build(ctx, x, enc_weights.subsampling.linear);
+    if (enc_weights.input_block) x = enc_weights.input_block->build(ctx, x, graph->keep_mask);
 
     graph->projected_pos_emb.reserve(static_cast<size_t>(enc.layers));
     graph->projected_pos_emb_computed.reserve(static_cast<size_t>(enc.layers));

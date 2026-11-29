@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/community_models/parakeet_tdt/encoder_input_block.h"
 #include "engine/community_models/parakeet_tdt/frontend.h"
 #include "engine/community_models/parakeet_tdt/predictor.h"
 #include "engine/framework/model_spec/metadata.h"
@@ -20,6 +21,8 @@ struct ParakeetImplementation {
     std::shared_ptr<const Predictor> (*load_predictor)(
         core::BackendWeightStore &, const ParakeetTDTAssets &, assets::TensorStorageType);
     runtime::GraphOptimizationOptions (*encoder_graph_options)(runtime::GraphOptimizationBackend);
+    std::shared_ptr<const EncoderInputBlock> (*load_encoder_input_block)(
+        core::BackendWeightStore &, const ParakeetTDTAssets &, assets::TensorStorageType) = nullptr;
     std::unique_ptr<WindowFrontend> (*window_frontend)(std::shared_ptr<const ParakeetTDTAssets>) = nullptr;
     int64_t input_prefix_samples = 0;
     bool hotwords = false;
@@ -32,6 +35,7 @@ extern const ParakeetImplementation kParakeetImplementation;
 extern const ParakeetImplementation kPhononImplementation;
 extern const ParakeetImplementation kBarkImplementation;
 extern const ParakeetImplementation kHaasImplementation;
+extern const ParakeetImplementation kFluidSpeechImplementation;
 
 const ParakeetImplementation & implementation_for_family(std::string_view family);
 

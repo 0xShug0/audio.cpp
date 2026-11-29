@@ -66,7 +66,7 @@ export const modelCapabilities = Object.fromEntries(Object.values(specModules).m
   [spec.family, [...new Set(Object.values(spec.capabilities || {}).flat())]])) as Record<string, string[]>;
 const exposeAllGgufPackageFamilies = new Set([
   'zonos2', 'zonos3',
-  'haas_asr', 'lfm_d1_omni', 'nemotron_transcribe', 'phonon2_asr',
+  'fluid_speech', 'haas_asr', 'lfm_d1_omni', 'nemotron_transcribe', 'phonon2_asr',
   'pocket_tts_small', 'realtime_reuse', 'underdog_bark3', 'lfm3_audio',
   'ming3_tts',
   'ming3_audio',

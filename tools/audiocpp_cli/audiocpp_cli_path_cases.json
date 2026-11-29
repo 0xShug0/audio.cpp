@@ -3720,6 +3720,33 @@
       ]
     },
     {
+      "id": "fluid_speech_offline",
+      "coverage": "Fluid Speech Pro frame-cleaner block, xscaling-off encoder, full-context and bounded-window scheduling, state reset",
+      "family": "fluid_speech",
+      "model": "models/Fluid-Speech-Pro-GGUF/fluid-speech-pro-q8_0.gguf",
+      "task": "asr",
+      "outputs": [
+        "text"
+      ],
+      "requests": [
+        {
+          "id": "full",
+          "audio": "assets/asr_validation/librispeech/librispeech_test_clean_6930-75918-0000.wav"
+        },
+        {
+          "id": "windowed",
+          "audio": "assets/asr_validation/librispeech/librispeech_test_clean_6930-75918-0000.wav",
+          "options": {
+            "audio_chunk_mode": "fixed"
+          }
+        },
+        {
+          "id": "repeat",
+          "audio": "assets/asr_validation/librispeech/librispeech_test_clean_6930-75918-0000.wav"
+        }
+      ]
+    },
+    {
       "id": "parakeet_tdt_offline_long",
       "coverage": "Parakeet offline pre-encode, long-context encoder, TDT decoder",
       "family": "parakeet_tdt",
