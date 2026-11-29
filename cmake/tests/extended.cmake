@@ -1,5 +1,9 @@
 # Optional backend and extended integration tests.
 # Included only when ENGINE_BUILD_EXTENDED_TESTS is enabled.
+if (ENGINE_ENABLE_ANE)
+    add_engine_test(ane_engine_test tests/unittests/test_ane_engine.cpp)
+    set_tests_properties(ane_engine_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()
 
 # audio_utility_api
 add_engine_test(audio_utility_api_test tests/unittests/test_audio_utility_api.cpp)

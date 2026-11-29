@@ -141,6 +141,17 @@ option(ENGINE_HIP_STRIX_HALO_OPTIMIZATIONS
 # converted offline on x86 with rknn-toolkit2.
 option(ENGINE_ENABLE_RKNN "Build the Rockchip NPU (librknnrt) decoder path" OFF)
 option(ENGINE_ENABLE_NEON "Build opt-in NEON library and native model paths" OFF)
+set(ENGINE_ANE_SUPPORTED OFF)
+if (APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if ("arm64" IN_LIST CMAKE_OSX_ARCHITECTURES OR
+        (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$"))
+        set(ENGINE_ANE_SUPPORTED ON)
+    endif()
+endif()
+option(ENGINE_ENABLE_ANE "Build private Apple Neural Engine support" ${ENGINE_ANE_SUPPORTED})
+if (ENGINE_ENABLE_ANE AND NOT ENGINE_ANE_SUPPORTED)
+    message(FATAL_ERROR "ENGINE_ENABLE_ANE requires arm64 macOS")
+endif()
 set(ENGINE_RKNN_INCLUDE_DIR "" CACHE PATH "Directory containing rknn_api.h (empty = use the system include path)")
 set(ENGINE_RKNN_LIBRARY "rknnrt" CACHE STRING "librknnrt to link (path or library name)")
 option(ENGINE_ENABLE_NATIVE_CPU "Build ggml CPU kernels with native host ISA flags" ${ENGINE_DEFAULT_ENABLE_NATIVE_CPU})
@@ -3251,6 +3262,14 @@ add_library(engine_runtime STATIC
     src/framework/runtime/registry.cpp
     ${AUDIOCPP_RUNTIME_OBJECTS}
 )
+if (ENGINE_ENABLE_ANE)
+    target_sources(engine_runtime PRIVATE src/framework/ane/engine.mm)
+    # Select Objective-C++ locally without changing GGML's Objective-C sources.
+    set_source_files_properties(src/framework/ane/engine.mm PROPERTIES
+        LANGUAGE CXX COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+    target_compile_definitions(engine_runtime PUBLIC ENGINE_HAVE_ANE=1)
+    target_link_libraries(engine_runtime PRIVATE "-framework Foundation" "-framework IOSurface")
+endif()
 if (ENGINE_ENABLE_NEON)
     target_compile_definitions(engine_runtime PUBLIC ENGINE_HAVE_NEON=1)
 endif()
