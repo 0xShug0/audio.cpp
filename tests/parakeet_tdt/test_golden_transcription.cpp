@@ -41,6 +41,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #ifndef ENGINE_REPO_ROOT
 #define ENGINE_REPO_ROOT "."
@@ -243,6 +244,32 @@ int main(int argc, char ** argv) {
         const auto fixed_result = fixed->run(request);
         if (!fixed_result.text_output.has_value() || fixed_result.text_output->text != kExpectedText) {
             throw std::runtime_error("stereo fixed-window transcription mismatch in full-context mode");
+        }
+
+        fixed_base.reset();
+        session_options.options["parakeet_tdt.offline_mode"] = "auto";
+        session_options.options["parakeet_tdt.audio_chunk_threshold_sec"] = "5";
+        auto automatic_base = model->create_task_session(task, session_options);
+        auto * automatic = dynamic_cast<engine::runtime::IOfflineVoiceTaskSession *>(automatic_base.get());
+        request.options.clear();
+        int graph_builds = 0;
+        engine::debug::set_log_callback([](engine::debug::LogLevel, const char * text, void * data) {
+            if (std::string_view(text).find("parakeet_tdt.encoder.graph_input_frames ") != std::string_view::npos) {
+                ++*static_cast<int *>(data);
+            }
+        }, &graph_builds);
+        engine::runtime::TaskResult automatic_result;
+        try {
+            automatic->prepare(engine::runtime::build_preparation_request(request));
+            automatic_result = automatic->run(request);
+        } catch (...) {
+            engine::debug::set_log_callback(nullptr, nullptr);
+            throw;
+        }
+        engine::debug::set_log_callback(nullptr, nullptr);
+        if (graph_builds != 1 || !automatic_result.text_output.has_value() ||
+            automatic_result.text_output->text != kExpectedText) {
+            throw std::runtime_error("auto prepare/run must share one full-context graph for short 48 kHz stereo input");
         }
 
         std::printf(

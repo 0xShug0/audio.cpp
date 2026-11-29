@@ -124,7 +124,6 @@ private:
     int64_t left_context_samples_ = 0;
     int64_t right_context_samples_ = 0;
     int64_t next_center_start_sample_ = 0;
-    int64_t decoded_frame_offset_ = 0;
     int64_t buffer_start_sample_ = 0;
     int64_t received_samples_ = 0;
     runtime::AudioBuffer streaming_audio_;
