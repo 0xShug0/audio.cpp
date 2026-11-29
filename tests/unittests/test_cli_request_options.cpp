@@ -146,6 +146,57 @@ void test_audio_chunk_shortcut_uses_canonical_name() {
                             "explicit legacy options remain available to model compatibility handling");
 }
 
+void test_duration_entry_points() {
+    using engine::test::require_eq;
+    for (const auto * key : {"duration_sec", "duration_seconds"}) {
+        for (const bool nested : {false, true}) {
+            const std::string field = std::string("\"") + key + "\":30";
+            const auto json = engine::io::json::parse(nested ? "{\"options\":{" + field + "}}" : "{" + field + "}");
+            const auto request = minitts::cli::build_request_from_json(json, ".");
+            require_eq(std::stof(request.options.at(key)), 30.f, "JSON duration alias forwarded");
+        }
+        const std::string option = std::string(key) + "=30";
+        const char * argv[] = {"cli", "--request-option", option.c_str()};
+        const auto request = minitts::cli::build_request_from_cli(3, const_cast<char **>(argv));
+        require_eq(std::stof(request.options.at(key)), 30.f, "CLI duration option forwarded");
+
+        const auto path = std::filesystem::temp_directory_path() / (std::string("duration-alias-") + key + ".yaml");
+        { std::ofstream file(path); file << "request-option: " << option << '\n'; }
+        const auto filename = path.string();
+        const char * yaml_argv[] = {"cli", "--config-file", filename.c_str()};
+        const auto expanded = minitts::cli::expand_cli_args(3, const_cast<char **>(yaml_argv));
+        std::filesystem::remove(path);
+        std::vector<char *> args;
+        for (const auto & arg : expanded) args.push_back(const_cast<char *>(arg.c_str()));
+        const auto configured = minitts::cli::build_request_from_cli(static_cast<int>(args.size()), args.data());
+        require_eq(std::stof(configured.options.at(key)), 30.f, "YAML duration option forwarded");
+    }
+    for (const auto * top : {"duration_sec", "duration_seconds"}) {
+        for (const auto * nested : {"duration_sec", "duration_seconds"}) {
+            for (const auto * number : {"12", "12.5", "0.1"}) {
+                const auto json = engine::io::json::parse(std::string("{\"") + top + "\":" + number +
+                    ",\"options\":{\"" + nested + "\":" + number + "}}");
+                const auto request = minitts::cli::build_request_from_json(json, ".");
+                require_eq(*engine::runtime::parse_float_option(request.options, {"duration_sec", "duration_seconds"}),
+                           std::stof(number), "equal duration aliases use consistent numeric serialization");
+            }
+            bool rejected = false;
+            try {
+                const auto json = engine::io::json::parse(std::string("{\"") + top +
+                    "\":12,\"options\":{\"" + nested + "\":13}}");
+                const auto request = minitts::cli::build_request_from_json(json, ".");
+                (void) engine::runtime::parse_float_option(request.options, {"duration_sec", "duration_seconds"});
+            } catch (const std::runtime_error &) {
+                rejected = true;
+            }
+            engine::test::require(rejected, "different duration values remain conflicts");
+        }
+    }
+    const char * argv[] = {"cli", "--duration-seconds", "30"};
+    require_eq(std::stof(minitts::cli::build_request_from_cli(3, const_cast<char **>(argv)).options.at("duration_sec")),
+               30.f, "duration shortcut retains canonical option");
+}
+
 void test_normalized_request_option_aliases() {
     using engine::runtime::find_option;
     using engine::test::require;
@@ -992,6 +1043,7 @@ int main() {
     test_random_seed_resolution();
     test_audio_only_language_is_request_option();
     test_audio_chunk_shortcut_uses_canonical_name();
+    test_duration_entry_points();
     test_normalized_request_option_aliases();
     test_out_format_selects_wav_sample_format();
     test_request_json_artifacts();
