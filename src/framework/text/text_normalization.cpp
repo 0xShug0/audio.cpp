@@ -146,7 +146,9 @@ std::string english_ordinal(int64_t value) {
                         : english_cardinal_under_1000(static_cast<int>(ten * 10)) + " " + english_ordinal(one);
     }
     if (value % 100 == 0) {
-        return english_cardinal(value / 100) + " hundredth";
+        // The cardinal ends on a scale word ("one thousand one hundred"),
+        // whose ordinal adds "th": 1000th -> "one thousandth".
+        return english_cardinal(value) + "th";
     }
     return english_cardinal(value - (value % 100)) + " " + english_ordinal(value % 100);
 }

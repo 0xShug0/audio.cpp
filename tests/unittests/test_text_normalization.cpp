@@ -37,6 +37,21 @@ void test_english_grouped_digits_and_large_numbers() {
         "English comma runs that are not thousands separators");
 }
 
+void test_english_ordinals_of_scales() {
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("The 100th, 1000th, 1100th, 2000th and 100000th visitors."),
+        std::string("The one hundredth, one thousandth, one thousand one hundredth, two thousandth and one hundred thousandth visitors."),
+        "English ordinals that end on a scale word");
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("The 1001st, 1021st and 1999th visitors."),
+        std::string("The one thousand first, one thousand twenty first and one thousand nine hundred ninety ninth visitors."),
+        "English ordinals above a thousand");
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("The 1,000th, 1,000,000th and 2500000th visitors."),
+        std::string("The one thousandth, one millionth and two million five hundred thousandth visitors."),
+        "English ordinals with thousands separators and of a million and more");
+}
+
 void test_english_index_tts_style() {
     engine::text::EnglishTextNormalizationOptions options;
     options.expand_common_contractions = true;
@@ -66,6 +81,7 @@ int main() {
     try {
         test_english_numbers();
         test_english_grouped_digits_and_large_numbers();
+        test_english_ordinals_of_scales();
         test_english_index_tts_style();
         test_japanese_katakana();
         std::cout << "text_normalization_test passed\n";
