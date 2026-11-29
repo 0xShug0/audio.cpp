@@ -488,6 +488,9 @@ engine::runtime::TaskRequest build_request_from_json(
     if (const auto speaker = json_optional_string(value, "speaker")) {
         set_option(request.options, "speaker", *speaker);
     }
+    if (const auto duration_sec = json_optional_float(value, "duration_sec")) {
+        set_option(request.options, "duration_sec", std::to_string(*duration_sec));
+    }
     if (const auto duration_seconds = json_optional_float(value, "duration_seconds")) {
         set_option(request.options, "duration_seconds", std::to_string(*duration_seconds));
     }

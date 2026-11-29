@@ -85,6 +85,17 @@ void test_model_cli_startup() {
     require(model.default_voice_preset->voice_ref == std::filesystem::absolute("reference.wav") &&
         model.default_voice_preset->reference_text == "Reference transcript.", "CLI default reference");
 
+    for (const char * option : {"duration_sec=30", "duration_seconds=30"}) {
+        minitts::server::ServerConfig duration_config;
+        apply_cli(duration_config, {"server", "--model", "model.gguf", "--family", "ace_step",
+            "--request-option", option});
+        const std::string key = std::string(option).substr(0, std::string(option).find('='));
+        require(duration_config.models.front().default_request_options.at(key) == "30", "server duration aliases");
+    }
+    minitts::server::ServerConfig shortcut;
+    apply_cli(shortcut, {"server", "--model", "model.gguf", "--family", "ace_step", "--duration-seconds", "30"});
+    require(shortcut.models.front().default_request_options.at("duration_sec") == "30", "server duration shortcut");
+
     minitts::server::ServerConfig automatic_id;
     apply_cli(automatic_id, {"server", "--model", "model.gguf", "--family", "pocket_tts", "--voice-id", "alba"});
     require(automatic_id.models.front().id == "pocket_tts", "family is the default model id");
@@ -368,6 +379,8 @@ void test_default_request_options() {
       "path": "models/OmniVoice",
       "default_request_options": {
         "num_inference_steps": 8,
+        "duration_sec": 30,
+        "duration_seconds": 30,
         "temperature": 0.6,
         "do_sample": false
       }
@@ -378,6 +391,8 @@ void test_default_request_options() {
     const auto config = minitts::server::load_server_config(config_path);
     const auto & options = config.models.front().default_request_options;
     require(options.at("num_inference_steps") == "8", "integer default request option parsed");
+    require(options.at("duration_sec") == "30" && options.at("duration_seconds") == "30",
+        "server JSON config preserves duration aliases");
     require(options.at("temperature") == "0.6", "float default request option parsed");
     require(options.at("do_sample") == "false", "bool default request option parsed");
 }
