@@ -2,6 +2,7 @@
 
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
+#include "engine/framework/audio/streaming_resampler.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/registry.h"
@@ -157,43 +158,9 @@ public:
                      text});
             }
             if (timestamps) {
-                // Match upstream frames_to_words: token emission frames, not
-                // forced alignment.
-                std::string word;
-                bool has_word_tokens = false;
-                int64_t first_frame = 0, last_frame = 0;
-                const double frame_samples =
-                    static_cast<double>(span.end_sample - span.start_sample) / decoded.encoder_frames;
-                const auto commit_word = [&] {
-                    auto trimmed = io::trim_ascii_whitespace(word);
-                    if (!trimmed.empty()) {
-                        result.word_timestamps.push_back(
-                            {{std::llround((span.start_sample + first_frame * frame_samples) * sample_ratio),
-                              std::llround((span.start_sample + (last_frame + 1) * frame_samples) * sample_ratio)},
-                             std::move(trimmed),
-                             0.0f});
-                    }
-                    word.clear();
-                    has_word_tokens = false;
-                };
-                for (size_t i = 0; i < decoded.ids.size(); ++i) {
-                    const auto id = static_cast<size_t>(decoded.ids[i]);
-                    const auto & pieces = assets_->pieces_for(head_);
-                    auto piece = pieces.empty() ? assets_->characters.at(id) : pieces.at(id).text;
-                    if (piece.compare(0, 3, "\xE2\x96\x81") == 0) {
-                        commit_word();
-                        piece.erase(0, 3);
-                    } else if (piece == " ") {
-                        commit_word();
-                        continue;
-                    }
-                    if (!has_word_tokens)
-                        first_frame = decoded.frames[i];
-                    has_word_tokens = true;
-                    word += piece;
-                    last_frame = decoded.frames[i];
-                }
-                commit_word();
+                append_words(decoded.ids, decoded.frames, decoded.ids.size(), static_cast<double>(span.start_sample),
+                    static_cast<double>(span.end_sample - span.start_sample) / decoded.encoder_frames, sample_ratio,
+                    result.word_timestamps);
             }
         }
         debug::timing_log_scalar("gigaam_asr.frontend_ms", frontend_ms);
@@ -204,11 +171,23 @@ public:
     }
 
 protected:
-    // Streaming (modeling_gigaam.GigaAMStreaming): 16 kHz audio -> log-mel frames as soon as a full STFT window is
-    // available -> one encoder chunk per 4 * chunk mel frames -> greedy RNN-T with a state kept across chunks.
+    // Streaming (modeling_gigaam.GigaAMStreaming): audio -> 16 kHz mono -> log-mel frames as soon as a full STFT window
+    // is available -> one encoder chunk per 4 * chunk mel frames -> greedy RNN-T with a state kept across chunks.
+    // With endpoint_silence_ms and a streaming VAD, a pause of that length ends the segment like GigaAMStreaming.flush()
+    // (the rest of the chunk is decoded at once) and the next speech starts a fresh stream.
     void begin_stream(const runtime::TaskRequest & request) override {
         require_prepared("GigaAM start_stream");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "GigaAM ASR");
+        stream_timestamps_ = runtime::parse_bool_option(
+            runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
+        const auto endpoint = runtime::find_option(request.options, {"endpoint_silence_ms"});
+        stream_endpoint_ms_ = endpoint ? std::stoll(*endpoint) : 0;
+        if (stream_endpoint_ms_ < 0) {
+            throw std::runtime_error("GigaAM endpoint_silence_ms must not be negative");
+        }
+        if (stream_endpoint_ms_ > 0) {
+            start_stream_vad();
+        }
         runtime_->stream_begin(stream_context_.encoder);
     }
 
@@ -216,32 +195,49 @@ protected:
         stream_samples_.clear();
         stream_mel_.clear();
         stream_ids_.clear();
+        stream_frames_.clear();
         stream_chunk_ms_.clear();
+        stream_committed_text_.clear();
+        stream_committed_words_.clear();
+        stream_vad_pending_.clear();
+        stream_resampler_.reset();
+        stream_source_rate_ = 0;
+        stream_source_channels_ = 0;
         stream_received_ = 0;
+        stream_source_frames_ = 0;
+        stream_segment_start_ = 0;
+        stream_vad_samples_ = 0;
+        stream_segments_ = 0;
         stream_frontend_ms_ = 0.0;
     }
 
     void consume_audio(const runtime::AudioChunk & chunk) override {
-        if (chunk.sample_rate != 16000 || chunk.channels <= 0 ||
+        if (chunk.sample_rate <= 0 || chunk.channels <= 0 ||
             chunk.samples.size() % static_cast<size_t>(chunk.channels) != 0) {
-            throw std::runtime_error("GigaAM streaming requires 16 kHz audio");
+            throw std::runtime_error("GigaAM streaming audio chunk has an invalid format");
         }
-        const auto mono = chunk.channels == 1 ? chunk.samples
-            : audio::mixdown_interleaved_to_mono_average(chunk.samples, chunk.channels);
-        stream_samples_.insert(stream_samples_.end(), mono.begin(), mono.end());
-        stream_received_ += static_cast<int64_t>(mono.size());
-        stream_features();
-        if (stream_encode(false)) {
-            publish_transcript({assets_->decode(stream_ids_, head_), ""});
+        if (stream_source_rate_ == 0) {
+            stream_source_rate_ = chunk.sample_rate;
+            stream_source_channels_ = chunk.channels;
+            // Linear resampling, sample for sample the offline path (convert_interleaved_audio_to_mono_linear_resampled).
+            stream_resampler_ = std::make_unique<audio::StreamingLinearResampler>(chunk.sample_rate, 16000);
+        } else if (chunk.sample_rate != stream_source_rate_ || chunk.channels != stream_source_channels_) {
+            throw std::runtime_error("GigaAM streaming audio format cannot change within a stream");
         }
+        stream_source_frames_ += static_cast<int64_t>(chunk.samples.size()) / chunk.channels;
+        feed(stream_resampler_->process(audio::mixdown_interleaved_to_mono_average(chunk.samples, chunk.channels)),
+            false);
     }
 
     void complete_stream(runtime::TaskResult & result) override {
+        if (stream_resampler_) {
+            feed(stream_resampler_->process({}, true), true);
+        }
         stream_features();
         stream_encode(true);
         runtime::AsrStreamMetadata metadata;
         metadata.is_final = true;
-        publish_transcript({assets_->decode(stream_ids_, head_), ""}, {}, std::move(metadata));
+        publish_stream(true, std::move(metadata));
         (void)result;
         auto times = stream_chunk_ms_;
         std::sort(times.begin(), times.end());
@@ -250,6 +246,7 @@ protected:
         };
         debug::timing_log_scalar("gigaam_asr.stream.future_context_ms", stream_context_.future_context_ms);
         debug::timing_log_scalar("gigaam_asr.stream.chunks", static_cast<int64_t>(times.size()));
+        debug::timing_log_scalar("gigaam_asr.stream.segments", stream_segments_ + 1);
         debug::timing_log_scalar("gigaam_asr.stream.frontend_ms", stream_frontend_ms_);
         debug::timing_log_scalar("gigaam_asr.stream.chunk_ms_total", std::accumulate(times.begin(), times.end(), 0.0));
         debug::timing_log_scalar("gigaam_asr.stream.chunk_ms_p50", quantile(0.5));
@@ -259,6 +256,115 @@ protected:
     }
 
 private:
+    // 16 kHz mono samples into the frontend (and the endpoint VAD); `last` marks the resampler's tail.
+    void feed(const std::vector<float> & mono, bool last) {
+        size_t offset = 0;
+        while (offset < mono.size()) {
+            // Up to the next VAD window boundary, so an endpoint cuts the stream exactly where the VAD saw the pause.
+            size_t count = mono.size() - offset;
+            if (stream_vad_) {
+                count = std::min(count, kVadWindow - stream_vad_pending_.size());
+            }
+            stream_samples_.insert(stream_samples_.end(), mono.begin() + static_cast<std::ptrdiff_t>(offset),
+                mono.begin() + static_cast<std::ptrdiff_t>(offset + count));
+            stream_received_ += static_cast<int64_t>(count);
+            bool endpoint = false;
+            if (stream_vad_) {
+                stream_vad_pending_.insert(stream_vad_pending_.end(), mono.begin() + static_cast<std::ptrdiff_t>(offset),
+                    mono.begin() + static_cast<std::ptrdiff_t>(offset + count));
+                if (stream_vad_pending_.size() == kVadWindow) {
+                    endpoint = vad_window();
+                }
+            }
+            offset += count;
+            if (endpoint) {
+                end_segment();
+            }
+        }
+        if (!last) {
+            stream_features();
+            if (stream_encode(false)) {
+                publish_stream(false, {});
+            }
+        }
+    }
+
+    // One 32 ms window through the streaming VAD; true at the end of speech.
+    bool vad_window() {
+        runtime::AudioChunk window;
+        window.sample_rate = 16000;
+        window.channels = 1;
+        window.start_sample = stream_vad_samples_;
+        window.samples = std::move(stream_vad_pending_);
+        stream_vad_pending_.clear();
+        stream_vad_samples_ += static_cast<int64_t>(kVadWindow);
+        const auto event = stream_vad_->process_audio_chunk(window);
+        for (const auto & activity : event.voice_activity) {
+            if (activity.kind == runtime::VoiceActivityEvent::Kind::SpeechEnd ||
+                activity.kind == runtime::VoiceActivityEvent::Kind::SpeechSegment) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Endpoint: decode the rest of the segment as GigaAMStreaming.flush() would, keep its text and words, and start
+    // a fresh encoder and decoder state for the audio that follows.
+    void end_segment() {
+        stream_features();
+        stream_encode(true);
+        const auto text = assets_->decode(stream_ids_, head_);
+        if (!text.empty()) {
+            if (!stream_committed_text_.empty()) stream_committed_text_ += ' ';
+            stream_committed_text_ += text;
+        }
+        if (stream_timestamps_) {
+            const size_t first = stream_committed_words_.size();
+            append_stream_words(stream_ids_.size(), stream_committed_words_);
+            if (stream_committed_words_.size() > first) {  // as the final result: the last word ends with the audio
+                auto & end = stream_committed_words_.back().span.end_sample;
+                end = std::min<int64_t>(end, std::llround(static_cast<double>(stream_received_) * stream_source_rate_ / 16000.0));
+            }
+        }
+        stream_samples_.clear();  // less than one STFT window, dropped by flush() as well
+        stream_mel_.clear();
+        stream_ids_.clear();
+        stream_frames_.clear();
+        publish_stream(false, {});
+        stream_segment_start_ = stream_received_;
+        ++stream_segments_;
+        debug::trace_log_scalar("gigaam_asr.stream.endpoint_sample", stream_received_);
+        runtime_->stream_begin(stream_context_.encoder);
+    }
+
+    void start_stream_vad() {
+        const auto path = runtime::find_option(options().options, {"gigaam_asr.vad_model_path", "vad_model_path"});
+        if (!path || path->empty()) {
+            throw std::runtime_error("GigaAM endpoint_silence_ms requires gigaam_asr.vad_model_path (a streaming VAD)");
+        }
+        if (!stream_vad_) {
+            runtime::ModelLoadRequest load;
+            load.model_path = std::filesystem::path(*path);
+            stream_vad_model_ = runtime::load_vad_model(load);
+            runtime::SessionOptions vad_options{options().backend, {}};
+            vad_options.options["min_silence_duration_ms"] = std::to_string(stream_endpoint_ms_);
+            stream_vad_session_ = stream_vad_model_->create_task_session(
+                {runtime::VoiceTaskKind::Vad, runtime::RunMode::Streaming}, vad_options);
+            stream_vad_ = dynamic_cast<runtime::IStreamingVoiceTaskSession *>(stream_vad_session_.get());
+            if (stream_vad_ == nullptr) {
+                throw std::runtime_error("GigaAM endpoint VAD model must provide a streaming VAD session");
+            }
+            runtime::AudioBuffer contract;
+            contract.sample_rate = 16000;
+            contract.channels = 1;
+            stream_vad_session_->prepare(runtime::build_preparation_request(contract));
+            stream_vad_endpoint_ms_ = stream_endpoint_ms_;
+        } else if (stream_vad_endpoint_ms_ != stream_endpoint_ms_) {
+            throw std::runtime_error("GigaAM endpoint_silence_ms cannot change within a session");
+        }
+        stream_vad_->reset();
+    }
+
     // Mel frames for every complete STFT window (center = false); keep the samples of the next window.
     void stream_features() {
         const auto & stft = assets_->frontend->config();
@@ -295,10 +401,11 @@ private:
                 break;
             }
             const int64_t frames = std::min(pending, size);
-            const auto result = runtime_->stream_chunk(stream_mel_.data() + offset, frames);
+            const auto result = runtime_->stream_chunk(stream_mel_.data() + offset, frames, stream_timestamps_);
             stream_chunk_ms_.push_back(result.inference_ms);
             debug::trace_log_scalar("gigaam_asr.stream.chunk_ms", result.inference_ms);
             stream_ids_.insert(stream_ids_.end(), result.ids.begin(), result.ids.end());
+            stream_frames_.insert(stream_frames_.end(), result.frames.begin(), result.frames.end());
             offset += static_cast<size_t>(frames * mels);
             decoded = true;
         }
@@ -306,7 +413,84 @@ private:
         return decoded;
     }
 
-public:
+    std::string piece_text(int32_t id) const {
+        const auto & pieces = assets_->pieces_for(head_);
+        return pieces.empty() ? assets_->characters.at(static_cast<size_t>(id)) : pieces.at(static_cast<size_t>(id)).text;
+    }
+
+    // Words of the first `count` tokens of the current segment, in samples of the input stream.
+    void append_stream_words(size_t count, std::vector<runtime::WordTimestamp> & out) const {
+        // One encoder frame = 4 hops of 10 ms (GigaAMStreaming: frame_shift_ms = 40).
+        const double frame = 4.0 * static_cast<double>(assets_->frontend->config().hop_length);
+        const double ratio = static_cast<double>(stream_source_rate_) / 16000.0;
+        append_words(stream_ids_, stream_frames_, count, static_cast<double>(stream_segment_start_), frame, ratio, out);
+    }
+
+    // Partial results publish every word up to the start of the last one, which may still grow (as
+    // GigaAMStreaming._publish with word_timestamps); the final one publishes all and clips the last end.
+    void publish_stream(bool final, runtime::AsrStreamMetadata metadata) {
+        auto text = stream_committed_text_;
+        const auto current = assets_->decode(stream_ids_, head_);
+        if (!current.empty()) {
+            if (!text.empty()) text += ' ';
+            text += current;
+        }
+        std::vector<runtime::WordTimestamp> words;
+        if (stream_timestamps_) {
+            words = stream_committed_words_;
+            size_t count = final ? stream_ids_.size() : 0;
+            for (size_t i = stream_ids_.size(); !final && i-- > 0;) {
+                const auto piece = piece_text(stream_ids_[i]);
+                if (piece == " " || piece.compare(0, 3, "\xE2\x96\x81") == 0) {
+                    count = piece == " " ? i + 1 : i;
+                    break;
+                }
+            }
+            append_stream_words(count, words);
+            if (final && !words.empty()) {
+                words.back().span.end_sample = std::min(words.back().span.end_sample, stream_source_frames_);
+            }
+        }
+        publish_transcript({std::move(text), ""}, std::move(words), std::move(metadata));
+    }
+
+    // Match upstream frames_to_words: token emission frames, not forced alignment.
+    void append_words(const std::vector<int32_t> & ids, const std::vector<int64_t> & frames, size_t count,
+        double start_sample, double frame_samples, double sample_ratio,
+        std::vector<runtime::WordTimestamp> & out) const {
+        std::string word;
+        bool has_word_tokens = false;
+        int64_t first_frame = 0, last_frame = 0;
+        const auto commit_word = [&] {
+            auto trimmed = io::trim_ascii_whitespace(word);
+            if (!trimmed.empty()) {
+                out.push_back({{std::llround((start_sample + first_frame * frame_samples) * sample_ratio),
+                                std::llround((start_sample + (last_frame + 1) * frame_samples) * sample_ratio)},
+                               std::move(trimmed),
+                               0.0f});
+            }
+            word.clear();
+            has_word_tokens = false;
+        };
+        for (size_t i = 0; i < count; ++i) {
+            auto piece = piece_text(ids[i]);
+            if (piece.compare(0, 3, "\xE2\x96\x81") == 0) {
+                commit_word();
+                piece.erase(0, 3);
+            } else if (piece == " ") {
+                commit_word();
+                continue;
+            }
+            if (!has_word_tokens)
+                first_frame = frames[i];
+            has_word_tokens = true;
+            word += piece;
+            last_frame = frames[i];
+        }
+        commit_word();
+    }
+
+    static constexpr size_t kVadWindow = 512;  // 32 ms at 16 kHz, the Silero streaming window
 
 private:
     runtime::IOfflineVoiceTaskSession & vad_session() {
@@ -334,11 +518,25 @@ private:
     std::shared_ptr<const model_spec::ModelContract> contract_;
     size_t head_ = 0;
     GigaAMAssets::StreamContext stream_context_;
-    std::vector<float> stream_samples_, stream_mel_;
+    std::vector<float> stream_samples_, stream_mel_, stream_vad_pending_;
     std::vector<int32_t> stream_ids_;
+    std::vector<int64_t> stream_frames_;
     std::vector<double> stream_chunk_ms_;
-    int64_t stream_received_ = 0;
+    std::string stream_committed_text_;
+    std::vector<runtime::WordTimestamp> stream_committed_words_;
+    std::unique_ptr<audio::StreamingLinearResampler> stream_resampler_;
+    int stream_source_rate_ = 0, stream_source_channels_ = 0;
+    int64_t stream_received_ = 0;         // 16 kHz samples into the frontend
+    int64_t stream_source_frames_ = 0;    // input frames, at the input rate
+    int64_t stream_segment_start_ = 0;    // 16 kHz sample where the current segment began
+    int64_t stream_vad_samples_ = 0;
+    int64_t stream_segments_ = 0;
+    int64_t stream_endpoint_ms_ = 0, stream_vad_endpoint_ms_ = 0;
+    bool stream_timestamps_ = false;
     double stream_frontend_ms_ = 0.0;
+    std::unique_ptr<runtime::ILoadedVoiceModel> stream_vad_model_;
+    std::unique_ptr<runtime::IVoiceTaskSession> stream_vad_session_;
+    runtime::IStreamingVoiceTaskSession * stream_vad_ = nullptr;
     std::unique_ptr<GigaAMWeights> weights_;
     std::unique_ptr<GigaAMRuntime> runtime_;
     std::unique_ptr<runtime::ILoadedVoiceModel> vad_model_;

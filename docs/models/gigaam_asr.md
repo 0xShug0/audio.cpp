@@ -116,10 +116,32 @@ audiocpp_cli --task asr --family gigaam_asr --mode streaming \
   --backend cpu --threads 4 --audio speech.wav --text-out transcript.txt
 ```
 
-Use `--audio -` to read live 16 kHz PCM from stdin. Streaming sessions take 16 kHz audio (mono, or interleaved
-channels that are averaged) in packets of any size; the result does not depend on the packet size. Word
-timestamps are not produced in streaming mode. GGUFs that embed a model spec older than this option reject
-`gigaam_asr.future_context_ms`; pass `--model-spec-override model_specs` or re-convert them.
+Use `--audio -` to read live PCM from stdin. Streaming sessions take any sample rate and channel count in
+packets of any size: channels are averaged and the audio is resampled to 16 kHz with the same linear resampler
+as the offline path, sample for sample, so the result does not depend on the packet size.
+
+Word timestamps: `--request-option return_timestamps=true` (CLI `--words-out words.json` adds it). As in
+`GigaAMStreaming(word_timestamps=True)`, a word is published once the next word has started, and the last one
+with the final result; times are token emission frames (40 ms), in samples of the input.
+
+End of phrase: with 640 ms chunks the model often emits the last syllable of a phrase only with the next
+chunk, about a second after the speech ended. A streaming VAD can end the segment instead:
+
+```bash
+audiocpp_cli --task asr --family gigaam_asr --mode streaming \
+  --model models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-q8_0.gguf \
+  --session-option gigaam_asr.vad_model_path=assets/framework/models/silero_vad/silero_vad_16k.safetensors \
+  --request-option endpoint_silence_ms=300 \
+  --backend cpu --threads 4 --audio speech.wav
+```
+
+After `endpoint_silence_ms` of silence the rest of the current chunk is decoded at once, exactly as
+`GigaAMStreaming.flush()` does at the end of a stream, and the speech that follows starts a fresh stream; the
+text of each segment equals what `GigaAMStreaming` gives for that stretch of audio. The cost is the left context
+(1.28 s) at each cut, so keep the pause long enough not to split phrases.
+
+GGUFs that embed a model spec older than these options reject them; pass `--model-spec-override model_specs`
+or use re-converted files.
 
 ## Server Timestamps
 
@@ -144,6 +166,7 @@ JSON request above to select timestamp or chunking options.
 |---|---|---|
 | `return_timestamps` | `false` | Include word start/end times; enabled automatically by CLI `--words-out`. |
 | `audio_chunk_mode` | `auto` | `auto` and `quiet_energy` split near quiet points; `fixed` uses equal-duration chunks; `vad` uses the selected VAD; `none` processes the whole recording at once. |
+| `endpoint_silence_ms` | `0` | Streaming only: end the segment after this much silence, detected by the streaming VAD in `gigaam_asr.vad_model_path`; `0` disables. |
 | `audio_chunk_duration_sec` | `25` | Maximum chunk duration, from 0.02 to 25 seconds. Ignored by `none`; disabling chunking increases memory use on long recordings. |
 
 ## Session Options (use with `--session-option`)
@@ -153,7 +176,7 @@ JSON request above to select timestamp or chunking options.
 | `weight_type` | `native` | Weight storage override. |
 | `gigaam_asr.head` | `e2e` | GigaAM-v4 head: `e2e` or `raw`. Single-head v3 and Multilingual packages ignore it. |
 | `gigaam_asr.future_context_ms` | `640` | GigaAM-v4 streaming sessions: encoder chunk (future context) in ms, one of the checkpoint's streaming contexts (160, 320, 640). |
-| `gigaam_asr.vad_model_path` | Empty | Offline VAD model path, required only for `audio_chunk_mode=vad`. Legacy unprefixed `vad_model_path` remains accepted. |
+| `gigaam_asr.vad_model_path` | Empty | VAD model path, required for `audio_chunk_mode=vad` and for `endpoint_silence_ms` (the model must support streaming, e.g. Silero). Legacy unprefixed `vad_model_path` remains accepted. |
 
 Translation and speaker labels are not exposed by this port; live streaming is GigaAM-v4 only.
 

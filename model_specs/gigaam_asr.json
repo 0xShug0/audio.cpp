@@ -51,6 +51,15 @@
         "default": "auto"
       },
       {
+        "name": "endpoint_silence_ms",
+        "type": "int",
+        "description": "GigaAM-v4 streaming: end the segment after this much silence, as detected by the streaming VAD in gigaam_asr.vad_model_path, and decode the rest of the chunk at once; the next speech starts a fresh stream. 0 disables.",
+        "required": false,
+        "min": 0,
+        "max": 10000,
+        "default": 0
+      },
+      {
         "name": "audio_chunk_duration_sec",
         "type": "float",
         "description": "Maximum duration of each audio chunk in seconds.",
@@ -64,7 +73,7 @@
       {
         "name": "vad_model_path",
         "type": "path",
-        "description": "Offline VAD model used only with audio_chunk_mode=vad.",
+        "description": "VAD model used with audio_chunk_mode=vad (offline) and with endpoint_silence_ms (streaming; the model must support streaming, e.g. the bundled Silero VAD).",
         "required": false,
         "default": ""
       },
