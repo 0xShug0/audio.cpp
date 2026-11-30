@@ -110,6 +110,29 @@ void test_wraps_and_splits_by_line_budget() {
     engine::test::require_eq(blocks[1].lines[0], std::string("delta"), "second block line");
 }
 
+void test_line_budget_counts_characters() {
+    engine::text::SubtitleFormatOptions options;
+    options.sample_rate = 1000;
+    options.max_chars_per_line = 10;
+    options.max_lines = 2;
+    options.max_block_seconds = 10.0;
+    options.max_gap_seconds = 1.0;
+
+    // Same letter counts as alpha/beta/gamma/delta above, two bytes per letter.
+    const std::vector<engine::runtime::WordTimestamp> words{
+        word("альфа", 0, 100),
+        word("бета", 100, 200),
+        word("гамма", 200, 300),
+        word("дельт", 300, 400),
+    };
+    const auto blocks = engine::text::build_subtitle_blocks(words, options);
+    engine::test::require_eq(blocks.size(), size_t{2}, "utf-8 block count");
+    engine::test::require_eq(blocks[0].lines.size(), size_t{2}, "utf-8 first line count");
+    engine::test::require_eq(blocks[0].lines[0], std::string("альфа бета"), "utf-8 first wrapped line");
+    engine::test::require_eq(blocks[0].lines[1], std::string("гамма"), "utf-8 second wrapped line");
+    engine::test::require_eq(blocks[1].lines[0], std::string("дельт"), "utf-8 second block line");
+}
+
 void test_rejects_invalid_inputs() {
     engine::text::SubtitleFormatOptions options;
     options.sample_rate = 1000;
@@ -151,6 +174,7 @@ int main() {
         test_splits_on_large_gap();
         test_splits_on_duration();
         test_wraps_and_splits_by_line_budget();
+        test_line_budget_counts_characters();
         test_rejects_invalid_inputs();
         std::cout << "subtitle_formatter_test passed\n";
         return 0;
