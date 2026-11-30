@@ -15,15 +15,17 @@ Lost in a sea of audio model names, papers, and codebases? Explore **100+ audio 
 
 > [!TIP]
 >
-> **v0.9.6 highlights**
+> **v0.9.7 highlights**
 >
-> **New models:** [SoulX-Singer](docs/models/soulx_singer.md) supports singing synthesis and voice conversion; [Tiny Voca](docs/models/tiny_voca.md) offers compact English TTS; and [Inworld Voice Isolator](docs/models/voice_isolator.md) removes background sound with offline and streaming checkpoints. [M5-TTS](docs/models/m5_tts.md) brings preset voices, voice cloning, and streaming; [VoxMel-TTS](docs/models/voxmel_tts.md) adds speech generation and cloning; [ROSVOT](docs/models/rosvot.md) transcribes singing notes; and [Granite Speech 5.0](docs/models/granite_speech5.md) adds multilingual ASR.
+> **Talking portraits:** [TalkingHead](docs/models/talkinghead.md) and [DITTO](docs/models/ditto.md) animate portraits from speech, including streaming audio input. An experimental ANE engine accelerates TalkingHead: **6× faster than the vendored GGML path**, achieving **RTF below 1 (faster than real time) on M4 Pro**. We also extend TalkingHead to accept streaming audio input and generate video as audio arrives.
 >
-> **Performance and memory:** Faster Kokoro CPU and PocketTTS inference (and other models). The standalone [MoE engine](docs/usage.md#independent-moe-policies) supports independently selected expert-placement and cache policies.
+> **New models and variants:** [Fluid Speech Pro](docs/models/fluid_speech.md) and [GigaAM-v4](docs/models/gigaam_asr.md) expand ASR; [Kale-TTS Tiny/Nano](docs/models/kale_tts.md) and [KittenTTS 2 Mini](docs/models/kitten_tts.md) add compact TTS. Experimental [Dettato](docs/models/dettato.md) transcribes music to MIDI, and [Foundation-1](docs/models/foundation_1.md) generates instrument samples and loops. New packages include PocketTTS Greek, Gradium Phonon 40M French/Multilingual, and Qwen3-TTS 0.6B CustomVoice.
 >
-> **Broader backend coverage:** Expanded [WASM + WebGPU validation](docs/reports/webgpu_browser_validation.md), with new pooling, transposed-convolution, and BF16 matrix-multiplication support. Linux and Windows HIP builds gain rocBLAS compatibility packages.
+> **WebUI:** Streaming mode, independent auto play, and automatic output saving.
 >
-> **Controls and fixes:** CLI YAML configuration, ACE-Step reference-audio conditioning, Japanese/Korean Qwen3 alignment improvements, opt-in chunk-overlap text trimming, and custom Kokoro phoneme rules.
+> **Performance and reliability:** Faster Tiny Voca and sanoTTS inference, Stable Audio runtime reuse, opt-in Drama3 prompt/reference caches, and faster, lower-memory WAV reading, writing, and server responses. Shared-runtime lifecycle fixes and frontend, timestamp, and duration-control corrections improve existing models.
+>
+> **Deployment and framework:** Server startup and configuration overrides from CLI, Unix-domain sockets, named-device selection, and global random seeds with `seed=-1`. New [framework documentation](docs/framework/README.md) covers reusable components and integration patterns.
 >
 
 audio.cpp is built for real end-to-end execution rather than one-off model demos. Its optimized, reusable building blocks support speech generation and recognition, separation, alignment, and multi-model workflows. Shared components make new models easier to integrate and let improvements benefit multiple model families while keeping inference efficient, maintainable, and portable.
@@ -46,24 +48,30 @@ audio.cpp is built for real end-to-end execution rather than one-off model demos
 
 ## Contributing
 
+> [!TIP]
+> Contributions to the experimental HIP `gfx1151_v1` path, experimental ANE engine, and performance on Mac M5 are especially welcome! Focused contributions with clear boundaries and minimal impact on existing paths are especially valuable: improve backend support, optimize inference, or share reproducible correctness and performance results from your hardware.
+
 audio.cpp would not be moving this quickly without generous contributors bringing in real fixes, new capabilities, and careful polish. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute and for a shout-out to the people already helping shape the project. Before starting a new model port, **check the supported model table because several families are already implemented or under testing**, and read the [New Model PRs section in CONTRIBUTING.md](CONTRIBUTING.md#new-model-prs). New ports should start under the community model source tree, where review is lighter than core models but still needs reproducible validation.
 
 ## News
 
 > [!IMPORTANT]
-> **2026-11-21 — Release v0.9.6:** New SoulX-Singer, Tiny Voca, Inworld Voice Isolator, M5-TTS, VoxMel-TTS, ROSVOT, and Granite Speech 5.0 models. This release expands browser WebGPU coverage, improves CPU inference and streaming reuse, reduces metadata memory reservations, and introduces a standalone MoE engine with independent placement and cache policies. CLI YAML configuration and new conditioning and frontend controls round out the release. Thanks to our contributors for the ports, optimizations, fixes, and backend validation!
+> **2026-11-30 — Release v0.9.7:** TalkingHead and DITTO bring speech-driven portrait animation with streaming audio input. New models and variants expand compact TTS, multilingual ASR, music transcription, and instrument generation. The WebUI adds streaming mode, independent auto play, automatic output saving, and clearer model controls. Faster inference and WAV processing, runtime lifecycle fixes, simpler server startup, and expanded framework documentation round out the release. Thanks to everyone contributing models, optimizations, fixes, and validation!
 
-**2026-11-14 — Release v0.9.5:** New Zonos2/3, Kroko XL, Edda ASR, MOSS-SoundEffect v2, and MuLaCover models; MossFormer2 enhancement and super-resolution; SYCL backend support; shared DiT and MoE execution; and WebUI, model-management, and memory improvements. Thanks to everyone contributing model ports, optimizations, fixes, and validation!
+**2026-11-21 — Release v0.9.6:** New SoulX-Singer, Tiny Voca, Inworld Voice Isolator, M5-TTS, VoxMel-TTS, ROSVOT, and Granite Speech 5.0 models. This release expands browser WebGPU coverage, improves CPU inference and streaming reuse, reduces metadata memory reservations, and introduces a standalone MoE engine with independent placement and cache policies. CLI YAML configuration and new conditioning and frontend controls round out the release.
+
+**2026-11-14 — Release v0.9.5:** New Zonos2/3, Kroko XL, Edda ASR, MOSS-SoundEffect v2, and MuLaCover models; MossFormer2 enhancement and super-resolution; SYCL backend support; shared DiT and MoE execution; and WebUI, model-management, and memory improvements.
 
 2026-11-04 — **Release v0.9.4: WebGPU support brings audio inference to the browser with WASM**, and the WebUI gains streaming voice chat with animated SoulX avatars, cross-language dubbing, and voice-library export, import, and sorting. New models include Nemotron 3.5 Transcribe with CPU offload below 7 GB VRAM, LFM3-Audio, LFM D1-Omni, PocketTTS Small, SoulX-FlashHead, Real-time RE-USE, Magenta RealTime 2, Music Flamingo, Haas, and Underdog Bark 3, plus Irodori-TTS v4 Large. Experimental AMD kernel selection, new performance controls, and backend fixes improve speed, memory use, and compatibility. This release brings together community model ports, backend optimizations, and fixes shaped by real deployment reports.
 
-**2026-10-26 — Release v0.9.3:** New speech models including Drama3, Ming 3.0 TTS/Audio Tiny, XTTS v2, Plapre 3, Gradium Phonon, and Earshot VAD, plus experimental LatentSync lip sync. Highlights include **LoRA across 11 models**, a **TTS workspace**, voice-cloning and dubbing recipes, `perf_mode` presets, lower memory use, and expanded HIP, ARM NEON, and Rockchip NPU support. Thanks to our contributors!
+**2026-10-26 — Release v0.9.3:** New speech models including Drama3, Ming 3.0 TTS/Audio Tiny, XTTS v2, Plapre 3, Gradium Phonon, and Earshot VAD, plus experimental LatentSync lip sync. Highlights include **LoRA across 11 models**, a **TTS workspace**, voice-cloning and dubbing recipes, `perf_mode` presets, lower memory use, and expanded HIP, ARM NEON, and Rockchip NPU support.
 
-**2026-10-15 — Release v0.9.2:** New models include Voxtral TTS, TF-GridNet, MossFormer2, Hviske v6, FireRed VAD, AST, CED, and wake-word detection models. This release expands TTS streaming, adds multi-turn LFM2.5-Audio conversations, and improves model performance and compatibility. The WebUI gains a shared Voice Library and layout improvements. Downloadable C API libraries, Windows Vulkan portable builds, and packaged server configuration examples make integration easier. Thanks to everyone contributing code, testing, and feedback!
+**2026-10-15 — Release v0.9.2:** New models include Voxtral TTS, TF-GridNet, MossFormer2, Hviske v6, FireRed VAD, AST, CED, and wake-word detection models. This release expands TTS streaming, adds multi-turn LFM2.5-Audio conversations, and improves model performance and compatibility. The WebUI gains a shared Voice Library and layout improvements. Downloadable C API libraries, Windows Vulkan portable builds, and packaged server configuration examples make integration easier.
 
-**2026-09-30 - Release v0.9.0:** **100+ audio models**, an enhancement and denoising WebUI tab, speaker-tagged ASR, and performance and memory improvements. Explore the [Architecture Atlas](https://huggingface.co/spaces/audio-cpp/Audio-Model-Architecture-Atlas). Thanks to our community!
+**2026-09-30 - Release v0.9.0:** **100+ audio models**, an enhancement and denoising WebUI tab, speaker-tagged ASR, and performance and memory improvements. Explore the [Architecture Atlas](https://huggingface.co/spaces/audio-cpp/Audio-Model-Architecture-Atlas).
 
 **2026-06-25 to 2026-09-23 (releases 0.1 to 0.8):** audio.cpp grew to **80+ model families and 120+ variants** across TTS, ASR, music generation, voice conversion, separation, and speech analysis. Major additions included the **native WebUI and Arena**, GGUF packaging, LoRA adapters, streaming, and CUDA/Metal performance improvements, alongside Vulkan and experimental HIP support. The C ABI, Colab integration, MP3/HTTPS frontends, and models such as YuE2 and SheetSage2 expanded integration and audio-to-score workflows.
+
 
 ## Supported Models
 
