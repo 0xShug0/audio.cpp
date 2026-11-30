@@ -37,10 +37,24 @@ struct VideoFrame {
 };
 using FrameSink = std::function<void(VideoFrame)>;
 
+struct RendererConfig {
+    RendererConfig(modules::LivePortraitRuntimeConfig config = {}) : ggml(config) {}
+    modules::LivePortraitRuntimeConfig ggml;
+    bool ane = false;
+};
+
+class PortraitRenderer {
+  public:
+    virtual ~PortraitRenderer() = default;
+    virtual std::vector<float> extract_appearance(const std::vector<float> & rgb) = 0;
+    virtual void set_source(const std::vector<float> & appearance, const std::vector<float> & keypoints) = 0;
+    virtual std::vector<float> render_frame(const std::vector<float> & driving) = 0;
+};
+
 class Pipeline {
     public:
     Pipeline(core::ExecutionContext & execution, std::shared_ptr<const ModelAssets> assets,
-             modules::LivePortraitRuntimeConfig renderer_config = {});
+             RendererConfig renderer_config = {});
     ~Pipeline();
     std::shared_ptr<const PreparedSource> prepare_source(const std::filesystem::path & path, bool video, bool crop,
                                                          bool paste_back, bool source_conditioning);

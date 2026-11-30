@@ -5,6 +5,9 @@
 #include "engine/framework/vision/media/video.h"
 #include "engine/community_models/talkinghead/audio_encoder.h"
 #include "engine/framework/sampling/noise.h"
+#ifdef ENGINE_HAVE_ANE
+#include "ane/renderer.h"
+#endif
 #include <random>
 #include <algorithm>
 #include <cmath>
@@ -16,6 +19,34 @@
 namespace engine::community_models::talkinghead {
 namespace {
 constexpr std::array<int, 6> lip_keypoints{6, 12, 14, 17, 19, 20};
+
+class GgmlRenderer final : public PortraitRenderer {
+    modules::LivePortraitRuntime runtime_;
+  public:
+    GgmlRenderer(const assets::TensorSource & source, core::ExecutionContext & execution,
+                 modules::LivePortraitRuntimeConfig config) : runtime_(source, execution, config) {}
+    std::vector<float> extract_appearance(const std::vector<float> & rgb) override {
+        return runtime_.extract_appearance(rgb);
+    }
+    void set_source(const std::vector<float> & appearance, const std::vector<float> & points) override {
+        runtime_.set_source(appearance, points);
+    }
+    std::vector<float> render_frame(const std::vector<float> & points) override {
+        return runtime_.render_frame(points);
+    }
+};
+
+std::unique_ptr<PortraitRenderer> make_renderer(
+    const assets::TensorSource & source, core::ExecutionContext & execution, const RendererConfig & config) {
+    if (config.ane) {
+#ifdef ENGINE_HAVE_ANE
+        return make_ane_renderer(source, execution, config.ggml);
+#else
+        throw std::invalid_argument("TalkingHead ANE renderer requires ENGINE_ENABLE_ANE=ON");
+#endif
+    }
+    return std::make_unique<GgmlRenderer>(source, execution, config.ggml);
+}
 
 float head_pose_degrees(const std::vector<float> & bins) {
     if (bins.size() == 1)
@@ -58,7 +89,7 @@ class Pipeline::Impl {
     public:
     core::ExecutionContext & execution;
     std::shared_ptr<const ModelAssets> assets;
-    modules::LivePortraitRuntime renderer;
+    std::unique_ptr<PortraitRenderer> renderer;
     ConvNeXtMotionRuntime portrait_motion;
     PortraitPreparationRuntime source_preparation;
     std::shared_ptr<const PreparedSource> prepared_source;
@@ -96,8 +127,8 @@ class Pipeline::Impl {
     std::thread compositor;
     bool compositor_stop = false;
 
-    Impl(core::ExecutionContext & e, std::shared_ptr<const ModelAssets> a, modules::LivePortraitRuntimeConfig c)
-        : execution(e), assets(std::move(a)), renderer(*assets->renderer, e, c),
+    Impl(core::ExecutionContext & e, std::shared_ptr<const ModelAssets> a, RendererConfig c)
+        : execution(e), assets(std::move(a)), renderer(make_renderer(*assets->renderer, e, c)),
           portrait_motion(*assets->portrait_motion, e),
           source_preparation(e, assets) {}
     ~Impl() {
@@ -168,7 +199,7 @@ class Pipeline::Impl {
         if (options.source_conditioning && !input->frames.front().eyes)
             throw std::invalid_argument("TalkingHead source conditioning requires prepared eye landmarks");
         rendered = 0;
-        renderer.set_source(input->frames.front().appearance, transform_keypoints(source_motion));
+        renderer->set_source(input->frames.front().appearance, transform_keypoints(source_motion));
         clip_bounds = assets->lmdm->require_f32("conditioning.clip_bounds");
         prepare_motion();
     }
@@ -422,7 +453,7 @@ class Pipeline::Impl {
                 const auto & portrait = prepared_source->frames[source_index];
                 const auto & current_source = portrait.motion;
                 if (prepared_source->video)
-                    renderer.set_source(portrait.appearance, transform_keypoints(current_source));
+                    renderer->set_source(portrait.appearance, transform_keypoints(current_source));
                 auto driving = current_source;
                 std::array<float, 265> values;
                 for (size_t i = 0; i < 265; ++i)
@@ -497,7 +528,7 @@ class Pipeline::Impl {
                     mixed[4][46] -= dy * .001f;
                 }
                 const auto neural_start = std::chrono::steady_clock::now();
-                auto rgb = renderer.render_frame(transform_keypoints(mixed));
+                auto rgb = renderer->render_frame(transform_keypoints(mixed));
                 neural_ms += debug::elapsed_ms(neural_start);
                 consume();
                 pending = compose_async(std::move(rgb), source_index);
@@ -520,7 +551,7 @@ class Pipeline::Impl {
 };
 
 Pipeline::Pipeline(core::ExecutionContext & execution, std::shared_ptr<const ModelAssets> assets,
-                   modules::LivePortraitRuntimeConfig config)
+                   RendererConfig config)
     : impl_(std::make_unique<Impl>(execution, std::move(assets), config)) {}
 Pipeline::~Pipeline() = default;
 std::shared_ptr<const PreparedSource> Pipeline::prepare_source(const std::filesystem::path & path, bool video,
@@ -540,7 +571,7 @@ std::shared_ptr<const PreparedSource> Pipeline::prepare_source(const std::filesy
                    : impl_->source_preparation.prepare(path, crop, p.eyes ? &*p.eyes : nullptr,
                                                        p.composition ? &*p.composition : nullptr);
         p.motion = impl_->portrait_motion.extract(prepared_pixels);
-        p.appearance = impl_->renderer.extract_appearance(prepared_pixels);
+        p.appearance = impl_->renderer->extract_appearance(prepared_pixels);
         // Python captures sc before smoothing the source-video motion records.
         if (result->frames.empty())
             result->canonical_shape = p.motion[6];

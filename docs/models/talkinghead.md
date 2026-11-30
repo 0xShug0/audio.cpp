@@ -119,6 +119,29 @@ eight threads. These are individual validation runs, not a statistical benchmark
 Session times exclude output delivery. HTTP output delivery can be substantially
 slower because the response encodes every RGB frame in JSON; CLI output is binary.
 
+On Apple Silicon macOS, a Metal session defaults to the ANE renderer when
+`ENGINE_ENABLE_ANE` is enabled (the default). Fixed-shape F16 hourglass and decoder
+graphs are compiled through the framework ANE engine at session creation.
+Model-local Metal shaders handle occlusion prediction, sampling and warping;
+stitching uses CPU BLAS. Shader source lives in `ane/warp.metal` and is embedded
+at build time. Audio, motion students and source appearance extraction keep
+their existing GGML implementation. Frames are
+processed individually, including during streaming.
+
+To use the original GGML renderer, including on hardware where the private ANE
+compiler or runtime fails, select:
+
+```bash
+--session-option 'talkinghead.exec_plan={"renderer":{"impl":"ggml"}}'
+```
+
+To explicitly require ANE, use `{"renderer":{"impl":"ane"}}` instead.
+Selection is per session. ANE failures are reported rather than silently changing
+implementations; switching to GGML requires recreating the session. Building with
+`-DENGINE_ENABLE_ANE=OFF` also retains the original GGML default on Metal.
+The ANE path uses F16 neural computation, so pixel-level differences from GGML are
+expected. Other backends retain their existing defaults.
+
 To convert an upstream checkout and downloaded checkpoint directory:
 
 ```bash

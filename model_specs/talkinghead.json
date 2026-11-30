@@ -29,7 +29,7 @@
         "type": "string",
         "default": "{}",
         "required": false,
-        "description": "JSON execution plan. renderer.impl is ggml or cudnn (CUDA only). CUDA defaults to cudnn when both cuDNN Conv2D and Conv3D are compiled in; otherwise ggml. cudnn uses F16 renderer weights/activations, matching official CUDA autocast. Audio and motion students remain F32. No artifacts or params are used."
+        "description": "JSON execution plan. renderer.impl is ggml, cudnn (CUDA only), or ane (Metal only, requires ENGINE_ENABLE_ANE). Metal defaults to ane when ANE support is built; select ggml to use the original renderer. ANE compiles fixed-shape F16 motion-hourglass and decoder graphs at session creation; model-local Metal shaders handle occlusion prediction, sampling and warping, and stitching uses CPU BLAS. CUDA defaults to cudnn when both cuDNN Conv2D and Conv3D are compiled in; otherwise ggml. cudnn uses F16 renderer weights/activations, matching official CUDA autocast. Audio and motion students remain F32. No artifacts or params are used."
       }
     ],
     "request": [
