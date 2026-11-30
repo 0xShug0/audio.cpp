@@ -37,7 +37,7 @@ public:
             // Streaming: GigaAM-v4 dual-mode checkpoints; the default future context is the largest one, like
             // modeling_gigaam.GigaAMStreaming.
             if (assets_->stream_contexts.empty()) {
-                throw std::runtime_error("GigaAM streaming requires a GigaAM-v4 checkpoint with streaming contexts");
+                throw std::runtime_error("GigaAM streaming requires a Zapformer checkpoint with streaming contexts");
             }
             int64_t ms = 0;
             for (const auto & c : assets_->stream_contexts) ms = std::max(ms, c.future_context_ms);
@@ -80,6 +80,7 @@ public:
         if (!request.audio_input) {
             throw std::runtime_error("GigaAM requires audio input");
         }
+        const auto language = assets_->language_embedding(runtime::find_option(request.options, {"language"}).value_or(""));
         const auto start = std::chrono::steady_clock::now();
         const auto & audio_input = *request.audio_input;
         const bool timestamps = runtime::parse_bool_option(
@@ -143,7 +144,7 @@ public:
             }
             frontend_ms += prepared.second;
             const auto & features = prepared.first;
-            const auto decoded = runtime_->transcribe(features, timestamps);
+            const auto decoded = runtime_->transcribe(features, timestamps, language);
             encoder_ms += decoded.encoder_ms;
             inference_ms += decoded.inference_ms;
             const auto text = assets_->decode(decoded.ids, head_);
@@ -179,6 +180,7 @@ protected:
     void begin_stream(const runtime::TaskRequest & request) override {
         require_prepared("GigaAM start_stream");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "GigaAM ASR");
+        stream_language_ = assets_->language_embedding(runtime::find_option(request.options, {"language"}).value_or(""));
         stream_timestamps_ = runtime::parse_bool_option(
             runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
         const auto endpoint = runtime::find_option(request.options, {"endpoint_silence_ms"});
@@ -189,7 +191,7 @@ protected:
         if (stream_endpoint_ms_ > 0) {
             start_stream_vad();
         }
-        runtime_->stream_begin(stream_context_.encoder);
+        runtime_->stream_begin(stream_context_.encoder, stream_language_);
     }
 
     void reset_stream_state() override {
@@ -369,7 +371,7 @@ private:
         stream_segment_start_ = stream_received_;
         ++stream_segments_;
         debug::trace_log_scalar("gigaam_asr.stream.endpoint_sample", stream_received_);
-        runtime_->stream_begin(stream_context_.encoder);
+        runtime_->stream_begin(stream_context_.encoder, stream_language_);
     }
 
     void start_stream_vad() {
@@ -573,6 +575,7 @@ private:
     int64_t stream_segments_ = 0;
     int64_t stream_endpoint_ms_ = 0, stream_vad_endpoint_ms_ = 0;
     bool stream_timestamps_ = false;
+    std::vector<float> stream_language_;
     double stream_frontend_ms_ = 0.0;
     std::unique_ptr<runtime::ILoadedVoiceModel> stream_vad_model_;
     std::unique_ptr<runtime::IVoiceTaskSession> stream_vad_session_;

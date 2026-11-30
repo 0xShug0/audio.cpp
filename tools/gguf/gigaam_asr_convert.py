@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert an official Hugging Face GigaAM ASR snapshot (v3, Multilingual or v4) to a self-contained GGUF."""
+"""Convert an official GigaAM v3, Multilingual, v4 or Multilingual-v2 ASR snapshot to GGUF."""
 
 import argparse
 import json
@@ -23,7 +23,7 @@ ZAPFORMER_STACK_KEYS = (
 def zapformer_values(encoder, key, count=None):
     """The checkpoint's _zap_tuple: "a,b,c", a scalar or a list; a single value repeats `count` times."""
     if key not in encoder:
-        raise ValueError(f"GigaAM-v4 encoder config has no {key}")
+        raise ValueError(f"Zapformer encoder config has no {key}")
     value = encoder[key]
     if isinstance(value, str):
         values = [int(item) for item in value.split(",")]
@@ -34,7 +34,7 @@ def zapformer_values(encoder, key, count=None):
     if count is not None and len(values) == 1:
         values *= count
     if count is not None and len(values) != count:
-        raise ValueError(f"GigaAM-v4 encoder option {key} has {len(values)} values, expected {count}")
+        raise ValueError(f"Zapformer encoder option {key} has {len(values)} values, expected {count}")
     return values
 
 
@@ -53,8 +53,8 @@ def normalize_zapformer_encoder(encoder):
     encoder.update(out)
 
 
-def convert_v4(args, cfg):
-    """GigaAM-v4 dual-head Zapformer snapshot (ai-sage/GigaAM-v4, rnnt revision).
+def convert_zapformer(args, cfg):
+    """Convert dual-head RNN-T snapshots for GigaAM-v4 and Multilingual-v2.
 
     Stages tensors without running model code: drops the "model." prefix and the RoPE tables, stores scalars as [1],
     adds "<stack>.proj.weight_t" (the transposed OrthogonalLinear used by the stack bypass) and embeds the config, with
@@ -64,7 +64,7 @@ def convert_v4(args, cfg):
     from safetensors.numpy import load_file, save_file
 
     if not cfg.get("encoder", {}).get("_target_", "").endswith("ZapformerEncoder") or "heads" not in cfg:
-        raise ValueError("Expected a GigaAM-v4 dual-head Zapformer ASR snapshot")
+        raise ValueError("Expected a GigaAM dual-head Zapformer ASR snapshot")
     for name, head in cfg["heads"].items():
         if not head["_target_"].endswith("RNNTHead"):
             raise ValueError(f"Only RNN-T heads are supported for now, got {head['_target_']} for {name}")
@@ -105,7 +105,8 @@ def convert_v4(args, cfg):
         "--sidecar", f"{args.staging_dir / 'config.json'}=config.json",
     ]
     if args.type in ("f16", "q8_0"):
-        command += ["--keep-type", "preprocessor.*=f32"]
+        command += ["--keep-type", "preprocessor.*=f32", "--keep-type", "language_embedding.*=f32",
+                    "--keep-type", "language_fusion.*=f32"]
         for name, tensor in tensors.items():
             if tensor.ndim == 1:
                 command += ["--keep-type", f"{name}*=f32"]
@@ -119,10 +120,10 @@ def convert_v4(args, cfg):
         command += ["--overwrite"]
     if args.command_out:
         args.command_out.write_text("\n".join(command) + "\n")
-        print(f"Staged GigaAM-v4 {cfg.get('model_name')}: {len(tensors)} tensors; command in {args.command_out}")
+        print(f"Staged Zapformer {cfg.get('model_name')}: {len(tensors)} tensors; command in {args.command_out}")
         return
     subprocess.run(command, check=True)
-    print(f"Converted GigaAM-v4 {cfg.get('model_name')}: {len(tensors)} tensors, storage={args.type}")
+    print(f"Converted Zapformer {cfg.get('model_name')}: {len(tensors)} tensors, storage={args.type}")
 
 
 def main():
@@ -135,17 +136,17 @@ def main():
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--type", choices=["orig", "f16", "f32", "q8_0"], default="orig",
                         help="Original precision, F16 weights with F32 frontend and normalization, "
-                             "F32 (v4 only) or Q8_0 encoder matrices (v4 only)")
+                             "F32 or Q8_0 encoder matrices (Zapformer only)")
     parser.add_argument("--command-out", type=Path,
-                        help="v4 only: stage, then write the audiocpp_gguf command (one argument per line) here")
+                        help="Zapformer only: stage, then write the audiocpp_gguf command (one argument per line) here")
     args = parser.parse_args()
 
     raw_config = json.loads((args.source / "config.json").read_text())["cfg"]
     if raw_config.get("encoder", {}).get("_target_", "").endswith("ZapformerEncoder"):
-        convert_v4(args, raw_config)
+        convert_zapformer(args, raw_config)
         return
     if args.type not in ("orig", "f16"):
-        raise ValueError("--type f32 and q8_0 are only supported for GigaAM-v4 checkpoints")
+        raise ValueError("--type f32 and q8_0 require Zapformer checkpoints")
     config = raw_config["model"]["cfg"]
     variant = config["model_name"]
     if variant not in VARIANTS:

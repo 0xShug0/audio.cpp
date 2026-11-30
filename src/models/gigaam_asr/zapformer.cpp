@@ -42,11 +42,55 @@ TensorValue linear(core::ModuleBuildContext & ctx, const TensorValue & x, const 
     return modules::LinearModule({in, out, w.bias.has_value()}).build(ctx, x, w);
 }
 
+TensorValue activate(core::ModuleBuildContext & ctx, const TensorValue & x, bool shifted_swish,
+    bool convnext = false) {
+    using namespace modules;
+    if (!shifted_swish) {
+        return SiluModule().build(ctx, x);
+    }
+    // The checkpoint uses SwishL for ConvNeXt, and SwishR elsewhere.
+    const ScaleBiasConfig pre = convnext ? ScaleBiasConfig{0.639521598815918f, -2.087040662765503f}
+                                        : ScaleBiasConfig{0.683202862739563f, -0.31602001190185547f};
+    const ScaleBiasConfig skip = convnext ? ScaleBiasConfig{-0.021007252857089043f, 0.2303316444158554f}
+                                         : ScaleBiasConfig{-0.012898006476461887f, 0.133248575988922f};
+    const auto silu = SiluModule().build(ctx, ScaleBiasModule(pre).build(ctx, x));
+    return AddModule().build(ctx, silu, ScaleBiasModule(skip).build(ctx, x));
+}
+
 TensorValue feed_forward(core::ModuleBuildContext & ctx, const TensorValue & x, const modules::LinearWeights & in,
-    const modules::LinearWeights & out, int64_t dim, int64_t hidden) {
+    const modules::LinearWeights & out, int64_t dim, int64_t hidden, bool shifted_swish) {
     auto y = linear(ctx, x, in, dim, hidden);
-    y = modules::SiluModule().build(ctx, y);
+    y = activate(ctx, y, shifted_swish);
     return linear(ctx, y, out, hidden, dim);
+}
+
+TensorValue apply_film(core::ModuleBuildContext & ctx, const TensorValue & x, const TensorValue & language,
+    const modules::LinearWeights & film) {
+    using namespace modules;
+    const auto width = x.shape.at(2);
+    const auto proj = linear(ctx, language, film, language.shape.at(0), 2 * width);
+    const auto gamma = ScaleBiasModule({1.0f, 1.0f}).build(ctx, SliceModule({0, 0, width}).build(ctx, proj));
+    const auto beta = SliceModule({0, width, width}).build(ctx, proj);
+    return AddModule(false, true).build(ctx, MulModule(true).build(ctx, x, gamma), beta);
+}
+
+TensorValue finish_encoder(core::ModuleBuildContext & ctx, const TensorValue & x, const TensorValue & language,
+    const ZapformerConfig & config, const ZapformerWeights & weights) {
+    using namespace modules;
+    const auto width = config.embed_dim;
+    const auto norm = RMSNormModule({width, weights.out_eps * weights.out_eps, false, false}).build(ctx, x, {});
+    const auto encoded = ScaleBiasModule({weights.out_scale, 0.0f}).build(ctx, norm);
+    if (config.fusion_hidden == 0) {
+        return encoded;
+    }
+    const auto shape = TensorShape::from_dims({1, x.shape.at(1), config.language_dim});
+    const auto row = core::reshape_tensor(ctx, language, TensorShape::from_dims({1, 1, config.language_dim}));
+    const auto repeated = RepeatModule({shape}).build(ctx, row);
+    auto fused = ConcatModule({2}).build(ctx, encoded, repeated);
+    fused = linear(ctx, fused, weights.language_fusion_in, width + config.language_dim, config.fusion_hidden);
+    fused = ReluModule().build(ctx, fused);
+    fused = linear(ctx, fused, weights.language_fusion_out, config.fusion_hidden, width);
+    return AddModule().build(ctx, encoded, fused);
 }
 
 // First `count` frames of a [1, frames, heads, dim] tensor (a view; heads and dim stay contiguous).
@@ -64,20 +108,20 @@ struct LayerContext {
 };
 
 TensorValue build_layer(core::ModuleBuildContext & ctx, const TensorValue & x0, const LayerContext & lc,
-    const ZapformerStackConfig & c, const ZapformerLayerWeights & w, float rope_theta) {
+    const ZapformerStackConfig & c, const ZapformerLayerWeights & w, const ZapformerConfig & config) {
     using namespace modules;
     const int64_t d = c.dim, heads = c.heads, qd = c.query_head_dim, vd = c.value_head_dim;
     const int64_t hidden = d * c.feedforward_multiple;
     const int64_t n = lc.frames;
 
     const RMSNormModule norm({d, 1e-6f, true, false});
-    auto x = AddModule().build(ctx, x0, feed_forward(ctx, x0, w.ff1_in, w.ff1_out, d, hidden));
+    auto x = AddModule().build(ctx, x0, feed_forward(ctx, x0, w.ff1_in, w.ff1_out, d, hidden, config.shifted_swish));
 
     // Attention: queries and keys come from the layer input, values and gates from the feed-forward output.
     auto qk = linear(ctx, norm.build(ctx, x0, w.attention_norm), w.qk, d, 2 * heads * qd);
     auto q = core::reshape_tensor(ctx, columns(ctx, qk, 0, heads * qd), TensorShape::from_dims({1, n, heads, qd}));
     auto k = core::reshape_tensor(ctx, columns(ctx, qk, heads * qd, heads * qd), TensorShape::from_dims({1, n, heads, qd}));
-    const RoPEModule rope({qd, GGML_ROPE_TYPE_NORMAL, rope_theta});
+    const RoPEModule rope({qd, GGML_ROPE_TYPE_NORMAL, config.rope_theta});
     q = rope.build(ctx, q, lc.positions);
     k = rope.build(ctx, k, lc.positions);
     auto vg = linear(ctx, x, w.vg, d, 3 * heads * vd);
@@ -115,9 +159,9 @@ TensorValue build_layer(core::ModuleBuildContext & ctx, const TensorValue & x0, 
         y = TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, y);
         y = core::ensure_backend_addressable_layout(ctx, y);
         y = AddModule(false, true).build(ctx, y, mean);
-        y = SiluModule().build(ctx, MulModule().build(ctx, y, gate));
+        y = activate(ctx, MulModule().build(ctx, y, gate), config.shifted_swish);
         x = AddModule().build(ctx, x, linear(ctx, y, w.conv_out, d, d));
-        x = AddModule().build(ctx, x, feed_forward(ctx, x, w.ff2_in, w.ff2_out, d, hidden));
+        x = AddModule().build(ctx, x, feed_forward(ctx, x, w.ff2_in, w.ff2_out, d, hidden, config.shifted_swish));
     }
     // norm(residual + 0.25 * (x - residual))
     const auto delta = core::wrap_tensor(ggml_sub(ctx.ggml, x.tensor, x0.tensor), x0.shape, GGML_TYPE_F32);
@@ -177,10 +221,9 @@ core::TensorValue build_zapformer_encoder(
     x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
         TensorShape::from_dims({1, 1, mel_frames, mels}));
     x = Pad2dModule({1, 1, 2, 0}).build(ctx, x);  // mel +-1, two causal frames on the left
-    const SiluModule silu{};
-    x = silu.build(ctx, conv2d(ctx, x, weights.conv1, 1, c1, 3, 1, 0, 0));
-    x = silu.build(ctx, conv2d(ctx, x, weights.conv2, c1, c2, 3, 2, 1, 0));
-    x = silu.build(ctx, conv2d(ctx, x, weights.conv3, c2, c3, 3, 2, 1, 0));
+    x = activate(ctx, conv2d(ctx, x, weights.conv1, 1, c1, 3, 1, 0, 0), config.shifted_swish);
+    x = activate(ctx, conv2d(ctx, x, weights.conv2, c1, c2, 3, 2, 1, 0), config.shifted_swish);
+    x = activate(ctx, conv2d(ctx, x, weights.conv3, c2, c3, 3, 2, 1, 0), config.shifted_swish);
     {
         auto y = Pad2dModule({1, 1, 2, 0}).build(ctx, x);
         DepthwiseConv2dConfig dw;
@@ -189,14 +232,15 @@ core::TensorValue build_zapformer_encoder(
         dw.kernel_width = 3;
         dw.use_bias = true;
         y = DepthwiseConv2dModule(dw).build(ctx, y, weights.convnext_depthwise);
-        y = silu.build(ctx, conv2d(ctx, y, weights.convnext_pointwise1, c3, 3 * c3, 1, 1, 0, 0));
+        y = activate(ctx, conv2d(ctx, y, weights.convnext_pointwise1, c3, 3 * c3, 1, 1, 0, 0),
+            config.shifted_swish, true);
         y = conv2d(ctx, y, weights.convnext_pointwise2, 3 * c3, c3, 1, 1, 0, 0);
         x = AddModule().build(ctx, x, y);
     }
     const int64_t frames = x.shape.dims[2];
     const int64_t bins = x.shape.dims[3];
     if (frames != zapformer_encoder_frames(mel_frames) || bins != config.frontend_bins()) {
-        throw std::runtime_error("GigaAM-v4 frontend produced an unexpected shape");
+        throw std::runtime_error("GigaAM Zapformer frontend produced an unexpected shape");
     }
     x = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, x);
     x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
@@ -234,17 +278,19 @@ core::TensorValue build_zapformer_encoder(
             TensorShape::from_dims({n}), GGML_TYPE_I32);
         lc.valid = ds == 1 && has_padding ? &inputs.valid : nullptr;
         for (size_t i = 0; i < w.layers.size(); ++i) {
-            x = build_layer(ctx, x, lc, c, w.layers[i], config.rope_theta);
+            const auto & layer = w.layers[i];
+            x = build_layer(ctx, x, lc, c, layer, config);
+            if (layer.film) {
+                x = apply_film(ctx, x, inputs.language, *layer.film);
+            }
             bypass = AddModule().build(ctx, bypass, ScaleBiasModule({w.residual_scales.at(i + 1), 0.0f}).build(ctx, x));
         }
         x = AddModule().build(ctx, input, proj_scale.build(ctx, linear(ctx, bypass, w.proj_t, c.dim, embed * ds)));
         x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
             TensorShape::from_dims({1, padded, embed}));
     }
-    // RmsNorm without weight: x * scale / sqrt(mean(x^2) + eps^2).
-    x = RMSNormModule({embed, weights.out_eps * weights.out_eps, false, false}).build(ctx, x, {});
     // The even padding stays: callers read only the first zapformer_encoder_frames() frames.
-    return ScaleBiasModule({weights.out_scale, 0.0f}).build(ctx, x);
+    return finish_encoder(ctx, x, inputs.language, config, weights);
 }
 
 }  // namespace engine::models::gigaam_asr
@@ -287,7 +333,7 @@ ggml_tensor * rows(core::ModuleBuildContext & ctx, ggml_tensor * t, int64_t star
 
 TensorValue build_stream_layer(core::ModuleBuildContext & ctx, ZapformerStreamGraph & g, const TensorValue & x0,
     const ZapformerStreamStackInputs & in, int64_t cache_frames, const ZapformerStackConfig & c,
-    const ZapformerLayerWeights & w, float rope_theta) {
+    const ZapformerLayerWeights & w, const ZapformerConfig & config) {
     using namespace modules;
     const int64_t d = c.dim, heads = c.heads, qd = c.query_head_dim, vd = c.value_head_dim;
     const int64_t hidden = d * c.feedforward_multiple;
@@ -295,7 +341,7 @@ TensorValue build_stream_layer(core::ModuleBuildContext & ctx, ZapformerStreamGr
     const int64_t history = cache_frames + n;
 
     const RMSNormModule norm({d, 1e-6f, true, false});
-    auto x = AddModule().build(ctx, x0, feed_forward(ctx, x0, w.ff1_in, w.ff1_out, d, hidden));
+    auto x = AddModule().build(ctx, x0, feed_forward(ctx, x0, w.ff1_in, w.ff1_out, d, hidden, config.shifted_swish));
 
     // Queries and keys come from the layer input, values and gates from the feed-forward output. The cache keeps
     // keys before RoPE and gated values (per-frame functions of the inputs that _stream_layer caches), so the
@@ -309,7 +355,7 @@ TensorValue build_stream_layer(core::ModuleBuildContext & ctx, ZapformerStreamGr
     auto k = core::reshape_tensor(ctx,
         wrap(extend_history(ctx, g, key_cache, columns(ctx, qk, heads * qd, heads * qd).tensor), {1, history, heads * qd}),
         TensorShape::from_dims({1, history, heads, qd}));
-    const RoPEModule rope({qd, GGML_ROPE_TYPE_NORMAL, rope_theta});
+    const RoPEModule rope({qd, GGML_ROPE_TYPE_NORMAL, config.rope_theta});
     q = rope.build(ctx, q, in.query_positions);
     k = rope.build(ctx, k, in.key_positions);
     auto vg = linear(ctx, x, w.vg, d, 3 * heads * vd);
@@ -361,9 +407,9 @@ TensorValue build_stream_layer(core::ModuleBuildContext & ctx, ZapformerStreamGr
             y = ggml_add(ctx.ggml, y, w.depthwise.bias->tensor);
         }
         auto yv = AddModule().build(ctx, wrap(y, {1, n, d}), mean);
-        yv = SiluModule().build(ctx, MulModule().build(ctx, yv, gate));
+        yv = activate(ctx, MulModule().build(ctx, yv, gate), config.shifted_swish);
         x = AddModule().build(ctx, x, linear(ctx, yv, w.conv_out, d, d));
-        x = AddModule().build(ctx, x, feed_forward(ctx, x, w.ff2_in, w.ff2_out, d, hidden));
+        x = AddModule().build(ctx, x, feed_forward(ctx, x, w.ff2_in, w.ff2_out, d, hidden, config.shifted_swish));
     }
     const auto delta = core::wrap_tensor(ggml_sub(ctx.ggml, x.tensor, x0.tensor), x0.shape, GGML_TYPE_F32);
     return norm.build(ctx, AddModule().build(ctx, x0, ScaleBiasModule({0.25f, 0.0f}).build(ctx, delta)), w.output_norm);
@@ -415,7 +461,7 @@ ZapformerStreamGraph build_zapformer_stream_encoder(
     const int64_t mels = config.features;
     const int64_t c1 = config.frontend_channels[0], c2 = config.frontend_channels[1], c3 = config.frontend_channels[2];
     if (chunk <= 0 || chunk % config.max_downsampling() != 0) {
-        throw std::runtime_error("GigaAM-v4 streaming chunk must be a positive multiple of the stack downsampling");
+        throw std::runtime_error("GigaAM Zapformer streaming chunk must be a positive multiple of the stack downsampling");
     }
     g.features = stream_input(ctx, GGML_TYPE_F32, {1, 1, mel_frames, mels});
     const int64_t level_frames[3] = {mel_frames, 2 * chunk, chunk};
@@ -423,16 +469,21 @@ ZapformerStreamGraph build_zapformer_stream_encoder(
         g.frontend_valid[i] = stream_input(ctx, GGML_TYPE_F32, {1, 1, level_frames[i], 1});
     }
     g.valid = stream_input(ctx, GGML_TYPE_F32, {1, chunk, 1});
+    if (config.language_dim > 0) {
+        g.language = stream_input(ctx, GGML_TYPE_F32, {config.language_dim});
+        ggml_set_output(g.language.tensor);  // Keep the language embedding across chunks.
+    }
 
     // Frontend (ZapformerFrontend.forward with a stream state): caches of 2/1/1/2 input frames, no time padding.
-    const SiluModule silu{};
     auto x = stream_conv_input(ctx, g, g.features, 2);
     x = Pad2dModule({1, 1, 0, 0}).build(ctx, x);
-    x = silu.build(ctx, conv2d(ctx, x, weights.conv1, 1, c1, 3, 1, 0, 0));
+    x = activate(ctx, conv2d(ctx, x, weights.conv1, 1, c1, 3, 1, 0, 0), config.shifted_swish);
     x = MulModule(true).build(ctx, x, g.frontend_valid[0]);
-    x = silu.build(ctx, conv2d(ctx, stream_conv_input(ctx, g, x, 1), weights.conv2, c1, c2, 3, 2, 0, 0));
+    x = activate(ctx, conv2d(ctx, stream_conv_input(ctx, g, x, 1), weights.conv2, c1, c2, 3, 2, 0, 0),
+        config.shifted_swish);
     x = MulModule(true).build(ctx, x, g.frontend_valid[1]);
-    x = silu.build(ctx, conv2d(ctx, stream_conv_input(ctx, g, x, 1), weights.conv3, c2, c3, 3, 2, 0, 0));
+    x = activate(ctx, conv2d(ctx, stream_conv_input(ctx, g, x, 1), weights.conv3, c2, c3, 3, 2, 0, 0),
+        config.shifted_swish);
     x = MulModule(true).build(ctx, x, g.frontend_valid[2]);
     {
         auto y = Pad2dModule({1, 1, 0, 0}).build(ctx, stream_conv_input(ctx, g, x, 2));
@@ -442,13 +493,14 @@ ZapformerStreamGraph build_zapformer_stream_encoder(
         dw.kernel_width = 3;
         dw.use_bias = true;
         y = DepthwiseConv2dModule(dw).build(ctx, y, weights.convnext_depthwise);
-        y = silu.build(ctx, conv2d(ctx, y, weights.convnext_pointwise1, c3, 3 * c3, 1, 1, 0, 0));
+        y = activate(ctx, conv2d(ctx, y, weights.convnext_pointwise1, c3, 3 * c3, 1, 1, 0, 0),
+            config.shifted_swish, true);
         y = conv2d(ctx, y, weights.convnext_pointwise2, 3 * c3, c3, 1, 1, 0, 0);
         x = AddModule().build(ctx, x, y);
     }
     const int64_t bins = x.shape.dims[3];
     if (x.shape.dims[2] != chunk || bins != config.frontend_bins()) {
-        throw std::runtime_error("GigaAM-v4 streaming frontend produced an unexpected shape");
+        throw std::runtime_error("GigaAM Zapformer streaming frontend produced an unexpected shape");
     }
     x = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, x);
     x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
@@ -484,15 +536,18 @@ ZapformerStreamGraph build_zapformer_stream_encoder(
         auto bypass = ScaleBiasModule({w.residual_scales.at(0), 0.0f}).build(ctx, h);
         x = ScaleBiasModule({w.input_scale, 0.0f}).build(ctx, h);
         for (size_t i = 0; i < w.layers.size(); ++i) {
-            x = build_stream_layer(ctx, g, x, g.stacks.back(), cache_frames, c, w.layers[i], config.rope_theta);
+            const auto & layer = w.layers[i];
+            x = build_stream_layer(ctx, g, x, g.stacks.back(), cache_frames, c, layer, config);
+            if (layer.film) {
+                x = apply_film(ctx, x, g.language, *layer.film);
+            }
             bypass = AddModule().build(ctx, bypass, ScaleBiasModule({w.residual_scales.at(i + 1), 0.0f}).build(ctx, x));
         }
         x = AddModule().build(ctx, input, proj_scale.build(ctx, linear(ctx, bypass, w.proj_t, c.dim, embed * ds)));
         x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
             TensorShape::from_dims({1, chunk, embed}));
     }
-    x = RMSNormModule({embed, weights.out_eps * weights.out_eps, false, false}).build(ctx, x, {});
-    g.encoded = ScaleBiasModule({weights.out_scale, 0.0f}).build(ctx, x);
+    g.encoded = finish_encoder(ctx, x, g.language, config, weights);
     return g;
 }
 

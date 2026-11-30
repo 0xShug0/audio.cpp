@@ -1,8 +1,12 @@
 #include "engine/models/gigaam_asr/model.h"
 
+#include "engine/framework/io/text.h"
 #include "engine/framework/model_spec/package.h"
 
 #include <algorithm>
+#include <cctype>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 
 namespace engine::models::gigaam_asr {
@@ -12,11 +16,11 @@ void load_frontend(GigaAMAssets & assets, const io::json::Value & config, int64_
 void load_stream_contexts(GigaAMAssets & out, const io::json::Value & config);
 
 size_t GigaAMAssets::head_index(const std::string & name) const {
-    if (head_names.empty()) {
+    if (!zapformer) {
         return 0;
     }
-    for (size_t i = 0; i < head_names.size(); ++i) {
-        if (head_names[i] == name) {
+    for (size_t i = 0; i < heads.size(); ++i) {
+        if (heads[i].name == name) {
             return i;
         }
     }
@@ -24,7 +28,44 @@ size_t GigaAMAssets::head_index(const std::string & name) const {
 }
 
 const std::vector<tokenizers::SentencePiecePiece> & GigaAMAssets::pieces_for(size_t head) const {
-    return head_pieces.empty() ? pieces : head_pieces.at(head);
+    return heads.at(head).pieces;
+}
+
+std::vector<float> GigaAMAssets::language_embedding(std::string language) const {
+    if (language_embeddings.empty()) {
+        return {};
+    }
+    language = io::trim_ascii_whitespace(std::move(language));
+    if (language.empty()) {
+        language = default_language;
+    }
+    std::transform(language.begin(), language.end(), language.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    std::istringstream tags(language);
+    std::set<size_t> slots;
+    std::string tag;
+    if (language.empty() || language.back() == '-') {
+        throw std::runtime_error("Invalid GigaAM language hint: " + language);
+    }
+    while (std::getline(tags, tag, '-')) {
+        tag = io::trim_ascii_whitespace(std::move(tag));
+        if (tag == "kz") {
+            tag = "kk";
+        }
+        const auto found = std::find(languages.begin(), languages.end(), tag);
+        if (found == languages.end()) {
+            throw std::runtime_error("Unsupported GigaAM language hint: " + tag);
+        }
+        slots.insert(static_cast<size_t>(found - languages.begin()));
+    }
+    std::vector<float> embedding(static_cast<size_t>(zapformer_encoder.language_dim), 0.0f);
+    const float scale = 1.0f / static_cast<float>(slots.size());
+    for (const auto slot : slots) {
+        for (size_t i = 0; i < embedding.size(); ++i) {
+            embedding[i] += language_embeddings[slot * embedding.size() + i] * scale;
+        }
+    }
+    return embedding;
 }
 
 const GigaAMAssets::StreamContext & GigaAMAssets::stream_context(int64_t future_context_ms) const {
@@ -36,7 +77,7 @@ const GigaAMAssets::StreamContext & GigaAMAssets::stream_context(int64_t future_
         supported += (supported.empty() ? "" : ", ") + std::to_string(context.future_context_ms);
     }
     if (stream_contexts.empty()) {
-        throw std::runtime_error("This GigaAM checkpoint has no streaming contexts (GigaAM-v4 only)");
+        throw std::runtime_error("This GigaAM checkpoint has no streaming contexts");
     }
     throw std::runtime_error("GigaAM future_context_ms must be one of: " + supported);
 }
@@ -82,6 +123,7 @@ std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::pa
         throw std::runtime_error("GigaAM requires the v3/multilingual rotary Conformer architecture");
     }
     const auto & head = config.require("head");
+    auto & head_config = out->heads.emplace_back();
     const auto & decoding = config.require("decoding");
     const auto decoder_type = json::require_string(decoding, "_target_");
     out->rnnt = decoder_type == "modeling_gigaam.RNNTGreedyDecoding";
@@ -94,21 +136,21 @@ std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::pa
         if (json::require_i64(predictor, "pred_rnn_layers") != 1) {
             throw std::runtime_error("GigaAM RNN-T requires a single-layer LSTM predictor");
         }
-        out->predictor_hidden = json::require_i64(predictor, "pred_hidden");
-        out->joint_hidden = json::require_i64(joint, "joint_hidden");
-        out->classes = json::require_i64(joint, "num_classes");
-        out->max_symbols_per_step = json::optional_i64(decoding, "max_symbols_per_step", 10);
+        head_config.predictor_hidden = json::require_i64(predictor, "pred_hidden");
+        head_config.joint_hidden = json::require_i64(joint, "joint_hidden");
+        head_config.classes = json::require_i64(joint, "num_classes");
+        head_config.max_symbols_per_step = json::optional_i64(decoding, "max_symbols_per_step", 10);
     } else {
-        out->classes = json::require_i64(head, "num_classes");
+        head_config.classes = json::require_i64(head, "num_classes");
     }
     const auto tokenizer = json::optional_nullable_string(decoding, "model_path", "");
     if (!tokenizer.empty()) {
         out->resources.add_model_file("tokenizer", tokenizer);
-        out->pieces = tokenizers::load_sentencepiece_model(out->resources.require_file("tokenizer"));
+        head_config.pieces = tokenizers::load_sentencepiece_model(out->resources.require_file("tokenizer"));
     } else {
         out->characters = json::require_string_array(decoding, "vocabulary");
     }
-    if (static_cast<int64_t>(out->pieces.size() + out->characters.size()) + 1 != out->classes) {
+    if (static_cast<int64_t>(head_config.pieces.size() + out->characters.size()) + 1 != head_config.classes) {
         throw std::runtime_error("GigaAM tokenizer size does not match the classifier");
     }
 
@@ -123,10 +165,47 @@ std::vector<int64_t> encoder_array(const io::json::Value & encoder, const std::s
     const auto & value = encoder.require(key);
     // GGUFs converted before this normalization embed the checkpoint's "a,b,c" strings and must be re-converted.
     if (!value.is_array() || value.as_array().empty() || (count != 0 && value.as_array().size() != count)) {
-        throw std::runtime_error("GigaAM-v4 encoder option " + key +
+        throw std::runtime_error("GigaAM Zapformer encoder option " + key +
             " must be an integer array of the expected length; re-convert with tools/gguf/gigaam_asr_convert.py");
     }
     return io::json::number_array_as<int64_t>(value);
+}
+
+void load_language_conditioning(GigaAMAssets & out, const io::json::Value & config) {
+    namespace json = io::json;
+    const auto * language = config.find("language_conditioning");
+    if (language == nullptr || language->is_null()) {
+        return;
+    }
+    auto & z = out.zapformer_encoder;
+    if (const auto * film = language->find("film"); film && json::optional_bool(*film, "enabled", false)) {
+        z.film_every = json::optional_i64(*film, "every_n", 4);
+        if (json::optional_string(*film, "placement", "every_n") != "every_n" || z.film_every < 1) {
+            throw std::runtime_error("Unsupported GigaAM language FiLM placement");
+        }
+    }
+    if (const auto * fusion = language->find("late_fusion"); fusion && json::optional_bool(*fusion, "enabled", false)) {
+        z.fusion_hidden = json::optional_i64(*fusion, "hidden", 2048);
+        if (json::optional_string(*fusion, "fusion", "mlp") != "mlp" ||
+            json::optional_string(*fusion, "activation", "relu") != "relu" || z.fusion_hidden < 1) {
+            throw std::runtime_error("Unsupported GigaAM language fusion configuration");
+        }
+    }
+    if (z.film_every == 0 && z.fusion_hidden == 0) {
+        return;
+    }
+    z.language_dim = json::require_i64(*language, "embedding_dim");
+    out.languages = json::require_string_array(*language, "languages");
+    out.languages.insert(out.languages.begin(), "auto");  // Checkpoint slot 0 is the automatic language prior.
+    const auto slots = json::require_i64(*language, "num_slots");
+    if (z.language_dim < 1 || slots < static_cast<int64_t>(out.languages.size())) {
+        throw std::runtime_error("Invalid GigaAM language embedding dimensions");
+    }
+    out.default_language = json::optional_nullable_string(*language, "default_tag", "");
+    if (out.default_language.empty()) {
+        out.default_language = "auto";
+    }
+    out.language_embeddings = out.source->require_f32("language_embedding.weight", {slots, z.language_dim});
 }
 
 }  // namespace
@@ -134,20 +213,22 @@ std::vector<int64_t> encoder_array(const io::json::Value & encoder, const std::s
 void load_zapformer_config(GigaAMAssets & out, const io::json::Value & config) {
     namespace json = io::json;
     const auto & encoder = config.require("encoder");
-    if (json::optional_string(encoder, "activation", "swish") != "SiLU") {
-        throw std::runtime_error("GigaAM-v4 port supports the SiLU Zapformer activation only");
+    const auto activation = json::optional_string(encoder, "activation", "swish");
+    if (activation != "SiLU" && activation != "swish") {
+        throw std::runtime_error("Unsupported GigaAM Zapformer activation: " + activation);
     }
     if (json::optional_bool(encoder, "causal", false)) {
-        throw std::runtime_error("GigaAM-v4 port supports the full-context (non-causal) encoder only");
+        throw std::runtime_error("GigaAM Zapformer supports the full-context (non-causal) encoder only");
     }
     if (!json::optional_bool(encoder, "causal_frontend", false)) {
-        throw std::runtime_error("GigaAM-v4 port supports the causal frontend only");
+        throw std::runtime_error("GigaAM Zapformer supports the causal frontend only");
     }
     if (encoder.find("embed_dim") != nullptr && !encoder.require("embed_dim").is_null()) {
-        throw std::runtime_error("GigaAM-v4 port requires embed_dim = encoder_dim[0]");
+        throw std::runtime_error("GigaAM Zapformer requires embed_dim = encoder_dim[0]");
     }
     auto & z = out.zapformer_encoder;
     out.zapformer = true;
+    z.shifted_swish = activation == "swish";
     z.features = json::optional_i64(encoder, "in_channels", 64);
     const auto frontend = encoder_array(encoder, "frontend_channels", 3);
     std::copy(frontend.begin(), frontend.end(), z.frontend_channels);
@@ -163,7 +244,7 @@ void load_zapformer_config(GigaAMAssets & out, const io::json::Value & config) {
     z.embed_dim = dims[0];
     for (size_t i = 0; i < n; ++i) {
         if (qdims[i] % 2 != 0 || (kernels[i] != 0 && kernels[i] % 2 == 0)) {
-            throw std::runtime_error("GigaAM-v4 stack has an unsupported head or kernel width");
+            throw std::runtime_error("GigaAM Zapformer stack has an unsupported head or kernel width");
         }
         z.stacks.push_back({dims[i], layers[i], heads[i], qdims[i], vdims[i], multiples[i], kernels[i], ds[i]});
     }
@@ -176,38 +257,38 @@ void load_zapformer_config(GigaAMAssets & out, const io::json::Value & config) {
             continue;
         }
         if (json::require_string(*head, "_target_").find("RNNTHead") == std::string::npos) {
-            throw std::runtime_error("GigaAM-v4 port supports RNN-T heads only");
+            throw std::runtime_error("GigaAM Zapformer supports RNN-T heads only");
         }
         const auto & predictor = head->require("decoder");
         const auto & joint = head->require("joint");
         if (json::require_i64(predictor, "pred_rnn_layers") != 1) {
             throw std::runtime_error("GigaAM RNN-T requires a single-layer LSTM predictor");
         }
-        const auto hidden = json::require_i64(predictor, "pred_hidden");
-        const auto joint_hidden = json::require_i64(joint, "joint_hidden");
-        const auto classes = json::require_i64(joint, "num_classes");
+        GigaAMHead loaded;
+        loaded.name = name;
+        loaded.predictor_hidden = json::require_i64(predictor, "pred_hidden");
+        loaded.joint_hidden = json::require_i64(joint, "joint_hidden");
+        loaded.classes = json::require_i64(joint, "num_classes");
         if (json::require_i64(joint, "enc_hidden") != z.embed_dim ||
-            (!out.head_names.empty() && (hidden != out.predictor_hidden || joint_hidden != out.joint_hidden ||
-                                         classes != out.classes))) {
-            throw std::runtime_error("GigaAM-v4 heads must share their sizes and match the encoder width");
+            json::require_i64(predictor, "num_classes") != loaded.classes ||
+            json::require_i64(joint, "pred_hidden") != loaded.predictor_hidden) {
+            throw std::runtime_error("GigaAM RNN-T head " + loaded.name + " has inconsistent dimensions");
         }
-        out.predictor_hidden = hidden;
-        out.joint_hidden = joint_hidden;
-        out.classes = classes;
         const auto & decoding = decodings.require(name);
-        out.max_symbols_per_step = json::optional_i64(decoding, "max_symbols_per_step", 10);
+        loaded.max_symbols_per_step = json::optional_i64(decoding, "max_symbols_per_step", 10);
         const auto file = json::require_string(decoding, "model_path");
         const std::string id = std::string("tokenizer_") + name;
         out.resources.add_model_file(id, file);
-        out.head_pieces.push_back(tokenizers::load_sentencepiece_model(out.resources.require_file(id)));
-        if (static_cast<int64_t>(out.head_pieces.back().size()) + 1 != classes) {
+        loaded.pieces = tokenizers::load_sentencepiece_model(out.resources.require_file(id));
+        if (static_cast<int64_t>(loaded.pieces.size()) + 1 != loaded.classes) {
             throw std::runtime_error("GigaAM tokenizer size does not match the classifier");
         }
-        out.head_names.push_back(name);
+        out.heads.push_back(std::move(loaded));
     }
-    if (out.head_names.empty()) {
-        throw std::runtime_error("GigaAM-v4 checkpoint has no e2e or raw head");
+    if (out.heads.empty()) {
+        throw std::runtime_error("GigaAM Zapformer checkpoint has no e2e or raw head");
     }
+    load_language_conditioning(out, config);
     out.rnnt = true;
 }
 
@@ -221,14 +302,14 @@ void load_stream_contexts(GigaAMAssets & out, const io::json::Value & config) {
         return;
     }
     if (encoder.find("chunk_window") != nullptr && !encoder.require("chunk_window").is_null()) {
-        throw std::runtime_error("GigaAM-v4 streaming does not support chunk_window");
+        throw std::runtime_error("GigaAM Zapformer streaming does not support chunk_window");
     }
     const auto & pre = config.require("preprocessor");
     const int64_t frame_ms = 1000 * json::require_i64(pre, "hop_length") * 4 / json::require_i64(pre, "sample_rate");
     const auto chunks = json::require_i64_array_or_scalar(encoder, "chunk_size");
     const auto & windows = encoder.require("window_size").as_array();
     if (windows.size() != chunks.size()) {
-        throw std::runtime_error("GigaAM-v4 encoder chunk_size and window_size lists differ in length");
+        throw std::runtime_error("GigaAM Zapformer encoder chunk_size and window_size lists differ in length");
     }
     for (const auto & context : streaming->require("contexts").as_array()) {
         GigaAMAssets::StreamContext c;
@@ -239,12 +320,12 @@ void load_stream_contexts(GigaAMAssets & out, const io::json::Value & config) {
         if (c.future_context_ms % frame_ms != 0 || found == chunks.end() || c.encoder.left_context < 0 ||
             c.encoder.chunk % out.zapformer_encoder.max_downsampling() != 0 ||
             c.encoder.left_context % out.zapformer_encoder.max_downsampling() != 0) {
-            throw std::runtime_error("GigaAM-v4 streaming context " + std::to_string(c.future_context_ms) +
+            throw std::runtime_error("GigaAM Zapformer streaming context " + std::to_string(c.future_context_ms) +
                 " ms does not match the encoder chunk sizes");
         }
         const auto window = json::number_array_as<int64_t>(windows[static_cast<size_t>(found - chunks.begin())]);
         if (window.size() != 2) {
-            throw std::runtime_error("GigaAM-v4 encoder window_size entries must be [left, right]");
+            throw std::runtime_error("GigaAM Zapformer encoder window_size entries must be [left, right]");
         }
         c.encoder.window_left = window[0];
         c.encoder.window_right = window[1];
