@@ -4,7 +4,7 @@
   "display_name": "TalkingHead",
   "description": "Distilled Ditto audio-driven portrait animation with a HuBERT student and one-step motion generator.",
   "category": "audio_generation",
-  "status": "experimental",
+  "status": "supported",
   "tasks": [
     "sfx"
   ],
@@ -140,7 +140,49 @@
       "gated": false
     }
   },
-  "packages": [],
+  "packages": [
+    {
+      "id": "talkinghead_realtime_f16",
+      "display_name": "TalkingHead Real-time F16",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "TalkingHead-GGUF",
+      "files": [
+        "talkinghead-realtime-f16.gguf"
+      ],
+      "default": true
+    },
+    {
+      "id": "talkinghead_realtime_f32",
+      "display_name": "TalkingHead Real-time F32",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "TalkingHead-GGUF",
+      "files": [
+        "talkinghead-realtime-f32.gguf"
+      ]
+    },
+    {
+      "id": "talkinghead_full_f16",
+      "display_name": "TalkingHead Full F16",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "TalkingHead-GGUF",
+      "files": [
+        "talkinghead-full-f16.gguf"
+      ]
+    },
+    {
+      "id": "talkinghead_full_f32",
+      "display_name": "TalkingHead Full F32",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "TalkingHead-GGUF",
+      "files": [
+        "talkinghead-full-f32.gguf"
+      ]
+    }
+  ],
   "dependencies": [],
   "ui": {
     "tags": [
@@ -148,7 +190,8 @@
     ],
     "docs": [
       "docs/models/talkinghead.md"
-    ]
+    ],
+    "recommended_package": "talkinghead_realtime_f16"
   },
   "sources": [
     {
