@@ -200,6 +200,8 @@ protected:
         stream_committed_text_.clear();
         stream_committed_words_.clear();
         stream_vad_pending_.clear();
+        stream_speech_segments_.clear();
+        stream_endpoint_ms_ = 0;
         stream_resampler_.reset();
         stream_source_rate_ = 0;
         stream_source_channels_ = 0;
@@ -237,8 +239,11 @@ protected:
         stream_encode(true);
         runtime::AsrStreamMetadata metadata;
         metadata.is_final = true;
+        if (stream_endpoint_ms_ > 0) {
+            close_segment(metadata, assets_->decode(stream_ids_, head_), stream_received_);
+        }
         publish_stream(true, std::move(metadata));
-        (void)result;
+        result.speech_segments = stream_speech_segments_;
         auto times = stream_chunk_ms_;
         std::sort(times.begin(), times.end());
         const auto quantile = [&](double q) {
@@ -262,14 +267,14 @@ private:
         while (offset < mono.size()) {
             // Up to the next VAD window boundary, so an endpoint cuts the stream exactly where the VAD saw the pause.
             size_t count = mono.size() - offset;
-            if (stream_vad_) {
+            if (stream_endpoint_ms_ > 0) {
                 count = std::min(count, kVadWindow - stream_vad_pending_.size());
             }
             stream_samples_.insert(stream_samples_.end(), mono.begin() + static_cast<std::ptrdiff_t>(offset),
                 mono.begin() + static_cast<std::ptrdiff_t>(offset + count));
             stream_received_ += static_cast<int64_t>(count);
             bool endpoint = false;
-            if (stream_vad_) {
+            if (stream_endpoint_ms_ > 0) {
                 stream_vad_pending_.insert(stream_vad_pending_.end(), mono.begin() + static_cast<std::ptrdiff_t>(offset),
                     mono.begin() + static_cast<std::ptrdiff_t>(offset + count));
                 if (stream_vad_pending_.size() == kVadWindow) {
@@ -299,13 +304,40 @@ private:
         stream_vad_pending_.clear();
         stream_vad_samples_ += static_cast<int64_t>(kVadWindow);
         const auto event = stream_vad_->process_audio_chunk(window);
+        bool end = false;
+        runtime::AsrStreamMetadata metadata;
         for (const auto & activity : event.voice_activity) {
-            if (activity.kind == runtime::VoiceActivityEvent::Kind::SpeechEnd ||
-                activity.kind == runtime::VoiceActivityEvent::Kind::SpeechSegment) {
-                return true;
+            if (activity.kind == runtime::VoiceActivityEvent::Kind::SpeechStart) {
+                auto start = activity;
+                start.sample = to_input_samples(activity.sample);
+                metadata.voice_activity.push_back(start);
+            } else {
+                end = true;  // SpeechEnd or a closed SpeechSegment
             }
         }
-        return false;
+        if (!metadata.voice_activity.empty()) {
+            publish_metadata(std::move(metadata));
+        }
+        return end;
+    }
+
+    int64_t to_input_samples(int64_t samples_16k) const {
+        return std::llround(static_cast<double>(samples_16k) * stream_source_rate_ / 16000.0);
+    }
+
+    // The segment that just ended, as kroko_asr reports endpoints: a SpeechSegment activity event and an entry
+    // of the final result's speech_segments, both in input samples. Segments without text are not reported.
+    void close_segment(runtime::AsrStreamMetadata & metadata, const std::string & text, int64_t end_16k) {
+        if (text.empty()) {
+            return;
+        }
+        runtime::SpeechSegment segment{{to_input_samples(stream_segment_start_), to_input_samples(end_16k)}, 0.0f, text};
+        stream_speech_segments_.push_back(segment);
+        runtime::VoiceActivityEvent activity;
+        activity.kind = runtime::VoiceActivityEvent::Kind::SpeechSegment;
+        activity.sample = segment.span.end_sample;
+        activity.segment = segment;
+        metadata.voice_activity.push_back(std::move(activity));
     }
 
     // Endpoint: decode the rest of the segment as GigaAMStreaming.flush() would, keep its text and words, and start
@@ -330,7 +362,9 @@ private:
         stream_mel_.clear();
         stream_ids_.clear();
         stream_frames_.clear();
-        publish_stream(false, {});
+        runtime::AsrStreamMetadata metadata;
+        close_segment(metadata, text, stream_received_);
+        publish_stream(false, std::move(metadata));
         stream_segment_start_ = stream_received_;
         ++stream_segments_;
         debug::trace_log_scalar("gigaam_asr.stream.endpoint_sample", stream_received_);
@@ -524,6 +558,7 @@ private:
     std::vector<double> stream_chunk_ms_;
     std::string stream_committed_text_;
     std::vector<runtime::WordTimestamp> stream_committed_words_;
+    std::vector<runtime::SpeechSegment> stream_speech_segments_;
     std::unique_ptr<audio::StreamingLinearResampler> stream_resampler_;
     int stream_source_rate_ = 0, stream_source_channels_ = 0;
     int64_t stream_received_ = 0;         // 16 kHz samples into the frontend
