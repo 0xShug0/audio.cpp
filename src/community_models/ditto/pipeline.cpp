@@ -4,6 +4,9 @@
 #include "engine/framework/vision/media/video.h"
 #include "engine/framework/modules/speech_encoders/wav2vec2_encoder.h"
 #include "engine/framework/sampling/torch_random.h"
+#ifdef ENGINE_DITTO_ANE
+#include "ane/renderer.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
@@ -57,6 +60,10 @@ class Pipeline::Impl {
     core::ExecutionContext & execution;
     std::shared_ptr<const ModelAssets> assets;
     modules::LivePortraitRuntime renderer;
+#ifdef ENGINE_DITTO_ANE
+    std::unique_ptr<AneRenderer> ane_renderer;
+    size_t ane_frames = 0;
+#endif
     PortraitPreparationRuntime source_preparation;
     std::shared_ptr<const PreparedSource> prepared_source;
     PortraitMotion source_motion;
@@ -86,9 +93,62 @@ class Pipeline::Impl {
     std::thread compositor;
     bool compositor_stop = false;
 
-    Impl(core::ExecutionContext & e, std::shared_ptr<const ModelAssets> a, modules::LivePortraitRuntimeConfig c)
-        : execution(e), assets(std::move(a)), renderer(*assets->renderer, e, c),
-          source_preparation(e, assets, renderer) {}
+    Impl(core::ExecutionContext & e, std::shared_ptr<const ModelAssets> a, RendererConfig c)
+        : execution(e), assets(std::move(a)), renderer(*assets->renderer, e, c.ggml),
+          source_preparation(e, assets, renderer) {
+        if (c.ane) {
+#ifdef ENGINE_DITTO_ANE
+            try {
+                const auto started = std::chrono::steady_clock::now();
+                ane_renderer = std::make_unique<AneRenderer>(*assets->renderer, e);
+                debug::timing_log_scalar("ditto.ane.prepare_ms", debug::elapsed_ms(started));
+                debug::trace_log_scalar("ditto.renderer.impl", std::string_view{"ane"});
+            } catch (const std::exception & error) {
+                disable_ane(error);
+            }
+#else
+            debug::log_message(debug::LogLevel::Warning, "ditto", "ANE renderer unavailable; using GGML");
+#endif
+        }
+    }
+#ifdef ENGINE_DITTO_ANE
+    void disable_ane(const std::exception & error) {
+        debug::log_message(debug::LogLevel::Warning, "ditto",
+                           std::string("ANE renderer failed; using GGML: ") + error.what());
+        ane_renderer.reset();
+        debug::trace_log_scalar("ditto.renderer.impl", std::string_view{"ggml"});
+    }
+#endif
+    void set_renderer_source(const std::vector<float> & appearance, const std::vector<float> & points) {
+#ifdef ENGINE_DITTO_ANE
+        if (ane_renderer) {
+            try {
+                ane_renderer->set_source(appearance, points);
+                return;
+            } catch (const std::exception & error) {
+                disable_ane(error);
+            }
+        }
+#endif
+        renderer.set_source(appearance, points);
+    }
+    std::vector<float> render_frame(const std::vector<float> & points, [[maybe_unused]] size_t source_index) {
+#ifdef ENGINE_DITTO_ANE
+        if (ane_renderer) {
+            try {
+                auto result = ane_renderer->render_frame(points);
+                ++ane_frames;
+                return result;
+            } catch (const std::exception & error) {
+                disable_ane(error);
+                const auto & source = prepared_source->frames.at(source_index);
+                // Restore the current image/video source before retrying this undelivered frame.
+                renderer.set_source(source.appearance, transform_keypoints(source.motion));
+            }
+        }
+#endif
+        return renderer.render_frame(points);
+    }
     ~Impl() {
         {
             std::lock_guard<std::mutex> lock(compositor_mutex);
@@ -157,11 +217,14 @@ class Pipeline::Impl {
         if (options.source_conditioning && !input->frames.front().eyes)
             throw std::invalid_argument("DITTO source conditioning requires prepared eye landmarks");
         rendered = received_samples = 0;
+#ifdef ENGINE_DITTO_ANE
+        ane_frames = 0;
+#endif
         noise_offset = 0;
         policy = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(), execution.config().device,
                                                               "ditto.random", "DITTO",
                                                               sampling::TorchCudaSamplingPolicyFailureMode::StrictCuda);
-        renderer.set_source(input->frames.front().appearance, transform_keypoints(source_motion));
+        set_renderer_source(input->frames.front().appearance, transform_keypoints(source_motion));
         clip_bounds = assets->lmdm->require_f32("conditioning.clip_bounds");
         prepare_motion();
     }
@@ -361,7 +424,7 @@ class Pipeline::Impl {
                 const auto & portrait = prepared_source->frames[source_index];
                 const auto & current_source = portrait.motion;
                 if (prepared_source->video)
-                    renderer.set_source(portrait.appearance, transform_keypoints(current_source));
+                    set_renderer_source(portrait.appearance, transform_keypoints(current_source));
                 auto driving = current_source;
                 std::array<float, 265> values;
                 for (size_t i = 0; i < 265; ++i)
@@ -424,7 +487,7 @@ class Pipeline::Impl {
                     mixed[4][46] -= dy * .001f;
                 }
                 const auto neural_start = std::chrono::steady_clock::now();
-                auto rgb = renderer.render_frame(transform_keypoints(mixed));
+                auto rgb = render_frame(transform_keypoints(mixed), source_index);
                 neural_ms += debug::elapsed_ms(neural_start);
                 consume();
                 pending = compose_async(std::move(rgb), source_index);
@@ -478,7 +541,7 @@ class Pipeline::Impl {
 };
 
 Pipeline::Pipeline(core::ExecutionContext & execution, std::shared_ptr<const ModelAssets> assets,
-                   modules::LivePortraitRuntimeConfig config)
+                   RendererConfig config)
     : impl_(std::make_unique<Impl>(execution, std::move(assets), config)) {}
 Pipeline::~Pipeline() = default;
 std::shared_ptr<const PreparedSource> Pipeline::prepare_source(const std::filesystem::path & path, bool video,
@@ -551,6 +614,9 @@ void Pipeline::generate(const std::shared_ptr<const PreparedSource> & source, co
     debug::timing_log_scalar("ditto.motion_ms", debug::elapsed_ms(start));
     const auto render_start = std::chrono::steady_clock::now();
     impl_->render(poses, emit, frames);
+#ifdef ENGINE_DITTO_ANE
+    debug::timing_log_scalar("ditto.ane.frames", impl_->ane_frames);
+#endif
     debug::timing_log_scalar("ditto.render_ms", debug::elapsed_ms(render_start));
     debug::timing_log_scalar("ditto.pipeline.wall_ms", debug::elapsed_ms(start));
 }
@@ -569,6 +635,9 @@ void Pipeline::push_audio(const std::vector<float> & waveform, bool final, const
     impl_->emit_ready(final, emit);
     if (final)
         impl_->active = false;
+#ifdef ENGINE_DITTO_ANE
+    if (final) debug::timing_log_scalar("ditto.ane.frames", impl_->ane_frames);
+#endif
 }
 void Pipeline::reset() {
     impl_->active = false;

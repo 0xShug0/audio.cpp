@@ -11,14 +11,21 @@
 
 namespace engine::community_models::ditto {
 namespace {
-modules::LivePortraitRuntimeConfig renderer_config(const runtime::SessionOptions & options) {
+RendererConfig renderer_config(const runtime::SessionOptions & options) {
+    const char * default_renderer = "ggml";
+#ifdef ENGINE_DITTO_ANE
+    if (options.backend.type == core::BackendType::Metal) default_renderer = "ane";
+#endif
     const auto plan = runtime::parse_exec_plan(
         options.options, "ditto.exec_plan",
         {{"renderer",
-          "ggml",
-          {{"ggml", {options.backend.type}, {}, {}, {}}, {"cudnn", {core::BackendType::Cuda}, {}, {}, {}}}}});
+          default_renderer,
+          {{"ggml", {options.backend.type}, {}, {}, {}}, {"cudnn", {core::BackendType::Cuda}, {}, {}, {}},
+           {"ane", {core::BackendType::Metal}, {}, {}, {}}}}});
     const auto & renderer = plan.at("renderer");
-    modules::LivePortraitRuntimeConfig config;
+    RendererConfig selection;
+    auto & config = selection.ggml;
+    selection.ane = renderer.impl == "ane";
     config.implicit_gemm = options.backend.type == core::BackendType::Metal;
     config.cudnn = renderer.impl == "cudnn";
     if (renderer.backend && *renderer.backend != options.backend.type)
@@ -29,7 +36,7 @@ modules::LivePortraitRuntimeConfig renderer_config(const runtime::SessionOptions
         config.f16_activations = true;
         config.weight_type = assets::TensorStorageType::F16;
     }
-    return config;
+    return selection;
 }
 class Session final : public runtime::RuntimeSessionBase,
                       public runtime::IOfflineVoiceTaskSession,
