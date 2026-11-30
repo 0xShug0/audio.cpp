@@ -1,0 +1,83 @@
+# Neural modules
+
+## Purpose and boundary
+
+Modules build GGML operations from explicit configuration and borrowed weight bindings. They do not replace session-owned graph execution. Compose existing attention, feed-forward, convolution and transformer blocks before implementing equivalent math locally.
+
+## Public API
+
+### Choose the largest matching building block
+
+| Need | Reusable interface | What the caller supplies |
+|---|---|---|
+| Dense projection | `LinearModule::build(ctx,input,weights)` | Feature dimensions, optional bias, accumulation precision |
+| Ordinary MLP | `FeedForwardModule::build` | Two projections and activation configuration |
+| Gated MLP | `GatedFeedForwardModule::build` | Gate/up/down projections or packed input projection |
+| Attention over prepared heads | `ScaledDotProductAttentionModule::build` | Q/K/V head tensors and optional mask/score scale |
+| Full attention projections | [Attention modules](../../include/engine/framework/modules/attention_modules.h) | Projection weights and matching attention configuration |
+| Convolution | `Conv1dModule`, `Conv2dModule`, `DepthwiseConv1dModule`, transpose variants | Kernel, stride, padding, dilation and weight bindings |
+| Conformer encoder block/subsampling | `ConformerBlockModule`, `ConvSubsamplingModule`, `DepthwiseConvSubsamplingModule` | Block configuration, per-layer weights, lengths/cache where required |
+| Complete encoder/codec execution | [Reusable runtimes](reusable_runtimes.md) | Architecture config, bound weights and execution context |
+
+Prefer a matching whole block/runtime over manually repeating its attention, FFN and residual wiring. Modules return tensors; their graph owner still handles allocation and execution.
+
+- [ModuleBuildContext and TensorValue](../../include/engine/framework/core/module.h)
+- [LinearModule](../../include/engine/framework/modules/linear_module.h)
+- [Feed-forward modules](../../include/engine/framework/modules/feed_forward_modules.h)
+- [Scaled dot-product attention](../../include/engine/framework/modules/attention/scaled_dot_product_attention.h)
+- [Convolution modules](../../include/engine/framework/modules/conv_modules.h)
+- [Conformer blocks](../../include/engine/framework/modules/conformer_modules.h)
+
+## Integration example
+
+This projects a logical activation using previously bound weights. The caller expands the returned tensor into its allocation graph.
+
+```cpp
+#include "engine/framework/modules/linear_module.h"
+
+engine::core::TensorValue project(
+    engine::core::ModuleBuildContext & context,
+    const engine::core::TensorValue & input,
+    const engine::modules::LinearWeights & weights,
+    int64_t input_width, int64_t output_width) {
+    engine::modules::LinearConfig config;
+    config.in_features = input_width;
+    config.out_features = output_width;
+    config.use_bias = false;
+    return engine::modules::LinearModule(config).build(context, input, weights);
+}
+```
+
+## Ownership and lifecycle
+
+The build context borrows a GGML metadata context. Weight bindings borrow their store. The graph owner allocates intermediates, initializes inputs, computes and drains execution. Module construction is not a substitute for caching a prepared graph.
+
+## Data and mathematical contracts
+
+Match activation layout, masks, projection precision, activation function and rounding boundaries to the source architecture. `FeedForwardActivation::ReluSquared` is distinct from ReLU; GELU approximations are distinct functions. Gated projection packing order is configurable. Removing reshapes, fusing bias or changing reduction order can change numerical results even for algebraically equivalent expressions.
+
+## Configuration and backends
+
+### Important configuration
+
+| Configuration | Fields to resolve from the checkpoint | Implementation choices to validate separately |
+|---|---|---|
+| `FeedForwardConfig` | `hidden_size`, `intermediate_size`, `use_bias`, `activation`, `gelu_approximation` | `projection_precision`, `precision_policy` |
+| `GatedFeedForwardConfig` | Dimensions, `activation`, `packed_gate_first`, bias | `fused_swiglu`, projection precision, `round_projections/activation/product/output` |
+| `ScaledDotProductAttentionConfig` | `head_dim`, `causality`, optional `scale` | `lowering`, `precision` |
+| `Conv1dConfig` | Channels, `kernel_size`, `stride`, `padding`, `dilation`, bias | `bf16_compute`, `per_tap` |
+| `Conv2dConfig` | Channels, per-axis kernel/stride/padding/dilation | `impl`, cuDNN/Metal lowering flags |
+
+SDPA's default `scale` is `1/sqrt(head_dim)`. For zero-padded head widths, set `head_dim` to the physical tensor width and supply the original mathematical scale explicitly. The optional tensor `score_scale` argument is supported by explicit lowering and preserves tensor arithmetic. `Flash` and `FlashPreserveViews` are separate lowerings; their name does not imply equal cost on all devices.
+
+`Conv2dLayout::ChannelsLast` means BHWC activation layout; it does not change the weight layout. `Conv2dImpl::ChannelFast` chooses an alternative implementation for that layout where supported. An activation layout and a kernel-lowering choice are separate decisions.
+
+Backend-specific lowerings must be explicit supported choices. `ModuleBuildContext::elide_identity_reshapes` is opt-in because changing views can enable fusion and alter rounding. Weight dtype, accumulation precision and activation dtype are separate controls. A module's availability does not prove every dtype/layout works on every backend.
+
+## Errors and limitations
+
+A matching class name is not enough to reuse a block: inspect pre/post normalization, residual order, attention scaling and positional encoding. If a required architecture differs, identify the smallest missing mathematical capability before extending a widely used module. Do not hide a model-specific pipeline behind a generic configuration flag.
+
+## Callers and validation
+
+[Conformer implementation](../../src/framework/modules/conformer_modules.cpp) demonstrates composing shared blocks. [Encoder-module tests](../../tests/unittests/test_encoder_modules.cpp) cover block behavior. Use independent equations/reference outputs for correctness; comparing two wrappers over the same implementation cannot establish math correctness.

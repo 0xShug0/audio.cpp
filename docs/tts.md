@@ -26,7 +26,7 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | Irodori-TTS | `irodori_tts` | `tts`, `vdes` | [Irodori-TTS](#irodori-tts) |
 | Kitten TTS 2 | `kitten_tts2` | `tts`, `clon` | [Kitten TTS 2](models/kitten_tts2.md) |
 | kale-tts-1 (tiny, nano) | `kale_tts` | `tts` | [kale-tts-1](models/kale_tts.md) |
-| KittenTTS Mini 0.8 | `kitten_tts` | `tts` | [KittenTTS](models/kitten_tts.md) |
+| KittenTTS Mini 0.8 / TTS2 Mini | `kitten_tts` | `tts` | [KittenTTS](models/kitten_tts.md) |
 | Kokoro 82M | `kokoro_tts` | `tts` | [Kokoro 82M](models/kokoro_tts.md) |
 | KugelAudio-0-Open | `kugelaudio` | `tts` | [KugelAudio](models/kugelaudio.md) |
 | LFM2.5-Audio | `lfm2_audio` | `asr`, `tts`, `s2s` | [LFM2.5-Audio](models/lfm2_audio.md) |
@@ -648,7 +648,7 @@ PocketTTS supports built-in voices, voice cloning from reference WAVs, and expor
 
 Use the GGUF package for the desired language. French is available as a distilled six-layer model in BF16 and Q8_0, with packaged voice states such as `cosette`. The `_24l` variants are larger 24-layer, undistilled preview models; French no longer requires the `french_24l` variant.
 
-Greek, including Cypriot Greek, comes from the community fine-tune [myned-ai/pocket-tts-greek](https://huggingface.co/myned-ai/pocket-tts-greek) (CC-BY-4.0), packaged as `pocket_tts_greek_q8_0` and `pocket_tts_greek_bf16` with voice states for its eight curated voices (`athina`, `eleni`, `giorgos`, `katerina`, `kostas`, `nikos`, `sophia`, `spyros`; `giorgos` and `sophia` are Cypriot). The GGUFs embed the model's `greek.yaml` as `config.yaml`, which sets temperature 0.3 and keeps `;`, the Greek question mark, at the end of a prompt instead of replacing it with a period. A Greek GGUF converted without that config falls back to the English defaults. The English voice states do not work with this model; clone any other clean recording instead.
+Greek, including Cypriot Greek, comes from the community fine-tune [myned-ai/pocket-tts-greek](https://huggingface.co/myned-ai/pocket-tts-greek) (CC-BY-4.0), packaged as `pocket_tts_greek_q8_0` and `pocket_tts_greek_bf16` with the `eleni` voice state. Upstream lists eight curated voices (`athina`, `eleni`, `giorgos`, `katerina`, `kostas`, `nikos`, `sophia`, `spyros`; `giorgos` and `sophia` are Cypriot), but the model-manager packages download only `eleni`. The GGUFs embed the model's `greek.yaml` as `config.yaml`, which sets temperature 0.3 and keeps `;`, the Greek question mark, at the end of a prompt instead of replacing it with a period. A Greek GGUF converted without that config falls back to the English defaults. The English voice states do not work with this model; clone any other clean recording instead.
 
 | Field | Value |
 |---|---|

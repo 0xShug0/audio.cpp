@@ -1,0 +1,103 @@
+# Reusable encoder, conditioner and codec runtimes
+
+## Purpose and boundary
+
+Use a complete runtime when the architecture matches: it hides weight/graph
+execution machinery, not just individual tensor operations. Models retain
+prompting, task routing, generation and architecture-specific orchestration.
+This guide complements the causal-decoder, DiT, MoE and vision guides.
+
+## Public API
+
+| Runtime | Key entry points | Matching boundary |
+|---|---|---|
+| [T5EncoderRuntime](../../include/engine/framework/modules/text_encoders/t5_encoder_runtime.h) | `encode`, `encode_batch`, `release_graphs`, `release_weights` | T5 Base or T5Gemma text encoder, optional output projection |
+| [Qwen3AudioEncoderRuntime](../../include/engine/framework/modules/speech_encoders/qwen3_audio_encoder_runtime.h) | `encode(Qwen3AudioFeatures)` | Qwen3 audio tower/projector, not arbitrary mel encoders |
+| [RopeTransformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h) | `prepare`, `input`, `attention_mask`, `output`, `run`, `release_workspace` | RoPE encoder math with optional model-owned graph head |
+| [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
+| [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count` | Compatible mel → spectral head → ISTFT waveform |
+| [MimiLatentDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents → mono audio |
+
+A common purpose does not imply compatible codebooks, padding or stream state.
+
+## Integration example
+
+T5's weight loader returns owning storage together with typed bindings. Keep the
+runtime in the session and submit unpadded token IDs:
+
+```cpp
+#include "engine/framework/modules/text_encoders/t5_encoder_runtime.h"
+
+std::vector<std::vector<float>> encode_prompts(
+    engine::modules::T5EncoderRuntime & encoder,
+    const std::vector<std::vector<int32_t>> & token_ids) {
+    return encoder.encode_batch(token_ids);
+}
+```
+
+For a model needing an explicit memory boundary, call `release_graphs()` after
+all dependent encodings finish. Call `release_weights()` to release both graphs
+and weights; the retained loader enables reload. Those are different costs.
+
+## Ownership and lifecycle
+
+`T5EncoderRuntimeWeights::storage` owns the tensors referenced by its encoder and
+optional projection bindings. The runtime retains the loader and one compatible
+shape. `RopeTransformerEncoderRuntime` instead borrows weights/context; returned
+tensor bindings become invalid on shape change, release or destruction. Prepare,
+write all inputs (including model-added head inputs), run, then consume outputs
+before another mutation.
+
+Vocos owns weights and one graph/ISTFT workspace but borrows the backend. Mimi's
+latent decoder owns its runtime state and keeps a shared weight store alive.
+Serialize calls. Its offline calls do not modify streaming state; reset streaming
+before changing stream block size. Releasing a graph is not the same as resetting
+all model generation state.
+
+## Data and mathematical contracts
+
+T5 inputs are token IDs, not tokenizer strings; output includes only valid input
+rows. `encode_batch` accepts optional valid lengths for pre-padded inputs; zero
+length produces an empty result row without changing the number of batch entries.
+Architecture selection is `T5BaseEncoderConfig` or `T5GemmaEncoderConfig`, not a
+label-only switch.
+
+Qwen audio features carry mel bins/frames, attention mask and encoder-token count;
+use `qwen3_audio_encoder_token_count()` for its subsampling relation. CLAP receives
+waveform with explicit batch/sample dimensions at its configured rate. Mimi
+latent frames are continuous values, not integer codec IDs. Vocos mel and FFT/hop
+contracts must match the actual trained vocoder.
+
+## Configuration and backends
+
+| Config | Important fields and decisions |
+|---|---|
+| `T5EncoderRuntimeConfig` | `sequence_padding_multiple`, `pad_token_id`, `retain_weights`, `retain_graphs`, `optimize_graph`, `prepare_host_graph_plan`, optional `projection` |
+| `Qwen3AudioEncoderRuntimeOptions` | `graph_arena_bytes`, `weight_storage_type`, `trace_name`; binding config supplies tower/projector names |
+| `RopeTransformerEncoderGraphConfig` | `input_projection`, `masked_attention`, `arena_bytes`, `head` graph-building callback |
+| `ClapAudioConfig` | Sample rate/maximum samples, FFT/hop/mel dimensions, patch/embed/output dimensions, normalization epsilon and tensor prefix |
+| `ClapAudioRuntimeOptions` | Weight storage, weight metadata, graph arena, projection/attention precision |
+| `VocosVocoderConfig` | `mel_bins`, `n_fft`, `hop_length`, `center_padding` |
+| `MimiLatentDecoderExecutionConfig` | Graph metadata capacities, `offline_block_frames`, `tail_chunk_frames`, `final_stage_chunk_frames`, log prefix |
+
+T5 retention flags are independent neutral choices: select them at model
+construction rather than adding named model-specific policies. Graph optimization
+is a separate opt-in from host-plan preparation. Metadata capacities are not
+activation memory limits.
+
+## Errors and limitations
+
+Architecture compatibility must be checked before reuse. Supplying arbitrary
+features with the same width does not establish compatibility. Keep runtime
+release/invalidation APIs distinct from output/stream-state reset. A runtime's
+existence does not guarantee every backend supports every dtype/operator used by
+its configured architecture.
+
+## Callers and validation
+
+[T5 runtime tests](../../tests/unittests/test_t5_encoder_runtime.cpp) exercise its
+execution/lifetime contract. [Stable Audio](../../src/models/stable_audio) uses
+T5; [SoulX-Singer](../../src/models/soulx_singer) uses Vocos. Compare component
+outputs on controlled inputs, A→B→A reuse and release/reprepare; measure warmed
+end-to-end cost when migrating an optimized caller. Preserve existing event
+counts, first-audio timing and chunk state in streaming codec migrations.
