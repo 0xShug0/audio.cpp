@@ -213,12 +213,21 @@ codecs::MimiLatentDecoderWeights load_backend_mimi_decoder_weights(
     const PocketTTSModelConfig & config,
     assets::TensorStorageType matmul_storage_type,
     assets::TensorStorageType conv_storage_type,
-    core::BackendType backend_type) {
+    core::BackendType backend_type,
+    ggml_backend_t backend,
+    size_t context_bytes) {
     codecs::MimiLatentDecoderWeights weights;
+    std::optional<RepackedTransformerWeights> repack;
+    if (auto * type = cpu_repack_type(backend)) {
+        weights.repacked_store = std::make_shared<core::BackendWeightStore>(
+            backend, backend_type, "PocketTTS.mimi_decoder.repacked", context_bytes, type);
+        repack.emplace(RepackedTransformerWeights{backend, type, *weights.repacked_store});
+    }
     weights.transformer_layers.reserve(static_cast<size_t>(config.mimi_layers));
     for (int64_t layer = 0; layer < config.mimi_layers; ++layer) {
         const std::string prefix = "mimi.decoder_transformer.transformer.layers." + std::to_string(layer) + ".";
-        const auto layer_weights = load_backend_transformer_layer(store, source, prefix, matmul_storage_type);
+        const auto layer_weights = load_backend_transformer_layer(store, source, prefix, matmul_storage_type,
+            repack ? &*repack : nullptr);
         modules::TransformerEncoderBlockWeights block;
         block.norm1 = layer_weights.norm1;
         block.self_attention.qkv_weight = layer_weights.self_attn.in_proj_weight;
@@ -270,6 +279,9 @@ codecs::MimiLatentDecoderWeights load_backend_mimi_decoder_weights(
     const auto block2 = load_backend_residual_block(store, source, "mimi.decoder.model.9.block", conv_storage_type);
     weights.seanet.stages[2].residual_blocks.push_back({block2.conv1, block2.conv2});
     weights.seanet.output_projection = binding::conv1d_from_named_source(store, source, "mimi.decoder.model.11.conv.weight", "mimi.decoder.model.11.conv.bias", conv_storage_type);
+    if (weights.repacked_store) {
+        weights.repacked_store->upload();
+    }
     return weights;
 }
 
@@ -346,7 +358,7 @@ std::shared_ptr<const PocketTTSBackendWeights> load_pocket_tts_backend_weights(
             manifest.model_config,
             matmul_storage_type,
             conv_storage_type,
-            backend_type);
+            backend_type, backend, mimi_decoder_context_bytes);
     decoder_store->upload();
     weights->mimi_decoder.store = std::move(decoder_store);
 

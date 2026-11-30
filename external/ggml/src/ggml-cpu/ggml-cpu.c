@@ -42,7 +42,7 @@
 #include <omp.h>
 #endif
 
-#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
+#if defined(__ARM_FEATURE_SVE)
 #undef GGML_USE_LLAMAFILE
 #endif
 
@@ -1312,6 +1312,7 @@ void ggml_compute_forward_mul_mat(
     const int64_t r3 = ne13 / ne03;
 
     const bool src1_cont = ggml_is_contiguous(src1);
+    const bool allow_bf16 = ggml_get_op_params_i32(dst, 1) == GGML_MUL_MAT_LOWERING_CPU_BF16;
 
     if (src1_cont) {
         for (int64_t i13 = 0; i13 < ne13; i13++)
@@ -1326,7 +1327,7 @@ void ggml_compute_forward_mul_mat(
                                      nb1/ggml_type_size(dst->type),
                                      src0->type,
                                      src1->type,
-                                     dst->type))
+                                     dst->type, allow_bf16))
                     goto UseGgmlGemm1;
         return;
     }
@@ -1394,7 +1395,7 @@ UseGgmlGemm1:;
                                      nb1/ggml_type_size(dst->type),
                                      src0->type,
                                      vec_dot_type,
-                                     dst->type))
+                                     dst->type, false))
                     goto UseGgmlGemm2;
         return;
     }
@@ -2031,6 +2032,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_im2col_back_f32(params, tensor);
             } break;
+        case GGML_OP_COL2IM_1D:
+            {
+                ggml_compute_forward_col2im_1d(params, tensor);
+            } break;
         case GGML_OP_IM2COL_3D:
             {
                 ggml_compute_forward_im2col_3d(params, tensor);
@@ -2518,6 +2523,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_IM2COL_FAST_1D:
         case GGML_OP_IM2COL_ASYM:
         case GGML_OP_IM2COL_BACK:
+        case GGML_OP_COL2IM_1D:
         case GGML_OP_IM2COL_3D:
         case GGML_OP_CONV_2D:
         case GGML_OP_CONV_3D:
@@ -3882,6 +3888,18 @@ int ggml_cpu_has_wasm_simd(void) {
     return 1;
 #else
     return 0;
+#endif
+}
+
+struct ggml_tensor * ggml_cpu_conv_1d_bf16(
+        struct ggml_context * ctx, struct ggml_tensor * weights, struct ggml_tensor * input) {
+#if defined(GGML_USE_LLAMAFILE)
+    return llamafile_conv_1d_bf16(ctx, weights, input);
+#else
+    GGML_UNUSED(ctx);
+    GGML_UNUSED(weights);
+    GGML_UNUSED(input);
+    return NULL;
 #endif
 }
 

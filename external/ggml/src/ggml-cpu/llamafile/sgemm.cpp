@@ -53,9 +53,12 @@
 #include "ggml-cpu-impl.h"
 #include "ggml-quants.h"
 #include "simd-mappings.h"
+#include "vec.h"
 
 #include <array>
+#include <cstring>
 #include <type_traits>
+#include <vector>
 
 #ifdef _MSC_VER
 #define NOINLINE __declspec(noinline)
@@ -76,6 +79,164 @@
 #define MM256_SET_M128I(a, b) _mm256_insertf128_si256(_mm256_castsi128_si256(b), (a), 1)
 
 namespace {
+
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)
+void pack_bf16_pairs(const float * matrix, int64_t stride, int64_t rows, int64_t k,
+                     std::vector<bfloat16x8_t> & packed) {
+    const auto size = static_cast<size_t>(rows * k / 8);
+    if (packed.size() < size) packed.resize(size);
+    for (int64_t row = 0; row < rows; row += 8) {
+        for (int64_t p = 0; p < k; p += 4) {
+            for (int64_t pair = 0; pair < 4; ++pair) {
+                const auto x = vld1q_f32(matrix + (row + 2 * pair) * stride + p);
+                const auto y = vld1q_f32(matrix + (row + 2 * pair + 1) * stride + p);
+                const int64_t offset = row * k / 8 + p + pair;
+                packed[offset] = vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(x), y);
+            }
+        }
+    }
+}
+
+void pack_native_bf16_pairs(const ggml_bf16_t * matrix, int64_t rows, int64_t k,
+                            std::vector<bfloat16x8_t> & packed) {
+    const auto size = static_cast<size_t>(rows * k / 8);
+    if (packed.size() < size) packed.resize(size);
+    for (int64_t row = 0; row < rows; row += 8) {
+        for (int64_t p = 0; p < k; p += 4) {
+            for (int64_t pair = 0; pair < 4; ++pair) {
+                const auto * left = matrix + (row + 2 * pair) * k + p;
+                const auto * right = left + k;
+                uint16x4_t l, r;
+                std::memcpy(&l, left, sizeof(l));
+                std::memcpy(&r, right, sizeof(r));
+                packed[row * k / 8 + p + pair] = vreinterpretq_bf16_u16(vcombine_u16(l, r));
+            }
+        }
+    }
+}
+
+void multiply_bf16_tiles(int64_t rows, int64_t cols, int64_t k, const bfloat16x8_t * packed_a,
+                         const bfloat16x8_t * packed_b, float * c, int64_t ldc) {
+    // Keep the current group of activation rows small enough to reuse across
+    // output channels before moving to the next group.
+    const int64_t group = std::max<int64_t>(16, std::min<int64_t>(64, 128 * 1024 / (2 * k) / 8 * 8));
+    for (int64_t begin = 0; begin < rows; begin += group) {
+        const int64_t end = std::min(rows, begin + group);
+        for (int64_t j = 0; j < cols; j += 8) {
+            const auto * bh = packed_b + j * k / 8;
+            for (int64_t i = begin; i < end; i += 8) {
+                const auto * ah = packed_a + i * k / 8;
+                float32x4_t acc[4][4]{};
+                for (int64_t p = 0; p < k; p += 4) {
+                    #pragma clang loop unroll(full)
+                    for (int y = 0; y < 4; ++y) {
+                        #pragma clang loop unroll(full)
+                        for (int x = 0; x < 4; ++x) {
+                            acc[y][x] = vbfmmlaq_f32(acc[y][x], ah[p + y], bh[p + x]);
+                        }
+                    }
+                }
+                for (int x = 0; x < 4; ++x) {
+                    float * c0 = c + (j + 2 * x) * ldc + i;
+                    float * c1 = c0 + ldc;
+                    vst1q_f32(c0, vuzp1q_f32(acc[0][x], acc[1][x]));
+                    vst1q_f32(c1, vuzp2q_f32(acc[0][x], acc[1][x]));
+                    vst1q_f32(c0 + 4, vuzp1q_f32(acc[2][x], acc[3][x]));
+                    vst1q_f32(c1 + 4, vuzp2q_f32(acc[2][x], acc[3][x]));
+                }
+            }
+        }
+    }
+}
+
+void neon_bf16_gemm(int64_t m, int64_t n, int64_t k, const float * a, int64_t lda,
+                   const float * b, int64_t ldb, float * c, int64_t ldc) {
+    const int64_t rows = m / 8 * 8;
+    const int64_t cols = n / 8 * 8;
+    thread_local std::vector<bfloat16x8_t> packed_a, packed_b;
+    pack_bf16_pairs(a, lda, rows, k, packed_a);
+    pack_bf16_pairs(b, ldb, cols, k, packed_b);
+    multiply_bf16_tiles(rows, cols, k, packed_a.data(), packed_b.data(), c, ldc);
+    for (int64_t j = 0; j < n; ++j) {
+        for (int64_t i = j < cols ? rows : 0; i < m; ++i) {
+            ggml_vec_dot_f32(k, c + j * ldc + i, 0, a + i * lda, 0, b + j * ldb, 0, 1);
+        }
+    }
+}
+
+void pack_four_conv_frames(const float * const * taps, bfloat16x8_t * packed, int64_t frame) {
+    const auto a = vld1q_f32(taps[0] + frame);
+    const auto b = vld1q_f32(taps[1] + frame);
+    const auto c = vld1q_f32(taps[2] + frame);
+    const auto d = vld1q_f32(taps[3] + frame);
+    const auto ac0 = vreinterpretq_f64_f32(vtrn1q_f32(a, b));
+    const auto bd0 = vreinterpretq_f64_f32(vtrn1q_f32(c, d));
+    const auto ac1 = vreinterpretq_f64_f32(vtrn2q_f32(a, b));
+    const auto bd1 = vreinterpretq_f64_f32(vtrn2q_f32(c, d));
+    const auto frame0 = vreinterpretq_f32_f64(vtrn1q_f64(ac0, bd0));
+    const auto frame1 = vreinterpretq_f32_f64(vtrn1q_f64(ac1, bd1));
+    const auto frame2 = vreinterpretq_f32_f64(vtrn2q_f64(ac0, bd0));
+    const auto frame3 = vreinterpretq_f32_f64(vtrn2q_f64(ac1, bd1));
+    packed[0] = vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(frame0), frame1);
+    packed[1] = vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(frame2), frame3);
+}
+
+void conv_1d_bf16(ggml_tensor * dst, int, int, void *) {
+    const auto * weight = dst->src[0];
+    const auto * input = dst->src[1];
+    const auto * x = static_cast<const float *>(input->data);
+    auto * output = static_cast<float *>(dst->data);
+    const auto frames = dst->ne[0];
+    const auto channels = dst->ne[1];
+    const auto width = weight->ne[0];
+    const auto k = width * weight->ne[1];
+    const auto rows = frames / 8 * 8;
+    const size_t stride = input->nb[1] / sizeof(float);
+
+    // Gather causal windows straight into the BFMMLA tile layout, avoiding the
+    // materialized FP32 im2col array and a second pass to convert it to BF16.
+    thread_local std::vector<bfloat16x8_t> patches, weights;
+    thread_local std::vector<const float *> taps;
+    const auto packed_size = static_cast<size_t>(rows * k / 8);
+    if (patches.size() < packed_size) patches.resize(packed_size);
+    if (taps.size() < static_cast<size_t>(k)) taps.resize(k);
+    for (int64_t p = 0; p < k; ++p) {
+        taps[p] = x + p / width * stride + p % width;
+    }
+    for (int64_t frame = 0; frame < rows; frame += 8) {
+        auto * block = patches.data() + frame * k / 8;
+        for (int64_t p = 0; p < k; p += 4) {
+            pack_four_conv_frames(taps.data() + p, block + p, frame);
+            pack_four_conv_frames(taps.data() + p, block + p + 2, frame + 4);
+        }
+    }
+    const bool native_bf16 = weight->type == GGML_TYPE_BF16;
+    if (native_bf16) {
+        pack_native_bf16_pairs(static_cast<const ggml_bf16_t *>(weight->data), channels, k, weights);
+    } else {
+        pack_bf16_pairs(static_cast<const float *>(weight->data), k, channels, k, weights);
+    }
+    multiply_bf16_tiles(rows, channels, k, patches.data(), weights.data(), output, frames);
+
+    if (rows < frames) {
+        thread_local std::vector<float> tail;
+        if (tail.size() < static_cast<size_t>(k)) tail.resize(k);
+        thread_local std::vector<float> expanded_weights;
+        const float * w = static_cast<const float *>(weight->data);
+        if (native_bf16) {
+            expanded_weights.resize(channels * k);
+            ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t *>(weight->data), expanded_weights.data(), channels * k);
+            w = expanded_weights.data();
+        }
+        for (int64_t frame = rows; frame < frames; ++frame) {
+            for (int64_t p = 0; p < k; ++p) tail[p] = taps[p][frame];
+            for (int64_t channel = 0; channel < channels; ++channel) {
+                ggml_vec_dot_f32(k, output + channel * frames + frame, 0, tail.data(), 0, w + channel * k, 0, 1);
+            }
+        }
+    }
+}
+#endif
 
 inline float unhalf(ggml_fp16_t d) {
     return GGML_CPU_FP16_TO_FP32(d);
@@ -3659,6 +3820,28 @@ class tinyBLAS_PPC {
 #endif
 } // namespace
 
+ggml_tensor * llamafile_conv_1d_bf16(ggml_context * ctx, ggml_tensor * weights, ggml_tensor * input) {
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)
+    const int64_t frames = input->ne[0] - weights->ne[0] + 1;
+    const int64_t channels = weights->ne[2];
+    const int64_t k = weights->ne[1] * weights->ne[0];
+    if (frames < 32 || channels < 16 || channels % 8 != 0 || k < 32 || k % 4 != 0 ||
+        frames + channels > 8 * 1024 * 1024 / k || input->ne[1] != weights->ne[1] ||
+        input->ne[2] != 1 || input->ne[3] != 1 || weights->ne[3] != 1 ||
+        input->type != GGML_TYPE_F32 || (weights->type != GGML_TYPE_F32 && weights->type != GGML_TYPE_BF16) ||
+        !ggml_is_contiguous_rows(input) || !ggml_is_contiguous(weights)) {
+        return nullptr;
+    }
+    ggml_tensor * args[]{weights, input};
+    return ggml_custom_4d(ctx, GGML_TYPE_F32, frames, channels, 1, 1, args, 2, conv_1d_bf16, 1, nullptr);
+#else
+    GGML_UNUSED(ctx);
+    GGML_UNUSED(weights);
+    GGML_UNUSED(input);
+    return nullptr;
+#endif
+}
+
 /**
  * Performs optimized matrix multiplication on CPU.
  *
@@ -3691,7 +3874,8 @@ class tinyBLAS_PPC {
  */
 bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64_t n, int64_t k,
                      const void *A, int64_t lda, const void *B, int64_t ldb, void *C,
-                     int64_t ldc, int Atype, int Btype, int Ctype) {
+                     int64_t ldc, int Atype, int Btype, int Ctype, bool allow_bf16) {
+    GGML_UNUSED(allow_bf16);
 
     assert(m >= 0);
     assert(n >= 0);
@@ -3710,6 +3894,13 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
 
     if (Ctype != GGML_TYPE_F32)
         return false;
+
+#if defined(__ARM_FEATURE_MATMUL_INT8)
+    // Keep the I8MM quantized kernels while allowing blocked floating-point GEMM.
+    if (ggml_is_quantized((enum ggml_type) Atype)) {
+        return false;
+    }
+#endif
 
     switch (Atype) {
 
@@ -3731,10 +3922,31 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
 #elif defined(__ARM_NEON)
         if (n < 4)
             return false;
-        tinyBLAS<4, float32x4_t, float32x4_t, float, float, float> tb{ params,
-            k, (const float *)A, lda,
-            (const float *)B, ldb,
-            (float *)C, ldc};
+        const auto * a = static_cast<const float *>(A);
+        const auto * b = static_cast<const float *>(B);
+        auto * c = static_cast<float *>(C);
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)
+        if (allow_bf16 && params->nth == 1 && m >= 32 && n >= 16 && k >= 32 && k % 4 == 0 &&
+            m + n <= 8 * 1024 * 1024 / k) {
+            neon_bf16_gemm(m, n, k, a, lda, b, ldb, c, ldc);
+            return true;
+        }
+#endif
+        tinyBLAS<4, float32x4_t, float32x4_t, float, float, float> tb{params, k, a, lda, b, ldb, c, ldc};
+        // Keep large frame counts on the NEON kernel even when a convolution
+        // produces one to three extra rows after the last complete tile.
+        if (m >= 16 && m % 4 && k % 4 == 0 && params->nth == 1) {
+            const int64_t tiled_rows = m - m % 4;
+            if (!tb.matmul(tiled_rows, n)) {
+                return false;
+            }
+            for (int64_t column = 0; column < n; ++column) {
+                for (int64_t row = tiled_rows; row < m; ++row) {
+                    ggml_vec_dot_f32(k, c + column * ldc + row, 0, a + row * lda, 0, b + column * ldb, 0, 1);
+                }
+            }
+            return true;
+        }
         return tb.matmul(m, n);
 #elif defined(__VXE__) || defined(__VXE2__)
         if (n < 4)

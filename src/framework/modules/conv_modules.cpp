@@ -6,6 +6,8 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 
+#include "ggml-cpu.h"
+
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -354,15 +356,12 @@ ggml_tensor * conv_transpose1d_col2im_matrix(
         config.in_channels, config.kernel_size * config.out_channels);
 }
 
-core::TensorValue build_conv_transpose1d_cuda_col2im_path(
+core::TensorValue build_conv_transpose1d_col2im_path(
     core::ModuleBuildContext & ctx,
     const ConvTranspose1dConfig & config,
     const core::TensorValue & input,
     const ConvTranspose1dWeights & weights,
     const core::TensorShape & output_shape) {
-    if (!is_conv_transpose1d_col2im_fast_path_eligible(ctx, config)) {
-        throw std::runtime_error("ConvTranspose1dModule CUDA col2im path was requested for an ineligible config");
-    }
     const auto input_contiguous = core::ensure_backend_addressable_layout(ctx, input);
     auto * weight_perm = conv_transpose1d_col2im_matrix(ctx, weights, config);
     ggml_tensor * bias_matrix = nullptr;
@@ -1332,8 +1331,15 @@ core::TensorValue ConvTranspose1dModule::build(
         "weight");
     const auto output_shape = core::TensorShape::from_dims(
         {input.shape.dims[0], config_.out_channels, conv_transpose1d_output_frames(config_, input.shape.dims[2])});
-    if (is_conv_transpose1d_col2im_fast_path_eligible(ctx, config_)) {
-        return build_conv_transpose1d_cuda_col2im_path(ctx, config_, input, weights, output_shape);
+    bool use_col2im = is_conv_transpose1d_col2im_fast_path_eligible(ctx, config_);
+#if defined(__ANDROID__) && defined(__aarch64__)
+    use_col2im = use_col2im || (ctx.backend_type == core::BackendType::Cpu && ggml_cpu_has_llamafile() &&
+        config_.dilation == 1 && config_.padding >= 0 && input.shape.dims[2] >= 8 &&
+        input.type == GGML_TYPE_F32 && (weights.weight.type == GGML_TYPE_F32 ||
+            (config_.cpu_bf16_col2im && weights.weight.type == GGML_TYPE_BF16)));
+#endif
+    if (use_col2im) {
+        return build_conv_transpose1d_col2im_path(ctx, config_, input, weights, output_shape);
     }
     const auto input_contiguous = ensure_f32(ctx, tensor_layout::ensure_contiguous_layout_if_needed(ctx, input));
     const auto weight_contiguous = conv_transpose1d_weight(ctx, weights.weight);

@@ -2081,9 +2081,8 @@ static void ggml_compute_forward_concat_f32(
 
     GGML_ASSERT(dim >= 0 && dim < 4);
 
-    // MINITTS_CONCAT_FASTPATH: when concatenating along dim 0 with fully contiguous tensors,
-    // copy each logical row as two bulk memcpys instead of scalar element dispatch.
-    if (dim == 0 && ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst)) {
+    // Time slices may have gaps between rows. Each row can still be copied in bulk.
+    if (dim == 0 && nb00 == len && nb10 == len && ggml_is_contiguous(dst)) {
         GGML_ASSERT(ne01 == ne11 && ne02 == ne12 && ne03 == ne13);
         const int64_t rows = ne1 * ne2 * ne3;
         const int64_t row_begin = rows * ith / nth;
@@ -2091,13 +2090,14 @@ static void ggml_compute_forward_concat_f32(
         const size_t src0_bytes = (size_t) ne00 * len;
         const size_t src1_bytes = (size_t) ne10 * len;
         const size_t dst_row_bytes = (size_t) ne0 * len;
-        const size_t src0_row_bytes = (size_t) ne00 * len;
-        const size_t src1_row_bytes = (size_t) ne10 * len;
 
         for (int64_t row = row_begin; row < row_end; ++row) {
+            const int64_t i1 = row % ne1;
+            const int64_t i2 = (row / ne1) % ne2;
+            const int64_t i3 = row / (ne1 * ne2);
             char * dst_row = (char *) dst->data + (size_t) row * dst_row_bytes;
-            const char * src0_row = (const char *) src0->data + (size_t) row * src0_row_bytes;
-            const char * src1_row = (const char *) src1->data + (size_t) row * src1_row_bytes;
+            const char * src0_row = (const char *) src0->data + i1 * nb01 + i2 * nb02 + i3 * nb03;
+            const char * src1_row = (const char *) src1->data + i1 * nb11 + i2 * nb12 + i3 * nb13;
             memcpy(dst_row, src0_row, src0_bytes);
             memcpy(dst_row + src0_bytes, src1_row, src1_bytes);
         }
@@ -6319,6 +6319,63 @@ void ggml_compute_forward_conv_transpose_1d(
             {
                 GGML_ABORT("fatal error");
             }
+    }
+}
+
+void ggml_compute_forward_col2im_1d(
+        const ggml_compute_params * params,
+              ggml_tensor * dst) {
+    const ggml_tensor * columns = dst->src[0];
+    GGML_ASSERT(columns->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(columns) && ggml_is_contiguous(dst));
+
+    const int64_t stride = dst->op_params[0];
+    const int64_t padding = dst->op_params[2];
+    const int64_t channels = dst->ne[1];
+    const int64_t kernel_size = columns->ne[0] / channels;
+    const float * input = static_cast<const float *>(columns->data);
+    float * output = static_cast<float *>(dst->data);
+
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_NEON)
+    const int64_t frames = columns->ne[1];
+    if (padding == 0 && kernel_size == 2 * stride && dst->ne[0] == (frames + 1) * stride) {
+        // With a half-kernel stride, only neighboring frames overlap. Write
+        // each sample once and read both taps without a separate zeroing pass.
+        for (int64_t channel = params->ith; channel < channels; channel += params->nth) {
+            auto * row = output + channel * dst->ne[0];
+            const auto * previous = input + channel * kernel_size;
+            for (int64_t tap = 0; tap < stride; ++tap) {
+                row[tap] = 0.0f + previous[tap];
+            }
+            row += stride;
+            for (int64_t frame = 1; frame < frames; ++frame) {
+                const auto * current = previous + columns->ne[0];
+                for (int64_t tap = 0; tap < stride; ++tap) {
+                    row[tap] = (0.0f + previous[stride + tap]) + current[tap];
+                }
+                row += stride;
+                previous = current;
+            }
+            for (int64_t tap = 0; tap < stride; ++tap) {
+                row[tap] = 0.0f + previous[stride + tap];
+            }
+        }
+        return;
+    }
+#endif
+
+    for (int64_t channel = params->ith; channel < channels; channel += params->nth) {
+        float * row = output + channel * dst->ne[0];
+        memset(row, 0, dst->nb[1]);
+        for (int64_t frame = 0; frame < columns->ne[1]; ++frame) {
+            const int64_t offset = frame * stride - padding;
+            const int64_t first = MAX(0, -offset);
+            const int64_t end = MIN(kernel_size, dst->ne[0] - offset);
+            const float * taps = input + frame * columns->ne[0] + channel * kernel_size;
+            for (int64_t tap = first; tap < end; ++tap) {
+                row[offset + tap] += taps[tap];
+            }
+        }
     }
 }
 
