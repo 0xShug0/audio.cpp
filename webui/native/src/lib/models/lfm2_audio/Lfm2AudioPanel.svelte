@@ -299,6 +299,7 @@
 <svelte:document on:play|capture={stopAudio} />
 
 <section class="lfm2-conversation" aria-label="Conversation">
+  <p class="model-notice" role="note"><strong>Conversation:</strong> Each request includes retained conversation history. Starting a new conversation clears that history.</p>
   <div class="conversation-head">
     <div>
       <strong>Conversation</strong>

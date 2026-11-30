@@ -1,4 +1,33 @@
 {
+  "ditto": [
+    {"name": "num_inference_steps", "type": "number", "label": "Num inference steps", "info": "DDIM denoising steps.", "default": 50, "minimum": 1, "maximum": 1000, "step": 1},
+    {"name": "guidance_scale", "type": "number", "label": "Guidance scale", "info": "Classifier-free motion guidance.", "default": 2.0, "minimum": 0},
+    {"name": "emotion_id", "type": "number", "label": "Emotion id", "info": "Optional emotion override; otherwise retain checkpoint conditioning.", "minimum": 0, "maximum": 7, "step": 1},
+    {"name": "conditioning", "type": "choice", "label": "Conditioning", "info": "Reference shape and eye conditioning.", "default": "checkpoint", "choices": ["checkpoint", "source"]},
+    {"name": "relative_motion", "type": "bool", "label": "Relative motion", "info": "Apply driving motion relative to the first generated frame.", "default": true},
+    {"name": "drive_eyes", "type": "choice", "label": "Eye motion (blank = automatic)", "info": "Animate eye motion; defaults on for images and off for videos.", "choices": ["", "true", "false"]},
+    {"name": "paste_back", "type": "bool", "label": "Paste back", "info": "Composite the animated crop into the source image or video.", "default": true},
+    {"name": "crop_mode", "type": "choice", "label": "Crop mode", "info": "Detect and align a face, or use an aligned 512-pixel portrait.", "default": "auto", "choices": ["auto", "aligned"]},
+    {"name": "fade_in_duration_sec", "type": "number", "label": "Fade in duration sec", "info": "Expression fade-in duration.", "default": 0, "minimum": 0},
+    {"name": "fade_out_duration_sec", "type": "number", "label": "Fade out duration sec", "info": "Expression fade-out duration.", "default": 0, "minimum": 0},
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "ditto.exec_plan", "default": "{}", "info": "JSON execution plan. renderer.impl is ggml (default) or cudnn (CUDA only). cudnn uses F16 renderer weights/activations, matching official CUDA autocast. HuBERT and LMDM remain F32. No artifacts or params are used."}
+  ],
+  "talkinghead": [
+    {"name": "emotion", "type": "choice", "label": "Emotion (blank = checkpoint)", "info": "Optional emotion override; otherwise retain checkpoint conditioning.", "choices": ["", "angry", "disgust", "fear", "happy", "neutral", "sad", "surprise", "contempt"]},
+    {"name": "conditioning", "type": "choice", "label": "Conditioning", "info": "Reference shape and eye conditioning.", "default": "checkpoint", "choices": ["checkpoint", "source"]},
+    {"name": "relative_motion", "type": "bool", "label": "Relative motion", "info": "Apply driving motion relative to the first generated frame.", "default": true},
+    {"name": "drive_eyes", "type": "choice", "label": "Eye motion (blank = automatic)", "info": "Animate eye motion; defaults on for images and off for videos.", "choices": ["", "true", "false"]},
+    {"name": "paste_back", "type": "bool", "label": "Paste back", "info": "Composite the animated crop into the source image or video.", "default": true},
+    {"name": "crop_mode", "type": "choice", "label": "Crop mode", "info": "Detect and align a face, or use an aligned 512-pixel portrait.", "default": "auto", "choices": ["auto", "aligned"]},
+    {"name": "fade_in_duration_sec", "type": "number", "label": "Fade in duration sec", "info": "Expression fade-in duration.", "default": 0, "minimum": 0},
+    {"name": "fade_out_duration_sec", "type": "number", "label": "Fade out duration sec", "info": "Expression fade-out duration.", "default": 0, "minimum": 0},
+    {"name": "head_motion", "type": "number", "label": "Head motion", "info": "Head movement strength around the source pose; defaults to one for photos and zero for videos.", "minimum": 0},
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "talkinghead.exec_plan", "default": "{}", "info": "JSON execution plan. renderer.impl is ggml, cudnn (CUDA only), or ane (Metal only, built with ENGINE_ENABLE_ANE and ENGINE_ENABLE_METAL). Metal defaults to ane when this renderer is built; select ggml to use the original renderer directly. ANE initialization or execution failures switch the session to GGML with a warning and retry the operation. An unavailable ANE renderer also uses GGML. ANE compiles fixed-shape F16 motion-hourglass and decoder graphs at session creation; model-local Metal shaders handle occlusion prediction, sampling and warping, and stitching uses CPU BLAS. CUDA defaults to cudnn when both cuDNN Conv2D and Conv3D are compiled in; otherwise ggml. cudnn uses F16 renderer weights/activations, matching official CUDA autocast. Audio and motion students remain F32. No artifacts or params are used."}
+  ],
+  "kale_tts": [
+    {"name": "speed", "type": "number", "label": "Speed", "info": "Speech speed multiplier; 1.0 is each voice's own pace.", "default": 1.0, "minimum": 0.25, "maximum": 4.0}
+  ],
+
   "voxmel_tts": [
     {"name": "guidance_scale", "type": "number", "label": "Text guidance", "default": 3.5, "minimum": 0, "step": 0.1},
     {"name": "speaker_guidance_scale", "type": "number", "label": "Speaker guidance", "default": 3, "minimum": 0, "step": 0.1},

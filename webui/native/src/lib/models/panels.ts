@@ -7,6 +7,7 @@ import Drama3Panel from './fish_drama3/Drama3Panel.svelte';
 import D1OmniPanel from './lfm_d1_omni/D1OmniPanel.svelte';
 import SoulXFlashHeadPanel from './soulx_flashhead/SoulXFlashHeadPanel.svelte';
 import LatentSyncPanel from './latentsync/LatentSyncPanel.svelte';
+import TalkingPortraitPanel from './talking_portrait/TalkingPortraitPanel.svelte';
 
 export interface GenericControlReplacements {
   packageButtons?: boolean;
@@ -23,6 +24,19 @@ export interface GenericControlReplacements {
 }
 
 export const modelStudioPanels = {
+  ditto: {
+    component: TalkingPortraitPanel,
+    requestMode: 'panel',
+    blocksRunWhileUploading: false,
+    replacesGenericControls: { text: true, language: true, duration: true, voice: true, chunking: true }
+  },
+  talkinghead: {
+    component: TalkingPortraitPanel,
+    requestMode: 'panel',
+    blocksRunWhileUploading: false,
+    replacesGenericControls: { text: true, language: true, duration: true, voice: true, chunking: true }
+  },
+
   soulx_singer: {
     component: SoulXSingerPanel,
     tasks: ['gen'],

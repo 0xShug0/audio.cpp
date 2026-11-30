@@ -8,6 +8,7 @@ import {
   canEncodeAudio,
   canEncodeVideo
 } from 'mediabunny';
+import type { TaskStreamMessage } from '$lib/api';
 
 export interface Rgb24VideoMeta {
   width?: string;
@@ -73,7 +74,7 @@ function trimAudio(audioContext: AudioContext, source: AudioBuffer, duration: nu
 }
 
 export async function encodeRgb24Mp4(
-  payload: string,
+  payload: string | readonly string[],
   meta: Rgb24VideoMeta,
   drivingAudio: File,
   label: string,
@@ -92,33 +93,73 @@ export async function encodeRgb24Mp4(
   const bytesPerFrame = width * height * 3;
   const base64CharsPerFrame = bytesPerFrame / 3 * 4;
   const expectedPayloadLength = Math.ceil(bytesPerFrame * frames / 3) * 4;
-  if (payload.length !== expectedPayloadLength) {
+  // The array form contains one base64 payload per frame, avoiding a second
+  // full-video string for APIs that return individual frame artifacts.
+  const validPayload = typeof payload === 'string'
+    ? payload.length === expectedPayloadLength
+    : payload.length === frames && payload.every(frame => frame.length === base64CharsPerFrame);
+  if (!validPayload) {
     throw new Error(`${label} RGB24 payload size does not match its video metadata`);
   }
 
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext('2d', { alpha: false });
-  if (!context) throw new Error(`Unable to create the ${label} video canvas`);
+  async function* chunks(): AsyncGenerator<Rgb24VideoChunk> {
+    if (typeof payload === 'string') yield { payload, meta };
+    else for (const frame of payload) yield { payload: frame, meta: { ...meta, frames: '1' } };
+  }
+  return encodeRgb24StreamMp4(chunks(), drivingAudio, label, audioCodec);
+}
 
+export interface Rgb24VideoChunk {
+  payload: string;
+  meta: Rgb24VideoMeta;
+}
+
+// Consume and encode each RGB chunk before requesting the next. Only encoded
+// MP4 packets accumulate; raw frames are not retained for the whole video.
+export async function encodeRgb24StreamMp4(
+  chunks: AsyncIterable<Rgb24VideoChunk>,
+  drivingAudio: File,
+  label: string,
+  audioCodec: 'aac' | 'opus' = 'aac'
+): Promise<{ blob: Blob; audioIncluded: boolean }> {
+  const iterator = chunks[Symbol.asyncIterator]();
   const audioContext = new AudioContext();
+  let output: Output | null = null;
   try {
+    let next = await iterator.next();
+    if (next.done) throw new Error(`${label} returned no RGB24 video artifact.`);
+    const meta = next.value.meta;
+    const width = positiveInteger(meta.width, 'width', label);
+    const height = positiveInteger(meta.height, 'height', label);
+    const fps = Number(meta.fps);
+    if (meta.format !== 'rgb24' || !Number.isFinite(fps) || fps <= 0) {
+      throw new Error(`${label} video has invalid format or frame rate metadata`);
+    }
+    if (typeof VideoEncoder === 'undefined') {
+      throw new Error('This browser does not support H.264 encoding through WebCodecs');
+    }
+    const bytesPerFrame = width * height * 3;
+    const base64CharsPerFrame = bytesPerFrame / 3 * 4;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error(`Unable to create the ${label} video canvas`);
+
     const decodedAudio = await audioContext.decodeAudioData(await drivingAudio.arrayBuffer());
-    const audio = trimAudio(audioContext, decodedAudio, frames / fps);
     const videoQuality = new Quality('high');
     const audioQuality = new Quality('high');
     if (!await canEncodeVideo('avc', { width, height, quality: videoQuality })) {
       throw new Error(`This browser cannot encode H.264 video for ${label} MP4 output`);
     }
     const audioConfig = {
-      numberOfChannels: audio.numberOfChannels,
-      sampleRate: audio.sampleRate,
+      numberOfChannels: decodedAudio.numberOfChannels,
+      sampleRate: decodedAudio.sampleRate,
       quality: audioQuality
     };
     const audioIncluded = typeof AudioEncoder !== 'undefined' && await canEncodeAudio(audioCodec, audioConfig);
     const target = new BufferTarget();
-    const output = new Output({
+    output = new Output({
       format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
       target
     });
@@ -150,17 +191,28 @@ export async function encodeRgb24Mp4(
     if (audioSource) output.addAudioTrack(audioSource);
     await output.start();
 
-    if (audioSource) await audioSource.add(audio);
     const frameDuration = 1 / fps;
-    for (let frame = 0; frame < frames; frame += 1) {
-      const rgb = decodeBase64Frame(payload, frame * base64CharsPerFrame, base64CharsPerFrame);
-      if (rgb.length !== bytesPerFrame) {
-        await output.cancel();
-        throw new Error(`${label} RGB24 frame ${frame} has an invalid size`);
+    let frame = 0;
+    do {
+      const chunk = next.value;
+      if (chunk.meta.format !== 'rgb24' || Number(chunk.meta.width) !== width ||
+          Number(chunk.meta.height) !== height || Number(chunk.meta.fps) !== fps) {
+        throw new Error(`${label} returned inconsistent video chunk metadata.`);
       }
-      context.putImageData(new ImageData(rgb24ToRgba(rgb), width, height), 0, 0);
-      await videoSource.add(frame * frameDuration, frameDuration);
-    }
+      const count = positiveInteger(chunk.meta.frames, 'frame count', label);
+      if (chunk.payload.length !== base64CharsPerFrame * count) {
+        throw new Error(`${label} RGB24 payload size does not match its video metadata`);
+      }
+      for (let index = 0; index < count; index += 1) {
+        const rgb = decodeBase64Frame(chunk.payload, index * base64CharsPerFrame, base64CharsPerFrame);
+        if (rgb.length !== bytesPerFrame) throw new Error(`${label} RGB24 frame ${frame} has an invalid size`);
+        context.putImageData(new ImageData(rgb24ToRgba(rgb), width, height), 0, 0);
+        await videoSource.add(frame * frameDuration, frameDuration);
+        frame += 1;
+      }
+      next = await iterator.next();
+    } while (!next.done);
+    if (audioSource) await audioSource.add(trimAudio(audioContext, decodedAudio, frame / fps));
 
     await output.finalize();
     if (!target.buffer) throw new Error(`${label} MP4 encoder returned no output`);
@@ -168,7 +220,11 @@ export async function encodeRgb24Mp4(
       blob: new Blob([target.buffer], { type: 'video/mp4' }),
       audioIncluded
     };
+  } catch (error) {
+    if (output) await output.cancel();
+    throw error;
   } finally {
+    await iterator.return?.();
     await audioContext.close();
   }
 }
@@ -224,4 +280,44 @@ export async function prepareRgb24Output(
       warning: `${label} MP4 encoding failed: ${error instanceof Error ? error.message : String(error)}`
     };
   }
+}
+
+// The streaming models publish RGB artifacts in events, not in the final result.
+// Save metadata for inspection without copying their raw payloads into JSON.
+export async function prepareRgb24StreamOutput(
+  messages: AsyncIterable<TaskStreamMessage>,
+  drivingAudio: File,
+  label: string,
+  idPrefix: string
+): Promise<PreparedVideoOutput & { json: string }> {
+  const artifacts: Record<string, unknown>[] = [];
+  let result: Record<string, unknown> = {};
+  async function* chunks(): AsyncGenerator<Rgb24VideoChunk> {
+    for await (const message of messages) {
+      if (message.type === 'task.stream.done') {
+        result = message.result;
+        continue;
+      }
+      if (!Array.isArray(message.event.artifacts)) continue;
+      for (const artifact of message.event.artifacts as VideoTaskArtifact[]) {
+        if (typeof artifact.payload !== 'string' || artifact.meta?.format !== 'rgb24') continue;
+        artifacts.push({ ...artifact, payload: `<base64 data: ${artifact.payload.length} chars>` });
+        yield { payload: artifact.payload, meta: artifact.meta };
+      }
+    }
+  }
+  const video = await encodeRgb24StreamMp4(chunks(), drivingAudio, label, 'opus');
+  if (!video.audioIncluded) throw new Error('This browser cannot encode Opus audio for the portrait video.');
+  const json = JSON.stringify({ ...result, artifacts }, null, 2);
+  const metadata = new Blob([json], { type: 'application/json' });
+  return {
+    warning: '',
+    json,
+    artifacts: [
+      { id: `${idPrefix}_result`, extension: 'json', mime: 'application/json',
+        url: URL.createObjectURL(metadata), blob: metadata },
+      { id: `${idPrefix}_video`, extension: 'mp4', mime: 'video/mp4',
+        url: URL.createObjectURL(video.blob), blob: video.blob }
+    ]
+  };
 }
