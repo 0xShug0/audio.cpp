@@ -19,6 +19,7 @@ modules::LivePortraitRuntimeConfig renderer_config(const runtime::SessionOptions
           {{"ggml", {options.backend.type}, {}, {}, {}}, {"cudnn", {core::BackendType::Cuda}, {}, {}, {}}}}});
     const auto & renderer = plan.at("renderer");
     modules::LivePortraitRuntimeConfig config;
+    config.implicit_gemm = options.backend.type == core::BackendType::Metal;
     config.cudnn = renderer.impl == "cudnn";
     if (renderer.backend && *renderer.backend != options.backend.type)
         throw runtime::InvalidRequestError("DITTO renderer must use the session backend");
