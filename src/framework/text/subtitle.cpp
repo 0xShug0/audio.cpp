@@ -1,5 +1,7 @@
 #include "engine/framework/text/subtitle.h"
 
+#include "engine/framework/text/utf8.h"
+
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -49,6 +51,12 @@ int64_t seconds_to_samples(double seconds, int sample_rate) {
     return static_cast<int64_t>(std::llround(seconds * static_cast<double>(sample_rate)));
 }
 
+size_t char_count(const std::string & word) {
+    return static_cast<size_t>(std::count_if(word.begin(), word.end(), [](char ch) {
+        return !is_utf8_continuation(static_cast<unsigned char>(ch));
+    }));
+}
+
 std::vector<std::string> wrap_words(
     const std::vector<runtime::WordTimestamp> & words,
     size_t begin,
@@ -56,16 +64,21 @@ std::vector<std::string> wrap_words(
     int max_chars_per_line) {
     std::vector<std::string> lines;
     std::string line;
+    size_t line_chars = 0;
     for (size_t i = begin; i < end; ++i) {
         const std::string & word = words[i].word;
+        const size_t word_chars = char_count(word);
         if (line.empty()) {
             line = word;
-        } else if (line.size() + 1 + word.size() <= static_cast<size_t>(max_chars_per_line)) {
+            line_chars = word_chars;
+        } else if (line_chars + 1 + word_chars <= static_cast<size_t>(max_chars_per_line)) {
             line.push_back(' ');
             line += word;
+            line_chars += 1 + word_chars;
         } else {
             lines.push_back(line);
             line = word;
+            line_chars = word_chars;
         }
     }
     if (!line.empty()) {
