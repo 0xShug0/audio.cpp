@@ -1023,9 +1023,9 @@ HttpResponse ParallelServerState::handle_speech(const std::string & body_text) {
         ? run_streaming_model(model, request, {}, busy_timeout_ms, request_lease)
         : run_model(model, request, busy_timeout_ms, request_lease);
     const auto & audio = select_audio_output(timed_result.result);
-    const auto wav = encode_pcm16_wav(audio);
     const auto response_format = engine::io::json::optional_string(body, "response_format", "wav");
     if (response_format == "json" || response_format == "b64_json") {
+        const auto wav = encode_pcm16_wav(audio);
         return json_response(
             "{\"audio\":" + json_quote(base64_encode(wav)) +
             ",\"format\":\"wav\",\"timing\":" + timing_json(timed_result.wall_ms, audio) + "}");
@@ -1033,7 +1033,7 @@ HttpResponse ParallelServerState::handle_speech(const std::string & body_text) {
     HttpResponse response;
     response.status = 200;
     response.content_type = "audio/wav";
-    response.body = std::string(reinterpret_cast<const char *>(wav.data()), wav.size());
+    response.body = encode_pcm16_wav_string(audio);
     response.headers = timing_headers(timed_result.wall_ms, audio);
     return response;
 }
@@ -1101,13 +1101,11 @@ HttpResponse ParallelServerState::handle_speech_stream(
             request,
             [&](const engine::runtime::StreamEvent & event) {
                 if (event.audio_output.has_value()) {
-                    const auto pcm = encode_pcm16_samples(*event.audio_output);
-                    writer.write(std::string(reinterpret_cast<const char *>(pcm.data()), pcm.size()));
+                    writer.write(encode_pcm16_samples_string(*event.audio_output));
                     wrote_audio = true;
                 }
                 for (const auto & named : event.named_audio_outputs) {
-                    const auto pcm = encode_pcm16_samples(named.audio);
-                    writer.write(std::string(reinterpret_cast<const char *>(pcm.data()), pcm.size()));
+                    writer.write(encode_pcm16_samples_string(named.audio));
                     wrote_audio = true;
                 }
             },
@@ -1276,13 +1274,11 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
                 audio,
                 [&](const engine::runtime::StreamEvent & event) {
                     if (event.audio_output.has_value()) {
-                        const auto pcm = encode_pcm16_samples(*event.audio_output);
-                        writer.write(std::string(reinterpret_cast<const char *>(pcm.data()), pcm.size()));
+                        writer.write(encode_pcm16_samples_string(*event.audio_output));
                         wrote_audio = true;
                     }
                     for (const auto & named : event.named_audio_outputs) {
-                        const auto pcm = encode_pcm16_samples(named.audio);
-                        writer.write(std::string(reinterpret_cast<const char *>(pcm.data()), pcm.size()));
+                        writer.write(encode_pcm16_samples_string(named.audio));
                         wrote_audio = true;
                     }
                 },

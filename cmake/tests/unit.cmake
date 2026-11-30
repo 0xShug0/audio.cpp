@@ -480,6 +480,16 @@ if (WIN32)
 endif()
 add_test(NAME server_parallel_lifecycle_test COMMAND server_parallel_lifecycle_test)
 set_tests_properties(server_parallel_lifecycle_test PROPERTIES TIMEOUT 90)
+add_engine_test(server_pcm16_encode_test tests/unittests/test_server_pcm16_encode.cpp)
+target_sources(server_pcm16_encode_test PRIVATE ${server_selection_sources})
+target_include_directories(server_pcm16_encode_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_pcm16_encode_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_pcm16_encode_test PRIVATE ws2_32)
+endif()
 add_executable(server_runtime_selection_test
     tests/unittests/test_server_runtime_selection.cpp ${server_selection_sources})
 target_include_directories(server_runtime_selection_test PRIVATE
