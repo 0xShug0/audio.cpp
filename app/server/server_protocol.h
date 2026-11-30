@@ -86,6 +86,9 @@ std::vector<uint8_t>
 encode_pcm16_wav(const engine::runtime::AudioBuffer &audio);
 std::vector<uint8_t>
 encode_pcm16_samples(const engine::runtime::AudioBuffer &audio);
+std::string encode_pcm16_wav_string(const engine::runtime::AudioBuffer &audio);
+std::string
+encode_pcm16_samples_string(const engine::runtime::AudioBuffer &audio);
 void write_sse(HttpStreamWriter &writer, const std::string &json);
 void write_sse_done(HttpStreamWriter &writer);
 bool bool_field(const engine::io::json::Value &object, const std::string &key,
