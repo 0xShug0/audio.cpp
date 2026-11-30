@@ -36,6 +36,32 @@
         {"id": "cold", "audio": "assets/resources/sample_16k.wav"},
         {"id": "warm1", "audio": "assets/resources/sample_16k.wav"}
       ]
+    },
+    {
+      "id": "gigaam_v4_streaming_160_e2e",
+      "coverage": "GigaAM-v4 streaming with 160 ms chunks, e2e head and word timestamps; compare with python_reference.py --future-context-ms 160 --word-timestamps.",
+      "family": "gigaam_asr",
+      "model": "GigaAM-ASR-GGUF/gigaam-v4-rnnt-f16.gguf",
+      "task": "asr",
+      "mode": "streaming",
+      "outputs": ["text", "words"],
+      "session_options": {"gigaam_asr.future_context_ms": "160"},
+      "requests": [
+        {"id": "stream", "audio": "assets/resources/sample_16k.wav", "options": {"return_timestamps": "true"}}
+      ]
+    },
+    {
+      "id": "gigaam_v4_streaming_640_raw",
+      "coverage": "GigaAM-v4 streaming with the default 640 ms chunks and the raw head; compare with python_reference.py --future-context-ms 640 --head raw.",
+      "family": "gigaam_asr",
+      "model": "GigaAM-ASR-GGUF/gigaam-v4-rnnt-f16.gguf",
+      "task": "asr",
+      "mode": "streaming",
+      "outputs": ["text"],
+      "session_options": {"gigaam_asr.head": "raw"},
+      "requests": [
+        {"id": "stream", "audio": "assets/resources/sample_16k.wav"}
+      ]
     }
   ]
 }
