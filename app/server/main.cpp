@@ -12,6 +12,7 @@
 #include "engine/framework/core/load_progress.h"
 #include "engine/framework/debug/trace.h"
 
+#include <atomic>
 #include <csignal>
 #include <filesystem>
 #include <iostream>
@@ -20,6 +21,12 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -32,6 +39,46 @@ void request_shutdown(int) {
 bool shutdown_requested() {
     return g_shutdown_requested != 0;
 }
+
+#if defined(_WIN32)
+
+// Closing the console window (or a logoff/shutdown) arrives as a console control
+// event, not as SIGINT/SIGTERM, so the runtime terminated the server with
+// 0xC000013A and the log stopped mid-run without a shutdown line. Route these
+// events through the same shutdown flag the signal handlers set, wait for the
+// serve loop to unwind, flush the log and exit with code 0.
+std::atomic<bool> g_shutdown_finished{false};
+
+BOOL WINAPI console_control_handler(DWORD type) {
+    switch (type) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+        break;
+    default:
+        return FALSE;
+    }
+    g_shutdown_requested = 1;
+    engine::debug::log_message(
+        engine::debug::LogLevel::Info,
+        "server",
+        "console control event received; shutting down");
+    // Windows allows roughly five seconds for CTRL_CLOSE_EVENT before the process
+    // is terminated, so poll in short slices and stay well under that budget.
+    for (int elapsed_ms = 0; elapsed_ms < 4000; elapsed_ms += 100) {
+        if (g_shutdown_finished.load(std::memory_order_acquire)) {
+            break;
+        }
+        Sleep(100);
+    }
+    engine::debug::reset_logging();
+    ExitProcess(0);
+    return TRUE;
+}
+
+#endif  // _WIN32
 
 std::optional<std::string> arg_value(int argc, char ** argv, const std::string & name) {
     for (int i = 1; i + 1 < argc; ++i) {
@@ -232,6 +279,9 @@ int main(int argc, char ** argv) {
         // handle_client already unwinds cleanly, instead of taking the process down.
         std::signal(SIGPIPE, SIG_IGN);
 #endif
+#if defined(_WIN32)
+        SetConsoleCtrlHandler(console_control_handler, TRUE);
+#endif
 
         auto config = config_path.has_value()
             ? minitts::server::parse_server_config(*config_path, parallel_jobs)
@@ -395,6 +445,9 @@ int main(int argc, char ** argv) {
             minitts::server::ServerState state(config, std::filesystem::current_path(), ui_resource_anchor);
             serve(state);
         }
+#if defined(_WIN32)
+        g_shutdown_finished.store(true, std::memory_order_release);
+#endif
         return 0;
     } catch (const std::exception & ex) {
         std::cerr << "audiocpp_server failed: " << ex.what() << "\n";
