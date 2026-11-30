@@ -13,18 +13,24 @@
 
 namespace engine::community_models::talkinghead {
 namespace {
-modules::LivePortraitRuntimeConfig renderer_config(const runtime::SessionOptions & options, const io::json::Value & model) {
+RendererConfig renderer_config(const runtime::SessionOptions & options, const io::json::Value & model) {
     const char * default_renderer = "ggml";
 #ifdef ENGINE_TALKINGHEAD_CUDNN
     if (options.backend.type == core::BackendType::Cuda) default_renderer = "cudnn";
+#endif
+#ifdef ENGINE_TALKINGHEAD_ANE
+    if (options.backend.type == core::BackendType::Metal) default_renderer = "ane";
 #endif
     const auto plan = runtime::parse_exec_plan(
         options.options, "talkinghead.exec_plan",
         {{"renderer",
           default_renderer,
-          {{"ggml", {options.backend.type}, {}, {}, {}}, {"cudnn", {core::BackendType::Cuda}, {}, {}, {}}}}});
+          {{"ggml", {options.backend.type}, {}, {}, {}}, {"cudnn", {core::BackendType::Cuda}, {}, {}, {}},
+           {"ane", {core::BackendType::Metal}, {}, {}, {}}}}});
     const auto & renderer = plan.at("renderer");
-    modules::LivePortraitRuntimeConfig config;
+    RendererConfig result;
+    auto & config = result.ggml;
+    result.ane = renderer.impl == "ane";
     config.cudnn = renderer.impl == "cudnn";
     config.implicit_gemm = options.backend.type == core::BackendType::Metal;
     config.hourglass_blocks = static_cast<int>(io::json::require_i64(model, "hourglass_blocks"));
@@ -37,7 +43,12 @@ modules::LivePortraitRuntimeConfig renderer_config(const runtime::SessionOptions
         config.f16_activations = true;
         config.weight_type = assets::TensorStorageType::F16;
     }
-    return config;
+    if (result.ane) {
+        if (options.backend.type != core::BackendType::Metal)
+            throw runtime::InvalidRequestError("TalkingHead ANE renderer requires a Metal session");
+    }
+    debug::trace_log_scalar("talkinghead.renderer.impl", renderer.impl);
+    return result;
 }
 class Session final : public runtime::RuntimeSessionBase,
                       public runtime::IOfflineVoiceTaskSession,

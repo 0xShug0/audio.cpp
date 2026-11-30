@@ -5,6 +5,9 @@
 #include "engine/framework/vision/media/video.h"
 #include "engine/community_models/talkinghead/audio_encoder.h"
 #include "engine/framework/sampling/noise.h"
+#ifdef ENGINE_TALKINGHEAD_ANE
+#include "ane/renderer.h"
+#endif
 #include <random>
 #include <algorithm>
 #include <cmath>
@@ -12,10 +15,101 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace engine::community_models::talkinghead {
 namespace {
 constexpr std::array<int, 6> lip_keypoints{6, 12, 14, 17, 19, 20};
+
+class GgmlRenderer final : public PortraitRenderer {
+    modules::LivePortraitRuntime runtime_;
+  public:
+    GgmlRenderer(const assets::TensorSource & source, core::ExecutionContext & execution,
+                 modules::LivePortraitRuntimeConfig config) : runtime_(source, execution, config) {}
+    std::vector<float> extract_appearance(const std::vector<float> & rgb) override {
+        return runtime_.extract_appearance(rgb);
+    }
+    void set_source(const std::vector<float> & appearance, const std::vector<float> & points) override {
+        runtime_.set_source(appearance, points);
+    }
+    std::vector<float> render_frame(const std::vector<float> & points) override {
+        return runtime_.render_frame(points);
+    }
+};
+
+#ifdef ENGINE_TALKINGHEAD_ANE
+class RecoveringRenderer final : public PortraitRenderer {
+    const assets::TensorSource & weights_;
+    core::ExecutionContext & execution_;
+    modules::LivePortraitRuntimeConfig config_;
+    std::unique_ptr<PortraitRenderer> ane_, fallback_;
+    std::vector<float> appearance_, source_;
+    bool source_ready_ = false;
+
+    void disable_ane(const std::exception & error) {
+        debug::log_message(debug::LogLevel::Warning, "talkinghead",
+                           std::string("ANE renderer failed; switching to GGML: ") + error.what());
+        ane_.reset();
+    }
+    PortraitRenderer & ggml() {
+        if (!fallback_) {
+            auto renderer = std::make_unique<GgmlRenderer>(weights_, execution_, config_);
+            if (source_ready_) renderer->set_source(appearance_, source_);
+            fallback_ = std::move(renderer);
+        }
+        return *fallback_;
+    }
+    template <typename Function>
+    auto invoke(Function function) -> decltype(function(std::declval<PortraitRenderer &>())) {
+        if (ane_) {
+            try {
+                return function(*ane_);
+            } catch (const std::exception & error) {
+                disable_ane(error);
+            }
+        }
+        // Retry before any frame is delivered, then keep GGML for this session.
+        return function(ggml());
+    }
+  public:
+    RecoveringRenderer(const assets::TensorSource & weights, core::ExecutionContext & execution,
+                       modules::LivePortraitRuntimeConfig config)
+        : weights_(weights), execution_(execution), config_(config) {
+        try {
+            ane_ = make_ane_renderer(weights_, execution_, config_);
+        } catch (const std::exception & error) {
+            disable_ane(error);
+        }
+    }
+    std::vector<float> extract_appearance(const std::vector<float> & rgb) override {
+        return invoke([&](PortraitRenderer & renderer) { return renderer.extract_appearance(rgb); });
+    }
+    void set_source(const std::vector<float> & appearance, const std::vector<float> & points) override {
+        if (ane_) {
+            appearance_ = appearance;
+            source_ = points;
+            source_ready_ = true;
+        }
+        invoke([&](PortraitRenderer & renderer) { renderer.set_source(appearance, points); });
+    }
+    std::vector<float> render_frame(const std::vector<float> & points) override {
+        return invoke([&](PortraitRenderer & renderer) { return renderer.render_frame(points); });
+    }
+};
+#endif
+
+std::unique_ptr<PortraitRenderer> make_renderer(
+    const assets::TensorSource & source, core::ExecutionContext & execution, const RendererConfig & config) {
+    if (config.ane) {
+#ifdef ENGINE_TALKINGHEAD_ANE
+        return std::make_unique<RecoveringRenderer>(source, execution, config.ggml);
+#else
+        debug::log_message(debug::LogLevel::Warning, "talkinghead",
+                           "TalkingHead ANE renderer unavailable in this build; using GGML");
+#endif
+    }
+    return std::make_unique<GgmlRenderer>(source, execution, config.ggml);
+}
 
 float head_pose_degrees(const std::vector<float> & bins) {
     if (bins.size() == 1)
@@ -58,7 +152,7 @@ class Pipeline::Impl {
     public:
     core::ExecutionContext & execution;
     std::shared_ptr<const ModelAssets> assets;
-    modules::LivePortraitRuntime renderer;
+    std::unique_ptr<PortraitRenderer> renderer;
     ConvNeXtMotionRuntime portrait_motion;
     PortraitPreparationRuntime source_preparation;
     std::shared_ptr<const PreparedSource> prepared_source;
@@ -96,8 +190,8 @@ class Pipeline::Impl {
     std::thread compositor;
     bool compositor_stop = false;
 
-    Impl(core::ExecutionContext & e, std::shared_ptr<const ModelAssets> a, modules::LivePortraitRuntimeConfig c)
-        : execution(e), assets(std::move(a)), renderer(*assets->renderer, e, c),
+    Impl(core::ExecutionContext & e, std::shared_ptr<const ModelAssets> a, RendererConfig c)
+        : execution(e), assets(std::move(a)), renderer(make_renderer(*assets->renderer, e, c)),
           portrait_motion(*assets->portrait_motion, e),
           source_preparation(e, assets) {}
     ~Impl() {
@@ -168,7 +262,7 @@ class Pipeline::Impl {
         if (options.source_conditioning && !input->frames.front().eyes)
             throw std::invalid_argument("TalkingHead source conditioning requires prepared eye landmarks");
         rendered = 0;
-        renderer.set_source(input->frames.front().appearance, transform_keypoints(source_motion));
+        renderer->set_source(input->frames.front().appearance, transform_keypoints(source_motion));
         clip_bounds = assets->lmdm->require_f32("conditioning.clip_bounds");
         prepare_motion();
     }
@@ -422,7 +516,7 @@ class Pipeline::Impl {
                 const auto & portrait = prepared_source->frames[source_index];
                 const auto & current_source = portrait.motion;
                 if (prepared_source->video)
-                    renderer.set_source(portrait.appearance, transform_keypoints(current_source));
+                    renderer->set_source(portrait.appearance, transform_keypoints(current_source));
                 auto driving = current_source;
                 std::array<float, 265> values;
                 for (size_t i = 0; i < 265; ++i)
@@ -497,7 +591,7 @@ class Pipeline::Impl {
                     mixed[4][46] -= dy * .001f;
                 }
                 const auto neural_start = std::chrono::steady_clock::now();
-                auto rgb = renderer.render_frame(transform_keypoints(mixed));
+                auto rgb = renderer->render_frame(transform_keypoints(mixed));
                 neural_ms += debug::elapsed_ms(neural_start);
                 consume();
                 pending = compose_async(std::move(rgb), source_index);
@@ -520,7 +614,7 @@ class Pipeline::Impl {
 };
 
 Pipeline::Pipeline(core::ExecutionContext & execution, std::shared_ptr<const ModelAssets> assets,
-                   modules::LivePortraitRuntimeConfig config)
+                   RendererConfig config)
     : impl_(std::make_unique<Impl>(execution, std::move(assets), config)) {}
 Pipeline::~Pipeline() = default;
 std::shared_ptr<const PreparedSource> Pipeline::prepare_source(const std::filesystem::path & path, bool video,
@@ -540,7 +634,7 @@ std::shared_ptr<const PreparedSource> Pipeline::prepare_source(const std::filesy
                    : impl_->source_preparation.prepare(path, crop, p.eyes ? &*p.eyes : nullptr,
                                                        p.composition ? &*p.composition : nullptr);
         p.motion = impl_->portrait_motion.extract(prepared_pixels);
-        p.appearance = impl_->renderer.extract_appearance(prepared_pixels);
+        p.appearance = impl_->renderer->extract_appearance(prepared_pixels);
         // Python captures sc before smoothing the source-video motion records.
         if (result->frames.empty())
             result->canonical_shape = p.motion[6];
