@@ -333,6 +333,12 @@ add_test(NAME moss_tts_v15_text_normalization_regressions
 add_engine_test(moss_ttsd_speakers_test tests/unittests/test_moss_ttsd_speakers.cpp)
 target_link_libraries(moss_ttsd_speakers_test PRIVATE engine_model_moss_ttsd)
 
+# Synthetic frontend, tokenizer, runtime and session checks (NeMo Conformer-CTC)
+if (nemo_conformer_ctc IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(nemo_conformer_ctc_test tests/nemo_conformer_ctc/test_nemo_conformer_ctc.cpp)
+    target_compile_definitions(nemo_conformer_ctc_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
 # Streaming frame scheduling and frontend state (Nemotron Diarization)
 if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemotron_3_diar_streaming_test tests/nemotron_3_diar/streaming_schedule_test.cpp)

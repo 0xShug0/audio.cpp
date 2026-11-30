@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "family": "nemo_conformer_ctc",
+  "display_name": "NVIDIA NeMo Conformer-CTC Small",
+  "description": "Experimental offline English Conformer-CTC ASR port targeting NVIDIA NeMo stt_en_conformer_ctc_small with greedy SentencePiece CTC decoding.",
+  "category": "asr",
+  "status": "experimental",
+  "tasks": [
+    "asr"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "en"
+  ],
+  "capabilities": {},
+  "options": {
+    "request": [
+      {
+        "name": "audio_chunk_mode",
+        "type": "enum",
+        "description": "How recordings longer than the chunk duration are split: auto (same as quiet_energy), quiet_energy (cut at the quietest point near the end of each chunk), silence (cut in silence gaps), fixed, or none (whole recording, at most about 200 seconds).",
+        "values": ["auto", "quiet_energy", "silence", "fixed", "none"],
+        "required": false,
+        "default": "auto"
+      },
+      {
+        "name": "audio_chunk_duration_sec",
+        "type": "float",
+        "description": "Maximum audio chunk duration in seconds.",
+        "required": false,
+        "min": 1.0,
+        "max": 180.0,
+        "default": 30.0
+      }
+    ],
+    "session": [],
+    "load": []
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokens": "model:tokens.txt"
+      },
+      "tensors": {
+        "weights": "weights:"
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokens": "model:tokens.txt"
+      },
+      "tensors": {
+        "weights": "model:model.safetensors"
+      }
+    }
+  ],
+  "packages": [],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "ASR",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/nemo_conformer_ctc.md"
+    ]
+  }
+}
