@@ -347,6 +347,24 @@ kbd { font: 9px ui-monospace, monospace; padding: 2px 4px; border: 1px solid rgb
 .status.busy { color: var(--cyan); }
 .status.warning { color: #ff9aaa; font-weight: 600; }
 .status.error { color: var(--danger); font-weight: 600; }
+/* Persistent model guidance; separate from transient run status and errors. */
+.model-notice {
+  --notice-accent: #e6ad51;
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid color-mix(in srgb, var(--notice-accent) 40%, var(--line));
+  border-left: 4px solid var(--notice-accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--notice-accent) 10%, var(--panel));
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.model-notice strong { color: #f7d28a; }
+.model-notice code { white-space: normal; overflow-wrap: anywhere; }
+:root[data-theme="light"] .model-notice strong,
+:root[data-theme="paper"] .model-notice strong { color: #805016; }
 .auto-save-notice, .auto-save-warning { margin: 0 0 10px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .auto-save-notice { color: var(--muted); }
 .auto-save-warning { color: var(--danger); font-weight: 600; }

@@ -151,7 +151,7 @@
       <div class="text-count">{singleText.length.toLocaleString()} characters</div>
     </section>
   {:else}
-    <p class="testing-warning" role="note">Multi-speaker generation is still under testing. Voice assignment and consistency may vary.</p>
+    <p class="model-notice" role="note"><strong>Experimental:</strong> Multi-speaker generation may produce inconsistent voices or speaker assignments.</p>
     <section class="cast-section" aria-label="Speaker cast">
       <div class="section-heading"><h3><Users size={17} />Cast <span>{speakers.length} / {maxSpeakers}</span></h3>
         <button type="button" disabled={busy || speakers.length >= maxSpeakers} on:click={addSpeaker}><Plus size={15} />Add speaker</button></div>
@@ -221,7 +221,6 @@
   .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
   .section-heading h3 { margin: 0; }
   .example { font-size: 11px; padding: 5px 9px; }
-  .testing-warning { margin: 0; padding: 3px 0 3px 12px; border-left: 3px solid var(--blue); color: var(--muted); font-size: 12px; line-height: 1.6; }
   .cast-layout { display: grid; grid-template-columns: minmax(100px, 0.8fr) minmax(0, 2fr); gap: 16px; }
   .cast-list { display: flex; flex-direction: column; gap: 5px; max-height: 325px; overflow-y: auto; padding-right: 5px; align-self: start; }
   .cast-list button { min-height: 36px; flex-shrink: 0; width: 100%; justify-content: flex-start; padding: 6px 8px; font-size: 12px; }

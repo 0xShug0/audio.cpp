@@ -28,4 +28,4 @@
   onMount(() => setPanelRunner(run));
 </script>
 
-<p>Edit Questions JSON under Model parameters to choose the decisions returned for this recording.</p>
+<p class="model-notice" role="note"><strong>Instructions:</strong> Configure the questions to choose what the model evaluates in the recording.</p>

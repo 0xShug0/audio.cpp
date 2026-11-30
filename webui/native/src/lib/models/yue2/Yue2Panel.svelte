@@ -298,6 +298,7 @@
 </script>
 
 <div class="model-form yue2-form">
+  <p class="model-notice" role="note"><strong>GPU memory:</strong> Auxiliary models may retain GPU memory after unloading.</p>
   <div class="yue2-field wide">
     <label for="lyrics">{tr('request.lyrics')} <span>{tr('request.optional')}</span></label>
     <textarea id="lyrics" rows="5" bind:value={lyrics}
@@ -454,7 +455,6 @@
             }} />
           <span>Unload SheetSage2 after conversion</span>
         </label>
-        <small class="yue2-error">Warning: VRAM may remain in use after unloading.</small>
         <input id="yue2-cover-audio" class="file file-native" type="file" accept="audio/*"
           bind:this={coverAudioInput}
           on:change={(event) => coverAudioFile = event.currentTarget.files?.[0] || null} />

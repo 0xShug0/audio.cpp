@@ -35,6 +35,7 @@
 </script>
 
 <div class="portrait-input">
+  <p class="model-notice" role="note"><strong>CUDA performance:</strong> The standard path can run at roughly <strong>half the speed and use 2–3× the VRAM</strong>. Official prebuilts do <strong>not</strong> include cuDNN. With a cuDNN-enabled build and the <strong>Lite</strong> model, set <strong>Component execution plan JSON</strong> to <code>{'{"vae":{"impl":"cudnn"}}'}</code> and reload the model.</p>
   <label for="flashhead-portrait">Portrait image <span>required</span></label>
   <input bind:this={input} id="flashhead-portrait" class="file-native" type="file" accept="image/png,image/jpeg,image/bmp"
     disabled={busy} on:change={(event) => portrait = event.currentTarget.files?.[0] || null} />
@@ -46,8 +47,8 @@
 
 <style>
   .portrait-input { display: grid; gap: .5rem; min-width: 0; }
-  .portrait-input > label:first-child { color: var(--muted); font-size: .75rem; font-weight: 600; }
+  .portrait-input > label:first-of-type { color: var(--muted); font-size: .75rem; font-weight: 600; }
   .portrait-input > label span { font-weight: 400; }
   .portrait-input button { justify-self: start; }
-  .portrait-input p { color: var(--muted); font-size: .75rem; margin: 0; }
+  .portrait-input > p:not(.model-notice) { color: var(--muted); font-size: .75rem; margin: 0; }
 </style>

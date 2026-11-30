@@ -46,7 +46,7 @@
 </script>
 
 <div class="latentsync-video">
-  <p class="memory-warning" role="note"><strong>Warning:</strong> Longer inputs or higher-resolution videos can exhaust browser memory and crash the tab during offline video export, even after generation finishes. Start with a short, low-resolution clip.</p>
+  <p class="model-notice" role="note"><strong>Browser memory:</strong> Longer or higher-resolution outputs can exhaust browser memory and crash the tab during offline video export, even after generation finishes. Start with a short, low-resolution clip.</p>
   <label for="latentsync-video">Face video <span>required</span></label>
   <input bind:this={input} id="latentsync-video" class="file-native" type="file" accept="video/*"
     disabled={busy} on:change={(event) => video = event.currentTarget.files?.[0] || null} />
@@ -56,7 +56,6 @@
 </div>
 
 <style>
-  .memory-warning { margin: 0; padding: 3px 0 3px 12px; border-left: 3px solid var(--danger); color: var(--muted); font-size: 12px; line-height: 1.6; }
   .latentsync-video { display: grid; gap: 8px; min-width: 0; }
   .latentsync-video > label:first-of-type { color: var(--muted); font-size: 12px; font-weight: 600; }
   .latentsync-video > label span { font-weight: 400; }

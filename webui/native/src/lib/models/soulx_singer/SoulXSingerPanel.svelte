@@ -47,6 +47,7 @@
 </script>
 
 <div class="singing-inputs">
+  <p class="model-notice" role="note"><strong>Input requirements:</strong> Reference audio and its metadata must match. Target metadata defines the lyrics, melody and timing.</p>
   <label for="singer-reference">Reference singing <span>required</span></label>
   <input id="singer-reference" class="file-native" type="file" accept="audio/*" disabled={busy}
     on:change={(event) => reference = event.currentTarget.files?.[0] || null} />
@@ -60,8 +61,7 @@
   <input id="singer-target-metadata" class="file-native" type="file" accept=".json,application/json" disabled={busy}
     on:change={(event) => targetMetadata = event.currentTarget.files?.[0] || null} />
   <label class="file-picker" for="singer-target-metadata"><strong>Choose JSON</strong><span>{targetMetadata?.name || 'No metadata selected'}</span></label>
-  <small>Metadata defines the phonemes, notes and timing. Use matching reference metadata and
-    choose score or melody control under Model parameters.
+  <small>Choose score or melody control under Model parameters.
     <a href="https://github.com/Soul-AILab/SoulX-Singer/tree/main/example/audio" target="_blank" rel="noreferrer">Example files</a>
   </small>
 </div>
