@@ -68,12 +68,15 @@ ParakeetSubsamplingWeights load_subsampling(
     w.layers[1].depthwise_bias = store.load_f32_tensor(source, sub + ".layers.5.bias", {C});
     w.layers[1].pointwise = load_conv2d(store, source, sub + ".layers.6", conv_st, C, C, 1, 1, true);
     const int64_t ff = config.frontend.feature_size / enc.subsampling_factor;
-    // RelPositionalEncoding's xscaling (multiply by sqrt(d_model)) folded into
-    // the subsampling projection instead of running as its own ggml_scale over
-    // the encoder input. sqrt(1024) = 32 exactly, so this is bit-exact; see
-    // scaled_f32. Both weight and bias must be scaled, since the scale was
-    // applied after the linear.
-    const float xscale = std::sqrt(static_cast<float>(enc.hidden_size));
+    // RelPositionalEncoding's xscaling (x sqrt(d_model)) folded into the
+    // subsampling projection instead of running as its own ggml_scale over the
+    // encoder input. Both weight and bias must be scaled, since the scale is
+    // applied after the linear; for hidden_size 1024, sqrt = 32 (a power of
+    // two), so the fold is bit-exact (see scaled_f32).
+    //
+    // The fold is conditional on the model's scale_input flag, mirroring HF's
+    // `input_scale = sqrt(hidden_size) if config.scale_input else 1.0`.
+    const float xscale = enc.scale_input ? std::sqrt(static_cast<float>(enc.hidden_size)) : 1.0f;
     w.linear.weight = store.make_from_f32(
         engine::core::TensorShape::from_dims({enc.hidden_size, C * ff}),
         matmul_st,

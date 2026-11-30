@@ -114,6 +114,7 @@ ParakeetConfig parse_config(const assets::ResourceBundle & resources) {
     config.encoder.subsampling_kernel = json::require_i64(encoder, "subsampling_conv_kernel_size");
     config.encoder.subsampling_stride = json::require_i64(encoder, "subsampling_conv_stride");
     config.encoder.max_position_embeddings = json::require_i64(encoder, "max_position_embeddings");
+    config.encoder.scale_input = json::optional_bool(encoder, "scale_input", true);
 
     // processor_config.json is genuinely optional (not every model directory
     // layout provides it), so fall back to the ParakeetFrontendConfig

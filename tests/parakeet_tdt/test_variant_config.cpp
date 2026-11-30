@@ -44,6 +44,10 @@ void test_config(const std::filesystem::path & root) {
     auto base = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
     engine::test::require(base->config.variant.empty(), "stock variant unchanged");
     engine::test::require_eq(base->config.word_timestamp_mode, std::string("default"), "stock timestamp policy unchanged");
+    engine::test::require(base->config.encoder.scale_input, "scale_input defaults to true");
+    write(root / "config.json", config(",\"scale_input\":false"));
+    auto nofold = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
+    engine::test::require(!nofold->config.encoder.scale_input, "scale_input=false honoured");
     write(root / "config.json", config("", ",\"word_timestamp_mode\":\"token_duration\",\"audiocpp_punctuation_token_ids\":[1,0]"));
     auto timed = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
     engine::test::require(timed->config.variant.empty(), "timestamp policy does not select Phonon");

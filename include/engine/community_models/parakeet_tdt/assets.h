@@ -36,6 +36,7 @@ struct ParakeetFastConformerConfig {
     int64_t subsampling_kernel = 3;
     int64_t subsampling_stride = 2;
     int64_t max_position_embeddings = 5000;
+    bool scale_input = true;
 };
 
 struct ParakeetConfig {
