@@ -96,6 +96,7 @@
 </script>
 
 <div class="liveavatar-form">
+  <p class="memory-warning" role="note"><strong>Warning:</strong> Longer inputs or higher-resolution videos can exhaust browser memory and crash the tab during offline video export, even after generation finishes. Start with a short, low-resolution clip.</p>
   <div class="reference-image-field">
     <label for="liveavatar-reference-image">Reference image <span>required</span></label>
     <input bind:this={referenceImageInput} id="liveavatar-reference-image" class="file-native" type="file"
@@ -184,6 +185,7 @@
 </div>
 
 <style>
+  .memory-warning { margin: 0; padding: 3px 0 3px 12px; border-left: 3px solid var(--danger); color: var(--muted); font-size: 12px; line-height: 1.6; }
   .liveavatar-form { display: grid; gap: 14px; }
   .reference-image-field, .source-audio-field { display: grid; gap: 8px; }
   .reference-image-field > label, .source-audio-field > label, .field > label { color: var(--muted); font-size: 11px; font-weight: 700; }
