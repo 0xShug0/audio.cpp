@@ -1,7 +1,11 @@
 // GigaAM-v4 streaming session test: the transcript and word timestamps of sample_16k.wav at 160 ms chunks must
 // match the checkpoint's own GigaAMStreaming (PyTorch fp32, see README.md: python_reference.py
 // --future-context-ms 160 --word-timestamps) and must not depend on how the audio is packetized or on its
-// sample rate and channel count (the stream resamples like the offline path).
+// sample rate and channel count (the stream resamples like the offline path). On a longer input (three clips back
+// to back, 42 s) the stream's word timestamps must not drift (as the Parakeet window timestamp check): against each
+// clip streamed alone and shifted by its offset, most words match, at a median start difference of at most one encoder
+// frame and at most three frames for any word (a word may be emitted a little earlier or later with another left
+// context; drift would move them all).
 //
 // Requires models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-f16.gguf (see docs/models/gigaam_asr.md); without it the test
 // SKIPs via SKIP_RETURN_CODE. Pass --model to use another file and --spec for a model spec directory.
@@ -12,7 +16,9 @@
 #include "engine/framework/runtime/registry.h"
 #include "engine/framework/runtime/session.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -149,6 +155,59 @@ int main(int argc, char ** argv) {
                      resampled.words[i].span.start_sample == 3 * expected.words[i].span.start_sample;
         }
         check(scaled, "48 kHz stereo: word timestamps");
+        // No drift on a longer stream: three clips back to back (42 s) against each clip streamed alone, shifted by its
+        // offset. Only the left context differs, so after aligning the words most must match and start at the same
+        // frames, give or take a few.
+        const auto other = engine::audio::read_wav_f32(
+            root / "assets/asr_validation/librispeech/librispeech_test_clean_6930-75918-0001.wav");
+        std::vector<std::vector<float>> clips{wav.samples, other.samples, wav.samples};
+        for (auto & clip : clips) {  // whole 320 ms chunks, so the clips keep their chunk grid in the long stream
+            clip.resize((clip.size() + 5119) / 5120 * 5120, 0.0f);
+        }
+        std::vector<float> joined;
+        for (const auto & clip : clips) joined.insert(joined.end(), clip.begin(), clip.end());
+        const auto streamed = run_stream(*streaming, joined, 16000, 1, 320);
+        std::vector<engine::runtime::WordTimestamp> alone;
+        int64_t offset = 0;
+        for (const auto & clip : clips) {
+            for (auto word : run_stream(*streaming, clip, 16000, 1, 320).words) {
+                word.span.start_sample += offset;
+                word.span.end_sample += offset;
+                alone.push_back(word);
+            }
+            offset += static_cast<int64_t>(clip.size());
+        }
+        const auto & a = alone;
+        const auto & b = streamed.words;
+        check(!a.empty() && !b.empty(), "42 s: no words");
+        // Longest common subsequence of the two word lists.
+        std::vector<std::vector<int>> lcs(a.size() + 1, std::vector<int>(b.size() + 1, 0));
+        for (size_t i = a.size(); i-- > 0;) {
+            for (size_t j = b.size(); j-- > 0;) {
+                lcs[i][j] = a[i].word == b[j].word ? lcs[i + 1][j + 1] + 1 : std::max(lcs[i + 1][j], lcs[i][j + 1]);
+            }
+        }
+        std::vector<int64_t> differences;
+        for (size_t i = 0, j = 0; i < a.size() && j < b.size();) {
+            if (a[i].word == b[j].word) {
+                differences.push_back(std::llabs(a[i].span.start_sample - b[j].span.start_sample));
+                ++i, ++j;
+            } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+                ++i;
+            } else {
+                ++j;
+            }
+        }
+        const size_t matched = differences.size();
+        std::sort(differences.begin(), differences.end());
+        const int64_t median = matched ? differences[matched / 2] : 0, worst = matched ? differences.back() : 0;
+        check(matched * 10 >= b.size() * 9, "42 s: only " + std::to_string(matched) + " of " +
+            std::to_string(b.size()) + " words match the clips streamed alone");
+        // A word may be emitted up to three frames earlier or later with another left context; drift moves them all.
+        check(median <= 640 && worst <= 1920, "42 s: timestamp drift, median " + std::to_string(median) +
+            ", largest " + std::to_string(worst) + " samples");
+        std::printf("42 s: %zu words, %zu match the clips streamed alone; start difference median %lld, largest %lld "
+            "samples\n", b.size(), matched, static_cast<long long>(median), static_cast<long long>(worst));
         if (failures == 0) std::printf("gigaam_asr streaming session test passed\n");
         return failures == 0 ? 0 : 1;
     } catch (const std::exception & error) {
