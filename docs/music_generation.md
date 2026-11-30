@@ -3,6 +3,8 @@
 | Model | Family | Main Route(s) | Quick Start |
 |---|---|---|---|
 | ACE-Step | `ace_step` | text-to-music, edit, cover, repaint | [ACE-Step](#ace-step) |
+| DITTO | `ditto` | speech-driven portrait animation | [DITTO](models/ditto.md) |
+| Foundation-1 (experimental) | `foundation_1` | text-to-music and instrument samples | [Foundation-1](models/foundation_1.md) |
 | HeartMuLa | `heartmula` | lyrics/tags to music | [HeartMuLa](#heartmula) |
 | Magenta RealTime 2 | `magenta_realtime_2` | text/audio style and note-conditioned music | [Magenta RealTime 2](models/magenta_realtime_2.md) |
 | MiDashengLM-Gen | `midashenglm_gen` | speech, music, SFX, ambience prompt generation | [MiDashengLM-Gen](#midashenglm-gen) |
@@ -11,6 +13,7 @@
 | MOSS-SoundEffect v2 | `moss_soundeffect` | English/Chinese text to sound effects | [MOSS-SoundEffect v2](models/moss_soundeffect.md) |
 | MuLaCover | `mulacover` | reference audio or melody/chord MIDI to a cover song | [MuLaCover](models/mulacover.md) |
 | Stable Audio | `stable_audio` | music, SFX, init-audio, inpaint | [Stable Audio](#stable-audio) |
+| TalkingHead | `talkinghead` | speech-driven portrait animation | [TalkingHead](models/talkinghead.md) |
 | YuE2 | `yue2` | lyrics/style to music, optional ABC score conditioning | [YuE2](models/yue2.md) |
 
 Use `--task gen` for models that generate music, sound effects, video, or audio from text and optional audio conditioning. These models are not normal TTS models: text chunking for speech TTS does not apply unless a model explicitly documents a long-output mode.
