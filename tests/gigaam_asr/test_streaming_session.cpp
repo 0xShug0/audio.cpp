@@ -1,0 +1,158 @@
+// GigaAM-v4 streaming session test: the transcript and word timestamps of sample_16k.wav at 160 ms chunks must
+// match the checkpoint's own GigaAMStreaming (PyTorch fp32, see README.md: python_reference.py
+// --future-context-ms 160 --word-timestamps) and must not depend on how the audio is packetized or on its
+// sample rate and channel count (the stream resamples like the offline path).
+//
+// Requires models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-f16.gguf (see docs/models/gigaam_asr.md); without it the test
+// SKIPs via SKIP_RETURN_CODE. Pass --model to use another file and --spec for a model spec directory.
+
+#include "engine/framework/audio/resampling.h"
+#include "engine/framework/audio/wav_reader.h"
+#include "engine/framework/runtime/model.h"
+#include "engine/framework/runtime/registry.h"
+#include "engine/framework/runtime/session.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifndef ENGINE_REPO_ROOT
+#define ENGINE_REPO_ROOT "."
+#endif
+
+namespace {
+
+constexpr int kExitSkip = 125;
+const char * kExpectedText =
+    "Some call me nature, others call me Mother Nature. I've been here for over 4.5 billion years. "
+    "22 500 times longer than you.";
+// First and last words of the reference (16 kHz samples; frames of 40 ms).
+const engine::runtime::WordTimestamp kFirstWord{{15360, 16640}, "Some", 0.0f};
+const engine::runtime::WordTimestamp kLastWord{{221440, 225151}, "you.", 0.0f};  // end clipped to the audio
+
+std::string arg_value(int argc, char ** argv, const std::string & name, const std::string & fallback) {
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (argv[i] == name) return argv[i + 1];
+    }
+    return fallback;
+}
+
+struct StreamResult {
+    std::string text;
+    std::string deltas;
+    std::vector<engine::runtime::WordTimestamp> words;
+};
+
+StreamResult run_stream(engine::runtime::IStreamingVoiceTaskSession & session, const std::vector<float> & samples,
+    int sample_rate, int channels, size_t packet_frames) {
+    StreamResult out;
+    session.set_stream_event_sink([&](const engine::runtime::StreamEvent & event) {
+        if (event.partial_text) out.deltas += event.partial_text->text;
+    });
+    engine::runtime::TaskRequest request;
+    request.options["return_timestamps"] = "true";
+    session.start_stream(request);
+    const size_t step = packet_frames * static_cast<size_t>(channels);
+    for (size_t offset = 0; offset < samples.size(); offset += step) {
+        const size_t count = std::min(step, samples.size() - offset);
+        session.process_audio_chunk({sample_rate, channels, static_cast<int64_t>(offset / channels),
+            std::vector<float>(samples.begin() + static_cast<std::ptrdiff_t>(offset),
+                               samples.begin() + static_cast<std::ptrdiff_t>(offset + count))});
+    }
+    const auto result = session.finish_stream();
+    session.set_stream_event_sink(nullptr);
+    out.text = result.text_output ? result.text_output->text : "";
+    out.words = result.word_timestamps;
+    return out;
+}
+
+bool same_word(const engine::runtime::WordTimestamp & a, const engine::runtime::WordTimestamp & b) {
+    return a.word == b.word && a.span.start_sample == b.span.start_sample && a.span.end_sample == b.span.end_sample;
+}
+
+}  // namespace
+
+int main(int argc, char ** argv) {
+    const std::filesystem::path root(ENGINE_REPO_ROOT);
+    const std::filesystem::path model_path =
+        arg_value(argc, argv, "--model", (root / "models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-f16.gguf").string());
+    const std::string spec = arg_value(argc, argv, "--spec", "");
+    if (!std::filesystem::exists(model_path)) {
+        std::printf("SKIP: %s not found\n", model_path.string().c_str());
+        return kExitSkip;
+    }
+    try {
+        const auto wav = engine::audio::read_wav_f32(root / "assets/resources/sample_16k.wav");
+        if (wav.sample_rate != 16000 || wav.channels != 1) throw std::runtime_error("sample_16k.wav must be 16 kHz mono");
+
+        auto registry = engine::runtime::make_default_registry();
+        engine::runtime::ModelLoadRequest load;
+        load.model_path = model_path;
+        load.family_hint = "gigaam_asr";
+        if (!spec.empty()) load.model_spec_override = std::filesystem::path(spec);
+        auto model = registry.load(load);
+        engine::runtime::SessionOptions options;
+        options.backend.type = engine::core::BackendType::Cpu;
+        options.backend.threads = 4;
+        options.options["gigaam_asr.future_context_ms"] = "160";
+        auto session = model->create_task_session(
+            {engine::runtime::VoiceTaskKind::Asr, engine::runtime::RunMode::Streaming}, options);
+        auto * streaming = dynamic_cast<engine::runtime::IStreamingVoiceTaskSession *>(session.get());
+        if (streaming == nullptr) throw std::runtime_error("gigaam_asr has no streaming session");
+        engine::runtime::AudioBuffer contract{16000, 1, {}};
+        session->prepare(engine::runtime::build_preparation_request(contract));
+
+        int failures = 0;
+        const auto check = [&](bool ok, const std::string & what) {
+            if (!ok) {
+                std::fprintf(stderr, "FAIL: %s\n", what.c_str());
+                ++failures;
+            }
+        };
+        // Packets of 7 ms, one chunk (160 ms), 1 s and the whole file in one call: the same stream.
+        StreamResult first;
+        for (const size_t packet : {112u, 2560u, 16000u, static_cast<unsigned>(wav.samples.size())}) {
+            const auto result = run_stream(*streaming, wav.samples, 16000, 1, packet);
+            const std::string label = "packet " + std::to_string(packet) + " samples";
+            check(result.text == kExpectedText, label + ": text \"" + result.text + "\"");
+            check(result.deltas == result.text, label + ": the deltas do not add up to the final text");
+            check(result.words.size() == 23, label + ": " + std::to_string(result.words.size()) + " words");
+            if (!result.words.empty()) {
+                check(same_word(result.words.front(), kFirstWord) && same_word(result.words.back(), kLastWord),
+                    label + ": first/last word timestamps");
+            }
+            if (packet == 112u) {
+                first = result;
+            } else {
+                bool same = result.words.size() == first.words.size();
+                for (size_t i = 0; same && i < first.words.size(); ++i) same = same_word(result.words[i], first.words[i]);
+                check(same, label + ": words differ from 7 ms packets");
+            }
+        }
+        // 48 kHz stereo: the stream resamples exactly as the offline linear resampler does, so it equals streaming
+        // the resampled 16 kHz signal; word times come back in 48 kHz samples.
+        const auto up = engine::audio::resample_mono_linear(wav.samples, 16000, 48000);
+        std::vector<float> stereo;
+        for (const float value : up) {
+            stereo.push_back(value);
+            stereo.push_back(value);
+        }
+        const auto down = engine::audio::resample_mono_linear(up, 48000, 16000);
+        const auto expected = run_stream(*streaming, down, 16000, 1, 2560);
+        const auto resampled = run_stream(*streaming, stereo, 48000, 2, 1501);
+        check(resampled.text == expected.text, "48 kHz stereo: text \"" + resampled.text + "\"");
+        bool scaled = resampled.words.size() == expected.words.size();
+        for (size_t i = 0; scaled && i < expected.words.size(); ++i) {
+            scaled = resampled.words[i].word == expected.words[i].word &&
+                     resampled.words[i].span.start_sample == 3 * expected.words[i].span.start_sample;
+        }
+        check(scaled, "48 kHz stereo: word timestamps");
+        if (failures == 0) std::printf("gigaam_asr streaming session test passed\n");
+        return failures == 0 ? 0 : 1;
+    } catch (const std::exception & error) {
+        std::fprintf(stderr, "FAIL: %s\n", error.what());
+        return 1;
+    }
+}
