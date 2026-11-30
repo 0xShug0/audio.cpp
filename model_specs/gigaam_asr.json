@@ -9,7 +9,8 @@
     "asr"
   ],
   "modes": [
-    "offline"
+    "offline",
+    "streaming"
   ],
   "languages": [
     "ru",
@@ -21,7 +22,8 @@
   "capabilities": {
     "asr": [
       "word_timestamps",
-      "vad_chunking"
+      "vad_chunking",
+      "partial_results"
     ]
   },
   "dependencies": [],
@@ -76,6 +78,15 @@
         ],
         "required": false,
         "default": "e2e"
+      },
+      {
+        "name": "future_context_ms",
+        "type": "int",
+        "description": "GigaAM-v4 streaming sessions: future context per encoder chunk in milliseconds, one of the checkpoint's streaming contexts (160, 320 or 640 for GigaAM-v4). Lower is faster to react, higher is more accurate.",
+        "required": false,
+        "min": 40,
+        "max": 10000,
+        "default": 640
       },
       {
         "name": "weight_type",
