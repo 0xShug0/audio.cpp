@@ -403,8 +403,10 @@ void ParakeetTDTOfflineSession::prepare(const runtime::SessionPreparationRequest
         (chunk_mode == engine::audio::AudioChunkMode::Auto &&
          (offline_mode_ == "long_form" ||
           (offline_mode_ == "auto" &&
-           request.audio->max_input_samples / std::max(request.audio->channels, 1) >
-               auto_full_context_max_samples_)));
+           // Compare durations at a common rate, matching run() after resampling.
+           static_cast<double>(request.audio->max_input_samples / std::max(request.audio->channels, 1)) *
+                   assets_->config.frontend.sample_rate >
+               static_cast<double>(auto_full_context_max_samples_) * request.audio->sample_rate)));
 
     if (bounded_windows) {
         capacity_samples =
@@ -556,7 +558,6 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_long_form(
     std::vector<int32_t> token_frame_indices;
     std::vector<int32_t> token_durations;
     int64_t center_start = 0;
-    int64_t decoded_frame_offset = 0;
     const int64_t total_samples = static_cast<int64_t>(audio.samples.size());
     const int64_t samples_per_frame =
         assets_->config.frontend.hop_length * assets_->config.encoder.subsampling_factor;
@@ -605,7 +606,8 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_long_form(
                 auto decoded = decoder_->decode_incremental(
                     center_encoded,
                     decode_options,
-                    decoded_frame_offset);
+                    // Timestamp against the source clock, not the number of overlapping frames decoded.
+                    window_start / samples_per_frame + local_start_frame);
                 token_ids.insert(
                     token_ids.end(),
                     decoded.token_ids.begin(),
@@ -619,7 +621,6 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_long_form(
                     decoded.durations.begin(),
                     decoded.durations.end());
             }
-            decoded_frame_offset += center_frames;
         }
         center_start = center_end;
     }
@@ -845,7 +846,6 @@ void ParakeetTDTStreamingSession::reset_stream_state() {
     };
     streaming_decode_options_ = {};
     next_center_start_sample_ = 0;
-    decoded_frame_offset_ = 0;
     buffer_start_sample_ = 0;
     received_samples_ = 0;
     token_ids_.clear();
@@ -924,7 +924,7 @@ bool ParakeetTDTStreamingSession::process_center_window(
             auto decoded = decoder_->decode_incremental(
                 center_encoded,
                 decode_options,
-                decoded_frame_offset_);
+                window_start / samples_per_frame + local_start_frame);
             token_ids_.insert(
                 token_ids_.end(),
                 decoded.token_ids.begin(),
@@ -938,7 +938,6 @@ bool ParakeetTDTStreamingSession::process_center_window(
                 decoded.durations.begin(),
                 decoded.durations.end());
         }
-        decoded_frame_offset_ += center_frames;
     }
     next_center_start_sample_ = center_end;
     return true;
