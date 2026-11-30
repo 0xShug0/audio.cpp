@@ -1611,6 +1611,21 @@ audiocpp_add_model(echo_tts
         engine::models::echo_tts::make_echo_tts_loader
 )
 
+audiocpp_add_model(nemo_conformer_ctc
+    SOURCES
+        src/community_models/nemo_conformer_ctc/assets.cpp
+        src/community_models/nemo_conformer_ctc/frontend.cpp
+        src/community_models/nemo_conformer_ctc/runtime.cpp
+        src/community_models/nemo_conformer_ctc/session.cpp
+    INCLUDES
+        engine/community_models/nemo_conformer_ctc/assets.h
+        engine/community_models/nemo_conformer_ctc/frontend.h
+        engine/community_models/nemo_conformer_ctc/runtime.h
+        engine/community_models/nemo_conformer_ctc/session.h
+    LOADERS
+        engine::community_models::nemo_conformer_ctc::make_nemo_conformer_ctc_loader
+)
+
 if (MSVC)
     set_source_files_properties(
         src/community_models/inflect_v2/frontend.cpp
