@@ -1807,6 +1807,20 @@ audiocpp_add_model(ditto
     INCLUDES engine/community_models/ditto/session.h
     LOADERS engine::community_models::ditto::make_ditto_loader
 )
+if (ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL)
+    # Keep the model-local shaders inside installed binaries.
+    set(DITTO_WARP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/community_models/ditto/ane/warp.metal")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DITTO_WARP_SOURCE}")
+    file(READ "${DITTO_WARP_SOURCE}" DITTO_WARP_HEX HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," DITTO_WARP_BYTES "${DITTO_WARP_HEX}")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ditto-generated")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ditto-generated/ditto-warp-source.h"
+        "// Generated from warp.metal.\nstatic const unsigned char ditto_warp_source[] = {${DITTO_WARP_BYTES}};\n")
+    target_sources(engine_model_ditto PRIVATE src/community_models/ditto/ane/renderer.mm)
+    set_source_files_properties(src/community_models/ditto/ane/renderer.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+    target_include_directories(engine_model_ditto PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ditto-generated")
+    target_compile_definitions(engine_model_ditto PRIVATE ENGINE_DITTO_ANE=1)
+endif()
 
 audiocpp_add_model(rosvot
     SOURCES src/models/rosvot/runtime.cpp src/models/rosvot/session.cpp
@@ -3286,7 +3300,8 @@ add_library(engine_runtime STATIC
     src/framework/runtime/registry.cpp
     ${AUDIOCPP_RUNTIME_OBJECTS}
 )
-if (ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL AND talkinghead IN_LIST AUDIOCPP_LINKED_MODELS)
+if (ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL AND
+    (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS OR ditto IN_LIST AUDIOCPP_LINKED_MODELS))
     # TARGET_OBJECTS includes model code but does not propagate its link dependencies.
     target_link_libraries(engine_runtime PRIVATE "-framework Metal" "-framework Accelerate")
 endif()

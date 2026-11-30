@@ -30,7 +30,7 @@
         "type": "string",
         "default": "{}",
         "required": false,
-        "description": "JSON execution plan. renderer.impl is ggml (default) or cudnn (CUDA only). cudnn uses F16 renderer weights/activations, matching official CUDA autocast. HuBERT and LMDM remain F32. No artifacts or params are used."
+        "description": "JSON execution plan. renderer.impl is ggml, cudnn (CUDA only), or experimental ane (Metal only, requires ENGINE_ENABLE_ANE and ENGINE_ENABLE_METAL). Metal sessions default to ane when compiled in; otherwise the default is ggml. Explicit ggml skips ANE initialization. ANE runs DITTO-local hourglass/decoder graphs and Metal warping; failures restore the current source and retry through GGML for the rest of the session. cudnn uses F16 renderer weights/activations, matching official CUDA autocast. HuBERT and LMDM remain F32. No artifacts or params are used."
       }
     ],
     "request": [

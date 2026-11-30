@@ -32,7 +32,19 @@ python tools/models/video_artifacts_render.py \
 
 The default motion sampler uses 50 DDIM steps and guidance scale 2. `conditioning=checkpoint` retains the released reference conditioning; `conditioning=source` derives it from the supplied portrait. Images drive head and facial motion; videos preserve source head motion and drive facial expression. `paste_back=false` emits the aligned 512-pixel portrait instead of compositing it into the source image.
 
-The default renderer uses GGML. CUDA builds with cuDNN convolution support can select `--session-option 'ditto.exec_plan={"renderer":{"impl":"cudnn"}}'`. This selects F16 renderer weights/activations, corresponding to the official Python renderer's CUDA autocast; audio and motion weight precision follows the package and its component loaders. Controlled F32 checkpoint comparisons use the default GGML route.
+The renderer uses GGML except for ANE-enabled Metal sessions described below. CUDA builds with cuDNN convolution support can select `--session-option 'ditto.exec_plan={"renderer":{"impl":"cudnn"}}'`. This selects F16 renderer weights/activations, corresponding to the official Python renderer's CUDA autocast; audio and motion weight precision follows the package and its component loaders. Controlled F32 checkpoint comparisons use the explicit GGML route.
+
+On Apple Silicon, an experimental DITTO-local ANE renderer is selected automatically
+for Metal sessions when both `ENGINE_ENABLE_ANE` and `ENGINE_ENABLE_METAL` are enabled.
+It can also be selected explicitly with
+`--session-option 'ditto.exec_plan={"renderer":{"impl":"ane"}}'`. Its hourglass and decoder
+use explicit ANE graphs; Metal handles sampling, deformation, occlusion and the
+mask convolution. Source preparation, HuBERT and motion sampling keep their
+existing implementations. Initialization or execution failures log a warning,
+restore the current source and retry the operation through GGML; the session then
+stays on GGML. To force the original renderer without initializing ANE, use
+`--session-option 'ditto.exec_plan={"renderer":{"impl":"ggml"}}'`.
+Other builds and backends default to GGML.
 
 Incremental audio uses the same 80-frame motion window and 10-frame overlap as offline generation. It needs roughly 3.2 seconds of input context before producing frames. Graphs and source features are cached per session. One bounded host-compositing worker overlaps the next GPU frame; callbacks remain ordered on the calling thread.
 
