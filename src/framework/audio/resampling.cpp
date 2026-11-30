@@ -403,10 +403,12 @@ std::vector<float> StreamingLinearResampler::process(const std::vector<float> & 
     pending_.insert(pending_.end(), samples.begin(), samples.end());
     received_ += static_cast<int64_t>(samples.size());
     std::vector<float> output;
-    // Same arithmetic as resample_mono_linear; at the end the right neighbour clamps to the last sample.
-    const int64_t total = final ? static_cast<int64_t>(std::llround(static_cast<double>(received_) * scale_)) : -1;
+    // Same arithmetic as resample_mono_linear; at the end the right neighbour clamps to the last sample. The one-shot
+    // resampler makes round(length * scale) samples; before the end only the samples that every longer input also has
+    // (round(received * scale)) may go out, or a sample past the final count could be emitted early.
+    const int64_t total = static_cast<int64_t>(std::llround(static_cast<double>(received_) * scale_));
     for (;; ++produced_) {
-        if (final && produced_ >= total) {
+        if (produced_ >= total) {
             break;
         }
         const double src_pos = static_cast<double>(produced_) / scale_;

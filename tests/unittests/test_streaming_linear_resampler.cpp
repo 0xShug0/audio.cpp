@@ -43,12 +43,21 @@ void check(int source, int target, size_t length, const std::vector<size_t> & pi
 
 int main() {
     try {
-        for (const auto & rates : std::vector<std::pair<int, int>>{{48000, 16000}, {44100, 16000}, {8000, 16000},
-                                                                  {22050, 16000}, {16000, 16000}, {11025, 24000}}) {
-            for (const size_t length : {1u, 2u, 3u, 479u, 4410u, 48001u}) {
-                check(rates.first, rates.second, length, {length});
-                check(rates.first, rates.second, length, {1});
-                check(rates.first, rates.second, length, {7, 160, 1, 333});
+        // A 44.1 kHz input of 44104 samples makes 16001 samples at 16 kHz offline (16001.45 rounded); the stream once
+        // made 16002 by emitting a sample past the final count before the end.
+        check(44100, 16000, 44104, {44104});
+        check(44100, 16000, 44104, {441});
+        std::vector<size_t> lengths;
+        for (size_t n = 1; n <= 300; ++n) lengths.push_back(n);
+        for (const size_t n : {479u, 1000u, 4410u, 44099u, 44100u, 44101u, 44104u, 48001u, 96007u}) lengths.push_back(n);
+        for (const int source : {8000, 11025, 16000, 22050, 32000, 44100, 48000, 96000}) {
+            for (const int target : {16000, 24000}) {
+                for (const size_t length : lengths) {
+                    check(source, target, length, {length});
+                    check(source, target, length, {1});
+                    check(source, target, length, {7, 160, 1, 333});
+                    check(source, target, length, {320, 441});
+                }
             }
         }
         std::cout << "streaming_linear_resampler_test passed\n";
