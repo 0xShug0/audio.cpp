@@ -61,9 +61,10 @@ public:
         runtime::StreamingPolicy policy;
         policy.input = runtime::StreamingInputKind::AudioChunks;
         policy.output = runtime::StreamingOutputKind::FinalResult;
-        // One chunk of future context per packet: each packet completes one encoder chunk.
-        policy.preferred_audio_chunk_samples = stream_context_.future_context_ms * 16;
-        policy.preferred_audio_chunk_seconds = static_cast<double>(stream_context_.future_context_ms) / 1000.0;
+        // 20 ms packets: an encoder chunk is complete 10 ms (the STFT window past its last hop) after its own
+        // audio, so packets of a whole chunk would hold every chunk back until the next packet arrives.
+        policy.preferred_audio_chunk_samples = 320;
+        policy.preferred_audio_chunk_seconds = 0.02;
         return policy;
     }
     void prepare(const runtime::SessionPreparationRequest & request) override {
