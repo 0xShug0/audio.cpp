@@ -74,9 +74,10 @@ ParakeetSubsamplingWeights load_subsampling(
     // applied after the linear; for hidden_size 1024, sqrt = 32 (a power of
     // two), so the fold is bit-exact (see scaled_f32).
     //
-    // The fold is conditional on the model's scale_input flag, mirroring HF's
-    // `input_scale = sqrt(hidden_size) if config.scale_input else 1.0`.
-    const float xscale = enc.scale_input ? std::sqrt(static_cast<float>(enc.hidden_size)) : 1.0f;
+    // Existing packages keep the original fold, regardless of scale_input.
+    // New upstream-weight packages explicitly opt into the config's scaling.
+    const float xscale = enc.subsampling_scale_mode == ParakeetSubsamplingScaleMode::FromConfig && !enc.scale_input
+        ? 1.0f : std::sqrt(static_cast<float>(enc.hidden_size));
     w.linear.weight = store.make_from_f32(
         engine::core::TensorShape::from_dims({enc.hidden_size, C * ff}),
         matmul_st,
