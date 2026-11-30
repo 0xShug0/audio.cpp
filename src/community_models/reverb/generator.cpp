@@ -10,9 +10,9 @@
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 
-#include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
 
@@ -30,15 +30,6 @@ namespace engine::community_models::reverb {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
-using GgmlContextPtr = std::unique_ptr<ggml_context, GgmlContextDeleter>;
 
 struct LayerWeights {
     ggml_tensor * input_norm = nullptr;
@@ -62,31 +53,6 @@ struct Weights {
     ggml_tensor * audio_heads = nullptr;
     ggml_tensor * norm = nullptr;
     std::vector<LayerWeights> layers;
-};
-
-// A graph with its own input/compute allocations, built for one request's shapes.
-struct Graph {
-    GgmlContextPtr ctx;
-    ggml_cgraph * graph = nullptr;
-    ggml_gallocr_t allocator = nullptr;
-    ggml_backend_t backend = nullptr;
-
-    Graph() = default;
-    Graph(const Graph &) = delete;
-    Graph & operator=(const Graph &) = delete;
-    ~Graph() { reset(); }
-
-    void reset() {
-        if (graph != nullptr && backend != nullptr) {
-            core::release_backend_graph_resources(backend, graph);
-        }
-        graph = nullptr;
-        if (allocator != nullptr) {
-            ggml_gallocr_free(allocator);
-            allocator = nullptr;
-        }
-        ctx.reset();
-    }
 };
 
 ggml_tensor * rms_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * weight, float eps) {
@@ -121,9 +87,12 @@ std::vector<double> time_steps_impl(int64_t steps, float t_shift) {
     const float shift = t_shift;
     const float one_minus = static_cast<float>(1.0 - static_cast<double>(t_shift));
     for (int64_t i = 0; i < n; ++i) {
-        float t = i < halfway ? step * static_cast<float>(i) : 1.0F - step * static_cast<float>(n - i - 1);
+        volatile float product = step * static_cast<float>(i < halfway ? i : n - i - 1);
+        float t = i < halfway ? product : 1.0F - product;
         const float numerator = shift * t;
-        const float denominator = 1.0F - one_minus * t;
+        // Separate tensor operations upstream round the product before subtraction.
+        volatile float product_shift = one_minus * t;
+        const float denominator = 1.0F - product_shift;
         out[static_cast<size_t>(i)] = static_cast<double>(numerator / denominator);
     }
     return out;
@@ -136,33 +105,38 @@ std::vector<double> reverb_time_steps(int64_t steps, float t_shift) {
 }
 
 struct ReverbGenerator::Impl {
+    struct PrefixGraph {
+        std::unique_ptr<core::PreparedGraph> graph;
+        ggml_tensor * text = nullptr;
+        ggml_tensor * audio = nullptr;
+        ggml_tensor * positions = nullptr;
+        int64_t text_tokens = 0;
+        int64_t reference_frames = 0;
+    };
+
+    struct TargetGraph {
+        std::unique_ptr<core::PreparedGraph> graph;
+        ggml_tensor * ids = nullptr;
+        ggml_tensor * positions = nullptr;
+        ggml_tensor * mask = nullptr;
+        ggml_tensor * logits = nullptr;
+        int64_t frames = 0;
+    };
+
     std::shared_ptr<const assets::TensorSource> source;
     ReverbArchitecture arch;
     core::ExecutionContext * execution = nullptr;
     ggml_backend_t backend = nullptr;
-    int threads = 1;
     Weights weights;
     ReverbGeneratorStats stats;
 
-    // Per-request prefix keys and values: K as [dim, prefix, kv_heads], V as [prefix, dim, kv_heads].
-    GgmlContextPtr cache_ctx;
-    ggml_backend_buffer_t cache_buffer = nullptr;
+    // The prefix owner holds persistent K/V storage. Destroy its target consumer
+    // first, both on a shape change and when the session is torn down.
     std::vector<ggml_tensor *> cache_k;
     std::vector<ggml_tensor *> cache_v;
     int64_t cache_tokens = 0;
-
-    ~Impl() { free_cache(); }
-
-    void free_cache() {
-        if (cache_buffer != nullptr) {
-            ggml_backend_buffer_free(cache_buffer);
-            cache_buffer = nullptr;
-        }
-        cache_ctx.reset();
-        cache_k.clear();
-        cache_v.clear();
-        cache_tokens = 0;
-    }
+    std::unique_ptr<PrefixGraph> prefix_graph;
+    std::unique_ptr<TargetGraph> target_graph;
 
     void load(assets::TensorStorageType storage_type) {
         const auto & a = arch;
@@ -258,46 +232,51 @@ struct ReverbGenerator::Impl {
         return ggml_add(ctx, x, ggml_mul_mat(ctx, w.down_proj, ggml_mul(ctx, gate, up)));
     }
 
-    void allocate_cache(int64_t prefix_tokens) {
-        free_cache();
-        const auto & a = arch;
-        const size_t layers = static_cast<size_t>(a.num_hidden_layers);
-        ggml_init_params params{(2 * layers + 4) * ggml_tensor_overhead(), nullptr, true};
-        cache_ctx.reset(ggml_init(params));
-        if (cache_ctx == nullptr) {
-            throw std::runtime_error("failed to initialize Reverb prefix cache context");
-        }
-        for (size_t i = 0; i < layers; ++i) {
-            cache_k.push_back(ggml_new_tensor_3d(
-                cache_ctx.get(), GGML_TYPE_F32, a.head_dim, prefix_tokens, a.num_key_value_heads));
-            cache_v.push_back(ggml_new_tensor_3d(
-                cache_ctx.get(), GGML_TYPE_F32, prefix_tokens, a.head_dim, a.num_key_value_heads));
-        }
-        cache_buffer = ggml_backend_alloc_ctx_tensors(cache_ctx.get(), backend);
-        if (cache_buffer == nullptr) {
-            throw std::runtime_error("failed to allocate the Reverb prefix cache");
-        }
-        cache_tokens = prefix_tokens;
-    }
-
-    static void allocate(Graph & g, ggml_backend_t backend) {
-        g.backend = backend;
-        g.allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
-        if (g.allocator == nullptr || !ggml_gallocr_alloc_graph(g.allocator, g.graph)) {
-            throw std::runtime_error("failed to allocate a Reverb generator graph");
-        }
-    }
-
-    void compute(Graph & g, const char * label) {
-        core::set_backend_threads(backend, threads);
-        if (core::compute_backend_graph(backend, g.graph, nullptr, label) != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error(std::string("Reverb generator graph compute failed: ") + label);
-        }
-        ggml_backend_synchronize(backend);
-    }
-
     static size_t graph_bytes(int64_t layers) {
         return static_cast<size_t>(64 * layers + 256) * ggml_tensor_overhead() + ggml_graph_overhead_custom(16384, false);
+    }
+
+    void build_prefix(int64_t text_tokens, int64_t reference_frames) {
+        const auto & a = arch;
+        const int64_t prefix_tokens = text_tokens + reference_frames;
+        target_graph.reset();
+        prefix_graph.reset();
+        cache_k.clear();
+        cache_v.clear();
+        cache_tokens = prefix_tokens;
+        prefix_graph = std::make_unique<PrefixGraph>();
+        prefix_graph->graph = std::make_unique<core::PreparedGraph>(*execution,
+            core::PreparedGraphConfig{"reverb.prefix", graph_bytes(a.num_hidden_layers), 16384,
+                static_cast<size_t>(2 * a.num_hidden_layers + 8) * ggml_tensor_overhead()});
+        auto & g = *prefix_graph->graph;
+        auto * inputs = g.persistent_build_context().ggml;
+        prefix_graph->text = ggml_new_tensor_1d(inputs, GGML_TYPE_I32, text_tokens);
+        if (reference_frames > 0) {
+            prefix_graph->audio = ggml_new_tensor_1d(inputs, GGML_TYPE_I32, a.codebooks * reference_frames);
+        }
+        prefix_graph->positions = ggml_new_tensor_1d(inputs, GGML_TYPE_I32, prefix_tokens);
+        for (int64_t i = 0; i < a.num_hidden_layers; ++i) {
+            cache_k.push_back(ggml_new_tensor_3d(inputs, GGML_TYPE_F32,
+                a.head_dim, prefix_tokens, a.num_key_value_heads));
+            cache_v.push_back(ggml_new_tensor_3d(inputs, GGML_TYPE_F32,
+                prefix_tokens, a.head_dim, a.num_key_value_heads));
+        }
+        g.allocate_persistent();
+        auto * ctx = g.build_context().ggml;
+        ggml_tensor * x = ggml_get_rows(ctx, weights.text_table, prefix_graph->text);
+        if (weights.text_project != nullptr) {
+            x = ggml_mul_mat(ctx, weights.text_project, x);
+        }
+        if (prefix_graph->audio != nullptr) {
+            x = ggml_concat(ctx, x, audio_frame_embeddings(ctx, weights.audio_embeddings,
+                prefix_graph->audio, a.codebooks, reference_frames), 1);
+        }
+        for (size_t i = 0; i < weights.layers.size(); ++i) {
+            x = layer(ctx, g.graph(), x, prefix_graph->positions, i, nullptr, true);
+        }
+        g.allocate();
+        prefix_graph->text_tokens = text_tokens;
+        prefix_graph->reference_frames = reference_frames;
     }
 
     void run_prefix(const std::vector<int32_t> & text_ids, const std::vector<int32_t> & reference_codes,
@@ -305,38 +284,13 @@ struct ReverbGenerator::Impl {
         const auto & a = arch;
         const int64_t text_tokens = static_cast<int64_t>(text_ids.size());
         const int64_t prefix_tokens = text_tokens + reference_frames;
-        allocate_cache(prefix_tokens);
-
-        Graph g;
-        ggml_init_params params{graph_bytes(a.num_hidden_layers), nullptr, true};
-        g.ctx.reset(ggml_init(params));
-        ggml_context * ctx = g.ctx.get();
-        g.graph = ggml_new_graph_custom(ctx, 16384, false);
-
-        ggml_tensor * text = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, text_tokens);
-        ggml_set_input(text);
-        ggml_tensor * audio = nullptr;
-        if (reference_frames > 0) {
-            audio = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, a.codebooks * reference_frames);
-            ggml_set_input(audio);
+        if (!prefix_graph || prefix_graph->text_tokens != text_tokens ||
+            prefix_graph->reference_frames != reference_frames) {
+            build_prefix(text_tokens, reference_frames);
         }
-        ggml_tensor * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, prefix_tokens);
-        ggml_set_input(positions);
-
-        ggml_tensor * x = ggml_get_rows(ctx, weights.text_table, text);
-        if (weights.text_project != nullptr) {
-            x = ggml_mul_mat(ctx, weights.text_project, x);
-        }
-        if (audio != nullptr) {
-            x = ggml_concat(ctx, x, audio_frame_embeddings(ctx, weights.audio_embeddings, audio, a.codebooks,
-                reference_frames), 1);
-        }
-        for (size_t i = 0; i < weights.layers.size(); ++i) {
-            x = layer(ctx, g.graph, x, positions, i, nullptr, true);
-        }
-        // The prefix's own outputs are not needed: only its cached keys and values.
-        allocate(g, backend);
-
+        auto * text = prefix_graph->text;
+        auto * audio = prefix_graph->audio;
+        auto * positions = prefix_graph->positions;
         ggml_backend_tensor_set(text, text_ids.data(), 0, text_ids.size() * sizeof(int32_t));
         if (audio != nullptr) {
             std::vector<int32_t> ids(reference_codes.size());
@@ -351,57 +305,32 @@ struct ReverbGenerator::Impl {
         std::vector<int32_t> pos(static_cast<size_t>(prefix_tokens));
         std::iota(pos.begin(), pos.end(), 0);
         ggml_backend_tensor_set(positions, pos.data(), 0, pos.size() * sizeof(int32_t));
-        compute(g, "reverb.prefix");
+        prefix_graph->graph->compute();
+        ggml_backend_synchronize(backend);
     }
-
-    // The target-pass graph: tokens in, all codebooks' logits [codebooks * codes, frames] out.
-    struct TargetGraph {
-        // Inputs live in their own buffer: the graph allocator may reuse a graph tensor's memory
-        // once its last reader has run, and positions and the mask must survive across passes.
-        GgmlContextPtr input_ctx;
-        ggml_backend_buffer_t input_buffer = nullptr;
-        Graph g;
-        ~TargetGraph() {
-            g.reset();
-            if (input_buffer != nullptr) {
-                ggml_backend_buffer_free(input_buffer);
-            }
-        }
-        ggml_tensor * ids = nullptr;
-        ggml_tensor * positions = nullptr;
-        ggml_tensor * mask = nullptr;
-        ggml_tensor * logits = nullptr;
-    };
 
     std::unique_ptr<TargetGraph> build_target(int64_t frames) {
         const auto & a = arch;
         auto t = std::make_unique<TargetGraph>();
-        ggml_init_params params{graph_bytes(a.num_hidden_layers), nullptr, true};
-        t->g.ctx.reset(ggml_init(params));
-        ggml_context * ctx = t->g.ctx.get();
-        t->g.graph = ggml_new_graph_custom(ctx, 16384, false);
-        ggml_init_params input_params{4 * ggml_tensor_overhead(), nullptr, true};
-        t->input_ctx.reset(ggml_init(input_params));
-        if (t->input_ctx == nullptr) {
-            throw std::runtime_error("failed to initialize the Reverb target input context");
-        }
-        ggml_context * inputs = t->input_ctx.get();
+        t->frames = frames;
+        t->graph = std::make_unique<core::PreparedGraph>(*execution,
+            core::PreparedGraphConfig{"reverb.target", graph_bytes(a.num_hidden_layers), 16384,
+                4 * ggml_tensor_overhead()});
+        auto * ctx = t->graph->build_context().ggml;
+        auto * inputs = t->graph->persistent_build_context().ggml;
         t->ids = ggml_new_tensor_1d(inputs, GGML_TYPE_I32, a.codebooks * frames);
         t->positions = ggml_new_tensor_1d(inputs, GGML_TYPE_I32, frames);
         t->mask = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, cache_tokens + frames, frames);
-        t->input_buffer = ggml_backend_alloc_ctx_tensors(inputs, backend);
-        if (t->input_buffer == nullptr) {
-            throw std::runtime_error("failed to allocate the Reverb target inputs");
-        }
+        t->graph->allocate_persistent();
         ggml_tensor * x = audio_frame_embeddings(ctx, weights.audio_embeddings, t->ids, a.codebooks, frames);
         for (size_t i = 0; i < weights.layers.size(); ++i) {
-            x = layer(ctx, t->g.graph, x, t->positions, i, t->mask, false);
+            x = layer(ctx, t->graph->graph(), x, t->positions, i, t->mask, false);
         }
         x = rms_norm(ctx, x, weights.norm, a.rms_norm_eps);
         t->logits = ggml_mul_mat(ctx, weights.audio_heads, x);  // [codebooks * codes, frames]
         ggml_set_output(t->logits);
-        ggml_build_forward_expand(t->g.graph, t->logits);
-        allocate(t->g, backend);
+        ggml_build_forward_expand(t->graph->graph(), t->logits);
+        t->graph->allocate();
         std::vector<int32_t> pos(static_cast<size_t>(frames));
         std::iota(pos.begin(), pos.end(), static_cast<int32_t>(cache_tokens));
         ggml_backend_tensor_set(t->positions, pos.data(), 0, pos.size() * sizeof(int32_t));
@@ -428,7 +357,6 @@ ReverbGenerator::ReverbGenerator(
     impl_->arch = architecture;
     impl_->execution = &execution_context;
     impl_->backend = execution_context.backend();
-    impl_->threads = std::max(1, execution_context.config().threads);
     impl_->load(storage_type);
 }
 
@@ -513,7 +441,10 @@ std::vector<int32_t> ReverbGenerator::generate(
     const int64_t C = a.codebooks;
     const int64_t V = a.codes;
     const int64_t K = a.mask_id;  // predictable codes per codebook
-    auto target = impl.build_target(F);
+    if (!impl.target_graph || impl.target_graph->frames != F) {
+        impl.target_graph = impl.build_target(F);
+    }
+    auto * target = impl.target_graph.get();
     impl.stats.prefix_ms = engine::debug::elapsed_ms(prefix_start, Clock::now());
 
     // Masks: plain attends to everything; polish adds polish_bias on the reference frames' keys.
@@ -544,7 +475,8 @@ std::vector<int32_t> ReverbGenerator::generate(
             }
         }
         ggml_backend_tensor_set(target->ids, ids.data(), 0, ids.size() * sizeof(int32_t));
-        impl.compute(target->g, "reverb.target");
+        target->graph->compute();
+        ggml_backend_synchronize(impl.backend);
         ggml_backend_tensor_get(target->logits, logits.data(), 0, logits.size() * sizeof(float));
         impl.stats.passes_ms += engine::debug::elapsed_ms(start, Clock::now());
         ++impl.stats.passes;
@@ -662,7 +594,6 @@ std::vector<int32_t> ReverbGenerator::generate(
             tokens[static_cast<size_t>((4 + c) * F + f)] = argmax(guided.data());
         }
     }
-    impl.free_cache();
     return tokens;
 }
 

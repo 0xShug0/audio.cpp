@@ -73,8 +73,8 @@ def run_cli(args, model, out):
     sequence = out / "requests.json"
     sequence.write_text(json.dumps({"requests": requests()}))
     subprocess.run([args.cli, "--task", "tts", "--family", "reverb", "--model", model, "--backend", args.backend,
-                    "--threads", str(args.threads), "--request-sequence", str(sequence), "--out-dir", str(out)],
-                   check=True, capture_output=True)
+                    "--threads", str(args.threads), "--request-sequence", str(sequence), "--out-dir", str(out), "--log"],
+                   check=True)
 
 
 def main() -> int:

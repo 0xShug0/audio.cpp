@@ -18,7 +18,7 @@ import torchaudio
 from reverb_tts.audio import RESAMPLE, raise_quiet, speech_length, trim_silence
 from reverb_tts.text import BRACKETS, estimate_frames, split_text
 
-probe = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE,
+probe = subprocess.Popen([sys.argv[1], "--log"], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, text=True, encoding="utf-8")
 
 

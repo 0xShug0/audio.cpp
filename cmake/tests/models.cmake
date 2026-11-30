@@ -1152,6 +1152,8 @@ endif()
 
 # reverb
 if (reverb IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(reverb_rules_test tests/reverb/test_rules.cpp)
+    audiocpp_use_utf8_codepage(reverb_rules_test)
     # Frontend parity against reverb_tts.text/audio; driven by tests/reverb/check_frontend.py.
     add_engine_test_target(reverb_frontend_probe tests/reverb/frontend_probe.cpp)
     audiocpp_use_utf8_codepage(reverb_frontend_probe)

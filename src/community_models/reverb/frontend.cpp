@@ -353,7 +353,7 @@ std::vector<float> resample_kaiser_best(const std::vector<float> & audio, int so
             const float ratio = t / lowpass;
             const float window = static_cast<float>(bessel_i0(static_cast<double>(
                 static_cast<float>(beta) * std::sqrt(1.0F - ratio * ratio)))) / i0_beta;
-            const float tp = t * static_cast<float>(M_PI);
+            const float tp = t * 3.14159265358979323846F;
             const float sinc = tp == 0.0F ? 1.0F : std::sin(tp) / tp;
             kernel[static_cast<size_t>(phase * taps + k)] = sinc * (window * static_cast<float>(base_freq / orig));
         }

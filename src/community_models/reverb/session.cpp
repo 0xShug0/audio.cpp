@@ -11,6 +11,7 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/models/omnivoice/assets.h"
@@ -151,10 +152,10 @@ public:
         require_prepared("Reverb run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Reverb");
         if (!request.option_arrays.empty()) {
-            throw std::runtime_error("Reverb does not accept list-valued options");
+            throw runtime::InvalidRequestError("Reverb does not accept list-valued options");
         }
         if (!request.text_input || request.text_input->text.find_first_not_of(" \t\r\n") == std::string::npos) {
-            throw std::runtime_error("Reverb requires non-empty text_input");
+            throw runtime::InvalidRequestError("Reverb requires non-empty text_input");
         }
         const auto & options = request.options;
 
@@ -176,19 +177,19 @@ public:
             language = request.text_input->language;
         }
         if (language && !is_supported_language(*language)) {
-            throw std::runtime_error("Reverb speaks de, en, es, fr, it, pl and pt; unsupported language: " + *language);
+            throw runtime::InvalidRequestError("Reverb speaks de, en, es, fr, it, pl and pt; unsupported language: " + *language);
         }
 
         const Voice * voice = nullptr;
         if (reference != nullptr) {
             const auto transcript = runtime::find_option(options, {"reference_text"});
             if (!transcript || transcript->find_first_not_of(" \t\r\n") == std::string::npos) {
-                throw std::runtime_error("Reverb voice cloning requires reference_text, the exact transcript of the reference audio");
+                throw runtime::InvalidRequestError("Reverb voice cloning requires reference_text, the exact transcript of the reference audio");
             }
             voice = &clone_voice(*reference, *transcript, language.value_or("en"));
         } else {
             if (task_.task == runtime::VoiceTaskKind::VoiceCloning) {
-                throw std::runtime_error("Reverb voice cloning requires reference audio");
+                throw runtime::InvalidRequestError("Reverb voice cloning requires reference audio");
             }
             const auto found = assets_->voices.find(voice_name);
             if (found == assets_->voices.end()) {
@@ -196,7 +197,7 @@ public:
                 for (const auto & [name, _] : assets_->voices) {
                     names += (names.empty() ? "" : ", ") + name;
                 }
-                throw std::runtime_error("unknown Reverb voice: " + voice_name + " (expected one of: " + names + ")");
+                throw runtime::InvalidRequestError("unknown Reverb voice: " + voice_name + " (expected one of: " + names + ")");
             }
             voice = &found->second;
         }
@@ -205,15 +206,15 @@ public:
         const auto config = sampler_config(options);
         const float speed = runtime::parse_float_option(options, {"speed"}).value_or(1.0F);
         if (!std::isfinite(speed) || speed <= 0.0F) {
-            throw std::runtime_error("Reverb speed must be positive");
+            throw runtime::InvalidRequestError("Reverb speed must be positive");
         }
         const auto duration = runtime::parse_float_option(options, {"duration_sec"});
         if (duration && !(std::isfinite(*duration) && *duration > 0.0F)) {
-            throw std::runtime_error("Reverb duration_sec must be positive");
+            throw runtime::InvalidRequestError("Reverb duration_sec must be positive");
         }
         const std::string pace = runtime::find_option(options, {"pace"}).value_or("speech");
         if (pace != "speech" && pace != "recording") {
-            throw std::runtime_error("Reverb pace must be speech or recording");
+            throw runtime::InvalidRequestError("Reverb pace must be speech or recording");
         }
         const bool trim = runtime::find_option(options, {"trim"})
             ? runtime::parse_bool_option(*runtime::find_option(options, {"trim"}), "trim") : true;
@@ -224,20 +225,20 @@ public:
             char * end = nullptr;
             const double seconds = std::strtod(end_cut.c_str(), &end);
             if (end == end_cut.c_str() || *end != '\0' || !std::isfinite(seconds) || seconds < 0.0) {
-                throw std::runtime_error("Reverb end_cut must be burst or a number of seconds of at least 0");
+                throw runtime::InvalidRequestError("Reverb end_cut must be burst or a number of seconds of at least 0");
             }
             fixed_end_cut = seconds;
         }
         const auto seed_option = runtime::parse_i64_option(options, {"seed"});
         if (seed_option && (*seed_option < 0 || *seed_option > std::numeric_limits<uint32_t>::max())) {
-            throw std::runtime_error("Reverb seed must be between 0 and 4294967295");
+            throw runtime::InvalidRequestError("Reverb seed must be between 0 and 4294967295");
         }
         const auto base_seed = static_cast<uint32_t>(
             seed_option.value_or(static_cast<int64_t>(runtime::random_u64_seed() & 0x7fffffffu)));
 
         const std::string words = prepare_text(request.text_input->text);
         if (words.empty()) {
-            throw std::runtime_error("Reverb text is empty after preparation");
+            throw runtime::InvalidRequestError("Reverb text is empty after preparation");
         }
         const int64_t reference_frames = pace == "speech" ? voice->pace_frames() : voice->frames;
         std::vector<std::pair<std::string, int64_t>> pieces;
@@ -310,7 +311,11 @@ private:
         f("polish_bias", c.polish_bias);
         f("polish_guidance", c.polish_guidance);
         if (c.steps < 1 || c.steps > 64) {
-            throw std::runtime_error("Reverb num_inference_steps must be between 1 and 64");
+            throw runtime::InvalidRequestError("Reverb num_inference_steps must be between 1 and 64");
+        }
+        if (!(c.remask_ratio >= 0.0F && c.remask_ratio < 1.0F) ||
+            !(c.t_shift > 0.0F && c.t_shift <= 1.0F) || !(c.position_temperature > 0.0F)) {
+            throw runtime::InvalidRequestError("Reverb remask_ratio must be in [0, 1), shift in (0, 1], and position_temperature positive");
         }
         return c;
     }
@@ -342,7 +347,7 @@ private:
         const std::string & language) {
         if (input.sample_rate <= 0 || input.channels <= 0 || input.samples.empty() ||
             input.samples.size() % static_cast<size_t>(input.channels) != 0) {
-            throw std::runtime_error("invalid Reverb reference audio format");
+            throw runtime::InvalidRequestError("invalid Reverb reference audio format");
         }
         if (clone_ && clone_transcript_ == transcript && clone_->language == language &&
             reference_cache_.sample_rate == input.sample_rate && reference_cache_.channels == input.channels &&
@@ -367,7 +372,7 @@ private:
         }
         const double seconds = static_cast<double>(mono.size()) / codec_config.sample_rate;
         if (seconds < 1.0 || seconds > 30.0) {
-            throw std::runtime_error("Reverb reference audio must be 1 to 30 seconds long (3 to 10 s of clean speech works best)");
+            throw runtime::InvalidRequestError("Reverb reference audio must be 1 to 30 seconds long (3 to 10 s of clean speech works best)");
         }
         omnivoice::OmniVoiceReferenceAudioOptions encode_options;
         encode_options.preprocess_prompt = false;

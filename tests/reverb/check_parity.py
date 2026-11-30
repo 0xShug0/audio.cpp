@@ -47,7 +47,7 @@ def main() -> int:
                             "--model-spec-override", args.model_spec, "--backend", "cpu",
                             "--threads", str(args.threads), "--text", text, "--request-option", f"voice_id={voice}",
                             "--request-option", f"seed={seed}", "--request-option", "end_cut=0.2", "--session-option", "reverb.weight_type=f32",
-                            "--out", str(out)], check=True, capture_output=True)
+                            "--out", str(out), "--log"], check=True)
             got, _ = sf.read(out, dtype="float32")
             same_length = len(got) == len(want)
             corr = float(np.corrcoef(got, want)[0, 1]) if same_length else float("nan")
