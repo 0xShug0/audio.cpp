@@ -42,25 +42,34 @@ std::vector<float> GigaAMAssets::language_embedding(std::string language) const 
     std::transform(language.begin(), language.end(), language.begin(),
         [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
     std::istringstream tags(language);
-    std::set<size_t> slots;
+    std::set<std::string> unique_tags;
+    std::vector<int> slot_counts(languages.size() + 1, 0);
     std::string tag;
     if (language.empty() || language.back() == '-') {
         throw std::runtime_error("Invalid GigaAM language hint: " + language);
     }
     while (std::getline(tags, tag, '-')) {
-        tag = io::trim_ascii_whitespace(std::move(tag));
-        if (tag == "kz") {
-            tag = "kk";
+        // The reference deduplicates split tags before lookup strips whitespace and folds aliases.
+        if (!unique_tags.insert(tag).second) {
+            continue;
         }
-        const auto found = std::find(languages.begin(), languages.end(), tag);
+        tag = io::trim_ascii_whitespace(std::move(tag));
+        if (tag == "auto") {
+            ++slot_counts[0];
+            continue;
+        }
+        const auto found = std::find(languages.begin(), languages.end(), tag == "kz" ? "kk" : tag);
         if (found == languages.end()) {
             throw std::runtime_error("Unsupported GigaAM language hint: " + tag);
         }
-        slots.insert(static_cast<size_t>(found - languages.begin()));
+        ++slot_counts[1 + static_cast<size_t>(found - languages.begin())];
     }
     std::vector<float> embedding(static_cast<size_t>(zapformer_encoder.language_dim), 0.0f);
-    const float scale = 1.0f / static_cast<float>(slots.size());
-    for (const auto slot : slots) {
+    for (size_t slot = 0; slot < slot_counts.size(); ++slot) {
+        if (slot_counts[slot] == 0) {
+            continue;
+        }
+        const float scale = static_cast<float>(slot_counts[slot]) / static_cast<float>(unique_tags.size());
         for (size_t i = 0; i < embedding.size(); ++i) {
             embedding[i] += language_embeddings[slot * embedding.size() + i] * scale;
         }
@@ -102,11 +111,16 @@ std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::pa
     const auto config = out->resources.parse_json("config");
     const auto & encoder = config.require("encoder");
     if (json::optional_string(encoder, "_target_", "").find("ZapformerEncoder") != std::string::npos) {
+        out->languages = {"ru", "en"};
         load_zapformer_config(*out, config);
         load_frontend(*out, config, out->zapformer_encoder.features);
         load_stream_contexts(*out, config);
         return out;
     }
+    const auto model_name = json::optional_string(config, "model_name", "");
+    out->languages = model_name.rfind("multilingual", 0) == 0
+        ? std::vector<std::string>{"ru", "en", "kk", "ky", "uz"}
+        : std::vector<std::string>{"ru"};
     auto & c = out->encoder;
     c.features = json::require_i64(encoder, "feat_in");
     c.hidden_size = json::require_i64(encoder, "d_model");
@@ -196,9 +210,9 @@ void load_language_conditioning(GigaAMAssets & out, const io::json::Value & conf
     }
     z.language_dim = json::require_i64(*language, "embedding_dim");
     out.languages = json::require_string_array(*language, "languages");
-    out.languages.insert(out.languages.begin(), "auto");  // Checkpoint slot 0 is the automatic language prior.
     const auto slots = json::require_i64(*language, "num_slots");
-    if (z.language_dim < 1 || slots < static_cast<int64_t>(out.languages.size())) {
+    // Slot 0 stores the automatic language prior.
+    if (z.language_dim < 1 || slots <= static_cast<int64_t>(out.languages.size())) {
         throw std::runtime_error("Invalid GigaAM language embedding dimensions");
     }
     out.default_language = json::optional_nullable_string(*language, "default_tag", "");

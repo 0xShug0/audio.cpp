@@ -32,7 +32,7 @@ struct GigaAMAssets {
     std::unique_ptr<GigaAMFrontend> frontend;
     bool zapformer = false;
     ZapformerConfig zapformer_encoder;
-    std::vector<std::string> languages;
+    std::vector<std::string> languages;  // Recognition languages, excluding the automatic slot 0.
     std::string default_language;
     std::vector<float> language_embeddings;
     // Streaming contexts from config "streaming.contexts", with the encoder's attention window per chunk.
