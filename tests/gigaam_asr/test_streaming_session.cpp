@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -49,16 +50,18 @@ struct StreamResult {
     std::string text;
     std::string deltas;
     std::vector<engine::runtime::WordTimestamp> words;
+    std::vector<engine::runtime::SpeechSegment> segments;
 };
 
 StreamResult run_stream(engine::runtime::IStreamingVoiceTaskSession & session, const std::vector<float> & samples,
-    int sample_rate, int channels, size_t packet_frames) {
+    int sample_rate, int channels, size_t packet_frames, const std::map<std::string, std::string> & extra = {}) {
     StreamResult out;
     session.set_stream_event_sink([&](const engine::runtime::StreamEvent & event) {
         if (event.partial_text) out.deltas += event.partial_text->text;
     });
     engine::runtime::TaskRequest request;
     request.options["return_timestamps"] = "true";
+    for (const auto & [key, value] : extra) request.options[key] = value;
     session.start_stream(request);
     const size_t step = packet_frames * static_cast<size_t>(channels);
     for (size_t offset = 0; offset < samples.size(); offset += step) {
@@ -71,6 +74,7 @@ StreamResult run_stream(engine::runtime::IStreamingVoiceTaskSession & session, c
     session.set_stream_event_sink(nullptr);
     out.text = result.text_output ? result.text_output->text : "";
     out.words = result.word_timestamps;
+    out.segments = result.speech_segments;
     return out;
 }
 
@@ -208,6 +212,31 @@ int main(int argc, char ** argv) {
             ", largest " + std::to_string(worst) + " samples");
         std::printf("42 s: %zu words, %zu match the clips streamed alone; start difference median %lld, largest %lld "
             "samples\n", b.size(), matched, static_cast<long long>(median), static_cast<long long>(worst));
+        // endpoint_silence_ms is a request option: streams of one session may use different values (the endpoint VAD
+        // session is rebuilt when it changes); the same value again gives the same result.
+        const auto vad = root / "assets/framework/models/silero_vad/silero_vad_16k.safetensors";
+        if (std::filesystem::exists(vad)) {
+            auto vad_options = options;
+            vad_options.options["gigaam_asr.vad_model_path"] = vad.string();
+            auto vad_session = model->create_task_session(
+                {engine::runtime::VoiceTaskKind::Asr, engine::runtime::RunMode::Streaming}, vad_options);
+            auto * vad_streaming = dynamic_cast<engine::runtime::IStreamingVoiceTaskSession *>(vad_session.get());
+            vad_session->prepare(engine::runtime::build_preparation_request(contract));
+            std::vector<float> paused = wav.samples;
+            paused.insert(paused.end(), 16000, 0.0f);
+            paused.insert(paused.end(), wav.samples.begin(), wav.samples.end());
+            const auto first = run_stream(*vad_streaming, paused, 16000, 1, 320, {{"endpoint_silence_ms", "300"}});
+            const auto longer = run_stream(*vad_streaming, paused, 16000, 1, 320, {{"endpoint_silence_ms", "700"}});
+            const auto again = run_stream(*vad_streaming, paused, 16000, 1, 320, {{"endpoint_silence_ms", "300"}});
+            check(first.segments.size() >= 2 && longer.segments.size() >= 2, "endpoints: a 1 s pause ends a segment");
+            bool same = again.text == first.text && again.segments.size() == first.segments.size();
+            for (size_t i = 0; same && i < first.segments.size(); ++i) {
+                same = again.segments[i].span.end_sample == first.segments[i].span.end_sample;
+            }
+            check(same, "endpoints: the same endpoint_silence_ms again gives the same segments");
+            std::printf("endpoints: %zu segments at 300 ms, %zu at 700 ms, then 300 ms again\n", first.segments.size(),
+                longer.segments.size());
+        }
         if (failures == 0) std::printf("gigaam_asr streaming session test passed\n");
         return failures == 0 ? 0 : 1;
     } catch (const std::exception & error) {

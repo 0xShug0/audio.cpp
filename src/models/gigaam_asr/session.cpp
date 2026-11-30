@@ -377,10 +377,16 @@ private:
         if (!path || path->empty()) {
             throw std::runtime_error("GigaAM endpoint_silence_ms requires gigaam_asr.vad_model_path (a streaming VAD)");
         }
-        if (!stream_vad_) {
+        if (!stream_vad_model_) {
             runtime::ModelLoadRequest load;
             load.model_path = std::filesystem::path(*path);
             stream_vad_model_ = runtime::load_vad_model(load);
+        }
+        // endpoint_silence_ms is a request option: a stream with another value gets a VAD session with that silence
+        // (the VAD model stays loaded).
+        if (!stream_vad_ || stream_vad_endpoint_ms_ != stream_endpoint_ms_) {
+            stream_vad_ = nullptr;
+            stream_vad_session_.reset();
             runtime::SessionOptions vad_options{options().backend, {}};
             vad_options.options["min_silence_duration_ms"] = std::to_string(stream_endpoint_ms_);
             stream_vad_session_ = stream_vad_model_->create_task_session(
@@ -394,8 +400,6 @@ private:
             contract.channels = 1;
             stream_vad_session_->prepare(runtime::build_preparation_request(contract));
             stream_vad_endpoint_ms_ = stream_endpoint_ms_;
-        } else if (stream_vad_endpoint_ms_ != stream_endpoint_ms_) {
-            throw std::runtime_error("GigaAM endpoint_silence_ms cannot change within a session");
         }
         stream_vad_->reset();
     }
