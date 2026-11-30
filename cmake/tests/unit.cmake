@@ -549,6 +549,9 @@ endif()
 # streaming_audio
 add_engine_test(streaming_audio_test tests/unittests/test_streaming_audio.cpp)
 
+# streaming_linear_resampler
+add_engine_test(streaming_linear_resampler_test tests/unittests/test_streaming_linear_resampler.cpp)
+
 # subtitle_formatter
 add_engine_test(subtitle_formatter_test tests/unittests/test_subtitle_formatter.cpp)
 

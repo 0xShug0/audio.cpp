@@ -1042,6 +1042,18 @@ if (outetts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_sources(outetts_generation_budget_test PRIVATE src/community_models/outetts/tokenizer.cpp)
 endif()
 
+# gigaam_asr
+if (gigaam_asr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(gigaam_asr_streaming_session_test tests/gigaam_asr/test_streaming_session.cpp)
+    target_compile_definitions(gigaam_asr_streaming_session_test PRIVATE
+        ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(gigaam_asr_streaming_session_test PROPERTIES
+        SKIP_RETURN_CODE 125
+        TIMEOUT 300
+    )
+endif()
+
 # parakeet_tdt
 add_engine_test(parakeet_golden_transcription_test tests/parakeet_tdt/test_golden_transcription.cpp)
 target_compile_definitions(parakeet_golden_transcription_test PRIVATE

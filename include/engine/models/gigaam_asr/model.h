@@ -30,6 +30,13 @@ struct GigaAMAssets {
     ZapformerConfig zapformer_encoder;
     std::vector<std::string> head_names;
     std::vector<std::vector<tokenizers::SentencePiecePiece>> head_pieces;
+    // GigaAM-v4 streaming contexts from config "streaming.contexts", with the encoder's attention window per chunk.
+    struct StreamContext {
+        int64_t future_context_ms = 0;
+        ZapformerStreamConfig encoder;
+    };
+    std::vector<StreamContext> stream_contexts;
+    const StreamContext & stream_context(int64_t future_context_ms) const;
     // Index into head_names for a requested head; v3 checkpoints have a single unnamed head.
     size_t head_index(const std::string & name) const;
     const std::vector<tokenizers::SentencePiecePiece> & pieces_for(size_t head) const;
@@ -63,6 +70,11 @@ public:
     GigaAMRuntime(const GigaAMAssets & assets, const GigaAMWeights & weights, core::ExecutionContext & execution);
     ~GigaAMRuntime();
     GigaAMDecodedTokens transcribe(const audio::AudioTensor & features, bool timestamps = false);
+    // GigaAM-v4 streaming: stream_begin resets the encoder caches and the decoder; each stream_chunk takes up to
+    // 4 * config.chunk time-major mel frames (fewer only at the end) and returns the new tokens, with frames counted
+    // from the start of the stream.
+    void stream_begin(const ZapformerStreamConfig & config);
+    GigaAMDecodedTokens stream_chunk(const float * mel, int64_t mel_frames, bool timestamps = false);
 
 private:
     struct Impl;

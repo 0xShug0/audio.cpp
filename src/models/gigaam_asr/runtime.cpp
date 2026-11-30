@@ -221,6 +221,117 @@ struct GigaAMRuntime::Impl {
         joint->allocate();
     }
 
+    // RNN-T greedy decoding state: the predictor output for the last emitted label (blank at the start).
+    void reset_decoder() {
+        const int32_t blank = static_cast<int32_t>(assets.classes - 1);
+        const std::vector<float> zeros(static_cast<size_t>(assets.predictor_hidden), 0.0f);
+        core::write_tensor_f32(hidden, zeros);
+        core::write_tensor_f32(cell, zeros);
+        core::write_tensor_i32(label, &blank, 1);
+        const float zero = 0.0f;
+        core::write_tensor_f32(has_label, &zero, 1);
+        predictor->compute();
+        ggml_backend_tensor_copy(prediction.tensor, joint_prediction.tensor);
+        const float one = 1.0f;
+        core::write_tensor_f32(has_label, &one, 1);
+    }
+
+    // Greedy RNN-T over `steps` projected encoder frames, continuing the decoder state; frames are reported
+    // from `frame_offset`.
+    void decode_frames(const float * projected, int64_t steps, int64_t frame_offset, bool timestamps,
+        GigaAMDecodedTokens & result) {
+        const int32_t blank = static_cast<int32_t>(assets.classes - 1);
+        auto & ids = result.ids;
+        for (int64_t t = 0; t < steps; ++t) {
+            core::write_tensor_f32(joint_frame, projected + t * assets.joint_hidden,
+                static_cast<size_t>(assets.joint_hidden));
+            for (int64_t symbol = 0; symbol < assets.max_symbols_per_step; ++symbol) {
+                joint->compute();
+                int32_t token;
+                ggml_backend_tensor_get(next_label.tensor, &token, 0, sizeof(token));
+                if (token == blank) {
+                    break;
+                }
+                ids.push_back(token);
+                if (timestamps) result.frames.push_back(frame_offset + t);
+                // Blank transitions leave the predictor state untouched.
+                ggml_backend_tensor_copy(next_hidden.tensor, hidden.tensor);
+                ggml_backend_tensor_copy(next_cell.tensor, cell.tensor);
+                core::write_tensor_i32(label, &token, 1);
+                predictor->compute();
+                ggml_backend_tensor_copy(prediction.tensor, joint_prediction.tensor);
+            }
+        }
+    }
+
+    // Streaming (GigaAM-v4): one graph per chunk size; its caches carry the stream between computes.
+    struct StreamGraph {
+        std::unique_ptr<Graph> graph;
+        ZapformerStreamConfig config;
+        ZapformerStreamGraph encoder;
+        TensorValue projected;
+    };
+    std::unique_ptr<StreamGraph> stream;
+    int64_t stream_position = 0;
+    std::vector<float> stream_features;
+
+    void stream_begin(const ZapformerStreamConfig & config) {
+        if (!assets.zapformer) {
+            throw std::runtime_error("GigaAM streaming requires a GigaAM-v4 (Zapformer) checkpoint");
+        }
+        const auto & c = stream ? stream->config : config;
+        if (!stream || c.chunk != config.chunk || c.left_context != config.left_context ||
+            c.window_left != config.window_left || c.window_right != config.window_right) {
+            stream.reset();
+            auto state = std::make_unique<StreamGraph>();
+            state->config = config;
+            size_t layers = 0;
+            for (const auto & s : weights.zapformer.stacks) layers += s.layers.size();
+            state->graph = std::make_unique<Graph>(execution, 1024 + 384 * layers, "gigaam_asr.stream_encoder");
+            auto ctx = state->graph->build_context();
+            state->encoder = build_zapformer_stream_encoder(ctx, assets.zapformer_encoder, config, weights.zapformer);
+            state->projected = modules::LinearModule({assets.zapformer_encoder.embed_dim, assets.joint_hidden, true})
+                .build(ctx, state->encoder.encoded, weights.joint_encoder);
+            state->graph->output(state->projected);
+            for (auto * update : state->encoder.updates) {
+                ggml_build_forward_expand(state->graph->graph, update);
+            }
+            state->graph->allocate();
+            stream = std::move(state);
+        }
+        reset_zapformer_stream(stream->encoder);
+        stream_position = 0;
+        reset_decoder();
+    }
+
+    // `mel` holds `mel_frames` (at most 4 * chunk) time-major frames; fewer only for the last chunk of a stream.
+    GigaAMDecodedTokens stream_chunk(const float * mel, int64_t mel_frames, bool timestamps) {
+        if (!stream) {
+            throw std::runtime_error("GigaAM stream_chunk called before stream_begin");
+        }
+        const auto started = std::chrono::steady_clock::now();
+        const auto & config = stream->config;
+        const int64_t mels = assets.zapformer_encoder.features;
+        const int64_t capacity = 4 * config.chunk;
+        if (mel_frames <= 0 || mel_frames > capacity) {
+            throw std::runtime_error("GigaAM stream chunk has an invalid number of mel frames");
+        }
+        stream_features.assign(static_cast<size_t>(capacity * mels), 0.0f);
+        std::copy(mel, mel + mel_frames * mels, stream_features.begin());
+        core::write_tensor_f32(stream->encoder.features, stream_features);
+        write_zapformer_stream_inputs(stream->encoder, assets.zapformer_encoder, config, stream_position, mel_frames);
+        stream->graph->compute();
+        GigaAMDecodedTokens result;
+        result.encoder_ms = debug::elapsed_ms(started);
+        const int64_t frames = std::min(config.chunk, ((mel_frames + 1) / 2 + 1) / 2);
+        result.encoder_frames = frames;
+        const auto projected = core::read_tensor_f32(stream->projected.tensor);
+        decode_frames(projected.data(), frames, stream_position, timestamps, result);
+        stream_position += frames;
+        result.inference_ms = debug::elapsed_ms(started);
+        return result;
+    }
+
     GigaAMDecodedTokens infer(const audio::AudioTensor & mel, bool timestamps) {
         const auto started = std::chrono::steady_clock::now();
         const int64_t frames = mel.shape.at(2);
@@ -242,37 +353,9 @@ struct GigaAMRuntime::Impl {
             }
         } else {
             const auto projected = core::read_tensor_f32(encoded.tensor);
-            const auto steps = encoder.steps;  // v4 output keeps its even padding past this
-            const std::vector<float> zeros(static_cast<size_t>(assets.predictor_hidden), 0.0f);
-            core::write_tensor_f32(hidden, zeros);
-            core::write_tensor_f32(cell, zeros);
-            core::write_tensor_i32(label, &blank, 1);
-            const float zero = 0.0f;
-            core::write_tensor_f32(has_label, &zero, 1);
-            predictor->compute();
-            ggml_backend_tensor_copy(prediction.tensor, joint_prediction.tensor);
-            const float one = 1.0f;
-            core::write_tensor_f32(has_label, &one, 1);
-            for (int64_t t = 0; t < steps; ++t) {
-                core::write_tensor_f32(joint_frame, projected.data() + t * assets.joint_hidden,
-                    static_cast<size_t>(assets.joint_hidden));
-                for (int64_t symbol = 0; symbol < assets.max_symbols_per_step; ++symbol) {
-                    joint->compute();
-                    int32_t token;
-                    ggml_backend_tensor_get(next_label.tensor, &token, 0, sizeof(token));
-                    if (token == blank) {
-                        break;
-                    }
-                    ids.push_back(token);
-                    if (timestamps) result.frames.push_back(t);
-                    // Blank transitions leave the predictor state untouched.
-                    ggml_backend_tensor_copy(next_hidden.tensor, hidden.tensor);
-                    ggml_backend_tensor_copy(next_cell.tensor, cell.tensor);
-                    core::write_tensor_i32(label, &token, 1);
-                    predictor->compute();
-                    ggml_backend_tensor_copy(prediction.tensor, joint_prediction.tensor);
-                }
-            }
+            // v4 output keeps its even padding past encoder.steps
+            reset_decoder();
+            decode_frames(projected.data(), encoder.steps, 0, timestamps, result);
         }
         result.inference_ms = debug::elapsed_ms(started);
         return result;
@@ -288,6 +371,14 @@ GigaAMRuntime::~GigaAMRuntime() = default;
 
 GigaAMDecodedTokens GigaAMRuntime::transcribe(const audio::AudioTensor & features, bool timestamps) {
     return impl_->infer(features, timestamps);
+}
+
+void GigaAMRuntime::stream_begin(const ZapformerStreamConfig & config) {
+    impl_->stream_begin(config);
+}
+
+GigaAMDecodedTokens GigaAMRuntime::stream_chunk(const float * mel, int64_t mel_frames, bool timestamps) {
+    return impl_->stream_chunk(mel, mel_frames, timestamps);
 }
 
 }  // namespace engine::models::gigaam_asr

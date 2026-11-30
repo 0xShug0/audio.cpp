@@ -77,4 +77,46 @@ core::TensorValue build_zapformer_encoder(
     const ZapformerConfig & config,
     const ZapformerWeights & weights);
 
+// Streaming (chunked) Zapformer: modeling_gigaam ZapformerEncoder._stream_forward for one chunk of `chunk` encoder
+// frames (future_context_ms / 40 ms). Attention sees its own chunk plus `window_left` frames of history (on each
+// stack's own resolution); the depthwise convolutions see two past frames and future frames inside the chunk only.
+// Every cache lives in a persistent graph tensor that the graph itself rewrites, so consecutive computes continue the
+// stream; zero them (reset_zapformer_stream) before a new stream.
+struct ZapformerStreamConfig {
+    int64_t chunk = 0;         // encoder frames per chunk
+    int64_t left_context = 0;  // encoder frames of attention history kept per layer
+    int64_t window_left = -1;  // attention window [query - left, query + right] besides the own chunk; -1: none
+    int64_t window_right = -1;
+};
+
+struct ZapformerStreamStackInputs {
+    core::TensorValue query_positions;  // I32 [n]: RoPE positions of the chunk frames
+    core::TensorValue key_positions;    // I32 [cache + n]: RoPE positions of the history frames
+    core::TensorValue mask;             // F32 [1, n, cache + n]: 0 where attention is allowed, -inf elsewhere
+    core::TensorValue mean;             // F32 [1, n, cache + n]: the same keys, weighted 1 / count (conv weighted mean)
+    core::TensorValue valid;            // F32 [1, n, 1]
+    core::TensorValue future[2];        // F32 [1, n, 1]: depthwise taps t + 1, t + 2 lie inside the chunk
+};
+
+struct ZapformerStreamGraph {
+    core::TensorValue features;           // F32 [1, 1, 4 * chunk, mels], time-major, zero past the valid frames
+    core::TensorValue frontend_valid[3];  // F32 [1, 1, T, 1] for T = 4 * chunk, 2 * chunk, chunk
+    core::TensorValue valid;              // F32 [1, chunk, 1]
+    std::vector<ZapformerStreamStackInputs> stacks;
+    std::vector<core::TensorValue> caches;  // persistent state, zeroed by reset
+    std::vector<ggml_tensor *> updates;     // cache rewrites; the caller adds them to the graph after the output
+    core::TensorValue encoded;              // [1, chunk, embed_dim]
+};
+
+ZapformerStreamGraph build_zapformer_stream_encoder(
+    core::ModuleBuildContext & ctx,
+    const ZapformerConfig & config,
+    const ZapformerStreamConfig & stream,
+    const ZapformerWeights & weights);
+
+// Writes the per-chunk inputs: `position` encoder frames were already streamed, `mel_frames` of this chunk are real.
+void write_zapformer_stream_inputs(const ZapformerStreamGraph & graph, const ZapformerConfig & config,
+    const ZapformerStreamConfig & stream, int64_t position, int64_t mel_frames);
+void reset_zapformer_stream(const ZapformerStreamGraph & graph);
+
 }  // namespace engine::models::gigaam_asr

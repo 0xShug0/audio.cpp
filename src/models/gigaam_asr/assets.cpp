@@ -9,6 +9,7 @@ namespace engine::models::gigaam_asr {
 
 void load_zapformer_config(GigaAMAssets & out, const io::json::Value & config);
 void load_frontend(GigaAMAssets & assets, const io::json::Value & config, int64_t features);
+void load_stream_contexts(GigaAMAssets & out, const io::json::Value & config);
 
 size_t GigaAMAssets::head_index(const std::string & name) const {
     if (head_names.empty()) {
@@ -24,6 +25,20 @@ size_t GigaAMAssets::head_index(const std::string & name) const {
 
 const std::vector<tokenizers::SentencePiecePiece> & GigaAMAssets::pieces_for(size_t head) const {
     return head_pieces.empty() ? pieces : head_pieces.at(head);
+}
+
+const GigaAMAssets::StreamContext & GigaAMAssets::stream_context(int64_t future_context_ms) const {
+    std::string supported;
+    for (const auto & context : stream_contexts) {
+        if (context.future_context_ms == future_context_ms) {
+            return context;
+        }
+        supported += (supported.empty() ? "" : ", ") + std::to_string(context.future_context_ms);
+    }
+    if (stream_contexts.empty()) {
+        throw std::runtime_error("This GigaAM checkpoint has no streaming contexts (GigaAM-v4 only)");
+    }
+    throw std::runtime_error("GigaAM future_context_ms must be one of: " + supported);
 }
 
 std::string GigaAMAssets::decode(const std::vector<int32_t> & ids, size_t head) const {
@@ -48,6 +63,7 @@ std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::pa
     if (json::optional_string(encoder, "_target_", "").find("ZapformerEncoder") != std::string::npos) {
         load_zapformer_config(*out, config);
         load_frontend(*out, config, out->zapformer_encoder.features);
+        load_stream_contexts(*out, config);
         return out;
     }
     auto & c = out->encoder;
@@ -193,6 +209,47 @@ void load_zapformer_config(GigaAMAssets & out, const io::json::Value & config) {
         throw std::runtime_error("GigaAM-v4 checkpoint has no e2e or raw head");
     }
     out.rnnt = true;
+}
+
+// Dual-mode Zapformer checkpoints list their chunk sizes (encoder frames, -1 = full context) with an attention window
+// each, and "streaming.contexts" names the usable ones in milliseconds of future context.
+void load_stream_contexts(GigaAMAssets & out, const io::json::Value & config) {
+    namespace json = io::json;
+    const auto * streaming = config.find("streaming");
+    const auto & encoder = config.require("encoder");
+    if (streaming == nullptr || streaming->find("contexts") == nullptr || !json::optional_bool(encoder, "dual_mode", false)) {
+        return;
+    }
+    if (encoder.find("chunk_window") != nullptr && !encoder.require("chunk_window").is_null()) {
+        throw std::runtime_error("GigaAM-v4 streaming does not support chunk_window");
+    }
+    const auto & pre = config.require("preprocessor");
+    const int64_t frame_ms = 1000 * json::require_i64(pre, "hop_length") * 4 / json::require_i64(pre, "sample_rate");
+    const auto chunks = json::require_i64_array_or_scalar(encoder, "chunk_size");
+    const auto & windows = encoder.require("window_size").as_array();
+    if (windows.size() != chunks.size()) {
+        throw std::runtime_error("GigaAM-v4 encoder chunk_size and window_size lists differ in length");
+    }
+    for (const auto & context : streaming->require("contexts").as_array()) {
+        GigaAMAssets::StreamContext c;
+        c.future_context_ms = json::require_i64(context, "future_context_ms");
+        c.encoder.chunk = c.future_context_ms / frame_ms;
+        c.encoder.left_context = json::require_i64(context, "left_context");
+        const auto found = std::find(chunks.begin(), chunks.end(), c.encoder.chunk);
+        if (c.future_context_ms % frame_ms != 0 || found == chunks.end() || c.encoder.left_context < 0 ||
+            c.encoder.chunk % out.zapformer_encoder.max_downsampling() != 0 ||
+            c.encoder.left_context % out.zapformer_encoder.max_downsampling() != 0) {
+            throw std::runtime_error("GigaAM-v4 streaming context " + std::to_string(c.future_context_ms) +
+                " ms does not match the encoder chunk sizes");
+        }
+        const auto window = json::number_array_as<int64_t>(windows[static_cast<size_t>(found - chunks.begin())]);
+        if (window.size() != 2) {
+            throw std::runtime_error("GigaAM-v4 encoder window_size entries must be [left, right]");
+        }
+        c.encoder.window_left = window[0];
+        c.encoder.window_right = window[1];
+        out.stream_contexts.push_back(c);
+    }
 }
 
 void load_frontend(GigaAMAssets & assets, const io::json::Value & config, int64_t features) {
