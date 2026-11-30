@@ -102,7 +102,9 @@ New standalone model ports should normally start under `community_models/`. This
 
 Please read [Welcoming Community Models & Using Model Spec v1 for New Models](https://github.com/0xShug0/audio.cpp/issues/54) before starting a new model PR.
 
-New models should use model spec v1, follow existing model/package naming conventions, and reuse framework modules, runtimes, helpers, and ownership patterns when they fit. 
+New models should use model spec v1, follow existing model/package naming conventions, and reuse framework modules, runtimes, helpers, and ownership patterns when they fit.
+
+Start with the [framework guides](docs/framework/README.md) to choose existing components before adding model-local implementations or extending shared code. The guides cover loading, graph lifecycle, neural modules, causal decoding, DiT/sampling, MoE, streaming, audio frontends, vision and disk caching. For implementation selection, see [component execution plans](docs/framework/execution_plans.md) and [internal model routing tables](docs/framework/internal_routing.md). Check the documented ownership and mathematical contracts against the model before reuse.
 
 Even for community models, PRs should include enough evidence for maintainers and users to understand exactly what was tested. Follow the validation style shown in [PR #19](https://github.com/0xShug0/audio.cpp/pull/19) and [PR #63](https://github.com/0xShug0/audio.cpp/pull/63).
 
