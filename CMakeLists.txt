@@ -1800,6 +1800,14 @@ audiocpp_add_model(foundation_1
     LOADERS engine::models::foundation_1::make_foundation_1_loader
 )
 
+audiocpp_add_model(ditto
+    SOURCES src/community_models/ditto/assets.cpp src/community_models/ditto/lmdm.cpp
+        src/community_models/ditto/portrait.cpp src/community_models/ditto/pipeline.cpp
+        src/community_models/ditto/session.cpp
+    INCLUDES engine/community_models/ditto/session.h
+    LOADERS engine::community_models::ditto::make_ditto_loader
+)
+
 audiocpp_add_model(rosvot
     SOURCES src/models/rosvot/runtime.cpp src/models/rosvot/session.cpp
     INCLUDES engine/models/rosvot/session.h

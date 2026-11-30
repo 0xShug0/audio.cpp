@@ -9,13 +9,14 @@ import subprocess
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, required=True, help='CLI artifact directory')
+    parser.add_argument('--pattern', default='soulx_flashhead_video_*.json', help='RGB24 artifact filename pattern')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--audio', type=Path)
     args = parser.parse_args()
-    files = sorted(args.input.glob('soulx_flashhead_video_*.json'),
+    files = sorted(args.input.glob(args.pattern),
                    key=lambda path: int(path.stem.rsplit('_', 1)[1]))
     if not files:
-        raise ValueError('No FlashHead video artifacts found')
+        raise ValueError('No matching video artifacts found')
     first = json.loads(files[0].read_text())['meta']
     args.output.parent.mkdir(parents=True, exist_ok=True)
     command = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pixel_format', 'rgb24',

@@ -1,0 +1,10 @@
+DITTO: Motion-Space Diffusion for Controllable Realtime Talking Head Synthesis
+Tianqi Li, Ruobing Zheng, Minghui Yang, Jingdong Chen and Ming Yang, Ant Group.
+Official Python reference: https://github.com/antgroup/ditto-talkinghead
+Checkpoint source: https://huggingface.co/digital-avatar/ditto-talkinghead
+The official DITTO repository is licensed under Apache License 2.0; see LICENSE.
+
+DITTO builds on LivePortrait and S2G-MDDiffusion, and uses InsightFace and
+MediaPipe face-analysis components. Their upstream notices and checkpoint
+terms apply separately. This directory stores reference-generation and
+validation code, not model checkpoints or generated fixture assets.
