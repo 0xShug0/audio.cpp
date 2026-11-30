@@ -8,7 +8,7 @@ use the `gigaam_asr` family. All are released under the MIT license.
 | Field | Value |
 |---|---|
 | Task | `asr` |
-| Mode | `offline` |
+| Mode | `offline`; `streaming` for GigaAM-v4 |
 | Output | Transcript text, longform segments, optional word timestamps |
 | Long-form audio | Automatic quiet-energy chunking |
 | Languages | v3: Russian; Multilingual: Russian, Kazakh, Kyrgyz, Uzbek, English; v4: Russian, English |
@@ -31,9 +31,11 @@ use the `gigaam_asr` family. All are released under the MIT license.
 E2E variants restore punctuation and capitalization. GigaAM-v4 uses a Zapformer
 encoder shared by two RNN-T heads in one package: `e2e` (punctuation and
 capitalization, default) and `raw` (normalized lowercase text); select one with
-`--session-option gigaam_asr.head=raw`. Only the full-context mode of v4 is
-ported; streaming (160/320/640 ms future context) and the `ctc` revision are not. GigaAM-v4 packages are
-not published for the model manager yet; convert them locally as shown below. Select the checkpoint by
+`--session-option gigaam_asr.head=raw`. Both the full-context mode and streaming
+(160/320/640 ms future context, see [Streaming](#streaming)) are ported; the `ctc` revision is not.
+GigaAM-v4 packages are not published for the model manager yet; convert them locally as shown below,
+or download converted F16 and Q8_0 files from
+[amx-community/GigaAM-v4-GGUF](https://huggingface.co/amx-community/GigaAM-v4-GGUF). Select the checkpoint by
 passing its GGUF file directly. Language is inferred from the audio, not selected
 by a request option.
 
@@ -98,6 +100,27 @@ reproduce the official Python pipeline's external Pyannote segment boundaries.
 Use `--session-option weight_type=<type>` only to override the packaged tensor
 storage type at load time.
 
+## Streaming
+
+GigaAM-v4 checkpoints are trained for both full context and chunked streaming. With `--mode streaming` the
+session follows the checkpoint's own `GigaAMStreaming`: audio is cut into encoder chunks of
+`future_context_ms` (160, 320 or 640 ms, from `streaming.contexts` in the config; 640 by default, like
+upstream), attention sees its own chunk plus 32 encoder frames (1.28 s) of history, and the convolutions see no
+frames past the chunk. Each chunk is decoded as soon as its audio has arrived, so text lags speech by at most
+one chunk plus the compute time; a smaller chunk reacts faster and is slightly less accurate.
+
+```bash
+audiocpp_cli --task asr --family gigaam_asr --mode streaming \
+  --model models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-q8_0.gguf \
+  --session-option gigaam_asr.future_context_ms=320 \
+  --backend cpu --threads 4 --audio speech.wav --text-out transcript.txt
+```
+
+Use `--audio -` to read live 16 kHz PCM from stdin. Streaming sessions take 16 kHz audio (mono, or interleaved
+channels that are averaged) in packets of any size; the result does not depend on the packet size. Word
+timestamps are not produced in streaming mode. GGUFs that embed a model spec older than this option reject
+`gigaam_asr.future_context_ms`; pass `--model-spec-override model_specs` or re-convert them.
+
 ## Server Timestamps
 
 Send JSON to `/v1/audio/transcriptions/details` with the configured model ID:
@@ -129,10 +152,10 @@ JSON request above to select timestamp or chunking options.
 |---|---|---|
 | `weight_type` | `native` | Weight storage override. |
 | `gigaam_asr.head` | `e2e` | GigaAM-v4 head: `e2e` or `raw`. Single-head v3 and Multilingual packages ignore it. |
+| `gigaam_asr.future_context_ms` | `640` | GigaAM-v4 streaming sessions: encoder chunk (future context) in ms, one of the checkpoint's streaming contexts (160, 320, 640). |
 | `gigaam_asr.vad_model_path` | Empty | Offline VAD model path, required only for `audio_chunk_mode=vad`. Legacy unprefixed `vad_model_path` remains accepted. |
 
-Translation, speaker labels, and live audio streaming are not
-exposed by this port.
+Translation and speaker labels are not exposed by this port; live streaming is GigaAM-v4 only.
 
 ## Validation
 
@@ -151,3 +174,10 @@ python tools/audiocpp_cli/run_audiocpp_cli_path_tests.py \
 ```
 
 The path cases cover both v4 heads with repeated requests in one session.
+
+Streaming was checked against `GigaAMStreaming.transcribe_partial` from the same `modeling_gigaam.py`
+(PyTorch CPU, float32) at 160, 320 and 640 ms: the F16 package gives byte-identical text for both heads on
+`sample_16k.wav`, the GigaAM `example.wav`, four LibriSpeech files and two Russian recordings of 45 s and 5 min,
+and the same text for packets of 7 ms to 60 s. The encoder output differs from PyTorch by a relative L2 of
+5–8e-4 (F16), 1.2–1.5e-4 with `weight_type=f32`, and 2.3–2.9e-2 with Q8_0 (0.3–1.6 % of the words of the 5 min
+recording differ, mostly punctuation and endings).
