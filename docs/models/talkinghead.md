@@ -135,10 +135,13 @@ compiler or runtime fails, select:
 --session-option 'talkinghead.exec_plan={"renderer":{"impl":"ggml"}}'
 ```
 
-To explicitly require ANE, use `{"renderer":{"impl":"ane"}}` instead.
-Selection is per session. ANE failures are reported rather than silently changing
-implementations; switching to GGML requires recreating the session. Building with
-`-DENGINE_ENABLE_ANE=OFF` also retains the original GGML default on Metal.
+To select ANE, use `{"renderer":{"impl":"ane"}}` instead.
+If ANE initialization or rendering fails, the renderer logs a warning, restores
+the current source in GGML and retries the operation before delivering a frame.
+That session then stays on GGML. ANE is attempted only when both
+`ENGINE_ENABLE_ANE` and `ENGINE_ENABLE_METAL` are enabled; disabling either retains
+the original GGML default. An explicit ANE selection in a build without this
+renderer also uses GGML with a warning.
 The ANE path uses F16 neural computation, so pixel-level differences from GGML are
 expected. Other backends retain their existing defaults.
 

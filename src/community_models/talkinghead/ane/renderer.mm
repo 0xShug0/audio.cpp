@@ -720,14 +720,13 @@ std::unique_ptr<PortraitRenderer> make_ane_renderer(
     const assets::TensorSource & source, core::ExecutionContext & execution,
     modules::LivePortraitRuntimeConfig config) {
     const auto start = std::chrono::steady_clock::now();
-    try {
-        auto renderer = std::make_unique<AneRenderer>(source, execution, config);
-        debug::timing_log_scalar("talkinghead.ane.prepare_ms", debug::elapsed_ms(start));
-        return renderer;
-    } catch (const std::exception & error) {
-        throw std::runtime_error(std::string(error.what()) +
-            "; retry with talkinghead.exec_plan={\"renderer\":{\"impl\":\"ggml\"}}");
-    }
+    if (config.motion_down < 1 || 64 % config.motion_down || 64 / config.motion_down < 2 ||
+        config.hourglass_blocks < 1 || config.hourglass_blocks > 6 ||
+        (64 / config.motion_down) % (1 << config.hourglass_blocks))
+        throw std::invalid_argument("TalkingHead ANE motion dimensions mismatch");
+    auto renderer = std::make_unique<AneRenderer>(source, execution, config);
+    debug::timing_log_scalar("talkinghead.ane.prepare_ms", debug::elapsed_ms(start));
+    return renderer;
 }
 
 } // namespace engine::community_models::talkinghead

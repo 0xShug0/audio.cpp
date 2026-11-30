@@ -1777,7 +1777,7 @@ audiocpp_add_model(talkinghead
 if (TARGET engine_model_talkinghead AND ENGINE_ENABLE_CUDA AND GGML_CUDA_CUDNN_CONV2D AND GGML_CUDA_CUDNN_CONV3D)
     target_compile_definitions(engine_model_talkinghead PRIVATE ENGINE_TALKINGHEAD_CUDNN=1)
 endif()
-if (TARGET engine_model_talkinghead AND ENGINE_ENABLE_ANE)
+if (TARGET engine_model_talkinghead AND ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL)
     # Embed the shader source so installed binaries need no external Metal files.
     set(TALKINGHEAD_WARP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/community_models/talkinghead/ane/warp.metal")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TALKINGHEAD_WARP_SOURCE}")
@@ -1791,8 +1791,7 @@ if (TARGET engine_model_talkinghead AND ENGINE_ENABLE_ANE)
     set_source_files_properties(src/community_models/talkinghead/ane/renderer.mm
         PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     target_include_directories(engine_model_talkinghead PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/talkinghead-generated")
-    target_link_libraries(engine_model_talkinghead PUBLIC "-framework Metal" "-framework Accelerate")
-    target_compile_definitions(engine_model_talkinghead PRIVATE ENGINE_HAVE_ANE=1)
+    target_compile_definitions(engine_model_talkinghead PRIVATE ENGINE_TALKINGHEAD_ANE=1)
 endif()
 
 audiocpp_add_model(foundation_1
@@ -3279,6 +3278,10 @@ add_library(engine_runtime STATIC
     src/framework/runtime/registry.cpp
     ${AUDIOCPP_RUNTIME_OBJECTS}
 )
+if (ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL AND talkinghead IN_LIST AUDIOCPP_LINKED_MODELS)
+    # TARGET_OBJECTS includes model code but does not propagate its link dependencies.
+    target_link_libraries(engine_runtime PRIVATE "-framework Metal" "-framework Accelerate")
+endif()
 if (ENGINE_ENABLE_ANE)
     target_sources(engine_runtime PRIVATE src/framework/ane/engine.mm)
     # Select Objective-C++ locally without changing GGML's Objective-C sources.

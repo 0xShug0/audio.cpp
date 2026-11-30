@@ -18,7 +18,7 @@ RendererConfig renderer_config(const runtime::SessionOptions & options, const io
 #ifdef ENGINE_TALKINGHEAD_CUDNN
     if (options.backend.type == core::BackendType::Cuda) default_renderer = "cudnn";
 #endif
-#ifdef ENGINE_HAVE_ANE
+#ifdef ENGINE_TALKINGHEAD_ANE
     if (options.backend.type == core::BackendType::Metal) default_renderer = "ane";
 #endif
     const auto plan = runtime::parse_exec_plan(
@@ -44,15 +44,8 @@ RendererConfig renderer_config(const runtime::SessionOptions & options, const io
         config.weight_type = assets::TensorStorageType::F16;
     }
     if (result.ane) {
-#ifndef ENGINE_HAVE_ANE
-        throw runtime::InvalidRequestError("TalkingHead ANE renderer requires ENGINE_ENABLE_ANE=ON");
-#endif
         if (options.backend.type != core::BackendType::Metal)
             throw runtime::InvalidRequestError("TalkingHead ANE renderer requires a Metal session");
-        if (config.motion_down < 1 || 64 % config.motion_down || 64 / config.motion_down < 2 ||
-            config.hourglass_blocks < 1 || config.hourglass_blocks > 6 ||
-            (64 / config.motion_down) % (1 << config.hourglass_blocks))
-            throw runtime::InvalidRequestError("TalkingHead ANE motion dimensions mismatch");
     }
     debug::trace_log_scalar("talkinghead.renderer.impl", renderer.impl);
     return result;

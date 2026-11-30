@@ -5,7 +5,7 @@
 #include "engine/framework/vision/media/video.h"
 #include "engine/community_models/talkinghead/audio_encoder.h"
 #include "engine/framework/sampling/noise.h"
-#ifdef ENGINE_HAVE_ANE
+#ifdef ENGINE_TALKINGHEAD_ANE
 #include "ane/renderer.h"
 #endif
 #include <random>
@@ -15,6 +15,7 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace engine::community_models::talkinghead {
 namespace {
@@ -36,13 +37,75 @@ class GgmlRenderer final : public PortraitRenderer {
     }
 };
 
+#ifdef ENGINE_TALKINGHEAD_ANE
+class RecoveringRenderer final : public PortraitRenderer {
+    const assets::TensorSource & weights_;
+    core::ExecutionContext & execution_;
+    modules::LivePortraitRuntimeConfig config_;
+    std::unique_ptr<PortraitRenderer> ane_, fallback_;
+    std::vector<float> appearance_, source_;
+    bool source_ready_ = false;
+
+    void disable_ane(const std::exception & error) {
+        debug::log_message(debug::LogLevel::Warning, "talkinghead",
+                           std::string("ANE renderer failed; switching to GGML: ") + error.what());
+        ane_.reset();
+    }
+    PortraitRenderer & ggml() {
+        if (!fallback_) {
+            auto renderer = std::make_unique<GgmlRenderer>(weights_, execution_, config_);
+            if (source_ready_) renderer->set_source(appearance_, source_);
+            fallback_ = std::move(renderer);
+        }
+        return *fallback_;
+    }
+    template <typename Function>
+    auto invoke(Function function) -> decltype(function(std::declval<PortraitRenderer &>())) {
+        if (ane_) {
+            try {
+                return function(*ane_);
+            } catch (const std::exception & error) {
+                disable_ane(error);
+            }
+        }
+        // Retry before any frame is delivered, then keep GGML for this session.
+        return function(ggml());
+    }
+  public:
+    RecoveringRenderer(const assets::TensorSource & weights, core::ExecutionContext & execution,
+                       modules::LivePortraitRuntimeConfig config)
+        : weights_(weights), execution_(execution), config_(config) {
+        try {
+            ane_ = make_ane_renderer(weights_, execution_, config_);
+        } catch (const std::exception & error) {
+            disable_ane(error);
+        }
+    }
+    std::vector<float> extract_appearance(const std::vector<float> & rgb) override {
+        return invoke([&](PortraitRenderer & renderer) { return renderer.extract_appearance(rgb); });
+    }
+    void set_source(const std::vector<float> & appearance, const std::vector<float> & points) override {
+        if (ane_) {
+            appearance_ = appearance;
+            source_ = points;
+            source_ready_ = true;
+        }
+        invoke([&](PortraitRenderer & renderer) { renderer.set_source(appearance, points); });
+    }
+    std::vector<float> render_frame(const std::vector<float> & points) override {
+        return invoke([&](PortraitRenderer & renderer) { return renderer.render_frame(points); });
+    }
+};
+#endif
+
 std::unique_ptr<PortraitRenderer> make_renderer(
     const assets::TensorSource & source, core::ExecutionContext & execution, const RendererConfig & config) {
     if (config.ane) {
-#ifdef ENGINE_HAVE_ANE
-        return make_ane_renderer(source, execution, config.ggml);
+#ifdef ENGINE_TALKINGHEAD_ANE
+        return std::make_unique<RecoveringRenderer>(source, execution, config.ggml);
 #else
-        throw std::invalid_argument("TalkingHead ANE renderer requires ENGINE_ENABLE_ANE=ON");
+        debug::log_message(debug::LogLevel::Warning, "talkinghead",
+                           "TalkingHead ANE renderer unavailable in this build; using GGML");
 #endif
     }
     return std::make_unique<GgmlRenderer>(source, execution, config.ggml);
