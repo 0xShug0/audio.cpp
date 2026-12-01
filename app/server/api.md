@@ -248,8 +248,8 @@ Spans are sample offsets rather than seconds because that is what the models rep
 ### Streaming details
 
 With `stream=true` (a form field, or `"stream": true` in a JSON body) this route streams the same events as
-`/v1/audio/transcriptions` with `stream=true` and adds what the model reports while it decodes; the final event
-carries the fields of the response above. [`/v1/audio/transcriptions/live/details`](#post-v1audiotranscriptionslivedetails)
+`/v1/audio/transcriptions` with `stream=true` and adds what the model reports while it decodes; for an ASR model the
+final event carries the fields of the response above. [`/v1/audio/transcriptions/live/details`](#post-v1audiotranscriptionslivedetails)
 does the same for live PCM.
 
 | Event | Sent when | Contents |
@@ -258,7 +258,11 @@ does the same for live PCM.
 | `transcript.words.delta` | the model settles words while it decodes | `index` (where these words start in the final `words`), `words`: `word`, `start`, `end` (seconds), `start_sample`, `end_sample`, `confidence`; plus `sample_rate` |
 | `input_audio_buffer.speech_started` / `input_audio_buffer.speech_stopped` | the model reports voice activity (endpointing) | `audio_start_ms` / `audio_end_ms`, `sample`, `sample_rate` |
 | `transcript.text.segment` | the model closes a segment (endpointing) | `id` (`seg_<n>`, the index in the final `segments`), `start`, `end`, `start_sample`, `end_sample`, `confidence`, `text`, `sample_rate` |
-| `transcript.text.done` | at the end | `text`, then `language`, `segments`, `speaker_turns`, `words` and `sample_rate` exactly as in the response above (only what the model produced), and `timing` (`ttft_ms`) |
+| `transcript.text.done` | at the end (ASR models) | `text`, then `language`, `segments`, `speaker_turns`, `words` and `sample_rate` exactly as in the response above (only what the model produced), and `timing` (`ttft_ms`) |
+
+A diarization model (`task: "diar"`) streams on both details routes exactly as on the plain ones: `diarization.delta`
+events and a final `diarization.done` with the complete `speaker_turns`, `sample_rate` and `timing`
+([format](#post-v1audiotranscriptionslive)), not `transcript.text.done`.
 
 The event names are OpenAI's (Transcriptions: `transcript.text.segment`; Realtime: `input_audio_buffer.speech_*`);
 `transcript.words.delta` has no OpenAI counterpart. `confidence` is the model's value as in the response above (0 when
