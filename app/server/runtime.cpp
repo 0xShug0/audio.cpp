@@ -1357,7 +1357,7 @@ HttpResponse ServerState::handle_transcription_multipart(
     std::string prompt;
     std::optional<int> busy_timeout_ms;
     bool stream = false;
-    std::optional<engine::io::json::Value> detail_options;
+    std::optional<std::string> detail_options;
     std::unordered_map<std::string, std::string> chunking_options;
     for (const auto & part : parts) {
         if (part.name == "file") {
@@ -1381,8 +1381,8 @@ HttpResponse ServerState::handle_transcription_multipart(
                 throw std::runtime_error("busy_timeout_ms must be >= 0 (0 means no client-side bound)");
             }
         } else if (detail && part.name == "options") {
-            // Model request options as a JSON object, as on /v1/batches/transcriptions (detail route only).
-            detail_options = detail_options_object(part.data);
+            // Model request options as a JSON object, as on /v1/batches/transcriptions (detail streams only).
+            detail_options = part.data;
         } else if (detail && part.name == "chunking_strategy") {
             chunking_options = chunking_strategy_options(part.data);
         } else if (part.name == "stream") {
@@ -1424,9 +1424,10 @@ HttpResponse ServerState::handle_transcription_multipart(
     if (!prompt.empty()) {
         fields.emplace("text", engine::io::json::Value::make_string(prompt));
     }
-    if (detail_options.has_value()) {
+    if (stream && detail && detail_options.has_value()) {
         // Part of the request like a JSON body's options, so the configured defaults resolve a random seed (-1).
-        fields.emplace("options", std::move(*detail_options));
+        // A non-streaming /details request ignores the field, as it always has.
+        fields.emplace("options", detail_options_object(*detail_options));
     }
     const auto body = engine::io::json::Value::make_object(std::move(fields));
 

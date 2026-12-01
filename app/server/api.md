@@ -245,7 +245,7 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions/details \
 
 Spans are sample offsets rather than seconds because that is what the models report; `sample_rate` is what converts them, which is why it only appears alongside them.
 
-Model request options can be passed as an `options` JSON object: the existing field of a JSON body, or on this route a multipart form field, e.g. `-F 'options={"return_timestamps":"true"}'` (a field that is not a JSON object is refused with 400).
+Model request options go in a JSON body's `options` object; a multipart `options` field is read only with `stream=true` ([below](#streaming-details)).
 
 ### Streaming details
 
@@ -293,7 +293,8 @@ support them while streaming refuses the option. Request options:
   `error` event if it checks its options, and otherwise ignores it: Kroko ends phrases with `enable_endpoint` and its
   own `rule1/2/3_*` options (e.g. `rule2_min_trailing_silence_sec`) instead.
 - `options`: model request options as a JSON object (form field; in a JSON body the existing `options` object), e.g.
-  `-F 'options={"return_timestamps":"true"}'`, as on the non-streaming route.
+  `-F 'options={"return_timestamps":"true"}'`. A form field that is not a JSON object is refused with 400. Without
+  `stream=true` the form field is ignored, as before; a JSON body's `options` apply on both.
 
 ```bash
 curl -N http://127.0.0.1:8080/v1/audio/transcriptions/details -F model=gigaam-v4-stream -F stream=true \
