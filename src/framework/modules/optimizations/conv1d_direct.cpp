@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -53,19 +54,18 @@ Isa current() {
     return isa;
 }
 
-// A 64-byte aligned per-thread scratch buffer for the gathered input of a tile.
+// A 64-byte aligned per-thread scratch buffer for the gathered input of a tile. Over-allocated and aligned by
+// hand: std::aligned_alloc is missing on MSVC and on macOS before 10.15.
 struct Scratch {
+    std::unique_ptr<float[]> storage;
     float * data = nullptr;
     size_t size = 0;
-    ~Scratch() { std::free(data); }
     float * get(size_t n) {
         if (n > size) {
-            std::free(data);
             size = (n + 1023) / 1024 * 1024;
-            data = static_cast<float *>(std::aligned_alloc(64, size * sizeof(float)));
-            if (data == nullptr) {
-                throw std::bad_alloc();
-            }
+            storage.reset(new float[size + 16]);
+            const auto addr = reinterpret_cast<std::uintptr_t>(storage.get());
+            data = reinterpret_cast<float *>((addr + 63) & ~static_cast<std::uintptr_t>(63));
         }
         return data;
     }
