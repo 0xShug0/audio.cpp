@@ -1244,15 +1244,16 @@ std::vector<std::string> DetailStreamEvents::events(const engine::runtime::Strea
   using Kind = engine::runtime::VoiceActivityEvent::Kind;
   std::vector<std::string> out;
   if (const auto &words = event.word_timestamps; !words.empty()) {
-    // Sessions either append committed words, whose spans follow the previous ones, or republish their
-    // cumulative word list. The last word of that list may still grow or move while the decoder works on it,
-    // so it waits until a later word follows it or the phrase it belongs to ends.
-    if (!model_.empty() && words.front().span.start_sample >= model_.back().span.end_sample) {
+    // Sessions append committed words or republish their whole word list. The last word of a whole list may
+    // still grow or move while the decoder works on it, unless the session says every word is final, so it
+    // waits until a later word follows it or the phrase it belongs to ends.
+    using Update = engine::runtime::WordTimestampsUpdate;
+    if (event.word_timestamps_update == Update::Append) {
       model_.insert(model_.end(), words.begin(), words.end());
       last_word_open_ = false;
     } else {
       model_ = words;
-      last_word_open_ = true;
+      last_word_open_ = event.word_timestamps_update != Update::ReplaceFinal;
     }
   }
   // A closed segment or the end of speech ends the phrase: the decoder adds nothing more to the words that

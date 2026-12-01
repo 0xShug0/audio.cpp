@@ -113,12 +113,18 @@ void settled_word_correction() {
     require(entries == 5, "a and b again, then c");
 }
 
-// Sessions that append committed words send only new ones, and nothing is held back once that is evident.
+// Sessions that append committed words send only new ones, nothing held back; an appended word may start before
+// the previous one ends without being taken for a new whole list.
 void appended_words() {
     DetailStreamEvents details(48000);
     std::vector<WordTimestamp> client;
-    apply_deltas(details.events(words_event({word("one", 0, 4800), word("two", 4800, 9600)})), client);
-    apply_deltas(details.events(words_event({word("three", 12000, 16800)})), client);
+    auto first = words_event({word("one", 0, 4800), word("two", 4800, 9600)});
+    first.word_timestamps_update = engine::runtime::WordTimestampsUpdate::Append;
+    apply_deltas(details.events(first), client);
+    require(client.size() == 2, "appended words are final at once");
+    auto appended = words_event({word("three", 12000, 16800)});
+    appended.word_timestamps_update = engine::runtime::WordTimestampsUpdate::Append;
+    apply_deltas(details.events(appended), client);
     const std::vector<WordTimestamp> expected = {word("one", 0, 4800), word("two", 4800, 9600),
                                                  word("three", 12000, 16800)};
     require(same(client, expected), "appended words are sent as they come");
@@ -161,6 +167,29 @@ void phrase_end_releases_last_word() {
         client);
     require(entries == 1 && client.size() == 2 && client[1].span.end_sample == 1000,
             "its final end goes out once a later word follows, the new word stays held");
+}
+
+// A session that keeps back the word it is still decoding marks its whole lists final: nothing is held back.
+void whole_list_final() {
+    DetailStreamEvents details(16000);
+    std::vector<WordTimestamp> client;
+    auto event = words_event({word("So.", 18560, 36480)});
+    event.word_timestamps_update = engine::runtime::WordTimestampsUpdate::ReplaceFinal;
+    apply_deltas(details.events(event), client);
+    require(client.size() == 1, "a final whole list is sent in full");
+}
+
+// Appended words that overlap the previous ones are still appended.
+void overlapping_append() {
+    DetailStreamEvents details(16000);
+    std::vector<WordTimestamp> client;
+    auto first = words_event({word("w0", 0, 100), word("w1", 100, 200)});
+    first.word_timestamps_update = engine::runtime::WordTimestampsUpdate::Append;
+    auto second = words_event({word("w2", 190, 300)});
+    second.word_timestamps_update = engine::runtime::WordTimestampsUpdate::Append;
+    size_t entries = apply_deltas(details.events(first), client);
+    entries += apply_deltas(details.events(second), client);
+    require(client.size() == 3 && entries == 3, "no list taken back");
 }
 
 // A model that reports words only with its final result keeps them in transcript.text.done only.
@@ -213,6 +242,8 @@ int main() {
         settled_word_correction();
         appended_words();
         phrase_end_releases_last_word();
+        whole_list_final();
+        overlapping_append();
         final_only_words();
         request_fields();
     } catch (const std::exception & ex) {
