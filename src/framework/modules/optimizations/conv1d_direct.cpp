@@ -1,6 +1,8 @@
 #include "engine/framework/modules/optimizations/conv1d_direct.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -548,7 +550,161 @@ void compute(ggml_tensor * dst, int ith, int nth, void * userdata) {
     }
 }
 
+// ---- the WaveNet gate ----
+
+void gate_row_scalar(const float * a, const float * b, float ca, float cb, float * y, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) {
+        y[i] = std::tanh(a[i] + ca) * (1.0F / (1.0F + std::exp(-(b[i] + cb))));
+    }
+}
+
+#ifdef ENGINE_CONV1D_DIRECT_X86
+
+// ggml_v_expf (ggml-cpu/vec.h, adapted there from Arm optimized routines): max error 1.45 + 0.5 ulp
+__attribute__((target("avx512f"))) inline __m512 exp512(__m512 x) {
+    const __m512 r = _mm512_set1_ps(0x1.8p23f);
+    const __m512 z = _mm512_fmadd_ps(x, _mm512_set1_ps(0x1.715476p+0f), r);
+    const __m512 n = _mm512_sub_ps(z, r);
+    const __m512 b = _mm512_fnmadd_ps(n, _mm512_set1_ps(0x1.7f7d1cp-20f),
+                                      _mm512_fnmadd_ps(n, _mm512_set1_ps(0x1.62e4p-1f), x));
+    const __mmask16 d = _mm512_cmp_ps_mask(_mm512_abs_ps(n), _mm512_set1_ps(192), _CMP_GT_OQ);
+    const __m512 u = _mm512_mul_ps(b, b);
+    const __m512 j = _mm512_fmadd_ps(
+        _mm512_fmadd_ps(_mm512_fmadd_ps(_mm512_set1_ps(0x1.0e4020p-7f), b, _mm512_set1_ps(0x1.573e2ep-5f)), u,
+                        _mm512_fmadd_ps(_mm512_set1_ps(0x1.555e66p-3f), b, _mm512_set1_ps(0x1.fffdb6p-2f))),
+        u, _mm512_fmadd_ps(_mm512_set1_ps(0x1.ffffecp-1f), b, _mm512_set1_ps(1.0F)));
+    const __m512 res = _mm512_scalef_ps(j, n);
+    if (_mm512_kortestz(d, d)) {
+        return res;
+    }
+    const __m512 zero = _mm512_setzero_ps();
+    const __m512 alt = _mm512_mask_blend_ps(_mm512_cmp_ps_mask(n, zero, _CMP_LE_OQ), _mm512_set1_ps(INFINITY), zero);
+    return _mm512_mask_blend_ps(d, res, alt);
+}
+
+__attribute__((target("avx2,fma"))) inline __m256 exp256(__m256 x) {
+    const __m256 r = _mm256_set1_ps(0x1.8p23f);
+    const __m256 z = _mm256_fmadd_ps(x, _mm256_set1_ps(0x1.715476p+0f), r);
+    const __m256 n = _mm256_sub_ps(z, r);
+    const __m256 b = _mm256_fnmadd_ps(n, _mm256_set1_ps(0x1.7f7d1cp-20f),
+                                      _mm256_fnmadd_ps(n, _mm256_set1_ps(0x1.62e4p-1f), x));
+    const __m256i e = _mm256_slli_epi32(_mm256_castps_si256(z), 23);
+    const __m256 k = _mm256_castsi256_ps(_mm256_add_epi32(e, _mm256_castps_si256(_mm256_set1_ps(1))));
+    const __m256i c = _mm256_castps_si256(
+        _mm256_cmp_ps(_mm256_andnot_ps(_mm256_set1_ps(-0.f), n), _mm256_set1_ps(126), _CMP_GT_OQ));
+    const __m256 u = _mm256_mul_ps(b, b);
+    const __m256 j = _mm256_fmadd_ps(
+        _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_set1_ps(0x1.0e4020p-7f), b, _mm256_set1_ps(0x1.573e2ep-5f)), u,
+                        _mm256_fmadd_ps(_mm256_set1_ps(0x1.555e66p-3f), b, _mm256_set1_ps(0x1.fffdb6p-2f))),
+        u, _mm256_mul_ps(_mm256_set1_ps(0x1.ffffecp-1f), b));
+    if (!_mm256_movemask_ps(_mm256_castsi256_ps(c))) {
+        return _mm256_fmadd_ps(j, k, k);
+    }
+    const __m256i g = _mm256_and_si256(_mm256_castps_si256(_mm256_cmp_ps(n, _mm256_setzero_ps(), _CMP_LE_OQ)),
+                                       _mm256_set1_epi32(static_cast<int>(0x82000000u)));
+    const __m256 s1 = _mm256_castsi256_ps(_mm256_add_epi32(g, _mm256_set1_epi32(0x7f000000)));
+    const __m256 s2 = _mm256_castsi256_ps(_mm256_sub_epi32(e, g));
+    const __m256i d = _mm256_castps_si256(
+        _mm256_cmp_ps(_mm256_andnot_ps(_mm256_set1_ps(-0.f), n), _mm256_set1_ps(192), _CMP_GT_OQ));
+    return _mm256_or_ps(
+        _mm256_and_ps(_mm256_castsi256_ps(d), _mm256_mul_ps(s1, s1)),
+        _mm256_andnot_ps(_mm256_castsi256_ps(d),
+                         _mm256_or_ps(_mm256_and_ps(_mm256_castsi256_ps(c), _mm256_mul_ps(_mm256_fmadd_ps(s2, j, s2), s1)),
+                                      _mm256_andnot_ps(_mm256_castsi256_ps(c), _mm256_fmadd_ps(k, j, k)))));
+}
+
+__attribute__((target("avx512f"))) inline __m512 gate512(__m512 a, __m512 b) {
+    const __m512 one = _mm512_set1_ps(1.0F);
+    // tanh(a) = sign(a) (1 - e) / (1 + e), e = exp(-2|a|)
+    const __m512 e = exp512(_mm512_mul_ps(_mm512_abs_ps(a), _mm512_set1_ps(-2.0F)));
+    __m512 t = _mm512_div_ps(_mm512_sub_ps(one, e), _mm512_add_ps(one, e));
+    t = _mm512_castsi512_ps(_mm512_or_si512(_mm512_castps_si512(t),
+                                            _mm512_and_si512(_mm512_castps_si512(a), _mm512_set1_epi32(INT32_MIN))));
+    const __m512 s = _mm512_div_ps(one, _mm512_add_ps(one, exp512(_mm512_sub_ps(_mm512_setzero_ps(), b))));
+    return _mm512_mul_ps(t, s);
+}
+
+__attribute__((target("avx2,fma"))) inline __m256 gate256(__m256 a, __m256 b) {
+    const __m256 one = _mm256_set1_ps(1.0F);
+    const __m256 sign = _mm256_set1_ps(-0.0F);
+    const __m256 e = exp256(_mm256_mul_ps(_mm256_andnot_ps(sign, a), _mm256_set1_ps(-2.0F)));
+    __m256 t = _mm256_div_ps(_mm256_sub_ps(one, e), _mm256_add_ps(one, e));
+    t = _mm256_or_ps(t, _mm256_and_ps(a, sign));
+    const __m256 s = _mm256_div_ps(one, _mm256_add_ps(one, exp256(_mm256_sub_ps(_mm256_setzero_ps(), b))));
+    return _mm256_mul_ps(t, s);
+}
+
+__attribute__((target("avx512f"))) void gate_row_avx512(const float * a, const float * b, float ca, float cb, float * y,
+                                                      int64_t n) {
+    const __m512 va = _mm512_set1_ps(ca);
+    const __m512 vb = _mm512_set1_ps(cb);
+    for (int64_t i = 0; i < n; i += 16) {
+        const __mmask16 m = n - i >= 16 ? static_cast<__mmask16>(0xFFFF) : static_cast<__mmask16>((1U << (n - i)) - 1U);
+        const __m512 x = _mm512_add_ps(_mm512_maskz_loadu_ps(m, a + i), va);
+        const __m512 z = _mm512_add_ps(_mm512_maskz_loadu_ps(m, b + i), vb);
+        _mm512_mask_storeu_ps(y + i, m, gate512(x, z));
+    }
+}
+
+__attribute__((target("avx2,fma"))) void gate_row_avx2(const float * a, const float * b, float ca, float cb, float * y,
+                                                     int64_t n) {
+    const __m256 va = _mm256_set1_ps(ca);
+    const __m256 vb = _mm256_set1_ps(cb);
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        _mm256_storeu_ps(y + i, gate256(_mm256_add_ps(_mm256_loadu_ps(a + i), va), _mm256_add_ps(_mm256_loadu_ps(b + i), vb)));
+    }
+    if (i < n) {
+        alignas(32) float ta[8] = {}, tb[8] = {}, ty[8];
+        std::memcpy(ta, a + i, static_cast<size_t>(n - i) * sizeof(float));
+        std::memcpy(tb, b + i, static_cast<size_t>(n - i) * sizeof(float));
+        _mm256_store_ps(ty, gate256(_mm256_add_ps(_mm256_load_ps(ta), va), _mm256_add_ps(_mm256_load_ps(tb), vb)));
+        std::memcpy(y + i, ty, static_cast<size_t>(n - i) * sizeof(float));
+    }
+}
+
+#endif
+
+void compute_gate(ggml_tensor * dst, int ith, int nth, void *) {
+    const ggml_tensor * x = dst->src[0];
+    const float * cond = dst->src[1] == x ? nullptr : static_cast<const float *>(dst->src[1]->data);
+    const int64_t T = dst->ne[0];
+    const int64_t C = dst->ne[1];
+    const Isa isa = current();
+    for (int64_t c = ith; c < C; c += nth) {
+        const auto * a = reinterpret_cast<const float *>(static_cast<const char *>(x->data) + c * x->nb[1]);
+        const auto * b = reinterpret_cast<const float *>(static_cast<const char *>(x->data) + (c + C) * x->nb[1]);
+        auto * y = reinterpret_cast<float *>(static_cast<char *>(dst->data) + c * dst->nb[1]);
+        const float ca = cond == nullptr ? 0.0F : cond[c];
+        const float cb = cond == nullptr ? 0.0F : cond[c + C];
+#ifdef ENGINE_CONV1D_DIRECT_X86
+        if (isa == Isa::Avx512) {
+            gate_row_avx512(a, b, ca, cb, y, T);
+            continue;
+        }
+        if (isa == Isa::Avx2) {
+            gate_row_avx2(a, b, ca, cb, y, T);
+            continue;
+        }
+#endif
+        (void) isa;
+        gate_row_scalar(a, b, ca, cb, y, T);
+    }
+}
+
 }  // namespace
+
+ggml_tensor * gate_tanh_sigmoid(ggml_context * ctx, ggml_tensor * x, ggml_tensor * cond) {
+    if (x->type != GGML_TYPE_F32 || x->nb[0] != sizeof(float) || x->ne[1] % 2 != 0 || x->ne[2] * x->ne[3] != 1) {
+        throw std::runtime_error("conv1d_direct: gate input must be F32 [T, 2C] with contiguous rows");
+    }
+    if (cond != nullptr && (cond->type != GGML_TYPE_F32 || ggml_nelements(cond) != x->ne[1] || !ggml_is_contiguous(cond))) {
+        throw std::runtime_error("conv1d_direct: gate condition must be F32 [2C]");
+    }
+    ggml_tensor * args[] = {x, cond != nullptr ? cond : x};
+    return ggml_custom_4d(ctx, GGML_TYPE_F32, x->ne[0], x->ne[1] / 2, 1, 1, args, 2, compute_gate, GGML_N_TASKS_MAX,
+                          nullptr);
+}
 
 bool enabled() {
     return current() != Isa::Off;

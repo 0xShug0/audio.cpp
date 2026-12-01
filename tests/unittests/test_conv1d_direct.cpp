@@ -139,6 +139,33 @@ bool run(const Case & c, int threads, std::mt19937 & rng) {
     return ok;
 }
 
+// The WaveNet gate against ggml add + tanh + sigmoid + mul.
+bool run_gate(int64_t T, int64_t C, bool with_cond, int threads, std::mt19937 & rng) {
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init({64ULL * 1024 * 1024, nullptr, false}), ggml_free);
+    auto * g = ctx.get();
+    auto * x = tensor_with(g, random_values(rng, static_cast<size_t>(T * 2 * C), 3.0F), T, 2 * C);
+    auto * cond = with_cond ? tensor_with(g, random_values(rng, static_cast<size_t>(2 * C), 1.0F), 1, 2 * C) : nullptr;
+    auto * y = cond != nullptr ? ggml_add(g, x, cond) : x;
+    auto * t = ggml_tanh(g, ggml_view_2d(g, y, T, C, y->nb[1], 0));
+    auto * s = ggml_sigmoid(g, ggml_view_2d(g, y, T, C, y->nb[1], static_cast<size_t>(C) * y->nb[1]));
+    auto * ref = ggml_mul(g, t, s);
+    auto * out = cd::gate_tanh_sigmoid(g, x, cond);
+    auto * graph = ggml_new_graph_custom(g, 256, false);
+    ggml_build_forward_expand(graph, ref);
+    ggml_build_forward_expand(graph, out);
+    engine::test::require(ggml_graph_compute_with_ctx(g, graph, threads) == GGML_STATUS_SUCCESS, "graph compute");
+    const auto * a = static_cast<const float *>(ref->data);
+    const auto * b = static_cast<const float *>(out->data);
+    double max_d = 0.0;
+    for (int64_t i = 0; i < ggml_nelements(ref); ++i) {
+        max_d = std::max(max_d, std::fabs(static_cast<double>(a[i]) - b[i]));
+    }
+    const bool ok = max_d < 2e-7;
+    std::printf("%s gate  T=%lld C=%lld cond=%d threads=%d: max|d| %.2e\n", ok ? "ok  " : "FAIL",
+                static_cast<long long>(T), static_cast<long long>(C), with_cond ? 1 : 0, threads, max_d);
+    return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -180,6 +207,10 @@ int main() {
         for (const int threads : {1, 4}) {
             ok = run(c, threads, rng) && ok;
         }
+    }
+    for (const int threads : {1, 4}) {
+        ok = run_gate(44, 192, true, threads, rng) && ok;
+        ok = run_gate(37, 5, false, threads, rng) && ok;
     }
     engine::test::require(ok, "conv1d_direct differs from the ggml path");
     std::printf("all ok\n");

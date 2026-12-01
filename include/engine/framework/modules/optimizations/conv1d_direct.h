@@ -65,4 +65,10 @@ struct Params {
 ggml_tensor * conv(ggml_context * ctx, ggml_tensor * x, ggml_tensor * state, ggml_tensor * packed_weight,
                    ggml_tensor * bias, ggml_tensor * residual, const Params * params);
 
+// The WaveNet gate: y [T, C] = tanh(x[:, :C] + cond[:C]) * sigmoid(x[:, C:] + cond[C:]) for x [T, 2C] with
+// contiguous rows and cond [2C] (contiguous, any shape) or null. One op instead of add + tanh + sigmoid + mul, with
+// vectorized exp (max error ~1.5 ulp, ported from ggml); tanh = (1 - e) / (1 + e), e = exp(-2|x|): absolute error
+// below 1e-7.
+ggml_tensor * gate_tanh_sigmoid(ggml_context * ctx, ggml_tensor * x, ggml_tensor * cond);
+
 }  // namespace engine::modules::conv1d_direct
