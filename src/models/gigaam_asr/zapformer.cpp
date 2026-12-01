@@ -136,7 +136,9 @@ TensorValue build_layer(core::ModuleBuildContext & ctx, const TensorValue & x0, 
     q = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, q);
     k = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, k);
     v = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
-    auto a = ScaledDotProductAttentionModule({qd, ScaledDotProductAttentionLowering::Flash}).build(ctx, q, k, v);
+    ScaledDotProductAttentionConfig attention{qd, ScaledDotProductAttentionLowering::Flash};
+    attention.pad_head_dim = true;
+    auto a = ScaledDotProductAttentionModule(attention).build(ctx, q, k, v);
     a = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, a), TensorShape::from_dims({1, n, heads * vd}));
     a = linear(ctx, MulModule().build(ctx, a, gate_out), w.attention_out, heads * vd, d);
     x = AddModule().build(ctx, x, a);
@@ -368,7 +370,9 @@ TensorValue build_stream_layer(core::ModuleBuildContext & ctx, ZapformerStreamGr
     k = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, k);
     v = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
     const auto mask = wrap(ggml_cast(ctx.ggml, in.mask.tensor, GGML_TYPE_F16), {1, n, history});
-    auto a = ScaledDotProductAttentionModule({qd, ScaledDotProductAttentionLowering::Flash}).build(ctx, q, k, v, mask);
+    ScaledDotProductAttentionConfig attention{qd, ScaledDotProductAttentionLowering::Flash};
+    attention.pad_head_dim = true;
+    auto a = ScaledDotProductAttentionModule(attention).build(ctx, q, k, v, mask);
     a = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, a), TensorShape::from_dims({1, n, heads * vd}));
     a = linear(ctx, MulModule().build(ctx, a, gate_out), w.attention_out, heads * vd, d);
     x = AddModule().build(ctx, x, a);

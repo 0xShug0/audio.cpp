@@ -222,20 +222,37 @@ core::TensorValue build_flash(
     const std::optional<core::TensorValue> & attention_mask,
     float scale,
     ggml_prec precision,
-    AttentionCausality causality) {
+    AttentionCausality causality,
+    bool pad_head_dim) {
     if (!attention_mask.has_value() && causality == AttentionCausality::Causal) {
         throw std::runtime_error("ScaledDotProductAttention flash lowering requires an explicit causal mask");
     }
-    const auto q = core::ensure_backend_addressable_layout(ctx, q_heads);
-    const auto k = core::ensure_backend_addressable_layout(ctx, k_heads);
-    const auto v = core::ensure_backend_addressable_layout(ctx, v_heads);
+    auto q = core::ensure_backend_addressable_layout(ctx, q_heads);
+    auto k = core::ensure_backend_addressable_layout(ctx, k_heads);
+    auto v = core::ensure_backend_addressable_layout(ctx, v_heads);
+    if (pad_head_dim && ctx.backend_type == core::BackendType::Cuda) {
+        int64_t width = 64;
+        while (width < q.shape.dims[3]) {
+            width *= 2;
+        }
+        if (width != q.shape.dims[3]) {
+            const Pad2dModule pad({0, width - q.shape.dims[3], 0, 0});
+            q = pad.build(ctx, q);
+            k = pad.build(ctx, k);
+            v = pad.build(ctx, v);
+        }
+    }
     ggml_tensor * mask = attention_mask.has_value() ? attention_mask->tensor : nullptr;
     auto * flash = ggml_flash_attn_ext(ctx.ggml, q.tensor, k.tensor, v.tensor, mask, scale, 0.0F, 0.0F);
     ggml_flash_attn_ext_set_prec(flash, precision);
-    return core::wrap_tensor(
+    auto context = core::wrap_tensor(
         flash,
         core::TensorShape::from_dims({q.shape.dims[0], q.shape.dims[2], q.shape.dims[1], q.shape.dims[3]}),
         GGML_TYPE_F32);
+    if (v.shape.dims[3] != v_heads.shape.dims[3]) {
+        context = SliceModule({3, 0, v_heads.shape.dims[3]}).build(ctx, context);
+    }
+    return context;
 }
 
 core::TensorValue build_flash_preserve_views(
@@ -320,7 +337,7 @@ core::TensorValue ScaledDotProductAttentionModule::build(
         case ScaledDotProductAttentionLowering::ExplicitCpuPerHead:
             return build_explicit_cpu_per_head(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality);
         case ScaledDotProductAttentionLowering::Flash:
-            return build_flash(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality);
+            return build_flash(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality, config_.pad_head_dim);
         case ScaledDotProductAttentionLowering::FlashPreserveViews:
             return build_flash_preserve_views(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality);
         case ScaledDotProductAttentionLowering::CudaFlashF16Head40:
