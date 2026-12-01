@@ -1127,6 +1127,23 @@ void write_transcript_detail_fields(std::ostringstream &out,
       [&](const std::string &name) { out << "," << json_quote(name) << ":"; });
 }
 
+// The text of a form field or query parameter as JSON; a parse error is the caller's to fix.
+static engine::io::json::Value parse_request_json(const std::string &text, const std::string &name) {
+  try {
+    return engine::io::json::parse(text);
+  } catch (const std::exception &ex) {
+    throw engine::runtime::InvalidRequestError(name + " is not valid JSON: " + ex.what());
+  }
+}
+
+engine::io::json::Value detail_options_object(const std::string &text) {
+  auto value = parse_request_json(text, "options");
+  if (!value.is_object()) {
+    throw engine::runtime::InvalidRequestError("options must be a JSON object of model request options");
+  }
+  return value;
+}
+
 std::unordered_map<std::string, std::string> chunking_strategy_options(const std::string &value) {
   using engine::runtime::InvalidRequestError;
   if (value.empty()) {
@@ -1136,7 +1153,7 @@ std::unordered_map<std::string, std::string> chunking_strategy_options(const std
     throw InvalidRequestError("chunking_strategy \"auto\" is not supported; send {\"type\":\"server_vad\","
                               "\"silence_duration_ms\":N} (the model's endpoint_silence_ms)");
   }
-  return chunking_strategy_options(engine::io::json::parse(value));
+  return chunking_strategy_options(parse_request_json(value, "chunking_strategy"));
 }
 
 std::unordered_map<std::string, std::string> chunking_strategy_options(const engine::io::json::Value &strategy) {
@@ -1144,19 +1161,30 @@ std::unordered_map<std::string, std::string> chunking_strategy_options(const eng
   if (strategy.is_string()) {
     return chunking_strategy_options(strategy.as_string());
   }
-  if (!strategy.is_object() || engine::io::json::optional_string(strategy, "type", "") != "server_vad") {
+  const auto *type = strategy.is_object() ? strategy.find("type") : nullptr;
+  if (type == nullptr || !type->is_string() || type->as_string() != "server_vad") {
     throw InvalidRequestError("chunking_strategy must be {\"type\":\"server_vad\", ...}");
   }
+  // A non-negative integer number of milliseconds, small enough to pass on exactly.
+  const auto milliseconds = [](const std::string &key, const engine::io::json::Value &field) {
+    const double value = field.is_number() ? field.as_number() : -1.0;
+    if (!(value >= 0.0 && value <= std::numeric_limits<int32_t>::max()) || std::trunc(value) != value) {
+      throw InvalidRequestError("chunking_strategy " + key + " must be a non-negative integer number of ms");
+    }
+    return static_cast<int64_t>(value);
+  };
   std::unordered_map<std::string, std::string> options;
   for (const auto &[key, field] : strategy.as_object()) {
-    if (key == "type" || key == "prefix_padding_ms") {
-      // prefix_padding_ms: the whole stream is transcribed, so there is no buffer to pad before speech.
+    if (key == "type") {
       continue;
     }
-    if (key == "silence_duration_ms") {
-      options["endpoint_silence_ms"] = std::to_string(static_cast<int64_t>(field.as_number()));
+    if (key == "prefix_padding_ms") {
+      // The whole stream is transcribed, so there is no buffer to pad before speech.
+      (void)milliseconds(key, field);
+    } else if (key == "silence_duration_ms") {
+      options["endpoint_silence_ms"] = std::to_string(milliseconds(key, field));
     } else if (key == "threshold") {
-      if (field.as_number() != 0.5) {
+      if (!field.is_number() || field.as_number() != 0.5) {
         throw InvalidRequestError("chunking_strategy threshold: only the VAD's own 0.5 is supported");
       }
     } else {

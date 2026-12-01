@@ -122,8 +122,12 @@ diarization_event_json(const std::vector<engine::runtime::SpeakerTurn> &turns,
                        const std::optional<double> &ttft_ms = std::nullopt);
 void write_transcript_detail_fields(std::ostringstream &out,
                                     const engine::runtime::TaskResult &result);
+// The options field of the details routes (multipart field, or query parameter on /live/details): a JSON object
+// of model request options. Throws InvalidRequestError when the text is not one.
+engine::io::json::Value detail_options_object(const std::string &text);
 // OpenAI's chunking_strategy ({"type":"server_vad","silence_duration_ms":N}) as model request options
-// (endpoint_silence_ms); throws InvalidRequestError for settings the server cannot honour. "" gives no options.
+// (endpoint_silence_ms); throws InvalidRequestError for settings the server cannot honour or values that do not
+// read. "" gives no options.
 std::unordered_map<std::string, std::string> chunking_strategy_options(const std::string &value);
 std::unordered_map<std::string, std::string> chunking_strategy_options(const engine::io::json::Value &strategy);
 // The richer events of a /details transcription stream, next to the text deltas of the plain stream:

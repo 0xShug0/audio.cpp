@@ -1,6 +1,7 @@
 #include "server_protocol.h"
 
 #include "engine/framework/io/json.h"
+#include "engine/framework/runtime/errors.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -13,7 +14,9 @@ namespace {
 using engine::runtime::StreamEvent;
 using engine::runtime::TaskResult;
 using engine::runtime::WordTimestamp;
+using minitts::server::chunking_strategy_options;
 using minitts::server::DetailStreamEvents;
+using minitts::server::detail_options_object;
 
 void require(bool condition, std::string_view message) {
     if (!condition) {
@@ -145,6 +148,39 @@ void final_only_words() {
     require(details.final_events(result, "{}").size() == 1, "no words.delta for final-only words");
 }
 
+// Request fields the caller got wrong are client errors (InvalidRequestError, answered with 400), not faults.
+template <typename Fn>
+void require_invalid_request(Fn fn, std::string_view message) {
+    try {
+        fn();
+    } catch (const engine::runtime::InvalidRequestError &) {
+        return;
+    } catch (const std::exception & ex) {
+        throw std::runtime_error(std::string(message) + ": wrong exception: " + ex.what());
+    }
+    throw std::runtime_error(std::string(message) + ": accepted");
+}
+
+void request_fields() {
+    require(detail_options_object("{\"seed\":-1}").is_object(), "an options object reads");
+    require_invalid_request([] { detail_options_object("{bad"); }, "options that do not parse");
+    require_invalid_request([] { detail_options_object("[1]"); }, "options that are not an object");
+    const auto options = chunking_strategy_options(
+        std::string("{\"type\":\"server_vad\",\"silence_duration_ms\":500,\"threshold\":0.5,\"prefix_padding_ms\":300}"));
+    require(options.size() == 1 && options.at("endpoint_silence_ms") == "500", "server_vad becomes endpoint_silence_ms");
+    for (const char * bad : {"{bad", "[1]", "\"auto\"", "auto", "{\"type\":1}", "{\"type\":\"semantic_vad\"}",
+                             "{\"type\":\"server_vad\"}",
+                             "{\"type\":\"server_vad\",\"silence_duration_ms\":\"500\"}",
+                             "{\"type\":\"server_vad\",\"silence_duration_ms\":-1}",
+                             "{\"type\":\"server_vad\",\"silence_duration_ms\":0.5}",
+                             "{\"type\":\"server_vad\",\"silence_duration_ms\":1e30}",
+                             "{\"type\":\"server_vad\",\"silence_duration_ms\":500,\"threshold\":\"0.5\"}",
+                             "{\"type\":\"server_vad\",\"silence_duration_ms\":500,\"prefix_padding_ms\":\"x\"}",
+                             "{\"type\":\"server_vad\",\"silence_duration_ms\":500,\"create_response\":true}"}) {
+        require_invalid_request([bad] { chunking_strategy_options(std::string(bad)); }, bad);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -154,6 +190,7 @@ int main() {
         appended_words();
         cumulative_repeated_last_word();
         final_only_words();
+        request_fields();
     } catch (const std::exception & ex) {
         std::cerr << "server detail stream test failed: " << ex.what() << "\n";
         return 1;

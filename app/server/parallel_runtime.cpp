@@ -1477,7 +1477,7 @@ HttpResponse ParallelServerState::handle_transcription_multipart(
             }
         } else if (detail && part.name == "options") {
             // Model request options as a JSON object, as on /v1/batches/transcriptions (detail route only).
-            detail_options = engine::io::json::parse(part.data);
+            detail_options = detail_options_object(part.data);
         } else if (detail && part.name == "chunking_strategy") {
             chunking_options = chunking_strategy_options(part.data);
         } else if (part.name == "stream") {
@@ -2096,7 +2096,7 @@ HttpResponse ParallelServerState::handle_transcription_live(const HttpRequest & 
             // /live/details: model request options and OpenAI's chunking_strategy, both URL-encoded JSON;
             // before the configured defaults, which also resolve a random seed (-1).
             if (const std::string raw = decoded_query_param(request.query, "options"); !raw.empty()) {
-                const auto option_fields = engine::io::json::parse(raw);
+                const auto option_fields = detail_options_object(raw);
                 for (const auto & [key, value] : options_from_object(&option_fields)) task_request.options[key] = value;
             }
             for (const auto & [key, value] : chunking_strategy_options(decoded_query_param(request.query, "chunking_strategy"))) {
