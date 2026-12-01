@@ -7,7 +7,7 @@
 // step (target rows only; target KV appended + truncated per layer).
 // GEMMs: per-(layer,shape) rknn_matmul contexts, fp16-in/fp32-out, weights
 // prepacked once into the native tiled B layout (M-independent -> all buckets
-// share); disk cache keyed by fingerprint under an ovz_ filename prefix. The
+// share); disk cache keyed by weight fingerprint and native packing layout. The
 // vendor zero-op matmul is single-core (core_mask accepted-then-ignored, so it
 // is never set). fp32 host chain (rmsnorm/rope/silu) between GEMMs. Attention
 // is host-assembled from tiles: per (batch, head) QK^T + fp32 host softmax +
@@ -74,12 +74,12 @@ public:
 
     // Pack per-(layer,shape) B operands into the native tiled layout
     // (M-independent -> all buckets share) and sync to device. Warm: loads the
-    // disk cache (files "ovz_<fingerprint>.<layer>.<shape>.bin" = packed body
-    // + FNV-1a-64 trailer, verified per file; any miss falls back to a cold
-    // repack); cold: packs and writes it (creating the cache dir; each file is
-    // published via temp+fsync+rename so a crashed write can never pass the
-    // warm checks; cache I/O problems are non-fatal and land in
-    // last_warning()).
+    // disk cache via engine::io::DiskCache; misses/corrupt entries repack only
+    // the affected operand. Atomic publication, checksums, locking, orphan
+    // cleanup and bounded eviction are owned by DiskCache. Cache I/O problems
+    // are non-fatal and land in last_warning(); device sync failures are errors.
+    // Legacy ovz_*.bin files are not read or deleted; the framework cache uses
+    // the packed-v2 subdirectory (224 entries, 2 GiB maximum).
     int pack_weights();
 
     // Vendor contexts + activation buffers for a canvas geometry.

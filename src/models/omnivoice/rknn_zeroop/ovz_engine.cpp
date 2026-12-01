@@ -11,6 +11,8 @@
 #include "ovz_engine.h"
 #if defined(__aarch64__)
 
+#include "engine/framework/io/disk_cache.h"
+
 #include <algorithm>
 #include <arm_neon.h>
 #include <cmath>
@@ -19,10 +21,10 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
-#include <system_error>
+#include <optional>
+#include <stdexcept>
 #include <tuple>
 #include <time.h>
-#include <unistd.h>
 #include <utility>
 
 #include "rknn_api.h"
@@ -482,24 +484,12 @@ int Engine::pack_weights() {
     if (!I.opened) { I.err = "open first"; return 1; }
     if (I.w.size() != kLayers) { I.err = "weights: need 28 layers"; return 1; }
     I.warn.clear();
-    const bool cache = !I.cache_dir.empty() && !I.fp.empty();
-    if (cache) {
-        // a fresh install has no cache dir; mkdir it so the disk cache is
-        // usable from the first run (fopen below does not create parents)
-        std::error_code ec;
-        std::filesystem::create_directories(I.cache_dir, ec);
-        if (ec) I.warn = "cache: mkdir " + I.cache_dir + ": " + ec.message();
-        // sweep temp files a process killed mid-pack left behind (only exact
-        // final names are ever read back, so those are a pure disk leak; a
-        // concurrent packer's live temp is indistinguishable and dies with it
-        // - that run repacks on its next start, concurrent cold packs of one
-        // cache dir on one NPU are not a supported board scenario anyway)
-        std::error_code SEC;
-        for (const auto& e : std::filesystem::directory_iterator(I.cache_dir, SEC))
-            if (e.path().filename().string().find(".tmp.") != std::string::npos) {
-                std::error_code REC;
-                std::filesystem::remove(e.path(), REC);
-            }
+    std::optional<engine::io::DiskCache> cache;
+    if (!I.cache_dir.empty() && !I.fp.empty()) {
+        // Isolate the framework format from legacy ovz_*.bin files. Retain at
+        // most two complete 28-layer/four-projection weight sets (under 2 GiB).
+        cache.emplace(engine::io::DiskCacheConfig{
+            std::filesystem::path(I.cache_dir) / "packed-v2", kLayers * 4 * 2, 2ULL * 1024 * 1024 * 1024});
     }
     const int Mw = 2 * kQrows;  // io.B.size is M-independent; any M queries it
     for (int s = 0; s < 4; ++s) {
@@ -521,54 +511,38 @@ int Engine::pack_weights() {
                 if (!I.wt[l][s].mem) { I.err = "alloc wt"; return 1; }
             }
     }
-    bool warm = cache;
-    std::string fn;
-    auto path = [&](int l, int s) {
-        fn = I.cache_dir + "/ovz_" + I.fp + "." + std::to_string(l) + "." + std::to_string(s) + ".bin";
-    };
-    // cache file = [packed body wsz][FNV-1a-64 trailer 8] published atomically;
-    // the size check catches truncated files, the trailer catches full-size
-    // content corruption (bit-rot, half-committed fs blocks after power loss).
-    // Caches written without a trailer fail the size check and repack, so the
-    // format change invalidates them without touching the fingerprint tag.
-    auto fnv64 = [](const uint8_t* b, size_t n) {
-        uint64_t h = 0xcbf29ce484222325ULL;
-        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 0x100000001b3ULL; }
-        return h;
-    };
-    for (int l = 0; warm && l < kLayers; ++l)
-        for (int s = 0; s < 4; ++s) {
-            path(l, s);
-            FILE* f = fopen(fn.c_str(), "rb");
-            if (!f) { warm = false; break; }
-            fseek(f, 0, SEEK_END);
-            long sz = ftell(f);
-            fclose(f);
-            if (sz != (long)wsz[s] + 8) { warm = false; break; }
-        }
-    if (warm)  // warm load with per-file checksum verify; any miss -> cold repack
-        for (int l = 0; warm && l < kLayers; ++l)
-            for (int s = 0; s < 4 && warm; ++s) {
-                path(l, s);
-                uint16_t* dst = (uint16_t*)I.wt[l][s].mem->virt_addr;
-                uint64_t cs = 0;
-                FILE* f = fopen(fn.c_str(), "rb");
-                bool bad = !f || fread(dst, 1, wsz[s], f) != wsz[s] || fread(&cs, 1, 8, f) != 8 ||
-                           cs != fnv64((const uint8_t*)dst, wsz[s]);
-                int src = bad ? 0 : rknn_mem_sync(I.wt[l][s].sync, I.wt[l][s].mem, RKNN_MEMORY_SYNC_TO_DEVICE);
-                if (f) fclose(f);
-                if (bad || src) {  // surface the reason: an all-warm pack_ms is the operator's
-                                   // only signal, and a driver-side sync failure must not
-                                   // masquerade as a plain cache miss
-                    I.warn = "cache: warm miss at " + fn + (bad ? " (read/checksum)" : " (device sync)") +
-                             ", repacking";
-                    warm = false;
-                }
-            }
     std::vector<uint16_t> fused;
-    for (int l = 0; !warm && l < kLayers; ++l) {
+    for (int l = 0; l < kLayers; ++l) {
         const LayerW& w = I.w[l];
         for (int s = 0; s < 4; ++s) {
+            // The weight fingerprint stays model-owned. Also identify the
+            // native packing layout supplied by the installed RKNN runtime.
+            const std::string key = "omnivoice-zeroop-packed-v2/" + I.fp + "/" +
+                std::to_string(l) + "/" + std::to_string(s) + "/" +
+                std::to_string(kSk[s]) + "/" + std::to_string(kSn[s]) + "/" +
+                std::to_string(wsz[s]) + "/" + std::to_string(I.pack_io[s].B.dims[2]) + "/" +
+                std::to_string(I.pack_io[s].B.dims[3]);
+            bool loaded = false;
+            if (cache) {
+                try {
+                    if (const auto payload = cache->get(key)) {
+                        if (payload->size() != wsz[s])
+                            throw std::runtime_error("packed weight payload size mismatch");
+                        memcpy(I.wt[l][s].mem->virt_addr, payload->data(), payload->size());
+                        loaded = true;
+                    }
+                } catch (const std::runtime_error& error) {
+                    if (I.warn.empty()) I.warn = "cache: read " + key + ": " + error.what() + ", repacking";
+                }
+            }
+            if (loaded) {
+                // A driver failure is an execution error, not a cache miss.
+                if (rknn_mem_sync(I.wt[l][s].sync, I.wt[l][s].mem, RKNN_MEMORY_SYNC_TO_DEVICE)) {
+                    I.err = "sync wt l" + std::to_string(l) + " s" + std::to_string(s);
+                    return 1;
+                }
+                continue;
+            }
             const uint16_t* src = nullptr;
             // the vendor pack_b wants src [N,K] rows directly (no transpose):
             // w.k == nullptr: q is the fused [q|k|v] block (audio.cpp packed
@@ -595,8 +569,8 @@ int Engine::pack_weights() {
                 case 3: src = w.down; break;
             }
             memset(I.wt[l][s].mem->virt_addr, 0, (size_t)wsz[s]);  // grid N1*K1*subN*subK can
-            // trail B.size (tile rounding in other librknnrt builds): zero it so the file and
-            // its trailer never carry uninitialized device-pool bytes
+            // trail B.size (tile rounding in other librknnrt builds): zero it so the
+            // cached payload never carries uninitialized device-pool bytes
             pack_b(src, (uint16_t*)I.wt[l][s].mem->virt_addr, kSk[s], kSn[s],
                    I.pack_io[s].B.dims[2], I.pack_io[s].B.dims[3]);
             if (rknn_mem_sync(I.wt[l][s].sync, I.wt[l][s].mem, RKNN_MEMORY_SYNC_TO_DEVICE)) {
@@ -604,28 +578,12 @@ int Engine::pack_weights() {
                 return 1;
             }
             if (cache) {
-                path(l, s);
-                const uint8_t* buf = (const uint8_t*)I.wt[l][s].mem->virt_addr;
-                const uint64_t cs = fnv64(buf, wsz[s]);
-                // atomic publish: write a unique temp (mkstemp: unique even
-                // across pid namespaces sharing a bind-mounted cache dir),
-                // fsync, rename over the final name; a half-written/crashed
-                // pack never masquerades as a complete cache file. On any
-                // failure drop the temp and warn - the engine still runs (and
-                // repacks next run).
-                std::string tmplt = fn + ".tmp.XXXXXX";
-                std::vector<char> tpl(tmplt.begin(), tmplt.end());
-                tpl.push_back('\0');
-                bool ok = false;
-                FILE* f = fdopen(mkstemp(tpl.data()), "wb");
-                if (f) {
-                    ok = fwrite(buf, 1, (size_t)wsz[s], f) == (size_t)wsz[s] &&
-                         fwrite(&cs, 1, 8, f) == 8 && fflush(f) == 0 && fsync(fileno(f)) == 0;
-                    fclose(f);
-                }
-                if (!ok || rename(tpl.data(), fn.c_str()) != 0) {
-                    remove(tpl.data());
-                    if (I.warn.empty()) I.warn = "cache: write failed for " + fn;
+                std::vector<std::byte> payload(wsz[s]);
+                memcpy(payload.data(), I.wt[l][s].mem->virt_addr, payload.size());
+                try {
+                    cache->put(key, payload);
+                } catch (const std::runtime_error& error) {
+                    if (I.warn.empty()) I.warn = "cache: write " + key + ": " + error.what();
                 }
             }
         }
