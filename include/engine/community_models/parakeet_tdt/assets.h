@@ -25,6 +25,11 @@ struct ParakeetFrontendConfig {
     float log_zero_guard = 5.9604644775390625e-8f;
 };
 
+enum class ParakeetSubsamplingScaleMode {
+    Legacy,
+    FromConfig,
+};
+
 struct ParakeetFastConformerConfig {
     int64_t hidden_size = 1024;
     int64_t intermediate_size = 4096;
@@ -36,6 +41,10 @@ struct ParakeetFastConformerConfig {
     int64_t subsampling_kernel = 3;
     int64_t subsampling_stride = 2;
     int64_t max_position_embeddings = 5000;
+    // Old packages rely on the unconditional loader fold, including packages
+    // whose converter already compensated for it. Only marked packages opt in.
+    ParakeetSubsamplingScaleMode subsampling_scale_mode = ParakeetSubsamplingScaleMode::Legacy;
+    bool scale_input = true;
 };
 
 struct ParakeetConfig {

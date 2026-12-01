@@ -97,6 +97,41 @@ types stored in that file. The performance study below used the safetensors
 package plus session-time storage conversion; the GGUF checks validate
 standalone loading and output, not a separate GGUF-vs-safetensors speed claim.
 
+## Converting stock Parakeet GGUFs
+
+Use the unmodified `nvidia/parakeet-tdt-0.6b-v3` snapshot at revision
+`541d1f99c6b0c3cd0b11a95167540bb8edefd82b`:
+
+```bash
+python tools/gguf/parakeet_tdt_convert.py \
+    --source models/parakeet-tdt-0.6b-v3 \
+    --converter build/debug/bin/audiocpp_gguf \
+    --output models/Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf \
+    --type q8_0
+```
+
+Use `--type f16` and a different destination for an F16 package. The script
+checks the stock checkpoint identity and changes only its embedded configuration;
+projection weights are not divided by 32. The native converter performs the
+requested weight conversion and preserves the other sidecars.
+
+`encoder_config.subsampling_scale_mode` is a package enum:
+
+| Mode | Loader behavior |
+|---|---|
+| Missing or `legacy` | Preserve the unconditional ×√hidden_size projection fold. |
+| `config` | Honor `encoder_config.scale_input`: ×√hidden_size when true, otherwise ×1. |
+
+The script writes `config` mode, correcting stock Parakeet's long-silence failure.
+Existing unmarked packages, including conversion-adjusted Phonon-2, Bark 3 and
+Fluid Speech, keep their previous behavior. This is embedded package metadata,
+not a CLI or session option. Unknown modes are rejected.
+
+> [!NOTE]
+> The correction requires both a newly marked GGUF and a loader supporting this
+> mode. Older builds ignore the marker and retain legacy scaling. Existing stock
+> GGUFs remain unmarked and must be replaced; they are not fixed automatically.
+
 ## Model
 
 | Field | Value |

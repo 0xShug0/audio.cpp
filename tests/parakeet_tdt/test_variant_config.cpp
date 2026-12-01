@@ -44,6 +44,29 @@ void test_config(const std::filesystem::path & root) {
     auto base = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
     engine::test::require(base->config.variant.empty(), "stock variant unchanged");
     engine::test::require_eq(base->config.word_timestamp_mode, std::string("default"), "stock timestamp policy unchanged");
+    engine::test::require(base->config.encoder.scale_input, "scale_input defaults to true");
+    engine::test::require(base->config.encoder.subsampling_scale_mode ==
+        engine::community_models::parakeet_tdt::ParakeetSubsamplingScaleMode::Legacy, "unmarked package retains legacy scaling");
+    write(root / "config.json", config(",\"scale_input\":false"));
+    auto legacy = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
+    engine::test::require(legacy->config.encoder.subsampling_scale_mode ==
+        engine::community_models::parakeet_tdt::ParakeetSubsamplingScaleMode::Legacy && legacy->config.encoder.scale_input,
+        "unmarked package ignores upstream scale_input=false");
+    write(root / "config.json", config(",\"subsampling_scale_mode\":\"legacy\",\"scale_input\":false"));
+    legacy = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
+    engine::test::require(legacy->config.encoder.subsampling_scale_mode ==
+        engine::community_models::parakeet_tdt::ParakeetSubsamplingScaleMode::Legacy, "explicit legacy mode");
+    write(root / "config.json", config(",\"subsampling_scale_mode\":\"config\",\"scale_input\":false"));
+    auto nofold = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
+    engine::test::require(nofold->config.encoder.subsampling_scale_mode ==
+        engine::community_models::parakeet_tdt::ParakeetSubsamplingScaleMode::FromConfig && !nofold->config.encoder.scale_input,
+        "marked package honours scale_input=false");
+    write(root / "config.json", config(",\"subsampling_scale_mode\":\"config\",\"scale_input\":true"));
+    auto fold = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
+    engine::test::require(fold->config.encoder.scale_input, "marked package honours scale_input=true");
+    write(root / "config.json", config(",\"subsampling_scale_mode\":\"config\""));
+    fold = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
+    engine::test::require(fold->config.encoder.scale_input, "marked package defaults scale_input to true");
     write(root / "config.json", config("", ",\"word_timestamp_mode\":\"token_duration\",\"audiocpp_punctuation_token_ids\":[1,0]"));
     auto timed = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
     engine::test::require(timed->config.variant.empty(), "timestamp policy does not select Phonon");
@@ -76,7 +99,10 @@ void test_config(const std::filesystem::path & root) {
     auto standard = engine::community_models::parakeet_tdt::load_parakeet_assets(root);
     engine::test::require_eq(standard->config.variant, std::string("underdog_bark3_standard"), "explicit standard Bark variant");
     engine::test::require_eq(standard->config.word_timestamp_mode, std::string("default"), "standard Bark retains TDT timing policy");
-    for (const auto & bad : {config("", ",\"word_timestamp_mode\":\"token_duration\""),
+    for (const auto & bad : {config(",\"subsampling_scale_mode\":\"unknown\""),
+                            config(",\"subsampling_scale_mode\":1"),
+                            config(",\"subsampling_scale_mode\":\"config\",\"scale_input\":\"false\""),
+                            config("", ",\"word_timestamp_mode\":\"token_duration\""),
                             config("", ",\"word_timestamp_mode\":\"rounded\""),
                             config("", ",\"audiocpp_punctuation_token_ids\":[3]"),
                             config("", ",\"audiocpp_punctuation_token_ids\":[0.5]"),
