@@ -63,6 +63,9 @@ private:
     void flush_streaming_resampler();
     std::string request_language(
         const runtime::TaskRequest & request) const;
+    runtime::SpeechSegment input_segment(
+        runtime::SpeechSegment segment) const;
+    std::vector<runtime::SpeechSegment> input_segments() const;
 
     runtime::TaskSpec task_;
     std::shared_ptr<const KrokoASRAssets> assets_;
@@ -89,6 +92,9 @@ private:
     size_t streaming_peak_source_values_ = 0;
     int streaming_source_sample_rate_ = 0;
     int streaming_source_channels_ = 0;
+    // The rate of the audio the caller passed. Decoding runs on 16 kHz
+    // samples; reported spans are converted to samples of the input.
+    int input_sample_rate_ = 16000;
     float endpoint_rule1_silence_ = 2.4F;
     float endpoint_rule2_silence_ = 1.2F;
     float endpoint_rule3_utterance_ = 20.0F;

@@ -36,7 +36,9 @@ to flush final punctuation and tokens.
 
 Word starts come from the RNN-T encoder frame where the first token of the word
 is emitted. One encoder frame is 40 ms (`160` filterbank-hop samples times
-subsampling factor `4`). `--words-out` writes audio.cpp sample spans.
+subsampling factor `4`). `--words-out` writes audio.cpp sample spans. Word and
+endpoint segment spans count samples of the input audio at its own rate, as
+with other ASR families, although decoding runs at 16 kHz.
 
 ## Source packages and conversion
 
