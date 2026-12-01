@@ -135,6 +135,10 @@ modules::DecoderActivationCastPolicy fish_activation_cast_policy(core::BackendTy
     }
     policy.enabled = true;
     policy.type = GGML_TYPE_BF16;
+    // One ROUND_BF16 kernel per cast point instead of two cast kernels (F32 -> BF16 -> F32), which ggml can also fuse
+    // into the op before it; the values are the same. About 13 cast points a layer, so on CUDA this removes ~780 of
+    // the slow step's ~2,700 kernels and 68 of each fast step's 225.
+    policy.fused_round = backend_type == core::BackendType::Cuda || backend_type == core::BackendType::Hip;
     policy.after_input_norm = true;
     policy.after_qkv_projection = true;
     policy.after_qk_norm = true;
