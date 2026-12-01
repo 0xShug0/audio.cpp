@@ -287,9 +287,9 @@ support them while streaming refuses the option. Request options:
 
 - `chunking_strategy`: OpenAI's `{"type":"server_vad","silence_duration_ms":N}` (form field or JSON body field) ends a
   segment after N ms of silence; it becomes the model's `endpoint_silence_ms`. `threshold` 0.5 and `prefix_padding_ms`
-  are accepted (the whole stream is transcribed, there is no buffer to pad); `"auto"`, other types and settings, and
-  `chunking_strategy` without `stream=true` are refused with 400, as are values that do not read (`silence_duration_ms`
-  and `prefix_padding_ms` are non-negative integers). A model without an `endpoint_silence_ms` option refuses it with an
+  are accepted (the whole stream is transcribed, there is no buffer to pad); `"auto"`, other types and settings are
+  refused with 400, as are values that do not read (`silence_duration_ms` and `prefix_padding_ms` are non-negative
+  integers). Without `stream=true` the field is ignored, as before. A model without an `endpoint_silence_ms` option refuses it with an
   `error` event if it checks its options, and otherwise ignores it: Kroko ends phrases with `enable_endpoint` and its
   own `rule1/2/3_*` options (e.g. `rule2_min_trailing_silence_sec`) instead.
 - `options`: model request options as a JSON object (form field; in a JSON body the existing `options` object), e.g.

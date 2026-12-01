@@ -1380,10 +1380,6 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
         });
 }
 
-// chunking_strategy sets where a stream ends its segments; a single response has none.
-constexpr const char * kChunkingNeedsStream =
-    "chunking_strategy applies to streaming transcription (stream=true on /v1/audio/transcriptions/details)";
-
 HttpResponse ParallelServerState::handle_transcription(const HttpRequest & request, bool detail) {
     std::string content_type;
     if (const auto it = request.headers.find("content-type"); it != request.headers.end()) {
@@ -1426,9 +1422,6 @@ HttpResponse ParallelServerState::handle_transcription_json(const std::string & 
         }
         return run_transcription_stream(model, request, busy_timeout_ms, request_lease);
     }
-    if (detail && body.find("chunking_strategy") != nullptr) {
-        return error_response(400, kChunkingNeedsStream, "invalid_request_error");
-    }
     return run_transcription(model, request, busy_timeout_ms, detail, request_lease);
 }
 
@@ -1453,7 +1446,7 @@ HttpResponse ParallelServerState::handle_transcription_multipart(
     std::optional<int> busy_timeout_ms;
     bool stream = false;
     std::optional<std::string> detail_options;
-    std::unordered_map<std::string, std::string> chunking_options;
+    std::optional<std::string> chunking_strategy;
     for (const auto & part : parts) {
         if (part.name == "file") {
             file_part = &part;
@@ -1479,7 +1472,8 @@ HttpResponse ParallelServerState::handle_transcription_multipart(
             // Model request options as a JSON object, as on /v1/batches/transcriptions (detail streams only).
             detail_options = part.data;
         } else if (detail && part.name == "chunking_strategy") {
-            chunking_options = chunking_strategy_options(part.data);
+            // Read on details streams only; a non-streaming /details request ignores it, as it always has.
+            chunking_strategy = part.data;
         } else if (part.name == "stream") {
             if (part.data == "true" || part.data == "True" || part.data == "1") {
                 stream = true;
@@ -1534,16 +1528,15 @@ HttpResponse ParallelServerState::handle_transcription_multipart(
             body, request_base_, model.accepts_language, &file_part->data));
     if (stream && detail) {
         auto detail_request = request;
-        for (const auto & [key, value] : chunking_options) {
-            detail_request.options[key] = value;
+        if (chunking_strategy.has_value()) {
+            for (const auto & [key, value] : chunking_strategy_options(*chunking_strategy)) {
+                detail_request.options[key] = value;
+            }
         }
         return run_transcription_stream(model, detail_request, busy_timeout_ms, request_lease, /*detail=*/true);
     }
     if (stream) {
         return run_transcription_stream(model, request, busy_timeout_ms, request_lease);
-    }
-    if (!chunking_options.empty()) {
-        return error_response(400, kChunkingNeedsStream, "invalid_request_error");
     }
     return run_transcription(model, request, busy_timeout_ms, detail, request_lease);
 }
