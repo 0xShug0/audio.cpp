@@ -79,7 +79,7 @@ public:
     // cleanup and bounded eviction are owned by DiskCache. Cache I/O problems
     // are non-fatal and land in last_warning(); device sync failures are errors.
     // Legacy ovz_*.bin files are not read or deleted; the framework cache uses
-    // the packed-v2 subdirectory (112 entries, 2 GiB maximum).
+    // the packed-v2 subdirectory (224 entries, 2 GiB maximum).
     int pack_weights();
 
     // Vendor contexts + activation buffers for a canvas geometry.

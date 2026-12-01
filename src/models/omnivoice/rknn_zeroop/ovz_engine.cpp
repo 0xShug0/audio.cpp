@@ -487,9 +487,9 @@ int Engine::pack_weights() {
     std::optional<engine::io::DiskCache> cache;
     if (!I.cache_dir.empty() && !I.fp.empty()) {
         // Isolate the framework format from legacy ovz_*.bin files. Retain at
-        // most one complete 28-layer/four-projection weight set (under 2 GiB).
+        // most two complete 28-layer/four-projection weight sets (under 2 GiB).
         cache.emplace(engine::io::DiskCacheConfig{
-            std::filesystem::path(I.cache_dir) / "packed-v2", kLayers * 4, 2ULL * 1024 * 1024 * 1024});
+            std::filesystem::path(I.cache_dir) / "packed-v2", kLayers * 4 * 2, 2ULL * 1024 * 1024 * 1024});
     }
     const int Mw = 2 * kQrows;  // io.B.size is M-independent; any M queries it
     for (int s = 0; s < 4; ++s) {
