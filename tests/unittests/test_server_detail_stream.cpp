@@ -127,16 +127,40 @@ void appended_words() {
     require(details.final_events(result, "{}").size() == 1, "nothing left to send at the end");
 }
 
-// A cumulative list whose last word is already complete (the model holds back the one it is still decoding):
-// an update that repeats it unchanged sends it.
-void cumulative_repeated_last_word() {
+StreamEvent segment_event(std::vector<WordTimestamp> words, int64_t start, int64_t end) {
+    StreamEvent event = words_event(std::move(words));
+    engine::runtime::VoiceActivityEvent activity;
+    activity.kind = engine::runtime::VoiceActivityEvent::Kind::SpeechSegment;
+    activity.sample = end;
+    activity.segment = engine::runtime::SpeechSegment{{start, end}, 0.0F, ""};
+    event.voice_activity.push_back(activity);
+    return event;
+}
+
+std::string event_type(const std::string & line) {
+    return engine::io::json::require_string(engine::io::json::parse(line), "type");
+}
+
+// A closed segment ends the phrase: its open last word is sent at once, ahead of the segment event, and a later
+// change to it (Kroko stretches the end to the next word's start) goes out when a following word settles it.
+void phrase_end_releases_last_word() {
     DetailStreamEvents details(16000);
     std::vector<WordTimestamp> client;
-    apply_deltas(details.events(words_event({word("So.", 18560, 36480)})), client);
-    require(client.empty(), "a new last word waits");
-    apply_deltas(details.events(words_event({word("So.", 18560, 36480)})), client);
-    require(client.size() == 1, "the repeated last word is sent");
-    require(details.events(words_event({word("So.", 18560, 36480)})).empty(), "and only once");
+    apply_deltas(details.events(words_event({word("Some", 100, 200), word("you.", 200, 300)})), client);
+    require(client.size() == 1, "open last word held");
+    const auto lines = details.events(segment_event({word("Some", 100, 200), word("you.", 200, 320)}, 0, 320));
+    require(lines.size() == 2 && event_type(lines[0]) == "transcript.words.delta" &&
+                event_type(lines[1]) == "transcript.text.segment",
+            "the phrase's words come before its segment");
+    apply_deltas(lines, client);
+    require(client.size() == 2 && client[1].span.end_sample == 320, "the last word goes with its segment");
+    require(details.events(words_event({word("Some", 100, 200), word("you.", 200, 900)})).empty(),
+            "a released word that keeps growing is not resent while it is still the last");
+    size_t entries = apply_deltas(
+        details.events(words_event({word("Some", 100, 200), word("you.", 200, 1000), word("Again", 1000, 1100)})),
+        client);
+    require(entries == 1 && client.size() == 2 && client[1].span.end_sample == 1000,
+            "its final end goes out once a later word follows, the new word stays held");
 }
 
 // A model that reports words only with its final result keeps them in transcript.text.done only.
@@ -188,7 +212,7 @@ int main() {
         cumulative_last_word_held_back();
         settled_word_correction();
         appended_words();
-        cumulative_repeated_last_word();
+        phrase_end_releases_last_word();
         final_only_words();
         request_fields();
     } catch (const std::exception & ex) {

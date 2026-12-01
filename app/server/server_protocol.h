@@ -150,6 +150,8 @@ private:
   // The model's word list as of its latest update, and the list as the client holds it.
   std::vector<engine::runtime::WordTimestamp> model_;
   std::vector<engine::runtime::WordTimestamp> sent_;
+  // Whether the last word of model_ may still change (a cumulative update that did not say otherwise).
+  bool last_word_open_ = false;
   int64_t next_segment_ = 0;
 };
 std::string

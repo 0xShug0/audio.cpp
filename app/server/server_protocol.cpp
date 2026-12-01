@@ -1209,48 +1209,75 @@ static bool same_word(const engine::runtime::WordTimestamp &a, const engine::run
 }
 
 std::optional<std::string> DetailStreamEvents::words_delta(size_t settled) {
+  // Words the client holds past `settled` stay as they are until the model settles them again; a later change
+  // to them goes out then. Only a list that became shorter than the client's takes words back.
+  const size_t held = std::min(sent_.size(), model_.size());
+  const size_t upper = std::max(settled, held);
+  const size_t compared = std::min(settled, held);
   size_t first = 0;
-  while (first < settled && first < sent_.size() && same_word(model_[first], sent_[first])) {
+  while (first < compared && same_word(model_[first], sent_[first])) {
     ++first;
   }
-  if (first == settled && first == sent_.size()) {
+  if (first == compared) {
+    first = held;
+  }
+  if (first == upper && upper == sent_.size()) {
     return std::nullopt;
   }
   // index: where these words start in the transcript's word list. It equals the number of words sent so far,
-  // unless the model changed a word it had already settled; the client then replaces its words from index on.
+  // unless the model changed a word it had settled; the client then replaces its words from index on.
   std::ostringstream json;
   json << "{\"type\":\"transcript.words.delta\",\"index\":" << first << ",\"words\":[";
-  for (size_t i = first; i < settled; ++i) {
+  for (size_t i = first; i < upper; ++i) {
     json << (i != first ? "," : "") << "{\"word\":" << json_quote(model_[i].word) << ",";
     span_json(json, model_[i].span, sample_rate_);
     json << ",\"confidence\":" << model_[i].confidence << "}";
   }
   json << "],\"sample_rate\":" << sample_rate_ << "}";
-  sent_.assign(model_.begin(), model_.begin() + static_cast<std::ptrdiff_t>(settled));
+  sent_.resize(first);
+  sent_.insert(sent_.end(), model_.begin() + static_cast<std::ptrdiff_t>(first),
+               model_.begin() + static_cast<std::ptrdiff_t>(upper));
   return json.str();
 }
 
 std::vector<std::string> DetailStreamEvents::events(const engine::runtime::StreamEvent &event) {
+  using Kind = engine::runtime::VoiceActivityEvent::Kind;
   std::vector<std::string> out;
   if (const auto &words = event.word_timestamps; !words.empty()) {
     // Sessions either append committed words, whose spans follow the previous ones, or republish their
     // cumulative word list. The last word of that list may still grow or move while the decoder works on it,
-    // so it waits until a later word follows it or an update repeats it unchanged.
-    size_t settled = 0;
+    // so it waits until a later word follows it or the phrase it belongs to ends.
     if (!model_.empty() && words.front().span.start_sample >= model_.back().span.end_sample) {
       model_.insert(model_.end(), words.begin(), words.end());
-      settled = model_.size();
+      last_word_open_ = false;
     } else {
-      const bool repeated = model_.size() == words.size() && same_word(model_.back(), words.back());
       model_ = words;
-      settled = repeated ? model_.size() : model_.size() - 1;
+      last_word_open_ = true;
+    }
+  }
+  // A closed segment or the end of speech ends the phrase: the decoder adds nothing more to the words that
+  // start before it, so they are sent ahead of the segment event, the open last word included.
+  int64_t phrase_end = -1;
+  for (const auto &item : event.voice_activity) {
+    if (item.kind == Kind::SpeechSegment && item.segment.has_value()) {
+      phrase_end = std::max(phrase_end, item.segment->span.end_sample);
+    } else if (item.kind == Kind::SpeechEnd) {
+      phrase_end = std::max(phrase_end, item.sample);
+    }
+  }
+  if (!event.word_timestamps.empty() || phrase_end >= 0 || event.is_final) {
+    size_t settled = model_.size() - (last_word_open_ && !model_.empty() ? 1 : 0);
+    if (event.is_final) {
+      settled = model_.size();
+    }
+    while (settled < model_.size() && model_[settled].span.start_sample < phrase_end) {
+      ++settled;
     }
     if (auto json = words_delta(settled)) {
       out.push_back(std::move(*json));
     }
   }
   for (const auto &item : event.voice_activity) {
-    using Kind = engine::runtime::VoiceActivityEvent::Kind;
     std::ostringstream json;
     if (item.kind == Kind::SpeechStart || item.kind == Kind::SpeechEnd) {
       const bool start = item.kind == Kind::SpeechStart;
