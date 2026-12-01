@@ -62,6 +62,32 @@
       "requests": [
         {"id": "stream", "audio": "assets/resources/sample_16k.wav"}
       ]
+    },
+    {
+      "id": "gigaam_multilingual_v2_e2e_language",
+      "coverage": "Multilingual-v2 E2E head, word timestamps and language changes on a reused offline session.",
+      "family": "gigaam_asr",
+      "model": "GigaAM-ASR-GGUF/gigaam-multilingual-v2-rnnt-f16.gguf",
+      "task": "asr",
+      "outputs": ["text", "words"],
+      "requests": [
+        {"id": "auto", "audio": "assets/resources/sample_16k.wav", "options": {"return_timestamps": "true"}},
+        {"id": "en", "audio": "assets/resources/sample_16k.wav", "options": {"language": "en", "return_timestamps": "true"}},
+        {"id": "auto_again", "audio": "assets/resources/sample_16k.wav", "options": {"return_timestamps": "true"}}
+      ]
+    },
+    {
+      "id": "gigaam_multilingual_v2_streaming_160_raw",
+      "coverage": "Multilingual-v2 raw head, FiLM and language fusion in the 160 ms streaming encoder.",
+      "family": "gigaam_asr",
+      "model": "GigaAM-ASR-GGUF/gigaam-multilingual-v2-rnnt-f16.gguf",
+      "task": "asr",
+      "mode": "streaming",
+      "outputs": ["text", "words"],
+      "session_options": {"gigaam_asr.head": "raw", "gigaam_asr.future_context_ms": "160"},
+      "requests": [
+        {"id": "stream", "audio": "assets/resources/sample_16k.wav", "options": {"language": "en", "return_timestamps": "true"}}
+      ]
     }
   ]
 }

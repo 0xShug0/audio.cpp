@@ -1,17 +1,18 @@
 # GigaAM ASR
 
 [GigaAM v3](https://huggingface.co/ai-sage/GigaAM-v3),
-[GigaAM Multilingual](https://huggingface.co/ai-sage/GigaAM-Multilingual) and
-[GigaAM-v4](https://huggingface.co/ai-sage/GigaAM-v4)
+[GigaAM Multilingual](https://huggingface.co/ai-sage/GigaAM-Multilingual),
+[GigaAM-v4](https://huggingface.co/ai-sage/GigaAM-v4), and
+[GigaAM Multilingual-v2](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2)
 use the `gigaam_asr` family. All are released under the MIT license.
 
 | Field | Value |
 |---|---|
 | Task | `asr` |
-| Mode | `offline`; `streaming` for GigaAM-v4 |
+| Mode | `offline`; `streaming` for v4 and Multilingual-v2 RNN-T |
 | Output | Transcript text, longform segments, optional word timestamps |
 | Long-form audio | Automatic quiet-energy chunking |
-| Languages | v3: Russian; Multilingual: Russian, Kazakh, Kyrgyz, Uzbek, English; v4: Russian, English |
+| Languages | v3: Russian; Multilingual: Russian, Kazakh, Kyrgyz, Uzbek, English; v4: Russian, English; Multilingual-v2: `ru en kk ky uz be fr es ba ka hy ro tk az tg de it nl pl pt tt` |
 
 ## Variants
 
@@ -27,17 +28,23 @@ use the `gigaam_asr` family. All are released under the MIT license.
 | `ai-sage/GigaAM-Multilingual` | `large_ctc` | `gigaam-multilingual-large-ctc-f16.gguf` |
 | `ai-sage/GigaAM-v4` | `rnnt` | `gigaam-v4-rnnt-f16.gguf` (encoder F16 as stored, heads F32: `--type orig`) |
 | `ai-sage/GigaAM-v4` | `rnnt` | `gigaam-v4-rnnt-q8_0.gguf` (encoder matrices Q8_0, heads F32: `--type q8_0`) |
+| `ai-sage/GigaAM-Multilingual-v2` | `rnnt` | `gigaam-multilingual-v2-rnnt-f16.gguf` (checkpoint precision: `--type orig`) |
+| `ai-sage/GigaAM-Multilingual-v2` | `rnnt` | `gigaam-multilingual-v2-rnnt-q8_0.gguf` (`--type q8_0`) |
 
-E2E variants restore punctuation and capitalization. GigaAM-v4 uses a Zapformer
+GigaAM-v4 and Multilingual-v2 use a Zapformer
 encoder shared by two RNN-T heads in one package: `e2e` (punctuation and
 capitalization, default) and `raw` (normalized lowercase text); select one with
 `--session-option gigaam_asr.head=raw`. Both the full-context mode and streaming
-(160/320/640 ms future context, see [Streaming](#streaming)) are ported; the `ctc` revision is not.
+(160/320/640 ms future context, see [Streaming](#streaming)) are available for both RNN-T checkpoints.
 GigaAM-v4 packages are not published for the model manager yet; convert them locally as shown below,
 or download converted F16 and Q8_0 files from
 [amx-community/GigaAM-v4-GGUF](https://huggingface.co/amx-community/GigaAM-v4-GGUF). Select the checkpoint by
-passing its GGUF file directly. Language is inferred from the audio, not selected
-by a request option.
+passing its GGUF file directly.
+
+Multilingual-v2 uses the automatic language prior by default. To condition the
+encoder on a known language, pass `--language es` (or `"language": "es"` in the
+server JSON request). A hyphen-separated mix such as `ru-en` gives each
+listed language equal weight. The hint applies to the whole request or stream.
 
 ## Convert
 
@@ -51,16 +58,27 @@ python tools/gguf/gigaam_asr_convert.py models/GigaAM-v3-ctc \
 ```
 
 The converter requires PyTorch, safetensors, and `build/debug/bin/audiocpp_gguf`
-(pass another binary with `--converter`). The GigaAM-v4 path needs only NumPy and
+(pass another binary with `--converter`). Zapformer conversion needs only NumPy and
 safetensors on the Python side and does not import the checkpoint's model code:
 
 ```bash
 hf download ai-sage/GigaAM-v4 --revision rnnt \
-  --include config.json model.safetensors e2e_tokenizer.model raw_tokenizer.model \
+  config.json model.safetensors e2e_tokenizer.model raw_tokenizer.model \
   --local-dir models/GigaAM-v4-rnnt
 python tools/gguf/gigaam_asr_convert.py models/GigaAM-v4-rnnt \
   models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-f16.gguf \
   --staging-dir models/GigaAM-v4-rnnt/converted --converter build/bin/audiocpp_gguf
+```
+
+Convert Multilingual-v2 locally:
+
+```bash
+hf download ai-sage/GigaAM-Multilingual-v2 --revision c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8 \
+  config.json model.safetensors e2e_tokenizer.model raw_tokenizer.model modeling_gigaam.py \
+  --local-dir models/GigaAM-Multilingual-v2-rnnt
+python tools/gguf/gigaam_asr_convert.py models/GigaAM-Multilingual-v2-rnnt \
+  models/GigaAM-ASR-GGUF/gigaam-multilingual-v2-rnnt-f16.gguf \
+  --staging-dir models/GigaAM-Multilingual-v2-rnnt/converted --converter build/bin/audiocpp_gguf
 ```
 
 Add `--type q8_0` and use `-q8_0.gguf` for the Q8_0 package: only encoder
@@ -102,7 +120,7 @@ storage type at load time.
 
 ## Streaming
 
-GigaAM-v4 checkpoints are trained for both full context and chunked streaming. With `--mode streaming` the
+GigaAM-v4 and Multilingual-v2 checkpoints are trained for both full context and chunked streaming. With `--mode streaming` the
 session follows the checkpoint's own `GigaAMStreaming`: audio is cut into encoder chunks of
 `future_context_ms` (160, 320 or 640 ms, from `streaming.contexts` in the config; 640 by default, like
 upstream), attention sees its own chunk plus 32 encoder frames (1.28 s) of history, and the convolutions see no
@@ -111,7 +129,8 @@ one chunk plus the compute time; a smaller chunk reacts faster and is slightly l
 
 ```bash
 audiocpp_cli --task asr --family gigaam_asr --mode streaming \
-  --model models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-q8_0.gguf \
+  --model models/GigaAM-ASR-GGUF/gigaam-multilingual-v2-rnnt-f16.gguf \
+  --language es \
   --session-option gigaam_asr.future_context_ms=320 \
   --backend cpu --threads 4 --audio speech.wav --text-out transcript.txt
 ```
@@ -164,6 +183,7 @@ JSON request above to select timestamp or chunking options.
 
 | Option | Default | Meaning |
 |---|---|---|
+| `language` | `auto` | Multilingual-v2 language hint. Accepts a language code, `auto`, or a mix such as `ru-en`. |
 | `return_timestamps` | `false` | Include word start/end times; enabled automatically by CLI `--words-out`. |
 | `audio_chunk_mode` | `auto` | `auto` and `quiet_energy` split near quiet points; `fixed` uses equal-duration chunks; `vad` uses the selected VAD; `none` processes the whole recording at once. |
 | `endpoint_silence_ms` | `0` | Streaming only: end the segment after this much silence, detected by the streaming VAD in `gigaam_asr.vad_model_path`; `0` disables. |
@@ -174,16 +194,14 @@ JSON request above to select timestamp or chunking options.
 | Option | Default | Meaning |
 |---|---|---|
 | `weight_type` | `native` | Weight storage override. |
-| `gigaam_asr.head` | `e2e` | GigaAM-v4 head: `e2e` or `raw`. Single-head v3 and Multilingual packages ignore it. |
-| `gigaam_asr.future_context_ms` | `640` | GigaAM-v4 streaming sessions: encoder chunk (future context) in ms, one of the checkpoint's streaming contexts (160, 320, 640). |
+| `gigaam_asr.head` | `e2e` | Zapformer head: `e2e` or `raw`. Single-head v3 and Multilingual packages ignore it. |
+| `gigaam_asr.future_context_ms` | `640` | Zapformer streaming future context in milliseconds (160, 320, 640). |
 | `gigaam_asr.vad_model_path` | Empty | VAD model path, required for `audio_chunk_mode=vad` and for `endpoint_silence_ms` (the model must support streaming, e.g. Silero). Legacy unprefixed `vad_model_path` remains accepted. |
-
-Translation and speaker labels are not exposed by this port; live streaming is GigaAM-v4 only.
 
 ## Validation
 
 `tests/gigaam_asr/python_reference.py` runs the checkpoint's own
-`modeling_gigaam.py` (Transformers 4.57.1, PyTorch CPU, float32). For GigaAM-v4
+`modeling_gigaam.py` (Transformers 4.57.1, PyTorch CPU, float32). For Zapformer
 the snapshot directory needs `modeling_gigaam.py` next to the files above; pick
 the head with `--head e2e|raw`:
 
@@ -196,7 +214,7 @@ python tools/audiocpp_cli/run_audiocpp_cli_path_tests.py \
   --cases tests/gigaam_asr/path_cases.json --backend cpu --threads 8
 ```
 
-The path cases cover both v4 heads with repeated requests in one session.
+The path cases cover both Zapformer heads, language hints and repeated requests.
 
 Streaming was checked against `GigaAMStreaming.transcribe_partial` from the same `modeling_gigaam.py`
 (PyTorch CPU, float32) at 160, 320 and 640 ms: the F16 package gives byte-identical text for both heads on

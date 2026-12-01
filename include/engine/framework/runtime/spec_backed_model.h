@@ -37,6 +37,8 @@ struct SpecBackedVoiceModelConfig {
         const std::filesystem::path &,
         const std::unordered_map<std::string, std::string> &)> model_resources;
     std::function<PackageLoadTarget(const assets::ModelPackage &)> package_load;
+    // Refine the capabilities of a loaded checkpoint while keeping the family catalog unchanged.
+    std::function<void(const Assets &, CapabilitySet &)> refine_capabilities;
 };
 
 inline std::shared_ptr<const engine::model_spec::ModelContract> require_model_contract(std::string family) {
@@ -150,6 +152,11 @@ public:
         if (assets_ == nullptr) {
             throw std::invalid_argument(config_.family + " loaded model requires assets");
         }
+        if (config_.refine_capabilities) {
+            auto refined = std::make_shared<engine::model_spec::ModelContract>(*contract_);
+            config_.refine_capabilities(*assets_, refined->capabilities);
+            contract_ = std::move(refined);
+        }
     }
 
     const ModelMetadata & metadata() const noexcept override {
@@ -230,6 +237,9 @@ public:
         inspection.model_root = assets->resources.model_root();
         inspection.metadata = contract->metadata;
         inspection.capabilities = contract->capabilities;
+        if (config_.refine_capabilities) {
+            config_.refine_capabilities(*assets, inspection.capabilities);
+        }
         inspection.cli = contract->cli;
         inspection.discovered_configs = discover_named_assets_from_package_spec(
             request.model_path,

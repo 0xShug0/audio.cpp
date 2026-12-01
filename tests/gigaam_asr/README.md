@@ -35,3 +35,19 @@ python tests/gigaam_asr/python_reference.py --model models/GigaAM-v4-rnnt \
 
 With the F16 package on CPU both the text and the word timestamps (to the
 sample) matched this reference for both heads at 160, 320 and 640 ms.
+
+The Multilingual-v2 path cases exercise language changes in one offline
+session and the raw head in a 160 ms stream. `gigaam_asr_multilingual_v2_session_test`
+checks alias weights and verifies that `auto → en → auto` preserves the
+original text and word timestamps. It also compares the English result with
+a fresh session. Pass a GGUF path as the first argument to test a local package.
+
+To compare the raw case against
+the upstream Multilingual-v2 RNN-T snapshot:
+
+```bash
+python tests/gigaam_asr/python_reference.py --model models/GigaAM-Multilingual-v2-rnnt \
+  --audio assets/resources/sample_16k.wav --backend cpu --threads 4 --repeat 0 \
+  --head raw --language en --future-context-ms 160 --packet-ms 20 --word-timestamps \
+  --out-dir build/logs/gigaam_asr/multilingual-v2-stream-160 --log
+```

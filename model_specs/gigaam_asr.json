@@ -2,7 +2,7 @@
   "schema_version": 1,
   "family": "gigaam_asr",
   "display_name": "GigaAM ASR",
-  "description": "GigaAM v3 and Multilingual Conformer, and GigaAM-v4 Zapformer speech recognition with CTC or RNN-T decoding.",
+  "description": "GigaAM v3 and Multilingual Conformer; GigaAM-v4 and Multilingual-v2 Zapformer speech recognition.",
   "category": "asr",
   "status": "supported",
   "tasks": [
@@ -14,10 +14,26 @@
   ],
   "languages": [
     "ru",
+    "en",
     "kk",
     "ky",
     "uz",
-    "en"
+    "be",
+    "fr",
+    "es",
+    "ba",
+    "ka",
+    "hy",
+    "ro",
+    "tk",
+    "az",
+    "tg",
+    "de",
+    "it",
+    "nl",
+    "pl",
+    "pt",
+    "tt"
   ],
   "capabilities": {
     "asr": [
@@ -29,6 +45,12 @@
   "dependencies": [],
   "options": {
     "request": [
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Multilingual-v2 language hint: auto, a language code, or a hyphen-separated mix such as ru-en.",
+        "required": false
+      },
       {
         "name": "return_timestamps",
         "type": "bool",
@@ -53,7 +75,7 @@
       {
         "name": "endpoint_silence_ms",
         "type": "int",
-        "description": "GigaAM-v4 streaming: end the segment after this much silence, as detected by the streaming VAD in gigaam_asr.vad_model_path, and decode the rest of the chunk at once; the next speech starts a fresh stream. 0 disables.",
+        "description": "Zapformer streaming: end the segment after this much silence, as detected by the streaming VAD in gigaam_asr.vad_model_path, and decode the rest of the chunk at once; the next speech starts a fresh stream. 0 disables.",
         "required": false,
         "min": 0,
         "max": 10000,
@@ -80,7 +102,7 @@
       {
         "name": "head",
         "type": "enum",
-        "description": "GigaAM-v4 dual-head checkpoints: e2e (punctuation and capitalization) or raw (normalized lowercase text). Ignored by single-head v3 and Multilingual checkpoints.",
+        "description": "Zapformer dual-head checkpoints: e2e (punctuation and capitalization) or raw (normalized lowercase text). Ignored by single-head v3 and Multilingual checkpoints.",
         "values": [
           "e2e",
           "raw"
@@ -91,7 +113,7 @@
       {
         "name": "future_context_ms",
         "type": "int",
-        "description": "GigaAM-v4 streaming sessions: future context per encoder chunk in milliseconds, one of the checkpoint's streaming contexts (160, 320 or 640 for GigaAM-v4). Lower is faster to react, higher is more accurate.",
+        "description": "Zapformer streaming sessions: future context per encoder chunk in milliseconds (160, 320 or 640). Lower values react faster.",
         "required": false,
         "min": 40,
         "max": 10000,

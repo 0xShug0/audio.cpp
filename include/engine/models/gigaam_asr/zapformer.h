@@ -9,8 +9,7 @@
 
 namespace engine::models::gigaam_asr {
 
-// GigaAM-v4 ZapformerEncoder, full-context (offline) path. Mirrors
-// modeling_gigaam.ZapformerEncoder.forward with chunk_size = -1.
+// Shared by the GigaAM-v4 and Multilingual-v2 checkpoints.
 struct ZapformerStackConfig {
     int64_t dim = 0;
     int64_t layers = 0;
@@ -28,6 +27,10 @@ struct ZapformerConfig {
     int64_t embed_dim = 768;
     std::vector<ZapformerStackConfig> stacks;
     float rope_theta = 10000.0f;
+    bool shifted_swish = false;
+    int64_t language_dim = 0;
+    int64_t film_every = 0;
+    int64_t fusion_hidden = 0;
     int64_t max_downsampling() const;
     int64_t frontend_bins() const;  // mel bins after two stride-2 convolutions
 };
@@ -38,6 +41,7 @@ struct ZapformerLayerWeights {
     modules::LinearWeights qk, vg, attention_out;
     modules::LinearWeights conv_in, conv_out;
     modules::DepthwiseConv1dWeights depthwise;
+    std::optional<modules::LinearWeights> film;
     core::TensorValue mean_weights;
     bool has_conv = false;
 };
@@ -54,6 +58,7 @@ struct ZapformerWeights {
     modules::Conv2dWeights conv1, conv2, conv3;
     modules::Conv2dWeights convnext_depthwise, convnext_pointwise1, convnext_pointwise2;
     modules::LinearWeights out;
+    modules::LinearWeights language_fusion_in, language_fusion_out;
     std::vector<ZapformerStackWeights> stacks;
     float out_scale = 1.0f;
     float out_eps = 0.1f;
@@ -63,6 +68,7 @@ struct ZapformerInputs {
     core::TensorValue features;   // [1, mel_bins, mel_frames]
     core::TensorValue positions;  // I32 [padded encoder frames]
     core::TensorValue valid;      // F32 [1, padded encoder frames, 1]: 1 for real frames, 0 for the even padding
+    core::TensorValue language;   // F32 [language_dim], when the checkpoint has language conditioning
 };
 
 // Number of encoder frames before / after the even padding.
@@ -102,6 +108,7 @@ struct ZapformerStreamGraph {
     core::TensorValue features;           // F32 [1, 1, 4 * chunk, mels], time-major, zero past the valid frames
     core::TensorValue frontend_valid[3];  // F32 [1, 1, T, 1] for T = 4 * chunk, 2 * chunk, chunk
     core::TensorValue valid;              // F32 [1, chunk, 1]
+    core::TensorValue language;
     std::vector<ZapformerStreamStackInputs> stacks;
     std::vector<core::TensorValue> caches;  // persistent state, zeroed by reset
     std::vector<ggml_tensor *> updates;     // cache rewrites; the caller adds them to the graph after the output
