@@ -1,9 +1,10 @@
 #include "engine/framework/modules/optimizations/conv1d_direct.h"
 
+#include "engine/framework/core/module.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -20,38 +21,22 @@ namespace {
 constexpr int64_t kTile = 48;   // output samples of one tile: 3 AVX-512 vectors, 6 AVX2 vectors
 constexpr int64_t kLanes = 16;  // lanes of one packed transposed-weight row
 
-enum class Isa { Off, Scalar, Avx2, Avx512 };
-
-Isa detect() {
-    const char * env = std::getenv("ENGINE_CONV1D_DIRECT");
-    const std::string mode = env == nullptr ? "" : env;
-    if (mode == "0" || mode == "off") {
-        return Isa::Off;
-    }
-    if (mode == "scalar") {
-        return Isa::Scalar;
-    }
+bool has_avx2() {
 #ifdef ENGINE_CONV1D_DIRECT_X86
     __builtin_cpu_init();
-    const bool avx2 = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
-    const bool avx512 = __builtin_cpu_supports("avx512f");
-    if (mode == "avx2") {
-        return avx2 ? Isa::Avx2 : Isa::Scalar;
-    }
-    if (avx512) {
-        return Isa::Avx512;
-    }
-    if (avx2) {
-        return Isa::Avx2;
-    }
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#else
+    return false;
 #endif
-    // No vector kernel for this CPU: im2col + GEMM is faster than the scalar loop.
-    return Isa::Off;
 }
 
-Isa current() {
-    static const Isa isa = detect();
-    return isa;
+bool has_avx512() {
+#ifdef ENGINE_CONV1D_DIRECT_X86
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx512f");
+#else
+    return false;
+#endif
 }
 
 // A 64-byte aligned per-thread scratch buffer for the gathered input of a tile. Over-allocated and aligned by
@@ -493,7 +478,7 @@ void compute(ggml_tensor * dst, int ith, int nth, void * userdata) {
     if (first >= last) {
         return;
     }
-    const Isa isa = current() == Isa::Off ? Isa::Scalar : current();
+    const Isa isa = p.isa;
     const int64_t width = chunk * kTile + o.span;
     const int64_t ld = (width + 15) / 16 * 16;
     const int64_t tmp_size = lanes ? width / p.stride + 48 : 0;
@@ -665,12 +650,12 @@ __attribute__((target("avx2,fma"))) void gate_row_avx2(const float * a, const fl
 
 #endif
 
-void compute_gate(ggml_tensor * dst, int ith, int nth, void *) {
+void compute_gate(ggml_tensor * dst, int ith, int nth, void * userdata) {
     const ggml_tensor * x = dst->src[0];
     const float * cond = dst->src[1] == x ? nullptr : static_cast<const float *>(dst->src[1]->data);
     const int64_t T = dst->ne[0];
     const int64_t C = dst->ne[1];
-    const Isa isa = current();
+    const Isa isa = *static_cast<const Isa *>(userdata);
     for (int64_t c = ith; c < C; c += nth) {
         const auto * a = reinterpret_cast<const float *>(static_cast<const char *>(x->data) + c * x->nb[1]);
         const auto * b = reinterpret_cast<const float *>(static_cast<const char *>(x->data) + (c + C) * x->nb[1]);
@@ -694,7 +679,12 @@ void compute_gate(ggml_tensor * dst, int ith, int nth, void *) {
 
 }  // namespace
 
-ggml_tensor * gate_tanh_sigmoid(ggml_context * ctx, ggml_tensor * x, ggml_tensor * cond) {
+ggml_tensor * gate_tanh_sigmoid(ggml_context * ctx, ggml_tensor * x, ggml_tensor * cond, Isa isa) {
+    // the op data: a pointer to a constant that outlives every graph
+    static constexpr Isa kIsas[] = {Isa::Off, Isa::Scalar, Isa::Avx2, Isa::Avx512};
+    if (isa == Isa::Off) {
+        throw std::runtime_error("conv1d_direct: gate called with the direct path off");
+    }
     if (x->type != GGML_TYPE_F32 || x->nb[0] != sizeof(float) || x->ne[1] % 2 != 0 || x->ne[2] * x->ne[3] != 1) {
         throw std::runtime_error("conv1d_direct: gate input must be F32 [T, 2C] with contiguous rows");
     }
@@ -703,15 +693,67 @@ ggml_tensor * gate_tanh_sigmoid(ggml_context * ctx, ggml_tensor * x, ggml_tensor
     }
     ggml_tensor * args[] = {x, cond != nullptr ? cond : x};
     return ggml_custom_4d(ctx, GGML_TYPE_F32, x->ne[0], x->ne[1] / 2, 1, 1, args, 2, compute_gate, GGML_N_TASKS_MAX,
-                          nullptr);
+                          const_cast<Isa *>(&kIsas[static_cast<int>(isa)]));
 }
 
-bool enabled() {
-    return current() != Isa::Off;
+Policy parse_policy(std::string_view value) {
+    if (value == "auto") {
+        return Policy::Auto;
+    }
+    if (value == "off") {
+        return Policy::Off;
+    }
+    if (value == "scalar") {
+        return Policy::Scalar;
+    }
+    if (value == "avx2") {
+        return Policy::Avx2;
+    }
+    if (value == "avx512") {
+        return Policy::Avx512;
+    }
+    throw std::invalid_argument("conv1d_direct: unknown policy '" + std::string(value) +
+                                "' (auto, off, scalar, avx2, avx512)");
 }
 
-const char * isa() {
-    switch (current()) {
+bool cpu_supports(Isa isa) {
+    switch (isa) {
+    case Isa::Avx512:
+        return has_avx512();
+    case Isa::Avx2:
+        return has_avx2();
+    default:
+        return true;
+    }
+}
+
+Isa select(Policy policy, core::BackendType backend) {
+    const bool cpu = backend == core::BackendType::Cpu;
+    switch (policy) {
+    case Policy::Off:
+        return Isa::Off;
+    case Policy::Auto:
+        // No vector kernel for this CPU: im2col + GEMM is faster than the scalar loop.
+        if (!cpu) {
+            return Isa::Off;
+        }
+        return has_avx512() ? Isa::Avx512 : has_avx2() ? Isa::Avx2 : Isa::Off;
+    default:
+        break;
+    }
+    const Isa isa = policy == Policy::Avx512 ? Isa::Avx512 : policy == Policy::Avx2 ? Isa::Avx2 : Isa::Scalar;
+    if (!cpu) {
+        throw std::invalid_argument(std::string("conv1d_direct: ") + isa_name(isa) +
+                                    " is a CPU kernel; the session does not run on the CPU backend (use auto or off)");
+    }
+    if (!cpu_supports(isa)) {
+        throw std::invalid_argument(std::string("conv1d_direct: this CPU or build has no ") + isa_name(isa) + " kernel");
+    }
+    return isa;
+}
+
+const char * isa_name(Isa isa) {
+    switch (isa) {
     case Isa::Avx512:
         return "avx512";
     case Isa::Avx2:
@@ -768,6 +810,9 @@ std::vector<float> pack_transposed_weight(const float * weight, int64_t in_chann
 ggml_tensor * conv(ggml_context * ctx, ggml_tensor * x, ggml_tensor * state, ggml_tensor * packed_weight,
                    ggml_tensor * bias, ggml_tensor * residual, const Params * params) {
     const Params & p = *params;
+    if (p.isa == Isa::Off) {
+        throw std::runtime_error("conv1d_direct: called with the direct path off (Params::isa)");
+    }
     if (x->type != GGML_TYPE_F32 || packed_weight->type != GGML_TYPE_F32 || x->ne[1] != p.in_channels ||
         x->nb[0] != sizeof(float) || (x->ne[2] * x->ne[3]) != 1) {
         throw std::runtime_error("conv1d_direct: x must be F32 [T, IC] with contiguous rows");
@@ -780,7 +825,7 @@ ggml_tensor * conv(ggml_context * ctx, ggml_tensor * x, ggml_tensor * state, ggm
     int64_t weights = 0;
     const int64_t groups = (p.out_channels + kGroup - 1) / kGroup;
     if (p.transposed) {
-        if (p.stride <= 0 || kLanes % p.stride != 0 || (current() == Isa::Avx2 && 8 % p.stride != 0)) {
+        if (p.stride <= 0 || kLanes % p.stride != 0 || (p.isa == Isa::Avx2 && 8 % p.stride != 0)) {
             throw std::runtime_error("conv1d_direct: unsupported transposed stride");
         }
         const int64_t full = (S + x->ne[0] + p.pad_right - 1) * p.stride + p.kernel;

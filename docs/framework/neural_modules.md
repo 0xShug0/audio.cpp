@@ -78,9 +78,13 @@ tiles of 8 output channels × 48 samples, a streaming left state, zero padding a
 tile, bias, a post-activation and a residual add fused into the store, ConvTranspose1d in polyphase form, weights packed
 at load. On such shapes `ggml_conv_1d` is dominated by the im2col and pad copies and by ggml-cpu's per-element
 `ggml_vec_dot_f32` fallback, taken when `IC × kernel` is not a multiple of 16 (8 with AVX2) or the output length not a
-multiple of 4. A model opts in by calling it; `conv1d_direct::enabled()` is true on x86-64 with AVX2+FMA or AVX-512F
-(checked at run time) unless `ENGINE_CONV1D_DIRECT=0`, and the model keeps its `ggml_conv_1d` graph otherwise.
-`conv1d_direct_test` compares it with that graph.
+multiple of 4. It is a ggml-cpu custom op, so a model chooses it per session: it declares a session option in its model
+spec (`gigaedge_tts.conv1d_direct`: `auto|off|scalar|avx2|avx512`), parses it with `conv1d_direct::parse_policy` and
+resolves it against the session's backend with `conv1d_direct::select(policy, backend_type)`. `auto` gives AVX-512F or
+AVX2+FMA (checked at run time) on a CPU session and `Isa::Off` on every other backend or CPU, where the model keeps its
+`ggml_conv_1d` graph; a forced kernel on a non-CPU session, or one the CPU lacks, throws. The resolved kernel goes into
+every `Params::isa` and `gate_tanh_sigmoid` call. `conv1d_direct_test` compares each supported kernel with the ggml
+graph and checks the selection.
 
 Backend-specific lowerings must be explicit supported choices. `ModuleBuildContext::elide_identity_reshapes` is opt-in because changing views can enable fusion and alter rounding. Weight dtype, accumulation precision and activation dtype are separate controls. A module's availability does not prove every dtype/layout works on every backend.
 

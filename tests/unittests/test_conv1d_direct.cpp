@@ -1,8 +1,9 @@
 // conv1d_direct against the ggml path it replaces (concat + leaky + pad_ext + ggml_conv_1d / ggml_conv_transpose_1d +
-// bias + leaky + residual) on random data, for the shapes of the GigaEdge TTS decoder and flow and some odd ones.
-// ENGINE_CONV1D_DIRECT=avx2|scalar runs the narrower kernels.
+// bias + leaky + residual) on random data, for the shapes of the GigaEdge TTS decoder and flow and some odd ones, with
+// every kernel this CPU supports; and the kernel selection: the op only on CPU sessions.
 #include "test_assert.h"
 
+#include "engine/framework/core/module.h"
 #include "engine/framework/modules/optimizations/conv1d_direct.h"
 
 #include "ggml.h"
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <memory>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 namespace cd = engine::modules::conv1d_direct;
@@ -43,7 +45,7 @@ ggml_tensor * tensor_with(ggml_context * ctx, const std::vector<float> & v, int6
     return t;
 }
 
-bool run(const Case & c, int threads, std::mt19937 & rng) {
+bool run(const Case & c, cd::Isa isa, int threads, std::mt19937 & rng) {
     const bool transposed = c.stride > 0;
     std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init({512ULL * 1024 * 1024, nullptr, false}), ggml_free);
     auto * g = ctx.get();
@@ -100,6 +102,7 @@ bool run(const Case & c, int threads, std::mt19937 & rng) {
     p.pad_right = c.pad_right;
     p.pre_slope = c.pre;
     p.post_slope = c.post;
+    p.isa = isa;
     std::vector<float> packed;
     if (transposed) {
         p.transposed = true;
@@ -131,8 +134,8 @@ bool run(const Case & c, int threads, std::mt19937 & rng) {
     }
     const double rel = std::sqrt(num / std::max(den, 1e-30));
     const bool ok = rel < 1e-5 && max_d < 1e-4 * std::max(1.0, max_r);
-    std::printf("%s %s ic=%lld oc=%lld k=%lld d/s=%lld t=%lld s=%lld T_out=%lld threads=%d: max|d| %.2e rel L2 %.2e\n",
-                ok ? "ok  " : "FAIL", transposed ? "convT" : "conv ", static_cast<long long>(c.ic),
+    std::printf("%s %-6s %s ic=%lld oc=%lld k=%lld d/s=%lld t=%lld s=%lld T_out=%lld threads=%d: max|d| %.2e rel L2 %.2e\n",
+                ok ? "ok  " : "FAIL", cd::isa_name(isa), transposed ? "convT" : "conv ", static_cast<long long>(c.ic),
                 static_cast<long long>(c.oc), static_cast<long long>(c.k),
                 static_cast<long long>(transposed ? c.stride : c.d), static_cast<long long>(c.t),
                 static_cast<long long>(c.s), static_cast<long long>(T_out), threads, max_d, rel);
@@ -140,7 +143,7 @@ bool run(const Case & c, int threads, std::mt19937 & rng) {
 }
 
 // The WaveNet gate against ggml add + tanh + sigmoid + mul.
-bool run_gate(int64_t T, int64_t C, bool with_cond, int threads, std::mt19937 & rng) {
+bool run_gate(cd::Isa isa, int64_t T, int64_t C, bool with_cond, int threads, std::mt19937 & rng) {
     std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init({64ULL * 1024 * 1024, nullptr, false}), ggml_free);
     auto * g = ctx.get();
     auto * x = tensor_with(g, random_values(rng, static_cast<size_t>(T * 2 * C), 3.0F), T, 2 * C);
@@ -149,7 +152,7 @@ bool run_gate(int64_t T, int64_t C, bool with_cond, int threads, std::mt19937 & 
     auto * t = ggml_tanh(g, ggml_view_2d(g, y, T, C, y->nb[1], 0));
     auto * s = ggml_sigmoid(g, ggml_view_2d(g, y, T, C, y->nb[1], static_cast<size_t>(C) * y->nb[1]));
     auto * ref = ggml_mul(g, t, s);
-    auto * out = cd::gate_tanh_sigmoid(g, x, cond);
+    auto * out = cd::gate_tanh_sigmoid(g, x, cond, isa);
     auto * graph = ggml_new_graph_custom(g, 256, false);
     ggml_build_forward_expand(graph, ref);
     ggml_build_forward_expand(graph, out);
@@ -161,19 +164,63 @@ bool run_gate(int64_t T, int64_t C, bool with_cond, int threads, std::mt19937 & 
         max_d = std::max(max_d, std::fabs(static_cast<double>(a[i]) - b[i]));
     }
     const bool ok = max_d < 2e-7;
-    std::printf("%s gate  T=%lld C=%lld cond=%d threads=%d: max|d| %.2e\n", ok ? "ok  " : "FAIL",
-                static_cast<long long>(T), static_cast<long long>(C), with_cond ? 1 : 0, threads, max_d);
+    std::printf("%s %-6s gate  T=%lld C=%lld cond=%d threads=%d: max|d| %.2e\n", ok ? "ok  " : "FAIL",
+                cd::isa_name(isa), static_cast<long long>(T), static_cast<long long>(C), with_cond ? 1 : 0, threads, max_d);
     return ok;
+}
+
+bool throws(cd::Policy policy, engine::core::BackendType backend) {
+    try {
+        cd::select(policy, backend);
+    } catch (const std::invalid_argument &) {
+        return true;
+    }
+    return false;
+}
+
+// The op is a ggml-cpu custom op: auto never selects it off the CPU backend, a forced kernel there is an error.
+void check_selection() {
+    using engine::core::BackendType;
+    using cd::Isa;
+    using cd::Policy;
+    engine::test::require(cd::parse_policy("auto") == Policy::Auto && cd::parse_policy("off") == Policy::Off &&
+                              cd::parse_policy("scalar") == Policy::Scalar && cd::parse_policy("avx2") == Policy::Avx2 &&
+                              cd::parse_policy("avx512") == Policy::Avx512,
+                          "parse_policy");
+    bool bad_value = false;
+    try {
+        cd::parse_policy("1");
+    } catch (const std::invalid_argument &) {
+        bad_value = true;
+    }
+    engine::test::require(bad_value, "parse_policy rejects unknown values");
+    const Isa best = cd::cpu_supports(Isa::Avx512) ? Isa::Avx512 : cpu_supports(Isa::Avx2) ? Isa::Avx2 : Isa::Off;
+    engine::test::require(cd::select(Policy::Auto, BackendType::Cpu) == best, "auto on CPU: the widest kernel");
+    engine::test::require(cd::select(Policy::Off, BackendType::Cpu) == Isa::Off, "off on CPU");
+    engine::test::require(cd::select(Policy::Scalar, BackendType::Cpu) == Isa::Scalar, "scalar on CPU");
+    for (const auto policy : {Policy::Avx2, Policy::Avx512}) {
+        const Isa isa = policy == Policy::Avx2 ? Isa::Avx2 : Isa::Avx512;
+        if (cd::cpu_supports(isa)) {
+            engine::test::require(cd::select(policy, BackendType::Cpu) == isa, "a supported kernel on CPU");
+        } else {
+            engine::test::require(throws(policy, BackendType::Cpu), "a kernel the CPU lacks is rejected");
+        }
+    }
+    for (const auto backend : {BackendType::Cuda, BackendType::Hip, BackendType::Vulkan, BackendType::Metal,
+                               BackendType::WebGPU, BackendType::Sycl}) {
+        engine::test::require(cd::select(Policy::Auto, backend) == Isa::Off, "auto off the CPU backend is off");
+        engine::test::require(cd::select(Policy::Off, backend) == Isa::Off, "off off the CPU backend");
+        for (const auto policy : {Policy::Scalar, Policy::Avx2, Policy::Avx512}) {
+            engine::test::require(throws(policy, backend), "a forced kernel off the CPU backend is rejected");
+        }
+    }
+    std::printf("selection ok (auto on this CPU: %s)\n", cd::isa_name(best));
 }
 
 }  // namespace
 
 int main() {
-    std::printf("conv1d_direct isa: %s\n", cd::isa());
-    if (!cd::enabled()) {
-        std::printf("direct convolution is off on this CPU / by the environment: nothing to test\n");
-        return 0;
-    }
+    check_selection();
     std::mt19937 rng(1234);
     const std::vector<Case> cases = {
         // GigaEdge decoder resblocks: [state | x | zeros], leaky before and after, residual on convs2
@@ -203,14 +250,20 @@ int main() {
         {6, 11, 3, 1, 20, 2, 0, 1, 1.0F, 1.0F, false, false, 2, 1, 40},
     };
     bool ok = true;
-    for (const auto & c : cases) {
-        for (const int threads : {1, 4}) {
-            ok = run(c, threads, rng) && ok;
+    for (const auto isa : {cd::Isa::Avx512, cd::Isa::Avx2, cd::Isa::Scalar}) {
+        if (!cd::cpu_supports(isa)) {
+            std::printf("%s: not on this CPU, skipped\n", cd::isa_name(isa));
+            continue;
         }
-    }
-    for (const int threads : {1, 4}) {
-        ok = run_gate(44, 192, true, threads, rng) && ok;
-        ok = run_gate(37, 5, false, threads, rng) && ok;
+        for (const auto & c : cases) {
+            for (const int threads : {1, 4}) {
+                ok = run(c, isa, threads, rng) && ok;
+            }
+        }
+        for (const int threads : {1, 4}) {
+            ok = run_gate(isa, 44, 192, true, threads, rng) && ok;
+            ok = run_gate(isa, 37, 5, false, threads, rng) && ok;
+        }
     }
     engine::test::require(ok, "conv1d_direct differs from the ggml path");
     std::printf("all ok\n");

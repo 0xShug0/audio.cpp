@@ -10,24 +10,45 @@
 // left state, the zero padding and the input activation, so pad, concat and the pre-activation need no graph nodes;
 // bias, a post-activation and a residual add are applied when the tile is stored.
 //
-// Opt-out: ENGINE_CONV1D_DIRECT=0 (any model falls back to its ggml_conv_1d path). ENGINE_CONV1D_DIRECT=avx2|scalar
-// forces a narrower kernel (for tests). Enabled by default on x86-64 with AVX2+FMA or AVX-512F.
+// The op runs only on the ggml CPU backend and is chosen per session: a model resolves the policy of its session
+// (usually a session option declared in its model spec) with select(policy, backend type) and puts the resulting kernel
+// into every Params and gate call. On any other backend `auto` resolves to Isa::Off and the model keeps its
+// ggml_conv_1d graph; a forced kernel on a non-CPU backend, or one the CPU lacks, is an error. `auto` picks AVX-512F or
+// AVX2+FMA on x86-64 (checked at run time) and Isa::Off elsewhere, where im2col + GEMM beats the scalar loop.
 
 #include <ggml.h>
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
+
+namespace engine::core {
+enum class BackendType;
+}
 
 namespace engine::modules::conv1d_direct {
 
 // Output channels per packed weight group.
 constexpr int64_t kGroup = 8;
 
-// True when the CPU has a kernel for the direct path and ENGINE_CONV1D_DIRECT is not 0.
-bool enabled();
+// The kernel an op runs with. Off: the model keeps its ggml graph and does not call the op.
+enum class Isa { Off, Scalar, Avx2, Avx512 };
 
-// The kernel in use: "avx512", "avx2", "scalar" or "off".
-const char * isa();
+// What a model asks for: Auto (the widest kernel of this CPU on a CPU session, otherwise off), Off, or one kernel.
+enum class Policy { Auto, Off, Scalar, Avx2, Avx512 };
+
+// "auto", "off", "scalar", "avx2", "avx512"; throws std::invalid_argument otherwise.
+Policy parse_policy(std::string_view value);
+
+// True when this build and this CPU can run `isa` (Off and Scalar always).
+bool cpu_supports(Isa isa);
+
+// The kernel for a session whose graphs run on `backend`: Auto gives the widest supported kernel on the CPU backend and
+// Off on any other backend; a forced kernel throws std::invalid_argument on a non-CPU backend or when the CPU lacks it.
+Isa select(Policy policy, core::BackendType backend);
+
+// "avx512", "avx2", "scalar" or "off".
+const char * isa_name(Isa isa);
 
 // Conv1d weight [OC][IC][K] (PyTorch order; the ggml kernel ne = {K, IC, OC}) -> [ceil(OC/8)][IC][K][8], zero-padded.
 std::vector<float> pack_weight(const float * weight, int64_t out_channels, int64_t in_channels, int64_t kernel);
@@ -54,6 +75,8 @@ struct Params {
     int64_t stride = 1;
     int64_t out_begin = 0;
     int64_t out_length = 0;
+    // The kernel from select(); Isa::Off is rejected by conv().
+    Isa isa = Isa::Off;
 };
 
 // Conv1d (stride 1): y [T_out, OC] = post(conv(pad(concat(state, pre(x)))) + bias) + residual,
@@ -69,6 +92,7 @@ ggml_tensor * conv(ggml_context * ctx, ggml_tensor * x, ggml_tensor * state, ggm
 // contiguous rows and cond [2C] (contiguous, any shape) or null. One op instead of add + tanh + sigmoid + mul, with
 // vectorized exp (max error ~1.5 ulp, ported from ggml); tanh = (1 - e) / (1 + e), e = exp(-2|x|): absolute error
 // below 1e-7.
-ggml_tensor * gate_tanh_sigmoid(ggml_context * ctx, ggml_tensor * x, ggml_tensor * cond);
+// `isa` is the kernel from select() (not Off).
+ggml_tensor * gate_tanh_sigmoid(ggml_context * ctx, ggml_tensor * x, ggml_tensor * cond, Isa isa);
 
 }  // namespace engine::modules::conv1d_direct

@@ -282,8 +282,10 @@ struct GigaEdgeAcoustic::State {
     std::shared_ptr<core::BackendWeightStore> store;
     std::unordered_map<std::string, ggml_tensor *> weights;
 
-    // The flow and decoder convolutions packed for conv1d_direct (empty when ENGINE_CONV1D_DIRECT=0 or no AVX2):
-    // the convolutions skip im2col, the pads and the concatenations of their streaming states.
+    // The conv1d_direct kernel of this session (Off: the ggml_conv_1d graphs) and the flow and decoder convolutions
+    // packed for it (empty when off): the convolutions skip im2col, the pads and the concatenations of their streaming
+    // states.
+    modules::conv1d_direct::Isa direct_isa = modules::conv1d_direct::Isa::Off;
     struct PackedConv {
         ggml_tensor * weight = nullptr;
         int64_t out_channels = 0;
@@ -395,6 +397,7 @@ struct GigaEdgeAcoustic::State {
         p.pad_right = pad_right;
         p.pre_slope = pre_slope;
         p.post_slope = post_slope;
+        p.isa = direct_isa;
         conv_params.push_back(p);
         return modules::conv1d_direct::conv(g, x, state, pc.weight, bias ? w(prefix + ".bias") : nullptr, residual,
                                             &conv_params.back());
@@ -416,6 +419,7 @@ struct GigaEdgeAcoustic::State {
         p.out_begin = out_begin;
         p.out_length = out_length;
         p.pre_slope = pre_slope;
+        p.isa = direct_isa;
         conv_params.push_back(p);
         return modules::conv1d_direct::conv(g, x, state, pc.weight, w(prefix + ".bias"), nullptr, &conv_params.back());
     }
@@ -744,7 +748,8 @@ struct GigaEdgeAcoustic::State {
                 if (direct(in_layer)) {
                     acts = modules::conv1d_direct::gate_tanh_sigmoid(
                         g, y, ggml_view_1d(g, cond, 2 * kChannels,
-                                           static_cast<size_t>(layer) * 2 * kChannels * cond->nb[1]));
+                                           static_cast<size_t>(layer) * 2 * kChannels * cond->nb[1]),
+                        direct_isa);
                 } else {
                     y = ggml_add(g, y, ggml_view_2d(g, cond, 1, 2 * kChannels, cond->nb[1],
                                                      static_cast<size_t>(layer) * 2 * kChannels * cond->nb[1]));
@@ -916,7 +921,8 @@ struct GigaEdgeAcoustic::State {
     }
 };
 
-GigaEdgeAcoustic::GigaEdgeAcoustic(std::shared_ptr<const GigaEdgeTtsAssets> assets, core::BackendConfig backend)
+GigaEdgeAcoustic::GigaEdgeAcoustic(std::shared_ptr<const GigaEdgeTtsAssets> assets, core::BackendConfig backend,
+                                   modules::conv1d_direct::Policy conv1d_direct)
     : state_(std::make_unique<State>()) {
     auto & s = *state_;
     s.assets = std::move(assets);
@@ -927,8 +933,15 @@ GigaEdgeAcoustic::GigaEdgeAcoustic(std::shared_ptr<const GigaEdgeTtsAssets> asse
     const auto & source = *s.assets->weights;
     s.store = std::make_shared<core::BackendWeightStore>(s.backend, s.backend_type, "gigaedge_tts.weights",
                                                          kWeightArenaBytes);
-    // The convolutions of the flow and the decoder for conv1d_direct: packed instead of loaded as they are.
-    const bool use_direct = modules::conv1d_direct::enabled();
+    // The convolutions of the flow and the decoder for conv1d_direct: packed instead of loaded as they are. The op is a
+    // ggml-cpu custom op, so other backends keep the ggml graphs.
+    try {
+        s.direct_isa = modules::conv1d_direct::select(conv1d_direct, s.backend_type);
+    } catch (const std::invalid_argument & e) {
+        throw std::runtime_error(std::string("GigaEdge TTS gigaedge_tts.conv1d_direct (backend ") +
+                                 ggml_backend_name(s.backend) + "): " + e.what());
+    }
+    const bool use_direct = s.direct_isa != modules::conv1d_direct::Isa::Off;
     auto packable = [](const std::string & name) {
         const auto ends_with = [&](const char * tail) {
             const std::string t(tail);

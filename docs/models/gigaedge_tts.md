@@ -80,6 +80,7 @@ pauses between sentences.
 | `sentence_pause_ms` | request | 500 | silence after a sentence |
 | `homographs` | session | `model` | `rules`: the rules and the prevailing readings only |
 | `text_data_path` | session | none | the directory with `yo.dict` and `morph.dict` (see above) |
+| `conv1d_direct` | session | `auto` | `off`, `scalar`, `avx2`, `avx512`: the convolution kernels (see "What is fast now") |
 
 The output is 24 kHz mono.
 
@@ -151,10 +152,11 @@ The upsampling ConvTranspose1d runs in polyphase form without zero-stuffing. Wei
 gate of the flow (add, tanh, sigmoid, mul) is one node with ggml's vectorized `expf`. The result does not depend on the
 number of threads.
 
-It is on by default on x86-64 with AVX2+FMA or AVX-512F (checked at run time); elsewhere the model keeps its
-`ggml_conv_1d` graphs. `ENGINE_CONV1D_DIRECT=0` restores those graphs on any CPU; `=avx2` or `=scalar` forces a
-narrower kernel. `conv1d_direct_test` compares the op with the ggml graph it replaces on 19 shapes, 1 and 4 threads
-(relative L2 ≤ 4e-7 with each kernel).
+The session option `gigaedge_tts.conv1d_direct` controls it. The default `auto` uses it on a CPU session when the CPU
+has AVX2+FMA or AVX-512F (checked at run time); on other backends (the op is a ggml-cpu custom op) and other CPUs the
+model keeps its `ggml_conv_1d` graphs. `off` keeps those graphs on any CPU; `avx2`, `avx512` or `scalar` force one
+kernel and are rejected on a non-CPU session or a CPU without that kernel. `conv1d_direct_test` compares the op with the
+ggml graph it replaces on 19 shapes, 1 and 4 threads (relative L2 ≤ 4e-7 with each kernel).
 
 ### Why narrow 1-D convolutions were slow: the im2col trap
 
@@ -191,4 +193,5 @@ changes, each with its own audio checks.
 - Russian only, as the model.
 - The decoder runs the SDK's streaming windows (32 frames, 13 overlapping); it is still the largest part of the time
   (about half on 1 thread), then the flow and the text encoder.
-- Without AVX2 (or off x86-64) the model runs the slower `ggml_conv_1d` graphs.
+- Without AVX2 (or off x86-64) and on non-CPU backends the model runs the slower `ggml_conv_1d` graphs. Only the CPU
+  backend has been run end to end.

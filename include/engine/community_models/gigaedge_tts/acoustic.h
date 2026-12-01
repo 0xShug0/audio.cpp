@@ -2,6 +2,7 @@
 
 #include "engine/community_models/gigaedge_tts/assets.h"
 #include "engine/framework/core/backend.h"
+#include "engine/framework/modules/optimizations/conv1d_direct.h"
 
 #include <cstdint>
 #include <memory>
@@ -14,7 +15,10 @@ namespace engine::models::gigaedge_tts {
 // flow and decoder windows with their states. Host-side layouts follow the ONNX tensors without the batch axis.
 class GigaEdgeAcoustic {
 public:
-    GigaEdgeAcoustic(std::shared_ptr<const GigaEdgeTtsAssets> assets, core::BackendConfig backend);
+    // conv1d_direct: the policy of the direct convolutions (the session option gigaedge_tts.conv1d_direct); a forced
+    // kernel on a non-CPU backend, or one the CPU lacks, throws std::runtime_error.
+    GigaEdgeAcoustic(std::shared_ptr<const GigaEdgeTtsAssets> assets, core::BackendConfig backend,
+                     modules::conv1d_direct::Policy conv1d_direct = modules::conv1d_direct::Policy::Auto);
     ~GigaEdgeAcoustic();
 
     // BERT encodings [tokens, 768] of WordPiece ids (no [CLS]/[SEP]); longer inputs go window by window (511).
