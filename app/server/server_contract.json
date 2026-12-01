@@ -1,0 +1,4584 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "audio.cpp Server API",
+    "version": "1.0.0",
+    "description": "For installation, server configuration, CLI mappings and voice setup, start with the [server guide](README.md).\nThis OpenAPI document describes the ordinary HTTP server. Parallel-runtime extensions are outside this contract. Optional frontend modules can add or transform routes and encodings; consult their documentation. This is the contract document version, not the binary version: GET /health returns the running build version and revision.\n\nExamples use http://127.0.0.1:8080. Model IDs identify registered server entries; task, mode and input requirements remain model-dependent. Discover declared request options with GET /v1/models?include_params=true. An option listing is not a guarantee that every combination is supported.\n\nThe core server has no built-in HTTP authentication. Configuration, model loading and most file paths refer to the server machine.\n\nRequests may wait for a model lock. busy_timeout_ms can shorten the configured ceiling; zero requests no client-side bound but does not remove the server ceiling. Capacity/invalid-request errors return 400, busy/memory errors 503, missing routes 404, disabled management 403, and uncategorized exceptions 500. Some malformed fields and unknown model IDs currently reach that 500 path; clients must not assume every caller error is 400. HTTP errors use an error object with message and type. After SSE headers have been sent, failures use a data frame with type=error instead of changing HTTP status. Success normally ends with data: [DONE]; generic task SSE has no done marker on error.\n\nThe server-wide max_request_body_bytes defaults to 2 GiB for buffered requests. Live PCM has separate live_ingest limits. SSE uses text/event-stream and X-Accel-Buffering: no; buffering proxies must be disabled. OPTIONS preflight is available when UI or configured CORS handling enables it, with allowed methods GET and POST. Normal browser CORS restrictions still apply.\n\nThe JSON contract is maintained alongside the handlers. Regenerate this reference with `python tools/docs/generate_server_api.py`; `--check` checks for stale outputs. Normal C++ builds do not require Python. GET /openapi.json returns the source contract embedded in the binary."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "Example local address; use your configured server origin."
+    }
+  ],
+  "paths": {
+    "/openapi.json": {
+      "get": {
+        "operationId": "get_openapi_json",
+        "summary": "Read the bundled OpenAPI JSON contract",
+        "description": "Returns the OpenAPI JSON embedded in this server binary. Available without\n--ui or native model management, and does not load model weights.\nThe source JSON is embedded directly; no runtime file or parser is required.",
+        "responses": {
+          "200": {
+            "description": "The complete OpenAPI 3.1 JSON document, encoded as UTF-8.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The complete OpenAPI document."
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "get_health",
+        "summary": "Read readiness and build identity",
+        "description": "Returns server readiness and the number of registered model entries.\n\n```json\n{\"status\":\"ok\",\"backend\":\"cpu\",\"models\":1,\"ui\":true,\"ui_management\":false,\"version\":\"dev\",\"git\":\"1bbd8517\",\"git_date\":\"2026-10-25\"}\n```\n\n`version`, `git`, and `git_date` are the build values `audiocpp_server --version`\nprints: the `AUDIOCPP_VERSION` CMake value (`dev` by default), the short commit,\nand the commit date.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "operationId": "get_v1_models",
+        "summary": "List models and declared request options",
+        "description": "Returns OpenAI-style model entries for the configured audio.cpp model ids.\nEach entry's `configured` is `true` for an id the server config defines and\n`false` for a model loaded later through `POST /v1/models/load`.\nEach entry includes `device`, the effective backend device index after applying\nan optional per-model override to the server default.\n\nTwo opt-in query flags add to each entry:\n\n- `include_session_options=true` echoes the model's configured `session_options`.\n- `include_params=true` adds `params`: the request options the model's spec\n  declares under `options.request`, as the spec writes them (`name`, `type`,\n  `required`, `description`, and `default`/`min`/`max` where given). An enum row\n  that names a `preset` also carries the preset's `values`. A model whose spec\n  declares no request options returns `\"params\": []`.\n\n```bash\ncurl 'http://127.0.0.1:8080/v1/models?include_params=true'\n```\n\nThe list describes options; it does not validate them. Requests are still checked\nper model as before.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "object": {
+                      "const": "list"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Model"
+                      }
+                    }
+                  },
+                  "required": [
+                    "object",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "include_session_options",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "1"
+              ]
+            },
+            "description": "Set true or 1 to include configured session options."
+          },
+          {
+            "name": "include_params",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "1"
+              ]
+            },
+            "description": "Set true or 1 to include declared request option metadata."
+          }
+        ]
+      }
+    },
+    "/v1/audio/speech": {
+      "post": {
+        "operationId": "post_v1_audio_speech",
+        "summary": "Generate speech or stream audio",
+        "description": "OpenAI-style text-to-audio. The response is `audio/wav` by default.\n\nThe `model` field is a configured entry's `id`. `input` is the text to speak;\n`voice` selects a [server preset, reference-library name, or model-native voice](README.md#voices).\nModel-specific controls belong in `options` and must be accepted by that family.\nFor example, a BreezeTTS entry can receive `\"options\": {\"instruct\": \"A calm narrator.\"}`.\n\nTop-level `instruct` forwards option `instruct`. It cannot be supplied together with `instructions`. The OpenAI-style top-level `instructions` field is distinct: the current server\nmaps it to the model option `instruction`. It is not a universal replacement for\n`options.instruct`, and a model must accept that spelling. Use the model's\ndocumented option names consistently with its configured request defaults.\n\nTop-level `speed` (or `speaking_rate`) is a positive speech-rate multiplier when\nthe model spec declares support. Explicit values, including `1`, override the\nconfigured speed default. For models without declared speed support, `1` is\naccepted as omitted; other values are rejected. For Kokoro, use the\n[GGUF published on September 22, 2026 (UTC)](https://huggingface.co/audio-cpp/audio.cpp-gguf/commit/406756ee8e3b16e902ce40112986c1010775f888)\nor a later published version. Other model controls are not implied by OpenAI\nAPI compatibility.\n\n```bash\ncurl http://127.0.0.1:8080/v1/audio/speech \\\n  -H 'Content-Type: application/json' \\\n  -o out.wav \\\n  -d '{\n    \"model\": \"pocket-tts\",\n    \"input\": \"audio.cpp is serving this request through the framework runtime.\",\n    \"max_tokens\": 96,\n    \"seed\": 1234\n  }'\n```\n\nFor full `uint64` seed values, pass `seed` as a JSON string. JSON numeric seeds\nbelow `2^53` are accepted, but larger JSON numbers may lose precision before\noption parsing.\n\nIf no request voice is provided and the configured model has `default_voice_preset`, the server injects that preset automatically. Request-level `voice`, `voice_ref`, and `reference_text` override the configured default.\nAn empty string or `null` for `voice` is treated as omitted.\n\nA preset's configured `options` fill missing request keys. Explicit request options override preset options with the same key. Different aliases are not merged; supplying conflicting aliases may produce a model validation error.\n\n`voice_ref` accepts either a plain path string (server-side file) or an object with a `type`:\n\n```json\n\"voice_ref\": { \"type\": \"path\", \"path\": \"voices/alice.wav\" }\n```\n\nWith `\"type\": \"base64\"`, the `data` field carries a base64-encoded WAV payload (a `data:audio/wav;base64,...` URI is also accepted), so cloning clients can inline the reference audio instead of staging a file on the server first. The decoded payload is limited to 5 MiB; larger references must use a path:\n\n```bash\ncurl http://127.0.0.1:8080/v1/audio/speech \\\n  -H 'Content-Type: application/json' \\\n  -o out.wav \\\n  -d '{\n    \"model\": \"indextts2\",\n    \"input\": \"Cloned from an inline reference.\",\n    \"voice_ref\": { \"type\": \"base64\", \"data\": \"UklGRh...\" },\n    \"reference_text\": \"Transcript of the reference audio.\"\n  }'\n```\n\nSet `\"response_format\": \"json\"` to receive base64 WAV in a JSON response. In builds configured with `-DAUDIOCPP_BUILD_SERVER_FRONTENDS=ON -DAUDIOCPP_SERVER_FRONTENDS_DIR=external/audio.cpp-server-frontends -DAUDIOCPP_SERVER_FRONTEND_MODULES=mp3_encode`, `\"response_format\": \"mp3\"` returns `audio/mpeg` MP3 bytes for non-streaming speech requests.\n\nFor streaming-capable TTS models configured with `mode: \"streaming\"`, `stream_format` follows the OpenAI speech streaming shape:\n\n```bash\ncurl -N http://127.0.0.1:8080/v1/audio/speech \\\n  -H 'Content-Type: application/json' \\\n  -H 'Accept: text/event-stream' \\\n  -d '{\n    \"model\": \"voxcpm2-stream\",\n    \"input\": \"Stream this sentence as audio events.\",\n    \"response_format\": \"pcm\",\n    \"stream_format\": \"sse\",\n    \"options\": {\n      \"retry_badcase\": false\n    }\n  }'\n```\n\nThe SSE stream emits `speech.audio.delta` events with base64 PCM chunks, then `speech.audio.done`, then `data: [DONE]`. VoxCPM2 streaming requires `retry_badcase=false` because retrying a completed bad case is an offline-only behavior. Set `\"stream_format\": \"audio\"` with `\"response_format\": \"pcm\"` to receive raw PCM bytes over chunked transfer encoding instead.\n\nSome versions of the optional `mp3_encode` frontend reject `response_format=pcm`\nbefore the core handler. If this example returns that frontend error, use a\nserver built without that module for PCM streaming.",
+        "responses": {
+          "200": {
+            "description": "PCM16 WAV, Base64 WAV JSON, raw PCM stream or speech SSE, depending on request.",
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechJson"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "headers": {
+              "X-AudioCPP-Wall-Ms": {
+                "description": "Inference wall time in milliseconds. Present on non-streaming WAV responses.",
+                "schema": {
+                  "type": "number"
+                }
+              },
+              "X-AudioCPP-Audio-Duration-Ms": {
+                "description": "Output duration in milliseconds. Present on non-streaming WAV responses.",
+                "schema": {
+                  "type": "number"
+                }
+              },
+              "X-AudioCPP-RTF": {
+                "description": "Wall time divided by audio duration. Present on non-streaming WAV responses.",
+                "schema": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeechRequest"
+              }
+            }
+          }
+        },
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/SpeechDelta"
+          },
+          {
+            "$ref": "#/components/schemas/SpeechDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/audio/speech/live": {
+      "post": {
+        "operationId": "post_v1_audio_speech_live",
+        "summary": "Stream PCM input and speech output",
+        "description": "`POST /v1/audio/speech/live` is the live-ingest variant for speech-to-speech models: the request body is raw PCM sent with `Transfer-Encoding: chunked`, and the response can emit audio while the input stream is still open. `input` is the text a text-to-speech model speaks and is required for it. A speech-to-speech or voice-conversion entry (task `s2s`, `vc` or `svc`) takes it as an optional prompt, such as PersonaPlex's persona prompt or the system prompt of LFM2.5-Audio or LFM3-Audio, and without it the model uses its default. The route's `speech.audio.done` timing reports `ttft_ms` only when first output audio occurs after the input stream ends. If output audio starts before the input stream closes, `ttft_ms` is `null`, `first_audio_before_input_end=true`, and `overlap_ms` reports how much earlier the first output arrived. `request_start_to_first_audio_ms` is also included for transport diagnostics.\n\nWith `return_text=true` (or `1`), the stream also carries the text the model writes as it speaks, such as a spoken reply's words. `speech.text.delta` events carry the text written since the previous event, in order with the audio deltas (an event's text comes before its audio), and `speech.text.done` carries the whole text before `speech.audio.done`:\n\n```text\ndata: {\"type\":\"speech.text.delta\",\"delta\":\"Sure! How about\"}\ndata: {\"type\":\"speech.audio.delta\",\"audio\":\"<base64 PCM>\"}\n...\ndata: {\"type\":\"speech.text.done\",\"text\":\"Sure! How about ...\"}\ndata: {\"type\":\"speech.audio.done\",\"timing\":{...}}\ndata: [DONE]\n```\n\nWithout `return_text` the stream is audio only. `return_text` needs `stream_format=sse`; a model that writes no text ends the stream with an error event after its audio.\n\nUses the same full-duplex HTTP/1.1 transport requirements, PCM declaration bounds and live_ingest limits as live transcription below. Timing keys measure first audio, not first text. Query parameters provide the request settings; this route does not read a JSON body.\n\nSee [live transcription](#post-v1audiotranscriptionslive) for live_ingest configuration and proxy requirements. Normal input parameters and returned PCM still depend on the selected speech model; query sample_rate/channels describe input, not output.",
+        "responses": {
+          "200": {
+            "description": "Live speech response.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Registered streaming model ID."
+          },
+          {
+            "name": "sample_rate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 16000,
+              "minimum": 1000,
+              "maximum": 384000
+            },
+            "description": "Declared PCM sample rate."
+          },
+          {
+            "name": "channels",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1,
+              "minimum": 1,
+              "maximum": 16
+            },
+            "description": "Interleaved channel count."
+          },
+          {
+            "name": "sample_format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "s16le",
+                "f32le"
+              ],
+              "default": "s16le"
+            },
+            "description": "Raw PCM representation."
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Model language."
+          },
+          {
+            "name": "busy_timeout_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Shorten the configured model wait ceiling."
+          },
+          {
+            "name": "input",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional model prompt; required for a TTS task."
+          },
+          {
+            "name": "voice",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Configured preset/library/native voice."
+          },
+          {
+            "name": "response_format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pcm"
+              ],
+              "default": "pcm"
+            },
+            "description": "Only pcm is accepted."
+          },
+          {
+            "name": "stream_format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sse",
+                "audio"
+              ],
+              "default": "sse"
+            },
+            "description": "SSE or raw PCM output."
+          },
+          {
+            "name": "return_text",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "1",
+                "false",
+                "0"
+              ],
+              "default": "false"
+            },
+            "description": "Include text events; requires sse."
+          },
+          {
+            "name": "seed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "temperature",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "top_k",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "top_p",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "max_tokens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "max_steps",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "repetition_penalty",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "guidance_scale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "num_inference_steps",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Forwarded to the model option of this name."
+          },
+          {
+            "name": "instructions",
+            "in": "query",
+            "required": false,
+            "description": "Forwarded as system_prompt.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reference_text",
+            "in": "query",
+            "required": false,
+            "description": "Forwarded as the model option of this name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "voice_id",
+            "in": "query",
+            "required": false,
+            "description": "Forwarded as the model option of this name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "system_prompt",
+            "in": "query",
+            "required": false,
+            "description": "Forwarded as the model option of this name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "text_temperature",
+            "in": "query",
+            "required": false,
+            "description": "Forwarded as the model option of this name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "text_top_k",
+            "in": "query",
+            "required": false,
+            "description": "Forwarded as the model option of this name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "do_sample",
+            "in": "query",
+            "required": false,
+            "description": "Forwarded as the model option of this name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/SpeechDelta"
+          },
+          {
+            "$ref": "#/components/schemas/SpeechTextEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SpeechDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/audio/transcriptions": {
+      "post": {
+        "operationId": "post_v1_audio_transcriptions",
+        "summary": "Transcribe an uploaded or server-local recording",
+        "description": "JSON transcription request using a server-local WAV audio path.\n\n```bash\ncurl http://127.0.0.1:8080/v1/audio/transcriptions \\\n  -H 'Content-Type: application/json' \\\n  -d '{\n    \"model\": \"qwen3-asr\",\n    \"audio\": \"/path/to/input.wav\"\n  }'\n```\n\nAlso accepts a `multipart/form-data` upload, matching the OpenAI Whisper API convention used by real clients (e.g. Open WebUI). The request is routed to the multipart path based on the `Content-Type` header; the JSON path above still works unchanged.\n\n```bash\ncurl http://127.0.0.1:8080/v1/audio/transcriptions \\\n  -F model=qwen3-asr \\\n  -F language=en \\\n  -F file=@/path/to/input.wav\n```\n\n`file` and `model` are required; `language` is optional. Uploaded WAV bytes are decoded in memory and are not written to a temporary file. In builds configured with `-DAUDIOCPP_BUILD_SERVER_FRONTENDS=ON -DAUDIOCPP_SERVER_FRONTENDS_DIR=external/audio.cpp-server-frontends -DAUDIOCPP_SERVER_FRONTEND_MODULES=audio_decode`, the frontend also accepts MP3 and FLAC input for this route, decodes it to a temporary WAV, and forwards that normalized request to the same core transcription handler.\n\nFor streaming-capable ASR models configured with `mode: \"streaming\"`, pass `stream=true` to receive OpenAI-style transcription SSE:\n\n```bash\n# Nemotron requires mono 16 kHz audio; prepare it before uploading.\nffmpeg -i /path/to/input.wav -ar 16000 -ac 1 input-16k.wav\ncurl -N http://127.0.0.1:8080/v1/audio/transcriptions \\\n  -F model=nemotron-stream \\\n  -F language=en-US \\\n  -F stream=true \\\n  -F file=@input-16k.wav\n```\n\nThe stream emits `transcript.text.delta` events, one final `transcript.text.done` event containing the full transcript, then `data: [DONE]`.\n\nModels with revisable hypotheses, currently Phonon-2, may additionally emit\n`{\"type\":\"transcript.text.partial\",\"text\":\"...\"}`. This is a whole provisional\ntranscript to replace in the display, never append to the committed deltas.\nFor these models, deltas contain finalized segments only. Other models retain\ntheir existing event behavior. See [Phonon-2](../../docs/models/phonon2_asr.md).\n\n`stream=true` streams the *output* of an already-uploaded file: the whole\nrecording is sent first, and the deltas describe decoding it. It can shorten\ntime to the first transcript on long audio, but nothing appears during the\nupload. To send audio incrementally, use [live transcription](#post-v1audiotranscriptionslive).",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transcription"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranscriptionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/TranscriptionMultipart"
+              }
+            }
+          }
+        },
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/TranscriptDelta"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptPartial"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptDone"
+          },
+          {
+            "$ref": "#/components/schemas/DiarizationEvent"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/audio/transcriptions/details": {
+      "post": {
+        "operationId": "post_v1_audio_transcriptions_details",
+        "summary": "Transcribe an uploaded or server-local recording with details",
+        "description": "Same request as `POST /v1/audio/transcriptions` — JSON with a server-local path, or a `multipart/form-data` upload — with a richer response. Use it when the model produces timestamps or speaker labels and the caller wants them.\n\n`/v1/audio/transcriptions` returns `text` and `timing` and nothing else, so a model that aligned every word or separated speakers has that work discarded on the way out. This route returns those fields instead. The response schema of the plain route is unchanged; existing clients see exactly what they see today.\n\n```bash\ncurl http://127.0.0.1:8080/v1/audio/transcriptions/details \\\n  -F model=parakeet-tdt \\\n  -F file=@/path/to/input.wav\n```\n\n```json\n{\n  \"text\": \"the task has completed successfully\",\n  \"language\": \"en\",\n  \"words\": [\n    {\"word\": \"the\", \"start_sample\": 3200, \"end_sample\": 6400, \"confidence\": 0.98}\n  ],\n  \"sample_rate\": 16000,\n  \"timing\": { \"wall_ms\": 412.7, \"audio_duration_ms\": 2400.0, \"rtf\": 0.17 }\n}\n```\n\n`text` and `timing` are always present and match the plain route. The rest appear only when the model produced them:\n\n| Field | Present when | Contents |\n|---|---|---|\n| `language` | the model reports a detected or configured language | Language code. |\n| `segments` | the model produces speech segments | `start_sample`, `end_sample`, `confidence`, and `text` where the segment carries it. |\n| `speaker_turns` | the model diarizes | `start_sample`, `end_sample`, `speaker_id`, `confidence`, and `text` where present. |\n| `words` | the model aligns words | `word`, `start_sample`, `end_sample`, `confidence`. |\n| `sample_rate` | any of the three arrays above is present | Rate the sample offsets are counted in. Divide an offset by it for seconds. |\n\nSpans are sample offsets rather than seconds because that is what the models report; `sample_rate` is what converts them, which is why it only appears alongside them.\n\nModel request options go in a JSON body's `options` object; a multipart `options` field is read only with `stream=true` ([below](#streaming-details)).\n\n### Streaming details\n\nWith `stream=true` (a form field, or `\"stream\": true` in a JSON body) this route streams the same events as\n`/v1/audio/transcriptions` with `stream=true` and adds what the model reports while it decodes; for an ASR model the\nfinal event carries the fields of the response above. [`/v1/audio/transcriptions/live/details`](#post-v1audiotranscriptionslivedetails)\ndoes the same for live PCM.\n\n| Event | Sent when | Contents |\n|---|---|---|\n| `transcript.text.delta` / `transcript.text.partial` | as on the plain stream | unchanged |\n| `transcript.words.delta` | the model settles words while it decodes | `index` (where these words start in the final `words`), `words`: `word`, `start`, `end` (seconds), `start_sample`, `end_sample`, `confidence`; plus `sample_rate` |\n| `input_audio_buffer.speech_started` / `input_audio_buffer.speech_stopped` | the model reports voice activity (endpointing) | `audio_start_ms` / `audio_end_ms`, `sample`, `sample_rate` |\n| `transcript.text.segment` | the model closes a segment (endpointing) | `id` (`seg_<n>`, the index in the final `segments`), `start`, `end`, `start_sample`, `end_sample`, `confidence`, `text` where the segment carries it (Kroko's do not), `sample_rate` |\n| `transcript.text.done` | at the end (ASR models) | `text`, then `language`, `segments`, `speaker_turns`, `words` and `sample_rate` exactly as in the response above (only what the model produced), and `timing` (`ttft_ms`) |\n\nA diarization model (`task: \"diar\"`) streams on both details routes exactly as on the plain ones: `diarization.delta`\nevents and a final `diarization.done` with the complete `speaker_turns`, `sample_rate` and `timing`\n([format](#post-v1audiotranscriptionslive)), not `transcript.text.done`.\n\nThe event names are OpenAI's (Transcriptions: `transcript.text.segment`; Realtime: `input_audio_buffer.speech_*`);\n`transcript.words.delta` has no OpenAI counterpart. `confidence` is the model's value as in the response above (0 when\nthe model gives none).\n\nWords lag the text: each word is sent once the model has settled it. Appended words (a model that commits words in\npieces) and the words of a model that marks its word lists final (GigaAM keeps back the word it is still decoding) are\nsent as they come. A model that republishes its whole word list may still change the last word (Kroko extends its end\nand its text), so that word waits until a later word follows it, the phrase ends, or the stream ends. A phrase ends\nwith a closed segment or the end of speech: the words that start before it are sent ahead of that\n`transcript.text.segment` or `speech_stopped` event. If a model later changes a word that was already sent (Kroko\nmoves the end of a phrase's last word to the start of the next word, and may add punctuation), the word is sent again\nfrom its `index` once a later word settles it: a client keeps its words before `index` and replaces the rest with\n`words`. `words` is empty only when the model's list became shorter than what was sent. Applied in order, the deltas\ngive the final `words`.\n\nRequest options decide what the model produces, as on the non-streaming route: a model whose word timestamps are\noptional (`return_timestamps`, e.g. GigaAM) sends words only when the request turns them on, and a model that does not\nsupport them while streaming refuses the option. Request options:\n\n- `chunking_strategy`: OpenAI's `{\"type\":\"server_vad\",\"silence_duration_ms\":N}` (form field or JSON body field) ends a\n  segment after N ms of silence; it becomes the model's `endpoint_silence_ms`. `threshold` 0.5 and `prefix_padding_ms`\n  are accepted (the whole stream is transcribed, there is no buffer to pad); `\"auto\"`, other types and settings are\n  refused with 400, as are values that do not read (`silence_duration_ms` and `prefix_padding_ms` are non-negative\n  integers). Without `stream=true` the field is ignored, as before. A model without an `endpoint_silence_ms` option refuses it with an\n  `error` event if it checks its options, and otherwise ignores it: Kroko ends phrases with `enable_endpoint` and its\n  own `rule1/2/3_*` options (e.g. `rule2_min_trailing_silence_sec`) instead.\n- `options`: model request options as a JSON object (form field; in a JSON body the existing `options` object), e.g.\n  `-F 'options={\"return_timestamps\":\"true\"}'`. A form field that is not a JSON object is refused with 400. Without\n  `stream=true` the form field is ignored, as before; a JSON body's `options` apply on both.\n\n```bash\ncurl -N http://127.0.0.1:8080/v1/audio/transcriptions/details -F model=gigaam-v4-stream -F stream=true \\\n  -F 'chunking_strategy={\"type\":\"server_vad\",\"silence_duration_ms\":500}' \\\n  -F 'options={\"return_timestamps\":\"true\"}' -F file=@meeting.wav\n```\n\n```text\ndata: {\"type\":\"input_audio_buffer.speech_started\",\"audio_start_ms\":994,\"sample\":15904,\"sample_rate\":16000}\ndata: {\"type\":\"transcript.text.delta\",\"delta\":\"So.\"}\ndata: {\"type\":\"transcript.words.delta\",\"index\":0,\"words\":[{\"word\":\"So.\",\"start\":1.16,\"end\":2.28,\"start_sample\":18560,\"end_sample\":36480,\"confidence\":0}],\"sample_rate\":16000}\ndata: {\"type\":\"transcript.text.segment\",\"id\":\"seg_0\",\"start\":0,\"end\":2.304,\"start_sample\":0,\"end_sample\":36864,\"confidence\":0,\"text\":\"So.\",\"sample_rate\":16000}\n...\ndata: {\"type\":\"transcript.text.done\",\"text\":\"So. Okay. ...\",\"segments\":[{\"start_sample\":0,\"end_sample\":36864,\"confidence\":0,\"text\":\"So.\"},...],\"words\":[...],\"sample_rate\":16000,\"timing\":{\"ttft_ms\":...}}\ndata: [DONE]\n```\n\nWhich models send what: `transcript.words.delta` comes from `gigaam_asr` (with `return_timestamps`; final word lists),\n`kroko_asr` (whole lists with an open last word), `sense_asr` and Parakeet TDT's Phonon streaming (appended words),\nParakeet TDT's buffered streaming (whole lists without its provisional last word) and `crisperwhisper` with\n`return_timestamps` (whole lists, per window). `gigaam_asr` with `chunking_strategy` (or `endpoint_silence_ms`) and a\nstreaming VAD in its session options also sends `speech_started` and `transcript.text.segment`, and `kroko_asr` with\n`enable_endpoint` sends `transcript.text.segment`. `nemotron_asr` returns its timestamps (one per token piece) only\nwith the final result, so they appear in `transcript.text.done`.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscriptDetails"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranscriptionDetailsRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/TranscriptionDetailsMultipart"
+              }
+            }
+          }
+        },
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/TranscriptDelta"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptPartial"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptWordsDelta"
+          },
+          {
+            "$ref": "#/components/schemas/InputAudioSpeechStarted"
+          },
+          {
+            "$ref": "#/components/schemas/InputAudioSpeechStopped"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptSegment"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptDetailsDone"
+          },
+          {
+            "$ref": "#/components/schemas/DiarizationEvent"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/batches/transcriptions": {
+      "post": {
+        "operationId": "post_v1_batches_transcriptions",
+        "summary": "Transcribe a native batch of uploaded WAVs",
+        "description": "Runs multiple uploaded WAV files through one native offline model batch. This is\nan audio.cpp extension, not an OpenAI API endpoint. The selected model must\nimplement native batching; the server rejects unsupported models instead of\nsilently running each file separately.\n\nSupply `file` more than once in one multipart request:\n\n```bash\nffmpeg -i /path/to/meeting-a.wav -ar 16000 -ac 1 meeting-a-16k.wav\nffmpeg -i /path/to/meeting-b.wav -ar 16000 -ac 1 meeting-b-16k.wav\ncurl -N http://127.0.0.1:8080/v1/batches/transcriptions \\\n  -F model=nemotron-3-diar \\\n  -F file=@meeting-a-16k.wav \\\n  -F file=@meeting-b-16k.wav\n```\n\nNemotron 3 Diarization requires mono 16 kHz WAV input. This endpoint does not\nautomatically resample uploaded WAV files.\n\n`model` and at least one `file` are required. `language`, `prompt`,\n`busy_timeout_ms`, and a JSON object in `options` are optional and apply to every\nfile. The response is an SSE stream. Each file is published as soon as the model\nfinishes it; `index` maps the result back to its upload position. The final event\ncontains aggregate batch timing measured against the combined audio duration.\n\n```text\ndata: {\"type\":\"batch.transcription.result\",\"index\":0,\"filename\":\"meeting-a.wav\",\"text\":\"\",\"speaker_turns\":[{\"start_sample\":0,\"end_sample\":32000,\"speaker_id\":\"speaker_0\",\"confidence\":1.0}],\"sample_rate\":16000}\n\ndata: {\"type\":\"batch.transcription.result\",\"index\":1,\"filename\":\"meeting-b.wav\",\"text\":\"\",\"speaker_turns\":[...],\"sample_rate\":16000}\n\ndata: {\"type\":\"batch.transcription.done\",\"result_count\":2,\"timing\":{\"wall_ms\":145.5,\"audio_duration_ms\":70000.0,\"rtf\":0.0021}}\n\ndata: [DONE]\n```",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    },
+                    "minItems": 1
+                  },
+                  "language": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "Alias for prompt."
+                  },
+                  "busy_timeout_ms": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "type": "string",
+                    "description": "A JSON object encoded as a multipart text field."
+                  }
+                },
+                "required": [
+                  "model",
+                  "file"
+                ]
+              }
+            }
+          }
+        },
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/BatchTranscriptionResult"
+          },
+          {
+            "$ref": "#/components/schemas/BatchDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/audio/alignments": {
+      "post": {
+        "operationId": "post_v1_audio_alignments",
+        "summary": "Align a transcript to an uploaded WAV",
+        "description": "Multipart forced-alignment request using uploaded audio bytes and a known transcript. Use this when the server cannot see the client's local audio path, for example when the server is remote or running in Docker.\n\n```bash\ncurl http://127.0.0.1:8080/v1/audio/alignments \\\n  -F model=qwen3-align \\\n  -F language=en \\\n  -F text='The task has completed successfully.' \\\n  -F file=@/path/to/input.wav\n```\n\n`file`, `model`, and `text` are required. `language` is model-dependent: Qwen3 Forced Aligner requires it (for example, `English` or `Chinese`). The selected model must be configured with `task: \"align\"` and `mode: \"offline\"`. Uploaded WAV bytes are decoded in memory and are not written to a temporary file. The response includes word timestamps in seconds plus sample offsets.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alignment"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "language": {
+                    "type": "string"
+                  },
+                  "busy_timeout_ms": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "model",
+                  "file",
+                  "text"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/audio/transcriptions/live": {
+      "post": {
+        "operationId": "post_v1_audio_transcriptions_live",
+        "summary": "Stream captured PCM and receive transcripts",
+        "description": "Streams raw PCM **as it is captured** and returns transcript deltas on the same connection, so partial text can appear while the user is still speaking.\n\nThe request body is raw interleaved PCM sent with `Transfer-Encoding: chunked`; the response is the same SSE event shape as `stream=true` above, so a client can share one reader. There is no multipart form and no file — the audio never has to exist on disk, and the transport hands each chunk to the model as it arrives rather than assembling the recording first.\n\nBecause the body carries audio rather than JSON, parameters are query parameters:\n\n| parameter | default | meaning |\n| --- | --- | --- |\n| `model` | required | id of a model configured with `mode: \"streaming\"` |\n| `sample_rate` | `16000` | samples per second of the PCM being sent |\n| `channels` | `1` | interleaved channel count |\n| `sample_format` | `s16le` | `s16le` or `f32le` |\n| `language` | unset | passed through to the model |\n| `prompt` | unset | URL-encoded recognition context (hotwords, spellings), same as the multipart `prompt` field |\n| `busy_timeout_ms` | model policy | how long to wait for the model lock, as elsewhere; clamped by the configured ceiling, so a request can shorten its own wait but never weaken the guard |\n\n```bash\n# macOS microphone example; device selection is platform-specific.\nffmpeg -f avfoundation -i \":0\" -ar 16000 -ac 1 -f s16le - \\\n  | curl -N -X POST -H 'Expect:' -T - \\\n      'http://127.0.0.1:8080/v1/audio/transcriptions/live?model=voxtral-realtime&sample_rate=16000&channels=1&sample_format=s16le'\n```\n\nOn Linux, use the input arguments `-f alsa -i default` instead of\n`-f avfoundation -i \":0\"`; on Windows, select a DirectShow audio device with\n`-f dshow -i audio=\"<device name>\"`. For a reproducible file-fed check, replace\nthe microphone input arguments with `-i /path/to/input.wav` and keep the PCM\noutput options and curl pipe unchanged.\n\n`-T -` is what makes this live, and it is not interchangeable with `--data-binary @-`: the latter drains stdin to completion before opening the connection, which turns a live capture back into a file upload and defeats the endpoint. `-H 'Expect:'` suppresses curl's `Expect: 100-continue`, which the server does not answer — without it curl waits out its one-second continue timeout before sending any audio. (`-T .` reads stdin non-blocking; measured against this endpoint it behaves the same, so either works.)\n\nA headerless stream carries no format, so the parameters above are a contract the server cannot verify — sending 48 kHz audio while declaring 16 kHz produces a confident, wrong transcript rather than an error.\n\nWhether partial text actually appears *during* capture is a property of the model, not of this endpoint. Cache-aware streaming models such as `voxtral_realtime` and `nemotron_asr` emit deltas throughout the utterance; buffered models may emit only after enough audio has accumulated.\n\nFor a model configured with `task: \"diar\"`, this route and the file-backed\n`/v1/audio/transcriptions` route with `stream=true` return speaker turns instead\nof text deltas:\n\n```text\ndata: {\"type\":\"diarization.delta\",\"speaker_turns\":[{\"start_sample\":5760,\"end_sample\":52480,\"speaker_id\":\"speaker_0\",\"confidence\":0.99}],\"sample_rate\":16000}\ndata: {\"type\":\"diarization.done\",\"speaker_turns\":[...],\"sample_rate\":16000,\"timing\":{\"ttft_ms\":3606}}\ndata: [DONE]\n```\n\nEach delta contains newly emitted turns. The final event contains the complete\nresult, including any turn still open when input ended; do not append it to the\ndeltas. TTFT measures the first speaker-turn result, not the first internal\nprobability prediction. A model that emits only completed turns waits for a turn\nto end. If no turns are detected, the final array is empty and `ttft_ms` is `null`.\nASR responses keep their `transcript.text.delta` / `transcript.text.done` format.\n\nThe request ends when the client sends the terminating chunk. Closing the connection without one is an error, not an end of speech — a truncated transcript that arrives as a normal `transcript.text.done` would be indistinguishable from the speaker stopping, so the endpoint refuses to produce one. The same applies to a stall past the idle timeout, an oversized chunk, or a malformed frame: each surfaces as an SSE `error` event.\n\nBecause the model is held for the length of the request, the body is bounded on several axes:\n\n| key | default | meaning |\n| --- | --- | --- |\n| `idle_timeout_ms` | 30 s | longest wait for more data once the reader asks for it |\n| `total_timeout_ms` | 600 s | checked at every point the body advances, so it caps the whole request |\n| `max_body_bytes` | 512 MiB | received body bytes, framing included |\n| `max_chunk_bytes` | 8 MiB | largest single declared chunk |\n| `send_timeout_ms` | 30 s | `SO_SNDTIMEO` on the connection, so a client that stops reading the SSE response cannot hold the model open |\n\nThose defaults suit one dictation at a time. Continuous captioning needs a longer deadline, and a trusted deployment may want a different trade entirely, so they are configurable — server-wide under `live_ingest`, with any subset overridden per model:\n\n```json\n{\n  \"live_ingest\": { \"total_timeout_ms\": 600000, \"max_chunk_bytes\": 8388608 },\n  \"models\": [\n    {\n      \"id\": \"voxtral-realtime\",\n      \"family\": \"voxtral_realtime\",\n      \"mode\": \"streaming\",\n      \"live_ingest\": { \"total_timeout_ms\": 1800000 }\n    }\n  ]\n}\n```\n\nA model entry sets only the values it needs and inherits the rest, so raising one bound for a long-capture model does not mean restating the whole policy and letting it drift. `0` means *disabled*, the same convention as `busy_timeout_ms`; a negative value is rejected at startup rather than silently treated as \"no bound\". The exception is `max_chunk_bytes`, which must stay positive and is rejected at `0`: a chunk is materialized in memory before it is served, so an unbounded one is not implementable, and the same value backs the overflow check that rejects a declared chunk size of `SIZE_MAX`. The keys are only consulted for this route, since no other one delivers its body incrementally.\n\n`sample_rate` and `channels` are range-checked too (1000–384000 and 1–16), and are not configurable: they size the model's per-chunk buffer, so an absurd value would be an allocation request made while the model lock is held.\n\n**Deployment.** This endpoint streams the request body and the response on one connection at the same time. That is legal HTTP/1.1, but it needs a direct connection or a proxy that does not buffer requests. Behind nginx both of these are required, because `proxy_request_buffering off` still buffers a chunked body unless the upstream connection is HTTP/1.1:\n\n```nginx\nproxy_http_version 1.1;\nproxy_request_buffering off;\nproxy_buffering off;\n```\n\nA browser cannot drive it: `fetch()` request streaming requires HTTP/2 and is half-duplex by specification — the whole request is sent before the response is processed. It is intended for native clients — `curl`, an `ffmpeg` pipe, or a backend service. A WebSocket transport would suit browsers and intermediaries better and could be added alongside this without changing it.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Registered streaming model ID."
+          },
+          {
+            "name": "sample_rate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 16000,
+              "minimum": 1000,
+              "maximum": 384000
+            },
+            "description": "Declared PCM sample rate."
+          },
+          {
+            "name": "channels",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1,
+              "minimum": 1,
+              "maximum": 16
+            },
+            "description": "Interleaved channel count."
+          },
+          {
+            "name": "sample_format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "s16le",
+                "f32le"
+              ],
+              "default": "s16le"
+            },
+            "description": "Raw PCM representation."
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Model language."
+          },
+          {
+            "name": "busy_timeout_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Shorten the configured model wait ceiling."
+          },
+          {
+            "name": "prompt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL-encoded recognition context."
+          }
+        ],
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/TranscriptDelta"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptPartial"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptDone"
+          },
+          {
+            "$ref": "#/components/schemas/DiarizationEvent"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/audio/transcriptions/live/details": {
+      "post": {
+        "operationId": "post_v1_audio_transcriptions_live_details",
+        "summary": "Stream captured PCM and receive transcript details",
+        "description": "The live counterpart of [streaming details](#streaming-details): the same raw PCM input and query parameters as\n`/v1/audio/transcriptions/live`, and the events and final fields of `/v1/audio/transcriptions/details` with\n`stream=true`. `/v1/audio/transcriptions/live` itself is unchanged. Two more query parameters, URL-encoded JSON:\n\n| parameter | default | meaning |\n| --- | --- | --- |\n| `chunking_strategy` | unset | OpenAI's `{\"type\":\"server_vad\",\"silence_duration_ms\":N}`, as above |\n| `options` | unset | model request options as a JSON object, e.g. `%7B%22return_timestamps%22%3A%22true%22%7D` (`{\"return_timestamps\":\"true\"}`) |\n\n```bash\nffmpeg -i meeting.wav -ar 16000 -ac 1 -f s16le - | curl -N -X POST -H 'Expect:' -T - \\\n  'http://127.0.0.1:8080/v1/audio/transcriptions/live/details?model=gigaam-v4-stream&sample_rate=16000&chunking_strategy=%7B%22type%22%3A%22server_vad%22%2C%22silence_duration_ms%22%3A500%7D&options=%7B%22return_timestamps%22%3A%22true%22%7D'\n```\n\nThe deployment notes of the live route apply unchanged.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Registered streaming model ID."
+          },
+          {
+            "name": "sample_rate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 16000,
+              "minimum": 1000,
+              "maximum": 384000
+            },
+            "description": "Declared PCM sample rate."
+          },
+          {
+            "name": "channels",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1,
+              "minimum": 1,
+              "maximum": 16
+            },
+            "description": "Interleaved channel count."
+          },
+          {
+            "name": "sample_format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "s16le",
+                "f32le"
+              ],
+              "default": "s16le"
+            },
+            "description": "Raw PCM representation."
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Model language."
+          },
+          {
+            "name": "busy_timeout_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Shorten the configured model wait ceiling."
+          },
+          {
+            "name": "prompt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL-encoded recognition context."
+          },
+          {
+            "name": "options",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "contentMediaType": "application/json",
+              "contentSchema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Options"
+                  },
+                  {
+                    "type": "object"
+                  }
+                ]
+              },
+              "description": "JSON-encoded model request options object, read only on a details stream. Malformed/non-object JSON is rejected with 400. seed=-1 is resolved before model parsing."
+            },
+            "description": "URL-encoded JSON object of model request options."
+          },
+          {
+            "name": "chunking_strategy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "contentMediaType": "application/json",
+              "contentSchema": {
+                "$ref": "#/components/schemas/ChunkingStrategy"
+              },
+              "description": "JSON-encoded chunking strategy, read only on a details stream; malformed or unsupported values are rejected with 400."
+            },
+            "description": "URL-encoded JSON server_vad strategy; the same validation as streaming file details."
+          }
+        ],
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/TranscriptDelta"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptPartial"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptWordsDelta"
+          },
+          {
+            "$ref": "#/components/schemas/InputAudioSpeechStarted"
+          },
+          {
+            "$ref": "#/components/schemas/InputAudioSpeechStopped"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptSegment"
+          },
+          {
+            "$ref": "#/components/schemas/TranscriptDetailsDone"
+          },
+          {
+            "$ref": "#/components/schemas/DiarizationEvent"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/audio/voices": {
+      "get": {
+        "operationId": "get_v1_audio_voices",
+        "summary": "List available voice names",
+        "description": "Lists cached voice IDs, configured model preset names, and shared `voice_dir`\nWAV basenames. If the configured model path is a directory containing\n`embeddings/*.safetensors` (used by PocketTTS), their filename stems are also\nlisted. It does not enumerate speaker tensors packed inside a GGUF; use the\n[model's documented built-in IDs](README.md#built-in-voices-and-discovery) for those.\n\nPass `model` explicitly when several entries are configured. Omitting it selects\nthe only model when exactly one exists; with several models it can return an\nempty list instead. Shared library entries are not filtered to the model's\nvoice-cloning capabilities.\n\n```bash\ncurl 'http://127.0.0.1:8080/v1/audio/voices?model=pocket-tts'\n```\n\n```json\n{\"voices\": [\"alba\", \"cosette\", \"marius\"]}\n```",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "voices": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "voices"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Configured model ID. Omit only when exactly one entry exists."
+          }
+        ],
+        "x-doc-anchor": "get-v1audiovoicesmodelid"
+      }
+    },
+    "/v1/tasks/run": {
+      "post": {
+        "operationId": "post_v1_tasks_run",
+        "summary": "Run a generic task",
+        "description": "For audio input, `request.audio` is a server-local WAV path. Alternatively,\n`request.audio_base64` accepts a Base64-encoded WAV or a\n`data:audio/wav;base64,...` URI:\n\n```json\n{\n  \"model\": \"mel_band_roformer\",\n  \"request\": {\"audio_base64\": \"<Base64-encoded WAV>\"}\n}\n```\n\nProvide only one of `audio` and `audio_base64`. Invalid inline audio returns\nHTTP 400. The existing `max_request_body_bytes` limit applies to the entire\nJSON body, including Base64 expansion. The WAV must meet the model's input\nsample-rate and channel requirements. Inline audio is supported on this endpoint;\nbatch and stream endpoints retain their existing input formats.\n\nGeneric framework request route. The `request` object uses the same JSON fields as the `audiocpp_cli` request sequence format.\n\n```bash\ncurl http://127.0.0.1:8080/v1/tasks/run \\\n  -H 'Content-Type: application/json' \\\n  -d '{\n    \"model\": \"pocket-tts\",\n    \"request\": {\n      \"text\": \"Generic audio.cpp request.\",\n      \"voice_ref\": \"/path/to/reference.wav\",\n      \"max_tokens\": 96,\n      \"seed\": 1234\n    }\n  }'\n```\n\n`voice_ref` takes the same shapes as on `/v1/audio/speech`: a server-local\npath, `{\"type\": \"path\", \"path\": \"...\"}`, or `{\"type\": \"base64\", \"data\": \"...\"}`\nwith a Base64-encoded WAV or `data:audio/wav;base64,...` URI of at most 5 MiB.\nThe inline form lets a client send a reference voice, for example the target\nspeaker of a voice conversion, without the server having to store it on disk.\nA malformed `voice_ref`, or inline data that is not a readable WAV, returns HTTP 400. CLI request files and the batch and\nstream endpoints share this request format, so they accept it too.\n\nA result's artifacts (opaque payloads such as speaker embeddings or acoustic\ntokens) come back in an `artifacts` array. A request takes artifacts in the\nsame shape, so a client can send what one result returned in a later request:\n\n```json\n{\n  \"model\": \"my-model\",\n  \"request\": {\n    \"audio\": \"/path/to/input.wav\",\n    \"artifacts\": [\n      {\"id\": \"example.state\", \"kind\": \"custom\", \"payload\": \"<Base64 bytes>\", \"meta\": {\"format\": \"example/1\"}},\n      {\"id\": \"example.tokens\", \"kind\": \"acoustic_tokens\", \"path\": \"/path/to/tokens.bin\"}\n    ]\n  }\n}\n```\n\n| field | meaning |\n| --- | --- |\n| `id` | non-empty string; ids may repeat |\n| `kind` | `speaker_embedding`, `style_embedding`, `prompt_embedding`, `acoustic_tokens`, `midi`, `transcript_alignment`, `diarization_state`, `vad_state` or `custom` |\n| `payload` | the bytes as Base64; a `data:...;base64,` URI is also accepted |\n| `path` | instead of `payload`: a server-local file whose bytes are the payload; use an absolute path to avoid request-base ambiguity |\n| `meta` | optional object of strings; a number or boolean value becomes text as in `options` (`12`, `true`; `1.0` becomes `1`) |\n\nThe model gets the artifacts in array order. Which ids and kinds it reads is up\nto its family; see the model's docs. Most families that read none ignore them,\nwhile AuK, HeartMuLa, VibeVoice, VoxCPM1, VoxCPM2 and YuE2 turn away a request\nthat carries any with HTTP 400. The same field works in `/v1/tasks/stream`\nrequests and in each `/v1/tasks/batch` entry. A malformed entry returns HTTP 400\nnaming it, for example `artifacts[1] (example.tokens): unknown kind 'tokens'`.\n`max_request_body_bytes` bounds inline payloads, as it does `audio_base64`; a\n`path` must name a regular file, and the payloads of one request, or of one\n`/v1/tasks/batch` entry, may total at most 2 GiB. A batch reads all its entries\nbefore it runs, so with `path` artifacts it can hold up to 2 GiB per entry.\n\nRelative request paths resolve against the server's request base: normally its\nworking directory, or the executable directory with native UI management.\nThis differs from config-relative model paths. Absolute server-local paths work\nin either mode.\n\nThe preferred shape is {model, request:{...}}. If request is absent, the root object supplies the inputs. When request is present, outer options and inputs are ignored; model and busy_timeout_ms remain top-level.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/stream": {
+      "post": {
+        "operationId": "post_v1_tasks_stream",
+        "summary": "Run a generic streaming task",
+        "description": "Runs one generic request through the model's streaming interface and returns\nthe events it produced with the result. The body is the one `/v1/tasks/run`\ntakes, artifacts included, except that `audio_base64` is not read here: it is\nignored, not rejected, so audio input goes in `audio` as a server-local path.\n\nBy default the response is one JSON body, sent once the run is over:\n\n```text\n{\"events\":[{\"partial_text\":{\"text\":\"Sure\",\"language\":\"en\"},\"audio\":\"<Base64 WAV>\",\"is_final\":false},\n           {\"audio\":\"<Base64 WAV>\",\"is_final\":false},...],\n \"result\":{\"text\":\"Sure! ...\",\"language\":\"en\",\"audio\":\"<Base64 WAV>\",\"sample_rate\":24000,\"channels\":1,\n           \"timing\":{\"ttft_ms\":<ms>}}}\n```\n\nAn event has the fields it carries: `partial_text`, `audio` (a WAV of that\nevent's samples), `named_audio_outputs`, `word_timestamps` and, for a\ndiarization model, `speaker_turns`, and always `is_final`. With\n`\"include_artifacts\": true`, artifact outputs are included in `artifacts`, using\nthe same id, kind, Base64 payload and metadata as the final result. Events do not carry voice activity,\nso an event can be just `{\"is_final\":false}`.\n`result` has the fields of the `/v1/tasks/run` result, except that its `timing`\nholds only `ttft_ms`: the time from the start of the run, after the model is\nfree and loaded, to its first output (`null` for a diarization run that found\nno speaker).\n\nSet top-level `\"include_artifacts\": true` to include model artifacts in streamed\nevents and count artifact-only events toward first-output timing. It defaults to\nfalse, preserving existing event fields and timing. This applies to both JSON\nand SSE streaming responses; final-result artifact serialization is unchanged.\n\nWith `\"stream_format\": \"sse\"` at the top level of the body, the response is\nserver-sent events instead, each written as the model produces it:\n\n```bash\ncurl -N http://127.0.0.1:8080/v1/tasks/stream \\\n  -H 'Content-Type: application/json' \\\n  -d '{\n    \"model\": \"lfm2-audio-s2s-stream\",\n    \"stream_format\": \"sse\",\n    \"request\": {\"audio\": \"/path/to/question.wav\", \"options\": {\"return_codes\": true}}\n  }'\n```\n\n```text\ndata: {\"type\":\"task.stream.event\",\"event\":{\"partial_text\":{\"text\":\"Sure\",\"language\":\"en\"},\"audio\":\"<Base64 WAV>\",\"is_final\":false}}\ndata: {\"type\":\"task.stream.event\",\"event\":{\"audio\":\"<Base64 WAV>\",\"is_final\":false}}\n...\ndata: {\"type\":\"task.stream.done\",\"result\":{\"text\":\"Sure! ...\",\"language\":\"en\",\"audio\":\"<Base64 WAV>\",...,\"timing\":{\"ttft_ms\":<ms>}}}\ndata: [DONE]\n```\n\nEach `event` is the object the JSON response puts in `events`, in the same\norder, and `result` is the object it puts under `result`, artifacts included.\n`task.stream.done` carries the whole result on one line, so for a spoken reply\nit repeats all of the reply's audio, about 640 KB of Base64 per 10 s of 24 kHz\naudio; a client that reads lines with a fixed size limit has to allow for that.\nA client that closes the stream before `task.stream.done` gets no result.\n\nOnly the string `\"sse\"` streams. Without the field, or with `null`, the\nresponse is the JSON body, and any other value is answered with HTTP 400. This\ndiffers from `/v1/audio/speech`, which streams whenever `stream_format` is\npresent. The `Accept` header is not consulted.\n\nA request that fails before the stream starts gets the status it gets without\n`stream_format`: an unknown model, a malformed artifact, an unreadable `audio`\npath. Once the stream has started, a failure ends it with\n`data: {\"type\":\"error\",\"error\":{\"message\":\"...\"}}`, without `task.stream.done`\nor `[DONE]`; the event has no error type or status. That covers a model that\nfails to load, a request the model turns away when it runs (HTTP 400 without\n`stream_format`) and a busy model, as on streamed\n`/v1/audio/speech`. A client knows the run succeeded when it gets\n`task.stream.done`.\n\nAn SSE client that disconnects stops the run within the next event or two; a\nJSON client that disconnects leaves its run to finish. An SSE client that stops\nreading keeps the model busy until it reads or disconnects, as on streamed `/v1/audio/speech` and\n`/v1/audio/transcriptions`; `live_ingest.send_timeout_ms` applies only to the\nlive routes. The SSE response carries `X-Accel-Buffering: no`; a proxy in front\nof the server must not buffer it.",
+        "responses": {
+          "200": {
+            "description": "Collected JSON or live SSE.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StreamEvent"
+                      }
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/TaskResult"
+                    }
+                  },
+                  "required": [
+                    "events",
+                    "result"
+                  ]
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StreamRequest"
+              }
+            }
+          }
+        },
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/TaskStreamEvent"
+          },
+          {
+            "$ref": "#/components/schemas/TaskStreamDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/tasks/batch": {
+      "post": {
+        "operationId": "post_v1_tasks_batch",
+        "summary": "Run native offline task batching",
+        "description": "Runs multiple generic requests through a model's native offline batch path. The\nselected model must implement native batching; unsupported models are rejected\ninstead of being run sequentially. Each entry uses the same fields as the\n`request` object accepted by `/v1/tasks/run`.\n\n```bash\ncurl -N http://127.0.0.1:8080/v1/tasks/batch \\\n  -H 'Content-Type: application/json' \\\n  -d '{\n    \"model\": \"reuse\",\n    \"requests\": [\n      {\"audio\": \"/path/to/first.wav\"},\n      {\"audio\": \"/path/to/second.wav\"}\n    ]\n  }'\n```\n\nThe SSE response emits `task.batch.result` events with the original request\nindex as results become available, followed by `task.batch.done` with aggregate\nbatch timing. Per-result `timing` is `null` because fused execution does not\nproduce an independent wall time for each request.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  },
+                  "requests": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/TaskRequest"
+                    },
+                    "minItems": 1
+                  },
+                  "busy_timeout_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "model",
+                  "requests"
+                ]
+              }
+            }
+          }
+        },
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/TaskBatchResult"
+          },
+          {
+            "$ref": "#/components/schemas/BatchDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/tasks/unload_models": {
+      "post": {
+        "operationId": "post_v1_tasks_unload_models",
+        "summary": "Unload selected registered models",
+        "description": "Unload specific models from memory to free resources (e.g. VRAM on GPU backends). Subsequent requests to an unloaded model will trigger a transparent reload. The server waits for any in-flight inference on each target model to complete before unloading it.\n\nThe request body must contain a `model_ids` array of strings. Unknown ids are reported in the response rather than causing an error. Models that are not yet loaded (e.g. lazy-loaded models that have not been requested yet) are skipped silently.\n\n```bash\ncurl http://127.0.0.1:8080/v1/tasks/unload_models \\\n  -H 'Content-Type: application/json' \\\n  -d '{\n    \"model_ids\": [\"pocket-tts\", \"qwen3-asr\"]\n  }'\n```\n\nResponse:\n\n```json\n{\n  \"unloaded\": [\"pocket-tts\", \"qwen3-asr\"],\n  \"not_found\": []\n}\n```",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "unloaded": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "not_found": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "unloaded",
+                    "not_found"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "model_ids"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/unload_all_models": {
+      "post": {
+        "operationId": "post_v1_tasks_unload_all_models",
+        "summary": "Unload all loaded models",
+        "description": "Unload all currently loaded models from memory. No request body is required. As with the selective endpoint, subsequent requests will reload models transparently.\n\n```bash\ncurl -X POST http://127.0.0.1:8080/v1/tasks/unload_all_models\n```\n\nResponse:\n\n```json\n{\n  \"unloaded\": [\"pocket-tts\", \"qwen3-asr\"]\n}\n```",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "unloaded": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "unloaded"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/recipes": {
+      "get": {
+        "operationId": "get_v1_recipes",
+        "summary": "List registered recipe roles",
+        "description": "Lists recipe IDs and their required model roles, tasks and modes.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/recipes/run": {
+      "post": {
+        "operationId": "post_v1_recipes_run",
+        "summary": "Run a multi-model recipe",
+        "description": "Recipes connect named model roles. `GET /v1/recipes` lists available recipes\nand their required tasks and modes. With `stream: true`, this endpoint returns\nthe same event/done SSE envelope as `/v1/tasks/stream`; set\n`include_artifacts: true` to include streamed video payloads.\n\nThe `speaking-avatar` recipe connects a streaming TTS model to a streaming\n`gen` model through a bounded PCM pipe. It starts avatar generation\nwhile speech synthesis continues. Example with configured model IDs:\n\n```json\n{\n  \"recipe\": \"speaking-avatar\",\n  \"stream\": true,\n  \"include_artifacts\": true,\n  \"models\": {\"tts\": \"chat-voice\", \"avatar\": \"chat-avatar\"},\n  \"request\": {\n    \"text\": \"Hello! How can I help you today?\",\n    \"voice_id\": \"american_english_female\",\n    \"options\": {\"avatar.reference_image_file\": \"/path/to/portrait.png\"}\n  }\n}\n```\n\nUse `tts.` and `avatar.` prefixes for role-specific request options.\n`avatar_sample_rate` defaults to 16000. `speaking_speed` defaults to 1.0 and\naccepts values from 0.5 to 2.0. Other speeds require libsonic for pitch-preserving\nstreaming tempo adjustment before both playback and avatar input. Normal speed\nbypasses the processor without loading libsonic. Different producer/consumer rates require\nlibsoxr for continuous resampling; missing resampling support raises an error.\nThe final response includes the complete synthesized audio for replay, while\nplayback can begin from earlier streamed blocks.\n\nThe `voice-chat-avatar` recipe connects three streaming roles: `conversation`\n(`s2s`), `tts` (`tts`) and `avatar` (`gen`). Conversation text is forwarded\nimmediately and queued incrementally for TTS using the framework's UTF-8/tag-aware\ntext chunker. TTS audio feeds the avatar while conversation generation continues;\nthere is no complete-reply barrier between stages.\n\nUsing model IDs from [the example config](../../examples/server/voice-chat-avatar.json):\n\n```json\n{\n  \"recipe\": \"voice-chat-avatar\",\n  \"stream\": true,\n  \"include_artifacts\": true,\n  \"models\": {\n    \"conversation\": \"chat-conversation\",\n    \"tts\": \"chat-voice\",\n    \"avatar\": \"chat-avatar\"\n  },\n  \"request\": {\n    \"audio\": \"/path/to/question.wav\",\n    \"voice_id\": \"american_english_female\",\n    \"options\": {\n      \"conversation.return_codes\": true,\n      \"avatar.reference_image_file\": \"/path/to/portrait.png\"\n    }\n  }\n}\n```\n\nAudio and portrait paths refer to files accessible to the server. Optional\n`request.text` is forwarded to the conversation model; LFM3 uses it as the\nsystem prompt, not as text to synthesize. Prefix conversation-specific options\nwith `conversation.`. For LFM3, set\n`conversation.return_codes: true` to retain its reply artifact. On subsequent\nturns, send the accumulated `lfm3_audio.question` and `lfm3_audio.reply` artifacts\nin `request.artifacts`, as described in the\n[LFM3 conversation guide](../../docs/models/lfm3_audio.md). The recipe forwards\ninput artifacts only to the conversation role and retains that role's output\nartifacts in its final response. All three roles require separate streaming\nsessions.\n\nThe streamed final result carries timing.wall_ms; it does not use the generic task stream's ttft_ms-only timing.",
+        "responses": {
+          "200": {
+            "description": "Final JSON or streamed task events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResult"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "recipe": {
+                    "type": "string"
+                  },
+                  "models": {
+                    "type": "object",
+                    "description": "Role name to registered model ID.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "request": {
+                    "$ref": "#/components/schemas/TaskRequest"
+                  },
+                  "stream": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "include_artifacts": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "busy_timeout_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "recipe",
+                  "models",
+                  "request"
+                ]
+              }
+            }
+          }
+        },
+        "x-sse-events": [
+          {
+            "$ref": "#/components/schemas/TaskStreamEvent"
+          },
+          {
+            "$ref": "#/components/schemas/TaskStreamDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    },
+    "/v1/models/load": {
+      "post": {
+        "operationId": "post_v1_models_load",
+        "summary": "Load or reconfigure a model",
+        "description": "Requires ui_management. Load a server-local model path, or an installed package_id when native model management is compiled in. Existing registrations are reconfigured only when relevant model settings differ; active inference is synchronized before unloading. Package-specific resolved settings fill omitted load_options/session_options; explicit keys win. Supplying both package_id and path is rejected.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "loaded": {
+                      "const": true
+                    },
+                    "reconfigured": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "loaded",
+                    "reconfigured"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelLoad"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models/unload": {
+      "post": {
+        "operationId": "post_v1_models_unload",
+        "summary": "Unload one managed model",
+        "description": "Requires ui_management. Waits for model activity before unloading; the registration remains available for later reload. Unknown IDs return 404.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "loaded": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "loaded"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ui/path-status": {
+      "post": {
+        "operationId": "post_v1_ui_path_status",
+        "summary": "Inspect a server-local path",
+        "description": "Requires ui_management. Reports whether the resolved server-local path exists and is a file or directory.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "exists": {
+                      "type": "boolean"
+                    },
+                    "directory": {
+                      "type": "boolean"
+                    },
+                    "file": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "exists",
+                    "directory",
+                    "file"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ui/upload": {
+      "post": {
+        "operationId": "post_v1_ui_upload",
+        "summary": "Stage an input file on the server",
+        "description": "Requires UI uploads to be enabled. Send non-empty raw file bytes, not multipart. The response is a temporary server-local path suitable for subsequent requests. Maximum upload is 2 GiB, also constrained by the buffered HTTP body limit. Files are removed when the server upload workspace is cleaned up.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "bytes": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "bytes"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-AudioCpp-Filename",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "audio.wav"
+            },
+            "description": "Suggested basename; sanitized by the server."
+          }
+        ]
+      }
+    },
+    "/v1/ui/voice-preview": {
+      "get": {
+        "operationId": "get_v1_ui_voice_preview",
+        "summary": "Play a shared voice-library WAV",
+        "description": "Requires --ui and configured voice_dir. Returns a shared WAV with byte-range support; it does not synthesize model-native voice previews.",
+        "responses": {
+          "200": {
+            "description": "Complete WAV.",
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Accept-Ranges": {
+                "description": "bytes",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Requested byte range.",
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Accept-Ranges": {
+                "description": "bytes",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Range": {
+                "description": "Selected byte range and total file size.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Unsatisfiable byte range; Content-Range reports file size."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "voice",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Shared library voice name."
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional bytes=start-end range; suffix ranges are not implemented."
+          }
+        ]
+      }
+    },
+    "/v1/ui/models-root": {
+      "get": {
+        "operationId": "get_v1_ui_models_root",
+        "summary": "Read the configured package root",
+        "description": "Read the current and default model-package root.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "models_root": {
+                      "type": "string"
+                    },
+                    "default_models_root": {
+                      "type": "string"
+                    },
+                    "is_default": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "models_root",
+                    "default_models_root",
+                    "is_default"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      },
+      "post": {
+        "operationId": "post_v1_ui_models_root",
+        "summary": "Change the package root",
+        "description": "Change the package-management root. This does not rewrite already registered model paths.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "models_root": {
+                      "type": "string"
+                    },
+                    "default_models_root": {
+                      "type": "string"
+                    },
+                    "is_default": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "models_root",
+                    "default_models_root",
+                    "is_default"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "New root; omitted/empty restores the default."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      }
+    },
+    "/v1/ui/browse-directories": {
+      "post": {
+        "operationId": "post_v1_ui_browse_directories",
+        "summary": "List server-side folders",
+        "description": "Browse server-side directories, not client files. Relative paths resolve against the server request base.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "current": {
+                      "type": "string"
+                    },
+                    "parent": {
+                      "type": "string"
+                    },
+                    "roots": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "directories": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "path"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "current",
+                    "parent",
+                    "roots",
+                    "directories"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Directory to inspect; omitted/empty uses models_root."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      }
+    },
+    "/v1/ui/models/install": {
+      "post": {
+        "operationId": "post_v1_ui_models_install",
+        "summary": "Start a package installation",
+        "description": "Starts asynchronous package installation or import/conversion. Poll install-status for progress and completion.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Package ID."
+                  },
+                  "source_directory": {
+                    "type": "string"
+                  },
+                  "source_file": {
+                    "type": "string"
+                  },
+                  "output_file": {
+                    "type": "string"
+                  },
+                  "variant": {
+                    "type": "string"
+                  },
+                  "overwrite": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      }
+    },
+    "/v1/ui/models/install/stop": {
+      "post": {
+        "operationId": "post_v1_ui_models_install_stop",
+        "summary": "Request installation cancellation",
+        "description": "Request installation cancellation. The operation acts on the server models root.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Package ID."
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      }
+    },
+    "/v1/ui/models/clean-partial": {
+      "post": {
+        "operationId": "post_v1_ui_models_clean_partial",
+        "summary": "Remove an interrupted package download",
+        "description": "Remove an interrupted package download. The operation acts on the server models root.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanPackageResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Package ID."
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      }
+    },
+    "/v1/ui/models/delete": {
+      "post": {
+        "operationId": "post_v1_ui_models_delete",
+        "summary": "Remove an installed package",
+        "description": "Remove an installed package. The operation acts on the server models root.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovePackageResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Package ID."
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      }
+    },
+    "/v1/ui/models/install-status": {
+      "get": {
+        "operationId": "get_v1_ui_models_install_status",
+        "summary": "Read installation progress",
+        "description": "Returns one job when id is supplied or a data array of tracked jobs otherwise. A not-yet-started package reports state=idle.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InstallJob"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/InstallJob"
+                          }
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Specific package; omit for all tracked jobs."
+          }
+        ],
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      }
+    },
+    "/v1/ui/models/package-sizes": {
+      "get": {
+        "operationId": "get_v1_ui_models_package_sizes",
+        "summary": "List package metadata and installation state",
+        "description": "Returns package inventory and download sizes. A resolvable package gains load_target with family, model_path, load_options and session_options; an unresolved one gains load_target_error.\n\nAvailability: Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageInventory"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-availability": "Requires a native model-manager build and ui_management; unavailable routes return 404 without native management, and disabled management returns 403."
+      }
+    },
+    "/": {
+      "get": {
+        "operationId": "get_",
+        "summary": "Read the embedded WebUI",
+        "description": "Serves the embedded WebUI when --ui is enabled; otherwise 404. Cache-Control disables cached shells; Clear-Site-Data clears cache only, preserving browser storage.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/index.html": {
+      "get": {
+        "operationId": "get_index_html",
+        "summary": "Read the embedded WebUI",
+        "description": "Serves the embedded WebUI when --ui is enabled; otherwise 404. Cache-Control disables cached shells; Clear-Site-Data clears cache only, preserving browser storage.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sw.js": {
+      "get": {
+        "operationId": "get_sw_js",
+        "summary": "Retire a stale WebUI service worker",
+        "description": "With --ui enabled, serves a script that clears old caches and unregisters a stale service worker. Otherwise the route is unavailable.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/javascript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/service-worker.js": {
+      "get": {
+        "operationId": "get_service_worker_js",
+        "summary": "Retire a stale WebUI service worker",
+        "description": "With --ui enabled, serves a script that clears old caches and unregisters a stale service worker. Otherwise the route is unavailable.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/javascript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/favicon.ico": {
+      "get": {
+        "operationId": "get_favicon_ico",
+        "summary": "Empty favicon response",
+        "description": "Returns 204 with no body.",
+        "responses": {
+          "204": {
+            "description": "No content."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string",
+                "description": "Problem description."
+              },
+              "type": {
+                "type": "string",
+                "description": "For example invalid_request_error, server_busy, insufficient_memory, forbidden, not_found or server_error."
+              }
+            },
+            "required": [
+              "message",
+              "type"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "OptionValue": {
+        "description": "JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead."
+      },
+      "Options": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "Model-specific option names and values. Acceptance, ranges and defaults belong to the selected model. Explicit request keys override configured defaults; do not send conflicting aliases.",
+        "additionalProperties": {
+          "$ref": "#/components/schemas/OptionValue"
+        }
+      },
+      "VoiceReference": {
+        "description": "Server-local WAV path, a typed path object, or inline Base64 WAV (including a data:audio/wav;base64 URI). The decoded inline reference limit is 5 MiB. Null means omitted.",
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "path"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "path"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "base64"
+              },
+              "data": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "Seed": {
+        "type": [
+          "integer",
+          "string",
+          "null"
+        ],
+        "description": "Deterministic seed; -1 selects a fresh random seed. Use a decimal string for the full uint64 range to avoid JSON floating-point precision loss."
+      },
+      "ArtifactInput": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Non-empty identifier; repeated IDs retain array order.",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "description": "Artifact semantics.",
+            "enum": [
+              "speaker_embedding",
+              "style_embedding",
+              "prompt_embedding",
+              "acoustic_tokens",
+              "midi",
+              "transcript_alignment",
+              "diarization_state",
+              "vad_state",
+              "custom"
+            ]
+          },
+          "payload": {
+            "type": "string",
+            "description": "Base64 bytes or a Base64 data URI."
+          },
+          "path": {
+            "type": "string",
+            "description": "Regular server-local file, used instead of payload."
+          },
+          "meta": {
+            "type": "object",
+            "description": "Optional object of strings, numbers or booleans. Numbers/booleans become strings; null, arrays and objects are rejected.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "description": "Supply exactly one of payload and path. Combined payloads per request (or batch entry) are limited to 2 GiB. A batch loads every entry before running, so path artifacts can retain up to 2 GiB per entry. Model families decide which artifact IDs/kinds they accept.",
+        "oneOf": [
+          {
+            "required": [
+              "payload"
+            ],
+            "not": {
+              "required": [
+                "path"
+              ]
+            }
+          },
+          {
+            "required": [
+              "path"
+            ],
+            "not": {
+              "required": [
+                "payload"
+              ]
+            }
+          }
+        ],
+        "additionalProperties": false
+      },
+      "Artifact": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string",
+            "description": "Base64 bytes."
+          },
+          "meta": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "payload",
+          "meta"
+        ]
+      },
+      "TaskRequest": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Input text or model-specific prompt."
+          },
+          "audio": {
+            "type": "string",
+            "description": "Server-local WAV path; no automatic resampling is promised."
+          },
+          "language": {
+            "type": "string",
+            "description": "Language code/name accepted by the selected family."
+          },
+          "voice_id": {
+            "type": "string",
+            "description": "Model-native cached/built-in voice ID."
+          },
+          "voice_ref": {
+            "$ref": "#/components/schemas/VoiceReference"
+          },
+          "style_language": {
+            "type": "string",
+            "description": "Style-condition language."
+          },
+          "emotion": {
+            "type": "string",
+            "description": "Style-condition emotion."
+          },
+          "speaking_rate": {
+            "type": "number",
+            "description": "Style-condition speaking rate; model-dependent."
+          },
+          "pitch_shift": {
+            "type": "number",
+            "description": "Style-condition pitch shift."
+          },
+          "energy_scale": {
+            "type": "number",
+            "description": "Style-condition energy scale."
+          },
+          "style_tags": {
+            "$ref": "#/components/schemas/Options"
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactInput"
+            }
+          },
+          "options": {
+            "$ref": "#/components/schemas/Options"
+          },
+          "task_route": {
+            "type": "string",
+            "description": "Forwarded as option route."
+          },
+          "route": {
+            "type": "string",
+            "description": "Forwarded as option route."
+          },
+          "source_audio": {
+            "type": "string",
+            "description": "Server-local path forwarded as option source_audio."
+          },
+          "target_voice": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "prosody_ref": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "style_ref": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "target_text": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "style_ref_text": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "lyrics": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "track_name": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "speaker": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "reference_text": {
+            "type": "string",
+            "description": "Forwarded to the model option of the same name; model support is required."
+          },
+          "instruct": {
+            "type": "string",
+            "description": "Forwarded as option instruct."
+          },
+          "repaint_mode": {
+            "type": "string",
+            "description": "Forwarded as option repaint_mode."
+          },
+          "duration_sec": {
+            "type": "number",
+            "description": "Forwarded to the model option of the same name. Duration aliases are resolved by model metadata."
+          },
+          "duration_seconds": {
+            "type": "number",
+            "description": "Forwarded to the model option of the same name. Duration aliases are resolved by model metadata."
+          },
+          "repaint_start": {
+            "type": "number",
+            "description": "Forwarded as repainting_start."
+          },
+          "repaint_end": {
+            "type": "number",
+            "description": "Forwarded as repainting_end."
+          },
+          "repaint_strength": {
+            "type": "number",
+            "description": "Forwarded to the model option of the same name. Duration aliases are resolved by model metadata."
+          },
+          "max_tokens": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "max_steps": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "temperature": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "top_k": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "top_p": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "repetition_penalty": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "do_sample": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "num_beams": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "guidance_scale": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "num_inference_steps": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "text_chunk_size": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "text_chunk_mode": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "audio_chunk_seconds": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "audio_chunk_mode": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "return_timestamps": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "use_prosody_code": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "predict_target_prosody": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "use_pitch_shift": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "source_shift_steps": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "prosody_shift_steps": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "style_shift_steps": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "target_duration_seconds": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "reference_duration_seconds": {
+            "$ref": "#/components/schemas/OptionValue",
+            "description": "Forwarded as a request option; accepted values and types depend on the selected model."
+          },
+          "seed": {
+            "$ref": "#/components/schemas/Seed"
+          }
+        },
+        "description": "Inputs consumed by the generic request parser. Required inputs depend on the selected model/task. Extra fields are not automatically forwarded: put model-specific fields in options. Paths resolve against the server request base, normally its working directory or executable directory in native UI management. A nested request object takes precedence over outer input/options fields. audio_base64 is handled separately only by /v1/tasks/run. Supplying the same option through a shortcut and options with different string values can fail with conflicting request option value; avoid duplicate spellings."
+      },
+      "RunTaskRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TaskRequest"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "audio_base64": {
+                "type": "string",
+                "description": "Base64 WAV or data:audio/wav;base64 URI; only /v1/tasks/run consumes this field. Do not also provide audio. The buffered HTTP body limit applies."
+              }
+            }
+          }
+        ],
+        "not": {
+          "required": [
+            "audio",
+            "audio_base64"
+          ]
+        }
+      },
+      "Timing": {
+        "type": "object",
+        "properties": {
+          "wall_ms": {
+            "type": "number",
+            "description": "Measured inference wall time in milliseconds."
+          },
+          "audio_duration_ms": {
+            "type": "number",
+            "description": "Duration of the selected audio output (or input for transcription)."
+          },
+          "rtf": {
+            "type": "number",
+            "description": "Wall time / audio duration."
+          },
+          "ttft_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "First model output latency; may be text, audio, artifact or a diarization turn depending on route. Null when no qualifying output exists."
+          },
+          "first_audio_before_input_end": {
+            "type": "boolean"
+          },
+          "request_start_to_first_audio_ms": {
+            "type": "number"
+          },
+          "input_end_ms": {
+            "type": "number"
+          },
+          "overlap_ms": {
+            "type": "number"
+          }
+        },
+        "description": "Fields vary by endpoint. Offline task results use wall_ms and, when applicable, audio duration/RTF. Generic streamed results carry only ttft_ms; live speech uses the additional overlap fields. Native batch per-item timing is null."
+      },
+      "Word": {
+        "type": "object",
+        "properties": {
+          "word": {
+            "type": "string"
+          },
+          "start_sample": {
+            "type": "integer"
+          },
+          "end_sample": {
+            "type": "integer"
+          },
+          "confidence": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "word",
+          "start_sample",
+          "end_sample",
+          "confidence"
+        ]
+      },
+      "Segment": {
+        "type": "object",
+        "properties": {
+          "start_sample": {
+            "type": "integer"
+          },
+          "end_sample": {
+            "type": "integer"
+          },
+          "confidence": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_sample",
+          "end_sample",
+          "confidence"
+        ]
+      },
+      "SpeakerTurn": {
+        "type": "object",
+        "properties": {
+          "start_sample": {
+            "type": "integer"
+          },
+          "end_sample": {
+            "type": "integer"
+          },
+          "speaker_id": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_sample",
+          "end_sample",
+          "speaker_id",
+          "confidence"
+        ]
+      },
+      "TaskResult": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "audio": {
+            "type": "string",
+            "description": "Base64 PCM16 WAV."
+          },
+          "sample_rate": {
+            "type": "integer"
+          },
+          "channels": {
+            "type": "integer"
+          },
+          "named_audio_outputs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "audio": {
+                  "type": "string",
+                  "description": "Base64 WAV."
+                },
+                "sample_rate": {
+                  "type": "integer"
+                },
+                "channels": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "audio",
+                "sample_rate",
+                "channels"
+              ]
+            }
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            }
+          },
+          "custom_schema_output": {
+            "type": "object",
+            "properties": {
+              "schema": {
+                "type": "string"
+              },
+              "data": {}
+            },
+            "required": [
+              "schema",
+              "data"
+            ]
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Word"
+            }
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Segment"
+            }
+          },
+          "speaker_turns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTurn"
+            }
+          },
+          "timing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "timing"
+        ],
+        "description": "Only outputs produced by the model appear. Timestamp arrays use sample offsets; sample_rate accompanies detail arrays. Stream final results can contain the full audio/artifacts again; clients must allow sufficiently large SSE lines."
+      },
+      "StreamEvent": {
+        "type": "object",
+        "properties": {
+          "partial_text": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "language"
+            ]
+          },
+          "partial_text_snapshot": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "language"
+            ],
+            "description": "Whole provisional text; replace rather than append."
+          },
+          "audio": {
+            "type": "string",
+            "description": "Base64 PCM16 WAV for this event."
+          },
+          "named_audio_outputs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "audio": {
+                  "type": "string"
+                },
+                "format": {
+                  "const": "wav"
+                }
+              },
+              "required": [
+                "id",
+                "audio",
+                "format"
+              ]
+            }
+          },
+          "artifacts": {
+            "type": "array",
+            "description": "Only when include_artifacts=true.",
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            }
+          },
+          "word_timestamps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Word"
+            }
+          },
+          "speaker_turns": {
+            "type": "array",
+            "description": "Only for a diarization task.",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTurn"
+            }
+          },
+          "is_final": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "is_final"
+        ],
+        "description": "Fields are conditional; an empty-output event can contain only is_final. Unlike final results, named audio events contain format=wav rather than sample_rate/channels. Events do not serialize voice-activity data."
+      },
+      "TaskStreamEvent": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "task.stream.event"
+          },
+          "event": {
+            "$ref": "#/components/schemas/StreamEvent"
+          }
+        },
+        "required": [
+          "type",
+          "event"
+        ]
+      },
+      "TaskStreamDone": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "task.stream.done"
+          },
+          "result": {
+            "$ref": "#/components/schemas/TaskResult"
+          }
+        },
+        "required": [
+          "type",
+          "result"
+        ]
+      },
+      "StreamError": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "error"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "error"
+        ],
+        "description": "Once streaming starts, HTTP status remains 200. This error payload has no error.type/status. No success done event or [DONE] follows a generic task error."
+      },
+      "TranscriptDelta": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "transcript.text.delta"
+          },
+          "delta": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "delta"
+        ]
+      },
+      "TranscriptPartial": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "transcript.text.partial"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "description": "Replace the displayed provisional transcript. Do not append to finalized deltas."
+      },
+      "TranscriptDone": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "transcript.text.done"
+          },
+          "text": {
+            "type": "string"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Timing"
+          }
+        },
+        "required": [
+          "type",
+          "text",
+          "timing"
+        ]
+      },
+      "DiarizationEvent": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "diarization.delta",
+              "diarization.done"
+            ]
+          },
+          "speaker_turns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTurn"
+            }
+          },
+          "sample_rate": {
+            "type": "integer"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Timing"
+          }
+        },
+        "required": [
+          "type",
+          "speaker_turns",
+          "sample_rate"
+        ],
+        "description": "Delta arrays are new turns; done contains the complete result, not another delta."
+      },
+      "SpeechDelta": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "speech.audio.delta"
+          },
+          "audio": {
+            "type": "string",
+            "description": "Base64 raw interleaved PCM16 little-endian samples, not WAV."
+          }
+        },
+        "required": [
+          "type",
+          "audio"
+        ]
+      },
+      "SpeechDone": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "speech.audio.done"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Timing"
+          }
+        },
+        "required": [
+          "type",
+          "timing"
+        ]
+      },
+      "SpeechTextEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "speech.text.delta"
+              },
+              "delta": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "delta"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "speech.text.done"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text"
+            ]
+          }
+        ],
+        "description": "Live speech only, requested with return_text=true and stream_format=sse."
+      },
+      "SpeechRequest": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Registered model ID."
+          },
+          "input": {
+            "type": "string",
+            "description": "Text to synthesize, or a prompt for a compatible task."
+          },
+          "voice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Configured preset, shared voice library name or native voice ID. Empty/null means omitted."
+          },
+          "voice_ref": {
+            "$ref": "#/components/schemas/SpeechVoiceReference"
+          },
+          "reference_text": {
+            "type": "string",
+            "description": "Matching transcript for reference audio, if accepted by the model."
+          },
+          "language": {
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/Options"
+          },
+          "instruct": {
+            "type": "string",
+            "description": "Forwarded as option instruct. Cannot be combined with instructions."
+          },
+          "instructions": {
+            "type": "string",
+            "description": "Forwarded as option instruction. Cannot be combined with instruct."
+          },
+          "speed": {
+            "type": "number",
+            "description": "Positive rate. Unsupported models accept 1 as omitted and reject other values. Takes precedence over speaking_rate when both are supplied.",
+            "exclusiveMinimum": 0
+          },
+          "speaking_rate": {
+            "type": "number",
+            "description": "Alias accepted when the model declares support; neutral 1 is allowed for unsupported models.",
+            "exclusiveMinimum": 0
+          },
+          "seed": {
+            "$ref": "#/components/schemas/Seed"
+          },
+          "stream": {
+            "type": "boolean",
+            "description": "True enters streaming. Requires a streaming model.",
+            "default": false
+          },
+          "stream_format": {
+            "type": "string",
+            "description": "Presence enters streaming; supported values are sse and audio. Default inside the streaming handler is sse.",
+            "enum": [
+              "sse",
+              "audio"
+            ]
+          },
+          "response_format": {
+            "type": "string",
+            "description": "Offline default wav; json/b64_json return Base64 WAV. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend."
+          },
+          "busy_timeout_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "temperature": {
+            "$ref": "#/components/schemas/OptionValue"
+          },
+          "top_k": {
+            "$ref": "#/components/schemas/OptionValue"
+          },
+          "top_p": {
+            "$ref": "#/components/schemas/OptionValue"
+          },
+          "max_tokens": {
+            "$ref": "#/components/schemas/OptionValue"
+          },
+          "max_steps": {
+            "$ref": "#/components/schemas/OptionValue"
+          },
+          "repetition_penalty": {
+            "$ref": "#/components/schemas/OptionValue"
+          },
+          "guidance_scale": {
+            "$ref": "#/components/schemas/OptionValue"
+          },
+          "num_inference_steps": {
+            "$ref": "#/components/schemas/OptionValue"
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "SpeechJson": {
+        "type": "object",
+        "properties": {
+          "audio": {
+            "type": "string",
+            "description": "Base64 WAV."
+          },
+          "format": {
+            "const": "wav"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Timing"
+          }
+        },
+        "required": [
+          "audio",
+          "format",
+          "timing"
+        ]
+      },
+      "TranscriptionRequest": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "audio": {
+            "type": "string",
+            "description": "Server-local WAV path; takes precedence over audio_path and file."
+          },
+          "audio_path": {
+            "type": "string",
+            "description": "Alias used when audio is absent."
+          },
+          "file": {
+            "type": "string",
+            "description": "Server-local path alias used when audio and audio_path are absent."
+          },
+          "language": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "Recognition context; JSON uses text, not prompt."
+          },
+          "options": {
+            "$ref": "#/components/schemas/Options"
+          },
+          "stream": {
+            "type": "boolean",
+            "default": false
+          },
+          "busy_timeout_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "description": "Supply one audio path spelling. Model-specific options are read from options for JSON requests."
+      },
+      "TranscriptionMultipart": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string",
+            "description": "Non-empty WAV upload.",
+            "format": "binary"
+          },
+          "language": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Recognition context (text is also accepted)."
+          },
+          "text": {
+            "type": "string",
+            "description": "Alias for prompt; the last matching multipart field wins."
+          },
+          "stream": {
+            "type": "string",
+            "description": "Accepted literals: true, True, 1, false, False, 0.",
+            "default": "false"
+          },
+          "busy_timeout_ms": {
+            "type": "string",
+            "description": "Nonnegative integer."
+          }
+        },
+        "required": [
+          "model",
+          "file"
+        ],
+        "description": "Other multipart fields, including options, response_format and timestamp_granularities[], are not consumed by this core handler. Use the details endpoint for model-produced timestamps/speakers."
+      },
+      "Transcription": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Timing"
+          }
+        },
+        "required": [
+          "text",
+          "timing"
+        ]
+      },
+      "TranscriptDetails": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Transcription"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "language": {
+                "type": "string"
+              },
+              "words": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Word"
+                }
+              },
+              "segments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Segment"
+                }
+              },
+              "speaker_turns": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SpeakerTurn"
+                }
+              },
+              "sample_rate": {
+                "type": "integer"
+              }
+            }
+          }
+        ]
+      },
+      "Alignment": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Word"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "start": {
+                      "type": "number",
+                      "description": "Seconds."
+                    },
+                    "end": {
+                      "type": "number",
+                      "description": "Seconds."
+                    }
+                  },
+                  "required": [
+                    "start",
+                    "end"
+                  ]
+                }
+              ]
+            }
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Timing"
+          }
+        },
+        "required": [
+          "words",
+          "timing"
+        ]
+      },
+      "Model": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "const": "model"
+          },
+          "owned_by": {
+            "const": "engine"
+          },
+          "family": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "device": {
+            "type": "integer"
+          },
+          "loaded": {
+            "type": "boolean"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string",
+            "description": "Server-local model path."
+          },
+          "session_options": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "default": {},
+                "min": {},
+                "max": {},
+                "values": {
+                  "type": "array",
+                  "items": {}
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "id",
+          "object",
+          "owned_by",
+          "family",
+          "task",
+          "mode",
+          "device",
+          "loaded",
+          "configured",
+          "path"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "ok"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "models": {
+            "type": "integer"
+          },
+          "ui": {
+            "type": "boolean"
+          },
+          "ui_management": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "git": {
+            "type": "string"
+          },
+          "git_date": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "backend",
+          "models",
+          "ui",
+          "ui_management",
+          "version",
+          "git",
+          "git_date"
+        ],
+        "examples": [
+          {
+            "status": "ok",
+            "backend": "cpu",
+            "models": 0,
+            "ui": false,
+            "ui_management": false,
+            "version": "dev",
+            "git": "1bbd8517",
+            "git_date": "2026-10-25"
+          }
+        ]
+      },
+      "ModelLoad": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Registered model ID."
+          },
+          "path": {
+            "type": "string",
+            "description": "Server-local model path; mutually exclusive with package_id."
+          },
+          "package_id": {
+            "type": "string",
+            "description": "Installed package ID; requires native model-manager build."
+          },
+          "family": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string",
+            "default": "tts"
+          },
+          "mode": {
+            "type": "string",
+            "default": "offline"
+          },
+          "device": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "device_name": {
+            "type": "string",
+            "description": "Exact device name or unique description match. Mutually exclusive with device."
+          },
+          "model_spec_override": {
+            "type": "string",
+            "description": "Spec path or embedded."
+          },
+          "config": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "string"
+          },
+          "load_options": {
+            "$ref": "#/components/schemas/Options"
+          },
+          "session_options": {
+            "$ref": "#/components/schemas/Options"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "Requires UI management. Supply path or package_id. Resolved package defaults fill omitted load/session options; explicit keys win. Existing configured-entry defaults and device assignment may be retained.",
+        "oneOf": [
+          {
+            "required": [
+              "path",
+              "family"
+            ],
+            "not": {
+              "required": [
+                "package_id"
+              ]
+            }
+          },
+          {
+            "required": [
+              "package_id"
+            ],
+            "not": {
+              "required": [
+                "path"
+              ]
+            }
+          }
+        ]
+      },
+      "InstallJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "Job state such as idle, queued, running, cancelling, cancelled, complete or failed."
+          },
+          "message": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "downloaded_bytes": {
+            "type": "integer"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "progress_percent": {
+            "type": "integer",
+            "description": "-1 when unknown."
+          },
+          "started_at_ms": {
+            "type": "integer"
+          },
+          "finished_at_ms": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "message",
+          "exit_code",
+          "downloaded_bytes",
+          "total_bytes",
+          "progress_percent",
+          "started_at_ms",
+          "finished_at_ms"
+        ]
+      },
+      "TaskBatchResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "task.batch.result"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "result": {
+            "$ref": "#/components/schemas/TaskResult"
+          }
+        },
+        "required": [
+          "type",
+          "index",
+          "result"
+        ]
+      },
+      "BatchDone": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "task.batch.done",
+              "batch.transcription.done"
+            ]
+          },
+          "result_count": {
+            "type": "integer"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Timing"
+          }
+        },
+        "required": [
+          "type",
+          "result_count",
+          "timing"
+        ]
+      },
+      "BatchTranscriptionResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "batch.transcription.result"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Segment"
+            }
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Word"
+            }
+          },
+          "speaker_turns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTurn"
+            }
+          },
+          "sample_rate": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "type",
+          "index",
+          "filename",
+          "text"
+        ]
+      },
+      "SpeechVoiceReference": {
+        "description": "Server-local WAV path, a typed path object, or inline Base64 WAV (including a data:audio/wav;base64 URI). The decoded inline reference limit is 5 MiB. The speech endpoint rejects explicit null; omit the field instead.",
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "path"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "path"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "base64"
+              },
+              "data": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ]
+          }
+        ]
+      },
+      "RecipeList": {
+        "type": "object",
+        "properties": {
+          "object": {
+            "const": "list"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "roles": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "task": {
+                        "type": "string"
+                      },
+                      "mode": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "task",
+                      "mode"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "description",
+                "roles"
+              ]
+            }
+          }
+        },
+        "required": [
+          "object",
+          "data"
+        ]
+      },
+      "CleanPackageResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "cleaned": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "cleaned",
+          "message"
+        ]
+      },
+      "RemovePackageResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "removed": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "removed",
+          "message"
+        ]
+      },
+      "PackageInventory": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "package": {
+                  "type": "object",
+                  "properties": {
+                    "root": {
+                      "type": "string"
+                    },
+                    "format": {
+                      "type": "string"
+                    },
+                    "family": {
+                      "type": "string"
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "load_target": {
+                  "type": "object",
+                  "properties": {
+                    "family": {
+                      "type": "string"
+                    },
+                    "model_path": {
+                      "type": "string"
+                    },
+                    "load_options": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "session_options": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "load_target_error": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Remote download size in bytes; null until known."
+                },
+                "version_state": {
+                  "type": "string"
+                },
+                "local_revision": {
+                  "type": "string"
+                },
+                "remote_revision": {
+                  "type": "string"
+                }
+              },
+              "description": "Inventory rows include package-manager metadata and sizes. load_target is added on successful resolution; otherwise load_target_error. Additional package-manager fields may be present.",
+              "required": [
+                "id",
+                "installed",
+                "package",
+                "state",
+                "message",
+                "size_bytes",
+                "version_state",
+                "local_revision",
+                "remote_revision"
+              ]
+            }
+          }
+        },
+        "required": [
+          "state",
+          "message",
+          "data"
+        ],
+        "description": "Package sizes are collected asynchronously. state/message describe the inventory scan; each data row includes installation status, size availability, revision metadata and a resolved load target or its resolution error."
+      },
+      "NestedRunRequest": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "busy_timeout_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "request": {
+            "$ref": "#/components/schemas/RunTaskRequest"
+          }
+        },
+        "required": [
+          "model",
+          "request"
+        ],
+        "examples": [
+          {
+            "model": "pocket-tts",
+            "request": {
+              "text": "Hello world!",
+              "seed": 42
+            }
+          }
+        ]
+      },
+      "FlatRunRequest": {
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "busy_timeout_ms": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "model"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/RunTaskRequest"
+          }
+        ],
+        "not": {
+          "required": [
+            "request"
+          ]
+        },
+        "description": "Legacy flattened input form; model and control fields remain at the root."
+      },
+      "RunRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NestedRunRequest"
+          },
+          {
+            "$ref": "#/components/schemas/FlatRunRequest"
+          }
+        ]
+      },
+      "NestedStreamRequest": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "stream_format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only sse enables SSE. Omitted/null selects collected JSON.",
+            "enum": [
+              "sse",
+              null
+            ]
+          },
+          "include_artifacts": {
+            "type": "boolean",
+            "default": false
+          },
+          "busy_timeout_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "request": {
+            "$ref": "#/components/schemas/TaskRequest"
+          }
+        },
+        "required": [
+          "model",
+          "request"
+        ],
+        "examples": [
+          {
+            "model": "lfm2-audio-s2s-stream",
+            "stream_format": "sse",
+            "request": {
+              "audio": "/path/to/question.wav",
+              "options": {
+                "return_codes": true
+              }
+            }
+          }
+        ]
+      },
+      "FlatStreamRequest": {
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "stream_format": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Only sse enables SSE. Omitted/null selects collected JSON.",
+                "enum": [
+                  "sse",
+                  null
+                ]
+              },
+              "include_artifacts": {
+                "type": "boolean",
+                "default": false
+              },
+              "busy_timeout_ms": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "model"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/TaskRequest"
+          }
+        ],
+        "not": {
+          "required": [
+            "request"
+          ]
+        },
+        "description": "Legacy flattened input form; model and control fields remain at the root."
+      },
+      "StreamRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NestedStreamRequest"
+          },
+          {
+            "$ref": "#/components/schemas/FlatStreamRequest"
+          }
+        ]
+      },
+      "ChunkingStrategy": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "server_vad"
+          },
+          "silence_duration_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "threshold": {
+            "type": "number",
+            "const": 0.5
+          },
+          "prefix_padding_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          }
+        },
+        "required": [
+          "type",
+          "silence_duration_ms"
+        ],
+        "additionalProperties": false,
+        "description": "Details streams only: silence_duration_ms becomes endpoint_silence_ms. Prefix padding is validated but adds no padding because the whole stream is transcribed. Only threshold 0.5 is accepted. Actual endpoint support remains model-dependent."
+      },
+      "TranscriptionDetailsRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TranscriptionRequest"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "chunking_strategy": {
+                "description": "Read only when stream=true; otherwise ignored."
+              }
+            },
+            "if": {
+              "properties": {
+                "stream": {
+                  "const": true
+                }
+              },
+              "required": [
+                "stream"
+              ]
+            },
+            "then": {
+              "properties": {
+                "chunking_strategy": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ChunkingStrategy"
+                    },
+                    {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "$ref": "#/components/schemas/ChunkingStrategy"
+                      },
+                      "description": "JSON-encoded chunking strategy, read only on a details stream; malformed or unsupported values are rejected with 400."
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "description": "JSON details request. Existing options apply in both modes. chunking_strategy is interpreted only with stream=true."
+      },
+      "TranscriptionDetailsMultipart": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TranscriptionMultipart"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "options": {
+                "type": "string",
+                "contentMediaType": "application/json",
+                "contentSchema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Options"
+                    },
+                    {
+                      "type": "object"
+                    }
+                  ]
+                },
+                "description": "JSON-encoded model request options object, read only on a details stream. Malformed/non-object JSON is rejected with 400. seed=-1 is resolved before model parsing."
+              },
+              "chunking_strategy": {
+                "type": "string",
+                "contentMediaType": "application/json",
+                "contentSchema": {
+                  "$ref": "#/components/schemas/ChunkingStrategy"
+                },
+                "description": "JSON-encoded chunking strategy, read only on a details stream; malformed or unsupported values are rejected with 400."
+              }
+            }
+          }
+        ],
+        "description": "Additional form fields apply only with stream=true. Without streaming, options and chunking_strategy remain ignored, including malformed values."
+      },
+      "StreamWord": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Word"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "number",
+                "description": "Start in seconds at the input sample rate."
+              },
+              "end": {
+                "type": "number",
+                "description": "End in seconds at the input sample rate."
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ]
+          }
+        ]
+      },
+      "TranscriptWordsDelta": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "transcript.words.delta"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamWord"
+            }
+          },
+          "sample_rate": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "type",
+          "index",
+          "words",
+          "sample_rate"
+        ],
+        "description": "Keep client words before index and replace the remaining suffix with words. This supports appended words, corrections and retractions (an empty words array). Applying deltas in order reconstructs the final words list."
+      },
+      "TranscriptSegment": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Segment"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "transcript.text.segment"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^seg_[0-9]+$"
+              },
+              "start": {
+                "type": "number"
+              },
+              "end": {
+                "type": "number"
+              },
+              "sample_rate": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "start",
+              "end",
+              "sample_rate"
+            ]
+          }
+        ],
+        "description": "A closed segment. id is seg_<index> in final segments. Its settled words are sent before this event. Text is present only if the model supplies it."
+      },
+      "InputAudioSpeechStarted": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "input_audio_buffer.speech_started"
+          },
+          "audio_start_ms": {
+            "type": "integer"
+          },
+          "sample": {
+            "type": "integer"
+          },
+          "sample_rate": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "type",
+          "audio_start_ms",
+          "sample",
+          "sample_rate"
+        ],
+        "description": "Model-reported speech activity. Milliseconds are the integer input-sample offset multiplied by 1000 and divided by sample_rate."
+      },
+      "InputAudioSpeechStopped": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "input_audio_buffer.speech_stopped"
+          },
+          "audio_end_ms": {
+            "type": "integer"
+          },
+          "sample": {
+            "type": "integer"
+          },
+          "sample_rate": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "type",
+          "audio_end_ms",
+          "sample",
+          "sample_rate"
+        ],
+        "description": "Model-reported speech activity. Milliseconds are the integer input-sample offset multiplied by 1000 and divided by sample_rate."
+      },
+      "TranscriptDetailsDone": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TranscriptDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "transcript.text.done"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        ],
+        "description": "Final ASR details: text and timing, plus only the detail arrays/language the model produced. Stream timing uses ttft_ms. Diarization sessions finish with diarization.done instead."
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Error. Status depends on the handler and when the failure occurs; see the introduction.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}

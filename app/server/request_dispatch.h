@@ -44,6 +44,8 @@ struct RequestDispatcher {
       } else if (request.method == "GET" && request.path == "/favicon.ico") {
         response.status = 204;
         response.content_type = "image/x-icon";
+      } else if (request.method == "GET" && request.path == "/openapi.json") {
+        response = openapi_response();
       } else if (request.method == "GET" && request.path == "/health") {
         response = state.handle_health();
       } else if (request.method == "GET" && request.path == "/v1/models") {

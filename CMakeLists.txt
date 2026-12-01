@@ -3787,6 +3787,16 @@ configure_file(
     @ONLY
 )
 
+# Embed the source contract directly, without a runtime file dependency.
+set(AUDIOCPP_SERVER_CONTRACT "${CMAKE_CURRENT_SOURCE_DIR}/app/server/server_contract.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AUDIOCPP_SERVER_CONTRACT}")
+file(READ "${AUDIOCPP_SERVER_CONTRACT}" AUDIOCPP_OPENAPI_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," AUDIOCPP_OPENAPI_BYTES "${AUDIOCPP_OPENAPI_HEX}")
+file(GENERATE
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/audiocpp_openapi.h"
+    CONTENT "#pragma once\nnamespace minitts::server {\ninline constexpr unsigned char kAudioCppOpenApiJson[] = {${AUDIOCPP_OPENAPI_BYTES}};\n}\n"
+)
+
 set(AUDIOCPP_DEMO_VOICE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/webui/native/demo_voices")
 macro(audiocpp_embed_demo_voice_file INPUT_FILE OUTPUT_VARIABLE)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${INPUT_FILE}")

@@ -1,0 +1,2 @@
+# Development only; normal C++ builds embed the source JSON directly.
+openapi-spec-validator>=0.7,<0.8

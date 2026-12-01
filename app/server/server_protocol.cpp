@@ -1,4 +1,5 @@
 #include "server_protocol.h"
+#include "audiocpp_openapi.h"
 
 #include "speech_option_exceptions.h"
 #include "../cli/request.h"
@@ -558,6 +559,13 @@ const char *backend_name(engine::core::BackendType type) {
     return "best";
   }
   return "unknown";
+}
+
+HttpResponse openapi_response() {
+  HttpResponse response;
+  response.content_type = "application/json";
+  response.body.assign(reinterpret_cast<const char *>(kAudioCppOpenApiJson), sizeof(kAudioCppOpenApiJson));
+  return response;
 }
 
 HttpResponse ui_service_worker_retirement_response() {
