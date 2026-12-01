@@ -79,8 +79,6 @@ private:
         // contract omits it would reject the whole request over an option
         // nobody set. Resolved once at registration for the same cost reason.
         bool accepts_language = true;
-        // The /details streams turn word timestamps on for models that declare return_timestamps.
-        bool accepts_return_timestamps = false;
         bool accepts_speed = true;
         bool accepts_speaking_rate = true;
         // The spec's request options as a JSON array, served by

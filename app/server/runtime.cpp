@@ -308,11 +308,6 @@ void ServerState::refresh_model_option_flags(LoadedModel & model) {
         "language",
         effective_override,
         model.config.path);
-    model.accepts_return_timestamps = model_accepts_request_option(
-        model.config.family,
-        "return_timestamps",
-        effective_override,
-        model.config.path);
     if (model.task.task == engine::runtime::VoiceTaskKind::Tts ||
         model.task.task == engine::runtime::VoiceTaskKind::VoiceCloning ||
         model.task.task == engine::runtime::VoiceTaskKind::VoiceDesign) {
@@ -1327,7 +1322,6 @@ HttpResponse ServerState::handle_transcription_json(const std::string & body_tex
     if (bool_field(body, "stream", false)) {
         if (detail) {
             auto detail_request = request;
-            enable_detail_word_timestamps(detail_request, model.accepts_return_timestamps);
             if (const auto * strategy = body.find("chunking_strategy")) {
                 for (const auto & [key, value] : chunking_strategy_options(*strategy)) {
                     detail_request.options[key] = value;
@@ -1441,7 +1435,6 @@ HttpResponse ServerState::handle_transcription_multipart(
     if (stream && detail) {
         auto detail_request = request;
         for (const auto & [key, value] : detail_options) detail_request.options[key] = value;
-        enable_detail_word_timestamps(detail_request, model.accepts_return_timestamps);
         for (const auto & [key, value] : chunking_options) detail_request.options[key] = value;
         return run_transcription_stream(model, detail_request, busy_timeout_ms, /*detail=*/true);
     }
@@ -2002,7 +1995,6 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request,
                 const auto option_fields = engine::io::json::parse(raw);
                 for (const auto & [key, value] : options_from_object(&option_fields)) task_request.options[key] = value;
             }
-            enable_detail_word_timestamps(task_request, model.accepts_return_timestamps);
             for (const auto & [key, value] : chunking_strategy_options(decoded_query_param(request.query, "chunking_strategy"))) {
                 task_request.options[key] = value;
             }

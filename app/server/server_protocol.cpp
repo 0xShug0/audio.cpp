@@ -1169,12 +1169,6 @@ std::unordered_map<std::string, std::string> chunking_strategy_options(const eng
   return options;
 }
 
-void enable_detail_word_timestamps(engine::runtime::TaskRequest &request, bool model_accepts_return_timestamps) {
-  if (model_accepts_return_timestamps && request.options.find("return_timestamps") == request.options.end()) {
-    request.options["return_timestamps"] = "true";
-  }
-}
-
 static void span_json(std::ostringstream &out, const engine::runtime::TimeSpan &span, int sample_rate) {
   out << "\"start\":" << (static_cast<double>(span.start_sample) / sample_rate)
       << ",\"end\":" << (static_cast<double>(span.end_sample) / sample_rate)

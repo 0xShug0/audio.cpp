@@ -130,9 +130,6 @@ std::unordered_map<std::string, std::string> chunking_strategy_options(const eng
 // transcript.words.delta for the words a model has settled, input_audio_buffer.speech_started / speech_stopped
 // for voice activity, transcript.text.segment for closed segments, and a final transcript.text.done with the
 // fields of the non-streaming /v1/audio/transcriptions/details response.
-// /details streams return what the model produces, so they turn its word timestamps on unless the request set
-// return_timestamps itself.
-void enable_detail_word_timestamps(engine::runtime::TaskRequest &request, bool model_accepts_return_timestamps);
 class DetailStreamEvents {
 public:
   explicit DetailStreamEvents(int sample_rate) : sample_rate_(sample_rate) {}

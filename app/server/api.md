@@ -264,11 +264,13 @@ The event names are OpenAI's (Transcriptions: `transcript.text.segment`; Realtim
 `transcript.words.delta` has no OpenAI counterpart. `confidence` is the model's value as in the response above (0 when
 the model gives none). Words lag the text: each word is sent once the model has settled it. A model that republishes
 its whole word list while the last word may still grow or move (Kroko) has that word sent when the next one starts,
-when an update repeats it unchanged, or at the end. If a model changes a word that was already sent, the event repeats it from its `index`: a client keeps
-its words before `index` and replaces the rest with `words`. Applied in order, the deltas give the final `words`.
+when an update repeats it unchanged, or at the end. If a model changes a word that was already sent, the event repeats
+it from its `index`: a client keeps its words before `index` and replaces the rest with `words`. Applied in order, the
+deltas give the final `words`.
 
-A streaming route returns what the model produces, so it turns the model's word timestamps on (its `return_timestamps`
-request option, when the model declares one) unless the request sets that option itself. Request options:
+Request options decide what the model produces, as on the non-streaming route: a model whose word timestamps are
+optional (`return_timestamps`, e.g. GigaAM) sends words only when the request turns them on, and a model that does not
+support them while streaming refuses the option. Request options:
 
 - `chunking_strategy`: OpenAI's `{"type":"server_vad","silence_duration_ms":N}` (form field or JSON body field) ends a
   segment after N ms of silence; it becomes the model's `endpoint_silence_ms`. `threshold` 0.5 and `prefix_padding_ms`
@@ -276,11 +278,12 @@ request option, when the model declares one) unless the request sets that option
   `chunking_strategy` without `stream=true` are refused with 400. A model without endpointing has no
   `endpoint_silence_ms` and refuses it with an `error` event.
 - `options`: model request options as a JSON object (form field; in a JSON body the existing `options` object), e.g.
-  `-F 'options={"endpoint_silence_ms":"500"}'`.
+  `-F 'options={"return_timestamps":"true"}'`.
 
 ```bash
 curl -N http://127.0.0.1:8080/v1/audio/transcriptions/details -F model=gigaam-v4-stream -F stream=true \
-  -F 'chunking_strategy={"type":"server_vad","silence_duration_ms":500}' -F file=@meeting.wav
+  -F 'chunking_strategy={"type":"server_vad","silence_duration_ms":500}' \
+  -F 'options={"return_timestamps":"true"}' -F file=@meeting.wav
 ```
 
 ```text
@@ -293,10 +296,11 @@ data: {"type":"transcript.text.done","text":"So. Okay. ...","segments":[{"start_
 data: [DONE]
 ```
 
-Which models send what: `gigaam_asr` in streaming mode sends `transcript.words.delta` as words complete and, with
-`chunking_strategy` (or `endpoint_silence_ms`) and a streaming VAD in its session options, `speech_started` and
-`transcript.text.segment`; `kroko_asr` with `enable_endpoint` sends `transcript.text.segment`; `nemotron_asr`
-returns its timestamps (one per token piece) only with the final result, so they appear in `transcript.text.done`.
+Which models send what: `gigaam_asr` in streaming mode sends `transcript.words.delta` (with `return_timestamps`) and,
+with `chunking_strategy` (or `endpoint_silence_ms`) and a streaming VAD in its session options, `speech_started` and
+`transcript.text.segment`; `kroko_asr` sends `transcript.words.delta` and, with `enable_endpoint`,
+`transcript.text.segment`; `nemotron_asr` returns its timestamps (one per token piece) only with the final result, so
+they appear in `transcript.text.done`.
 
 ## `POST /v1/batches/transcriptions`
 
@@ -454,11 +458,11 @@ The live counterpart of [streaming details](#streaming-details): the same raw PC
 | parameter | default | meaning |
 | --- | --- | --- |
 | `chunking_strategy` | unset | OpenAI's `{"type":"server_vad","silence_duration_ms":N}`, as above |
-| `options` | unset | model request options as a JSON object, e.g. `%7B%22endpoint_silence_ms%22%3A%22500%22%7D` |
+| `options` | unset | model request options as a JSON object, e.g. `%7B%22return_timestamps%22%3A%22true%22%7D` (`{"return_timestamps":"true"}`) |
 
 ```bash
 ffmpeg -i meeting.wav -ar 16000 -ac 1 -f s16le - | curl -N -X POST -H 'Expect:' -T - \
-  'http://127.0.0.1:8080/v1/audio/transcriptions/live/details?model=gigaam-v4-stream&sample_rate=16000&chunking_strategy=%7B%22type%22%3A%22server_vad%22%2C%22silence_duration_ms%22%3A500%7D'
+  'http://127.0.0.1:8080/v1/audio/transcriptions/live/details?model=gigaam-v4-stream&sample_rate=16000&chunking_strategy=%7B%22type%22%3A%22server_vad%22%2C%22silence_duration_ms%22%3A500%7D&options=%7B%22return_timestamps%22%3A%22true%22%7D'
 ```
 
 The deployment notes of the live route apply unchanged.
