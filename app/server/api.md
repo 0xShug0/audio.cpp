@@ -245,6 +245,8 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions/details \
 
 Spans are sample offsets rather than seconds because that is what the models report; `sample_rate` is what converts them, which is why it only appears alongside them.
 
+Model request options can be passed as an `options` JSON object: the existing field of a JSON body, or on this route a multipart form field, e.g. `-F 'options={"return_timestamps":"true"}'` (a field that is not a JSON object is refused with 400).
+
 ### Streaming details
 
 With `stream=true` (a form field, or `"stream": true` in a JSON body) this route streams the same events as
@@ -257,7 +259,7 @@ does the same for live PCM.
 | `transcript.text.delta` / `transcript.text.partial` | as on the plain stream | unchanged |
 | `transcript.words.delta` | the model settles words while it decodes | `index` (where these words start in the final `words`), `words`: `word`, `start`, `end` (seconds), `start_sample`, `end_sample`, `confidence`; plus `sample_rate` |
 | `input_audio_buffer.speech_started` / `input_audio_buffer.speech_stopped` | the model reports voice activity (endpointing) | `audio_start_ms` / `audio_end_ms`, `sample`, `sample_rate` |
-| `transcript.text.segment` | the model closes a segment (endpointing) | `id` (`seg_<n>`, the index in the final `segments`), `start`, `end`, `start_sample`, `end_sample`, `confidence`, `text`, `sample_rate` |
+| `transcript.text.segment` | the model closes a segment (endpointing) | `id` (`seg_<n>`, the index in the final `segments`), `start`, `end`, `start_sample`, `end_sample`, `confidence`, `text` where the segment carries it (Kroko's do not), `sample_rate` |
 | `transcript.text.done` | at the end (ASR models) | `text`, then `language`, `segments`, `speaker_turns`, `words` and `sample_rate` exactly as in the response above (only what the model produced), and `timing` (`ttft_ms`) |
 
 A diarization model (`task: "diar"`) streams on both details routes exactly as on the plain ones: `diarization.delta`
@@ -266,11 +268,18 @@ events and a final `diarization.done` with the complete `speaker_turns`, `sample
 
 The event names are OpenAI's (Transcriptions: `transcript.text.segment`; Realtime: `input_audio_buffer.speech_*`);
 `transcript.words.delta` has no OpenAI counterpart. `confidence` is the model's value as in the response above (0 when
-the model gives none). Words lag the text: each word is sent once the model has settled it. A model that republishes
-its whole word list while the last word may still grow or move (Kroko) has that word sent when the next one starts,
-when an update repeats it unchanged, or at the end. If a model changes a word that was already sent, the event repeats
-it from its `index`: a client keeps its words before `index` and replaces the rest with `words`. Applied in order, the
-deltas give the final `words`.
+the model gives none).
+
+Words lag the text: each word is sent once the model has settled it. Appended words (a model that commits words in
+pieces) and the words of a model that marks its word lists final (GigaAM keeps back the word it is still decoding) are
+sent as they come. A model that republishes its whole word list may still change the last word (Kroko extends its end
+and its text), so that word waits until a later word follows it, the phrase ends, or the stream ends. A phrase ends
+with a closed segment or the end of speech: the words that start before it are sent ahead of that
+`transcript.text.segment` or `speech_stopped` event. If a model later changes a word that was already sent (Kroko
+moves the end of a phrase's last word to the start of the next word, and may add punctuation), the word is sent again
+from its `index` once a later word settles it: a client keeps its words before `index` and replaces the rest with
+`words`. `words` is empty only when the model's list became shorter than what was sent. Applied in order, the deltas
+give the final `words`.
 
 Request options decide what the model produces, as on the non-streaming route: a model whose word timestamps are
 optional (`return_timestamps`, e.g. GigaAM) sends words only when the request turns them on, and a model that does not
@@ -279,10 +288,12 @@ support them while streaming refuses the option. Request options:
 - `chunking_strategy`: OpenAI's `{"type":"server_vad","silence_duration_ms":N}` (form field or JSON body field) ends a
   segment after N ms of silence; it becomes the model's `endpoint_silence_ms`. `threshold` 0.5 and `prefix_padding_ms`
   are accepted (the whole stream is transcribed, there is no buffer to pad); `"auto"`, other types and settings, and
-  `chunking_strategy` without `stream=true` are refused with 400. A model without endpointing has no
-  `endpoint_silence_ms` and refuses it with an `error` event.
+  `chunking_strategy` without `stream=true` are refused with 400, as are values that do not read (`silence_duration_ms`
+  and `prefix_padding_ms` are non-negative integers). A model without an `endpoint_silence_ms` option refuses it with an
+  `error` event if it checks its options, and otherwise ignores it: Kroko ends phrases with `enable_endpoint` and its
+  own `rule1/2/3_*` options (e.g. `rule2_min_trailing_silence_sec`) instead.
 - `options`: model request options as a JSON object (form field; in a JSON body the existing `options` object), e.g.
-  `-F 'options={"return_timestamps":"true"}'`.
+  `-F 'options={"return_timestamps":"true"}'`, as on the non-streaming route.
 
 ```bash
 curl -N http://127.0.0.1:8080/v1/audio/transcriptions/details -F model=gigaam-v4-stream -F stream=true \
@@ -300,11 +311,13 @@ data: {"type":"transcript.text.done","text":"So. Okay. ...","segments":[{"start_
 data: [DONE]
 ```
 
-Which models send what: `gigaam_asr` in streaming mode sends `transcript.words.delta` (with `return_timestamps`) and,
-with `chunking_strategy` (or `endpoint_silence_ms`) and a streaming VAD in its session options, `speech_started` and
-`transcript.text.segment`; `kroko_asr` sends `transcript.words.delta` and, with `enable_endpoint`,
-`transcript.text.segment`; `nemotron_asr` returns its timestamps (one per token piece) only with the final result, so
-they appear in `transcript.text.done`.
+Which models send what: `transcript.words.delta` comes from `gigaam_asr` (with `return_timestamps`; final word lists),
+`kroko_asr` (whole lists with an open last word), `sense_asr` and Parakeet TDT's Phonon streaming (appended words),
+Parakeet TDT's buffered streaming (whole lists without its provisional last word) and `crisperwhisper` with
+`return_timestamps` (whole lists, per window). `gigaam_asr` with `chunking_strategy` (or `endpoint_silence_ms`) and a
+streaming VAD in its session options also sends `speech_started` and `transcript.text.segment`, and `kroko_asr` with
+`enable_endpoint` sends `transcript.text.segment`. `nemotron_asr` returns its timestamps (one per token piece) only
+with the final result, so they appear in `transcript.text.done`.
 
 ## `POST /v1/batches/transcriptions`
 
