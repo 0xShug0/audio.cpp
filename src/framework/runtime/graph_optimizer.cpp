@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace engine::runtime {
@@ -489,11 +490,30 @@ GraphOptimizationReport optimize_graph(
 
     std::vector<ggml_tensor *> aliases(report.nodes_before, nullptr);
     if (options.fold_identity_materializations) {
+        // Views point at the tensor that owns their memory through view_src, not through src[], so rewriting src[]
+        // does not move them. Keep any materialization that is the storage of a view: dropping it would leave the
+        // view without data, and pointing the view at the source instead would let writes through it reach the source.
+        std::unordered_set<const ggml_tensor *> view_storage;
+        for (int i = 0; i < report.nodes_before; ++i) {
+            const ggml_tensor * node = nodes[i];
+            if (node == nullptr) {
+                continue;
+            }
+            if (node->view_src != nullptr) {
+                view_storage.insert(node->view_src);
+            }
+            for (const ggml_tensor * src : node->src) {
+                if (src != nullptr && src->view_src != nullptr) {
+                    view_storage.insert(src->view_src);
+                }
+            }
+        }
         for (int i = 0; i < report.nodes_before - 1; ++i) {
             ggml_tensor * node = nodes[i];
             if (node != nullptr &&
                 can_elide_from_execution_schedule(*node) &&
                 is_identity_materialization(*node) &&
+                view_storage.count(node) == 0 &&
                 !rewrite_excluded(
                     options,
                     GraphOptimizationRewriteKind::IdentityMaterialization,
