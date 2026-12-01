@@ -50,6 +50,10 @@ void test_english_ordinals_of_scales() {
         engine::text::normalize_english_numbers("The 1,000th, 1,000,000th and 2500000th visitors."),
         std::string("The one thousandth, one millionth and two million five hundred thousandth visitors."),
         "English ordinals with thousands separators and of a million and more");
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("Use 1/1000, 2/1000, 3/2000, 1/1100 and 7/1000000 of it."),
+        std::string("Use one one thousandth, two one thousandths, three two thousandths, one one thousand one hundredth and seven one millionths of it."),
+        "English fractions whose denominator ends on a scale word");
 }
 
 void test_english_index_tts_style() {
