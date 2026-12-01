@@ -129,6 +129,9 @@ int main(int argc, char ** argv) {
         auto event = session.process_audio_chunk(multiple);
         require(event.partial_text->text == "word word ", "all feed deltas must survive");
         require(event.word_timestamps.size() == 2, "timestamp updates lost or duplicated");
+        require(event.word_timestamps_update ==
+                    (cumulative ? WordTimestampsUpdate::Replace : WordTimestampsUpdate::Append),
+                "word list kind carried through");
         require(session.finalize().word_timestamps.size() == 2, "final timestamp aggregation");
     }
     session.provisional = true;

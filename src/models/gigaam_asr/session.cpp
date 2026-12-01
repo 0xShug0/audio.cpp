@@ -491,6 +491,8 @@ private:
             if (final && !words.empty()) {
                 words.back().span.end_sample = std::min(words.back().span.end_sample, stream_source_frames_);
             }
+            // The word still being decoded is not in the list, so every published word is final.
+            metadata.words_final = true;
         }
         publish_transcript({std::move(text), ""}, std::move(words), std::move(metadata));
     }
