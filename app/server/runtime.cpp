@@ -1437,7 +1437,9 @@ HttpResponse ServerState::handle_transcription_multipart(
             body, request_base_, model.accepts_language, &file_part->data));
     if (stream && detail) {
         auto detail_request = request;
-        for (const auto & [key, value] : chunking_options) detail_request.options[key] = value;
+        for (const auto & [key, value] : chunking_options) {
+            detail_request.options[key] = value;
+        }
         return run_transcription_stream(model, detail_request, busy_timeout_ms, /*detail=*/true);
     }
     if (stream) {
@@ -1713,7 +1715,9 @@ HttpResponse ServerState::run_transcription_stream(
                             "}");
                 }
                 if (detail) {
-                    for (const auto & line : details.events(event)) write_sse(writer, line);
+                    for (const auto & line : details.events(event)) {
+                        write_sse(writer, line);
+                    }
                 }
             },
             busy_timeout_ms);
@@ -1989,7 +1993,9 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request,
             // before the configured defaults, which also resolve a random seed (-1).
             if (const std::string raw = decoded_query_param(request.query, "options"); !raw.empty()) {
                 const auto option_fields = detail_options_object(raw);
-                for (const auto & [key, value] : options_from_object(&option_fields)) task_request.options[key] = value;
+                for (const auto & [key, value] : options_from_object(&option_fields)) {
+                    task_request.options[key] = value;
+                }
             }
             for (const auto & [key, value] : chunking_strategy_options(decoded_query_param(request.query, "chunking_strategy"))) {
                 task_request.options[key] = value;
@@ -2036,7 +2042,9 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request,
                                 "}");
                     }
                     if (detail) {
-                        for (const auto & line : details.events(event)) write_sse(writer, line);
+                        for (const auto & line : details.events(event)) {
+                            write_sse(writer, line);
+                        }
                     }
                 },
                 busy_timeout_ms);
