@@ -234,19 +234,23 @@ std::string headers_with_encoding(const char * path, const std::string & encodin
 // Sends `body` as one chunk per entry and returns the server's reply.
 std::string round_trip(const std::vector<std::string> & chunks, bool terminate = true,
                        const char * path = kLivePath, const std::string & raw_tail = {}) {
-    const socket_t handle = connect_to_server();
-    send_raw(handle, headers_for(path, true));
+    std::string request = headers_for(path, true);
     for (const auto & piece : chunks) {
         std::ostringstream frame;
         frame << std::hex << piece.size() << "\r\n" << piece << "\r\n";
-        send_raw(handle, frame.str());
+        request += frame.str();
     }
     if (!raw_tail.empty()) {
-        send_raw(handle, raw_tail);
+        request += raw_tail;
     }
     if (terminate) {
-        send_raw(handle, "0\r\n\r\n");
-    } else {
+        request += "0\r\n\r\n";
+    }
+    // Invalid fixtures can be rejected before the body finishes arriving.
+    // Submit the complete fixture before reading its specific error response.
+    const socket_t handle = connect_to_server();
+    send_raw(handle, request);
+    if (!terminate) {
 #ifdef _WIN32
         shutdown(handle, SD_SEND);
 #else
@@ -324,7 +328,7 @@ int main(int argc, char ** argv) {
     }
 #endif
     const std::string host = unix_path.empty() ? "127.0.0.1" : "unix:" + unix_path;
-#if defined(AUDIOCPP_TEST_PARALLEL_HTTP) && defined(SIGPIPE)
+#if defined(SIGPIPE)
     std::signal(SIGPIPE, SIG_IGN);
 #endif
 #ifdef _WIN32
@@ -493,8 +497,7 @@ int main(int argc, char ** argv) {
     // incremental path rather than accept it.
     for (const std::string encoding : {"notchunked", "chunked-garbage", "gzip, chunked"}) {
         const socket_t handle = connect_to_server();
-        send_raw(handle, headers_with_encoding(kLivePath, encoding));
-        send_raw(handle, "4\r\nabcd\r\n0\r\n\r\n");
+        send_raw(handle, headers_with_encoding(kLivePath, encoding) + "4\r\nabcd\r\n0\r\n\r\n");
         const std::string reply = read_reply(handle);
         close_socket(handle);
         require(contains(reply, "\"stream\":false"),
@@ -510,8 +513,7 @@ int main(int argc, char ** argv) {
         send_raw(handle,
                  std::string("POST ") + kLivePath +
                      " HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: gzip\r\n"
-                     "Transfer-Encoding: chunked\r\n\r\n");
-        send_raw(handle, "4\r\nabcd\r\n0\r\n\r\n");
+                     "Transfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n");
         const std::string reply = read_reply(handle);
         close_socket(handle);
         require(contains(reply, "\"stream\":false"),

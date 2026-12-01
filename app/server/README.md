@@ -972,8 +972,8 @@ one also uses the new scheduler and session pool. Slot count never selects the
 runtime. The requested count must fit the model's advertised parallel capacity;
 the common framework retains capacity one unless the model explicitly supports
 more. Increasing `slots` does not automatically enable concurrency for a model.
-The default HTTP listener in this mode owns its request workers, interrupts
-socket I/O on shutdown, and joins workers before destroying the runtime. Active
+Both built-in HTTP listeners own their request workers, interrupt
+socket I/O on shutdown, and join workers before destroying the runtime. Active
 GPU work must still finish. Custom frontend listeners own their shutdown/drain
 behavior through the existing frontend interface.
 
