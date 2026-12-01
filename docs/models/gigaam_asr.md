@@ -28,8 +28,8 @@ use the `gigaam_asr` family. All are released under the MIT license.
 | `ai-sage/GigaAM-Multilingual` | `large_ctc` | `gigaam-multilingual-large-ctc-f16.gguf` |
 | `ai-sage/GigaAM-v4` | `rnnt` | `gigaam-v4-rnnt-f16.gguf` (encoder F16 as stored, heads F32: `--type orig`) |
 | `ai-sage/GigaAM-v4` | `rnnt` | `gigaam-v4-rnnt-q8_0.gguf` (encoder matrices Q8_0, heads F32: `--type q8_0`) |
-| `ai-sage/GigaAM-Multilingual-v2` | `rnnt` | `gigaam-multilingual-v2-rnnt-f16.gguf` (checkpoint precision: `--type orig`) |
-| `ai-sage/GigaAM-Multilingual-v2` | `rnnt` | `gigaam-multilingual-v2-rnnt-q8_0.gguf` (`--type q8_0`) |
+| `ai-sage/GigaAM-Multilingual-v2` | `rnnt` | [gigaam-multilingual-v2-rnnt-f16.gguf](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/GigaAM-ASR-GGUF/gigaam-multilingual-v2-rnnt-f16.gguf) (checkpoint precision: `--type orig`) |
+| `ai-sage/GigaAM-Multilingual-v2` | `rnnt` | [gigaam-multilingual-v2-rnnt-q8_0.gguf](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/GigaAM-ASR-GGUF/gigaam-multilingual-v2-rnnt-q8_0.gguf) (`--type q8_0`) |
 
 GigaAM-v4 and Multilingual-v2 use a Zapformer
 encoder shared by two RNN-T heads in one package: `e2e` (punctuation and
@@ -45,6 +45,13 @@ Multilingual-v2 uses the automatic language prior by default. To condition the
 encoder on a known language, pass `--language es` (or `"language": "es"` in the
 server JSON request). A hyphen-separated mix such as `ru-en` gives each
 listed language equal weight. The hint applies to the whole request or stream.
+
+The Multilingual-v2 F16 and Q8_0 packages are published in
+[audio-cpp/audio.cpp-gguf](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/GigaAM-ASR-GGUF)
+and available through the model manager as `gigaam_multilingual_v2_rnnt_f16`
+and `gigaam_multilingual_v2_rnnt_q8_0`. Each package includes both heads,
+both tokenizers and the language-conditioning weights; no sidecar downloads
+are required. Both packages support offline and streaming recognition.
 
 ## Convert
 

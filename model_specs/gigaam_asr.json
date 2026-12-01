@@ -242,6 +242,28 @@
         "GigaAM-ASR-GGUF/gigaam-multilingual-large-ctc-f16.gguf"
       ],
       "strip_prefix": "GigaAM-ASR-GGUF"
+    },
+    {
+      "id": "gigaam_multilingual_v2_rnnt_f16",
+      "display_name": "GigaAM Multilingual-v2 RNN-T F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "GigaAM-ASR-GGUF",
+      "files": [
+        "GigaAM-ASR-GGUF/gigaam-multilingual-v2-rnnt-f16.gguf"
+      ],
+      "strip_prefix": "GigaAM-ASR-GGUF"
+    },
+    {
+      "id": "gigaam_multilingual_v2_rnnt_q8_0",
+      "display_name": "GigaAM Multilingual-v2 RNN-T Q8_0 GGUF",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "GigaAM-ASR-GGUF",
+      "files": [
+        "GigaAM-ASR-GGUF/gigaam-multilingual-v2-rnnt-q8_0.gguf"
+      ],
+      "strip_prefix": "GigaAM-ASR-GGUF"
     }
   ],
   "sources": [
