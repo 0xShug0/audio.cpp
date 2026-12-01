@@ -143,7 +143,10 @@ modules::DecoderActivationCastPolicy fish_activation_cast_policy(core::BackendTy
     policy.after_qkv_projection = true;
     policy.after_qk_norm = true;
     policy.after_rope = true;
-    policy.after_static_cache_update = true;
+    // The slow and fast AR keep their static KV caches in BF16, so rounding the updated cache to BF16 changes no
+    // value. On CUDA and HIP the cache then feeds flash attention, which converts BF16 K/V to F16 itself; skipping
+    // the round trip there drops a BF16 copy and an F32 conversion of the whole cache per layer and decode step.
+    policy.after_static_cache_update = !core::uses_ggml_cuda_or_hip_backend(backend_type);
     policy.after_attention = true;
     policy.after_attention_output = true;
     policy.after_residual = true;
