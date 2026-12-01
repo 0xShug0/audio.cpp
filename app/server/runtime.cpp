@@ -1357,7 +1357,7 @@ HttpResponse ServerState::handle_transcription_multipart(
     std::string prompt;
     std::optional<int> busy_timeout_ms;
     bool stream = false;
-    std::unordered_map<std::string, std::string> detail_options;
+    std::optional<engine::io::json::Value> detail_options;
     std::unordered_map<std::string, std::string> chunking_options;
     for (const auto & part : parts) {
         if (part.name == "file") {
@@ -1382,8 +1382,7 @@ HttpResponse ServerState::handle_transcription_multipart(
             }
         } else if (detail && part.name == "options") {
             // Model request options as a JSON object, as on /v1/batches/transcriptions (detail route only).
-            const auto option_fields = engine::io::json::parse(part.data);
-            detail_options = options_from_object(&option_fields);
+            detail_options = engine::io::json::parse(part.data);
         } else if (detail && part.name == "chunking_strategy") {
             chunking_options = chunking_strategy_options(part.data);
         } else if (part.name == "stream") {
@@ -1425,6 +1424,10 @@ HttpResponse ServerState::handle_transcription_multipart(
     if (!prompt.empty()) {
         fields.emplace("text", engine::io::json::Value::make_string(prompt));
     }
+    if (detail_options.has_value()) {
+        // Part of the request like a JSON body's options, so the configured defaults resolve a random seed (-1).
+        fields.emplace("options", std::move(*detail_options));
+    }
     const auto body = engine::io::json::Value::make_object(std::move(fields));
 
     auto & model = require_model(body);
@@ -1434,7 +1437,6 @@ HttpResponse ServerState::handle_transcription_multipart(
             body, request_base_, model.accepts_language, &file_part->data));
     if (stream && detail) {
         auto detail_request = request;
-        for (const auto & [key, value] : detail_options) detail_request.options[key] = value;
         for (const auto & [key, value] : chunking_options) detail_request.options[key] = value;
         return run_transcription_stream(model, detail_request, busy_timeout_ms, /*detail=*/true);
     }
@@ -1443,11 +1445,6 @@ HttpResponse ServerState::handle_transcription_multipart(
     }
     if (!chunking_options.empty()) {
         return error_response(400, kChunkingNeedsStream, "invalid_request_error");
-    }
-    if (!detail_options.empty()) {
-        auto detail_request = request;
-        for (const auto & [key, value] : detail_options) detail_request.options[key] = value;
-        return run_transcription(model, detail_request, busy_timeout_ms, detail);
     }
     return run_transcription(model, request, busy_timeout_ms, detail);
 }
@@ -1987,10 +1984,9 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request,
         if (!language.empty() || !prompt.empty()) {
             task_request.text_input = engine::runtime::Transcript{prompt, language};
         }
-        task_request = apply_default_request_options(
-            model.config.default_request_options, std::move(task_request));
         if (detail) {
-            // /live/details: model request options and OpenAI's chunking_strategy, both URL-encoded JSON.
+            // /live/details: model request options and OpenAI's chunking_strategy, both URL-encoded JSON;
+            // before the configured defaults, which also resolve a random seed (-1).
             if (const std::string raw = decoded_query_param(request.query, "options"); !raw.empty()) {
                 const auto option_fields = engine::io::json::parse(raw);
                 for (const auto & [key, value] : options_from_object(&option_fields)) task_request.options[key] = value;
@@ -1999,6 +1995,8 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request,
                 task_request.options[key] = value;
             }
         }
+        task_request = apply_default_request_options(
+            model.config.default_request_options, std::move(task_request));
     } catch (const std::runtime_error & ex) {
         // Deliberately runtime_error and not exception: every rejection above is
         // thrown as one, while a genuine server fault inside this block is not.
