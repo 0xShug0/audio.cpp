@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -14,6 +15,8 @@
 #include <iostream>
 #include <istream>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -771,8 +774,7 @@ UniqueSocket bind_listen_socket(const std::string & host, int port) {
     return socket_handle;
 }
 
-void handle_client(SocketHandle client, IHttpHandler & handler, uint64_t max_request_body_bytes) {
-    UniqueSocket socket(client);
+void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t max_request_body_bytes) {
     try {
         std::string leftover;
         auto request = read_http_request(socket.get(), max_request_body_bytes, leftover);
@@ -834,6 +836,68 @@ void handle_client(SocketHandle client, IHttpHandler & handler, uint64_t max_req
     }
 }
 
+class OwnedHttpWorkers {
+    struct Worker {
+        explicit Worker(UniqueSocket client) : socket(std::move(client)) {}
+        UniqueSocket socket;
+        std::mutex socket_mutex;
+        std::thread thread;
+        std::atomic<bool> done{false};
+    };
+
+public:
+    ~OwnedHttpWorkers() { drain(); }
+
+    void start(UniqueSocket socket, IHttpHandler & handler, uint64_t max_request_body_bytes) {
+        auto worker = std::make_unique<Worker>(std::move(socket));
+        auto * current = worker.get();
+        workers_.push_back(std::move(worker));
+        current->thread = std::thread([current, &handler, max_request_body_bytes] {
+            handle_client(current->socket, handler, max_request_body_bytes);
+            {
+                std::lock_guard<std::mutex> lock(current->socket_mutex);
+                current->socket = UniqueSocket{};
+            }
+            current->done.store(true, std::memory_order_release);
+        });
+    }
+
+    void reap() {
+        for (auto it = workers_.begin(); it != workers_.end();) {
+            if ((*it)->done.load(std::memory_order_acquire)) {
+                (*it)->thread.join();
+                it = workers_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void drain() noexcept {
+        for (auto & worker : workers_) {
+            // Shutdown wakes blocked I/O. Only the worker closes the descriptor,
+            // under this lock, so shutdown cannot target a reused descriptor.
+            std::lock_guard<std::mutex> lock(worker->socket_mutex);
+            if (worker->socket.get() != kInvalidSocket) {
+#ifdef _WIN32
+                shutdown(worker->socket.get(), SD_BOTH);
+#else
+                shutdown(worker->socket.get(), SHUT_RDWR);
+#endif
+            }
+        }
+        for (auto & worker : workers_) {
+            if (worker->thread.joinable()) {
+                worker->thread.join();
+            }
+        }
+        workers_.clear();
+    }
+
+private:
+    std::vector<std::unique_ptr<Worker>> workers_;
+};
+
 bool wait_for_client(SocketHandle socket, int timeout_ms) {
     fd_set read_set;
     FD_ZERO(&read_set);
@@ -886,8 +950,10 @@ void serve_http(const std::string & host, int port, IHttpHandler & handler, Shut
     }
     const SocketHandle listener = unix_listener
         ? static_cast<SocketHandle>(unix_listener->get()) : listen_socket.get();
+    OwnedHttpWorkers workers;
     while (!shutdown_requested()) {
-        if (!wait_for_client(listener, 250)) {
+        workers.reap();
+        if (!wait_for_client(listener, 250) || shutdown_requested()) {
             continue;
         }
         sockaddr_in client_addr{};
@@ -912,8 +978,11 @@ void serve_http(const std::string & host, int port, IHttpHandler & handler, Shut
             }
             throw std::runtime_error("accept failed");
         }
-        std::thread(handle_client, client, std::ref(handler), max_request_body_bytes).detach();
+        workers.start(UniqueSocket(client), handler, max_request_body_bytes);
     }
+    unix_listener.reset();
+    listen_socket = UniqueSocket{};
+    workers.drain();
     std::cout << "audiocpp_server stopped\n";
 }
 

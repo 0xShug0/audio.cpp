@@ -197,9 +197,17 @@ add_executable(parallel_http_ownership_test
 target_include_directories(parallel_http_ownership_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/server)
 target_link_libraries(parallel_http_ownership_test PRIVATE engine_runtime ggml Threads::Threads)
 add_test(NAME parallel_http_ownership_test COMMAND parallel_http_ownership_test)
-set_tests_properties(parallel_http_ownership_test PROPERTIES TIMEOUT 30)
+add_executable(http_ownership_test
+    tests/unittests/test_parallel_http_ownership.cpp app/server/http.cpp)
+target_compile_definitions(http_ownership_test PRIVATE AUDIOCPP_TEST_STANDARD_HTTP=1)
+target_include_directories(http_ownership_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/server)
+target_link_libraries(http_ownership_test PRIVATE engine_runtime ggml Threads::Threads)
+add_test(NAME http_ownership_test COMMAND http_ownership_test)
+set_tests_properties(http_ownership_test parallel_http_ownership_test PROPERTIES
+    TIMEOUT 30 RESOURCE_LOCK http_ownership_ports)
 if (WIN32)
     target_link_libraries(parallel_http_ownership_test PRIVATE ws2_32)
+    target_link_libraries(http_ownership_test PRIVATE ws2_32)
 endif()
 add_executable(server_busy_guard_test
     tests/unittests/test_server_busy_guard.cpp
