@@ -127,9 +127,9 @@ void write_transcript_detail_fields(std::ostringstream &out,
 std::unordered_map<std::string, std::string> chunking_strategy_options(const std::string &value);
 std::unordered_map<std::string, std::string> chunking_strategy_options(const engine::io::json::Value &strategy);
 // The richer events of a /details transcription stream, next to the text deltas of the plain stream:
-// transcript.words.delta for the words a model has fixed (each word once), input_audio_buffer.speech_started /
-// speech_stopped for voice activity, transcript.text.segment for closed segments, and a final transcript.text.done
-// with the fields of the non-streaming /v1/audio/transcriptions/details response.
+// transcript.words.delta for the words a model has settled, input_audio_buffer.speech_started / speech_stopped
+// for voice activity, transcript.text.segment for closed segments, and a final transcript.text.done with the
+// fields of the non-streaming /v1/audio/transcriptions/details response.
 // /details streams return what the model produces, so they turn its word timestamps on unless the request set
 // return_timestamps itself.
 void enable_detail_word_timestamps(engine::runtime::TaskRequest &request, bool model_accepts_return_timestamps);
@@ -137,10 +137,17 @@ class DetailStreamEvents {
 public:
   explicit DetailStreamEvents(int sample_rate) : sample_rate_(sample_rate) {}
   std::vector<std::string> events(const engine::runtime::StreamEvent &event);
-  std::string done_json(const engine::runtime::TaskResult &result, const std::string &timing) const;
+  // The closing events: the words of the final result the stream has not sent as they are (held back or
+  // changed), then transcript.text.done.
+  std::vector<std::string> final_events(const engine::runtime::TaskResult &result, const std::string &timing);
 
 private:
+  // A transcript.words.delta that brings the client's list to the first `settled` words of model_, if it differs.
+  std::optional<std::string> words_delta(size_t settled);
+
   int sample_rate_;
+  // The model's word list as of its latest update, and the list as the client holds it.
+  std::vector<engine::runtime::WordTimestamp> model_;
   std::vector<engine::runtime::WordTimestamp> sent_;
   int64_t next_segment_ = 0;
 };

@@ -1,0 +1,163 @@
+#include "server_protocol.h"
+
+#include "engine/framework/io/json.h"
+
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using engine::runtime::StreamEvent;
+using engine::runtime::TaskResult;
+using engine::runtime::WordTimestamp;
+using minitts::server::DetailStreamEvents;
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+WordTimestamp word(const char * text, int64_t start, int64_t end) {
+    WordTimestamp value;
+    value.word = text;
+    value.span.start_sample = start;
+    value.span.end_sample = end;
+    return value;
+}
+
+StreamEvent words_event(std::vector<WordTimestamp> words) {
+    StreamEvent event;
+    event.word_timestamps = std::move(words);
+    return event;
+}
+
+// Applies transcript.words.delta events the way the API describes: keep the words before `index`, replace the
+// rest with `words`. Returns the number of word entries the events carried.
+size_t apply_deltas(const std::vector<std::string> & lines, std::vector<WordTimestamp> & client) {
+    size_t entries = 0;
+    for (const auto & line : lines) {
+        const auto event = engine::io::json::parse(line);
+        if (engine::io::json::require_string(event, "type") != "transcript.words.delta") {
+            continue;
+        }
+        const auto index = static_cast<size_t>(event.find("index")->as_number());
+        require(index <= client.size(), "words.delta index beyond the client's list");
+        client.resize(index);
+        for (const auto & item : event.find("words")->as_array()) {
+            client.push_back(word(engine::io::json::require_string(item, "word").c_str(),
+                static_cast<int64_t>(item.find("start_sample")->as_number()),
+                static_cast<int64_t>(item.find("end_sample")->as_number())));
+            ++entries;
+        }
+    }
+    return entries;
+}
+
+bool same(const std::vector<WordTimestamp> & a, const std::vector<WordTimestamp> & b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].word != b[i].word || a[i].span.start_sample != b[i].span.start_sample ||
+            a[i].span.end_sample != b[i].span.end_sample) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A cumulative list whose last word runs to the end of the decoded audio and may still change its text: each
+// word is sent once, after a later word fixed its end, and the last one with the final result.
+void cumulative_last_word_held_back() {
+    DetailStreamEvents details(16000);
+    std::vector<WordTimestamp> client;
+    size_t entries = 0;
+    entries += apply_deltas(details.events(words_event({word("Some", 13440, 32000)})), client);
+    require(client.empty(), "the open last word is not sent");
+    entries += apply_deltas(details.events(words_event({word("Some", 13440, 22400), word("call", 22400, 26240),
+                                                 word("me", 26240, 30720), word("nature", 30720, 48000)})),
+                     client);
+    require(client.size() == 3 && client[0].span.end_sample == 22400, "settled words carry their final end");
+    entries += apply_deltas(details.events(words_event({word("Some", 13440, 22400), word("call", 22400, 26240),
+                                                 word("me", 26240, 30720), word("nature,", 30720, 50560),
+                                                 word("others", 50560, 64000)})),
+                     client);
+    TaskResult result;
+    result.word_timestamps = {word("Some", 13440, 22400), word("call", 22400, 26240), word("me", 26240, 30720),
+                              word("nature,", 30720, 50560), word("others", 50560, 62720)};
+    const auto final_lines = details.final_events(result, "{}");
+    entries += apply_deltas(final_lines, client);
+    require(same(client, result.word_timestamps), "the client's words equal the final words");
+    require(entries == result.word_timestamps.size(), "each word is sent once");
+    const auto done = engine::io::json::parse(final_lines.back());
+    require(engine::io::json::require_string(done, "type") == "transcript.text.done", "done comes last");
+}
+
+// A word the model changes after it was sent is sent again with its index, and the client replaces it.
+void settled_word_correction() {
+    DetailStreamEvents details(16000);
+    std::vector<WordTimestamp> client;
+    size_t entries = apply_deltas(details.events(words_event({word("a", 0, 100), word("b", 100, 200), word("c", 200, 300)})),
+                           client);
+    require(client.size() == 2, "two settled words");
+    entries += apply_deltas(details.events(words_event({word("a", 0, 150), word("b", 150, 200), word("c", 200, 300),
+                                                 word("d", 300, 400)})),
+                     client);
+    const std::vector<WordTimestamp> corrected = {word("a", 0, 150), word("b", 150, 200), word("c", 200, 300)};
+    require(same(client, corrected), "end correction applied");
+    require(entries == 5, "a and b again, then c");
+}
+
+// Sessions that append committed words send only new ones, and nothing is held back once that is evident.
+void appended_words() {
+    DetailStreamEvents details(48000);
+    std::vector<WordTimestamp> client;
+    apply_deltas(details.events(words_event({word("one", 0, 4800), word("two", 4800, 9600)})), client);
+    apply_deltas(details.events(words_event({word("three", 12000, 16800)})), client);
+    const std::vector<WordTimestamp> expected = {word("one", 0, 4800), word("two", 4800, 9600),
+                                                 word("three", 12000, 16800)};
+    require(same(client, expected), "appended words are sent as they come");
+    TaskResult result;
+    result.word_timestamps = client;
+    require(details.final_events(result, "{}").size() == 1, "nothing left to send at the end");
+}
+
+// A cumulative list whose last word is already complete (the model holds back the one it is still decoding):
+// an update that repeats it unchanged sends it.
+void cumulative_repeated_last_word() {
+    DetailStreamEvents details(16000);
+    std::vector<WordTimestamp> client;
+    apply_deltas(details.events(words_event({word("So.", 18560, 36480)})), client);
+    require(client.empty(), "a new last word waits");
+    apply_deltas(details.events(words_event({word("So.", 18560, 36480)})), client);
+    require(client.size() == 1, "the repeated last word is sent");
+    require(details.events(words_event({word("So.", 18560, 36480)})).empty(), "and only once");
+}
+
+// A model that reports words only with its final result keeps them in transcript.text.done only.
+void final_only_words() {
+    DetailStreamEvents details(16000);
+    require(details.events(StreamEvent{}).empty(), "no events without words");
+    TaskResult result;
+    result.word_timestamps = {word("x", 0, 10)};
+    require(details.final_events(result, "{}").size() == 1, "no words.delta for final-only words");
+}
+
+} // namespace
+
+int main() {
+    try {
+        cumulative_last_word_held_back();
+        settled_word_correction();
+        appended_words();
+        cumulative_repeated_last_word();
+        final_only_words();
+    } catch (const std::exception & ex) {
+        std::cerr << "server detail stream test failed: " << ex.what() << "\n";
+        return 1;
+    }
+    std::cout << "server detail stream test passed\n";
+    return 0;
+}

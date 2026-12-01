@@ -255,14 +255,17 @@ does the same for live PCM.
 | Event | Sent when | Contents |
 |---|---|---|
 | `transcript.text.delta` / `transcript.text.partial` | as on the plain stream | unchanged |
-| `transcript.words.delta` | the model fixes words while it decodes | the new words, each once: `word`, `start`, `end` (seconds), `start_sample`, `end_sample`, `confidence`; plus `sample_rate` |
+| `transcript.words.delta` | the model settles words while it decodes | `index` (where these words start in the final `words`), `words`: `word`, `start`, `end` (seconds), `start_sample`, `end_sample`, `confidence`; plus `sample_rate` |
 | `input_audio_buffer.speech_started` / `input_audio_buffer.speech_stopped` | the model reports voice activity (endpointing) | `audio_start_ms` / `audio_end_ms`, `sample`, `sample_rate` |
 | `transcript.text.segment` | the model closes a segment (endpointing) | `id` (`seg_<n>`, the index in the final `segments`), `start`, `end`, `start_sample`, `end_sample`, `confidence`, `text`, `sample_rate` |
 | `transcript.text.done` | at the end | `text`, then `language`, `segments`, `speaker_turns`, `words` and `sample_rate` exactly as in the response above (only what the model produced), and `timing` (`ttft_ms`) |
 
 The event names are OpenAI's (Transcriptions: `transcript.text.segment`; Realtime: `input_audio_buffer.speech_*`);
 `transcript.words.delta` has no OpenAI counterpart. `confidence` is the model's value as in the response above (0 when
-the model gives none). Words lag the text: a model publishes a word once it is fixed.
+the model gives none). Words lag the text: each word is sent once the model has settled it. A model that republishes
+its whole word list while the last word may still grow or move (Kroko) has that word sent when the next one starts,
+when an update repeats it unchanged, or at the end. If a model changes a word that was already sent, the event repeats it from its `index`: a client keeps
+its words before `index` and replaces the rest with `words`. Applied in order, the deltas give the final `words`.
 
 A streaming route returns what the model produces, so it turns the model's word timestamps on (its `return_timestamps`
 request option, when the model declares one) unless the request sets that option itself. Request options:
@@ -283,7 +286,7 @@ curl -N http://127.0.0.1:8080/v1/audio/transcriptions/details -F model=gigaam-v4
 ```text
 data: {"type":"input_audio_buffer.speech_started","audio_start_ms":994,"sample":15904,"sample_rate":16000}
 data: {"type":"transcript.text.delta","delta":"So."}
-data: {"type":"transcript.words.delta","words":[{"word":"So.","start":1.16,"end":2.28,"start_sample":18560,"end_sample":36480,"confidence":0}],"sample_rate":16000}
+data: {"type":"transcript.words.delta","index":0,"words":[{"word":"So.","start":1.16,"end":2.28,"start_sample":18560,"end_sample":36480,"confidence":0}],"sample_rate":16000}
 data: {"type":"transcript.text.segment","id":"seg_0","start":0,"end":2.304,"start_sample":0,"end_sample":36864,"confidence":0,"text":"So.","sample_rate":16000}
 ...
 data: {"type":"transcript.text.done","text":"So. Okay. ...","segments":[{"start_sample":0,"end_sample":36864,"confidence":0,"text":"So."},...],"words":[...],"sample_rate":16000,"timing":{"ttft_ms":...}}

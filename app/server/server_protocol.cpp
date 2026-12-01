@@ -1181,26 +1181,51 @@ static void span_json(std::ostringstream &out, const engine::runtime::TimeSpan &
       << ",\"start_sample\":" << span.start_sample << ",\"end_sample\":" << span.end_sample;
 }
 
+static bool same_word(const engine::runtime::WordTimestamp &a, const engine::runtime::WordTimestamp &b) {
+  return a.word == b.word && a.span.start_sample == b.span.start_sample && a.span.end_sample == b.span.end_sample &&
+         a.confidence == b.confidence;
+}
+
+std::optional<std::string> DetailStreamEvents::words_delta(size_t settled) {
+  size_t first = 0;
+  while (first < settled && first < sent_.size() && same_word(model_[first], sent_[first])) {
+    ++first;
+  }
+  if (first == settled && first == sent_.size()) {
+    return std::nullopt;
+  }
+  // index: where these words start in the transcript's word list. It equals the number of words sent so far,
+  // unless the model changed a word it had already settled; the client then replaces its words from index on.
+  std::ostringstream json;
+  json << "{\"type\":\"transcript.words.delta\",\"index\":" << first << ",\"words\":[";
+  for (size_t i = first; i < settled; ++i) {
+    json << (i != first ? "," : "") << "{\"word\":" << json_quote(model_[i].word) << ",";
+    span_json(json, model_[i].span, sample_rate_);
+    json << ",\"confidence\":" << model_[i].confidence << "}";
+  }
+  json << "],\"sample_rate\":" << sample_rate_ << "}";
+  sent_.assign(model_.begin(), model_.begin() + static_cast<std::ptrdiff_t>(settled));
+  return json.str();
+}
+
 std::vector<std::string> DetailStreamEvents::events(const engine::runtime::StreamEvent &event) {
   std::vector<std::string> out;
-  // Sessions either republish their whole word list (it then starts with the sent words) or send new words only.
-  const auto &words = event.word_timestamps;
-  bool republished = words.size() >= sent_.size() && !sent_.empty();
-  for (size_t i = 0; republished && i < sent_.size(); ++i) {
-    republished = words[i].word == sent_[i].word && words[i].span.start_sample == sent_[i].span.start_sample;
-  }
-  const size_t first = republished ? sent_.size() : 0;
-  if (first < words.size()) {
-    std::ostringstream json;
-    json << "{\"type\":\"transcript.words.delta\",\"words\":[";
-    for (size_t i = first; i < words.size(); ++i) {
-      json << (i != first ? "," : "") << "{\"word\":" << json_quote(words[i].word) << ",";
-      span_json(json, words[i].span, sample_rate_);
-      json << ",\"confidence\":" << words[i].confidence << "}";
-      sent_.push_back(words[i]);
+  if (const auto &words = event.word_timestamps; !words.empty()) {
+    // Sessions either append committed words, whose spans follow the previous ones, or republish their
+    // cumulative word list. The last word of that list may still grow or move while the decoder works on it,
+    // so it waits until a later word follows it or an update repeats it unchanged.
+    size_t settled = 0;
+    if (!model_.empty() && words.front().span.start_sample >= model_.back().span.end_sample) {
+      model_.insert(model_.end(), words.begin(), words.end());
+      settled = model_.size();
+    } else {
+      const bool repeated = model_.size() == words.size() && same_word(model_.back(), words.back());
+      model_ = words;
+      settled = repeated ? model_.size() : model_.size() - 1;
     }
-    json << "],\"sample_rate\":" << sample_rate_ << "}";
-    out.push_back(json.str());
+    if (auto json = words_delta(settled)) {
+      out.push_back(std::move(*json));
+    }
   }
   for (const auto &item : event.voice_activity) {
     using Kind = engine::runtime::VoiceActivityEvent::Kind;
@@ -1227,19 +1252,30 @@ std::vector<std::string> DetailStreamEvents::events(const engine::runtime::Strea
   return out;
 }
 
-std::string DetailStreamEvents::done_json(const engine::runtime::TaskResult &result, const std::string &timing) const {
-  std::ostringstream out;
-  out << "{\"type\":\"transcript.text.done\",\"text\":"
-      << (result.text_output ? json_quote(result.text_output->text) : "\"\"");
+std::vector<std::string> DetailStreamEvents::final_events(const engine::runtime::TaskResult &result,
+                                                          const std::string &timing) {
+  std::vector<std::string> out;
+  // Only for a model that published words while it decoded; one that reports them with the final result
+  // only has them in transcript.text.done.
+  if (!model_.empty()) {
+    model_ = result.word_timestamps;
+    if (auto json = words_delta(model_.size())) {
+      out.push_back(std::move(*json));
+    }
+  }
+  std::ostringstream done;
+  done << "{\"type\":\"transcript.text.done\",\"text\":"
+       << (result.text_output ? json_quote(result.text_output->text) : "\"\"");
   if (result.text_output && !result.text_output->language.empty()) {
-    out << ",\"language\":" << json_quote(result.text_output->language);
+    done << ",\"language\":" << json_quote(result.text_output->language);
   }
-  write_transcript_detail_fields(out, result);
+  write_transcript_detail_fields(done, result);
   if (!result.speech_segments.empty() || !result.speaker_turns.empty() || !result.word_timestamps.empty()) {
-    out << ",\"sample_rate\":" << sample_rate_;
+    done << ",\"sample_rate\":" << sample_rate_;
   }
-  out << ",\"timing\":" << timing << "}";
-  return out.str();
+  done << ",\"timing\":" << timing << "}";
+  out.push_back(done.str());
+  return out;
 }
 
 std::string

@@ -1841,7 +1841,10 @@ HttpResponse ParallelServerState::run_transcription_stream(
             throw std::runtime_error("streaming transcription result did not contain transcript text");
         }
         if (detail) {
-            write_sse(writer, details.done_json(timed_result.result, ttft_timing_json(require_ttft_ms(timed_result.ttft_ms))));
+            for (const auto & line : details.final_events(
+                     timed_result.result, ttft_timing_json(require_ttft_ms(timed_result.ttft_ms)))) {
+                write_sse(writer, line);
+            }
             write_sse_done(writer);
             return;
         }
@@ -2168,7 +2171,10 @@ HttpResponse ParallelServerState::handle_transcription_live(const HttpRequest & 
                 throw std::runtime_error("live transcription result did not contain transcript text");
             }
             if (detail) {
-                write_sse(writer, details.done_json(timed_result.result, ttft_timing_json(require_ttft_ms(timed_result.ttft_ms))));
+                for (const auto & line : details.final_events(
+                         timed_result.result, ttft_timing_json(require_ttft_ms(timed_result.ttft_ms)))) {
+                    write_sse(writer, line);
+                }
                 write_sse_done(writer);
                 return;
             }
