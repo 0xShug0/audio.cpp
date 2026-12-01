@@ -22,6 +22,16 @@ void hip_fast_sampler_topk(
     int32_t top_k,
     HipFastTopKResult * host_result);
 
+// Launches the top-k on `stream` and queues the copy of its result into a pinned
+// host buffer owned by the workspace; hip_fast_sampler_wait synchronises the
+// stream and returns that buffer. Together they cost one host round trip.
+void hip_fast_sampler_topk_on_stream(
+    void * workspace,
+    const float * device_logits,
+    int32_t top_k,
+    void * stream);
+const HipFastTopKResult * hip_fast_sampler_wait(void * workspace, void * stream);
+
 void hip_fast_sampler_upload_embeddings(
     void * workspace,
     const float * host_embeddings,
