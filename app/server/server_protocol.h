@@ -122,6 +122,28 @@ diarization_event_json(const std::vector<engine::runtime::SpeakerTurn> &turns,
                        const std::optional<double> &ttft_ms = std::nullopt);
 void write_transcript_detail_fields(std::ostringstream &out,
                                     const engine::runtime::TaskResult &result);
+// OpenAI's chunking_strategy ({"type":"server_vad","silence_duration_ms":N}) as model request options
+// (endpoint_silence_ms); throws InvalidRequestError for settings the server cannot honour. "" gives no options.
+std::unordered_map<std::string, std::string> chunking_strategy_options(const std::string &value);
+std::unordered_map<std::string, std::string> chunking_strategy_options(const engine::io::json::Value &strategy);
+// The richer events of a /details transcription stream, next to the text deltas of the plain stream:
+// transcript.words.delta for the words a model has fixed (each word once), input_audio_buffer.speech_started /
+// speech_stopped for voice activity, transcript.text.segment for closed segments, and a final transcript.text.done
+// with the fields of the non-streaming /v1/audio/transcriptions/details response.
+// /details streams return what the model produces, so they turn its word timestamps on unless the request set
+// return_timestamps itself.
+void enable_detail_word_timestamps(engine::runtime::TaskRequest &request, bool model_accepts_return_timestamps);
+class DetailStreamEvents {
+public:
+  explicit DetailStreamEvents(int sample_rate) : sample_rate_(sample_rate) {}
+  std::vector<std::string> events(const engine::runtime::StreamEvent &event);
+  std::string done_json(const engine::runtime::TaskResult &result, const std::string &timing) const;
+
+private:
+  int sample_rate_;
+  std::vector<engine::runtime::WordTimestamp> sent_;
+  int64_t next_segment_ = 0;
+};
 std::string
 task_result_json_with_timing(const engine::runtime::TaskResult &result,
                              const std::string &timing);

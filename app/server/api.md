@@ -11,10 +11,10 @@ refer to entries in your server config, with the task/mode required by the route
 
 - [Readiness](#get-health) and [model discovery / available options](#get-v1models)
 - [Speech generation, voice references, and streamed audio](#post-v1audiospeech)
-- [Transcription](#post-v1audiotranscriptions) and [timestamps / speaker details](#post-v1audiotranscriptionsdetails)
+- [Transcription](#post-v1audiotranscriptions) and [timestamps / speaker details](#post-v1audiotranscriptionsdetails), [streamed](#streaming-details)
 - [Native transcription batches](#post-v1batchestranscriptions)
 - [Forced alignment](#post-v1audioalignments)
-- [Live PCM transcription and deployment requirements](#post-v1audiotranscriptionslive)
+- [Live PCM transcription and deployment requirements](#post-v1audiotranscriptionslive), [with details](#post-v1audiotranscriptionslivedetails)
 - [Voice discovery](#get-v1audiovoicesmodelid)
 - [Generic tasks and artifacts](#post-v1tasksrun)
 - [Generic streaming](#post-v1tasksstream) and [native batches](#post-v1tasksbatch)
@@ -245,7 +245,55 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions/details \
 
 Spans are sample offsets rather than seconds because that is what the models report; `sample_rate` is what converts them, which is why it only appears alongside them.
 
-`stream=true` is rejected with a 400 on this route: the SSE response carries transcript deltas only, so it has nowhere to put the detail arrays. Use `/v1/audio/transcriptions` for a streamed transcript.
+### Streaming details
+
+With `stream=true` (a form field, or `"stream": true` in a JSON body) this route streams the same events as
+`/v1/audio/transcriptions` with `stream=true` and adds what the model reports while it decodes; the final event
+carries the fields of the response above. [`/v1/audio/transcriptions/live/details`](#post-v1audiotranscriptionslivedetails)
+does the same for live PCM.
+
+| Event | Sent when | Contents |
+|---|---|---|
+| `transcript.text.delta` / `transcript.text.partial` | as on the plain stream | unchanged |
+| `transcript.words.delta` | the model fixes words while it decodes | the new words, each once: `word`, `start`, `end` (seconds), `start_sample`, `end_sample`, `confidence`; plus `sample_rate` |
+| `input_audio_buffer.speech_started` / `input_audio_buffer.speech_stopped` | the model reports voice activity (endpointing) | `audio_start_ms` / `audio_end_ms`, `sample`, `sample_rate` |
+| `transcript.text.segment` | the model closes a segment (endpointing) | `id` (`seg_<n>`, the index in the final `segments`), `start`, `end`, `start_sample`, `end_sample`, `confidence`, `text`, `sample_rate` |
+| `transcript.text.done` | at the end | `text`, then `language`, `segments`, `speaker_turns`, `words` and `sample_rate` exactly as in the response above (only what the model produced), and `timing` (`ttft_ms`) |
+
+The event names are OpenAI's (Transcriptions: `transcript.text.segment`; Realtime: `input_audio_buffer.speech_*`);
+`transcript.words.delta` has no OpenAI counterpart. `confidence` is the model's value as in the response above (0 when
+the model gives none). Words lag the text: a model publishes a word once it is fixed.
+
+A streaming route returns what the model produces, so it turns the model's word timestamps on (its `return_timestamps`
+request option, when the model declares one) unless the request sets that option itself. Request options:
+
+- `chunking_strategy`: OpenAI's `{"type":"server_vad","silence_duration_ms":N}` (form field or JSON body field) ends a
+  segment after N ms of silence; it becomes the model's `endpoint_silence_ms`. `threshold` 0.5 and `prefix_padding_ms`
+  are accepted (the whole stream is transcribed, there is no buffer to pad); `"auto"`, other types and settings, and
+  `chunking_strategy` without `stream=true` are refused with 400. A model without endpointing has no
+  `endpoint_silence_ms` and refuses it with an `error` event.
+- `options`: model request options as a JSON object (form field; in a JSON body the existing `options` object), e.g.
+  `-F 'options={"endpoint_silence_ms":"500"}'`.
+
+```bash
+curl -N http://127.0.0.1:8080/v1/audio/transcriptions/details -F model=gigaam-v4-stream -F stream=true \
+  -F 'chunking_strategy={"type":"server_vad","silence_duration_ms":500}' -F file=@meeting.wav
+```
+
+```text
+data: {"type":"input_audio_buffer.speech_started","audio_start_ms":994,"sample":15904,"sample_rate":16000}
+data: {"type":"transcript.text.delta","delta":"So."}
+data: {"type":"transcript.words.delta","words":[{"word":"So.","start":1.16,"end":2.28,"start_sample":18560,"end_sample":36480,"confidence":0}],"sample_rate":16000}
+data: {"type":"transcript.text.segment","id":"seg_0","start":0,"end":2.304,"start_sample":0,"end_sample":36864,"confidence":0,"text":"So.","sample_rate":16000}
+...
+data: {"type":"transcript.text.done","text":"So. Okay. ...","segments":[{"start_sample":0,"end_sample":36864,"confidence":0,"text":"So."},...],"words":[...],"sample_rate":16000,"timing":{"ttft_ms":...}}
+data: [DONE]
+```
+
+Which models send what: `gigaam_asr` in streaming mode sends `transcript.words.delta` as words complete and, with
+`chunking_strategy` (or `endpoint_silence_ms`) and a streaming VAD in its session options, `speech_started` and
+`transcript.text.segment`; `kroko_asr` with `enable_endpoint` sends `transcript.text.segment`; `nemotron_asr`
+returns its timestamps (one per token piece) only with the final result, so they appear in `transcript.text.done`.
 
 ## `POST /v1/batches/transcriptions`
 
@@ -393,6 +441,24 @@ proxy_buffering off;
 ```
 
 A browser cannot drive it: `fetch()` request streaming requires HTTP/2 and is half-duplex by specification — the whole request is sent before the response is processed. It is intended for native clients — `curl`, an `ffmpeg` pipe, or a backend service. A WebSocket transport would suit browsers and intermediaries better and could be added alongside this without changing it.
+
+## `POST /v1/audio/transcriptions/live/details`
+
+The live counterpart of [streaming details](#streaming-details): the same raw PCM input and query parameters as
+`/v1/audio/transcriptions/live`, and the events and final fields of `/v1/audio/transcriptions/details` with
+`stream=true`. `/v1/audio/transcriptions/live` itself is unchanged. Two more query parameters, URL-encoded JSON:
+
+| parameter | default | meaning |
+| --- | --- | --- |
+| `chunking_strategy` | unset | OpenAI's `{"type":"server_vad","silence_duration_ms":N}`, as above |
+| `options` | unset | model request options as a JSON object, e.g. `%7B%22endpoint_silence_ms%22%3A%22500%22%7D` |
+
+```bash
+ffmpeg -i meeting.wav -ar 16000 -ac 1 -f s16le - | curl -N -X POST -H 'Expect:' -T - \
+  'http://127.0.0.1:8080/v1/audio/transcriptions/live/details?model=gigaam-v4-stream&sample_rate=16000&chunking_strategy=%7B%22type%22%3A%22server_vad%22%2C%22silence_duration_ms%22%3A500%7D'
+```
+
+The deployment notes of the live route apply unchanged.
 
 ## `GET /v1/audio/voices?model=<id>`
 

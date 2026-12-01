@@ -79,6 +79,8 @@ private:
         // contract omits it would reject the whole request over an option
         // nobody set. Resolved once at registration for the same cost reason.
         bool accepts_language = true;
+        // The /details streams turn word timestamps on for models that declare return_timestamps.
+        bool accepts_return_timestamps = false;
         bool accepts_speed = true;
         bool accepts_speaking_rate = true;
         // The spec's request options as a JSON array, served by
@@ -196,14 +198,15 @@ private:
     HttpResponse run_transcription_stream(
         LoadedModel & model,
         const engine::runtime::TaskRequest & request,
-        std::optional<int> busy_timeout_ms = std::nullopt);
+        std::optional<int> busy_timeout_ms = std::nullopt,
+        bool detail = false);
     HttpResponse handle_alignment(const HttpRequest & request);
     HttpResponse handle_alignment_multipart(const std::string & body_text, const std::string & boundary);
     HttpResponse run_alignment(
         LoadedModel & model,
         const engine::runtime::TaskRequest & request,
         std::optional<int> busy_timeout_ms = std::nullopt);
-    HttpResponse handle_transcription_live(const HttpRequest & request);
+    HttpResponse handle_transcription_live(const HttpRequest & request, bool detail = false);
     HttpResponse handle_generic_run(const std::string & body_text);
     HttpResponse handle_generic_batch(const std::string & body_text);
     HttpResponse handle_generic_stream(const std::string & body_text);

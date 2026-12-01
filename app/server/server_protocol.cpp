@@ -1127,6 +1127,121 @@ void write_transcript_detail_fields(std::ostringstream &out,
       [&](const std::string &name) { out << "," << json_quote(name) << ":"; });
 }
 
+std::unordered_map<std::string, std::string> chunking_strategy_options(const std::string &value) {
+  using engine::runtime::InvalidRequestError;
+  if (value.empty()) {
+    return {};
+  }
+  if (value == "auto") {
+    throw InvalidRequestError("chunking_strategy \"auto\" is not supported; send {\"type\":\"server_vad\","
+                              "\"silence_duration_ms\":N} (the model's endpoint_silence_ms)");
+  }
+  return chunking_strategy_options(engine::io::json::parse(value));
+}
+
+std::unordered_map<std::string, std::string> chunking_strategy_options(const engine::io::json::Value &strategy) {
+  using engine::runtime::InvalidRequestError;
+  if (strategy.is_string()) {
+    return chunking_strategy_options(strategy.as_string());
+  }
+  if (!strategy.is_object() || engine::io::json::optional_string(strategy, "type", "") != "server_vad") {
+    throw InvalidRequestError("chunking_strategy must be {\"type\":\"server_vad\", ...}");
+  }
+  std::unordered_map<std::string, std::string> options;
+  for (const auto &[key, field] : strategy.as_object()) {
+    if (key == "type" || key == "prefix_padding_ms") {
+      // prefix_padding_ms: the whole stream is transcribed, so there is no buffer to pad before speech.
+      continue;
+    }
+    if (key == "silence_duration_ms") {
+      options["endpoint_silence_ms"] = std::to_string(static_cast<int64_t>(field.as_number()));
+    } else if (key == "threshold") {
+      if (field.as_number() != 0.5) {
+        throw InvalidRequestError("chunking_strategy threshold: only the VAD's own 0.5 is supported");
+      }
+    } else {
+      throw InvalidRequestError("chunking_strategy " + key + " is not supported");
+    }
+  }
+  if (options.empty()) {
+    throw InvalidRequestError("chunking_strategy server_vad needs silence_duration_ms");
+  }
+  return options;
+}
+
+void enable_detail_word_timestamps(engine::runtime::TaskRequest &request, bool model_accepts_return_timestamps) {
+  if (model_accepts_return_timestamps && request.options.find("return_timestamps") == request.options.end()) {
+    request.options["return_timestamps"] = "true";
+  }
+}
+
+static void span_json(std::ostringstream &out, const engine::runtime::TimeSpan &span, int sample_rate) {
+  out << "\"start\":" << (static_cast<double>(span.start_sample) / sample_rate)
+      << ",\"end\":" << (static_cast<double>(span.end_sample) / sample_rate)
+      << ",\"start_sample\":" << span.start_sample << ",\"end_sample\":" << span.end_sample;
+}
+
+std::vector<std::string> DetailStreamEvents::events(const engine::runtime::StreamEvent &event) {
+  std::vector<std::string> out;
+  // Sessions either republish their whole word list (it then starts with the sent words) or send new words only.
+  const auto &words = event.word_timestamps;
+  bool republished = words.size() >= sent_.size() && !sent_.empty();
+  for (size_t i = 0; republished && i < sent_.size(); ++i) {
+    republished = words[i].word == sent_[i].word && words[i].span.start_sample == sent_[i].span.start_sample;
+  }
+  const size_t first = republished ? sent_.size() : 0;
+  if (first < words.size()) {
+    std::ostringstream json;
+    json << "{\"type\":\"transcript.words.delta\",\"words\":[";
+    for (size_t i = first; i < words.size(); ++i) {
+      json << (i != first ? "," : "") << "{\"word\":" << json_quote(words[i].word) << ",";
+      span_json(json, words[i].span, sample_rate_);
+      json << ",\"confidence\":" << words[i].confidence << "}";
+      sent_.push_back(words[i]);
+    }
+    json << "],\"sample_rate\":" << sample_rate_ << "}";
+    out.push_back(json.str());
+  }
+  for (const auto &item : event.voice_activity) {
+    using Kind = engine::runtime::VoiceActivityEvent::Kind;
+    std::ostringstream json;
+    if (item.kind == Kind::SpeechStart || item.kind == Kind::SpeechEnd) {
+      const bool start = item.kind == Kind::SpeechStart;
+      json << "{\"type\":\"input_audio_buffer.speech_" << (start ? "started" : "stopped") << "\",\"audio_"
+           << (start ? "start" : "end") << "_ms\":" << (item.sample * 1000 / std::max(sample_rate_, 1))
+           << ",\"sample\":" << item.sample << ",\"sample_rate\":" << sample_rate_ << "}";
+    } else if (item.segment.has_value()) {
+      // id: the segment's index in the final segments array.
+      json << "{\"type\":\"transcript.text.segment\",\"id\":\"seg_" << next_segment_++ << "\",";
+      span_json(json, item.segment->span, sample_rate_);
+      json << ",\"confidence\":" << item.segment->confidence;
+      if (!item.segment->text.empty()) {
+        json << ",\"text\":" << json_quote(item.segment->text);
+      }
+      json << ",\"sample_rate\":" << sample_rate_ << "}";
+    } else {
+      continue;
+    }
+    out.push_back(json.str());
+  }
+  return out;
+}
+
+std::string DetailStreamEvents::done_json(const engine::runtime::TaskResult &result, const std::string &timing) const {
+  std::ostringstream out;
+  out << "{\"type\":\"transcript.text.done\",\"text\":"
+      << (result.text_output ? json_quote(result.text_output->text) : "\"\"");
+  if (result.text_output && !result.text_output->language.empty()) {
+    out << ",\"language\":" << json_quote(result.text_output->language);
+  }
+  write_transcript_detail_fields(out, result);
+  if (!result.speech_segments.empty() || !result.speaker_turns.empty() || !result.word_timestamps.empty()) {
+    out << ",\"sample_rate\":" << sample_rate_;
+  }
+  out << ",\"timing\":" << timing << "}";
+  return out.str();
+}
+
 std::string
 task_result_json_with_timing(const engine::runtime::TaskResult &result,
                              const std::string &timing) {

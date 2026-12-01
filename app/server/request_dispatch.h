@@ -136,6 +136,12 @@ struct RequestDispatcher {
       else if (request.method == "POST" &&
                request.path == "/v1/audio/transcriptions/live") {
         response = state.handle_transcription_live(request);
+      }
+      // The live counterpart of /v1/audio/transcriptions/details: the same SSE
+      // shape plus the richer events, while the plain live route stays as it is.
+      else if (request.method == "POST" &&
+               request.path == "/v1/audio/transcriptions/live/details") {
+        response = state.handle_transcription_live(request, /*detail=*/true);
       } else if (request.method == "POST" && request.path == "/v1/tasks/run") {
         response = state.handle_generic_run(request.body);
       } else if (request.method == "POST" &&
