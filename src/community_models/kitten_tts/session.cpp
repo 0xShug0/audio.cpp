@@ -149,7 +149,7 @@ const engine::audio::EspeakPhonemizer & KittenTTSSession::phonemizer_for(const s
     if (assets_->route->variant == KittenVariant::Mini08 || language == "en") return *phonemizer_;
     auto & entry = language_phonemizers_[language];
     if (!entry) {
-        const auto espeak_voice = language == "pt" ? "pt-br" : language == "fr" ? "fr-fr" : language;
+        const auto espeak_voice = language == "pt" ? "pt-br" : language;
         entry = std::make_unique<engine::audio::EspeakPhonemizer>(
             session_path(options(), "kitten_tts.espeak_library_path"),
             session_path(options(), "kitten_tts.espeak_data_path"), std::vector<std::string>{espeak_voice});
