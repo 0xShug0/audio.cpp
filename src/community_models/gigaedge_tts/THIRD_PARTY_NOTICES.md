@@ -1,5 +1,7 @@
-The files under this directory (src/community_models/gigaedge_tts/sdk and
-include/engine/community_models/gigaedge_tts/sdk) are the text stage of the "vits" TTS backend of the GigaEdge SDK
+# GigaEdge TTS port notices
+
+The files under src/community_models/gigaedge_tts/sdk and
+include/engine/community_models/gigaedge_tts/sdk are the text stage of the "vits" TTS backend of the GigaEdge SDK
 (https://github.com/salute-developers/giga-edge-sdk, commit 2b6ffad3c4f07be7a1447f267c1e12009698c6eb,
 giga_edge/modules/tts/.../backends/vits), used under its MIT license below. Changes: include paths and namespaces,
 an #include <algorithm> in latin.cpp, JSON through engine::io::json, the text models opened through the package

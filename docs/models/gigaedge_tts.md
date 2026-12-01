@@ -10,7 +10,7 @@ ggml and reproduces its audio.
 
 | Stage | Graph of the part | Here |
 |---|---|---|
-| Text preparation | C++ code of the SDK: numbers, dates, units, money, abbreviations, Latin words, stress, 'ё', homographs, pauses | the SDK's own code (MIT), see `src/community_models/gigaedge_tts/sdk/NOTICE` |
+| Text preparation | C++ code of the SDK: numbers, dates, units, money, abbreviations, Latin words, stress, 'ё', homographs, pauses | the SDK's own code (MIT), see `src/community_models/gigaedge_tts/THIRD_PARTY_NOTICES.md` |
 | Stress of unknown words | `text/ru/stress.onnx` (RUAccent, RoFormer, int8) | ggml, float weights dequantized at conversion |
 | Homographs | `text/ru/homographs.onnx` (Silero Stress) and `homographs2.onnx` (RUAccent, int8) | ggml |
 | BERT features | `bert.onnx` (first layer of ruBert-base) | ggml |

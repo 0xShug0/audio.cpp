@@ -3,7 +3,7 @@
 // The small part of the GigaEdge SDK framework that its text stage uses, re-implemented for audio.cpp: data files
 // by name (a model package directory or the sidecars of a GGUF), host tensors and a model interface whose Invoke
 // runs a ggml graph, and a read-only JSON value over engine::io::json. The text stage under sdk/ is the SDK's own
-// code (MIT, see sdk/NOTICE); only its includes, namespaces and the model glue were changed.
+// code (MIT, see src/community_models/gigaedge_tts/THIRD_PARTY_NOTICES.md); only its includes, namespaces and the model glue were changed.
 
 #include "engine/framework/io/json.h"
 
