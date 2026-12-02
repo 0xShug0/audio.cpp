@@ -127,6 +127,12 @@
         "default": 1
       },
       {
+        "name": "reference_cache_dir",
+        "type": "path",
+        "description": "Directory that keeps encoded reference codes across restarts; unset keeps them in memory only. Entries are keyed by the build, codec checkpoint, encoder options, device and reference waveform.",
+        "required": false
+      },
+      {
         "name": "weight_type",
         "type": "enum",
         "description": "AR matmul weight storage type; default native.",
