@@ -29,3 +29,16 @@ separate NeMo activation-reference generator.
 The native tests retain full-context/windowed transcription, word timestamps,
 streaming partials, finalize and reset assertions. Both accept `--model` for an
 installed Safetensors directory or standalone GGUF.
+
+The opt-in `long_form_strategy=stateless` silence regression constructs six copies of the shared clip with five
+20-second silent gaps in memory; it adds no audio asset. Its independent
+offline long-form reference uses NeMo commit
+`a8de6a10f8fb32652d91a2e53573d49a94201df8`, the original NVIDIA `.nemo`
+checkpoint at revision `541d1f99c6b0c3cd0b11a95167540bb8edefd82b`, and
+`examples/asr/transcribe_speech.py` with `chunking.chunk_size=2`,
+`chunking.context_size=2`, FP32 CUDA, and batch size 1. That upstream path
+returns all six sentences followed by an extra `and`. The test compares the
+complete word sequence against that reference with at most two additional word
+errors, rather than checking only a word count or the last word. It also checks
+that context warm-up does not consume an output token limit after leading
+silence.

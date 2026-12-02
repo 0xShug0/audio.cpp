@@ -22,12 +22,14 @@ struct TimestampPiece {
 // Unicode punctuation classification is supplied by the converted tokenizer
 // metadata, rather than applying a platform-dependent C locale to UTF-8 bytes.
 inline std::vector<runtime::WordTimestamp> token_duration_word_timestamps(
-    const std::vector<TimestampPiece> & pieces, int64_t audio_end_sample) {
+    const std::vector<TimestampPiece> & pieces, int64_t audio_end_sample,
+    std::vector<size_t> * word_piece_ends = nullptr) {
     std::vector<runtime::WordTimestamp> words;
     std::string current;
     bool has_piece = false;
     int64_t start = 0;
     int64_t end = 0;
+    size_t piece_end = 0;
     auto flush = [&]() {
         auto text = engine::io::trim_ascii_whitespace(std::move(current));
         if (!text.empty()) {
@@ -37,6 +39,7 @@ inline std::vector<runtime::WordTimestamp> token_duration_word_timestamps(
             word.span.end_sample = std::max(start, std::min(end, audio_end_sample));
             word.confidence = 0.f;
             words.push_back(std::move(word));
+            if (word_piece_ends) word_piece_ends->push_back(piece_end);
         }
         current.clear();
         has_piece = false;
@@ -53,6 +56,7 @@ inline std::vector<runtime::WordTimestamp> token_duration_word_timestamps(
         }
         current += piece.text;
         end = piece.start_sample + piece.duration_samples;
+        ++piece_end;
     }
     flush();
     return words;

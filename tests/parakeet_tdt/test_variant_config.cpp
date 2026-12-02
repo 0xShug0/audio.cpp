@@ -1,4 +1,5 @@
 #include "engine/community_models/parakeet_tdt/assets.h"
+#include "engine/community_models/parakeet_tdt/decoder.h"
 #include "engine/community_models/parakeet_tdt/frame_cleaner.h"
 #include "engine/community_models/parakeet_tdt/routing.h"
 #include "engine/community_models/parakeet_tdt/session.h"
@@ -116,18 +117,86 @@ void test_config(const std::filesystem::path & root) {
     }
 }
 
+// Formatting needs predictor dimensions, but must never execute a graph.
+class TimestampPredictor final : public engine::community_models::parakeet_tdt::Predictor {
+public:
+    std::array<int64_t, 2> state_widths() const override { return {1, 1}; }
+    engine::community_models::parakeet_tdt::PredictorOutput build(
+        engine::core::ModuleBuildContext &, const engine::core::TensorValue &,
+        const std::vector<engine::core::TensorValue> &,
+        const std::vector<engine::core::TensorValue> &) const override {
+        throw std::runtime_error("timestamp fixture must not build predictor graphs");
+    }
+};
+
+void test_stateless_punctuation() {
+    using namespace engine::community_models::parakeet_tdt;
+    auto assets = std::make_shared<ParakeetTDTAssets>();
+    assets->tokenizer = std::make_shared<engine::tokenizers::HuggingFaceTokenizerJson>(
+        std::vector<std::string>{"▁hello", ",", "▁world", "。", "▁!"}, "▁", true);
+    assets->config.frontend.hop_length = 1;
+    assets->config.encoder.subsampling_factor = 1;
+    assets->config.blank_token_id = 5;
+    assets->config.pad_token_id = 6;
+    auto weights = std::make_shared<ParakeetWeights>();
+    weights->decoder.predictor = std::make_shared<TimestampPredictor>();
+    engine::core::BackendConfig backend;
+    backend.type = engine::core::BackendType::Cpu;
+    engine::core::ExecutionContext execution(backend);
+    ParakeetTDTDecoderRuntime decoder(assets, weights, execution, 65536);
+    ParakeetDecodeOptions options;
+    // The default NextWord policy must retain its existing timestamps.
+    auto legacy = decoder.format_tokens({0, 1, 2}, {10, 70, 90}, {10, 0, 10}, options, 120);
+    engine::test::require_eq(legacy.word_timestamps.front().span.end_sample, int64_t(90),
+                             "default word endings remain next-word boundaries");
+    options.word_end = ParakeetWordEnd::TokenDuration;
+    for (const auto * mode : {"default", "token_duration"}) {
+        assets->config.word_timestamp_mode = mode;
+        assets->config.punctuation_token_ids = {1, 3, 4};
+        for (const int32_t punctuation : {1, 3, 4}) {
+            auto early = decoder.format_tokens({0, punctuation, 2}, {10, 20, 90}, {10, 0, 10}, options, 120);
+            auto delayed = decoder.format_tokens({0, punctuation, 2}, {10, 70, 90}, {10, 0, 10}, options, 120);
+            engine::test::require_eq(delayed.word_timestamps.size(), size_t(2), "punctuation stays attached");
+            engine::test::require_eq(delayed.word_timestamps.front().span.end_sample, int64_t(20),
+                                     "delayed punctuation uses the preceding token end");
+            const auto & a = early.word_timestamps.front().span;
+            const auto & b = delayed.word_timestamps.front().span;
+            // Boundary 40: before refinement the two windows own the same word.
+            const int selected = (a.start_sample + a.end_sample < 80 ? 1 : 0) +
+                                 (b.start_sample + b.end_sample >= 80 ? 1 : 0);
+            engine::test::require_eq(selected, 1,
+                                     "overlapping windows retain the word once despite delayed punctuation");
+            engine::test::require(delayed.word_token_ends == std::vector<size_t>({2, 3}),
+                                 "punctuation token retained in its original word range");
+        }
+    }
+    assets->config.word_timestamp_mode = "default";
+    auto leading = decoder.format_tokens({1, 0}, {5, 10}, {2, 10}, options, 120);
+    engine::test::require_eq(leading.word_timestamps.front().span.start_sample, int64_t(5),
+                             "leading punctuation without a preceding token keeps its timing");
+    auto chained = decoder.format_tokens({0, 1, 3, 2}, {10, 70, 80, 90}, {10, 0, 0, 10}, options, 120);
+    engine::test::require_eq(chained.word_timestamps.front().span.end_sample, int64_t(20),
+                             "consecutive punctuation remains at the last speech token end");
+}
+
 void test_token_duration_timestamps() {
     using namespace engine::community_models::parakeet_tdt;
+    std::vector<size_t> word_piece_ends;
     auto words = token_duration_word_timestamps({
-        {" Hi", 0, 10, false}, {" !", 10, 0, true}, {" there", 30, 4, false}}, 40);
+        {" Hi", 0, 10, false}, {" !", 10, 0, true}, {" there", 30, 4, false}}, 40, &word_piece_ends);
     engine::test::require_eq(words.size(), size_t(2), "punctuation attached to previous word");
     engine::test::require(words[0].word == "Hi !", "preserve punctuation spacing");
     engine::test::require_eq(words[0].span.end_sample, int64_t(10), "zero duration is not stretched over silence");
+    engine::test::require(word_piece_ends == std::vector<size_t>({2, 3}),
+                         "word ownership includes punctuation tokens without consuming the next word");
+    word_piece_ends.clear();
     words = token_duration_word_timestamps({
-        {" ", 3, 0, true}, {"word", 4, 2, false}, {" .", 6, 0, true}, {" next", 8, 4, false}}, 10);
+        {" ", 3, 0, true}, {"word", 4, 2, false}, {" .", 6, 0, true}, {" next", 8, 4, false}}, 10, &word_piece_ends);
     engine::test::require_eq(words[0].span.start_sample, int64_t(3), "bare marker retains its timing");
     engine::test::require_eq(words[0].span.end_sample, int64_t(6), "last token duration determines end");
     engine::test::require_eq(words[1].span.end_sample, int64_t(10), "last word clamped to actual audio length");
+    engine::test::require(word_piece_ends == std::vector<size_t>({3, 4}),
+                         "bare markers remain part of their word token range");
     engine::test::require(token_duration_word_timestamps({{" ", 0, 1, true}}, 10).empty(), "whitespace produces no word");
 }
 void test_fluid_speech() {
@@ -164,6 +233,7 @@ int main() {
     try {
         test_config(root);
         test_token_duration_timestamps();
+        test_stateless_punctuation();
         engine::test::require(
             &engine::community_models::parakeet_tdt::implementation_for_family("haas_asr") ==
                 &engine::community_models::parakeet_tdt::kHaasImplementation, "Haas selects its registered KDA implementation");

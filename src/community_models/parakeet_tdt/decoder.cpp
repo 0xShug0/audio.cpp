@@ -9,6 +9,7 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
+#include "unicode.h"
 
 #include <algorithm>
 #include <chrono>
@@ -258,7 +259,9 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
     const std::vector<int32_t>& frame_indices,
     const std::vector<int32_t>& durs,
     int64_t audio_end_frame,
-    int64_t audio_end_sample) const {
+    int64_t audio_end_sample,
+    ParakeetWordEnd word_end,
+    std::vector<size_t> * word_token_ends) const {
     std::vector<runtime::WordTimestamp> out;
     const int64_t spf = assets_->config.frontend.hop_length * assets_->config.encoder.subsampling_factor;
     const size_t count = std::min({ids.size(), frame_indices.size(), durs.size()});
@@ -266,6 +269,7 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
 
     if (assets_->config.word_timestamp_mode == "token_duration") {
         std::vector<TimestampPiece> pieces;
+        std::vector<size_t> piece_token_ends;
         pieces.reserve(count);
         for (size_t i = 0; i < count; ++i) {
             const auto tid = ids[i];
@@ -283,14 +287,30 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
             pieces.push_back({std::move(text), frame_indices[i] * spf,
                               std::max<int32_t>(durs[i], 0) * spf,
                               std::binary_search(punctuation.begin(), punctuation.end(), tid)});
+            if (word_end == ParakeetWordEnd::TokenDuration && pieces.size() > 1 && pieces.back().punctuation) {
+                // NeMo TDT: delayed punctuation has zero duration at the previous token end.
+                auto & piece = pieces.back();
+                const auto & previous = pieces[pieces.size() - 2];
+                piece.start_sample = previous.start_sample + previous.duration_samples;
+                piece.duration_samples = 0;
+            }
+            if (word_token_ends) piece_token_ends.push_back(i + 1);
         }
-        return token_duration_word_timestamps(
-            pieces, audio_end_sample >= 0 ? audio_end_sample : audio_end_frame * spf);
+        auto words = token_duration_word_timestamps(
+            pieces, audio_end_sample >= 0 ? audio_end_sample : audio_end_frame * spf,
+            word_token_ends);
+        if (word_token_ends) {
+            for (auto & end : *word_token_ends) end = piece_token_ends.at(end - 1);
+        }
+        return words;
     }
 
     std::vector<int32_t> current_word_ids;
     int64_t current_start_frame = 0;
     int64_t current_natural_end_frame = 0;
+    size_t current_token_end = 0;
+    int64_t previous_token_end_frame = 0;
+    bool has_previous_token = false;
 
     auto flush_word = [&](int64_t boundary_frame) {
         if (current_word_ids.empty()) return;
@@ -305,6 +325,7 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
         ts.word = assets_->tokenizer->decode_ids(current_word_ids);
         ts.confidence = 0.f;
         out.push_back(std::move(ts));
+        if (word_token_ends) word_token_ends->push_back(current_token_end);
         current_word_ids.clear();
     };
 
@@ -321,20 +342,34 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
         }
         if (piece.empty()) continue;
 
-        const int64_t token_start = std::clamp<int64_t>(
+        int64_t token_start = std::clamp<int64_t>(
             frame_indices[i],
             0,
             audio_end_frame);
-        const int64_t token_end = std::clamp<int64_t>(
-            frame_indices[i] + std::max<int32_t>(durs[i], 1),
+        int64_t token_end = std::clamp<int64_t>(
+            frame_indices[i] + std::max<int32_t>(
+                durs[i], word_end == ParakeetWordEnd::TokenDuration ? 0 : 1),
             token_start,
             audio_end_frame);
 
-        if (starts_word && !current_word_ids.empty()) {
+        bool punctuation = false;
+        if (word_end == ParakeetWordEnd::TokenDuration) {
+            size_t offset = 0;
+            punctuation = unicode_cpt_flags_from_cpt(unicode_cpt_from_utf8(piece, offset)).is_punctuation;
+            if (punctuation && has_previous_token) {
+                // Match NeMo's _refine_timestamps_tdt before forming words or selecting midpoints.
+                token_start = token_end = previous_token_end_frame;
+            }
+            previous_token_end_frame = token_end;
+            has_previous_token = true;
+        }
+
+        if (starts_word && !punctuation && !current_word_ids.empty()) {
             // A word ends at the emission boundary of the next word. This
             // keeps adjacent spans non-overlapping even when a token predicts
             // a longer duration than the next observed boundary.
-            flush_word(token_start);
+            flush_word(word_end == ParakeetWordEnd::TokenDuration
+                ? current_natural_end_frame : token_start);
         }
         if (current_word_ids.empty()) {
             current_start_frame = token_start;
@@ -343,6 +378,7 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
             current_natural_end_frame = std::max(current_natural_end_frame, token_end);
         }
         current_word_ids.push_back(tid);
+        current_token_end = i + 1;
     }
     flush_word(std::max(current_natural_end_frame, current_start_frame));
     return out;
@@ -454,7 +490,9 @@ ParakeetDecodedText ParakeetTDTDecoderRuntime::format_tokens(
         out.token_frame_indices,
         out.durations,
         audio_end_frame,
-        opts.audio_end_sample);
+        opts.audio_end_sample,
+        opts.word_end,
+        opts.word_end == ParakeetWordEnd::TokenDuration ? &out.word_token_ends : nullptr);
     return out;
 }
 

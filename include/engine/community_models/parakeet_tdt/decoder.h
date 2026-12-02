@@ -16,10 +16,16 @@
 
 namespace engine::community_models::parakeet_tdt {
 
+enum class ParakeetWordEnd {
+    NextWord,
+    TokenDuration,
+};
+
 struct ParakeetDecodeOptions {
     int64_t max_tokens = 0;
     bool keep_language_tags = false;
     int64_t audio_end_sample = -1;
+    ParakeetWordEnd word_end = ParakeetWordEnd::NextWord;
     std::shared_ptr<const PhononHotwordAutomaton> hotwords;
 };
 
@@ -29,6 +35,8 @@ struct ParakeetDecodedText {
     std::vector<int32_t> token_frame_indices;
     std::vector<int32_t> durations;
     std::vector<runtime::WordTimestamp> word_timestamps;
+    // Populated with TokenDuration endpoints for offline window selection.
+    std::vector<size_t> word_token_ends;
 };
 
 class ParakeetTDTDecoderRuntime {
@@ -93,7 +101,9 @@ private:
         const std::vector<int32_t> & token_frame_indices,
         const std::vector<int32_t> & durations,
         int64_t audio_end_frame,
-        int64_t audio_end_sample) const;
+        int64_t audio_end_sample,
+        ParakeetWordEnd word_end,
+        std::vector<size_t> * word_token_ends) const;
 };
 
 }  // namespace engine::community_models::parakeet_tdt
