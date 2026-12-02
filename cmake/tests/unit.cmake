@@ -671,6 +671,6 @@ add_engine_test(conv1d_direct_test tests/unittests/test_conv1d_direct.cpp)
 # Streaming pause tracking and loader capabilities (VieNeu-TTS v3 Turbo)
 if (vieneu_v3_turbo IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(vieneu_v3_turbo_streaming_test
-        tests/unittests/test_vieneu_v3_turbo_streaming.cpp)
+        tests/vieneu_v3_turbo/test_streaming.cpp)
     target_link_libraries(vieneu_v3_turbo_streaming_test PRIVATE engine_model_vieneu_v3_turbo)
 endif()
