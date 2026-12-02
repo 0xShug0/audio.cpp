@@ -653,6 +653,17 @@ Keep `host` at `127.0.0.1` for local access. `0.0.0.0` binds all interfaces;
 clients connect using the server's actual address, not `0.0.0.0`. Do not expose
 model-management and server-file access to an untrusted network.
 
+### Foreground and background operation
+
+The server normally runs in the foreground. Press `Ctrl+C` to request shutdown.
+On Windows, closing the console window also requests shutdown; it does not leave
+the server running. Console-close cleanup is time-limited, so active inference
+may be terminated before it finishes.
+
+To keep the server running independently of the terminal, use an external
+background launcher or service manager. The server has no built-in detached or
+service mode.
+
 ### Unix-domain sockets
 
 On Linux and macOS, bind HTTP directly to a filesystem socket instead of TCP:
