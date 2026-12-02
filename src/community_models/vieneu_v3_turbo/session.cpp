@@ -674,6 +674,23 @@ runtime::TaskResult VieNeuTTSSession::synthesize(const runtime::TaskRequest & re
         double stream_callback_ms = 0.0;
         std::optional<StreamingPauseTracker> pause_tracker;
         std::vector<float> chunk_tail;
+        int stream_channels = 2;
+        auto emit_silence = [&](int64_t pad_samples) {
+            if (pad_samples <= 0) {
+                return;
+            }
+            runtime::AudioBuffer silence;
+            silence.sample_rate = static_cast<int>(sample_rate);
+            silence.channels = stream_channels;
+            silence.samples.assign(
+                static_cast<size_t>(pad_samples * std::max(1, stream_channels)), 0.0F);
+            runtime::append_audio_buffer(merged_audio, silence);
+            if (stream_event_sink()) {
+                runtime::StreamEvent event;
+                event.audio_output = std::move(silence);
+                stream_event_sink()(event);
+            }
+        };
         std::function<void(const std::vector<int32_t> &)> on_frame;
         if (streaming) {
             moss_speech_decoder_->reset_decode_stream();
@@ -692,22 +709,10 @@ runtime::TaskResult VieNeuTTSSession::synthesize(const runtime::TaskRequest & re
                 const auto dec_start = Clock::now();
                 auto frame_audio = decode_moss_audio(single, *moss_speech_decoder_, true);
                 decoder_ms += engine::debug::elapsed_ms(dec_start, Clock::now());
+                stream_channels = std::max(1, frame_audio.channels);
                 auto frame_mono = mono_samples(frame_audio);
                 if (pause_tracker.has_value()) {
-                    const int64_t pad = pause_tracker->pad_before_frame(frame_mono);
-                    if (pad > 0) {
-                        runtime::AudioBuffer silence;
-                        silence.sample_rate = frame_audio.sample_rate;
-                        silence.channels = frame_audio.channels;
-                        silence.samples.assign(
-                            static_cast<size_t>(pad * std::max(1, frame_audio.channels)), 0.0F);
-                        runtime::append_audio_buffer(merged_audio, silence);
-                        if (stream_event_sink()) {
-                            runtime::StreamEvent event;
-                            event.audio_output = std::move(silence);
-                            stream_event_sink()(event);
-                        }
-                    }
+                    emit_silence(pause_tracker->pad_before_frame(frame_mono));
                 }
                 const size_t max_tail = static_cast<size_t>(2 * sample_rate);
                 chunk_tail.insert(chunk_tail.end(), frame_mono.begin(), frame_mono.end());
@@ -767,6 +772,9 @@ runtime::TaskResult VieNeuTTSSession::synthesize(const runtime::TaskRequest & re
             dump << '\n';
         }
         if (streaming) {
+            if (pause_tracker.has_value()) {
+                emit_silence(pause_tracker->flush_shortfall());
+            }
             const size_t max_tail = static_cast<size_t>(2 * sample_rate);
             if (chunk_tail.size() > max_tail) {
                 previous_tail.assign(

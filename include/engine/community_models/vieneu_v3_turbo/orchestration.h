@@ -86,6 +86,9 @@ public:
     /// before `frame_mono`. Returns 0 once the seam pause has been settled or
     /// while the current frame is still all-silent.
     int64_t pad_before_frame(const std::vector<float> & frame_mono);
+    /// Flushes any remaining pause shortfall at chunk completion (for example,
+    /// when the entire chunk is silent and shorter than the requested pause).
+    int64_t flush_shortfall();
     bool settled() const noexcept { return settled_; }
 
 private:

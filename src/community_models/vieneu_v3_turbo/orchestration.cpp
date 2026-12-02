@@ -349,6 +349,15 @@ int64_t StreamingPauseTracker::pad_before_frame(const std::vector<float> & frame
     return pad;
 }
 
+int64_t StreamingPauseTracker::flush_shortfall() {
+    if (settled_) {
+        return 0;
+    }
+    const int64_t pad = std::max<int64_t>(0, wanted_ - (tail_silence_ + lead_silence_));
+    settled_ = true;
+    return pad;
+}
+
 int64_t count_speech_bursts(const std::vector<float> & samples, int64_t sample_rate) {
     const int64_t hop = std::max<int64_t>(sample_rate * kHopMs / 1000, 1);
     const auto env = envelope(samples, hop);

@@ -41,6 +41,7 @@ int64_t run_streaming_tracker(
             per_frame_pads->push_back(pad);
         }
     }
+    total_pad += tracker.flush_shortfall();
     return total_pad;
 }
 
@@ -103,6 +104,19 @@ void test_pause_tracker_parity() {
         const int64_t stream_pad = run_streaming_tracker(prev, next, 0.30, &frame_pads);
         engine::test::require_eq(offline_pad, int64_t{0}, "case5 offline pad is zero");
         engine::test::require_eq(stream_pad, int64_t{0}, "case5 streaming pad is zero");
+    }
+
+    // 6. Entirely silent next chunk shorter than requested seam pause (500 ms pause, 160 ms silent chunk -> 340 ms shortfall).
+    {
+        const auto prev = make_signal(kFrameSamples * 2, 0, kFrameSamples * 2);  // 0 ms tail
+        const auto next = make_signal(kFrameSamples * 2, 0, 0);                  // 160 ms all-silent chunk
+        const int64_t offline_pad = vieneu::pause_pad_samples(prev, next, kSampleRate, 0.50);
+        std::vector<int64_t> frame_pads;
+        const int64_t stream_pad = run_streaming_tracker(prev, next, 0.50, &frame_pads);
+        engine::test::require_eq(offline_pad, static_cast<int64_t>(0.34 * kSampleRate), "case6 offline pad is 340 ms");
+        engine::test::require_eq(stream_pad, offline_pad, "case6 streaming flushes 340 ms shortfall at chunk end");
+        engine::test::require_eq(frame_pads[0], int64_t{0}, "case6 silent frame 0 emits 0 pad");
+        engine::test::require_eq(frame_pads[1], int64_t{0}, "case6 silent frame 1 emits 0 pad");
     }
 }
 
