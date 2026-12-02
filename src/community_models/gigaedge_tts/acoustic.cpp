@@ -3,6 +3,7 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/optimizations/conv1d_direct.h"
+#include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/sampling/noise.h"
 
 #include "ggml-alloc.h"
@@ -37,6 +38,9 @@ constexpr size_t kWeightArenaBytes = 16ULL * 1024ULL * 1024ULL;
 constexpr size_t kGraphArenaBytes = 96ULL * 1024ULL * 1024ULL;
 constexpr size_t kIoArenaBytes = 1ULL * 1024ULL * 1024ULL;
 constexpr int64_t kMaxFramesPerSymbol = 100;
+// Graphs kept per cache, the least recently used evicted: one graph and its buffers per input length otherwise grow
+// with every new sentence length of a long session.
+constexpr size_t kCachedGraphs = 8;
 
 struct ContextDeleter {
     void operator()(ggml_context * context) const noexcept {
@@ -69,6 +73,7 @@ struct Graph {
     ggml_cgraph * graph = nullptr;
     std::vector<ggml_tensor *> inputs;
     std::vector<ggml_tensor *> outputs;
+    std::deque<modules::conv1d_direct::Params> conv_params; // read by its conv1d_direct ops when it runs
 
     ggml_tensor * input(ggml_type type, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) {
         auto * tensor = ggml_new_tensor_3d(io.get(), type, ne0, ne1, ne2);
@@ -293,7 +298,8 @@ struct GigaEdgeAcoustic::State {
         int64_t kernel = 0;
     };
     std::unordered_map<std::string, PackedConv> packed;
-    mutable std::deque<modules::conv1d_direct::Params> conv_params; // read by the graphs when they run
+    // The parameters of the graph in construction, read by its conv1d_direct ops when it runs; the graph takes them.
+    mutable std::deque<modules::conv1d_direct::Params> conv_params;
 
     // Host copies of the recurrent layers and the small tails computed on the host.
     std::vector<float> gru_text_w, gru_text_r, gru_text_b, gru_bert_w, gru_bert_r, gru_bert_b;
@@ -302,9 +308,11 @@ struct GigaEdgeAcoustic::State {
     std::array<float, 2> affine_mean{};
     std::array<float, 2> affine_scale{};
 
-    std::map<int64_t, std::unique_ptr<Graph>> bert_graphs, pause_graphs, prior_graphs, stats_graphs;
-    std::map<std::pair<int64_t, int64_t>, std::unique_ptr<Graph>> text_graphs;
-    std::map<std::pair<int64_t, int>, std::unique_ptr<Graph>> dp_graphs;
+    // The graphs by input length, bounded; the flow has two window lengths (the first window and the others).
+    runtime::CacheSlots<int64_t, std::unique_ptr<Graph>> bert_graphs{kCachedGraphs}, pause_graphs{kCachedGraphs},
+        prior_graphs{kCachedGraphs}, stats_graphs{kCachedGraphs};
+    runtime::CacheSlots<std::pair<int64_t, int64_t>, std::unique_ptr<Graph>> text_graphs{kCachedGraphs};
+    runtime::CacheSlots<std::pair<int64_t, int>, std::unique_ptr<Graph>> dp_graphs{3 * kCachedGraphs}; // 3 flows
     std::map<int64_t, std::unique_ptr<Graph>> flow_graphs;
     std::unique_ptr<Graph> decoder_graph;
     size_t decoder_states = 0;
@@ -515,12 +523,39 @@ struct GigaEdgeAcoustic::State {
 
     // ---- graphs ----
 
+    std::unique_ptr<Graph> begin_graph() {
+        conv_params.clear();
+        return new_graph(backend);
+    }
+
+    // The graph takes the conv1d_direct parameters of its construction (a swap keeps their addresses).
+    void own_params(Graph & graph) {
+        graph.conv_params.swap(conv_params);
+    }
+
+    // A graph of a bounded cache: evicts before the new one allocates, so that the cache never holds more buffers
+    // than its capacity.
+    template <typename Key>
+    std::unique_ptr<Graph> begin_graph(runtime::CacheSlots<Key, std::unique_ptr<Graph>> & cache) {
+        const auto capacity = cache.capacity();
+        cache.set_capacity(capacity - 1);
+        cache.set_capacity(capacity);
+        return begin_graph();
+    }
+
+    template <typename Key>
+    Graph & keep(runtime::CacheSlots<Key, std::unique_ptr<Graph>> & cache, Key key, std::unique_ptr<Graph> graph) {
+        own_params(*graph);
+        auto & out = *graph;
+        cache.put(std::move(key), std::move(graph));
+        return out;
+    }
+
     Graph & bert_graph(int64_t T) {
-        auto & slot = bert_graphs[T];
-        if (slot) {
-            return *slot;
+        if (auto * cached = bert_graphs.find(T)) {
+            return **cached;
         }
-        auto gr = new_graph(backend);
+        auto gr = begin_graph(bert_graphs);
         auto * g = gr->nodes.get();
         auto * ids = gr->input(GGML_TYPE_I32, T);
         auto * x = ggml_get_rows(g, w("bert.embeddings.word_embeddings.weight"), ids); // [768, T]
@@ -549,16 +584,14 @@ struct GigaEdgeAcoustic::State {
         x = norm_ct(g, ggml_add(g, f, x), p + "output.LayerNorm.weight", p + "output.LayerNorm.bias", 1.0e-12F);
         gr->output(x);
         gr->finish("GigaEdge TTS BERT");
-        slot = std::move(gr);
-        return *slot;
+        return keep(bert_graphs, T, std::move(gr));
     }
 
     Graph & pause_graph(int64_t T) {
-        auto & slot = pause_graphs[T];
-        if (slot) {
-            return *slot;
+        if (auto * cached = pause_graphs.find(T)) {
+            return **cached;
         }
-        auto gr = new_graph(backend);
+        auto gr = begin_graph(pause_graphs);
         auto * g = gr->nodes.get();
         auto * x = gr->input(GGML_TYPE_F32, kBertSize, T); // CT
         auto * y = tr(g, x);
@@ -575,16 +608,14 @@ struct GigaEdgeAcoustic::State {
         }
         gr->output(tr(g, y)); // [128, T]
         gr->finish("GigaEdge TTS pause model");
-        slot = std::move(gr);
-        return *slot;
+        return keep(pause_graphs, T, std::move(gr));
     }
 
     Graph & text_graph(int64_t L, int64_t T) {
-        auto & slot = text_graphs[{L, T}];
-        if (slot) {
-            return *slot;
+        if (auto * cached = text_graphs.find(std::make_pair(L, T))) {
+            return **cached;
         }
-        auto gr = new_graph(backend);
+        auto gr = begin_graph(text_graphs);
         auto * g = gr->nodes.get();
         auto * ids = gr->input(GGML_TYPE_I32, L);
         auto * bert = gr->input(GGML_TYPE_F32, kBertSize, T);
@@ -629,16 +660,14 @@ struct GigaEdgeAcoustic::State {
         }
         gr->output(logits); // [5, 6, T]
         gr->finish("GigaEdge TTS text encoder");
-        slot = std::move(gr);
-        return *slot;
+        return keep(text_graphs, std::make_pair(L, T), std::move(gr));
     }
 
     Graph & prior_graph(int64_t L) {
-        auto & slot = prior_graphs[L];
-        if (slot) {
-            return *slot;
+        if (auto * cached = prior_graphs.find(L)) {
+            return **cached;
         }
-        auto gr = new_graph(backend);
+        auto gr = begin_graph(prior_graphs);
         auto * g = gr->nodes.get();
         auto * text = gr->input(GGML_TYPE_F32, kChannels, L);
         auto * x = text;
@@ -650,16 +679,14 @@ struct GigaEdgeAcoustic::State {
         x = encoder_layer(g, x, "ft.enc_p.q_conditional_block", 0, 2); // [212, L]
         gr->output(x);
         gr->finish("GigaEdge TTS prior encoder");
-        slot = std::move(gr);
-        return *slot;
+        return keep(prior_graphs, L, std::move(gr));
     }
 
     Graph & stats_graph(int64_t L) {
-        auto & slot = stats_graphs[L];
-        if (slot) {
-            return *slot;
+        if (auto * cached = stats_graphs.find(L)) {
+            return **cached;
         }
-        auto gr = new_graph(backend);
+        auto gr = begin_graph(stats_graphs);
         auto * g = gr->nodes.get();
         auto * h = gr->input(GGML_TYPE_F32, kPriorChannels, L);
         auto * sentence = gr->input(GGML_TYPE_F32, kPriorChannels, 1);
@@ -672,16 +699,14 @@ struct GigaEdgeAcoustic::State {
         y = conv_tc(g, y, "ft.dp.proj", 0, 0);
         gr->output(y); // [L, 212] TC
         gr->finish("GigaEdge TTS prior statistics");
-        slot = std::move(gr);
-        return *slot;
+        return keep(stats_graphs, L, std::move(gr));
     }
 
     Graph & dp_graph(int64_t L, int flow) {
-        auto & slot = dp_graphs[{L, flow}];
-        if (slot) {
-            return *slot;
+        if (auto * cached = dp_graphs.find(std::make_pair(L, flow))) {
+            return **cached;
         }
-        auto gr = new_graph(backend);
+        auto gr = begin_graph(dp_graphs);
         auto * g = gr->nodes.get();
         auto * x0 = gr->input(GGML_TYPE_F32, L, 1);
         auto * cond = gr->input(GGML_TYPE_F32, L, kPriorChannels);
@@ -690,8 +715,7 @@ struct GigaEdgeAcoustic::State {
         h = dds_tc(g, h, prefix + ".convs");
         gr->output(conv_tc(g, h, prefix + ".proj", 0, 0)); // [L, 29]
         gr->finish("GigaEdge TTS duration flow");
-        slot = std::move(gr);
-        return *slot;
+        return keep(dp_graphs, std::make_pair(L, flow), std::move(gr));
     }
 
     // Frames of a flow graph for a window of W: rounded up to a multiple of 4 so that the matrix products of its
@@ -709,7 +733,7 @@ struct GigaEdgeAcoustic::State {
         }
         const int64_t overlap = assets->voice.flow_overlap;
         const int64_t W = flow_frames(window);
-        auto gr = new_graph(backend);
+        auto gr = begin_graph();
         auto * g = gr->nodes.get();
         auto * x = gr->input(GGML_TYPE_F32, W, kChannels);
         auto * mask = gr->input(GGML_TYPE_F32, W, 1);
@@ -779,6 +803,7 @@ struct GigaEdgeAcoustic::State {
             gr->output(state);
         }
         gr->finish("GigaEdge TTS flow");
+        own_params(*gr);
         slot = std::move(gr);
         return *slot;
     }
@@ -790,7 +815,7 @@ struct GigaEdgeAcoustic::State {
         }
         const int64_t N = assets->voice.num_frames;
         const int64_t overlap = assets->voice.decoder_overlap;
-        auto gr = new_graph(backend);
+        auto gr = begin_graph();
         auto * g = gr->nodes.get();
         auto * x = gr->input(GGML_TYPE_F32, N, kChannels);
         auto * speaker_id = gr->input(GGML_TYPE_I32, 1);
@@ -865,6 +890,7 @@ struct GigaEdgeAcoustic::State {
             }
             gr->finish("GigaEdge TTS decoder");
             decoder_states = new_states.size();
+            own_params(*gr);
             decoder_graph = std::move(gr);
             return *decoder_graph;
         }
@@ -916,6 +942,7 @@ struct GigaEdgeAcoustic::State {
         }
         gr->finish("GigaEdge TTS decoder");
         decoder_states = new_states.size();
+        own_params(*gr);
         decoder_graph = std::move(gr);
         return *decoder_graph;
     }

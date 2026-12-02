@@ -1,6 +1,7 @@
 #include "engine/community_models/gigaedge_tts/text_models.h"
 
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/runtime/cache_slots.h"
 
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -18,6 +19,9 @@ namespace {
 constexpr size_t kWeightArenaBytes = 4ULL * 1024ULL * 1024ULL;
 constexpr size_t kGraphArenaBytes = 16ULL * 1024ULL * 1024ULL;
 constexpr size_t kIoArenaBytes = 256ULL * 1024ULL;
+// Graphs kept over all the models, the least recently used evicted: one graph and its buffers per input length
+// otherwise grow with every new word or row length of a long session.
+constexpr size_t kCachedGraphs = 16;
 
 struct ContextDeleter {
     void operator()(ggml_context * context) const noexcept {
@@ -69,7 +73,7 @@ struct GigaEdgeTextModels::State {
     std::shared_ptr<core::BackendWeightStore> store;
     std::unordered_map<std::string, ggml_tensor *> weights;
     std::map<std::string, ModelSpec> models; // by package file name
-    std::map<std::pair<std::string, int64_t>, std::unique_ptr<Graph>> graphs;
+    runtime::CacheSlots<std::pair<std::string, int64_t>, std::unique_ptr<Graph>> graphs{kCachedGraphs};
     // Host parts of the marked-word model: the palette-coded table and the classifier head.
     std::vector<int8_t> codes;
     std::vector<float> palette;
@@ -119,11 +123,21 @@ struct GigaEdgeTextModels::State {
         return ggml_reshape_2d(g, ggml_cont(g, ggml_permute(g, out, 0, 2, 1, 3)), C, T);
     }
 
-    std::unique_ptr<Graph> new_graph() const {
+    // A new graph for the cache: evicts before it allocates, so that the cache never holds more buffers than its
+    // capacity.
+    std::unique_ptr<Graph> new_graph() {
+        graphs.set_capacity(kCachedGraphs - 1);
+        graphs.set_capacity(kCachedGraphs);
         auto out = std::make_unique<Graph>();
         out->backend = backend;
         out->io.reset(ggml_init({kIoArenaBytes, nullptr, true}));
         out->nodes.reset(ggml_init({kGraphArenaBytes, nullptr, true}));
+        return out;
+    }
+
+    Graph & keep(const ModelSpec & spec, int64_t T, std::unique_ptr<Graph> graph) {
+        auto & out = *graph;
+        graphs.put({spec.prefix, T}, std::move(graph));
         return out;
     }
 
@@ -150,9 +164,8 @@ struct GigaEdgeTextModels::State {
 
     // The stress model (RoFormer): token logits [3, T]. Inputs: ids, cos, sin [16, T], the rotation matrix [16, 16].
     Graph & stress_graph(const ModelSpec & spec, int64_t T) {
-        auto & slot = graphs[{spec.prefix, T}];
-        if (slot) {
-            return *slot;
+        if (auto * cached = graphs.find({spec.prefix, T})) {
+            return **cached;
         }
         auto graph = new_graph();
         auto * g = graph->nodes.get();
@@ -177,15 +190,13 @@ struct GigaEdgeTextModels::State {
             x = norm(g, ggml_add(g, linear(g, f, l + "output.dense"), x), l + "output.LayerNorm");
         }
         finish(*graph, linear(g, x, p + ".classifier"));
-        slot = std::move(graph);
-        return *slot;
+        return keep(spec, T, std::move(graph));
     }
 
     // The model of pairs (DistilBERT): the logits [2] of the first token of one row of T tokens.
     Graph & pairs_graph(const ModelSpec & spec, int64_t T) {
-        auto & slot = graphs[{spec.prefix, T}];
-        if (slot) {
-            return *slot;
+        if (auto * cached = graphs.find({spec.prefix, T})) {
+            return **cached;
         }
         auto graph = new_graph();
         auto * g = graph->nodes.get();
@@ -206,15 +217,13 @@ struct GigaEdgeTextModels::State {
         auto * first = ggml_view_2d(g, x, spec.hidden, 1, x->nb[1], 0);
         auto * h = ggml_relu(g, linear(g, first, spec.prefix + ".pre_classifier"));
         finish(*graph, linear(g, h, spec.prefix + ".classifier"));
-        slot = std::move(graph);
-        return *slot;
+        return keep(spec, T, std::move(graph));
     }
 
     // The model of a marked word (Silero BERT): hidden states [312, T] of one padded row; embeddings come in.
     Graph & marked_graph(const ModelSpec & spec, int64_t T) {
-        auto & slot = graphs[{spec.prefix, T}];
-        if (slot) {
-            return *slot;
+        if (auto * cached = graphs.find({spec.prefix, T})) {
+            return **cached;
         }
         auto graph = new_graph();
         auto * g = graph->nodes.get();
@@ -234,8 +243,7 @@ struct GigaEdgeTextModels::State {
             x = norm(g, ggml_add(g, linear(g, f, l + "output.dense"), x), l + "output.LayerNorm");
         }
         finish(*graph, x);
-        slot = std::move(graph);
-        return *slot;
+        return keep(spec, T, std::move(graph));
     }
 
     static void compute(Graph & graph) {
