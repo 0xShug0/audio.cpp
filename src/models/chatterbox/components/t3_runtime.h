@@ -825,6 +825,8 @@ public:
             if (buffer_ == nullptr) {
                 throw std::runtime_error("failed to allocate backend tensors for T3 decode runner");
             }
+            // Attention reads the full cache, including rows not yet populated.
+            ggml_backend_buffer_clear(buffer_, 0);
             engine::core::prepare_host_graph_plan(owner_->execution_context(), graph_, cpu_plan_);
         } catch (...) {
             if (buffer_ != nullptr) {
