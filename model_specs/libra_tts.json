@@ -222,7 +222,29 @@
     ],
     "load": []
   },
-  "packages": [],
+  "packages": [
+    {
+      "id": "libra_tts_bf16_safetensors",
+      "display_name": "Libra-TTS BF16 Safetensors",
+      "default": true,
+      "format": "safetensors",
+      "precision": "bf16",
+      "target_directory": "Libra-TTS",
+      "files": [
+        "config.json",
+        "tokenizer.json",
+        "model.safetensors",
+        "codec.safetensors",
+        "frontend/zh_rare_tokens.json"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "Ekam/Libra-TTS",
+        "revision": "a29b9e64155bffd08966f180502ca412cb358c92",
+        "gated": false
+      }
+    }
+  ],
   "dependencies": [],
   "sources": [
     {

@@ -4,6 +4,8 @@
 
 ## Build and package
 
+In the WebUI, open **Models**, find Libra-TTS, and download **BF16 Safetensors**. The download includes the upstream codec and tokenizer. Build the GGUF variants locally using the commands below.
+
 The upstream checkpoint directory must contain `config.json`, `tokenizer.json`, `model.safetensors`, and `codec.safetensors`. The optional `frontend/zh_rare_tokens.json` enables Chinese rare-token splitting. For a Git LFS checkout, fetch the file contents before converting.
 
 ```bash

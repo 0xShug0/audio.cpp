@@ -235,7 +235,9 @@ function packageLabel(entry: PackageEntry): string {
     if (entry.id === 'auk_vae_f32') return 'VAE F32';
     return entry.display_name || 'AuK component';
   }
-  if (entry.format === 'safetensors') return 'Safetensors';
+  if (entry.format === 'safetensors') {
+    return entry.precision === 'bf16' ? 'BF16 Safetensors' : 'Safetensors';
+  }
   if (entry.id.includes('int8_dit')) return 'GGUF Q4 ConvRot';
   if (entry.precision === 'q4_k' || entry.precision === 'q4_0') return 'GGUF Q4';
   if (entry.precision === 'q8_0' || entry.precision === 'q8') return 'GGUF Q8';
@@ -315,10 +317,13 @@ function installChoices(entry: CatalogEntry): InstallPackageChoice[] {
       }));
   }
   const related = exposesAllGguf ? relatedExposeAllGgufPackages(entry) : relatedPackages(entry);
-  if (entry.family === 'ace_step' || entry.family === 'minimax_music3' ||
+  // Libra-TTS has a complete upstream checkpoint with a directory load target.
+  const upstreamSafetensors = entry.family === 'libra_tts' && entry.download_id;
+  if (upstreamSafetensors || entry.family === 'ace_step' || entry.family === 'minimax_music3' ||
       exposesAllGguf) {
     return related
-      .filter((candidate) => candidate.format === 'gguf')
+      .filter((candidate) => candidate.format === 'gguf' ||
+        (candidate.format === 'safetensors' && candidate.id === upstreamSafetensors))
       .sort((left, right) => exposesAllGguf
         ? exposedPackageRank(left, entry.download_id) - exposedPackageRank(right, entry.download_id)
         : Number(right.default === true) - Number(left.default === true))

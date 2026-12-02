@@ -139,7 +139,9 @@
         {@const installed = choice && packageSizes[choice.id]?.installed}
         {@const busy = group.entries.some((e) => e.install_packages?.some((p) => active(installJobs[p.id])))}
         <div class="model-row">
-          <div class="identity"><strong>{entry.display_name}</strong><span>{taskLabel(entry)}</span>{#if packageCount && entry.install_packages?.every((p) => !!packageSizes[p.id])}<span>{installedCount([entry], packageSizes)} of {packageCount} packages installed</span>{/if}</div>
+          <div class="identity"><strong>{entry.display_name}</strong><span>{taskLabel(entry)}</span>{#if packageCount && entry.install_packages?.every((p) => !!packageSizes[p.id])}<span>{installedCount([entry], packageSizes)} of {packageCount} packages installed</span>{/if}
+            {#if entry.local_checkpoints?.length}<span>GGUF variants require manual setup</span>{/if}
+          </div>
           {#if choice}
             <div class="package"><label for={`package-${entry.id}`}>Package ({packageCount})</label><select id={`package-${entry.id}`} value={choice.id} on:change={(event) => choices = { ...choices, [entry.id]: event.currentTarget.value }}>
               {#each entry.install_packages || [] as p}<option value={p.id}>{p.label} · {packageStatus(p, packageSizes, installJobs, packageSizeState)}</option>{/each}
