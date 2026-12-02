@@ -784,6 +784,7 @@ FishStaticDecoderOutputs build_fish_static_decoder(
                             .build(ctx, hidden, lm_head);
     auto fast_hidden = norm_fastlayer_input ? hidden : x;
     runtime::TransformerKVCacheOptions cache_options;
+    cache_options.lazy_import_scratch = true;
     cache_options.allow_bf16_storage = !cache_keys.empty() && cache_keys.front().type == GGML_TYPE_BF16;
     return {
         fast_hidden,
@@ -910,8 +911,8 @@ public:
               sampling::TorchCudaSamplingPolicyFailureMode::FallbackToDefault)) {}
 
     ~Impl() {
-        step_graph_.reset();
         prefill_graph_.reset();
+        step_graph_.reset();
         fast_graph_.reset();
         runtime_.reset();
     }
@@ -994,8 +995,8 @@ public:
     }
 
     void release_runtime_graphs() {
-        step_graph_.reset();
         prefill_graph_.reset();
+        step_graph_.reset();
         fast_graph_.reset();
     }
 
@@ -1146,11 +1147,6 @@ private:
             if (state_ctx_ == nullptr) {
                 throw std::runtime_error("failed to initialize Fish Audio AR step state context");
             }
-            ggml_init_params graph_params{runtime_->graph_arena_bytes(), nullptr, true};
-            graph_ctx_.reset(ggml_init(graph_params));
-            if (graph_ctx_ == nullptr) {
-                throw std::runtime_error("failed to initialize Fish Audio AR step context");
-            }
             const auto & assets = runtime_->assets();
             const auto & config = assets.config.text;
             input_ = ggml_new_tensor_3d(state_ctx_.get(), GGML_TYPE_F32, config.dim, 1, 1);
@@ -1190,15 +1186,6 @@ private:
                 throw std::runtime_error("failed to allocate Fish Audio AR step state tensors");
             }
 
-            core::ModuleBuildContext ctx{graph_ctx_.get(), "fish_audio.ar.step", runtime_->backend_type()};
-            auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config.dim}));
-            input = core::wrap_tensor(ggml_cpy(ctx.ggml, input_, input.tensor), input.shape, input.type);
-            auto position_value = core::wrap_tensor(position_, core::TensorShape::from_dims({1}), GGML_TYPE_I32);
-            auto cache_slot_value = core::wrap_tensor(cache_slot_, core::TensorShape::from_dims({1}), GGML_TYPE_I32);
-            auto mask_value = core::wrap_tensor(mask_, core::TensorShape::from_dims({1, 1, 1, cache_steps_}), GGML_TYPE_F16);
-            graph_ = ggml_new_graph_custom(graph_ctx_.get(), 65536, false);
-            auto & constants = runtime_->slow_step_constants();
-            constants.begin_graph();
             lm_row_begin_ = 0;
             lm_rows_ = config.vocab_size;
             if (semantic_head) {
@@ -1211,41 +1198,20 @@ private:
                     lm_rows_ = end - begin + 1;
                 }
             }
-            auto decoder = build_fish_static_decoder(
-                ctx,
-                graph_,
-                input,
-                position_value,
-                bind_slow_weights(constants, runtime_->weights(), config),
-                make_slow_decoder_config(config, runtime_->backend_type()),
-                cache_steps_,
-                mask_value,
-                cache_slot_value,
-                std::move(cache_keys),
-                std::move(cache_values),
-                assets.config.norm_fastlayer_input,
-                lm_row_begin_,
-                lm_rows_);
-            cache_ = std::move(decoder.cache);
-            hidden_ = decoder.hidden.tensor;
-            logits_ = decoder.logits.tensor;
-            ggml_set_output(hidden_);
-            ggml_set_output(logits_);
-            ggml_build_forward_expand(graph_, logits_);
-            ggml_build_forward_expand(graph_, hidden_);
-            constants.finish_graph();
-            constants.ensure_uploaded();
+            // Keep KV storage separate from the current request's attention extent.
+            const int64_t step_elems = config.n_local_heads * config.head_dim;
+            runtime::TransformerKVCacheOptions cache_options;
+            cache_options.lazy_import_scratch = true;
+            cache_options.allow_bf16_storage = cache_type == GGML_TYPE_BF16;
+            cache_ = runtime::TransformerKVCache(cache_steps_, step_elems, cache_keys, cache_values, cache_options);
+            ggml_backend_buffer_clear(state_buffer_, 0);
             gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend()));
-            if (gallocr_ == nullptr ||
-                !ggml_gallocr_reserve(gallocr_, graph_) ||
-                !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-                throw std::runtime_error("failed to allocate Fish Audio AR step tensors");
-            }
+            prepare_attention(cache_steps_);
             mask_scratch_.assign(static_cast<size_t>(cache_steps_), ggml_fp32_to_fp16(-INFINITY));
         }
 
         ~StepGraph() {
-            core::release_backend_graph_resources(runtime_->backend(), graph_);
+            core::release_backend_graph_resources(runtime_->backend(), graph_, true);
             if (gallocr_ != nullptr) {
                 ggml_gallocr_free(gallocr_);
             }
@@ -1256,6 +1222,7 @@ private:
 
         int64_t cache_steps() const noexcept { return cache_steps_; }
         bool semantic_head() const noexcept { return lm_rows_ != runtime_->assets().config.text.vocab_size; }
+        int64_t attention_steps() const noexcept { return attention_steps_; }
 
         FishPrefillCacheTarget prefill_target_cache() const {
             FishPrefillCacheTarget out;
@@ -1393,6 +1360,73 @@ private:
             return out;
         }
 
+        void prepare_attention(int64_t steps) {
+            core::release_backend_graph_resources(runtime_->backend(), graph_, true);
+            graph_ = nullptr;
+            attention_steps_ = 0;
+            graph_ctx_.reset();
+            ggml_init_params graph_params{runtime_->graph_arena_bytes(), nullptr, true};
+            graph_ctx_.reset(ggml_init(graph_params));
+            if (graph_ctx_ == nullptr) {
+                throw std::runtime_error("failed to initialize Fish Audio AR step context");
+            }
+            const auto & assets = runtime_->assets();
+            const auto & config = assets.config.text;
+            auto cache = prefill_target_cache();
+            core::ModuleBuildContext ctx{graph_ctx_.get(), "fish_audio.ar.step", runtime_->backend_type()};
+            auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config.dim}));
+            input = core::wrap_tensor(ggml_cpy(ctx.ggml, input_, input.tensor), input.shape, input.type);
+            auto position_value = core::wrap_tensor(position_, core::TensorShape::from_dims({1}), GGML_TYPE_I32);
+            auto cache_slot_value = core::wrap_tensor(cache_slot_, core::TensorShape::from_dims({1}), GGML_TYPE_I32);
+            auto * mask = steps == cache_steps_ ? mask_ : ggml_view_1d(ctx.ggml, mask_, steps, 0);
+            auto mask_value = core::wrap_tensor(mask, core::TensorShape::from_dims({1, 1, 1, steps}), GGML_TYPE_F16);
+            // Slice before cache update/casting too: those operations must see
+            // the same logical shape before and after backing storage grows.
+            if (steps < cache_steps_) {
+                for (size_t layer = 0; layer < cache.keys.size(); ++layer) {
+                    cache.keys[layer] = runtime::view_transformer_kv_cache_steps(
+                        ctx, cache.keys[layer], 0, steps, config.n_local_heads, config.head_dim,
+                        "Fish Audio step key cache", cache.keys[layer].type);
+                    cache.values[layer] = runtime::view_transformer_kv_cache_steps(
+                        ctx, cache.values[layer], 0, steps, config.n_local_heads, config.head_dim,
+                        "Fish Audio step value cache", cache.values[layer].type);
+                }
+            }
+            auto * graph = ggml_new_graph_custom(graph_ctx_.get(), 65536, false);
+            auto & constants = runtime_->slow_step_constants();
+            constants.begin_graph();
+            auto decoder = build_fish_static_decoder(
+                ctx,
+                graph,
+                input,
+                position_value,
+                bind_slow_weights(constants, runtime_->weights(), config),
+                make_slow_decoder_config(config, runtime_->backend_type()),
+                steps,
+                mask_value,
+                cache_slot_value,
+                cache.keys,
+                cache.values,
+                assets.config.norm_fastlayer_input,
+                lm_row_begin_,
+                lm_rows_);
+            ggml_set_output(decoder.hidden.tensor);
+            ggml_set_output(decoder.logits.tensor);
+            ggml_build_forward_expand(graph, decoder.logits.tensor);
+            ggml_build_forward_expand(graph, decoder.hidden.tensor);
+            constants.finish_graph();
+            constants.ensure_uploaded();
+            if (gallocr_ == nullptr ||
+                !ggml_gallocr_reserve(gallocr_, graph) ||
+                !ggml_gallocr_alloc_graph(gallocr_, graph)) {
+                throw std::runtime_error("failed to allocate Fish Audio AR step tensors");
+            }
+            graph_ = graph;
+            hidden_ = decoder.hidden.tensor;
+            logits_ = decoder.logits.tensor;
+            attention_steps_ = steps;
+        }
+
     private:
         std::shared_ptr<const FishDualARWeightsRuntime> runtime_;
         int64_t cache_steps_ = 0;
@@ -1404,11 +1438,12 @@ private:
         ggml_tensor * position_ = nullptr;
         ggml_tensor * cache_slot_ = nullptr;
         ggml_tensor * mask_ = nullptr;
+        ggml_cgraph * graph_ = nullptr;
         ggml_tensor * hidden_ = nullptr;
         ggml_tensor * logits_ = nullptr;
+        int64_t attention_steps_ = 0;
         runtime::TransformerKVCache cache_;
         std::vector<ggml_fp16_t> mask_scratch_;
-        ggml_cgraph * graph_ = nullptr;
         ggml_gallocr_t gallocr_ = nullptr;
         ggml_backend_buffer_t state_buffer_ = nullptr;
     };
@@ -1729,8 +1764,13 @@ private:
     void ensure_step_graph(int64_t cache_steps, FishARProfile & profile, bool semantic_head = false) {
         if (!step_graph_ || step_graph_->cache_steps() < cache_steps || step_graph_->semantic_head() != semantic_head) {
             const auto build_start = Clock::now();
-            step_graph_ = std::make_unique<StepGraph>(runtime_, cache_steps, semantic_head);
             prefill_graph_.reset();
+            step_graph_.reset();
+            step_graph_ = std::make_unique<StepGraph>(runtime_, cache_steps, semantic_head);
+            profile.graph_build_step_ms += engine::debug::elapsed_ms(build_start, Clock::now());
+        } else if (step_graph_->attention_steps() != cache_steps) {
+            const auto build_start = Clock::now();
+            step_graph_->prepare_attention(cache_steps);
             profile.graph_build_step_ms += engine::debug::elapsed_ms(build_start, Clock::now());
         }
     }
