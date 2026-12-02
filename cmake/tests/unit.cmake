@@ -663,3 +663,6 @@ add_engine_test(zipformer_modules_test tests/unittests/test_zipformer_modules.cp
 if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(zonos3_text_test tests/zonos3/text_test.cpp)
 endif()
+
+# conv1d_direct: the direct Conv1d / ConvTranspose1d custom op against the ggml im2col path
+add_engine_test(conv1d_direct_test tests/unittests/test_conv1d_direct.cpp)

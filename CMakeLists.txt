@@ -648,6 +648,7 @@ add_library(engine_core OBJECT
     src/framework/modules/speech_encoders/wavlm_encoder.cpp
     src/framework/modules/speech_encoders/sanm.cpp
     src/framework/modules/optimizations/fast_conv_modules.cpp
+    src/framework/modules/optimizations/conv1d_direct.cpp
     src/framework/modules/optimizations/fast_projection_modules.cpp
     src/framework/modules/recurrent_modules.cpp
     src/framework/modules/streaming_conv_modules.cpp
@@ -1344,6 +1345,44 @@ audiocpp_add_model(piper_tts
         engine/community_models/piper_tts/session.h
     LOADERS
         engine::models::piper_tts::make_piper_tts_loader
+)
+
+audiocpp_add_model(gigaedge_tts
+    SOURCES
+        src/community_models/gigaedge_tts/assets.cpp
+        src/community_models/gigaedge_tts/acoustic.cpp
+        src/community_models/gigaedge_tts/frontend.cpp
+        src/community_models/gigaedge_tts/text_models.cpp
+        src/community_models/gigaedge_tts/session.cpp
+        src/community_models/gigaedge_tts/sdk/shim.cpp
+        src/community_models/gigaedge_tts/sdk/acoustic/prosody.cpp
+        src/community_models/gigaedge_tts/sdk/acoustic/question_rules.cpp
+        src/community_models/gigaedge_tts/sdk/acoustic/voice_config.cpp
+        src/community_models/gigaedge_tts/sdk/acoustic/wordpiece.cpp
+        src/community_models/gigaedge_tts/sdk/text/agreement.cpp
+        src/community_models/gigaedge_tts/sdk/text/english.cpp
+        src/community_models/gigaedge_tts/sdk/text/foreign.cpp
+        src/community_models/gigaedge_tts/sdk/text/homograph_classifier.cpp
+        src/community_models/gigaedge_tts/sdk/text/homograph_model.cpp
+        src/community_models/gigaedge_tts/sdk/text/homographs.cpp
+        src/community_models/gigaedge_tts/sdk/text/latin.cpp
+        src/community_models/gigaedge_tts/sdk/text/lexicon.cpp
+        src/community_models/gigaedge_tts/sdk/text/marked.cpp
+        src/community_models/gigaedge_tts/sdk/text/morph_dict.cpp
+        src/community_models/gigaedge_tts/sdk/text/normalizer.cpp
+        src/community_models/gigaedge_tts/sdk/text/normalizer_dates.cpp
+        src/community_models/gigaedge_tts/sdk/text/normalizer_numbers.cpp
+        src/community_models/gigaedge_tts/sdk/text/normalizer_units.cpp
+        src/community_models/gigaedge_tts/sdk/text/numerals.cpp
+        src/community_models/gigaedge_tts/sdk/text/sentence_splitter.cpp
+        src/community_models/gigaedge_tts/sdk/text/stress.cpp
+        src/community_models/gigaedge_tts/sdk/text/stress_dict.cpp
+        src/community_models/gigaedge_tts/sdk/text/stress_model.cpp
+        src/community_models/gigaedge_tts/sdk/text/text_model.cpp
+    INCLUDES
+        engine/community_models/gigaedge_tts/session.h
+    LOADERS
+        engine::models::gigaedge_tts::make_gigaedge_tts_loader
 )
 
 audiocpp_add_model(kitten_tts2
