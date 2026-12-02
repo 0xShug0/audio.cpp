@@ -1,5 +1,6 @@
 #include "config.h"
 #include "http.h"
+#include "omp_threads.h"
 #include "runtime.h"
 #include "parallel_runtime.h"
 #include "parallel_http.h"
@@ -389,6 +390,7 @@ int main(int argc, char ** argv) {
         if (config.threads <= 0) {
             throw std::runtime_error("--threads must be positive");
         }
+        minitts::server::apply_omp_num_threads(config.threads);
         if (config.busy_timeout_ms < 0) {
             throw std::runtime_error("--busy-timeout-ms must be >= 0 (0 disables the guard)");
         }

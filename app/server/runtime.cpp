@@ -3,6 +3,7 @@
 #include "live_speech_input.h"
 #include "model_memory.h"
 #include "multipart.h"
+#include "omp_threads.h"
 #include "request_dispatch.h"
 #include "server_protocol.h"
 #include "server_ui.h"
@@ -209,7 +210,8 @@ std::unique_ptr<ServerFrontendListener> ServerState::make_frontend_listener(std:
 }
 
 HttpResponse ServerState::handle_request(const HttpRequest & request, bool use_frontends) {
-    return RequestDispatcher::handle(*this, request, use_frontends,
+    const ScopedOmpNumThreads omp_threads(config_.threads);
+    auto response = RequestDispatcher::handle(*this, request, use_frontends,
         [this](const HttpRequest & extra) -> std::optional<HttpResponse> {
             if (extra.method == "GET" && extra.path == "/v1/recipes") {
                 return json_response(recipes_json());
@@ -219,6 +221,15 @@ HttpResponse ServerState::handle_request(const HttpRequest & request, bool use_f
             }
             return std::nullopt;
         });
+    if (response.stream_body) {
+        const int threads = config_.threads;
+        auto inner = std::move(response.stream_body);
+        response.stream_body = [threads, inner = std::move(inner)](HttpStreamWriter & writer) {
+            const ScopedOmpNumThreads stream_omp_threads(threads);
+            inner(writer);
+        };
+    }
+    return response;
 }
 
 HttpResponse ServerState::handle_health() const {
@@ -704,6 +715,7 @@ void ServerState::evict_for_model_limit(const LoadedModel & loading) {
 }
 
 void ServerState::ensure_model_loaded_locked(LoadedModel & model) {
+    const ScopedOmpNumThreads omp_threads(config_.threads);
     last_activity_ms_.store(steady_now_ms(), std::memory_order_relaxed);
     model.last_used_ms.store(steady_now_ms(), std::memory_order_relaxed);
     if (model.session != nullptr) {

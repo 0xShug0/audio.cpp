@@ -506,6 +506,26 @@ target_link_libraries(server_detail_stream_test PRIVATE Threads::Threads)
 if (WIN32)
     target_link_libraries(server_detail_stream_test PRIVATE ws2_32)
 endif()
+set(AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/server_omp_threads_test")
+file(MAKE_DIRECTORY "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}")
+file(WRITE "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}/server_frontend_module_declarations.inc"
+    "std::unique_ptr<ServerFrontendModule> make_omp_threads_probe_frontend();\n")
+file(WRITE "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}/server_frontend_module_registrations.inc"
+    "registry.add(&make_omp_threads_probe_frontend);\n")
+add_engine_test(server_omp_threads_test tests/unittests/test_server_omp_threads.cpp)
+target_sources(server_omp_threads_test PRIVATE ${server_selection_sources})
+target_include_directories(server_omp_threads_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_omp_threads_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_omp_threads_test PRIVATE ws2_32)
+endif()
+if (ENGINE_ENABLE_OPENMP)
+    target_link_libraries(server_omp_threads_test PRIVATE OpenMP::OpenMP_CXX)
+endif()
 add_executable(server_runtime_selection_test
     tests/unittests/test_server_runtime_selection.cpp ${server_selection_sources})
 target_include_directories(server_runtime_selection_test PRIVATE
