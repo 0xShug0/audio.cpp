@@ -884,21 +884,31 @@ audiocpp_add_model(pulsevad
         engine::models::pulsevad::make_pulsevad_loader
 )
 
-# Earshot VAD: plain C++ port with bundled weights (assets/framework/models/earshot_vad).
+# Earshot VAD: plain C++ ports with bundled weights. earshot_vad is Earshot 1.2.2
+# (assets/framework/models/earshot_vad), earshot2_vad is Earshot 2.0.0
+# (assets/framework/models/earshot2_vad); they share the loader and session.
 audiocpp_add_model(earshot_vad
     SOURCES
+        src/community_models/earshot_vad/common.cpp
         src/community_models/earshot_vad/runtime.cpp
+        src/community_models/earshot_vad/earshot2.cpp
         src/community_models/earshot_vad/session.cpp
     INCLUDES
         engine/community_models/earshot_vad/session.h
     LOADERS
         engine::community_models::earshot_vad::make_earshot_vad_loader
+        engine::community_models::earshot_vad::make_earshot2_vad_loader
     ALIASES
         earshot
+        earshot2_vad
+        earshot2
 )
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # Keep multiply-add rounding identical to the Rust reference.
-    set_source_files_properties(src/community_models/earshot_vad/runtime.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    # Keep multiply-add rounding identical to the Rust references.
+    set_source_files_properties(
+        src/community_models/earshot_vad/runtime.cpp
+        src/community_models/earshot_vad/earshot2.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 audiocpp_add_model(smart_turn

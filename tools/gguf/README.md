@@ -37,6 +37,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [demucs_weights_prepare.py](demucs_weights_prepare.py) | Prepare source weights or package assets |
 | [dettato_convert.py](dettato_convert.py) | Model weights to GGUF |
 | [dramabox_silence_latent_prepare.py](dramabox_silence_latent_prepare.py) | Prepare source weights or package assets |
+| [earshot2_vad_weights_prepare.py](earshot2_vad_weights_prepare.py) | Prepare source weights or package assets |
 | [earshot_vad_weights_prepare.py](earshot_vad_weights_prepare.py) | Prepare source weights or package assets |
 | [echo_tts/echo_tts_convert.py](echo_tts/echo_tts_convert.py) | Model weights to GGUF |
 | [echo_tts/echo_tts_gguf_verify.py](echo_tts/echo_tts_gguf_verify.py) | Check the converted GGUF |

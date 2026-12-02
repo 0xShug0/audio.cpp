@@ -1,0 +1,17 @@
+[package]
+name = "earshot2_reference"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Upstream reference for tests/earshot2_vad/check_parity.py; not part of the CMake build.
+[dependencies]
+earshot = "=2.0.0"
+hound = "3.5"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[workspace]
