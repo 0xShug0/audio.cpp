@@ -1,57 +1,17 @@
-// Runtime targets define _POSIX_C_SOURCE for libyaml. On macOS that hides Dl_info unless Darwin extensions stay on.
-#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
-#define _DARWIN_C_SOURCE
-#endif
-
 #include "reference_disk_cache.h"
 
-#include "../../community_models/fish_drama3/sha256.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/io/cache_key.h"
 
 #include <cstring>
-#include <fstream>
 #include <vector>
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
 
 namespace engine::models::fish_audio {
 namespace {
 
-using engine::models::fish_drama3::Sha256;
-
 constexpr size_t kMaxEntries = 64;
 constexpr uint64_t kMaxBytes = 1024 * 1024;
 constexpr int64_t kMaxFrames = 4096;
-
-// Length-delimit each field before hashing so adjacent fields cannot run together.
-void hash_field(Sha256 & hash, std::string_view field) {
-    const auto size = static_cast<uint64_t>(field.size());
-    hash.update({reinterpret_cast<const char *>(&size), sizeof(size)});
-    hash.update(field);
-}
-
-std::filesystem::path build_module_path() {
-#ifdef _WIN32
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(&build_module_path), &module)) return {};
-    std::wstring path(32768, L'\0');
-    const auto size = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
-    if (size == 0 || size >= path.size()) return {};
-    path.resize(size);
-    return path;
-#else
-    Dl_info module{};
-    if (!dladdr(reinterpret_cast<const void *>(&build_module_path), &module) || !module.dli_fname) return {};
-    return module.dli_fname;
-#endif
-}
 
 }  // namespace
 
@@ -60,26 +20,12 @@ FishReferenceDiskCache::FishReferenceDiskCache(std::filesystem::path directory, 
       identity_(std::move(identity)),
       codebooks_(codebooks) {}
 
-std::string FishReferenceDiskCache::build_id() {
-    static const auto id = []() -> std::string {
-        std::ifstream input(build_module_path(), std::ios::binary);
-        if (!input) return {};
-        Sha256 hash;
-        std::vector<char> block(256 * 1024);
-        while (input.read(block.data(), block.size()) || input.gcount() > 0) {
-            hash.update({block.data(), static_cast<size_t>(input.gcount())});
-        }
-        return input.eof() && !input.bad() ? hash.hex() : std::string{};
-    }();
-    return id;
-}
-
 std::string FishReferenceDiskCache::key(const runtime::AudioBuffer & audio) const {
-    Sha256 hash;
-    hash_field(hash, identity_);
-    hash_field(hash, std::to_string(audio.sample_rate));
-    hash_field(hash, std::to_string(audio.channels));
-    hash_field(hash, {reinterpret_cast<const char *>(audio.samples.data()), audio.samples.size() * sizeof(float)});
+    io::Sha256 hash;
+    io::cache_key_field(hash, identity_);
+    io::cache_key_field(hash, std::to_string(audio.sample_rate));
+    io::cache_key_field(hash, std::to_string(audio.channels));
+    io::cache_key_field(hash, io::cache_bytes(audio.samples.data(), audio.samples.size()));
     return "fish_audio/reference/v1/" + hash.hex();
 }
 

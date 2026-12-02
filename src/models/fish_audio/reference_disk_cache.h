@@ -23,10 +23,6 @@ public:
     std::optional<engine::codecs::FishDacCodes> find(const runtime::AudioBuffer & audio);
     void store(const runtime::AudioBuffer & audio, const engine::codecs::FishDacCodes & codes);
 
-    // A hash of the running binary, so a rebuilt or modified build never reuses another build's entries; empty
-    // when the binary cannot be read.
-    static std::string build_id();
-
 private:
     std::string key(const runtime::AudioBuffer & audio) const;
 

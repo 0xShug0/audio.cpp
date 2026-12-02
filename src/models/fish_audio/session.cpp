@@ -11,7 +11,7 @@
 #include "engine/framework/text/chunking.h"
 #include "engine/models/fish_audio/ar.h"
 #include "engine/models/fish_audio/generator.h"
-#include "../../community_models/fish_drama3/sha256.h"
+#include "engine/framework/io/cache_key.h"
 #include "reference_disk_cache.h"
 
 #include <ggml-backend.h>
@@ -151,26 +151,18 @@ uint64_t hash_audio_samples(const runtime::AudioBuffer & audio) {
     return key;
 }
 
-// What decides the reference codes besides the waveform: the build, the codec checkpoint, the encoder options and
-// the device that runs the encoder.
+// What decides the reference codes besides the waveform: the build, the codec checkpoint (metadata identity), the
+// weight type, the encoder options and the device that runs the encoder.
 std::string reference_cache_identity(
     const std::string & build_id,
     const FishAudioAssets & assets,
     const core::ExecutionContext & codec_execution,
     assets::TensorStorageType codec_weight_type,
     const engine::codecs::FishDacCodecRuntimeOptions & codec_options) {
-    using engine::models::fish_drama3::Sha256;
-    Sha256 hash;
-    const auto field = [&hash](std::string_view value) {
-        const auto size = static_cast<uint64_t>(value.size());
-        hash.update({reinterpret_cast<const char *>(&size), sizeof(size)});
-        hash.update(value);
-    };
+    engine::io::Sha256 hash;
+    const auto field = [&hash](std::string_view value) { engine::io::cache_key_field(hash, value); };
     field(build_id);
-    const auto codec_path = fs::canonical(assets.codec_weights->source_path());
-    field(codec_path.generic_u8string());
-    field(std::to_string(fs::file_size(codec_path)));
-    field(std::to_string(static_cast<long long>(fs::last_write_time(codec_path).time_since_epoch().count())));
+    engine::io::cache_file_identity(hash, assets.codec_weights->source_path());
     field(std::to_string(static_cast<int>(codec_weight_type)));
     field(codec_options.encoder_bf16_compute ? "bf16" : "native");
     field(std::to_string(static_cast<int>(codec_execution.backend_type())));
@@ -429,7 +421,7 @@ FishAudioSession::FishAudioSession(
     const auto reference_dir = runtime::find_option(options.options, {"fish_audio.reference_cache_dir"}).value_or("");
     if (!reference_dir.empty()) {
         try {
-            const auto build_id = FishReferenceDiskCache::build_id();
+            const auto build_id = engine::io::module_build_id();
             if (build_id.empty()) {
                 engine::debug::log_message(engine::debug::LogLevel::Warning, "fish_audio.reference_cache",
                     "Disk cache unavailable: could not identify the build");
