@@ -137,12 +137,12 @@ jobs:
           - build: 'arm64'
             arch: 'arm64'
             os: macos-26
-            defines: '-DGGML_METAL=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF'
+            backend: metal
           - build: 'x64'
             arch: 'x64'
             os: macos-26-intel
             # Metal disabled on x64 (GitHub Intel runners have no usable GPU)
-            defines: '-DGGML_METAL=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF'
+            backend: cpu
     steps:
       - uses: actions/checkout@v4
         with:
@@ -155,7 +155,10 @@ jobs:
             -DCMAKE_INSTALL_RPATH='@loader_path' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
             -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF \
             -DAUDIOCPP_VERSION=${{ needs.get-version.outputs.version }} \
-            ${{ matrix.defines }} ${{ env.CMAKE_ARGS }}
+            -DGGML_METAL=${{ matrix.backend == 'metal' && 'ON' || 'OFF' }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF \
+            ${{ env.CMAKE_ARGS }}
       - name: Build
         run: cmake --build build --config Release --parallel "$(sysctl -n hw.logicalcpu)" --target ${{ env.BUILD_TARGETS }}
       - name: Stage bundle
@@ -165,7 +168,7 @@ jobs:
           cp -r model_specs build/bin/model_specs 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
-          name: audio-${{ needs.get-version.outputs.tag }}-bin-macos-${{ matrix.arch }}-metal
+          name: audio-${{ needs.get-version.outputs.tag }}-bin-macos-${{ matrix.arch }}-${{ matrix.backend }}
           path: build/bin/*
       - name: Build and stage C API library
         run: |
@@ -176,11 +179,11 @@ jobs:
           cp LICENSE dist-lib/
           find build/bin -maxdepth 1 \( -name '*.so*' -o -name '*.dylib' \) -exec cp -P {} dist-lib/libs/ \;
           mv build/bin/libaudiocpp* dist-lib/libs/
-          tar -czf audio-${{ needs.get-version.outputs.tag }}-lib-macos-${{ matrix.arch }}-metal.tar.gz -C dist-lib .
+          tar -czf audio-${{ needs.get-version.outputs.tag }}-lib-macos-${{ matrix.arch }}-${{ matrix.backend }}.tar.gz -C dist-lib .
       - uses: actions/upload-artifact@v4
         with:
-          name: audio-${{ needs.get-version.outputs.tag }}-lib-macos-${{ matrix.arch }}-metal
-          path: audio-${{ needs.get-version.outputs.tag }}-lib-macos-${{ matrix.arch }}-metal.tar.gz
+          name: audio-${{ needs.get-version.outputs.tag }}-lib-macos-${{ matrix.arch }}-${{ matrix.backend }}
+          path: audio-${{ needs.get-version.outputs.tag }}-lib-macos-${{ matrix.arch }}-${{ matrix.backend }}.tar.gz
 
 
   linux-cpu:
