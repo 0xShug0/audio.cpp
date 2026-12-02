@@ -22,10 +22,19 @@ ggml and reproduces its audio.
 
 The two voices: `voice_1` (female) and `voice_2` (male). There is no voice cloning.
 
-## Convert
+## Download
 
 Converted GGUFs (F32 and F16, without the CC BY-SA dictionaries) are published at
-[amx-community/GigaEdge-TTS-GGUF](https://huggingface.co/amx-community/GigaEdge-TTS-GGUF). To convert yourself:
+[amx-community/GigaEdge-TTS-GGUF](https://huggingface.co/amx-community/GigaEdge-TTS-GGUF). The model manager installs
+them into `models/GigaEdge-TTS-GGUF/`:
+
+```bash
+python3 tools/model_manager_v2.py install gigaedge_tts_f32 --models-root models   # or gigaedge_tts_f16
+```
+
+## Convert
+
+To convert yourself:
 
 ```bash
 hf download ai-sage/GigaEdge-Models --revision d73a095e41605a0c943b3058d37b63e62c77fb5f --include "tts/*" \

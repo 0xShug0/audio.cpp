@@ -131,8 +131,8 @@
   "package_defaults": {
     "download": {
       "kind": "huggingface_snapshot",
-      "repo": "audio-cpp/audio.cpp-gguf",
-      "revision": "main",
+      "repo": "amx-community/GigaEdge-TTS-GGUF",
+      "revision": "77a0cda3c61825fd146e2903a2590476188381ff",
       "gated": false
     }
   },
@@ -145,9 +145,18 @@
       "precision": "f32",
       "target_directory": "GigaEdge-TTS-GGUF",
       "files": [
-        "GigaEdge-TTS-GGUF/gigaedge-tts-f32.gguf"
-      ],
-      "strip_prefix": "GigaEdge-TTS-GGUF"
+        "gigaedge-tts-f32.gguf"
+      ]
+    },
+    {
+      "id": "gigaedge_tts_f16",
+      "display_name": "GigaEdge TTS F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "GigaEdge-TTS-GGUF",
+      "files": [
+        "gigaedge-tts-f16.gguf"
+      ]
     }
   ],
   "dependencies": [],
