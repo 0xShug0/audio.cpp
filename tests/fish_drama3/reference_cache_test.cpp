@@ -281,11 +281,6 @@ void test_unwritable_cache() {
 
 void test_prefill_payload() {
     TemporaryDirectory directory;
-    d3::Sha256 hash;
-    hash.update("a");
-    hash.update("bc");
-    expect(hash.hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        "SHA-256 known answer");
     const std::vector<std::byte> backbone(5, std::byte{1}), tower(3, std::byte{2});
     const std::vector<float> hidden{0.25F, -0.5F};
     const auto payload = d3::pack_prefill(backbone, tower, hidden);

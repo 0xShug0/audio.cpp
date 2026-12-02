@@ -1,5 +1,5 @@
 #include "engine/community_models/fish_drama3/reference_cache.h"
-#include "cache_key.h"
+#include "engine/framework/io/cache_key.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/errors.h"
@@ -19,11 +19,11 @@ constexpr size_t kDiskReferenceEntries = 64;
 constexpr uint64_t kDiskReferenceBytes = 1024 * 1024;
 
 std::string reference_key(std::string_view identity, const runtime::AudioBuffer & audio) {
-    Sha256 key;
-    cache_key_field(key, identity);
-    cache_key_field(key, std::to_string(audio.sample_rate));
-    cache_key_field(key, std::to_string(audio.channels));
-    cache_key_field(key, cache_bytes(audio.samples.data(), audio.samples.size()));
+    io::Sha256 key;
+    io::cache_key_field(key, identity);
+    io::cache_key_field(key, std::to_string(audio.sample_rate));
+    io::cache_key_field(key, std::to_string(audio.channels));
+    io::cache_key_field(key, io::cache_bytes(audio.samples.data(), audio.samples.size()));
     return "fish_drama3/reference/v1/" + key.hex();
 }
 

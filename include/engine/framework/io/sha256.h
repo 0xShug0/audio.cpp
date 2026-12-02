@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-namespace engine::models::fish_drama3 {
+namespace engine::io {
 namespace sha256_detail {
 
 constexpr uint32_t kShaK[64] = {
@@ -129,4 +129,4 @@ private:
     size_t used_ = 0;
 };
 
-}  // namespace engine::models::fish_drama3
+}  // namespace engine::io

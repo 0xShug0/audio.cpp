@@ -4,7 +4,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "cache_key.h"
+#include "engine/framework/io/cache_key.h"
 
 #include <cerrno>
 #include <fstream>
@@ -20,7 +20,7 @@
 #include <sys/stat.h>
 #endif
 
-namespace engine::models::fish_drama3 {
+namespace engine::io {
 namespace {
 std::filesystem::path build_module_path() {
 #ifdef _WIN32
@@ -40,7 +40,7 @@ std::filesystem::path build_module_path() {
 }
 }  // namespace
 
-std::string drama3_cache_build_id() {
+std::string module_build_id() {
     // Hash the linked module, including dirty and incremental builds. Installed
     // byte-identical copies can share entries even at different locations.
     static const auto id = []() -> std::string {
@@ -98,4 +98,4 @@ void cache_file_identity(Sha256 & hash, const std::filesystem::path & path) {
 #endif
 }
 
-}  // namespace engine::models::fish_drama3
+}  // namespace engine::io
