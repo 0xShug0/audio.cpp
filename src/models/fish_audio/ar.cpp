@@ -166,6 +166,17 @@ modules::DecoderActivationCastPolicy fish_activation_cast_policy(core::BackendTy
     return policy;
 }
 
+// Storage type of the static K/V caches. Vulkan keeps F32. On CUDA and HIP, K (after RoPE) and V (after the QKV
+// projection) are already rounded to BF16 by the activation cast policy, and flash attention converts BF16 K/V to
+// F16 on every layer and step; an F16 cache holds those same F16 values, so the numbers the kernel reads are
+// unchanged and the per-step conversion of the whole cache goes away. Other backends keep BF16.
+ggml_type fish_kv_cache_type(core::BackendType backend_type) {
+    if (backend_type == core::BackendType::Vulkan) {
+        return GGML_TYPE_F32;
+    }
+    return core::uses_ggml_cuda_or_hip_backend(backend_type) ? GGML_TYPE_F16 : GGML_TYPE_BF16;
+}
+
 modules::CausalDecoderConfig make_slow_decoder_config(
     const FishAudioTextConfig & config,
     core::BackendType backend_type) {
@@ -772,6 +783,7 @@ FishStaticDecoderOutputs build_fish_static_decoder(
     runtime::TransformerKVCacheOptions cache_options;
     cache_options.lazy_import_scratch = true;
     cache_options.allow_bf16_storage = !cache_keys.empty() && cache_keys.front().type == GGML_TYPE_BF16;
+    cache_options.allow_f16_storage = !cache_keys.empty() && cache_keys.front().type == GGML_TYPE_F16;
     return {
         fast_hidden,
         logits,
@@ -1143,8 +1155,7 @@ private:
             std::vector<core::TensorValue> cache_values;
             cache_keys.reserve(runtime_->weights().slow_layers.size());
             cache_values.reserve(runtime_->weights().slow_layers.size());
-            const ggml_type cache_type =
-                runtime_->backend_type() == core::BackendType::Vulkan ? GGML_TYPE_F32 : GGML_TYPE_BF16;
+            const ggml_type cache_type = fish_kv_cache_type(runtime_->backend_type());
             for (size_t layer = 0; layer < runtime_->weights().slow_layers.size(); ++layer) {
                 cache_keys.push_back(core::wrap_tensor(
                     ggml_new_tensor_4d(
@@ -1189,6 +1200,7 @@ private:
             runtime::TransformerKVCacheOptions cache_options;
             cache_options.lazy_import_scratch = true;
             cache_options.allow_bf16_storage = cache_type == GGML_TYPE_BF16;
+            cache_options.allow_f16_storage = cache_type == GGML_TYPE_F16;
             cache_ = runtime::TransformerKVCache(cache_steps_, step_elems, cache_keys, cache_values, cache_options);
             ggml_backend_buffer_clear(state_buffer_, 0);
             gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend()));
@@ -1457,8 +1469,7 @@ private:
             std::vector<core::TensorValue> cache_values;
             cache_keys.reserve(weights.fast_layers.size());
             cache_values.reserve(weights.fast_layers.size());
-            const ggml_type cache_type =
-                runtime_->backend_type() == core::BackendType::Vulkan ? GGML_TYPE_F32 : GGML_TYPE_BF16;
+            const ggml_type cache_type = fish_kv_cache_type(runtime_->backend_type());
             for (size_t layer = 0; layer < weights.fast_layers.size(); ++layer) {
                 cache_keys.push_back(core::wrap_tensor(
                     ggml_new_tensor_4d(
