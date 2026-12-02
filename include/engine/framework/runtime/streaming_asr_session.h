@@ -13,6 +13,11 @@ namespace engine::runtime {
 struct AsrStreamMetadata {
     std::vector<VoiceActivityEvent> voice_activity;
     bool is_final = false;
+    // Cumulative word lists come in two kinds: a decoder may publish the word
+    // it is still decoding as the last one, or keep it back until it is done.
+    // A session of the second kind says so, and consumers then take every
+    // published word as final (StreamEvent::word_timestamps_update).
+    bool words_final = false;
 };
 
 // Incremental-audio lifecycle and transcript publication. Models own buffering,
@@ -79,6 +84,8 @@ protected:
         const auto & text = *stream_result_.text_output;
         StreamEvent event;
         event.word_timestamps = std::move(words);
+        event.word_timestamps_update = metadata.words_final ? WordTimestampsUpdate::ReplaceFinal
+                                                            : WordTimestampsUpdate::Replace;
         event.voice_activity = std::move(metadata.voice_activity);
         event.is_final = metadata.is_final;
         auto delta = partials_.publish(text.text);
@@ -105,6 +112,7 @@ protected:
         if (!delta.empty()) event.partial_text = Transcript{std::move(delta), text.language};
         if (include_snapshot) event.partial_text_snapshot = text;
         event.word_timestamps = std::move(words);
+        event.word_timestamps_update = WordTimestampsUpdate::Append;
         publish_event(std::move(event), true);
     }
 
@@ -146,10 +154,15 @@ private:
         }
         if (!event.word_timestamps.empty()) {
             if (append_words) {
+                // Appended to a whole list, the result is still a whole list.
+                if (pending_event_.word_timestamps.empty()) {
+                    pending_event_.word_timestamps_update = WordTimestampsUpdate::Append;
+                }
                 pending_event_.word_timestamps.insert(pending_event_.word_timestamps.end(),
                     event.word_timestamps.begin(), event.word_timestamps.end());
             } else {
                 pending_event_.word_timestamps = std::move(event.word_timestamps);
+                pending_event_.word_timestamps_update = event.word_timestamps_update;
             }
         }
         pending_event_.voice_activity.insert(pending_event_.voice_activity.end(),
