@@ -49,6 +49,7 @@ runtime::ModelCliInterface cli(const FishAudioAssets &) {
         {"fish_audio.lora_scale", "float", "Multiplier for the adapter's alpha/r scaling; default 1.", false, "1"},
         {"fish_audio.mem_saver", "true|false", "Release cached AR runtime graphs after each request; default false.", false, "false"},
         {"fish_audio.reference_cache_slots", "n", "Prepared reference-audio cache slots; default 1.", false, "1", "0"},
+        {"fish_audio.reference_cache_dir", "path", "Directory that keeps encoded reference codes across restarts; unset keeps them in memory only. Entries are keyed by the build, codec checkpoint, encoder options, device and reference waveform.", false},
         {"fish_audio.weight_type", "native|f32|f16|bf16|q8_0", "AR matmul weight storage type; default native.", false, "native"},
         {"fish_audio.codec_weight_type", "native|f32|f16|q8_0", "Codec conv/matmul weight storage type; default native.", false, "native"},
         {"fish_audio.codec_encoder_bf16_compute", "true|false", "Use BF16 reference-encoder arithmetic on CUDA with F16/BF16 codec weights; default false. Decoding is unchanged.", false, "false"},

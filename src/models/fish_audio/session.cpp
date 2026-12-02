@@ -11,6 +11,10 @@
 #include "engine/framework/text/chunking.h"
 #include "engine/models/fish_audio/ar.h"
 #include "engine/models/fish_audio/generator.h"
+#include "../../community_models/fish_drama3/sha256.h"
+#include "reference_disk_cache.h"
+
+#include <ggml-backend.h>
 
 #include <algorithm>
 #include <cctype>
@@ -145,6 +149,39 @@ uint64_t hash_audio_samples(const runtime::AudioBuffer & audio) {
         key = mix_reference_key(key, static_cast<uint64_t>(bits));
     }
     return key;
+}
+
+// What decides the reference codes besides the waveform: the build, the codec checkpoint, the encoder options and
+// the device that runs the encoder.
+std::string reference_cache_identity(
+    const std::string & build_id,
+    const FishAudioAssets & assets,
+    const core::ExecutionContext & codec_execution,
+    assets::TensorStorageType codec_weight_type,
+    const engine::codecs::FishDacCodecRuntimeOptions & codec_options) {
+    using engine::models::fish_drama3::Sha256;
+    Sha256 hash;
+    const auto field = [&hash](std::string_view value) {
+        const auto size = static_cast<uint64_t>(value.size());
+        hash.update({reinterpret_cast<const char *>(&size), sizeof(size)});
+        hash.update(value);
+    };
+    field(build_id);
+    const auto codec_path = fs::canonical(assets.codec_weights->source_path());
+    field(codec_path.generic_u8string());
+    field(std::to_string(fs::file_size(codec_path)));
+    field(std::to_string(static_cast<long long>(fs::last_write_time(codec_path).time_since_epoch().count())));
+    field(std::to_string(static_cast<int>(codec_weight_type)));
+    field(codec_options.encoder_bf16_compute ? "bf16" : "native");
+    field(std::to_string(static_cast<int>(codec_execution.backend_type())));
+    field(std::to_string(codec_execution.config().device));
+    field(codec_execution.config().impl);
+    ggml_backend_dev_props props{};
+    ggml_backend_dev_get_props(ggml_backend_get_device(codec_execution.backend()), &props);
+    field(props.name ? props.name : "");
+    field(props.description ? props.description : "");
+    field(props.device_id ? props.device_id : "");
+    return hash.hex();
 }
 
 FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRequest & request) {
@@ -389,6 +426,24 @@ FishAudioSession::FishAudioSession(
         assets_,
         std::move(ar),
         std::move(codec));
+    const auto reference_dir = runtime::find_option(options.options, {"fish_audio.reference_cache_dir"}).value_or("");
+    if (!reference_dir.empty()) {
+        try {
+            const auto build_id = FishReferenceDiskCache::build_id();
+            if (build_id.empty()) {
+                engine::debug::log_message(engine::debug::LogLevel::Warning, "fish_audio.reference_cache",
+                    "Disk cache unavailable: could not identify the build");
+            } else {
+                reference_disk_cache_ = std::make_unique<FishReferenceDiskCache>(
+                    fs::u8path(reference_dir),
+                    reference_cache_identity(build_id, *assets_, codec_execution, codec_weight_type, codec_options),
+                    assets_->config.fast.num_codebooks);
+            }
+        } catch (const std::exception & error) {
+            engine::debug::log_message(engine::debug::LogLevel::Warning, "fish_audio.reference_cache",
+                "Disk cache setup failed: " + std::string(error.what()));
+        }
+    }
     assets_->model_weights->release_storage();
     assets_->codec_weights->release_storage();
 }
@@ -494,7 +549,19 @@ const engine::codecs::FishDacCodes & FishAudioSession::resolve_reference_codes(c
     const bool will_evict = reference_cache_.capacity() > 0 && reference_cache_.size() >= reference_cache_.capacity();
     const auto start = Clock::now();
     ReferenceCacheEntry entry;
-    entry.codes = generator_->encode_reference(*reference.audio);
+    std::optional<engine::codecs::FishDacCodes> persisted;
+    if (reference_disk_cache_ != nullptr) {
+        persisted = reference_disk_cache_->find(*reference.audio);
+        engine::debug::trace_log_scalar("fish_audio.reference_disk_cache.hit", persisted.has_value() ? 1 : 0);
+    }
+    if (persisted.has_value()) {
+        entry.codes = std::move(*persisted);
+    } else {
+        entry.codes = generator_->encode_reference(*reference.audio);
+        if (reference_disk_cache_ != nullptr) {
+            reference_disk_cache_->store(*reference.audio, entry.codes);
+        }
+    }
     engine::debug::trace_log_scalar("fish_audio.reference.frames", entry.codes.frames);
     engine::debug::trace_log_scalar("fish_audio.reference.codebooks", entry.codes.codebooks);
     if (reference_cache_.capacity() == 0) {

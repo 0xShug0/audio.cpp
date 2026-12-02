@@ -2006,6 +2006,7 @@ audiocpp_add_model(fish_audio
         src/models/fish_audio/generator.cpp
         src/models/fish_audio/loader.cpp
         src/models/fish_audio/prompt_builder.cpp
+        src/models/fish_audio/reference_disk_cache.cpp
         src/models/fish_audio/session.cpp
         src/models/fish_audio/tokenizer_text.cpp
     INCLUDES
