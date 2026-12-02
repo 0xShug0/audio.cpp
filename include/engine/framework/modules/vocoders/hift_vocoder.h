@@ -5,6 +5,7 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/core/module.h"
+#include "engine/framework/modules/optimizations/conv1d_direct.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -60,6 +61,10 @@ struct HiftVocoderConfig {
     HiftVocoderWeightLayout weight_layout = HiftVocoderWeightLayout::Canonical;
     HiftVocoderUpsampleMode upsample_mode = HiftVocoderUpsampleMode::ConvTranspose1d;
     HiftVocoderSourceMode source_mode = HiftVocoderSourceMode::Standard;
+    // The stride-1 F32 convolutions outside the F0 predictor through conv1d_direct instead of ggml_conv_1d, resolved
+    // against the vocoder's backend with conv1d_direct::select (a non-CPU backend keeps the ggml graphs with Auto).
+    // Off by default; a family that sets it declares a session option for it (cosyvoice3.conv1d_direct).
+    conv1d_direct::Policy conv1d_direct = conv1d_direct::Policy::Off;
 };
 
 struct HiftVocoderWeights {
@@ -77,6 +82,10 @@ struct HiftVocoderWeights {
         int64_t pad_right = 0;
         int64_t dilation = 1;
         bool use_bias = false;
+        // conv1d_direct: the packed weights and the op's parameters (set at load, read when a graph runs); empty when
+        // the convolution runs through ggml_conv_1d.
+        core::TensorValue direct_weight_tensor;
+        std::shared_ptr<const conv1d_direct::Params> direct_params;
     };
 
     struct ConvTranspose1dWeights {

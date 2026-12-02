@@ -707,3 +707,6 @@ if (vieneu_v3_turbo IN_LIST AUDIOCPP_LINKED_MODELS)
         tests/vieneu_v3_turbo/test_streaming.cpp)
     target_link_libraries(vieneu_v3_turbo_streaming_test PRIVATE engine_model_vieneu_v3_turbo)
 endif()
+
+# hift_vocoder: the vocoder's conv1d_direct path against its ggml_conv_1d graphs (generated weights)
+add_engine_test(hift_vocoder_direct_test tests/unittests/test_hift_vocoder_direct.cpp)
