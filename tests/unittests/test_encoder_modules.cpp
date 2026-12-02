@@ -171,6 +171,26 @@ struct CpuModuleRunner {
 
 using ModuleRunner = CpuModuleRunner;
 
+void test_factorized_linear_projection() {
+    using engine::core::TensorShape;
+    using engine::core::write_tensor_f32;
+    CpuModuleRunner runner;
+    const auto input = runner.make_f32(TensorShape::from_dims({1, 2, 3}));
+    const auto first = runner.make_f32(TensorShape::from_dims({2, 3}));
+    const auto last = runner.make_f32(TensorShape::from_dims({3, 2}));
+    const auto bias = runner.make_f32(TensorShape::from_dims({3}));
+    const auto output = engine::modules::LinearModule({3, 3, true})
+        .build(runner.ctx, input, {last, bias, first});
+    require(output.shape.rank == input.shape.rank && output.shape.dims == input.shape.dims, "factorized projection preserves leading dimensions");
+    runner.allocate_tensors();
+    write_tensor_f32(input, {1, 2, 3, -1, 1, 2});
+    write_tensor_f32(first, {2, -1, 1, 1, 0, 2});
+    write_tensor_f32(last, {1, 2, -1, 1, 3, -2});
+    write_tensor_f32(bias, {0.5F, -1, 2});
+    require_allclose(runner.run_f32(output), {17.5F, 3, -3, 5.5F, 3, -7}, 1e-6F,
+        "factorized projection with output bias");
+}
+
 std::vector<float> make_patterned_f32(size_t count, float phase, float scale) {
     std::vector<float> values(count, 0.0f);
     for (size_t i = 0; i < count; ++i) {
@@ -1689,6 +1709,7 @@ int main(int argc, char ** argv) {
             std::cout << "SELU reference and backend lowering: passed\n";
             return 0;
         }
+        test_factorized_linear_projection();
         test_batched_rope_matches_independent_rows();
         test_cuda_f16_lowerings_default_off();
         test_mul_optional_broadcasting();

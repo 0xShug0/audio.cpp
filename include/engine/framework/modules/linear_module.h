@@ -20,6 +20,8 @@ struct LinearConfig {
 struct LinearWeights {
     core::TensorValue weight;
     std::optional<core::TensorValue> bias;
+    // Optional [rank, in] factor applied before weight [out, rank].
+    std::optional<core::TensorValue> input_factor = std::nullopt;
 };
 
 class LinearModule {

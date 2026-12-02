@@ -367,7 +367,7 @@ QKVProjections build_qkv_projections(
                  .build(
                      ctx,
                      input,
-                     {weights.self_attention.q_weight, weights.self_attention.q_bias});
+                     {weights.self_attention.q_weight, weights.self_attention.q_bias, weights.attention_input_factors[0]});
     auto k = LinearModule(
                  {
                      config.hidden_size,
@@ -378,7 +378,7 @@ QKVProjections build_qkv_projections(
                  .build(
                      ctx,
                      input,
-                     {weights.self_attention.k_weight, weights.self_attention.k_bias});
+                     {weights.self_attention.k_weight, weights.self_attention.k_bias, weights.attention_input_factors[1]});
     auto v = LinearModule(
                  {
                      config.hidden_size,
@@ -389,7 +389,7 @@ QKVProjections build_qkv_projections(
                  .build(
                      ctx,
                      input,
-                     {weights.self_attention.v_weight, weights.self_attention.v_bias});
+                     {weights.self_attention.v_weight, weights.self_attention.v_bias, weights.attention_input_factors[2]});
     return {q, k, v};
 }
 
@@ -728,7 +728,7 @@ DecoderLayerOutputs DecoderLayerModule::build(
                         .build(
                             ctx,
                             context,
-                            {weights.self_attention.out_weight, weights.self_attention.out_bias});
+                            {weights.self_attention.out_weight, weights.self_attention.out_bias, weights.attention_input_factors[3]});
     if (config_.activation_cast.enabled && config_.activation_cast.after_attention_output) {
         attn_out = activation_cast(ctx, attn_out, config_.activation_cast);
     }
@@ -950,7 +950,7 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
                         .build(
                             ctx,
                             context,
-                            {weights.self_attention.out_weight, weights.self_attention.out_bias});
+                            {weights.self_attention.out_weight, weights.self_attention.out_bias, weights.attention_input_factors[3]});
     if (config_.activation_cast.enabled && config_.activation_cast.after_attention_output) {
         attn_out = activation_cast(ctx, attn_out, config_.activation_cast);
     }
@@ -1125,7 +1125,7 @@ DecoderLayerOutputs DecoderLayerModule::build_with_static_cache_tail_batched(
                         .build(
                             ctx,
                             context,
-                            {weights.self_attention.out_weight, weights.self_attention.out_bias});
+                            {weights.self_attention.out_weight, weights.self_attention.out_bias, weights.attention_input_factors[3]});
     if (config_.activation_cast.enabled && config_.activation_cast.after_attention_output) {
         attn_out = activation_cast(ctx, attn_out, config_.activation_cast);
     }
