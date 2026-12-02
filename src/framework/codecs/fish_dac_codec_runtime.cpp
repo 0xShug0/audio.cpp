@@ -1945,30 +1945,92 @@ public:
         return decode_graph_->run(codes);
     }
 
+    DecodeGraph * stream_graph(int64_t frames) {
+        auto found = std::find_if(stream_decode_graphs_.begin(), stream_decode_graphs_.end(),
+            [&](const auto & entry) { return entry.first == frames; });
+        if (found == stream_decode_graphs_.end()) {
+            auto graph = std::make_unique<DecodeGraph>(
+                component_->impl_->config, component_->impl_->weights,
+                execution_, graph_arena_bytes_, frames, true);
+            stream_decode_graphs_.emplace_front(frames, std::move(graph));
+        } else {
+            stream_decode_graphs_.splice(stream_decode_graphs_.begin(), stream_decode_graphs_, found);
+        }
+        // Growth shapes and one final partial batch stay cached between requests.
+        while (stream_decode_graphs_.size() > 6) {
+            if (stream_decode_last_ == stream_decode_graphs_.back().second.get()) stream_decode_last_ = nullptr;
+            stream_decode_graphs_.pop_back();
+        }
+        return stream_decode_graphs_.front().second.get();
+    }
+
     runtime::AudioBuffer decode_stream(const FishDacCodes & codes) {
         if (codes.frames <= 0) {
             throw std::runtime_error("Fish DAC streaming decode requires positive codec frames");
         }
-        auto found = std::find_if(stream_decode_graphs_.begin(), stream_decode_graphs_.end(),
-            [&](const auto & entry) { return entry.first == codes.frames; });
-        if (found == stream_decode_graphs_.end()) {
-            auto graph = std::make_unique<DecodeGraph>(
-                component_->impl_->config, component_->impl_->weights,
-                execution_, graph_arena_bytes_, codes.frames, true);
-            stream_decode_graphs_.emplace_front(codes.frames, std::move(graph));
-        } else {
-            stream_decode_graphs_.splice(stream_decode_graphs_.begin(), stream_decode_graphs_, found);
-        }
-        auto * graph = stream_decode_graphs_.front().second.get();
+        window_graph_ = nullptr;
+        auto * graph = stream_graph(codes.frames);
         auto audio = graph->run_stream(codes, stream_decode_last_);
         stream_decode_last_ = graph;
-        // Growth shapes and one final partial batch stay cached between requests.
-        while (stream_decode_graphs_.size() > 6) stream_decode_graphs_.pop_back();
         return audio;
     }
 
     void reset_decode_stream() {
         stream_decode_last_ = nullptr;
+        window_graph_ = nullptr;
+    }
+
+    void begin_windowed_decode(int64_t window_frames) {
+        if (window_frames <= 0) {
+            throw std::runtime_error("Fish DAC windowed decode requires a positive window");
+        }
+        // The window graph carries its own state from window to window; a later
+        // decode_stream starts from a reset state.
+        stream_decode_last_ = nullptr;
+        window_graph_ = stream_graph(window_frames);
+        window_frames_ = window_frames;
+        window_started_ = false;
+    }
+
+    runtime::AudioBuffer decode_window(const FishDacCodes & codes) {
+        if (window_graph_ == nullptr) {
+            throw std::runtime_error("Fish DAC windowed decode was not begun, or already ended with a short window");
+        }
+        if (codes.frames <= 0 || codes.frames > window_frames_) {
+            throw std::runtime_error("Fish DAC windowed decode window must hold 1 to window_frames frames");
+        }
+        // A short window runs on the full-size graph: run() pads it with code 0 and
+        // trims the output. The decoder is causal, so the padding only adds samples
+        // after the real ones, which are dropped.
+        auto audio = window_graph_->run_stream(codes, window_started_ ? window_graph_ : nullptr);
+        window_started_ = true;
+        if (codes.frames < window_frames_) window_graph_ = nullptr;
+        return audio;
+    }
+
+    runtime::AudioBuffer decode_codes_windowed(const FishDacCodes & codes, int64_t window_frames) {
+        const auto & config = component_->impl_->config;
+        if (codes.frames <= 0 || codes.codebooks != config.total_codebooks ||
+            static_cast<int64_t>(codes.codes.size()) != codes.codebooks * codes.frames) {
+            throw std::runtime_error("Fish DAC windowed decode requires positive frames and a matching code shape");
+        }
+        begin_windowed_decode(window_frames);
+        runtime::AudioBuffer audio{config.sample_rate, 1, {}};
+        audio.samples.reserve(static_cast<size_t>(codes.frames * config.frame_length));
+        for (int64_t start = 0; start < codes.frames; start += window_frames) {
+            FishDacCodes window;
+            window.codebooks = codes.codebooks;
+            window.frames = std::min(window_frames, codes.frames - start);
+            window.codes.reserve(static_cast<size_t>(window.codebooks * window.frames));
+            for (int64_t book = 0; book < codes.codebooks; ++book) {
+                const auto begin = codes.codes.begin() + book * codes.frames + start;
+                window.codes.insert(window.codes.end(), begin, begin + window.frames);
+            }
+            const auto part = decode_window(window);
+            audio.samples.insert(audio.samples.end(), part.samples.begin(), part.samples.end());
+        }
+        window_graph_ = nullptr;
+        return audio;
     }
 
     runtime::AudioBuffer decode_latents(const FishDacLatents & latents) {
@@ -1996,6 +2058,7 @@ public:
         decode_graph_.reset();
         latent_decode_graph_.reset();
         stream_decode_last_ = nullptr;
+        window_graph_ = nullptr;
         stream_decode_graphs_.clear();
     }
 
@@ -2012,6 +2075,7 @@ public:
         decode_graph_.reset();
         latent_decode_graph_.reset();
         stream_decode_last_ = nullptr;
+        window_graph_ = nullptr;
         stream_decode_graphs_.clear();
     }
 
@@ -2028,6 +2092,9 @@ private:
     std::unique_ptr<DecodeGraph> decode_graph_;
     std::list<std::pair<int64_t, std::unique_ptr<DecodeGraph>>> stream_decode_graphs_;
     DecodeGraph * stream_decode_last_ = nullptr;
+    DecodeGraph * window_graph_ = nullptr;
+    int64_t window_frames_ = 0;
+    bool window_started_ = false;
     std::unique_ptr<LatentDecodeGraph> latent_decode_graph_;
 };
 
@@ -2102,6 +2169,18 @@ runtime::AudioBuffer FishDacCodecRuntime::decode_stream(const FishDacCodes & cod
 
 void FishDacCodecRuntime::reset_decode_stream() {
     impl_->reset_decode_stream();
+}
+
+runtime::AudioBuffer FishDacCodecRuntime::decode_codes_windowed(const FishDacCodes & codes, int64_t window_frames) {
+    return impl_->decode_codes_windowed(codes, window_frames);
+}
+
+void FishDacCodecRuntime::begin_windowed_decode(int64_t window_frames) {
+    impl_->begin_windowed_decode(window_frames);
+}
+
+runtime::AudioBuffer FishDacCodecRuntime::decode_window(const FishDacCodes & codes) {
+    return impl_->decode_window(codes);
 }
 
 runtime::AudioBuffer FishDacCodecRuntime::decode_latents(const FishDacLatents & latents) {

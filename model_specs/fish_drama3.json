@@ -196,6 +196,14 @@
         "default": 4
       },
       {
+        "name": "codec_window_frames",
+        "type": "int",
+        "description": "Offline codec decode window in frames. Bounds codec device memory by the window instead of the generation length and keeps the window graph for the next take. 0 decodes the whole generation in one graph.",
+        "required": false,
+        "min": 0,
+        "default": 32
+      },
+      {
         "name": "reuse_prefill",
         "type": "bool",
         "description": "Reuse the most recent complete tokenized prompt and its prefill state in an offline session with resident experts.",

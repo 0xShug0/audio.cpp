@@ -93,6 +93,14 @@ public:
     // Decode consecutive frames with persistent causal attention/convolution state.
     runtime::AudioBuffer decode_stream(const FishDacCodes & codes);
     void reset_decode_stream();
+    // Decode a whole generation through the streaming graph in windows of window_frames.
+    // Device memory is bounded by the window instead of growing with the frame count,
+    // and the one window graph stays cached across calls.
+    runtime::AudioBuffer decode_codes_windowed(const FishDacCodes & codes, int64_t window_frames);
+    // The incremental form: begin, then decode consecutive windows of at most window_frames
+    // in order. A window shorter than window_frames ends the decode (its padding enters the state).
+    void begin_windowed_decode(int64_t window_frames);
+    runtime::AudioBuffer decode_window(const FishDacCodes & codes);
     runtime::AudioBuffer decode_latents(const FishDacLatents & latents);
     runtime::AudioBuffer decode_latents(const std::vector<float> & values, int64_t frames);
     void release_decode_graphs();

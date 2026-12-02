@@ -128,6 +128,8 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     }
     codec_batch_frames_ = static_cast<size_t>(runtime::parse_positive_i64_option(
         options.options, {"fish_drama3.codec_batch_frames"}, 4));
+    codec_window_frames_ = runtime::parse_i64_option(options.options, {"fish_drama3.codec_window_frames"}).value_or(32);
+    if (codec_window_frames_ < 0) throw std::runtime_error("fish_drama3.codec_window_frames must be zero or positive");
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_async_decode"})) {
         codec_async_decode_ = runtime::parse_bool_option(*value, "fish_drama3.codec_async_decode");
     }
@@ -678,8 +680,15 @@ Drama3Generation Drama3Generator::generate(const std::string & text, const std::
             backbone_->release_prefill_graphs();
             tower_->release_prefill_graphs();
         }
-        result.audio = codec_->decode_codes(result.codes);
-        codec_->release_runtime_graphs();
+        // The windowed decode keeps the codec's device memory bounded by the window
+        // (and its one graph cached for the next take); the whole-generation graph
+        // grows with the frame count and is released after each take.
+        if (codec_window_frames_ > 0) {
+            result.audio = codec_->decode_codes_windowed(result.codes, codec_window_frames_);
+        } else {
+            result.audio = codec_->decode_codes(result.codes);
+            codec_->release_runtime_graphs();
+        }
         component_ms[8] += debug::elapsed_ms(component_started);
     }
     const char * component_keys[] = {"drama3.setup_ms", "drama3.embedding_ms", "drama3.backbone_prefill_ms",

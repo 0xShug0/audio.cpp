@@ -82,18 +82,30 @@ FishAudioGenerationResult FishAudioGenerator::generate(
         engine::debug::elapsed_ms(ar_start, Clock::now()) - callback_ms);
 
     const auto decode_start = Clock::now();
+    const bool windowed = codec_window_frames_ > 0;
     if (!streaming) {
-        result.audio = codec_->decode_codes(result.codes);
+        // The windowed decode keeps device memory bounded by the window; the
+        // whole-generation graph grows with the frame count.
+        result.audio = windowed ? codec_->decode_codes_windowed(result.codes, codec_window_frames_)
+                                : codec_->decode_codes(result.codes);
         decode_ms = engine::debug::elapsed_ms(decode_start, Clock::now());
     }
     engine::debug::timing_log_scalar(
         "fish_audio.codec_decode_ms",
         decode_ms);
-    if (!streaming) codec_->release_runtime_graphs();
+    // The window graph is small and reused by the next take; the whole-generation graph is not.
+    if (!streaming && (!windowed || mem_saver)) codec_->release_runtime_graphs();
     if (mem_saver) {
         ar_->release_runtime_graphs();
     }
     return result;
+}
+
+void FishAudioGenerator::set_codec_window_frames(int64_t frames) {
+    if (frames < 0) {
+        throw std::runtime_error("Fish Audio codec_window_frames must be zero or positive");
+    }
+    codec_window_frames_ = frames;
 }
 
 }  // namespace engine::models::fish_audio

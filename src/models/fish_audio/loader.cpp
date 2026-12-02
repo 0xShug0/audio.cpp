@@ -56,6 +56,7 @@ runtime::ModelCliInterface cli(const FishAudioAssets &) {
         {"fish_audio.ar_weight_context_mb", "int", "AR weight context size in MiB; default 32.", false, "32", "1"},
         {"fish_audio.codec_graph_arena_mb", "int", "Codec encode/decode graph arena size in MiB; default 512.", false, "512", "1"},
         {"fish_audio.codec_weight_context_mb", "int", "Codec weight context size in MiB; default 32.", false, "32", "1"},
+        {"fish_audio.codec_window_frames", "int", "Offline codec decode window in frames; bounds codec device memory by the window. 0 decodes the whole generation in one graph; default 32.", false, "32", "0"},
     };
     return out;
 }
