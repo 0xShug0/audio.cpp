@@ -13,7 +13,9 @@
 namespace engine::models::cosyvoice3 {
 namespace {
 
-engine::modules::HiftVocoderConfig make_hift_config(engine::assets::TensorStorageType storage_type) {
+engine::modules::HiftVocoderConfig make_hift_config(
+    engine::assets::TensorStorageType storage_type,
+    engine::modules::conv1d_direct::Policy conv1d_direct) {
     engine::modules::HiftVocoderConfig config;
     config.in_channels = 80;
     config.base_channels = 512;
@@ -42,6 +44,7 @@ engine::modules::HiftVocoderConfig make_hift_config(engine::assets::TensorStorag
     config.weight_layout = engine::modules::HiftVocoderWeightLayout::TorchParametrizedWeightNorm;
     config.upsample_mode = engine::modules::HiftVocoderUpsampleMode::CausalConv1dNearest;
     config.source_mode = engine::modules::HiftVocoderSourceMode::CausalSineGen2;
+    config.conv1d_direct = conv1d_direct;
     return config;
 }
 
@@ -52,7 +55,8 @@ public:
     Impl(
         std::shared_ptr<const CosyVoice3Assets> assets,
         engine::core::ExecutionContext & execution,
-        engine::assets::TensorStorageType storage_type)
+        engine::assets::TensorStorageType storage_type,
+        engine::modules::conv1d_direct::Policy conv1d_direct)
         : assets_(std::move(assets)), execution_(execution) {
         if (assets_ == nullptr) {
             throw std::runtime_error("CosyVoice3 HiFT runtime requires assets");
@@ -60,7 +64,7 @@ public:
         component_ = engine::modules::HiftVocoderComponent::load_from_tensor_source(
             assets_->hift_weights,
             execution.config(),
-            make_hift_config(storage_type));
+            make_hift_config(storage_type, conv1d_direct));
     }
 
     engine::runtime::AudioBuffer synthesize(
@@ -128,8 +132,9 @@ private:
 CosyVoice3HiftRuntime::CosyVoice3HiftRuntime(
     std::shared_ptr<const CosyVoice3Assets> assets,
     engine::core::ExecutionContext & execution,
-    engine::assets::TensorStorageType storage_type)
-    : impl_(std::make_unique<Impl>(std::move(assets), execution, storage_type)) {}
+    engine::assets::TensorStorageType storage_type,
+    engine::modules::conv1d_direct::Policy conv1d_direct)
+    : impl_(std::make_unique<Impl>(std::move(assets), execution, storage_type, conv1d_direct)) {}
 
 CosyVoice3HiftRuntime::~CosyVoice3HiftRuntime() = default;
 
