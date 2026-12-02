@@ -2,6 +2,7 @@
 #include "engine/framework/moe_engine/moe_prepared_graph.h"
 #include "moe_engine_internal.h"
 #include "engine/framework/core/backend.h"
+#include "engine/framework/debug/trace.h"
 
 #include <algorithm>
 #include <mutex>
@@ -43,6 +44,8 @@ public:
     std::unique_ptr<core::ExecutionContext> cpu;
     std::unique_ptr<core::BackendWeightStore> cpu_weights;
     std::unique_ptr<detail::ExpertStorage> storage;
+    // Views of resident CPU banks (moe_cpu_expert_mmap); freed with the layers' weights, before the backend.
+    std::unique_ptr<detail::MappedBanks> mapped;
     std::vector<Layer> layers;
     std::vector<std::weak_ptr<Program>> programs;
     std::vector<std::unique_ptr<Call>> calls;
@@ -158,13 +161,27 @@ LayerId MoeEngine::register_layer(LayerBindings bindings, LayerMath math) {
         layer.cache_group = s.storage->add_group(names, layer.backend, s.config.cache_slots);
         for (size_t i = 0; i < names.size(); ++i) tensors.push_back(s.storage->tensor(layer.cache_group, i).tensor);
     } else {
-        auto * store = &s.primary;
-        if (cpu && s.cpu) {
-            if (!s.cpu_weights) s.cpu_weights = std::make_unique<core::BackendWeightStore>(s.cpu->backend(), core::BackendType::Cpu, s.label, s.metadata_bytes);
-            store = s.cpu_weights.get();
+        // A CPU layer's native banks can be read straight from the GGUF's mapping. Any bank the file does not hold as
+        // bound (another file format, another type or shape) falls back to the copy below, bank by bank.
+        if (cpu && s.config.map_cpu_experts && !s.mapped) {
+            try { s.mapped = std::make_unique<detail::MappedBanks>(s.source.source_path()); }
+            catch (const std::exception &) { s.mapped.reset(); }
         }
-        for (const auto & binding : layer.bindings.experts)
-            tensors.push_back(store->load_tensor(s.source, binding.name, binding.storage, binding.shape).tensor);
+        for (const auto & binding : layer.bindings.experts) {
+            ggml_tensor * view = nullptr;
+            if (cpu && s.mapped && binding.storage == assets::TensorStorageType::Native && !binding.disk_name.empty())
+                view = s.mapped->view(binding.disk_name, binding.shape);
+            if (!view) {
+                auto * store = &s.primary;
+                if (cpu && s.cpu) {
+                    if (!s.cpu_weights) s.cpu_weights = std::make_unique<core::BackendWeightStore>(s.cpu->backend(), core::BackendType::Cpu, s.label, s.metadata_bytes);
+                    store = s.cpu_weights.get();
+                }
+                tensors.push_back(store->load_tensor(s.source, binding.name, binding.storage, binding.shape).tensor);
+            } else {
+                tensors.push_back(view);
+            }
+        }
     }
     for (size_t i = 0; i < tensors.size(); ++i) {
         ggml_tensor ** target = nullptr;
@@ -189,6 +206,7 @@ void MoeEngine::finalize_weights() {
     for (auto ordinal : impl_->config.cpu_layers)
         if (ordinal >= impl_->layers.size()) throw std::invalid_argument("MoE CPU layer ordinal was not registered");
     if (impl_->cpu_weights) impl_->cpu_weights->upload();
+    if (impl_->mapped) debug::timing_log_scalar(impl_->label + ".mapped_cpu_experts_mb", double(impl_->mapped->viewed_bytes()) / (1024 * 1024));
     impl_->finalized = true;
 }
 ExpertStatistics MoeEngine::statistics() const noexcept {

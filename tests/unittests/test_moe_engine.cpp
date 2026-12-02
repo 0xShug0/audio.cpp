@@ -134,7 +134,8 @@ void compare(core::ExecutionContext & execution, const assets::TensorSource & so
     const bool primary_resident = config.residency == moe::Residency::Resident &&
         (core::is_host_backend(execution.backend()) ||
          std::find(config.cpu_layers.begin(), config.cpu_layers.end(), size_t{0}) == config.cpu_layers.end());
-    if (primary_resident) weights.upload();
+    // Banks viewed in the GGUF's mapping leave nothing to upload (this fixture has no other backbone weights).
+    if (primary_resident && !config.map_cpu_experts) weights.upload();
     engine.finalize_weights();
     core::BackendWeightStore reference_weights(execution.backend(), execution.backend_type(), "test.moe.reference.weights", 1024 * 1024);
     std::vector<core::TensorValue> native;
@@ -675,6 +676,10 @@ int main(int argc, char ** argv) {
                     compare(execution, *source, mode, 1, true);
                 }
             }
+            // A CPU layer that reads its banks in place from the GGUF's mapping gives the copied banks' results.
+            moe::EngineConfig mapped_cpu; mapped_cpu.cpu_layers = {0}; mapped_cpu.map_cpu_experts = true;
+            compare(execution, *source, mapped_cpu, 1, false);
+            compare(execution, *source, mapped_cpu, 7, true);
             bucket_boundaries(execution, *source, reference);
             // Existing CUDA fused expert lowering is a separate graph contract,
             // not a new placement policy. Keep the ordinary native-bank oracle.

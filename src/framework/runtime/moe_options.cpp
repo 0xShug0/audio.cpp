@@ -71,6 +71,9 @@ moe::EngineConfig resolve_moe_options(
         policy.cpu_layers.resize(static_cast<size_t>(*value));
         for (size_t i = 0; i < policy.cpu_layers.size(); ++i) policy.cpu_layers[i] = i;
     }
+    const auto mapped = alias("moe_cpu_expert_mmap", "cpu_expert_mmap");
+    if (const auto value = find_option(options, {"moe_cpu_expert_mmap", mapped}))
+        policy.map_cpu_experts = parse_bool_option(*value, "moe_cpu_expert_mmap");
     const auto explicit_policies = resolve_moe_policies(options);
     if (options.count("moe_policy") || options.count("moe_cpu_share") || std::any_of(options.begin(), options.end(), [](const auto & item) {
         return item.first.rfind("moe_policy_params.", 0) == 0;
