@@ -2,27 +2,41 @@
 
 [Libra-TTS](https://huggingface.co/Ekam/Libra-TTS) is an Apache-2.0 preset-voice model for 24 kHz mono speech. The experimental `libra_tts` family supports offline and streaming synthesis with eight voices across 16 languages.
 
-## Build and package
-
-In the WebUI, open **Models**, find Libra-TTS, and download **BF16 Safetensors**. The download includes the upstream codec and tokenizer. Build the GGUF variants locally using the commands below.
-
-The upstream checkpoint directory must contain `config.json`, `tokenizer.json`, `model.safetensors`, and `codec.safetensors`. The optional `frontend/zh_rare_tokens.json` enables Chinese rare-token splitting. For a Git LFS checkout, fetch the file contents before converting.
+## Build
 
 ```bash
 cmake -S . -B build/libra -DCMAKE_BUILD_TYPE=Release \
-  -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=libra_tts
+  -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=libra_tts \
+  -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=ON
 cmake --build build/libra --target audiocpp_cli audiocpp_gguf audiocpp_server
+```
 
+## Use the WebUI
+
+Run the server from the repository root with model management enabled. This example uses the repository's `models/` folder for both downloaded and locally converted weights.
+
+```bash
+build/libra/bin/audiocpp_server --ui --ui-management --backend cpu --models-root "$PWD/models"
+```
+
+In the WebUI at `http://127.0.0.1:8080`, open **Models**, find Libra-TTS, and download **BF16 Safetensors**. The package installs to `Libra-TTS/` under the selected models folder and includes the upstream codec, tokenizer, configuration, and Chinese rare-token list. After download, select **Open in Studio**.
+
+## Convert to GGUF
+
+Use the downloaded checkpoint directory or set `checkpoint` to an existing upstream checkout. It must contain `config.json`, `tokenizer.json`, `model.safetensors`, and `codec.safetensors`. The optional `frontend/zh_rare_tokens.json` enables Chinese rare-token splitting. For a Git LFS checkout, fetch the file contents before converting.
+
+```bash
+checkpoint=models/Libra-TTS
 mkdir -p models/Libra-TTS-GGUF
 for precision in q8_0 f16 bf16; do
-  build/libra/bin/audiocpp_gguf --family libra_tts --root ../Libra-TTS \
-    --input model=../Libra-TTS/model.safetensors \
-    --input codec=../Libra-TTS/codec.safetensors \
+  build/libra/bin/audiocpp_gguf --family libra_tts --root "$checkpoint" \
+    --input "model=$checkpoint/model.safetensors" \
+    --input "codec=$checkpoint/codec.safetensors" \
     --type "$precision" --output "models/Libra-TTS-GGUF/libra-tts-$precision.gguf"
 done
 ```
 
-The standalone packages embed the model spec, config and tokenizer. They also embed the Chinese token list when present. Q8_0 quantizes the talker and predictor projection matrices. All three packages retain the upstream codec tensors in their original precision. The WebUI catalog uses the paths above for locally built packages.
+The standalone packages embed the model spec, config and tokenizer. They also embed the Chinese token list when present. Q8_0 quantizes the talker and predictor projection matrices. All three packages retain the upstream codec tensors in their original precision. Pass the resulting GGUF path to the CLI or use it in a server model configuration.
 
 ## Synthesize
 
@@ -42,7 +56,7 @@ The `style` request option accepts `warm`, `cheerful`, `excited`, `sad`, `fright
 
 ## Stream speech
 
-Use `--mode streaming` to generate audio in chunks. The CLI writes their concatenation to the output WAV. In the WebUI, enable **Streaming mode** for a Libra-TTS model.
+Use `--mode streaming` to generate audio in chunks. The CLI writes their concatenation to the output WAV. In Studio, enable **Streaming mode**. A server-configured model entry needs `"mode": "streaming"` in its server configuration for this control to be available.
 
 ```bash
 build/libra/bin/audiocpp_cli --family libra_tts --task tts --mode streaming --backend cpu \
@@ -54,7 +68,7 @@ For server clients, configure the model with `"mode": "streaming"`. Send complet
 
 The default `stream_chunk_policy=grow` emits one frame first, then grows each event up to `stream_frames_per_event` (12 by default). Set `stream_chunk_policy=fixed` for uniform events before each utterance's final partial event. One codec frame is 80 ms, and the limit accepts 1–48 frames. Long text uses the same 300 ms pause between utterances in both modes.
 
-Older GGUFs embed an offline-only spec. Rebuild them using the packaging command above or use the current spec with `--model-spec-override model_specs/libra_tts.json`. For a configured server model, use the corresponding `model_spec_override` field.
+GGUFs converted before streaming support embed an offline-only spec. If the runtime selects that embedded spec, reconvert the GGUF or select the current spec with `--model-spec-override model_specs/libra_tts.json`. For a configured server model, use the corresponding `model_spec_override` field.
 
 ## Implementation and validation
 
@@ -66,4 +80,14 @@ All three GGUFs produced 24 kHz mono audio on that input. The BF16 WAV matched t
 
 A single BF16 session ran a three-request Spanish batch with `voice_id=sofia`, `style=warm`, `pace=slow`, `text_chunk_size=45` and seed 123. Repeating the first multi-chunk request after a different request produced byte-identical 13-second WAVs. The in-process server handler also returned HTTP 200 and a WAV for `POST /v1/audio/speech` with a preset voice and style.
 
-The Q8_0 streaming regression test exercises a two-utterance request, growing and fixed chunks, a partial tail, inter-utterance silence, and reuse after an interrupted event sink. On the CPU above, the growing stream emitted nine events and delivered its first audio in 295–337 ms across two runs. Concatenated events matched the final result exactly. Relative RMS error against offline audio was about `2.1e-7` with growing chunks, and fixed 48-frame chunks matched offline audio exactly. In-process server checks also covered speech SSE, raw PCM, and the WebUI’s task SSE route. Build the test with `-DENGINE_BUILD_MODEL_TESTS=ON` and run `ctest -R libra_tts_streaming_session_test --output-on-failure` in the build directory.
+The Q8_0 streaming regression test exercises a two-utterance request, growing and fixed chunks, a partial tail, inter-utterance silence, and reuse after an interrupted event sink. On the CPU above, the growing stream emitted nine events and delivered its first audio in 295–337 ms across two runs. Concatenated events matched the final result exactly. Relative RMS error against offline audio was about `2.1e-7` with growing chunks, and fixed 48-frame chunks matched offline audio exactly. In-process server checks also covered speech SSE, raw PCM, and the WebUI’s task SSE route.
+
+With the locally converted Q8_0 GGUF in the default path above, configure, build, and run the streaming test from the repository root.
+
+```bash
+cmake -S . -B build/libra -DENGINE_BUILD_MODEL_TESTS=ON
+cmake --build build/libra --target libra_tts_streaming_session_test
+ctest --test-dir build/libra -R libra_tts_streaming_session_test --output-on-failure
+```
+
+Set `-DAUDIOCPP_LIBRA_TTS_TEST_MODEL=<path>` at configure time to use a different checkpoint with streaming support. The test is skipped when the checkpoint path does not exist.

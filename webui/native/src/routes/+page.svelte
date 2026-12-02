@@ -92,8 +92,6 @@
   let selected: CatalogEntry = catalog[0];
   let modelPath = selected?.path || '';
   let directModelPath = false;
-  let localCheckpointAvailability: Record<string, boolean | undefined> = {};
-  let pathInspection = 0;
   let loadedModels: LoadedModel[] = [];
   let server: ServerHealth | null = null;
   let installed: boolean | null = null;
@@ -470,21 +468,14 @@
   function catalogEntryMatchesLoadedModel(entry: CatalogEntry, model: LoadedModel) {
     if (entry.family !== model.family || entry.task !== model.task) return false;
     if (catalogPathMatches(entry.path, model.path)) return true;
-    return [...(entry.install_packages || []), ...(entry.local_checkpoints || [])].some((choice) =>
-      catalogPathMatches(choice.path, model.path));
+    return Boolean((entry.install_packages || []).some((choice) =>
+      catalogPathMatches(choice.path, model.path)));
   }
 
   function loadedCatalogEntry(model: LoadedModel) {
     const exact = catalog.find((entry) => entry.id === model.id);
     if (exact && catalogEntryMatchesLoadedModel(exact, model)) return exact;
     return catalog.find((entry) => catalogEntryMatchesLoadedModel(entry, model));
-  }
-
-  function legacyCheckpoint(id: string) {
-    for (const entry of activeCatalog) {
-      const checkpoint = entry.local_checkpoints?.find((choice) => choice.id === id);
-      if (checkpoint) return { entry, checkpoint };
-    }
   }
 
   function inferredLoadedModelName(model: LoadedModel, base?: CatalogEntry) {
@@ -535,7 +526,6 @@
         task: model.task,
         mode: model.mode,
         install_packages: [],
-        local_checkpoints: undefined,
         configured: true
       } as CatalogEntry;
     });
@@ -671,7 +661,6 @@
     (Boolean(server.ui_management) && Object.keys(packageSizes).length === 0 && packageSizeState !== 'failed');
   $: selectableModelIds = new Set(activeCatalog.filter((entry) => {
     if (isConfiguredEntry(entry)) return true;
-    if (entry.local_checkpoints?.length) return true;
     if (loadedModels.some((model) => model.id === entry.id && model.loaded)) return true;
     if (entry.id === selectedId && installed === true) return true;
     const choices = entry.install_packages || [];
@@ -711,30 +700,13 @@
     return selectedPackageChoice(entry)?.id === choice.id;
   }
 
-  function selectedModelPath(entry: CatalogEntry, preferLocal = false) {
+  function selectedModelPath(entry: CatalogEntry) {
     if (isConfiguredEntry(entry)) return entry.path;
-    const choice = selectedPackageChoice(entry);
-    if (entry.local_checkpoints?.length) {
-      if (preferLocal) {
-        const resident = residentModel(entry);
-        const preferredId = localStorage.getItem(`audiocpp.ui.checkpoint.${entry.id}`);
-        const local = entry.local_checkpoints.find((candidate) => resident
-          ? localPathMatches(candidate.path, resident.path) : candidate.id === preferredId);
-        if (local) return resolveCatalogPath(local.path);
-      }
-      if (!choice || !packageSizes[choice.id]?.installed || !choice.load_target) {
-        return resolveCatalogPath(entry.local_checkpoints[0].path);
-      }
-    }
-    return resolveCatalogPath(choice?.path || entry.path);
+    return resolveCatalogPath(selectedPackageChoice(entry)?.path || entry.path);
   }
 
   function comparablePath(path: string) {
     return path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-  }
-
-  function localPathMatches(path: string, resolvedPath: string) {
-    return comparablePath(resolveCatalogPath(path)) === comparablePath(resolvedPath);
   }
 
   function packagePathMatches(choice: InstallPackageChoice, path: string) {
@@ -805,16 +777,8 @@
       (sizes[choice.id]?.installed === true && Boolean(sizes[choice.id]?.load_target));
   }
 
-  type StudioPackageSlot = { key: string; label: string; choice?: InstallPackageChoice; local?: NonNullable<CatalogEntry['local_checkpoints']>[number] };
-
-  function studioPackageSlots(entry: CatalogEntry): StudioPackageSlot[] {
+  function studioPackageSlots(entry: CatalogEntry) {
     const choices = entry.install_packages || [];
-    if (entry.local_checkpoints?.length) {
-      return [
-        ...entry.local_checkpoints.map((local) => ({ key: local.id, label: local.label, local })),
-        ...choices.map((choice) => ({ key: choice.id, label: choice.label, choice }))
-      ];
-    }
     if (entry.family === 'ace_step' || entry.family === 'minimax_music3' ||
         exposeAllStudioPackageFamilies.has(entry.family)) {
       return choices.map((choice) => ({ key: choice.id, label: choice.label, choice }));
@@ -1104,12 +1068,11 @@
   }
 
   function rememberPackageChoice(entry: CatalogEntry, choice: InstallPackageChoice) {
-    if (entry.local_checkpoints?.length) localStorage.removeItem(`audiocpp.ui.checkpoint.${entry.id}`);
     selectedPackageIds = { ...selectedPackageIds, [entry.id]: choice.id };
     localStorage.setItem('audiocpp.ui.packageIds', JSON.stringify(selectedPackageIds));
     if (entry.id === selectedId) {
       directModelPath = false;
-      modelPath = resolveCatalogPath(withPackageLoadTarget(choice, packageSizes[choice.id]).path);
+      modelPath = selectedModelPath(entry);
       if (entry.family === 'yue2') {
         importedSessionOptions = { ...(selectedPackageChoice(entry)?.session_options || {}) };
         editedPackageOptions = new Set();
@@ -1208,15 +1171,11 @@
   }
 
   function acceptModelsRoot(root: Awaited<ReturnType<typeof getModelsRoot>>) {
-    const local = selected?.local_checkpoints?.find((choice) => localPathMatches(choice.path, modelPath));
     modelsFolder = root.models_root;
     modelsFolderInput = root.models_root;
     defaultModelsFolder = root.default_models_root;
     modelsFolderIsDefault = root.is_default;
-    if (local) {
-      directModelPath = false;
-      modelPath = resolveCatalogPath(local.path);
-    } else if (!directModelPath) modelPath = selectedModelPath(selected);
+    if (!directModelPath) modelPath = selectedModelPath(selected);
     modelsFolderHistory = [root.models_root, ...modelsFolderHistory, root.default_models_root]
       .filter((path, index, paths) => path && paths.indexOf(path) === index).slice(0, 10);
     localStorage.setItem('audiocpp.ui.modelsFolderHistory', JSON.stringify(modelsFolderHistory));
@@ -1474,8 +1433,6 @@
   }
 
   async function inspectPath() {
-    const inspection = ++pathInspection;
-    localCheckpointAvailability = {};
     if (!selectedId || !modelPath.trim()) {
       installed = null;
       return;
@@ -1485,43 +1442,14 @@
       return;
     }
     installed = null;
-    let path = modelPath;
-    const checkpoints = selected.local_checkpoints || [];
-    if (checkpoints.length) {
-      const paths = checkpoints.map((choice) => resolveCatalogPath(choice.path));
-      const results = await Promise.all(paths.map(async (candidate) => {
-        try {
-          return (await pathStatus(candidate)).file;
-        } catch {
-          return undefined;
-        }
-      }));
-      if (inspection !== pathInspection || path !== modelPath) return;
-      localCheckpointAvailability = Object.fromEntries(checkpoints.map((choice, index) => [choice.id, results[index]]));
-      const current = checkpoints.findIndex((choice) => localPathMatches(choice.path, path));
-      if (current !== -1) {
-        const fallback = results[current] === false && !directModelPath ? results.indexOf(true) : current;
-        const packageChoice = fallback === -1 ? selectedPackageChoice(selected) : undefined;
-        if (packageChoice && packageIsAvailable(selected, packageChoice)) {
-          path = modelPath = resolveCatalogPath(packageChoice.path);
-        } else {
-          const available = fallback === -1 ? current : fallback;
-          modelPath = paths[available];
-          directModelPath = true;
-          installed = results[available] ?? null;
-          return;
-        }
-      }
-    }
     try {
-      const result = await pathStatus(path);
-      if (inspection === pathInspection && path === modelPath) installed = result.exists;
+      installed = (await pathStatus(modelPath)).exists;
     } catch {
-      if (inspection === pathInspection && path === modelPath) installed = null;
+      installed = null;
     }
   }
 
-  function chooseModel(id: string, options: { packageChoice?: InstallPackageChoice; localPath?: string } = {}) {
+  function chooseModel(id: string, packageChoice?: InstallPackageChoice) {
     historyError = '';
     if (!id) {
       clearModelSelection();
@@ -1537,14 +1465,13 @@
     configuredVoices = [];
     activeWorkflow = workflowForEntry(next);
     workflowSelections = { ...workflowSelections, [activeWorkflow]: id };
-    const path = options.packageChoice?.path || options.localPath;
-    modelPath = path ? resolveCatalogPath(path) : selectedModelPath(next, true);
+    modelPath = selectedModelPath(next);
     chunkBudget = defaultChunkBudget(next.family);
     localStorage.setItem('audiocpp.ui.model', id);
-    resetParams(options.packageChoice);
+    resetParams(packageChoice);
     status = tr('status.ready');
+    inspectPath();
     refreshConfiguredVoices();
-    return inspectPath();
   }
 
   function chooseWorkflow(id: WorkflowId) {
@@ -1664,42 +1591,21 @@
     }
   }
 
-  async function toggleStudioPackage(slot: StudioPackageSlot) {
-    if (loadingModel || running || restoringHistory || !selectedId) return;
-    const { choice, local } = slot;
-    const entry = selected;
-    const model = residentModel(entry);
-    const resident = local ? model && localPathMatches(local.path, model.path) : choice && packageIsResident(entry, choice);
-    if (resident) {
+  async function toggleStudioPackage(choice: InstallPackageChoice) {
+    if (loadingModel || !packageIsAvailable(selected, choice)) return;
+    if (packageIsResident(selected, choice)) {
       await doUnload();
       return;
     }
 
-    if (local) {
-      directModelPath = true;
-      modelPath = resolveCatalogPath(local.path);
-    } else if (choice && packageIsAvailable(entry, choice)) {
-      rememberPackageChoice(entry, choice);
-    } else return;
-
-    loadingModel = true;
-    try {
-      await inspectPath();
-    } finally {
-      loadingModel = false;
-    }
-    if (selectedId !== entry.id) return;
+    rememberPackageChoice(selected, choice);
+    await inspectPath();
     if (installed !== true) {
-      status = `${entry.display_name} ${slot.label} is not available at the expected path.`;
+      status = `${selected.display_name} ${choice.label} is not available at the expected path.`;
       errorStatus = status;
       return;
     }
-    try {
-      await doLoad();
-      if (local) localStorage.setItem(`audiocpp.ui.checkpoint.${entry.id}`, local.id);
-    } catch {
-      // doLoad reports the failure in Studio.
-    }
+    await doLoad();
   }
 
   async function toggleSingleModel() {
@@ -1902,9 +1808,7 @@
 
   async function restoreModelConfiguration(model: ModelConfiguration,
     values?: Record<string, unknown>, fallbackOptions: Record<string, unknown> = {}) {
-    const legacy = legacyCheckpoint(model.id);
-    const entry = legacy && catalogPathMatches(legacy.checkpoint.path, model.path) ? legacy.entry
-      : activeCatalog.find((candidate) => candidate.id === model.id) || legacy?.entry;
+    const entry = activeCatalog.find((candidate) => candidate.id === model.id);
     if (!entry || entry.family !== model.family || entry.task !== model.task) {
       throw new Error(`The saved model is not available in this UI: ${model.id}`);
     }
@@ -1924,7 +1828,7 @@
       selectedPackageIds = { ...selectedPackageIds, [entry.id]: choice.id };
       localStorage.setItem('audiocpp.ui.packageIds', JSON.stringify(selectedPackageIds));
     }
-    modelPath = choice ? resolveCatalogPath(choice.path) : model.path;
+    modelPath = choice ? selectedModelPath(entry) : model.path;
     directModelPath = !choice;
     importedSessionOptions = { ...(model.session_options || {}) };
     importedLoadOptions = { ...(model.load_options || {}) };
@@ -2902,7 +2806,7 @@
       `${expectedSize ? ` (${formatBytes(expectedSize)})` : ''}?`
     );
     if (!confirmed) return;
-    if (!entry.local_checkpoints?.length) rememberPackageChoice(entry, choice);
+    rememberPackageChoice(entry, choice);
     if (choice.id in dismissedInstallFailures) {
       const nextDismissed = { ...dismissedInstallFailures };
       delete nextDismissed[choice.id];
@@ -3143,19 +3047,14 @@
         log(`Models folder unavailable: ${status}`);
       }
     }
+    modelPath = selectedModelPath(selected);
     if (server?.ui_management) {
       await refreshPackageSizes();
-      modelPath = selectedModelPath(selected, true);
-      const legacy = stored && !activeCatalog.some((entry) => entry.id === stored) ? legacyCheckpoint(stored) : undefined;
-      if (legacy) {
-        localStorage.setItem(`audiocpp.ui.checkpoint.${legacy.entry.id}`, legacy.checkpoint.id);
-        await chooseModel(legacy.entry.id, { localPath: legacy.checkpoint.path });
-      } else await inspectPath();
+      await inspectPath();
       if (clearUnavailableModelSelection()) {
         status = 'No installed model is selected. Choose a downloaded model or install one from the Models tab.';
       }
     } else {
-      modelPath = selectedModelPath(selected);
       installed = Boolean(selectedId);
     }
     await refreshVoices();
@@ -3257,7 +3156,7 @@
       <aside class="model-rail studio-model-toolbar" aria-label={tr('studio.model')}>
         <div class="studio-model-picker">
         <label for="model">{tr('studio.model')}</label>
-        <select id="model" bind:value={selectedId} disabled={modelInventoryLoading || restoringHistory || loadingModel}
+        <select id="model" bind:value={selectedId} disabled={modelInventoryLoading || restoringHistory}
           on:change={(event) => chooseModel(event.currentTarget.value)}>
           <option value="">{tr('studio.noModel')}</option>
           {#each activeWorkflowSpec.tasks as task}
@@ -3289,25 +3188,19 @@
           <a class="utility-weights-link" href={selected.weights_url} target="_blank" rel="noreferrer">{tr('studio.downloadWeights')}</a>
         {/if}
 
-        {#if selectedId && !replacesGenericControls.packageButtons &&
-            (selected.local_checkpoints?.length || selected.install_packages?.length)}
+        {#if selectedId && (selected.install_packages || []).length && !replacesGenericControls.packageButtons}
           <div class="studio-package-buttons" aria-label={tr('studio.format')}>
-            {#each studioPackageSlots(selected) as slot (slot.key)}
-              {@const { choice, local, label } = slot}
-              {@const resident = local ? Boolean(selectedResident && localPathMatches(local.path, selectedResident.path))
-                : Boolean(choice && packageIsResident(selected, choice, loadedModels))}
-              {@const available = local ? localCheckpointAvailability[local.id] === true
-                : Boolean(choice && packageIsAvailable(selected, choice, loadedModels, packageSizes))}
-              {@const current = local ? localPathMatches(local.path, modelPath)
-                : Boolean((!selected.local_checkpoints?.length || !directModelPath) && choice && packageIsSelected(selected, choice))}
-              <button class:resident class:selected-package={available && current}
-                disabled={loadingModel || running || restoringHistory || (!resident && !available)}
-                title={local ? tr(resident ? 'studio.unload' : available ? 'studio.load' : 'studio.pathMissing')
-                  : choice?.load_target_error || (!resident && !choice?.load_target ? 'Package load target is not ready'
-                    : tr(resident ? 'studio.unloadPackage' : available ? 'studio.loadPackage' :
-                      'studio.packageNotDownloaded', { package: label }))}
-                on:click={() => toggleStudioPackage(slot)}>
-                {label}
+            {#each studioPackageSlots(selected) as slot}
+              {@const choice = slot.choice}
+              {@const available = Boolean(choice && packageIsAvailable(selected, choice, loadedModels, packageSizes))}
+              {@const resident = Boolean(choice && packageIsResident(selected, choice, loadedModels))}
+              <button class:resident class:selected-package={Boolean(choice && available &&
+                  packageIsSelected(selected, choice))}
+                disabled={loadingModel || !available}
+                title={choice?.load_target_error || (!resident && !choice?.load_target ? 'Package load target is not ready' : tr(resident ? 'studio.unloadPackage' : available ? 'studio.loadPackage' :
+                  'studio.packageNotDownloaded', { package: choice?.label || slot.label }))}
+                on:click={() => choice && toggleStudioPackage(choice)}>
+                {choice?.label || slot.label}
               </button>
             {/each}
           </div>
@@ -3832,7 +3725,7 @@
       workflows={workflowTabs.map((w) => ({ id: w.id, label: workflowLabel(w.id, w.filterLabel, tr) }))}
       openModel={(entry, choice) => {
         if (choice) rememberPackageChoice(entry, choice);
-        chooseModel(entry.id, { packageChoice: choice });
+        chooseModel(entry.id, choice);
         tab = 'studio';
       }}
     />

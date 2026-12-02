@@ -39,7 +39,6 @@ const requests = [];
 const loads = [];
 const installs = [];
 let libraInstall;
-let libraLocalFilesRemoved = false;
 let finishStream;
 let emitStream;
 let releaseSpeech;
@@ -74,9 +73,7 @@ const server = createServer(async (req, res) => {
     else if (url.pathname === '/v1/ui/models/install-status') json = { data: libraInstall ? [libraInstall] : [] };
     else if (url.pathname === '/v1/ui/path-status') {
       const isLibraDirectory = data.path === '/fixture/Libra-TTS';
-      const isLibraGguf = data.path?.includes('/Libra-TTS-GGUF/');
-      const exists = isLibraDirectory ? !!libraInstall : !isLibraGguf ||
-        (!libraLocalFilesRemoved && !data.path.endsWith('/libra-tts-q8_0.gguf'));
+      const exists = !isLibraDirectory || !!libraInstall;
       json = { exists, file: exists && !isLibraDirectory, directory: exists && isLibraDirectory };
     }
     else if (url.pathname === '/v1/ui/upload') json = { path: '/fixture/input.wav' };
@@ -256,57 +253,26 @@ try {
   finishStream(); await complete();
   assert.equal(await starts(), 5);
   console.log('PASS text-only streaming handles deltas and snapshots without audio playback');
-  await page.getByRole('button', { name: /^Text to speech/ }).click();
-  await page.locator('#model').selectOption('libra-tts-gguf');
-  assert.deepEqual(await page.locator('#model option').evaluateAll(options =>
-    options.filter(option => /Libra-TTS/.test(option.textContent)).map(option => option.value)), ['libra-tts-gguf']);
-  const libraFormats = page.locator('.studio-package-buttons');
-  assert.deepEqual((await libraFormats.getByRole('button').allTextContents()).map(text => text.trim()),
-    ['GGUF Q8', 'GGUF FP16', 'GGUF BF16', 'BF16 Safetensors']);
-  await page.waitForFunction(() => document.querySelector('.studio-package-buttons .selected-package')?.textContent.trim() === 'GGUF FP16');
-  assert.equal(await libraFormats.getByRole('button', { name: 'GGUF Q8', exact: true }).isDisabled(), true);
-  const libraBf16 = libraFormats.getByRole('button', { name: 'GGUF BF16', exact: true });
-  await libraBf16.click();
-  await libraFormats.locator('button.resident').filter({ hasText: 'GGUF BF16' }).waitFor();
-  assert.equal(loads.at(-1).path, '/fixture/Libra-TTS-GGUF/libra-tts-bf16.gguf');
-  const libraFp16 = libraFormats.getByRole('button', { name: 'GGUF FP16', exact: true });
-  await libraFp16.click();
-  await libraFormats.locator('button.resident').filter({ hasText: 'GGUF FP16' }).waitFor();
-  assert.equal(loads.at(-1).path, '/fixture/Libra-TTS-GGUF/libra-tts-f16.gguf');
-  await libraFp16.click();
-  await libraFormats.locator('button.resident').waitFor({ state: 'detached' });
-  assert.equal(await libraFormats.getByRole('button', { name: 'BF16 Safetensors', exact: true }).isDisabled(), true);
-  console.log('PASS Libra-TTS: one entry with available local checkpoint buttons');
-
   await page.getByRole('button', { name: 'Models', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Search models' }).fill('Libra-TTS');
   const libraRow = page.locator('.model-row').filter({ hasText: 'Libra-TTS' });
   assert.equal(await libraRow.count(), 1);
   assert.deepEqual(await libraRow.getByRole('option').allTextContents(), ['BF16 Safetensors · Not installed']);
-  assert.equal(await libraRow.getByText('GGUF variants require manual setup').isVisible(), true);
   page.once('dialog', dialog => dialog.accept());
   await libraRow.getByRole('button', { name: 'Download', exact: true }).click();
   await libraRow.getByRole('button', { name: 'Open in Studio' }).click();
   assert.deepEqual(installs, [{ id: libraPackageId, overwrite: false }]);
+  assert.deepEqual(await page.locator('#model option').evaluateAll(options =>
+    options.filter(option => /Libra-TTS/.test(option.textContent)).map(option => option.value)), ['libra-tts-safetensors']);
+  const libraFormats = page.locator('.studio-package-buttons');
+  assert.deepEqual((await libraFormats.getByRole('button').allTextContents()).map(text => text.trim()), ['BF16 Safetensors']);
   const libraSafetensors = libraFormats.getByRole('button', { name: 'BF16 Safetensors', exact: true });
   await libraSafetensors.click();
   await libraFormats.locator('button.resident').filter({ hasText: 'BF16 Safetensors' }).waitFor();
   assert.equal(loads.at(-1).path, '/fixture/Libra-TTS');
-  await libraBf16.click();
-  await libraFormats.locator('button.resident').filter({ hasText: 'GGUF BF16' }).waitFor();
-  assert.equal(loads.at(-1).path, '/fixture/Libra-TTS-GGUF/libra-tts-bf16.gguf');
-  await libraBf16.click();
+  await libraSafetensors.click();
   await libraFormats.locator('button.resident').waitFor({ state: 'detached' });
-  await page.reload();
-  await page.waitForFunction(() => document.querySelector('.studio-package-buttons .selected-package')?.textContent.trim() === 'GGUF BF16');
-  libraLocalFilesRemoved = true;
-  const beforeMissingCheckpoint = loads.length;
-  await libraBf16.click();
-  await page.getByText('Libra-TTS (experimental) GGUF BF16 is not available at the expected path.', { exact: true }).first().waitFor();
-  assert.equal(loads.length, beforeMissingCheckpoint);
-  await page.reload();
-  await page.waitForFunction(() => document.querySelector('.studio-package-buttons .selected-package')?.textContent.trim() === 'BF16 Safetensors');
-  console.log('PASS Libra-TTS: Models downloads BF16 Safetensors and Studio can switch back to local GGUF');
+  console.log('PASS Libra-TTS: Models downloads BF16 Safetensors and Studio offers it as the sole package');
 
   registered.set('libra-tts', {
     id: 'libra-tts', family: 'libra_tts', task: 'tts', mode: 'streaming',

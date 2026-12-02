@@ -32,7 +32,6 @@ export interface CatalogEntry {
   arena?: boolean;
   download_id?: string;
   install_packages?: InstallPackageChoice[];
-  local_checkpoints?: { id: string; label: string; path: string }[];
   min_vram_gb?: number;
   input_hint?: string;
   input_hint_en?: string;
