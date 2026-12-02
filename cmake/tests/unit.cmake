@@ -50,6 +50,9 @@ if (AUDIOCPP_BUILD_C_API)
     endif()
 endif()
 
+# cache_key
+add_engine_test(cache_key_test tests/unittests/test_cache_key.cpp --log)
+
 # chat_session
 add_engine_test(chat_session_test tests/unittests/test_chat_session.cpp --log)
 

@@ -1,6 +1,6 @@
 #include "engine/framework/runtime/moe_options.h"
 #include "engine/community_models/fish_drama3/generator.h"
-#include "cache_key.h"
+#include "engine/framework/io/cache_key.h"
 #include "prefill_cache.h"
 
 #include "engine/framework/debug/profiler.h"
@@ -97,21 +97,21 @@ std::vector<float> last_hidden(const std::vector<float> & values, int64_t width)
     return {values.end() - width, values.end()};
 }
 
-void cache_backend_identity(Sha256 & hash, const core::ExecutionContext & execution) {
+void cache_backend_identity(io::Sha256 & hash, const core::ExecutionContext & execution) {
     const auto & config = execution.config();
-    cache_key_field(hash, std::to_string(static_cast<int>(execution.backend_type())));
-    cache_key_field(hash, std::to_string(config.device));
-    cache_key_field(hash, std::to_string(config.threads));
-    cache_key_field(hash, config.impl);
+    io::cache_key_field(hash, std::to_string(static_cast<int>(execution.backend_type())));
+    io::cache_key_field(hash, std::to_string(config.device));
+    io::cache_key_field(hash, std::to_string(config.threads));
+    io::cache_key_field(hash, config.impl);
     ggml_backend_dev_props props{};
     ggml_backend_dev_get_props(ggml_backend_get_device(execution.backend()), &props);
-    cache_key_field(hash, props.name ? props.name : "");
-    cache_key_field(hash, props.description ? props.description : "");
-    cache_key_field(hash, props.device_id ? props.device_id : "");
+    io::cache_key_field(hash, props.name ? props.name : "");
+    io::cache_key_field(hash, props.description ? props.description : "");
+    io::cache_key_field(hash, props.device_id ? props.device_id : "");
     for (const auto * name : {"GGML_CUDA_FORCE_CUBLAS_COMPUTE_32F", "GGML_CUDA_FORCE_CUBLAS_COMPUTE_16F",
              "GGML_CUDA_DISABLE_FUSION", "GGML_CUDA_DISABLE_GRAPHS", "NVIDIA_TF32_OVERRIDE", "CUBLAS_WORKSPACE_CONFIG"}) {
         const auto * value = std::getenv(name);
-        cache_key_field(hash, value ? ("=" + std::string(value)) : std::string{});
+        io::cache_key_field(hash, value ? ("=" + std::string(value)) : std::string{});
     }
 }
 
@@ -213,32 +213,32 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     const bool persist_prefill = reuse_reference_prefill_ && !prefill_dir.empty();
     if (!reference_dir.empty() || persist_prefill) {
         try {
-            const auto build_id = drama3_cache_build_id();
+            const auto build_id = io::module_build_id();
             if (!build_id.empty()) {
-                Sha256 identity;
-                cache_key_field(identity, build_id);
-                cache_file_identity(identity, assets_->codec_weights->source_path());
-                cache_key_field(identity, assets_->resources.read_text("config"));
+                io::Sha256 identity;
+                io::cache_key_field(identity, build_id);
+                io::cache_file_identity(identity, assets_->codec_weights->source_path());
+                io::cache_key_field(identity, assets_->resources.read_text("config"));
                 if (!reference_dir.empty()) {
                     auto encoder = identity;
                     cache_backend_identity(encoder, *codec_execution_);
-                    cache_key_field(encoder, codec_options.encoder_bf16_compute ? "bf16" : "native");
-                    cache_key_field(encoder, codec_encoder_f32_accumulation ? "f32" : "native");
-                    cache_key_field(encoder, std::to_string(codec_encoder_chunk_samples));
+                    io::cache_key_field(encoder, codec_options.encoder_bf16_compute ? "bf16" : "native");
+                    io::cache_key_field(encoder, codec_encoder_f32_accumulation ? "f32" : "native");
+                    io::cache_key_field(encoder, std::to_string(codec_encoder_chunk_samples));
                     reference_cache_.set_disk_cache(std::filesystem::u8path(reference_dir), encoder.hex(),
                         assets_->tower.codebook_size);
                 }
                 if (persist_prefill) {
                     if (assets_->model_weights->source_path() != assets_->codec_weights->source_path()) {
-                        cache_file_identity(identity, assets_->model_weights->source_path());
+                        io::cache_file_identity(identity, assets_->model_weights->source_path());
                     }
                     cache_backend_identity(identity, execution);
                     const std::map<std::string, std::string> sorted_options(options.options.begin(), options.options.end());
                     for (const auto & [key, value] : sorted_options) {
                         if (key == "fish_drama3.reference_cache_dir" || key == "fish_drama3.prefill_cache_dir" ||
                             key == "fish_drama3.reuse_prefill") continue;
-                        cache_key_field(identity, key);
-                        cache_key_field(identity, value);
+                        io::cache_key_field(identity, key);
+                        io::cache_key_field(identity, value);
                     }
                     prefill_identity_ = identity.hex();
                     prefill_disk_cache_.emplace(io::DiskCacheConfig{
@@ -287,9 +287,9 @@ std::vector<float> Drama3Generator::prefill_reference_prompt(const std::vector<D
         reference_prefill_.reset();
         if (prefill_disk_cache_) {
             const auto started = std::chrono::steady_clock::now();
-            Sha256 key;
-            cache_key_field(key, prefill_identity_);
-            cache_key_field(key, cache_bytes(prompt.data(), reference_end));
+            io::Sha256 key;
+            io::cache_key_field(key, prefill_identity_);
+            io::cache_key_field(key, io::cache_bytes(prompt.data(), reference_end));
             disk_key = "fish_drama3/prefill/v1/" + key.hex();
             try {
                 if (const auto payload = prefill_disk_cache_->get(disk_key)) {
