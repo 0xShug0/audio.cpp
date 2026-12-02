@@ -128,7 +128,7 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     }
     codec_batch_frames_ = static_cast<size_t>(runtime::parse_positive_i64_option(
         options.options, {"fish_drama3.codec_batch_frames"}, 4));
-    codec_window_frames_ = runtime::parse_i64_option(options.options, {"fish_drama3.codec_window_frames"}).value_or(32);
+    codec_window_frames_ = runtime::parse_i64_option(options.options, {"fish_drama3.codec_window_frames"}).value_or(0);
     if (codec_window_frames_ < 0) throw std::runtime_error("fish_drama3.codec_window_frames must be zero or positive");
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_overlap"})) {
         codec_overlap_ = runtime::parse_bool_option(*value, "fish_drama3.codec_overlap");

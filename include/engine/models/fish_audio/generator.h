@@ -18,7 +18,7 @@ struct FishAudioGenerationResult {
 
 class FishAudioGenerator {
 public:
-    static constexpr int64_t kDefaultCodecWindowFrames = 32;
+    static constexpr int64_t kDefaultCodecWindowFrames = 0;
 
     FishAudioGenerator(
         std::shared_ptr<const FishAudioAssets> assets,
@@ -46,7 +46,7 @@ private:
     std::unique_ptr<FishAudioDualARRuntime> ar_;
     std::unique_ptr<engine::codecs::FishDacCodecRuntime> codec_;
     int64_t codec_window_frames_ = kDefaultCodecWindowFrames;
-    bool codec_overlap_ = true;
+    bool codec_overlap_ = false;
 };
 
 }  // namespace engine::models::fish_audio

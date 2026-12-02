@@ -196,9 +196,10 @@ int main(int argc, char ** argv) {
                 if (cosine < minimum_cosine || (plan == plans.size() - 1 && audio.samples != reference))
                     throw std::runtime_error("stream-decode waveform parity or reset failed");
             }
-            // The offline paths: the whole-generation graph and the windowed decode
-            // (a window that does not divide the frames, so the last one is padded)
-            // match the one-frame stream; a repeated windowed decode is exact.
+            // The offline paths: the whole-generation graph (the default) and the
+            // opt-in windowed decode (a window that does not divide the frames, so
+            // the last one is padded) match the one-frame stream; a repeated
+            // windowed decode is exact.
             engine::codecs::FishDacCodes all;
             all.codebooks = config.total_codebooks;
             all.frames = frames;
@@ -228,7 +229,7 @@ int main(int argc, char ** argv) {
             check("windowed", windowed);
             if (codec.decode_codes_windowed(all, window).samples != windowed.samples)
                 throw std::runtime_error("windowed decode is not repeatable");
-            // The overlapped decode runs the same windows on a worker: exact.
+            // The opt-in overlapped decode runs the same windows on a worker: exact.
             engine::codecs::FishDacOverlappedDecode overlapped(codec, all.codebooks, window);
             std::vector<int32_t> frame(static_cast<size_t>(all.codebooks));
             for (int64_t index = 0; index < frames; ++index) {
