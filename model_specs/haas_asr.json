@@ -175,6 +175,17 @@
         "default": "full_context"
       },
       {
+        "name": "long_form_strategy",
+        "type": "enum",
+        "description": "Offline long-form decoding strategy. stateful retains the existing incremental center-frame decoder; stateless decodes complete context windows independently and selects words by timestamp midpoint. Does not change full-context, streaming or VAD execution.",
+        "values": [
+          "stateful",
+          "stateless"
+        ],
+        "required": false,
+        "default": "stateful"
+      },
+      {
         "name": "audio_chunk_threshold_sec",
         "type": "float",
         "description": "Duration threshold used by offline_mode=auto before switching to bounded-window long-form execution; default 30 seconds.",

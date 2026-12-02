@@ -118,16 +118,22 @@ void test_config(const std::filesystem::path & root) {
 
 void test_token_duration_timestamps() {
     using namespace engine::community_models::parakeet_tdt;
+    std::vector<size_t> word_piece_ends;
     auto words = token_duration_word_timestamps({
-        {" Hi", 0, 10, false}, {" !", 10, 0, true}, {" there", 30, 4, false}}, 40);
+        {" Hi", 0, 10, false}, {" !", 10, 0, true}, {" there", 30, 4, false}}, 40, &word_piece_ends);
     engine::test::require_eq(words.size(), size_t(2), "punctuation attached to previous word");
     engine::test::require(words[0].word == "Hi !", "preserve punctuation spacing");
     engine::test::require_eq(words[0].span.end_sample, int64_t(10), "zero duration is not stretched over silence");
+    engine::test::require(word_piece_ends == std::vector<size_t>({2, 3}),
+                         "word ownership includes punctuation tokens without consuming the next word");
+    word_piece_ends.clear();
     words = token_duration_word_timestamps({
-        {" ", 3, 0, true}, {"word", 4, 2, false}, {" .", 6, 0, true}, {" next", 8, 4, false}}, 10);
+        {" ", 3, 0, true}, {"word", 4, 2, false}, {" .", 6, 0, true}, {" next", 8, 4, false}}, 10, &word_piece_ends);
     engine::test::require_eq(words[0].span.start_sample, int64_t(3), "bare marker retains its timing");
     engine::test::require_eq(words[0].span.end_sample, int64_t(6), "last token duration determines end");
     engine::test::require_eq(words[1].span.end_sample, int64_t(10), "last word clamped to actual audio length");
+    engine::test::require(word_piece_ends == std::vector<size_t>({3, 4}),
+                         "bare markers remain part of their word token range");
     engine::test::require(token_duration_word_timestamps({{" ", 0, 1, true}}, 10).empty(), "whitespace produces no word");
 }
 void test_fluid_speech() {

@@ -38,7 +38,10 @@
 #include "engine/framework/runtime/session.h"
 
 #include <cstdio>
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -67,6 +70,34 @@ std::string arg_value(int argc, char ** argv, const std::string & name, const st
         }
     }
     return fallback;
+}
+
+size_t word_errors(const std::string & reference, const std::string & actual) {
+    std::vector<std::string> expected;
+    std::vector<std::string> observed;
+    for (auto pair : {std::make_pair(&reference, &expected), std::make_pair(&actual, &observed)}) {
+        std::istringstream input(*pair.first);
+        for (std::string word; input >> word;) {
+            std::string normalized;
+            for (unsigned char c : word) {
+                if (!std::ispunct(c)) normalized.push_back(static_cast<char>(std::tolower(c)));
+            }
+            if (!normalized.empty()) pair.second->push_back(std::move(normalized));
+        }
+    }
+    std::vector<size_t> distance(observed.size() + 1);
+    for (size_t j = 0; j < distance.size(); ++j) distance[j] = j;
+    for (size_t i = 0; i < expected.size(); ++i) {
+        size_t diagonal = distance[0];
+        distance[0] = i + 1;
+        for (size_t j = 0; j < observed.size(); ++j) {
+            const size_t previous = distance[j + 1];
+            distance[j + 1] = std::min({distance[j] + 1, previous + 1,
+                diagonal + (expected[i] == observed[j] ? size_t{0} : size_t{1})});
+            diagonal = previous;
+        }
+    }
+    return distance.back();
 }
 
 }  // namespace
@@ -227,6 +258,45 @@ int main(int argc, char ** argv) {
         }
 
         long_form_base.reset();
+        session_options.options["parakeet_tdt.right_context_sec"] = "2";
+        session_options.options["parakeet_tdt.long_form_strategy"] = "stateless";
+        auto silence_base = model->create_task_session(task, session_options);
+        auto * silence = dynamic_cast<engine::runtime::IOfflineVoiceTaskSession *>(silence_base.get());
+        auto repeated = request;
+        repeated.audio_input->samples.clear();
+        std::string repeated_reference;
+        for (int i = 0; i < 6; ++i) {
+            if (i > 0) {
+                repeated.audio_input->samples.insert(
+                    repeated.audio_input->samples.end(), 20 * wav.sample_rate, 0.f);
+                repeated_reference += ' ';
+            }
+            repeated.audio_input->samples.insert(
+                repeated.audio_input->samples.end(), wav.samples.begin(), wav.samples.end());
+            repeated_reference += kExpectedText;
+        }
+        // NeMo's offline chunking reference adds this trailing conjunction.
+        repeated_reference += " and";
+        silence->prepare(engine::runtime::build_preparation_request(repeated));
+        const auto recovered = silence->run(repeated);
+        // Compare the entire independent NeMo transcript (README.md), allowing
+        // at most two additional word errors for the quantized implementation.
+        if (!recovered.text_output || word_errors(repeated_reference, recovered.text_output->text) > 2) {
+            throw std::runtime_error("long-form speech after silence differs from the complete reference: " +
+                (recovered.text_output ? recovered.text_output->text : "<missing>"));
+        }
+        auto limited = request;
+        limited.audio_input->samples.insert(limited.audio_input->samples.begin(), 20 * wav.sample_rate, 0.f);
+        limited.options["max_tokens"] = "1";
+        silence->prepare(engine::runtime::build_preparation_request(limited));
+        const auto capped = silence->run(limited);
+        if (!capped.text_output || capped.text_output->text.empty() ||
+            std::string("Concord").find(capped.text_output->text) != 0 || capped.word_timestamps.size() != 1 ||
+            capped.word_timestamps.front().span.start_sample < 20 * wav.sample_rate) {
+            throw std::runtime_error("long-form output token budget was consumed by context warm-up");
+        }
+        silence_base.reset();
+        session_options.options.erase("parakeet_tdt.long_form_strategy");
         session_options.options["parakeet_tdt.offline_mode"] = "full_context";
         auto fixed_base = model->create_task_session(task, session_options);
         auto * fixed = dynamic_cast<engine::runtime::IOfflineVoiceTaskSession *>(fixed_base.get());
