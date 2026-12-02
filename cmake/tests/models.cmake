@@ -253,6 +253,11 @@ if (firered_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(firered_vad_probe PRIVATE engine_runtime ggml)
 endif()
 
+# fish_audio
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(fish_codes_parity_probe tests/fish_audio/fish_codes_parity_probe.cpp)
+endif()
+
 # fish_drama3
 if (fish_drama3 IN_LIST AUDIOCPP_LINKED_MODELS)
     set(AUDIOCPP_DRAMA3_TOKENIZER_DIR "" CACHE PATH "Optional Drama 3 tokenizer sidecars for reference tests")
