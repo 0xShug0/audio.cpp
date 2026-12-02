@@ -275,7 +275,8 @@ Official packages for every release are attached to the [Releases page](https://
 |---|---|
 | Windows x64 | CPU, Vulkan, CUDA (12.4 / 13.3), HIP/ROCm (test) |
 | Ubuntu x64 | CPU, Vulkan, HIP/ROCm (test) |
-| macOS (arm64 / x64) | Metal |
+| macOS arm64 | Metal |
+| macOS x64 | CPU |
 
 The Windows CUDA packages ship the CUDA runtime in a separate `cudart` archive. Extract it next to the binaries so the CUDA backend can load `ggml-cuda.dll` and the CUDA runtime DLLs (`cudart`, cuBLAS, cuFFT).
 
