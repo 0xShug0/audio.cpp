@@ -228,6 +228,16 @@ int main(int argc, char ** argv) {
             check("windowed", windowed);
             if (codec.decode_codes_windowed(all, window).samples != windowed.samples)
                 throw std::runtime_error("windowed decode is not repeatable");
+            // The overlapped decode runs the same windows on a worker: exact.
+            engine::codecs::FishDacOverlappedDecode overlapped(codec, all.codebooks, window);
+            std::vector<int32_t> frame(static_cast<size_t>(all.codebooks));
+            for (int64_t index = 0; index < frames; ++index) {
+                for (int64_t book = 0; book < all.codebooks; ++book)
+                    frame[static_cast<size_t>(book)] = all.codes[static_cast<size_t>(book * frames + index)];
+                overlapped.push(frame.data());
+            }
+            if (overlapped.finish().samples != windowed.samples)
+                throw std::runtime_error("overlapped decode differs from the windowed decode");
             engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started).count());
             return 0;

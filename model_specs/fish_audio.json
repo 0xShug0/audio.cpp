@@ -188,6 +188,13 @@
         "required": false,
         "min": 0,
         "default": 32
+      },
+      {
+        "name": "codec_overlap",
+        "type": "bool",
+        "description": "Decode offline codec windows on a worker while the AR model generates; needs codec_window_frames > 0. Default true.",
+        "required": false,
+        "default": true
       }
     ],
     "load": []

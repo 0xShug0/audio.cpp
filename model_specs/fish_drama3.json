@@ -204,6 +204,13 @@
         "default": 32
       },
       {
+        "name": "codec_overlap",
+        "type": "bool",
+        "description": "With an offline codec window, decode each window on a worker while the AR model generates, so only the last window is decoded after generation.",
+        "required": false,
+        "default": true
+      },
+      {
         "name": "reuse_prefill",
         "type": "bool",
         "description": "Reuse the most recent complete tokenized prompt and its prefill state in an offline session with resident experts.",

@@ -130,6 +130,9 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
         options.options, {"fish_drama3.codec_batch_frames"}, 4));
     codec_window_frames_ = runtime::parse_i64_option(options.options, {"fish_drama3.codec_window_frames"}).value_or(32);
     if (codec_window_frames_ < 0) throw std::runtime_error("fish_drama3.codec_window_frames must be zero or positive");
+    if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_overlap"})) {
+        codec_overlap_ = runtime::parse_bool_option(*value, "fish_drama3.codec_overlap");
+    }
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_async_decode"})) {
         codec_async_decode_ = runtime::parse_bool_option(*value, "fish_drama3.codec_async_decode");
     }
@@ -549,6 +552,11 @@ Drama3Generation Drama3Generator::generate(const std::string & text, const std::
         runtime::StreamingAudioController<int32_t> & stream;
         ~CodecJoin() { stop(true); stream.reset(); }
     } codec_join{stop_codec, streaming_audio_};
+    // Offline: decode each codec window on a worker as soon as it is generated.
+    std::unique_ptr<codecs::FishDacOverlappedDecode> overlapped;
+    if (!streaming && codec_window_frames_ > 0 && codec_overlap_) {
+        overlapped = std::make_unique<codecs::FishDacOverlappedDecode>(*codec_, 10, codec_window_frames_);
+    }
     if (streaming && codec_async_decode_) {
         codec_worker = std::thread([&] {
             try {
@@ -620,6 +628,7 @@ Drama3Generation Drama3Generator::generate(const std::string & text, const std::
         }
         component_ms[6] += debug::elapsed_ms(tower_started) - (component_ms[5] - sampling_before_tower);
         output_frames.push_back(next);
+        if (overlapped) overlapped->push(next.data() + 1);
         if (step == 0) mark_phase("tower_first_frame_ms");
         recent.push_back(next[0]);
         if (recent.size() > 16) recent.pop_front();
@@ -683,7 +692,10 @@ Drama3Generation Drama3Generator::generate(const std::string & text, const std::
         // The windowed decode keeps the codec's device memory bounded by the window
         // (and its one graph cached for the next take); the whole-generation graph
         // grows with the frame count and is released after each take.
-        if (codec_window_frames_ > 0) {
+        if (overlapped) {
+            // Only the windows not yet decoded during generation are left.
+            result.audio = overlapped->finish();
+        } else if (codec_window_frames_ > 0) {
             result.audio = codec_->decode_codes_windowed(result.codes, codec_window_frames_);
         } else {
             result.audio = codec_->decode_codes(result.codes);

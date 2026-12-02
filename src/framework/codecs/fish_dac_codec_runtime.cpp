@@ -29,6 +29,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <thread>
 #include <limits>
 #include <list>
 #include <memory>
@@ -2201,6 +2205,109 @@ void FishDacCodecRuntime::release_encode_graph() {
 
 void FishDacCodecRuntime::release_runtime_graphs() {
     impl_->release_runtime_graphs();
+}
+
+struct FishDacOverlappedDecode::State {
+    FishDacCodecRuntime & codec;
+    int64_t codebooks;
+    int64_t window;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::vector<int32_t> pending;  // frame-major, codebooks values a frame
+    bool done = false;
+    bool cancelled = false;
+    std::exception_ptr error;
+    runtime::AudioBuffer audio;
+    std::thread worker;
+
+    State(FishDacCodecRuntime & codec_, int64_t codebooks_, int64_t window_)
+        : codec(codec_), codebooks(codebooks_), window(window_) {}
+
+    void run() {
+        try {
+            bool begun = false;
+            for (;;) {
+                std::vector<int32_t> taken;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    const auto frame_values = static_cast<size_t>(window * codebooks);
+                    ready.wait(lock, [&] { return cancelled || done || pending.size() >= frame_values; });
+                    if (cancelled) return;
+                    if (pending.empty()) return;  // done and drained
+                    const size_t count = std::min(pending.size(), frame_values);
+                    taken.assign(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(count));
+                    pending.erase(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(count));
+                }
+                FishDacCodes codes;
+                codes.codebooks = codebooks;
+                codes.frames = static_cast<int64_t>(taken.size()) / codebooks;
+                codes.codes.resize(taken.size());
+                for (int64_t frame = 0; frame < codes.frames; ++frame) {
+                    for (int64_t book = 0; book < codebooks; ++book) {
+                        codes.codes[static_cast<size_t>(book * codes.frames + frame)] =
+                            taken[static_cast<size_t>(frame * codebooks + book)];
+                    }
+                }
+                if (!begun) {
+                    codec.begin_windowed_decode(window);
+                    begun = true;
+                }
+                auto part = codec.decode_window(codes);
+                if (audio.samples.empty()) {
+                    audio.sample_rate = part.sample_rate;
+                    audio.channels = part.channels;
+                }
+                audio.samples.insert(audio.samples.end(), part.samples.begin(), part.samples.end());
+            }
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(mutex);
+            error = std::current_exception();
+            pending.clear();
+        }
+    }
+};
+
+FishDacOverlappedDecode::FishDacOverlappedDecode(FishDacCodecRuntime & codec, int64_t codebooks, int64_t window_frames)
+    : state_(std::make_unique<State>(codec, codebooks, window_frames)) {
+    if (codebooks <= 0 || window_frames <= 0) {
+        throw std::runtime_error("Fish DAC overlapped decode requires positive codebooks and window");
+    }
+    state_->worker = std::thread([state = state_.get()] { state->run(); });
+}
+
+FishDacOverlappedDecode::~FishDacOverlappedDecode() {
+    if (!state_ || !state_->worker.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->cancelled = true;
+    }
+    state_->ready.notify_all();
+    state_->worker.join();
+}
+
+void FishDacOverlappedDecode::push(const int32_t * frame) {
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (state_->error) std::rethrow_exception(state_->error);
+        if (state_->done) throw std::runtime_error("Fish DAC overlapped decode received a frame after finish");
+        state_->pending.insert(state_->pending.end(), frame, frame + state_->codebooks);
+    }
+    ++pushed_;
+    if (pushed_ % state_->window == 0) state_->ready.notify_one();
+}
+
+runtime::AudioBuffer FishDacOverlappedDecode::finish() {
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->done = true;
+    }
+    state_->ready.notify_all();
+    if (state_->worker.joinable()) state_->worker.join();
+    if (state_->error) std::rethrow_exception(state_->error);
+    if (pushed_ == 0) {
+        throw std::runtime_error("Fish DAC overlapped decode requires positive codec frames");
+    }
+    return std::move(state_->audio);
 }
 
 }  // namespace engine::codecs
