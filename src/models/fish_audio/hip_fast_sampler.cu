@@ -1,6 +1,10 @@
 #include "hip_fast_sampler.h"
 
+#ifdef ENGINE_FISH_FAST_SAMPLER_CUDA
+#include "cuda_hip_compat.h"
+#else
 #include <hip/hip_runtime.h>
+#endif
 
 #include <cmath>
 #include <cstddef>
@@ -20,6 +24,7 @@ void check_hip(hipError_t status, const char * label) {
 struct Workspace {
     int32_t vocab_size = 0;
     HipFastTopKResult * packed = nullptr;
+    HipFastTopKResult * pinned = nullptr;
     float * embeddings = nullptr;
     int32_t embedding_rows = 0;
     int32_t embedding_dim = 0;
@@ -154,6 +159,9 @@ void free_workspace(Workspace * ws) {
     if (ws->embeddings != nullptr) {
         (void) hipFree(ws->embeddings);
     }
+    if (ws->pinned != nullptr) {
+        (void) hipHostFree(ws->pinned);
+    }
     delete ws;
 }
 
@@ -209,6 +217,50 @@ void hip_fast_sampler_topk(
     check_hip(
         hipMemcpy(host_result, ws->packed, sizeof(HipFastTopKResult), hipMemcpyDeviceToHost),
         "hipMemcpy Fish sampler result");
+}
+
+void hip_fast_sampler_topk_on_stream(
+    void * workspace,
+    const float * device_logits,
+    int32_t top_k,
+    void * stream_ptr) {
+    auto * ws = static_cast<Workspace *>(workspace);
+    auto stream = static_cast<hipStream_t>(stream_ptr);
+    if (ws == nullptr || device_logits == nullptr) {
+        throw std::invalid_argument("Fish fast sampler received a null argument");
+    }
+    if (top_k <= 0 || top_k > ws->vocab_size || top_k > kHipFastSamplerMaxTopK) {
+        throw std::invalid_argument("Fish fast sampler top_k is out of range");
+    }
+    if (ws->pinned == nullptr) {
+        check_hip(hipHostMalloc(reinterpret_cast<void **>(&ws->pinned), sizeof(HipFastTopKResult), hipHostMallocDefault),
+            "pinned Fish sampler result");
+    }
+    constexpr int threads = 256;
+    const size_t shared_bytes =
+        static_cast<size_t>(ws->vocab_size) * sizeof(float) +
+        static_cast<size_t>(threads) * (sizeof(float) + sizeof(int32_t) + sizeof(double));
+    hipLaunchKernelGGL(
+        exact_topk_kernel,
+        dim3(1),
+        dim3(threads),
+        shared_bytes,
+        stream,
+        device_logits,
+        ws->vocab_size,
+        top_k,
+        ws->packed);
+    check_hip(hipGetLastError(), "exact_topk_kernel Fish sampler");
+    // Only the header and the top_k entries are needed; copy the whole struct
+    // (about 2 KiB) to keep the layout simple.
+    check_hip(hipMemcpyAsync(ws->pinned, ws->packed, sizeof(HipFastTopKResult), hipMemcpyDeviceToHost, stream),
+        "Fish sampler result copy");
+}
+
+const HipFastTopKResult * hip_fast_sampler_wait(void * workspace, void * stream_ptr) {
+    auto * ws = static_cast<Workspace *>(workspace);
+    check_hip(hipStreamSynchronize(static_cast<hipStream_t>(stream_ptr)), "Fish sampler stream sync");
+    return ws->pinned;
 }
 
 void hip_fast_sampler_upload_embeddings(

@@ -3500,12 +3500,23 @@ if (ENGINE_ENABLE_HIP)
 endif()
 
 # Fish Fast-AR emits a 4096-entry logits tensor for each acoustic codebook.
-# On Linux HIP, a small device-side exact top-k helper keeps only the compact
-# sampling candidates crossing back to the host. Built as a proper HIP target
-# so CMake tracks its HIP runtime dependency; other backends stay unchanged.
-if (ENGINE_ENABLE_HIP AND UNIX AND NOT APPLE)
+# On Linux HIP and on CUDA, small device-side helpers (embedding gather,
+# mask/position update and an exact top-k) keep only the compact sampling
+# candidates crossing back to the host. Built only when fish_audio is linked;
+# the HIP one as a proper HIP target so CMake tracks its HIP runtime dependency.
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS AND ENGINE_ENABLE_HIP AND UNIX AND NOT APPLE)
     add_subdirectory(src/models/fish_audio)
     target_link_libraries(engine_runtime PRIVATE engine_fish_audio_hip_sampler)
+    target_compile_definitions(engine_model_fish_audio PRIVATE ENGINE_HAS_HIP_FISH_FAST_SAMPLER=1)
+elseif (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS AND ENGINE_ENABLE_CUDA)
+    # The same helpers, compiled as CUDA (cuda_hip_compat.h maps the HIP names).
+    add_library(engine_fish_audio_cuda_sampler STATIC src/models/fish_audio/cuda_fast_sampler.cu)
+    set_target_properties(engine_fish_audio_cuda_sampler PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON)
+    target_link_libraries(engine_fish_audio_cuda_sampler PUBLIC CUDA::cudart)
+    target_link_libraries(engine_runtime PRIVATE engine_fish_audio_cuda_sampler)
     target_compile_definitions(engine_model_fish_audio PRIVATE ENGINE_HAS_HIP_FISH_FAST_SAMPLER=1)
 endif()
 
