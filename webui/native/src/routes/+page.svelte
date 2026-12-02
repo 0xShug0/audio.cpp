@@ -405,7 +405,7 @@
     voxmel_tts: 'VoxMel', tiny_voca: 'tiny-voca', soulx_singer: 'SoulX-Singer', rosvot: 'ROSVOT',
     ditto: 'DITTO', talkinghead: 'TalkingHead', kale_tts: 'Kale-TTS',
     kitten_tts: 'KittenTTS', gradium_phonon: 'Gradium Phonon', pocket_tts: 'PocketTTS',
-    m5_tts: 'M5-TTS', pocket_tts_small: 'PocketTTS Small', underdog_bark3: 'Underdog Bark 3',
+    libra_tts: 'Libra-TTS', m5_tts: 'M5-TTS', pocket_tts_small: 'PocketTTS Small', underdog_bark3: 'Underdog Bark 3',
     magenta_realtime_2: 'Magenta RealTime 2', soulx_flashhead: 'SoulX-FlashHead', sidon: 'Sidon', smart_turn: 'Smart Turn',
     gigaam_asr: 'GigaAM ASR',
     ced: 'CED',
@@ -494,20 +494,21 @@
     return left.localeCompare(right, 'en', { sensitivity: 'base', numeric: true });
   }
 
-  // With UI management only the server config's models under ids the catalog
-  // lacks are added; a catalog id stays the catalog's entry, and a WebUI load of
-  // it keeps what the server config sets for it.
-  function configuredCatalogEntries(outsideCatalog = false) {
+  // A configured Libra-TTS id can point to Safetensors even when the same id
+  // names a GGUF in the catalog. Keep the server's path and mode in that case.
+  function configuredCatalogEntries(outsideCatalog = false, registered = loadedModels) {
     const models = outsideCatalog
-      ? loadedModels.filter((model) => model.configured && !catalog.some((entry) => entry.id === model.id))
-      : loadedModels;
+      ? registered.filter((model) => model.configured &&
+          (model.family === 'libra_tts' || !catalog.some((entry) => entry.id === model.id)))
+      : registered;
     return models.map((model) => {
       const exact = loadedCatalogEntry(model);
       const familyMatch = catalog.find((entry) =>
         entry.family === model.family && entry.task === model.task);
       const base = exact || familyMatch;
       // Beside the catalog, the id tells the entry apart from the catalog's.
-      const named = (name: string | undefined) => name && outsideCatalog ? `${name} (${model.id})` : name;
+      const named = (name: string | undefined) => name && outsideCatalog && !catalog.some(entry => entry.id === model.id)
+        ? `${name} (${model.id})` : name;
       return {
         ...(base || {
           id: model.id,
@@ -560,11 +561,12 @@
 
   class StatusWarning extends Error {}
 
+  $: registeredCatalog = server ? configuredCatalogEntries(server.ui_management, loadedModels) : [];
   $: activeCatalog = server && !server.ui_management
-    ? configuredCatalogEntries()
-    : [...catalog.map(entry => ({ ...entry,
+    ? registeredCatalog
+    : [...catalog.filter(entry => !registeredCatalog.some(model => model.id === entry.id)).map(entry => ({ ...entry,
         install_packages: entry.install_packages?.map(choice => withPackageLoadTarget(choice, packageSizes[choice.id]))
-      })), ...configuredCatalogEntries(true)];
+      })), ...registeredCatalog];
   $: modelGroups = groupCatalog(activeCatalog);
   $: selected = activeCatalog.find((entry) => entry.id === selectedId) || activeCatalog[0] || catalog[0];
   $: selectedLoadChoice = selected?.install_packages?.find(choice => choice.id === selectedPackageIds[selected.id]) ||
@@ -604,7 +606,8 @@
   $: isFireRedAudioEdit = selected?.id === 'firered-audio-semantic-edit' ||
     selected?.id === 'firered-audio-acoustic-edit';
   $: allowsAutoDuration = selected?.family === 'ace_step';
-  $: supportsTextOnlyTts = (
+  $: libraPresetOnly = selected?.family === 'libra_tts' && selected?.task === 'tts';
+  $: supportsTextOnlyTts = libraPresetOnly || (
     selected?.family === 'm5_tts' || selected?.family === 'voxmel_tts' || selected?.family === 'breeze_tts' ||
     selected?.family === 'chatterbox_turbo' || selected?.family === 'maya1' || selected?.family === 'kugelaudio' || selected?.family === 'voxtral_tts' ||
     (selected?.family === 'lfm2_audio' && !selected?.builtin_voices?.length)
@@ -630,7 +633,7 @@
     (Boolean(voiceFile) && isQwenBase) || (['m5_tts', 'voxmel_tts'].includes(selected?.family) && selected?.task === 'clon');
   // A model with built-in voices also lists the server's voices (presets), but
   // not the embedded demo wavs, which such a model cannot clone.
-  $: quickStartVoices = usesBuiltInVoiceSelector
+  $: quickStartVoices = libraPresetOnly ? (selected?.builtin_voices || []) : usesBuiltInVoiceSelector
     ? Array.from(new Set([
         ...configuredVoices.filter((voice) => !(voice in demoVoiceSources)),
         ...(selected?.builtin_voices || [])
@@ -1659,7 +1662,13 @@
         if (usesYue2Request && typeof value === 'string' && value.trim().length === 0) return false;
         return true;
       }));
-    return { ...defaults, ...requestValues, ...raw };
+    const options = { ...defaults, ...requestValues, ...raw };
+    if (libraPresetOnly) {
+      // Saved settings from older UI bundles may include legacy sampling
+      // controls that the Libra-TTS request contract does not accept.
+      return Object.fromEntries(Object.entries(options).filter(([name]) => supportsRequestOption(selected, name)));
+    }
+    return options;
   }
 
   function sessionParameterOptions(packageOptions: Record<string, string> = {}) {
@@ -2002,7 +2011,7 @@
   }
 
   async function refreshConfiguredVoices() {
-    if (!selectedId || !server) {
+    if (!selectedId || !server || selected?.family === 'libra_tts') {
       configuredVoices = [];
       return;
     }
@@ -2429,7 +2438,7 @@
 
       if (['tts', 'clon', 'vdes'].includes(selected.task)) {
         let streamingVoiceRef = voiceRef;
-        const voiceName = quickStartVoice || selected.default_voice;
+        const voiceName = (libraPresetOnly && !quickStartVoices.includes(quickStartVoice) ? '' : quickStartVoice) || selected.default_voice;
         // Generic task streaming accepts voice_id/reference audio, rather than
         // the speech route's named voice-library lookup. Resolve library audio
         // through the existing preview/upload APIs once for this request.
@@ -2461,6 +2470,7 @@
           };
           if (supportsMaxTokens(selected) && !['kugelaudio', 'voxtral_tts'].includes(selected.family)) body.max_tokens = maxTokens;
           if (voiceRef) body.voice_ref = voiceRef;
+          else if (libraPresetOnly && voiceName) body.voice = voiceName;
           else if (quickStartVoice) body.voice = demoVoiceSources[quickStartVoice] || quickStartVoice;
           else if (selected.default_voice) body.voice = selected.default_voice;
           if (referenceText.trim() && supportsRequestOption(selected, 'reference_text')) {
@@ -3409,14 +3419,16 @@
               </section>
             {/if}
 
-            {#if (needsVoice || selected.family === 'kugelaudio') && !usesVibeVoiceSpeakerFiles && !replacesGenericControls.voice}
-          <section class="studio-input-section studio-voice-section" aria-label={tr('voice.reference')}>
-          <h3 class="studio-section-label"><User size={17} />{tr('voice.reference')}</h3>
-            <VoicePicker id="quick-start-voice" value={savedVoiceId ? `saved:${savedVoiceId}` : quickStartVoice ? `preset:${quickStartVoice}` : ''}
+            {#if (needsVoice || libraPresetOnly || selected.family === 'kugelaudio') && !usesVibeVoiceSpeakerFiles && !replacesGenericControls.voice}
+          <section class="studio-input-section studio-voice-section" aria-label={tr(libraPresetOnly ? 'voice.preset' : 'voice.reference')}>
+          <h3 class="studio-section-label"><User size={17} />{tr(libraPresetOnly ? 'voice.preset' : 'voice.reference')}</h3>
+            <VoicePicker id="quick-start-voice" value={libraPresetOnly
+                ? `preset:${quickStartVoices.includes(quickStartVoice) ? quickStartVoice : selected.default_voice}`
+                : savedVoiceId ? `saved:${savedVoiceId}` : quickStartVoice ? `preset:${quickStartVoice}` : ''}
               presets={allowsQuickStartVoice ? quickStartVoices : []}
-              savedVoices={selected.family === 'kugelaudio' ? [] : savedVoices}
+              savedVoices={libraPresetOnly || selected.family === 'kugelaudio' ? [] : savedVoices}
               presetLabel={usesBuiltInVoiceSelector || selected.family === 'kugelaudio' ? tr('voice.preset') : server?.ui_management === false || !quickStartVoicesAreDemos ? tr('voice.configured') : tr('voice.quickStart')}
-              emptyLabel={tr('voice.useReference')} allowEmpty={selected.family !== 'kugelaudio'}
+              emptyLabel={tr('voice.useReference')} allowEmpty={!libraPresetOnly && selected.family !== 'kugelaudio'}
               {tr} onselect={chooseStudioVoice} />
           {#if allowsQuickStartVoice && quickStartVoices.length}
             {#if quickStartVoice}
@@ -3428,7 +3440,7 @@
               {/if}
             {/if}
           {/if}
-          {#if !usesBuiltInVoiceSelector || !quickStartVoice}
+          {#if !libraPresetOnly && (!usesBuiltInVoiceSelector || !quickStartVoice)}
             <div class="reference-input-grid">
               <div>
                 <label for="voice">{tr('voice.reference')} <span>{referenceVoiceRequired ? tr('voice.required') : tr('voice.optional')}</span></label>
@@ -3448,7 +3460,7 @@
               {/if}
             </div>
           {/if}
-          {#if !usesBuiltInVoiceSelector || !quickStartVoice}
+          {#if !libraPresetOnly && (!usesBuiltInVoiceSelector || !quickStartVoice)}
             <div class="media-actions">
               {#if recordingTarget === 'voice'}
                 <button class="danger" type="button" on:click={stopRecording}>{tr('request.stopRecording')}</button>
@@ -3463,7 +3475,7 @@
               {/if}
             </div>
           {/if}
-          {#if !usesBuiltInVoiceSelector || !quickStartVoice}
+          {#if !libraPresetOnly && (!usesBuiltInVoiceSelector || !quickStartVoice)}
             <MediaPreview file={voiceFile} kind="audio" label={tr('file.preview')} />
             {#if selected.family !== 'auk'}
               <label for="reference">{tr('voice.transcript')}

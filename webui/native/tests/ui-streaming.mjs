@@ -41,6 +41,7 @@ let releaseSpeech;
 let holdSpeech = false;
 let streamClosed = 0;
 let streamBehavior = 'audio';
+let uiManagement = true;
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://fixture');
@@ -49,7 +50,10 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk);
     const raw = Buffer.concat(chunks);
     const data = req.headers['content-type']?.includes('application/json') ? JSON.parse(raw || '{}') : {};
-    if (url.pathname === '/health') json = { status: 'ok', backend: 'fixture', models: registered.size, ui: true, ui_management: true };
+    if (url.pathname === '/health') json = { status: 'ok', backend: 'fixture', models: registered.size, ui: true, ui_management: uiManagement };
+    else if (url.pathname === '/v1/audio/voices' && ['libra-tts', 'libra_tts'].includes(url.searchParams.get('model'))) {
+      json = { voices: ['unrelated-recording'] };
+    }
     else if (url.pathname === '/v1/models') json = { data: [...registered.values()] };
     else if (url.pathname === '/v1/models/load') { loads.push(data); registered.set(data.id, { ...data, loaded: true, configured: false }); }
     else if (url.pathname === '/v1/models/unload') registered.delete(data.id);
@@ -90,7 +94,12 @@ const server = createServer(async (req, res) => {
   } catch (error) { res.writeHead(500); res.end(String(error)); }
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const browser = await chromium.launch({ channel: process.env.UI_BROWSER_CHANNEL || 'chrome', headless: true });
+const browser = await chromium.launch({
+  ...(process.env.UI_BROWSER_EXECUTABLE
+    ? { executablePath: process.env.UI_BROWSER_EXECUTABLE }
+    : { channel: process.env.UI_BROWSER_CHANNEL || 'chrome' }),
+  headless: true
+});
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
   await context.addInitScript(() => {
@@ -228,6 +237,61 @@ try {
   finishStream(); await complete();
   assert.equal(await starts(), 5);
   console.log('PASS text-only streaming handles deltas and snapshots without audio playback');
+  registered.set('libra-tts', {
+    id: 'libra-tts', family: 'libra_tts', task: 'tts', mode: 'streaming',
+    path: '/fixture/Libra-TTS', loaded: false, configured: true
+  });
+  await page.reload();
+  await page.getByRole('button', { name: /^Text to speech/ }).click();
+  await choose('libra-tts');
+  const libraVoice = page.locator('#quick-start-voice');
+  assert.deepEqual(await libraVoice.locator('option').allTextContents(),
+    ['nina', 'sofia', 'aliya', 'omar', 'jon', 'bob', 'maya', 'sam']);
+  assert.equal(await libraVoice.inputValue(), 'preset:nina');
+  assert.equal(await page.locator('input#voice').count(), 0);
+  await libraVoice.selectOption('preset:maya');
+  await page.locator('#text').fill('Hello from Libra.');
+  const libraAdvanced = page.locator('details.studio-options').filter({ has: page.locator('textarea.code') });
+  await libraAdvanced.locator('summary').click();
+  await libraAdvanced.locator('textarea').fill('{"guidance_scale":3,"temperature":0.6}');
+  const libraStreaming = page.getByRole('checkbox', { name: 'Streaming mode', exact: true });
+  assert.equal(await libraStreaming.isChecked(), false);
+  const beforeLibra = loads.length;
+  streamBehavior = 'audio';
+  await page.getByText('Streaming mode', { exact: true }).click();
+  assert.equal(await libraStreaming.isChecked(), true);
+  await page.locator('button.run').click();
+  await page.getByRole('button', { name: 'Play live', exact: true }).waitFor();
+  assert.equal(requests.at(-1).path, '/v1/tasks/stream');
+  assert.equal(requests.at(-1).body.request.voice_id, 'maya');
+  assert.equal('guidance_scale' in requests.at(-1).body.request.options, false);
+  assert.equal(requests.at(-1).body.request.options.temperature, 0.6);
+  finishStream(); await complete();
+  await page.getByText('Streaming mode', { exact: true }).click();
+  assert.equal(await libraStreaming.isChecked(), false);
+  await page.locator('button.run').click(); await complete();
+  assert.equal(requests.at(-1).path, '/v1/audio/speech');
+  assert.equal(requests.at(-1).body.voice, 'maya');
+  assert.equal('guidance_scale' in requests.at(-1).body.options, false);
+  assert.equal(requests.at(-1).body.options.temperature, 0.6);
+  assert.equal(loads.length, beforeLibra, 'preserve the server-configured Safetensors path and mode');
+  console.log('PASS Libra-TTS: built-in presets only and streaming on/off for a lazy Safetensors model');
+  uiManagement = false;
+  registered.clear();
+  registered.set('libra_tts', {
+    id: 'libra_tts', family: 'libra_tts', task: 'tts', mode: 'streaming',
+    path: '/app/models/Ekam/Libra-TTS', loaded: false, configured: true
+  });
+  await page.reload();
+  await choose('libra_tts');
+  assert.equal(await libraVoice.inputValue(), 'preset:nina');
+  assert.equal(await libraStreaming.isVisible(), true);
+  await page.locator('#text').fill('Hello from the configured model.');
+  await page.locator('button.run').click(); await complete();
+  assert.equal(requests.at(-1).body.model, 'libra_tts');
+  assert.equal(requests.at(-1).body.voice, 'nina');
+  assert.equal('guidance_scale' in requests.at(-1).body.options, false);
+  console.log('PASS Libra-TTS: custom server ID keeps the voice defaults and omits unsupported guidance');
   assert.deepEqual(errors, []);
   console.log('PASS no browser runtime errors');
 } finally {
