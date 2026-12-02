@@ -3,6 +3,7 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/modules/packed_linear_weights.h"
 #include "engine/framework/modules/transformers/causal_decoder.h"
 #include "engine/framework/modules/transformers/decoder.h"
 #include "engine/framework/modules/linear_module.h"
@@ -364,24 +365,17 @@ FishLayerWeights load_layer(
     assets::TensorStorageType storage_type) {
     FishLayerWeights w;
     w.input_norm = source.require_f32_tensor(prefix + ".attention_norm.weight", {hidden});
-    {
-        const auto q = source.require_tensor(prefix + ".attention.q_proj.weight", storage_type, {heads * head_dim, hidden});
-        const auto k = source.require_tensor(prefix + ".attention.k_proj.weight", storage_type, {kv_heads * head_dim, hidden});
-        const auto v = source.require_tensor(prefix + ".attention.v_proj.weight", storage_type, {kv_heads * head_dim, hidden});
-        if (q.type != k.type || q.type != v.type) {
-            throw std::runtime_error("Fish Audio packed QKV weights require matching storage types");
-        }
-        std::vector<std::byte> packed;
-        packed.reserve(q.bytes.size() + k.bytes.size() + v.bytes.size());
-        packed.insert(packed.end(), q.bytes.begin(), q.bytes.end());
-        packed.insert(packed.end(), k.bytes.begin(), k.bytes.end());
-        packed.insert(packed.end(), v.bytes.begin(), v.bytes.end());
-        w.qkv_proj = store.make_tensor(
-            core::TensorShape::from_dims({(heads + 2 * kv_heads) * head_dim, hidden}),
-            q.type,
-            packed.data(),
-            packed.size());
-    }
+    // QKV and gate/up are packed along the leading dimension by the shared builder, which records views of one
+    // device tensor and copies each source from the mapped file at upload time: no host-side concatenation.
+    modules::PackedLinearWeightsConfig qkv_config;
+    qkv_config.in_features = hidden;
+    qkv_config.defer_upload = true;
+    qkv_config.sources = {
+        {prefix + ".attention.q_proj.weight", std::nullopt, heads * head_dim},
+        {prefix + ".attention.k_proj.weight", std::nullopt, kv_heads * head_dim},
+        {prefix + ".attention.v_proj.weight", std::nullopt, kv_heads * head_dim},
+    };
+    w.qkv_proj = modules::PackedLinearWeightsBuilder(std::move(qkv_config)).build(store, source, storage_type).weight;
     w.o_proj = store.load_tensor(source, prefix + ".attention.wo.weight", storage_type, {hidden, heads * head_dim});
     if (qk_norm) {
         w.q_norm = source.require_f32_tensor(prefix + ".attention.q_norm.weight", {head_dim});
@@ -389,22 +383,15 @@ FishLayerWeights load_layer(
     }
     w.post_norm = source.require_f32_tensor(prefix + ".ffn_norm.weight", {hidden});
     w.down_proj = store.load_tensor(source, prefix + ".feed_forward.w2.weight", storage_type, {hidden, intermediate});
-    {
-        const auto gate = source.require_tensor(prefix + ".feed_forward.w1.weight", storage_type, {intermediate, hidden});
-        const auto up = source.require_tensor(prefix + ".feed_forward.w3.weight", storage_type, {intermediate, hidden});
-        if (gate.type != up.type) {
-            throw std::runtime_error("Fish Audio packed gate/up weights require matching storage types");
-        }
-        std::vector<std::byte> packed;
-        packed.reserve(gate.bytes.size() + up.bytes.size());
-        packed.insert(packed.end(), gate.bytes.begin(), gate.bytes.end());
-        packed.insert(packed.end(), up.bytes.begin(), up.bytes.end());
-        w.gate_up_proj = store.make_tensor(
-            core::TensorShape::from_dims({intermediate * 2, hidden}),
-            gate.type,
-            packed.data(),
-            packed.size());
-    }
+    modules::PackedLinearWeightsConfig gate_up_config;
+    gate_up_config.in_features = hidden;
+    gate_up_config.defer_upload = true;
+    gate_up_config.sources = {
+        {prefix + ".feed_forward.w1.weight", std::nullopt, intermediate},
+        {prefix + ".feed_forward.w3.weight", std::nullopt, intermediate},
+    };
+    w.gate_up_proj =
+        modules::PackedLinearWeightsBuilder(std::move(gate_up_config)).build(store, source, storage_type).weight;
     return w;
 }
 
