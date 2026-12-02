@@ -1286,13 +1286,6 @@ HttpResponse ServerState::handle_speech_live(const HttpRequest & request) {
         });
 }
 
-// The streaming response carries transcript deltas only, so it has nowhere to put
-// the detail arrays. Refusing is better than accepting the request and silently
-// returning none of what the route exists to return.
-constexpr const char * kDetailStreamUnsupported =
-    "streaming is not supported on /v1/audio/transcriptions/details; "
-    "use /v1/audio/transcriptions for a streamed transcript";
-
 HttpResponse ServerState::handle_transcription(const HttpRequest & request, bool detail) {
     std::string content_type;
     if (const auto it = request.headers.find("content-type"); it != request.headers.end()) {
@@ -1324,7 +1317,13 @@ HttpResponse ServerState::handle_transcription_json(const std::string & body_tex
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
     if (bool_field(body, "stream", false)) {
         if (detail) {
-            return error_response(400, kDetailStreamUnsupported, "invalid_request_error");
+            auto detail_request = request;
+            if (const auto * strategy = body.find("chunking_strategy")) {
+                for (const auto & [key, value] : chunking_strategy_options(*strategy)) {
+                    detail_request.options[key] = value;
+                }
+            }
+            return run_transcription_stream(model, detail_request, busy_timeout_ms, /*detail=*/true);
         }
         return run_transcription_stream(model, request, busy_timeout_ms);
     }
@@ -1351,6 +1350,8 @@ HttpResponse ServerState::handle_transcription_multipart(
     std::string prompt;
     std::optional<int> busy_timeout_ms;
     bool stream = false;
+    std::optional<std::string> detail_options;
+    std::optional<std::string> chunking_strategy;
     for (const auto & part : parts) {
         if (part.name == "file") {
             file_part = &part;
@@ -1372,6 +1373,12 @@ HttpResponse ServerState::handle_transcription_multipart(
             if (*busy_timeout_ms < 0) {
                 throw std::runtime_error("busy_timeout_ms must be >= 0 (0 means no client-side bound)");
             }
+        } else if (detail && part.name == "options") {
+            // Model request options as a JSON object, as on /v1/batches/transcriptions (detail streams only).
+            detail_options = part.data;
+        } else if (detail && part.name == "chunking_strategy") {
+            // Read on details streams only; a non-streaming /details request ignores it, as it always has.
+            chunking_strategy = part.data;
         } else if (part.name == "stream") {
             if (part.data == "true" || part.data == "True" || part.data == "1") {
                 stream = true;
@@ -1411,6 +1418,11 @@ HttpResponse ServerState::handle_transcription_multipart(
     if (!prompt.empty()) {
         fields.emplace("text", engine::io::json::Value::make_string(prompt));
     }
+    if (stream && detail && detail_options.has_value()) {
+        // Part of the request like a JSON body's options, so the configured defaults resolve a random seed (-1).
+        // A non-streaming /details request ignores the field, as it always has.
+        fields.emplace("options", detail_options_object(*detail_options));
+    }
     const auto body = engine::io::json::Value::make_object(std::move(fields));
 
     auto & model = require_model(body);
@@ -1418,10 +1430,16 @@ HttpResponse ServerState::handle_transcription_multipart(
         model.config.default_request_options,
         build_openai_transcription_request(
             body, request_base_, model.accepts_language, &file_part->data));
-    if (stream) {
-        if (detail) {
-            return error_response(400, kDetailStreamUnsupported, "invalid_request_error");
+    if (stream && detail) {
+        auto detail_request = request;
+        if (chunking_strategy.has_value()) {
+            for (const auto & [key, value] : chunking_strategy_options(*chunking_strategy)) {
+                detail_request.options[key] = value;
+            }
         }
+        return run_transcription_stream(model, detail_request, busy_timeout_ms, /*detail=*/true);
+    }
+    if (stream) {
         return run_transcription_stream(model, request, busy_timeout_ms);
     }
     return run_transcription(model, request, busy_timeout_ms, detail);
@@ -1655,7 +1673,8 @@ HttpResponse ServerState::run_transcription(
 HttpResponse ServerState::run_transcription_stream(
     LoadedModel & model,
     const engine::runtime::TaskRequest & request,
-    std::optional<int> busy_timeout_ms) {
+    std::optional<int> busy_timeout_ms,
+    bool detail) {
     if (model_run_mode(model) != engine::runtime::RunMode::Streaming) {
         throw std::runtime_error("transcription stream=true requires a model configured with mode=streaming");
     }
@@ -1665,7 +1684,8 @@ HttpResponse ServerState::run_transcription_stream(
         std::shared_lock<std::shared_mutex> metadata_lock(model.metadata_mutex);
         diarization = model.task.task == engine::runtime::VoiceTaskKind::Diarization;
     }
-    return sse_response([this, model_ptr, request, busy_timeout_ms, diarization](HttpStreamWriter & writer) {
+    return sse_response([this, model_ptr, request, busy_timeout_ms, diarization, detail](HttpStreamWriter & writer) {
+        DetailStreamEvents details(request.audio_input->sample_rate);
         const auto timed_result = run_streaming_model(
             *model_ptr,
             request,
@@ -1681,14 +1701,18 @@ HttpResponse ServerState::run_transcription_stream(
                     write_sse(writer, "{\"type\":\"transcript.text.partial\",\"text\":" +
                         json_quote(event.partial_text_snapshot->text) + "}");
                 }
-                if (!event.partial_text.has_value() || event.partial_text->text.empty()) {
-                    return;
+                if (event.partial_text.has_value() && !event.partial_text->text.empty()) {
+                    write_sse(
+                        writer,
+                        "{\"type\":\"transcript.text.delta\",\"delta\":" +
+                            json_quote(event.partial_text->text) +
+                            "}");
                 }
-                write_sse(
-                    writer,
-                    "{\"type\":\"transcript.text.delta\",\"delta\":" +
-                        json_quote(event.partial_text->text) +
-                        "}");
+                if (detail) {
+                    for (const auto & line : details.events(event)) {
+                        write_sse(writer, line);
+                    }
+                }
             },
             busy_timeout_ms);
         if (diarization) {
@@ -1699,6 +1723,14 @@ HttpResponse ServerState::run_transcription_stream(
         }
         if (!timed_result.result.text_output.has_value()) {
             throw std::runtime_error("streaming transcription result did not contain transcript text");
+        }
+        if (detail) {
+            for (const auto & line : details.final_events(
+                     timed_result.result, ttft_timing_json(require_ttft_ms(timed_result.ttft_ms)))) {
+                write_sse(writer, line);
+            }
+            write_sse_done(writer);
+            return;
         }
         write_sse(
             writer,
@@ -1846,7 +1878,7 @@ HttpResponse ServerState::run_alignment(
 // separate requests would pin the model while idling between a client's appends —
 // and wedge it outright if that client vanished. One request bounds the lock by the
 // lifetime of the connection.
-HttpResponse ServerState::handle_transcription_live(const HttpRequest & request) {
+HttpResponse ServerState::handle_transcription_live(const HttpRequest & request, bool detail) {
     if (request.body_stream == nullptr) {
         return error_response(
             400,
@@ -1950,6 +1982,19 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request)
         if (!language.empty() || !prompt.empty()) {
             task_request.text_input = engine::runtime::Transcript{prompt, language};
         }
+        if (detail) {
+            // /live/details: model request options and OpenAI's chunking_strategy, both URL-encoded JSON;
+            // before the configured defaults, which also resolve a random seed (-1).
+            if (const std::string raw = decoded_query_param(request.query, "options"); !raw.empty()) {
+                const auto option_fields = detail_options_object(raw);
+                for (const auto & [key, value] : options_from_object(&option_fields)) {
+                    task_request.options[key] = value;
+                }
+            }
+            for (const auto & [key, value] : chunking_strategy_options(decoded_query_param(request.query, "chunking_strategy"))) {
+                task_request.options[key] = value;
+            }
+        }
         task_request = apply_default_request_options(
             model.config.default_request_options, std::move(task_request));
     } catch (const std::runtime_error & ex) {
@@ -1963,8 +2008,9 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request)
 
     std::istream * pcm_input = request.body_stream;
     return sse_response(
-        [this, model_ptr, task_request, pcm_input, sample_rate, channels, sample_format, busy_timeout_ms, diarization](
+        [this, model_ptr, task_request, pcm_input, sample_rate, channels, sample_format, busy_timeout_ms, diarization, detail](
             HttpStreamWriter & writer) {
+            DetailStreamEvents details(sample_rate);
             const minitts::app::AudioStreamFormat format{sample_rate, channels};
             const auto audio = minitts::app::make_pcm_chunk_stream(*pcm_input, format, sample_format);
             const auto timed_result = run_streaming_model_from(
@@ -1982,14 +2028,18 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request)
                         write_sse(writer, "{\"type\":\"transcript.text.partial\",\"text\":" +
                             json_quote(event.partial_text_snapshot->text) + "}");
                     }
-                    if (!event.partial_text.has_value() || event.partial_text->text.empty()) {
-                        return;
+                    if (event.partial_text.has_value() && !event.partial_text->text.empty()) {
+                        write_sse(
+                            writer,
+                            "{\"type\":\"transcript.text.delta\",\"delta\":" +
+                                json_quote(event.partial_text->text) +
+                                "}");
                     }
-                    write_sse(
-                        writer,
-                        "{\"type\":\"transcript.text.delta\",\"delta\":" +
-                            json_quote(event.partial_text->text) +
-                            "}");
+                    if (detail) {
+                        for (const auto & line : details.events(event)) {
+                            write_sse(writer, line);
+                        }
+                    }
                 },
                 busy_timeout_ms);
             if (diarization) {
@@ -2000,6 +2050,14 @@ HttpResponse ServerState::handle_transcription_live(const HttpRequest & request)
             }
             if (!timed_result.result.text_output.has_value()) {
                 throw std::runtime_error("live transcription result did not contain transcript text");
+            }
+            if (detail) {
+                for (const auto & line : details.final_events(
+                         timed_result.result, ttft_timing_json(require_ttft_ms(timed_result.ttft_ms)))) {
+                    write_sse(writer, line);
+                }
+                write_sse_done(writer);
+                return;
             }
             write_sse(
                 writer,

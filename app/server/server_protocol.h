@@ -122,6 +122,38 @@ diarization_event_json(const std::vector<engine::runtime::SpeakerTurn> &turns,
                        const std::optional<double> &ttft_ms = std::nullopt);
 void write_transcript_detail_fields(std::ostringstream &out,
                                     const engine::runtime::TaskResult &result);
+// The options field of the details routes (multipart field, or query parameter on /live/details): a JSON object
+// of model request options. Throws InvalidRequestError when the text is not one.
+engine::io::json::Value detail_options_object(const std::string &text);
+// OpenAI's chunking_strategy ({"type":"server_vad","silence_duration_ms":N}) as model request options
+// (endpoint_silence_ms); throws InvalidRequestError for settings the server cannot honour or values that do not
+// read. "" gives no options.
+std::unordered_map<std::string, std::string> chunking_strategy_options(const std::string &value);
+std::unordered_map<std::string, std::string> chunking_strategy_options(const engine::io::json::Value &strategy);
+// The richer events of a /details transcription stream, next to the text deltas of the plain stream:
+// transcript.words.delta for the words a model has settled, input_audio_buffer.speech_started / speech_stopped
+// for voice activity, transcript.text.segment for closed segments, and a final transcript.text.done with the
+// fields of the non-streaming /v1/audio/transcriptions/details response.
+class DetailStreamEvents {
+public:
+  explicit DetailStreamEvents(int sample_rate) : sample_rate_(sample_rate) {}
+  std::vector<std::string> events(const engine::runtime::StreamEvent &event);
+  // The closing events: the words of the final result the stream has not sent as they are (held back or
+  // changed), then transcript.text.done.
+  std::vector<std::string> final_events(const engine::runtime::TaskResult &result, const std::string &timing);
+
+private:
+  // A transcript.words.delta that brings the client's list to the first `settled` words of model_, if it differs.
+  std::optional<std::string> words_delta(size_t settled);
+
+  int sample_rate_;
+  // The model's word list as of its latest update, and the list as the client holds it.
+  std::vector<engine::runtime::WordTimestamp> model_;
+  std::vector<engine::runtime::WordTimestamp> sent_;
+  // Whether the last word of model_ may still change (a cumulative update that did not say otherwise).
+  bool last_word_open_ = false;
+  int64_t next_segment_ = 0;
+};
 std::string
 task_result_json_with_timing(const engine::runtime::TaskResult &result,
                              const std::string &timing);
