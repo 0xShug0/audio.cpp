@@ -501,8 +501,9 @@ AUDIOCPP_API audiocpp_status audiocpp_result_artifact_meta(const audiocpp_result
 /* ------------------------------------------------------------------ */
 /* Streaming                                                           */
 /* ------------------------------------------------------------------ */
-/* Pull-based, mirroring IStreamingVoiceTaskSession. No callback crosses the
- * FFI boundary. Requires a session created with mode "streaming". */
+/* Pull-based by default, with an optional synchronous event callback
+ * (`audiocpp_stream_set_event_callback`) for push-based streaming sessions
+ * such as TTS. Requires a session created with mode "streaming". */
 
 typedef enum audiocpp_stream_input_kind {
     AUDIOCPP_STREAM_INPUT_NONE = 0,
