@@ -37,7 +37,7 @@ runtime::CapabilitySet capabilities(const VieNeuTTSAssets & assets) {
     runtime::CapabilitySet out;
     if (assets.config.variant == VieNeuTTSVariant::Base) {
         out.supported_tasks = {
-            {runtime::VoiceTaskKind::Tts, {runtime::RunMode::Offline}},
+            {runtime::VoiceTaskKind::Tts, {runtime::RunMode::Offline, runtime::RunMode::Streaming}},
         };
         out.supports_speaker_reference = true;
     }
@@ -104,7 +104,7 @@ public:
     runtime::CapabilitySet advertised_capabilities() const override {
         runtime::CapabilitySet out;
         out.supported_tasks = {
-            {runtime::VoiceTaskKind::Tts, {runtime::RunMode::Offline}},
+            {runtime::VoiceTaskKind::Tts, {runtime::RunMode::Offline, runtime::RunMode::Streaming}},
             {runtime::VoiceTaskKind::VoiceDesign, {runtime::RunMode::Offline}},
         };
         out.supports_speaker_reference = true;
@@ -203,8 +203,8 @@ runtime::SessionOptions map_legacy_session_options(const runtime::SessionOptions
 std::unique_ptr<runtime::IVoiceTaskSession> VieNeuTTSLoadedModel::create_task_session(
     const runtime::TaskSpec & task,
     const runtime::SessionOptions & options) const {
-    if (task.mode != runtime::RunMode::Offline) {
-        throw std::runtime_error("VieNeu-TTS TTS only supports offline sessions");
+    if (task.mode != runtime::RunMode::Offline && task.mode != runtime::RunMode::Streaming) {
+        throw std::runtime_error("VieNeu-TTS TTS supports offline and streaming sessions");
     }
     if (assets_->config.variant == VieNeuTTSVariant::Base && task.task != runtime::VoiceTaskKind::Tts) {
         throw std::runtime_error("VieNeu-TTS base TTS model only supports the Tts task");

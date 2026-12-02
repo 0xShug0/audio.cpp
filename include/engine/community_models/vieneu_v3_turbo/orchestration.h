@@ -71,6 +71,31 @@ int64_t pause_pad_samples(
     int64_t sample_rate,
     double pause_seconds);
 
+/// Frame-incremental equivalent of `pause_pad_samples` for streaming mode.
+/// Tracks tail silence of the previous chunk and leading silence across
+/// consecutive decoded frames of the next chunk, emitting only the shortfall
+/// right before the first non-silent frame (with zero buffering delay).
+class StreamingPauseTracker {
+public:
+    StreamingPauseTracker(
+        const std::vector<float> & previous_tail,
+        int64_t sample_rate,
+        double pause_seconds);
+
+    /// Returns zero-pad sample count (mono sample frames) to emit immediately
+    /// before `frame_mono`. Returns 0 once the seam pause has been settled or
+    /// while the current frame is still all-silent.
+    int64_t pad_before_frame(const std::vector<float> & frame_mono);
+    bool settled() const noexcept { return settled_; }
+
+private:
+    int64_t sample_rate_ = 0;
+    int64_t wanted_ = 0;
+    int64_t tail_silence_ = 0;
+    int64_t lead_silence_ = 0;
+    bool settled_ = true;
+};
+
 /// Energy bursts in `samples` — one Vietnamese syllable is one burst.
 int64_t count_speech_bursts(const std::vector<float> & samples, int64_t sample_rate);
 

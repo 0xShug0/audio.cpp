@@ -316,6 +316,39 @@ int64_t pause_pad_samples(
     return std::max<int64_t>(0, wanted - (tail + lead));
 }
 
+StreamingPauseTracker::StreamingPauseTracker(
+    const std::vector<float> & previous_tail,
+    int64_t sample_rate,
+    double pause_seconds)
+    : sample_rate_(sample_rate),
+      wanted_(static_cast<int64_t>(pause_seconds * static_cast<double>(sample_rate))) {
+    int64_t lead_previous = 0;
+    edge_silence(previous_tail, sample_rate_, lead_previous, tail_silence_);
+    if (lead_previous == static_cast<int64_t>(previous_tail.size())) {
+        tail_silence_ = static_cast<int64_t>(previous_tail.size());
+    }
+    settled_ = (tail_silence_ >= wanted_);
+}
+
+int64_t StreamingPauseTracker::pad_before_frame(const std::vector<float> & frame_mono) {
+    if (settled_ || frame_mono.empty()) {
+        return 0;
+    }
+    int64_t frame_lead = 0;
+    int64_t frame_tail = 0;
+    edge_silence(frame_mono, sample_rate_, frame_lead, frame_tail);
+    if (frame_lead == static_cast<int64_t>(frame_mono.size())) {
+        lead_silence_ += frame_lead;
+        if (tail_silence_ + lead_silence_ >= wanted_) {
+            settled_ = true;
+        }
+        return 0;
+    }
+    const int64_t pad = std::max<int64_t>(0, wanted_ - (tail_silence_ + lead_silence_ + frame_lead));
+    settled_ = true;
+    return pad;
+}
+
 int64_t count_speech_bursts(const std::vector<float> & samples, int64_t sample_rate) {
     const int64_t hop = std::max<int64_t>(sample_rate * kHopMs / 1000, 1);
     const auto env = envelope(samples, hop);
