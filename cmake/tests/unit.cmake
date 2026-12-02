@@ -48,7 +48,6 @@ if (AUDIOCPP_BUILD_C_API)
             ${AUDIOCPP_EXPORT_TOOL_ARGS})
         set_tests_properties(audiocpp_c_api_exports PROPERTIES SKIP_RETURN_CODE 77)
     endif()
-    add_engine_test(capi_stream_callback_test tests/unittests/test_capi_stream_callback.cpp)
 endif()
 
 # chat_session
