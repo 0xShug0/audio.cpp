@@ -200,6 +200,14 @@ if (earshot_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     )
 endif()
 
+# earshot2_vad
+if (earshot2_vad IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_executable(earshot2_vad_probe tests/earshot2_vad/probe.cpp)
+    target_link_libraries(earshot2_vad_probe PRIVATE engine_runtime ggml)
+    add_engine_test(earshot2_vad_test tests/earshot2_vad/earshot2_vad_test.cpp)
+    target_compile_definitions(earshot2_vad_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
 # echo_tts
 if (echo_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(echo_tts_dit_parity tests/echo_tts/echo_tts_dit_parity.cpp)

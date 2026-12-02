@@ -5,6 +5,9 @@ streaming voice activity detector by pyke.io (MIT OR Apache-2.0). It scores
 16 ms frames of 16 kHz audio with a 40 KB network: a mel front end, three
 depthwise-separable convolutions and two int16 minGRU layers.
 
+A port of Earshot 2.0.0, a different and faster network, is available as
+[`earshot2_vad`](earshot2_vad.md).
+
 The weights ship in the repository, so there is nothing to download. The port is
 plain C++ and does not use a ggml graph or a GPU. It runs on the CPU whatever
 backend the session asks for, with the widest kernel set the CPU supports:

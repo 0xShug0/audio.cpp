@@ -901,6 +901,23 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(src/community_models/earshot_vad/runtime.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
+# Earshot 2 VAD: plain C++ port of Earshot 2.0.0 with bundled weights (assets/framework/models/earshot2_vad).
+audiocpp_add_model(earshot2_vad
+    SOURCES
+        src/community_models/earshot2_vad/runtime.cpp
+        src/community_models/earshot2_vad/session.cpp
+    INCLUDES
+        engine/community_models/earshot2_vad/session.h
+    LOADERS
+        engine::community_models::earshot2_vad::make_earshot2_vad_loader
+    ALIASES
+        earshot2
+)
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # No fused multiply-add: the float front end must round like the Rust reference's scalar code.
+    set_source_files_properties(src/community_models/earshot2_vad/runtime.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 audiocpp_add_model(smart_turn
     SOURCES
         src/models/smart_turn/runtime.cpp
