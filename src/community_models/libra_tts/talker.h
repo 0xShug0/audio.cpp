@@ -1,8 +1,11 @@
 #pragma once
 
-#include "engine/framework/codecs/qwen3_audio_tokenizer_runtime.h"
+#include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/core/execution_context.h"
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/modules/transformers/decoder.h"
+
+#include <functional>
 
 namespace engine::community_models::libra_tts {
 
@@ -39,7 +42,8 @@ public:
            assets::TensorStorageType, core::AttentionPreference);
     ~Talker();
 
-    codecs::Qwen3SpeechCodes generate(const Prompt &, int64_t frames, uint32_t seed, const Sampling &);
+    using FrameSink = std::function<void(const std::vector<int32_t> &)>;
+    void generate(const Prompt &, int64_t frames, uint32_t seed, const Sampling &, const FrameSink &);
 
 private:
     class Impl;

@@ -140,15 +140,13 @@ public:
         prepare_auxiliary();
     }
 
-    codecs::Qwen3SpeechCodes generate(const Prompt & prompt, int64_t frames, uint32_t seed, const Sampling & sampling) {
+    void generate(const Prompt & prompt, int64_t frames, uint32_t seed, const Sampling & sampling,
+                  const FrameSink & sink) {
         const auto steps = static_cast<int64_t>(prompt.text.size());
         const int64_t capacity = ((steps + frames + 255) / 256) * 256;
         auto prefill = talker_->prefill_embeddings_into_decode_cache(embed_prompt(prompt), steps, capacity);
         auto hidden = std::move(prefill.hidden);
         auto logits = std::move(prefill.logits);
-        codecs::Qwen3SpeechCodes generated;
-        generated.code_groups = config_.groups;
-        generated.codes.reserve(frames * config_.groups);
         std::vector<bool> seen(config_.vocabulary, false);
         std::vector<float> scratch;
         std::vector<int32_t> codes(config_.groups);
@@ -180,8 +178,7 @@ public:
                     state = predictor_->decode_embedding(core::read_tensor_f32(projected_[group - 1].tensor)).hidden;
                 }
             }
-            generated.codes.insert(generated.codes.end(), codes.begin(), codes.end());
-            ++generated.frames;
+            sink(codes);
             if (f + 1 < frames) {
                 ggml_backend_tensor_set(frame_ids_.tensor, codes.data(), 0, codes.size() * sizeof(codes[0]));
                 auxiliary_.compute();
@@ -190,7 +187,6 @@ public:
                 logits = std::move(result.logits);
             }
         }
-        return generated;
     }
 
 private:
@@ -392,8 +388,9 @@ Talker::Talker(core::ExecutionContext & execution, const assets::TensorSource & 
 
 Talker::~Talker() = default;
 
-codecs::Qwen3SpeechCodes Talker::generate(const Prompt & prompt, int64_t frames, uint32_t seed, const Sampling & sampling) {
-    return impl_->generate(prompt, frames, seed, sampling);
+void Talker::generate(const Prompt & prompt, int64_t frames, uint32_t seed, const Sampling & sampling,
+                      const FrameSink & sink) {
+    impl_->generate(prompt, frames, seed, sampling, sink);
 }
 
 }  // namespace engine::community_models::libra_tts

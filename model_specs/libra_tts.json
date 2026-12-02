@@ -9,7 +9,8 @@
     "tts"
   ],
   "modes": [
-    "offline"
+    "offline",
+    "streaming"
   ],
   "languages": [
     "en",
@@ -38,11 +39,29 @@
   },
   "runtime": {
     "tags": [
-      "gguf"
+      "gguf",
+      "stream"
     ]
   },
   "options": {
     "request": [
+      {
+        "name": "stream_chunk_policy",
+        "type": "enum",
+        "description": "Grow starts with one codec frame and doubles up to stream_frames_per_event. Fixed uses stream_frames_per_event from the start.",
+        "required": false,
+        "default": "grow",
+        "values": ["grow", "fixed"]
+      },
+      {
+        "name": "stream_frames_per_event",
+        "type": "int",
+        "description": "Codec frames per fixed event or maximum frames per growing event. One frame is 80 ms of audio.",
+        "required": false,
+        "default": 12,
+        "min": 1,
+        "max": 48
+      },
       {
         "name": "language",
         "type": "string",
@@ -250,7 +269,8 @@
   ],
   "ui": {
     "tags": [
-      "TTS"
+      "TTS",
+      "Stream"
     ],
     "docs": [
       "docs/community_models/libra_tts.md"

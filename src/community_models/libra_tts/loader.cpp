@@ -8,6 +8,8 @@
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
+#include "engine/framework/runtime/streaming_audio.h"
+#include "engine/framework/runtime/streaming_tts_session.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
 #include "engine/framework/tokenizers/tekken_pre_tokenizer.h"
@@ -25,6 +27,11 @@ namespace engine::community_models::libra_tts {
 namespace {
 
 using io::json::Value;
+
+constexpr int64_t kOfflineCodecFrames = 48;
+constexpr int64_t kDefaultStreamingFrames = 12;
+constexpr int kSampleRate = codecs::Qwen3SpeechTokenizerDecoderRuntime::kSampleRate;
+constexpr size_t kUtterancePauseSamples = kSampleRate * 3 / 10;
 
 struct Language {
     int32_t id = 0;
@@ -267,11 +274,12 @@ std::string selected_style(const ModelAssets & m, const runtime::TaskRequest & r
     return style;
 }
 
-class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
+class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession,
+                      public runtime::StreamingTtsSessionBase {
 public:
-    Session(const runtime::SessionOptions & options, std::shared_ptr<const ModelAssets> model,
+    Session(runtime::RunMode mode, const runtime::SessionOptions & options, std::shared_ptr<const ModelAssets> model,
             std::shared_ptr<const model_spec::ModelContract> contract)
-        : RuntimeSessionBase(options), model_(std::move(model)), contract_(std::move(contract)) {
+        : RuntimeSessionBase(options), mode_(mode), model_(std::move(model)), contract_(std::move(contract)) {
         runtime::validate_spec_backed_session_options(options, *contract_, "libra_tts", "Libra-TTS");
         const auto weight = assets::parse_tensor_storage_type(
             runtime::find_option(options.options, {"libra_tts.weight_type", "weight_type"}).value_or("native"));
@@ -286,7 +294,7 @@ public:
 
     std::string family() const override { return "libra_tts"; }
     runtime::VoiceTaskKind task_kind() const override { return runtime::VoiceTaskKind::Tts; }
-    runtime::RunMode run_mode() const override { return runtime::RunMode::Offline; }
+    runtime::RunMode run_mode() const override { return mode_; }
 
     void prepare(const runtime::SessionPreparationRequest & request) override {
         voice_ = request.voice;
@@ -294,6 +302,71 @@ public:
     }
 
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
+        if (mode_ != runtime::RunMode::Offline) {
+            throw runtime::InvalidRequestError("Libra-TTS run requires an offline session");
+        }
+        return synthesize(request, false);
+    }
+
+private:
+    runtime::TaskResult generate_stream(const runtime::TaskRequest & request) override {
+        return synthesize(request, true);
+    }
+
+    void reset_stream_state() override {
+        stream_audio_.reset();
+        decoder_->reset_stream();
+    }
+
+    runtime::AudioBuffer generate_audio(
+        const Prompt & prompt, int64_t frames, uint32_t seed, const Sampling & sampling,
+        const runtime::StreamingAudioConfig & config, const runtime::StreamEventCallback & sink,
+        bool gap_pending) {
+        runtime::StreamEventCallback publish;
+        if (sink) {
+            publish = [&sink, gap_pending](const runtime::StreamEvent & event) mutable {
+                if (gap_pending) {
+                    runtime::StreamEvent gap;
+                    gap.audio_output = runtime::AudioBuffer{kSampleRate, 1, std::vector<float>(kUtterancePauseSamples)};
+                    sink(gap);
+                    gap_pending = false;
+                }
+                sink(event);
+            };
+        }
+        stream_audio_.begin(config,
+            [this, capacity = static_cast<int64_t>(config.frames_per_chunk)](
+                const runtime::StreamingAudioWindow<int32_t> & window) {
+                const auto count = static_cast<int64_t>(window.new_frames);
+                auto padded = count;
+                // Only pad the flushed tail. Padded frames must never become
+                // history for a later window in this utterance.
+                if (window.final) {
+                    padded = 1;
+                    while (padded < count) padded *= 2;
+                    padded = std::min(padded, capacity);
+                }
+                codecs::Qwen3SpeechCodes input{
+                    {window.data, window.data + window.new_frames * window.frame_width},
+                    padded, static_cast<int64_t>(window.frame_width)};
+                input.codes.resize(padded * input.code_groups);
+                auto audio = decoder_->decode_stream_chunk(input, 0, capacity);
+                audio.samples.resize(count * codecs::Qwen3SpeechTokenizerDecoderRuntime::kSamplesPerFrame);
+                return audio;
+            }, std::move(publish), {}, [this] { decoder_->reset_stream(); });
+        try {
+            talker_->generate(prompt, frames, seed, sampling,
+                [this](const std::vector<int32_t> & frame) { stream_audio_.push(frame); });
+            auto audio = stream_audio_.finish();
+            if (audio.samples.empty()) throw std::runtime_error("Libra-TTS generated no codec frames");
+            return audio;
+        } catch (...) {
+            reset_stream_state();
+            throw;
+        }
+    }
+
+    runtime::TaskResult synthesize(const runtime::TaskRequest & request, bool streaming) {
         require_prepared("Libra-TTS run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Libra-TTS");
         if (!request.text_input || io::trim_ascii_whitespace(request.text_input->text).empty())
@@ -343,12 +416,27 @@ public:
             throw runtime::InvalidRequestError("Libra-TTS sampling options are out of range");
         }
 
+        runtime::StreamingAudioConfig codec_chunks;
+        codec_chunks.frame_width = static_cast<size_t>(m.talker.groups);
+        codec_chunks.frames_per_chunk = kOfflineCodecFrames;
+        codec_chunks.policy = runtime::StreamingAudioChunkPolicy::Fixed;
+        if (streaming) {
+            const auto stream_frames = integer("stream_frames_per_event", kDefaultStreamingFrames);
+            if (stream_frames < 1 || stream_frames > kOfflineCodecFrames) {
+                throw runtime::InvalidRequestError("Libra-TTS stream_frames_per_event must be between 1 and 48");
+            }
+            codec_chunks.frames_per_chunk = static_cast<size_t>(stream_frames);
+            codec_chunks.policy = runtime::parse_streaming_audio_chunk_policy(
+                runtime::find_option(request.options, {"stream_chunk_policy"}).value_or("grow"));
+        }
+
         const auto chunk_size = text::parse_text_chunk_size_override(request.options);
         const auto mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::TagAware);
         const auto budget = chunk_size.value_or(detect ? 120 :
             std::clamp<int64_t>(static_cast<int64_t>(m.languages.at(language).characters_per_second * 20), 20, 300));
         const auto chunks = text::split_text_chunks(normalize_nfc(request.text_input->text), budget, mode);
-        runtime::AudioBuffer audio{24000, 1, {}};
+        runtime::AudioBuffer audio{kSampleRate, 1, {}};
+        const runtime::StreamEventCallback sink = streaming ? stream_event_sink() : runtime::StreamEventCallback{};
         size_t index = 0;
         for (const auto & text : chunks) {
             const auto chars = unicode_cpts_from_utf8(text);
@@ -358,29 +446,11 @@ public:
             const auto estimate = chars.size() / static_cast<double>(lang.characters_per_second) * m.frame_rate;
             const auto frames = static_cast<int64_t>(std::min<double>(max_frames, estimate * 2.5 + 75));
             const uint32_t chunk_seed = (static_cast<uint32_t>(seed) * 1000003u + 7919u * index++) & 0x7fffffffu;
-            const auto codes = talker_->generate(build_prompt(m, text, lg, speaker->second, style_tokens),
-                frames, chunk_seed, sampling);
-            if (codes.frames == 0) throw std::runtime_error("Libra-TTS generated no codec frames");
-            decoder_->reset_stream();
-            if (!audio.samples.empty()) audio.samples.insert(audio.samples.end(), 7200, 0.0F);
-            // Match Libra's bounded stateful decode, including the causal history
-            // of every convolution and the codec transformer.
-            constexpr int64_t block = 48;
-            for (int64_t offset = 0; offset < codes.frames; offset += block) {
-                const auto count = std::min(block, codes.frames - offset);
-                const auto begin = codes.codes.begin() + offset * codes.code_groups;
-                const auto end = begin + count * codes.code_groups;
-                // Bucket tail shapes to bound the number of cached codec graphs.
-                // Padding is causal and its output is discarded before resetting.
-                int64_t padded = 1;
-                while (padded < count) padded *= 2;
-                padded = std::min(padded, block);
-                codecs::Qwen3SpeechCodes input{{begin, end}, padded, codes.code_groups};
-                input.codes.resize(padded * codes.code_groups);
-                auto decoded = decoder_->decode_stream_chunk(input, 0, block);
-                const auto samples = count * codecs::Qwen3SpeechTokenizerDecoderRuntime::kSamplesPerFrame;
-                audio.samples.insert(audio.samples.end(), decoded.samples.begin(), decoded.samples.begin() + samples);
-            }
+            const bool needs_gap = !audio.samples.empty();
+            auto utterance = generate_audio(build_prompt(m, text, lg, speaker->second, style_tokens),
+                frames, chunk_seed, sampling, codec_chunks, sink, needs_gap);
+            if (needs_gap) audio.samples.insert(audio.samples.end(), kUtterancePauseSamples, 0.0F);
+            runtime::append_audio_buffer(audio, utterance);
         }
         if (audio.samples.empty()) throw runtime::InvalidRequestError("Libra-TTS requires nonempty text");
         runtime::TaskResult result;
@@ -388,12 +458,13 @@ public:
         return result;
     }
 
-private:
+    runtime::RunMode mode_;
     std::shared_ptr<const ModelAssets> model_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::optional<runtime::VoiceCondition> voice_;
     std::unique_ptr<Talker> talker_;
     std::unique_ptr<codecs::Qwen3SpeechTokenizerDecoderRuntime> decoder_;
+    runtime::StreamingAudioController<int32_t> stream_audio_;
 };
 
 }  // namespace
@@ -404,9 +475,11 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_libra_tts_loader() {
     config.aliases = {"libra-tts"};
     config.load_assets = load_assets;
     config.create_session = [](const auto & task, const auto & options, auto assets, auto contract) {
-        if (task.task != runtime::VoiceTaskKind::Tts || task.mode != runtime::RunMode::Offline)
-            throw runtime::InvalidRequestError("Libra-TTS supports offline TTS");
-        return std::make_unique<Session>(options, std::move(assets), std::move(contract));
+        if (task.task != runtime::VoiceTaskKind::Tts ||
+            (task.mode != runtime::RunMode::Offline && task.mode != runtime::RunMode::Streaming)) {
+            throw runtime::InvalidRequestError("Libra-TTS supports offline and streaming TTS");
+        }
+        return std::make_unique<Session>(task.mode, options, std::move(assets), std::move(contract));
     };
     return runtime::make_spec_backed_voice_loader(std::move(config));
 }
