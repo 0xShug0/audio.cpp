@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/community_models/earshot_vad/common.h"
 #include "engine/framework/runtime/session.h"
 
 #include <array>
@@ -13,15 +14,12 @@
 
 namespace engine::community_models::earshot_vad {
 
-// Native port of Earshot (https://github.com/pykeio/earshot, MIT OR Apache-2.0).
-inline constexpr int kSampleRate = 16000;
-inline constexpr int64_t kFrameSize = 256;  // 16 ms
-inline constexpr int64_t kContextFrames = 3;
+// Native port of Earshot 1.2.2 (https://github.com/pykeio/earshot, MIT OR Apache-2.0).
 inline constexpr int64_t kWindowSize = kFrameSize * kContextFrames;
 inline constexpr int64_t kFftSize = 1024;
 inline constexpr int64_t kBins = kFftSize / 2 + 1;
-inline constexpr int64_t kMels = 40;
 inline constexpr const char * kWeightFile = "earshot_vad.safetensors";
+inline constexpr EarshotFamily kFamily{"earshot_vad", "Earshot VAD", kWeightFile};
 
 struct EarshotWeights {
     std::array<float, kMels> norm_weight{};
@@ -54,42 +52,16 @@ struct EarshotWeights {
     int32_t mel_bins = 0;  // one past the last power bin any mel band reads
 };
 
-struct EarshotAssetPaths {
-    std::filesystem::path model_root;
-    std::filesystem::path checkpoint_path;
-};
-
-EarshotAssetPaths resolve_earshot_assets(const std::filesystem::path & model_path);
+inline EarshotAssetPaths resolve_earshot_assets(const std::filesystem::path & model_path) {
+    return resolve_earshot_assets(kFamily, model_path);
+}
 std::shared_ptr<const EarshotWeights> load_earshot_weights_cached(const std::filesystem::path & checkpoint_path);
 
-/** Segmenter settings in 16 ms frames. Defaults match upstream SegmenterOptions. */
-struct EarshotSegmenterConfig {
-    float threshold = 0.6f;          // attack threshold
-    float neg_threshold = 0.5f;      // decay threshold
-    float smoothing_factor = 0.4f;   // EMA factor on raw scores, [0, 1)
-    int preroll_frames = 5;
-    int min_duration_frames = 6;
-    int start_delay_frames = 2;
-    int end_delay_frames = 4;
-    // Upstream drops a segment still open at the end of the audio; keep it by default.
-    bool keep_trailing_segment = true;
-};
-
-EarshotSegmenterConfig earshot_config_from_options(
+inline EarshotSegmenterConfig earshot_config_from_options(
     const std::unordered_map<std::string, std::string> & options,
-    const EarshotSegmenterConfig * fallback = nullptr);
-
-/** Kernel set for the detector. Auto picks the widest one this build and CPU support. */
-enum class EarshotIsa { Auto, Baseline, Avx2, Avx512 };
-
-/**
- * Resolve Auto to the widest supported kernel set. An explicit set this build
- * or CPU cannot run throws.
- */
-EarshotIsa resolve_earshot_isa(EarshotIsa requested);
-
-/** "auto", "baseline", "avx2" or "avx512". */
-const char * earshot_isa_name(EarshotIsa isa);
+    const EarshotSegmenterConfig * fallback = nullptr) {
+    return earshot_config_from_options(kFamily, options, fallback);
+}
 
 /**
  * Name of the kernel table that runs for `isa`: "baseline", "avx2" or "avx512".
@@ -97,12 +69,9 @@ const char * earshot_isa_name(EarshotIsa isa);
  */
 const char * earshot_kernel_name(EarshotIsa isa);
 
-/**
- * Parse earshot_vad.exec_plan, e.g.
- * {"detector": {"impl": "native", "backend": "cpu", "params": {"isa": "avx2"}}},
- * and return the resolved kernel set.
- */
-EarshotIsa earshot_isa_from_options(const std::unordered_map<std::string, std::string> & options);
+inline EarshotIsa earshot_isa_from_options(const std::unordered_map<std::string, std::string> & options) {
+    return earshot_isa_from_options(kFamily, options);
+}
 
 /** Streaming per-frame detector; mirrors upstream earshot::Detector. */
 class EarshotDetector {
@@ -136,12 +105,6 @@ std::vector<float> score_earshot_frames(
     int64_t sample_count,
     int threads,
     EarshotIsa isa = EarshotIsa::Auto);
-
-struct EarshotFrameSegment {
-    int64_t start_frame = 0;
-    int64_t end_frame = 0;
-    float confidence = 0.0f;
-};
 
 /** Port of upstream segments.rs, fed one raw frame score at a time. */
 class EarshotSegmenter {

@@ -3,8 +3,8 @@
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/runtime/registry.h"
-#include "engine/community_models/earshot2_vad/runtime.h"
-#include "engine/community_models/earshot2_vad/session.h"
+#include "engine/community_models/earshot_vad/earshot2.h"
+#include "engine/community_models/earshot_vad/session.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,7 +24,7 @@
 
 namespace {
 
-namespace ev = engine::community_models::earshot2_vad;
+namespace ev = engine::community_models::earshot_vad::v2;
 namespace rt = engine::runtime;
 
 std::filesystem::path repo_path(const std::string & relative) {
@@ -375,7 +375,7 @@ void test_loader_detection() {
     require(registry.load(by_alias)->metadata().family == "earshot2_vad", "earshot2 alias");
     // The Earshot 1.2.2 weights belong to the earshot_vad family, linked or not: without
     // a family hint this loader claims only its own weight file.
-    const auto loader = ev::make_earshot2_vad_loader();
+    const auto loader = engine::community_models::earshot_vad::make_earshot2_vad_loader();
     rt::ModelLoadRequest other;
     other.model_path = repo_path("assets/framework/models/earshot_vad");
     require(std::filesystem::exists(other.model_path / "earshot_vad.safetensors"), "Earshot 1.2.2 weights are missing");

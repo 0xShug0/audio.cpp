@@ -198,10 +198,7 @@ if (earshot_vad IN_LIST AUDIOCPP_LINKED_MODELS)
         ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
         ENGINE_TEST_ASSET_ROOT="${ENGINE_UNITTEST_ASSET_ROOT}"
     )
-endif()
-
-# earshot2_vad
-if (earshot2_vad IN_LIST AUDIOCPP_LINKED_MODELS)
+    # earshot2_vad is built with earshot_vad
     add_executable(earshot2_vad_probe tests/earshot2_vad/probe.cpp)
     target_link_libraries(earshot2_vad_probe PRIVATE engine_runtime ggml)
     add_engine_test(earshot2_vad_test tests/earshot2_vad/earshot2_vad_test.cpp)

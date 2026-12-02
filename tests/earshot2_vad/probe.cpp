@@ -12,7 +12,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
-#include "engine/community_models/earshot2_vad/runtime.h"
+#include "engine/community_models/earshot_vad/earshot2.h"
 
 #include <algorithm>
 #include <chrono>
@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-namespace ev = engine::community_models::earshot2_vad;
+namespace ev = engine::community_models::earshot_vad::v2;
 
 int main(int argc, char ** argv) {
     if (argc < 3) {
