@@ -166,6 +166,7 @@ void print_help() {
         << "  --device-name <name>             select backend device by ggml name (e.g. CUDA0) or unique description substring\n"
         << "  --list-devices                   list available backend devices and exit; add --json\n"
         << "                                   for PCI ids and free/total memory as JSON\n"
+        << "  --threads <n>                    GGML and OpenMP threads; default 4, matching the CLI\n"
         << "  --busy-timeout-ms <ms>           fail a request with 503 when the model has been\n"
         << "                                   busy this long; default 300000, 0 disables\n"
         << "  --max-loaded-models <n>          keep at most n models resident in memory, unloading\n"

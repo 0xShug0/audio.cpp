@@ -1421,6 +1421,18 @@ int main() {
         test_model_cli_overrides();
         test_model_cli_noop_and_errors();
         {
+            require(minitts::server::ServerConfig{}.threads == 4, "server threads default matches CLI");
+            const auto root = make_temp_root();
+            const auto omitted = write_config(root, "default-threads.json",
+                R"({"ui_management":true,"models":[]})");
+            require(minitts::server::load_server_config(omitted).threads == 4,
+                "omitted JSON threads keeps default 4");
+            const auto explicit_one = write_config(root, "explicit-threads.json",
+                R"({"threads":1,"ui_management":true,"models":[]})");
+            require(minitts::server::load_server_config(explicit_one).threads == 1,
+                "explicit thread count is preserved");
+        }
+        {
             const auto root = make_temp_root();
             const auto path = write_config(root, "implementation.json", R"({"backend":"hip","backend_impl":"gfx1151_v1","ui_management":true,"models":[]})");
             const auto config = minitts::server::load_server_config(path);

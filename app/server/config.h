@@ -90,7 +90,7 @@ struct ServerConfig {
     // Optional name-based device selection (--device-name / "device_name") resolved
     // into (backend, device) before server startup.
     std::optional<std::string> device_name;
-    int threads = 1;
+    int threads = 4;
     bool lazy_load = false;
     bool log_request_body = false;
     uint64_t max_request_body_bytes = kDefaultMaxRequestBodyBytes;

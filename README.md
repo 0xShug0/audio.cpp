@@ -859,7 +859,7 @@ cat > server.json <<'JSON'
   "port": 8080,
   "backend": "cuda",
   "device": 0,
-  "threads": 1,
+  "threads": 4,
   "lazy_load": true,
   "models": [
     {

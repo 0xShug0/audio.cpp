@@ -210,6 +210,9 @@ HTTPS listener; that is a separate frontend extension.
 
 ## Config
 
+`threads` defaults to `4`, matching the CLI, and applies to GGML and OpenMP.
+Set `--threads` or the JSON `threads` field to override it.
+
 For ready-to-edit configs with explained paths, voice-library setup, and complete
 requests, see [server examples](../../examples/server/README.md). They cover
 Qwen3-TTS, BreezeTTS, Kokoro, PocketTTS, YuE2, MiniMax Music3, and Parakeet ASR.
@@ -610,7 +613,7 @@ See [streaming_example.json](streaming_example.json):
   "port": 8080,
   "backend": "cuda",
   "device": 0,
-  "threads": 1,
+  "threads": 4,
   "lazy_load": true,
   "models": [
     {
