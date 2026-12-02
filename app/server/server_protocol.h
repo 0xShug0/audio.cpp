@@ -75,6 +75,7 @@ std::string query_param(const std::string &query, const std::string &key);
 std::string decoded_query_param(const std::string &query,
                                 const std::string &key);
 const char *backend_name(engine::core::BackendType type);
+HttpResponse openapi_response();
 HttpResponse ui_service_worker_retirement_response();
 std::string
 options_json(const std::unordered_map<std::string, std::string> &options);

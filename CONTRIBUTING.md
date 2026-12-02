@@ -78,6 +78,14 @@ Do not commit checkpoints, generated tensor dumps, WAV/video outputs, build dire
 
 End-to-end cases should cover distinct execution paths. Different settings are worth additional cases when they trigger different paths or a specific boundary condition. For regression measurements, identify the exact baseline commit, package, precision, backend and request settings; do not silently change the baseline between comparisons.
 
+### Server API documentation
+
+For HTTP API changes, update [`app/server/server_contract.json`](app/server/server_contract.json)
+and run `python tools/docs/generate_server_api.py`. Include the generated `api.md`
+in the same PR. Keep transport details out of model specs.
+See the [server contract workflow](app/server/README.md#api-contract-and-generated-reference)
+for dependencies and validation commands.
+
 ## Before Adding a Model
 
 Please check the supported model table in [README.md](README.md), the community model docs, and open PRs/issues before starting a new model port. Many requests are better handled by extending an existing family with a new variant, route, GGUF package, backend fix, or UI surface.

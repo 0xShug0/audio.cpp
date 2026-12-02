@@ -1,0 +1,25 @@
+name: Server API contract
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'app/server/**'
+      - 'app/cli/request.cpp'
+      - 'tests/server/test_openapi.py'
+      - 'tools/docs/**'
+      - '.github/workflows/server-api-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r tools/docs/requirements.txt
+      - run: python tests/server/test_openapi.py -v

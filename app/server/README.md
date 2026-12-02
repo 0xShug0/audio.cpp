@@ -833,6 +833,40 @@ The WebUI's browser-saved voice library is separate from this server directory;
 adding a recording in the browser does not itself create a named WAV in
 `voice_dir`.
 
+## API contract and generated reference
+
+[`server_contract.json`](server_contract.json) is the editable OpenAPI 3.1 description of the
+server HTTP API. The generated [API reference](api.md) includes request fields,
+responses, examples and streaming event formats. `GET /openapi.json` returns the
+source JSON embedded in the running binary, even without `--ui`.
+Use `/health` for build identity and `/v1/models?include_params=true` for the
+selected models' declared request options.
+
+When adding or changing an endpoint, update its JSON definition and descriptions,
+then regenerate the checked-in Markdown reference:
+
+```bash
+python -m pip install -r tools/docs/requirements.txt
+python tools/docs/generate_server_api.py
+python tests/server/test_openapi.py
+```
+
+`python tools/docs/generate_server_api.py --check` fails when `api.md` needs
+regeneration. The focused contract CI also validates OpenAPI,
+route coverage, request fields and examples. For real HTTP checks in the ordinary
+server, run:
+
+```bash
+python tests/server/test_openapi.py --server build/debug/bin/audiocpp_server
+```
+
+The HTTP check uses a lazy metadata-only registration and needs no model weights;
+server logs are saved under `build/logs/server-api-contract/http/`. The document
+is maintained documentation, not runtime request validation. Model specs keep
+model options and capabilities; HTTP formats stay here. Optional frontend modules
+and build-dependent management routes are identified in the contract. Normal C++
+builds do not require the documentation dependencies.
+
 ## Endpoints
 
 Choose the endpoint by the result and transport you need. Not every model
@@ -840,6 +874,7 @@ supports every task, mode, or optional output.
 
 | Need | Endpoint | Input / response |
 |---|---|---|
+| Discover the HTTP API | [`GET /openapi.json`](api.md#get-openapijson) | Bundled OpenAPI JSON, available without loading models or enabling the UI. |
 | Check readiness / configured IDs | <a id="get-health"></a>[`GET /health`](api.md#get-health), <a id="get-v1models"></a>[`GET /v1/models`](api.md#get-v1models) | JSON metadata, including the build version and git commit; a registered model may still be unloaded. |
 | Generate speech | <a id="post-v1audiospeech"></a>[`POST /v1/audio/speech`](api.md#post-v1audiospeech) | JSON text and voice controls; WAV by default, or streaming audio/SSE when supported. |
 | Transcribe a recording | <a id="post-v1audiotranscriptions"></a>[`POST /v1/audio/transcriptions`](api.md#post-v1audiotranscriptions) | Server-local WAV path or file upload; text/timing, optionally transcript SSE. |
