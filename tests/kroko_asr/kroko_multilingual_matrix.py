@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+import wave
 from pathlib import Path
 
 import psutil
@@ -158,8 +159,11 @@ def main() -> None:
         actual_words = normalized_words(actual)
         reference_words = normalized_words(reference["text"])
         timing = re.search(r"kroko_asr\.session_ms ([0-9.]+)", log)
+        # Word spans count samples of the input file, at its own rate.
+        with wave.open(str(audio), "rb") as source:
+            input_rate = float(source.getframerate())
         actual_starts = [
-            item["start_sample"] / 16000.0 for item in words
+            item["start_sample"] / input_rate for item in words
         ]
         reference_starts = reference_word_starts(
             reference["tokens"], reference["timestamps_seconds"]
