@@ -56,6 +56,17 @@ void test_english_ordinals_of_scales() {
         "English fractions whose denominator ends on a scale word");
 }
 
+void test_english_four_digit_years() {
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers(
+            "May 5, 1905. June 1, 1850. July 4, 1776. March 3, 1900. April 2, 2005. August 9, 2100. 1219/1/1."),
+        std::string(
+            "May fifth nineteen oh five. June first eighteen fifty. July fourth seventeen seventy six. "
+            "March third nineteen hundred. April second two thousand five. August ninth twenty one hundred. "
+            "the first of january twelve nineteen."),
+        "English four-digit years in dates");
+}
+
 void test_english_index_tts_style() {
     engine::text::EnglishTextNormalizationOptions options;
     options.expand_common_contractions = true;
@@ -86,6 +97,7 @@ int main() {
         test_english_numbers();
         test_english_grouped_digits_and_large_numbers();
         test_english_ordinals_of_scales();
+        test_english_four_digit_years();
         test_english_index_tts_style();
         test_japanese_katakana();
         std::cout << "text_normalization_test passed\n";

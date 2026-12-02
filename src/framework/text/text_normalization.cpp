@@ -108,22 +108,23 @@ std::string english_cardinal_from_digits(std::string_view digits) {
     return english_cardinal(value);
 }
 
+// Four-digit years in pairs, like wetext's date grammar: 1850 -> "eighteen
+// fifty", 1905 -> "nineteen oh five", 1900 -> "nineteen hundred". The first
+// ten years of a millennium keep "thousand" (2000 -> "two thousand",
+// 2005 -> "two thousand five").
 std::string english_year(int value) {
-    if (value >= 1900 && value <= 1999) {
-        const int rest = value - 1900;
-        return rest == 0 ? "nineteen hundred" : "nineteen " + english_cardinal_under_1000(rest);
+    if (value < 1000 || value > 9999 || value % 1000 < 10) {
+        return english_cardinal(value);
     }
-    if (value >= 2000 && value <= 2099) {
-        const int rest = value - 2000;
-        if (rest == 0) {
-            return "two thousand";
-        }
-        if (rest < 10) {
-            return "two thousand " + english_cardinal_under_1000(rest);
-        }
-        return "twenty " + english_cardinal_under_1000(rest);
+    const int century = value / 100;
+    const int rest = value % 100;
+    if (rest == 0) {
+        return english_cardinal_under_1000(century) + " hundred";
     }
-    return english_cardinal(value);
+    if (rest < 10) {
+        return english_cardinal_under_1000(century) + " oh " + english_cardinal_under_1000(rest);
+    }
+    return english_cardinal_under_1000(century) + " " + english_cardinal_under_1000(rest);
 }
 
 std::string english_ordinal(int64_t value) {
