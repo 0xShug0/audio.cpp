@@ -71,31 +71,6 @@ std::set<std::string> input_namespaces(const engine::assets::TensorSourceInput &
     return {std::string()};
 }
 
-void apply_libra_precision(
-    const std::vector<engine::assets::TensorSourceInput> & inputs,
-    engine::assets::TensorStorageType type,
-    engine::assets::GgufConversionOptions & options) {
-    using engine::assets::TensorStorageType;
-    // The packed codec already uses F32 for the head and F16 for the body.
-    // User-supplied overrides take precedence over these package defaults.
-    options.type_overrides.push_back({"codec/*", TensorStorageType::Native});
-    if (type != TensorStorageType::Q8_0) return;
-    // Libra calls its matrices .W, .U and .V, outside the generic .weight
-    // heuristic. Preserve lookup tables and quantize the linear projections.
-    for (const auto & input : inputs) {
-        if (!input_namespaces(input).count("model")) continue;
-        const auto source = engine::assets::open_tensor_source(input.path);
-        for (const auto & tensor : source->tensors()) {
-            const auto name = input.tensor_prefix.empty() ? tensor.name : input.tensor_prefix + "/" + tensor.name;
-            const auto suffix = name.rfind('.');
-            if (tensor.shape.size() != 2 || tensor.shape.back() % 32 != 0 || suffix == std::string::npos ||
-                name.compare(0, 6, "model/") != 0 || name == "model/codec_emb.W") continue;
-            const auto ending = std::string_view(name).substr(suffix);
-            if (ending == ".W" || ending == ".U" || ending == ".V") options.type_overrides.push_back({name, type});
-        }
-    }
-}
-
 bool excluded_sidecar(const std::filesystem::path & path, const std::filesystem::path & output) {
     const std::string extension = lower_ascii(path.extension().string());
     return extension == ".safetensors" || extension == ".gguf" || extension == ".bin" || extension == ".pt" ||
@@ -287,8 +262,6 @@ std::optional<std::string> infer_family_from_config(const json::Value & config) 
         return "higgs_audio_stt";
     if (model_type == "cohere_asr")
         return "hviske_asr";
-    if (model_type == "libra-tts")
-        return "libra_tts";
     if (model_type == "qwen3_tts")
         return "qwen3_tts";
     return std::nullopt;
@@ -806,9 +779,6 @@ int main(int argc, char ** argv) {
             }
             conversion_options.weight_adapter = std::make_shared<engine::assets::WeightAdapter>(std::move(adapter));
             conversion_options.weight_adapter_merge_mode = adapter_mode;
-        }
-        if (embedded_model_spec && embedded_model_spec->family == "libra_tts") {
-            apply_libra_precision(inputs, storage_type, conversion_options);
         }
         engine::assets::convert_tensor_sources_to_gguf(inputs, output, storage_type, overwrite, embed_sidecars,
                                                        resolved_sidecar_root, sidecars, embedded_model_spec,

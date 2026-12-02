@@ -95,7 +95,8 @@ void require_downloaded(const std::filesystem::path & path) {
 std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & path) {
     auto m = std::make_shared<ModelAssets>();
     m->resources = model_spec::load_resource_bundle_for_family(path, "libra_tts");
-    const auto config = m->resources.parse_json("config");
+    const auto & resources = m->resources;
+    const auto config = resources.parse_json("config");
     if (config.require("model_type").as_string() != "libra-tts") {
         throw std::runtime_error("Libra-TTS requires a Libra config.json");
     }
@@ -157,21 +158,21 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     if (const auto * paces = config.find("paces")) {
         for (const auto & [name, phrase] : paces->as_object()) m->paces.emplace(name, phrase.as_string());
     }
-    if (m->resources.has_file("zh_rare_tokens")) {
-        const auto rare = m->resources.parse_json("zh_rare_tokens");
+    if (resources.has_file("zh_rare_tokens")) {
+        const auto rare = resources.parse_json("zh_rare_tokens");
         for (const auto & id : rare.require("ids").as_array()) m->chinese_rare.insert(token_id(id));
     }
-    const auto & tokenizer = m->resources.require_file("tokenizer");
+    const auto & tokenizer = resources.require_file("tokenizer");
     require_downloaded(tokenizer);
     for (const auto & name : {"model.safetensors", "codec.safetensors"}) {
-        const auto file = m->resources.model_root() / name;
+        const auto file = resources.model_root() / name;
         if (std::filesystem::is_regular_file(file)) require_downloaded(file);
     }
     tokenizers::LlamaBpeTokenizerSpec tokenizer_spec{{}, {}, {}, tokenizer, tokenizers::LlamaBpePreTokenizer::Tekken};
     tokenizer_spec.pre_tokenize = tokenizers::split_tekken;
     m->tokenizer = tokenizers::load_llama_bpe_tokenizer(tokenizer_spec);
-    m->weights = m->resources.open_tensor_source("model_weights", {true});
-    m->codec = bind_codec(m->resources.open_tensor_source("codec_weights", {true}), config.require("codec"));
+    m->weights = resources.open_tensor_source("model_weights", {true});
+    m->codec = bind_codec(resources.open_tensor_source("codec_weights", {true}), config.require("codec"));
     if (m->codec.config.num_quantizers != m->talker.groups || m->codec.config.codebook_size != m->talker.codebook_size) {
         throw std::runtime_error("Libra-TTS model and codec codebooks differ");
     }
@@ -433,7 +434,7 @@ private:
         const auto chunk_size = text::parse_text_chunk_size_override(request.options);
         const auto mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::TagAware);
         const auto budget = chunk_size.value_or(detect ? 120 :
-            std::clamp<int64_t>(static_cast<int64_t>(m.languages.at(language).characters_per_second * 20), 20, 300));
+            static_cast<int64_t>(std::clamp(m.languages.at(language).characters_per_second * 20, 20.0F, 300.0F)));
         const auto chunks = text::split_text_chunks(normalize_nfc(request.text_input->text), budget, mode);
         runtime::AudioBuffer audio{kSampleRate, 1, {}};
         const runtime::StreamEventCallback sink = streaming ? stream_event_sink() : runtime::StreamEventCallback{};

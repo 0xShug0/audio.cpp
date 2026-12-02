@@ -494,8 +494,8 @@
     return left.localeCompare(right, 'en', { sensitivity: 'base', numeric: true });
   }
 
-  // A configured Libra-TTS id can point to Safetensors even when the same id
-  // names a GGUF in the catalog. Keep the server's path and mode in that case.
+  // Prefer a configured Libra-TTS entry so its explicit path and run mode
+  // are available in Studio even when the id also appears in the catalog.
   function configuredCatalogEntries(outsideCatalog = false, registered = loadedModels) {
     const models = outsideCatalog
       ? registered.filter((model) => model.configured &&

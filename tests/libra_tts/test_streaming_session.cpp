@@ -124,6 +124,16 @@ int main(int argc, char ** argv) {
             "fixed stream did not flush each short utterance exactly once");
         require(fixed.audio.samples == baseline, "streaming with the offline block size changed the waveform");
 
+        auto alternate_request = fixed_request;
+        alternate_request.text_input = runtime::Transcript{"La biblioteca abre a las nueve.", "es"};
+        alternate_request.options["voice_id"] = "sofia";
+        alternate_request.options["style"] = "warm";
+        alternate_request.options["pace"] = "slow";
+        alternate_request.options["stream_frames_per_event"] = "4";
+        const auto alternate = stream(*streaming, alternate_request);
+        require(alternate.event_sizes == std::vector<size_t>{4 * kFrameSamples, 4 * kFrameSamples, kFrameSamples},
+            "fixed stream did not emit two complete blocks and a partial tail");
+
         struct Cancelled {};
         streaming->set_stream_event_sink([](const runtime::StreamEvent &) { throw Cancelled{}; });
         bool cancelled = false;
@@ -135,7 +145,7 @@ int main(int argc, char ** argv) {
         require(cancelled, "stream did not propagate sink cancellation");
         const auto repeated = stream(*streaming, request);
         require(repeated.event_sizes == growing.event_sizes && repeated.audio.samples == growing.audio.samples,
-            "reusing a cancelled streaming session changed the waveform");
+            "reusing the session after a different request and cancellation changed the waveform");
         return 0;
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';

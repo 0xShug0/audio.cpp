@@ -2432,7 +2432,7 @@ audiocpp_add_model(libra_tts
     SOURCES
         src/community_models/libra_tts/codec.cpp
         src/community_models/libra_tts/talker.cpp
-        src/community_models/libra_tts/loader.cpp
+        src/community_models/libra_tts/session.cpp
     INCLUDES
         engine/community_models/libra_tts/loader.h
     LOADERS

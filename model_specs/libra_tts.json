@@ -290,6 +290,7 @@
     }
   ],
   "ui": {
+    "recommended_package": "libra_tts_bf16_safetensors",
     "builtin_voices": ["nina", "sofia", "aliya", "omar", "jon", "bob", "maya", "sam"],
     "default_voice": "nina",
     "tags": [

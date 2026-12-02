@@ -274,13 +274,13 @@ try {
   await libraFormats.locator('button.resident').waitFor({ state: 'detached' });
   console.log('PASS Libra-TTS: Models downloads BF16 Safetensors and Studio offers it as the sole package');
 
-  registered.set('libra-tts', {
-    id: 'libra-tts', family: 'libra_tts', task: 'tts', mode: 'streaming',
-    path: '/fixture/Libra-TTS', loaded: false, configured: true
+  registered.set('libra-tts-safetensors', {
+    id: 'libra-tts-safetensors', family: 'libra_tts', task: 'tts', mode: 'streaming',
+    path: '/custom/Libra-TTS', loaded: false, configured: true
   });
   await page.reload();
   await page.getByRole('button', { name: /^Text to speech/ }).click();
-  await choose('libra-tts');
+  await choose('libra-tts-safetensors');
   const libraVoice = page.locator('#quick-start-voice');
   assert.deepEqual(await libraVoice.locator('option').allTextContents(),
     ['nina', 'sofia', 'aliya', 'omar', 'jon', 'bob', 'maya', 'sam']);
@@ -300,6 +300,8 @@ try {
   await page.locator('button.run').click();
   await page.getByRole('button', { name: 'Play live', exact: true }).waitFor();
   assert.equal(requests.at(-1).path, '/v1/tasks/stream');
+  assert.equal(requests.at(-1).body.model, 'libra-tts-safetensors');
+  assert.equal(requests.at(-1).body.stream_format, 'sse');
   assert.equal(requests.at(-1).body.request.voice_id, 'maya');
   assert.equal('guidance_scale' in requests.at(-1).body.request.options, false);
   assert.equal(requests.at(-1).body.request.options.temperature, 0.6);

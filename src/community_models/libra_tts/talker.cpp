@@ -84,12 +84,14 @@ int32_t sample(const std::vector<float> & scores, int64_t k, float temperature,
         threshold = *kth;
     }
     const auto hash = mix(seed * 0x9E3779B1u + frame * 0x85EBCA77u + group * 0xC2B2AE3Du);
+    const float upper_uniform = std::nextafter(1.0F, 0.0F);
     float maximum = -std::numeric_limits<float>::infinity();
     int32_t result = -1;
     for (size_t i = 0; i < scores.size(); ++i) {
         if (!std::isfinite(scores[i]) || scores[i] < threshold) continue;
         const auto h = mix(mix(hash ^ (static_cast<uint32_t>(i) * 0x27D4EB2Fu)) + 0x6A09E667u);
-        const float u = (static_cast<float>(h >> 8) + 0.5F) / 16777216.0F;
+        // Keep both endpoints open after conversion to float.
+        const float u = std::min((static_cast<float>(h >> 8) + 0.5F) / 16777216.0F, upper_uniform);
         const float score = scores[i] / temperature - std::log(-std::log(u));
         if (score > maximum) {
             maximum = score;

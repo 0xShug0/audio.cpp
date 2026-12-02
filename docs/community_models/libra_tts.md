@@ -23,15 +23,12 @@ In the WebUI at `http://127.0.0.1:8080`, open **Models**, find Libra-TTS, and do
 
 ## Convert to GGUF
 
-Use the downloaded checkpoint directory or set `checkpoint` to an existing upstream checkout. It must contain `config.json`, `tokenizer.json`, `model.safetensors`, and `codec.safetensors`. The optional `frontend/zh_rare_tokens.json` enables Chinese rare-token splitting. For a Git LFS checkout, fetch the file contents before converting.
+The converter requires Python 3.9 or newer and `audiocpp_gguf`. Use the downloaded checkpoint directory or point `--checkpoint` at a local upstream checkout at revision `a29b9e64155bffd08966f180502ca412cb358c92`. It must contain `config.json`, `tokenizer.json`, `model.safetensors`, and `codec.safetensors`. The optional `frontend/zh_rare_tokens.json` enables Chinese rare-token splitting. For a Git LFS checkout, fetch the file contents before converting.
 
 ```bash
-checkpoint=models/Libra-TTS
-mkdir -p models/Libra-TTS-GGUF
 for precision in q8_0 f16 bf16; do
-  build/libra/bin/audiocpp_gguf --family libra_tts --root "$checkpoint" \
-    --input "model=$checkpoint/model.safetensors" \
-    --input "codec=$checkpoint/codec.safetensors" \
+  python3 tools/gguf/libra_tts_convert.py --checkpoint models/Libra-TTS \
+    --converter build/libra/bin/audiocpp_gguf \
     --type "$precision" --output "models/Libra-TTS-GGUF/libra-tts-$precision.gguf"
 done
 ```
@@ -80,7 +77,11 @@ All three GGUFs produced 24 kHz mono audio on that input. The BF16 WAV matched t
 
 A single BF16 session ran a three-request Spanish batch with `voice_id=sofia`, `style=warm`, `pace=slow`, `text_chunk_size=45` and seed 123. Repeating the first multi-chunk request after a different request produced byte-identical 13-second WAVs. The in-process server handler also returned HTTP 200 and a WAV for `POST /v1/audio/speech` with a preset voice and style.
 
-The Q8_0 streaming regression test exercises a two-utterance request, growing and fixed chunks, a partial tail, inter-utterance silence, and reuse after an interrupted event sink. On the CPU above, the growing stream emitted nine events and delivered its first audio in 295–337 ms across two runs. Concatenated events matched the final result exactly. Relative RMS error against offline audio was about `2.1e-7` with growing chunks, and fixed 48-frame chunks matched offline audio exactly. In-process server checks also covered speech SSE, raw PCM, and the WebUI’s task SSE route.
+The Q8_0 streaming regression test exercises growing chunks, full fixed-size blocks, a partial tail, inter-utterance silence, and reuse after an interrupted event sink. On an AMD Ryzen 9 9950X3D under WSL with eight CPU threads, the growing stream emitted nine events and delivered its first audio in 230 ms. Concatenated events matched the final result exactly. Relative RMS error against offline audio was `1.72e-7`, and fixed 48-frame chunks matched offline audio exactly.
+
+On the same CPU, a single Q8_0 session generated 390.58 seconds of 24 kHz mono audio from the 6,026-character text in the `voxtral_tts_longform` case. The run used the default framework chunker with `voice_id=nina`, `language=en`, and seed 42. Synthesis took 227.13 seconds (RTF 0.582) with 2,951 MiB peak RSS. Repeating the same seed-0 short request before and after the long request produced byte-identical WAVs. [Shared long-form test cases](../../tools/audiocpp_cli/audiocpp_cli_longform_tts_clone_cases.json)
+
+The live server resolved the installed `libra_tts_bf16_safetensors` package and returned speech WAV, speech SSE, raw PCM, and task SSE with the pinned checkpoint on the CPU backend.
 
 With the locally converted Q8_0 GGUF in the default path above, configure, build, and run the streaming test from the repository root.
 
