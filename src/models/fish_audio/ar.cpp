@@ -14,7 +14,6 @@
 
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
 #include "hip_fast_sampler.h"
-#include <ggml-cuda.h>
 #endif
 
 #include "engine/framework/core/constant_tensor_cache.h"
@@ -1584,7 +1583,7 @@ private:
                     static_cast<int32_t>(config.num_codebooks),
                     static_cast<int32_t *>(position_->data),
                     mask_->data,
-                    ggml_backend_cuda_get_stream(runtime_->backend()));
+                    core::backend_cuda_stream(runtime_->backend()));
             } else
 #endif
             {
@@ -1687,18 +1686,18 @@ private:
                 static_cast<int32_t>(config.num_codebooks),
                 static_cast<int32_t *>(position_->data),
                 mask_->data,
-                ggml_backend_cuda_get_stream(runtime_->backend()));
+                core::backend_cuda_stream(runtime_->backend()));
             profile.fast_mask_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             timing_start = Clock::now();
             detail::hip_fast_sampler_gather_embedding(
                 hip_sampler_,
                 code,
                 static_cast<float *>(input_->data),
-                ggml_backend_cuda_get_stream(runtime_->backend()));
+                core::backend_cuda_stream(runtime_->backend()));
             profile.fast_input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             // Graph, top-k and the result copy queued on one stream; one wait.
             timing_start = Clock::now();
-            void * stream = ggml_backend_cuda_get_stream(runtime_->backend());
+            void * stream = core::backend_cuda_stream(runtime_->backend());
             const ggml_status status = ggml_backend_graph_compute_async(runtime_->backend(), graph_);
             if (status != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error("Fish Audio fast AR graph compute failed");
