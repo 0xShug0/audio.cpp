@@ -13,15 +13,49 @@ cmake --build build/libra --target audiocpp_cli audiocpp_gguf audiocpp_server au
 
 ## Use the WebUI
 
-Install the pinned Safetensors checkpoint with the command-line model manager, then start the server with its local path. Run these commands from the repository root.
+Studio and the model managers offer Q8_0 (default), F16, and BF16. [Published GGUF files](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Libra-TTS-GGUF)
+
+Start Studio with model management enabled, then choose Libra-TTS and install a precision from the Models page. Run this command from the repository root.
 
 ```bash
-build/libra/bin/audiocpp_model_manager install libra_tts_bf16_safetensors --models-root models
-build/libra/bin/audiocpp_server --ui --backend cpu --family libra_tts --task tts \
-  --model models/Libra-TTS
+build/libra/bin/audiocpp_server --ui --ui-management --backend cpu --port 8080
 ```
 
-Open Studio at `http://127.0.0.1:8080` and choose a built-in voice. You can also point the server at a locally converted GGUF.
+To install Q8_0 from the command line and open Studio with that model configured at startup, run the following commands.
+
+```bash
+build/libra/bin/audiocpp_model_manager install libra_tts_q8_0 --models-root models
+build/libra/bin/audiocpp_server --ui --backend cpu --family libra_tts --task tts \
+  --model models/Libra-TTS-GGUF/libra-tts-q8_0.gguf --port 8080
+```
+
+Open Studio at `http://127.0.0.1:8080` and choose a built-in voice.
+
+## Configure a Safetensors checkpoint
+
+To use the upstream Safetensors checkpoint in Studio, download `config.json`, `tokenizer.json`, `model.safetensors`, and `codec.safetensors` into the same directory. Keep the optional `frontend/` assets there for English pronunciation hints and Chinese rare-token splitting. [Upstream checkpoint used for validation](https://huggingface.co/Ekam/Libra-TTS/tree/a29b9e64155bffd08966f180502ca412cb358c92)
+
+Save the following as `server.json` and set `path` to that directory. The separate model ID lets Studio list the configured checkpoint alongside the downloadable Libra-TTS GGUF variants when UI management is enabled.
+
+```json
+{
+  "backend": "cpu",
+  "port": 8080,
+  "models": [
+    {
+      "id": "libra-tts-safetensors",
+      "family": "libra_tts",
+      "path": "/absolute/path/to/Libra-TTS",
+      "task": "tts",
+      "mode": "offline"
+    }
+  ]
+}
+```
+
+```bash
+build/libra/bin/audiocpp_server --config server.json --ui
+```
 
 ## Convert to GGUF
 
@@ -46,8 +80,6 @@ build/libra/bin/audiocpp_cli --family libra_tts --task tts --backend cpu \
   --voice-id nina --language en --request-option style=calm \
   --request-option pace=slow --seed 0 --out libra.wav --metrics
 ```
-
-You can also point `--model` directly at the upstream checkpoint directory.
 
 Voices are `nina` (default), `sofia`, `aliya`, `omar`, `jon`, `bob`, `maya`, and `sam`. Language defaults to `auto`, which detects the script per text chunk and uses English for Latin-script text. Pass an explicit language code for other Latin-script languages.
 
@@ -87,7 +119,7 @@ On the same CPU, a single Q8_0 session generated 390.58 seconds of 24 kHz mono a
 
 The live server returned speech WAV, speech SSE, raw PCM, and task SSE with the pinned Safetensors checkpoint on the CPU backend.
 
-With the locally converted Q8_0 GGUF in the default path above, configure, build, and run the streaming test from the repository root.
+The published `libra_tts_q8_0` package passed the same streaming regression on CPU after installation with the native model manager. With either the published or a locally converted Q8_0 GGUF at the default path above, run the regression from the repository root.
 
 ```bash
 cmake -S . -B build/libra -DENGINE_BUILD_MODEL_TESTS=ON

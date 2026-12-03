@@ -222,29 +222,48 @@
     ],
     "load": []
   },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
   "packages": [
     {
-      "id": "libra_tts_bf16_safetensors",
-      "display_name": "Libra-TTS BF16 Safetensors",
+      "id": "libra_tts_q8_0",
+      "display_name": "Libra-TTS Q8_0 GGUF",
       "default": true,
-      "format": "safetensors",
-      "precision": "bf16",
-      "target_directory": "Libra-TTS",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Libra-TTS-GGUF",
       "files": [
-        "config.json",
-        "tokenizer.json",
-        "model.safetensors",
-        "codec.safetensors",
-        "frontend/en_lexicon.tsv",
-        "frontend/en_acronyms.txt",
-        "frontend/zh_rare_tokens.json"
+        "Libra-TTS-GGUF/libra-tts-q8_0.gguf"
       ],
-      "download": {
-        "kind": "huggingface_snapshot",
-        "repo": "Ekam/Libra-TTS",
-        "revision": "a29b9e64155bffd08966f180502ca412cb358c92",
-        "gated": false
-      }
+      "strip_prefix": "Libra-TTS-GGUF"
+    },
+    {
+      "id": "libra_tts_f16",
+      "display_name": "Libra-TTS F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Libra-TTS-GGUF",
+      "files": [
+        "Libra-TTS-GGUF/libra-tts-f16.gguf"
+      ],
+      "strip_prefix": "Libra-TTS-GGUF"
+    },
+    {
+      "id": "libra_tts_bf16",
+      "display_name": "Libra-TTS BF16 GGUF",
+      "format": "gguf",
+      "precision": "bf16",
+      "target_directory": "Libra-TTS-GGUF",
+      "files": [
+        "Libra-TTS-GGUF/libra-tts-bf16.gguf"
+      ],
+      "strip_prefix": "Libra-TTS-GGUF"
     }
   ],
   "dependencies": [],
@@ -296,7 +315,7 @@
     }
   ],
   "ui": {
-    "recommended_package": "libra_tts_bf16_safetensors",
+    "recommended_package": "libra_tts_q8_0",
     "builtin_voices": ["nina", "sofia", "aliya", "omar", "jon", "bob", "maya", "sam"],
     "default_voice": "nina",
     "tags": [
