@@ -347,9 +347,10 @@ if (nemo_conformer_ctc IN_LIST AUDIOCPP_LINKED_MODELS)
     target_compile_definitions(nemo_conformer_ctc_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
-# Streaming frame scheduling and frontend state (Nemotron Diarization)
+# Streaming frame scheduling, frontend state and the embedding artifact (Nemotron Diarization)
 if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemotron_3_diar_streaming_test tests/nemotron_3_diar/streaming_schedule_test.cpp)
+    add_engine_test(nemotron_3_diar_embedding_artifact_test tests/nemotron_3_diar/embedding_artifact_test.cpp)
 endif()
 
 # Speaker tagging and word-event assembly (Nemotron ASR)

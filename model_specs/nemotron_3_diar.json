@@ -54,6 +54,13 @@
         "description": "Attach the raw 10 ms speaker-activity timeline as the speaker_probabilities.safetensors artifact (F32 [frames, speakers] plus streaming-geometry metadata), the input for nemotron_asr speaker tagging.",
         "required": false,
         "default": false
+      },
+      {
+        "name": "return_speaker_embeddings",
+        "type": "bool",
+        "description": "Attach the per-encoder-frame speaker vectors as speaker_embeddings.safetensors (F32 [frames, embedding_dim] plus the encoder hop and streaming geometry in __metadata__). Offline mode; ignored in streaming mode.",
+        "required": false,
+        "default": false
       }
     ],
     "session": [
