@@ -3142,6 +3142,18 @@ audiocpp_add_model(fireredtts3
         engine::models::fireredtts3::make_fireredtts3_loader
 )
 
+audiocpp_add_model(qwen_audio_jev
+    SOURCES
+        src/models/qwen_audio_jev/assets.cpp
+        src/models/qwen_audio_jev/audio_encoder.cpp
+        src/models/qwen_audio_jev/pipeline.cpp
+        src/models/qwen_audio_jev/session.cpp
+    INCLUDES
+        engine/models/qwen_audio_jev/session.h
+    LOADERS
+        engine::models::qwen_audio_jev::make_qwen_audio_jev_loader
+)
+
 audiocpp_add_model(firered_audio
     SOURCES
         src/models/firered_audio/assets.cpp

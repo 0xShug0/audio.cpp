@@ -11,6 +11,16 @@ if (neutts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(fsq_codec_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+# qwen_audio_jev
+if (qwen_audio_jev IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(qwen_audio_jev_reference tests/qwen_audio_jev/reference.cpp)
+    target_sources(qwen_audio_jev_reference PRIVATE app/cli/args.cpp)
+    target_include_directories(qwen_audio_jev_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_engine_test_target(qwen_audio_jev_session_lifecycle tests/qwen_audio_jev/session_lifecycle.cpp)
+    target_sources(qwen_audio_jev_session_lifecycle PRIVATE app/cli/args.cpp)
+    target_include_directories(qwen_audio_jev_session_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
 # talkinghead
 if (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(talkinghead_components tests/talkinghead/components.cpp)
