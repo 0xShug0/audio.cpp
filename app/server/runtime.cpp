@@ -2548,6 +2548,10 @@ std::string ServerState::get_allowed_origin(const HttpRequest & request) const {
     return cors_policy_.match(request);
 }
 
+bool ServerState::cors_enabled() const noexcept {
+    return cors_policy_.enabled();
+}
+
 void ServerState::LoadedModel::unload() {
     offline = nullptr;
     streaming = nullptr;

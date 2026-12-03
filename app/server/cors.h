@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace minitts::server {
@@ -180,5 +181,73 @@ private:
     bool allow_all_ = false;
     std::unordered_set<std::string> allowed_origins_;
 };
+
+// Ensures `Origin` is present in the HTTP `Vary` response header while
+// preserving any existing `Vary` values (case-insensitive header lookup and
+// token deduplication per RFC 9110 §12.5.5).
+inline void append_vary_origin(std::unordered_map<std::string, std::string> & headers) {
+    auto ascii_iequals = [](std::string_view a, std::string_view b) noexcept {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < a.size(); ++i) {
+            unsigned char ca = static_cast<unsigned char>(a[i]);
+            unsigned char cb = static_cast<unsigned char>(b[i]);
+            if (ca >= 'A' && ca <= 'Z') {
+                ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+            }
+            if (cb >= 'A' && cb <= 'Z') {
+                cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+            }
+            if (ca != cb) {
+                return false;
+            }
+        }
+        return true;
+    };
+    auto trim = [](std::string_view value) noexcept {
+        while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+            value.remove_prefix(1);
+        }
+        while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
+            value.remove_suffix(1);
+        }
+        return value;
+    };
+
+    auto vary_it = headers.end();
+    for (auto it = headers.begin(); it != headers.end(); ++it) {
+        if (ascii_iequals(it->first, "Vary")) {
+            vary_it = it;
+            break;
+        }
+    }
+    if (vary_it == headers.end()) {
+        headers.emplace("Vary", "Origin");
+        return;
+    }
+
+    const std::string_view existing = trim(vary_it->second);
+    if (existing.empty()) {
+        vary_it->second = "Origin";
+        return;
+    }
+
+    size_t start = 0;
+    while (start <= existing.size()) {
+        const size_t comma = existing.find(',', start);
+        const size_t end = comma == std::string_view::npos ? existing.size() : comma;
+        const std::string_view token = trim(existing.substr(start, end - start));
+        if (token == "*" || ascii_iequals(token, "Origin")) {
+            return;
+        }
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+
+    vary_it->second = std::string(existing) + ", Origin";
+}
 
 }  // namespace minitts::server

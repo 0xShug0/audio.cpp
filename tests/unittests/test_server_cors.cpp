@@ -138,7 +138,8 @@ void test_server_state_cors_handling() {
                 "error response lost Access-Control-Allow-Origin");
     }
 
-    // Disallowed origin gets no CORS headers and OPTIONS returns 404 (ui_enabled=false)
+    // Disallowed origin gets Vary: Origin (so caches do not reuse across origins),
+    // no Access-Control-Allow-Origin, and OPTIONS returns 404 (ui_enabled=false).
     {
         minitts::server::HttpRequest req;
         req.method = "GET";
@@ -148,8 +149,9 @@ void test_server_state_cors_handling() {
         require(res.status == 200, "GET /health failed for non-CORS origin");
         require(res.headers.find("Access-Control-Allow-Origin") == res.headers.end(),
                 "disallowed origin unexpectedly received Access-Control-Allow-Origin");
-        require(res.headers.find("Vary") == res.headers.end(),
-                "disallowed origin unexpectedly received Vary");
+        const auto vary = res.headers.find("Vary");
+        require(vary != res.headers.end() && vary->second == "Origin",
+                "disallowed origin response missing Vary: Origin");
     }
     {
         minitts::server::HttpRequest req;
@@ -160,17 +162,103 @@ void test_server_state_cors_handling() {
         require(res.status == 404, "OPTIONS preflight should be rejected for disallowed origin");
         require(res.headers.find("Access-Control-Allow-Origin") == res.headers.end(),
                 "rejected preflight unexpectedly set Access-Control-Allow-Origin");
+        const auto vary = res.headers.find("Vary");
+        require(vary != res.headers.end() && vary->second == "Origin",
+                "rejected preflight missing Vary: Origin");
     }
 
-    // Missing Origin header gets no CORS headers
-    {
+    // Missing Origin header gets Vary: Origin (prevents shared caches from serving
+    // a headerless response to a later allowed Origin) and no Access-Control-Allow-Origin.
+    for (const std::string & path : {std::string("/health"), std::string("/v1/models")}) {
         minitts::server::HttpRequest req;
         req.method = "GET";
-        req.path = "/health";
+        req.path = path;
         const auto res = state.handle(req);
-        require(res.status == 200, "GET /health without origin failed");
+        require(res.status == 200, "GET " + path + " without origin failed");
         require(res.headers.find("Access-Control-Allow-Origin") == res.headers.end(),
                 "request without Origin unexpectedly received Access-Control-Allow-Origin");
+        const auto vary = res.headers.find("Vary");
+        require(vary != res.headers.end() && vary->second == "Origin",
+                "request without Origin missing Vary: Origin on " + path);
+    }
+
+    // Wildcard CORS also sends Vary: Origin even when Origin is absent.
+    {
+        minitts::server::ServerConfig wildcard_config;
+        wildcard_config.backend = engine::core::BackendType::Cpu;
+        wildcard_config.ui_enabled = false;
+        wildcard_config.cors_origins = "*";
+        minitts::server::ServerState wildcard_state(wildcard_config, std::filesystem::current_path());
+
+        minitts::server::HttpRequest no_origin_req;
+        no_origin_req.method = "GET";
+        no_origin_req.path = "/v1/models";
+        const auto res = wildcard_state.handle(no_origin_req);
+        require(res.status == 200, "wildcard GET /v1/models without origin failed");
+        require(res.headers.find("Access-Control-Allow-Origin") == res.headers.end(),
+                "wildcard request without Origin unexpectedly set Access-Control-Allow-Origin");
+        const auto vary = res.headers.find("Vary");
+        require(vary != res.headers.end() && vary->second == "Origin",
+                "wildcard request without Origin missing Vary: Origin");
+    }
+
+    // Disabled CORS omits both Access-Control-Allow-Origin and Vary.
+    {
+        minitts::server::ServerConfig disabled_config;
+        disabled_config.backend = engine::core::BackendType::Cpu;
+        disabled_config.ui_enabled = false;
+        disabled_config.cors_origins = "";
+        minitts::server::ServerState disabled_state(disabled_config, std::filesystem::current_path());
+
+        minitts::server::HttpRequest req;
+        req.method = "GET";
+        req.path = "/v1/models";
+        req.headers["origin"] = "http://localhost:3000";
+        const auto res = disabled_state.handle(req);
+        require(res.status == 200, "disabled CORS GET /v1/models failed");
+        require(res.headers.find("Access-Control-Allow-Origin") == res.headers.end(),
+                "disabled CORS unexpectedly set Access-Control-Allow-Origin");
+        require(res.headers.find("Vary") == res.headers.end(),
+                "disabled CORS unexpectedly set Vary");
+    }
+}
+
+void test_vary_header_preservation() {
+    {
+        std::unordered_map<std::string, std::string> headers;
+        minitts::server::append_vary_origin(headers);
+        require(headers.size() == 1 && headers.at("Vary") == "Origin",
+                "append_vary_origin failed on empty headers");
+    }
+    {
+        std::unordered_map<std::string, std::string> headers = {{"Vary", "Accept-Encoding"}};
+        minitts::server::append_vary_origin(headers);
+        require(headers.size() == 1 && headers.at("Vary") == "Accept-Encoding, Origin",
+                "append_vary_origin did not preserve existing Vary value");
+    }
+    {
+        std::unordered_map<std::string, std::string> headers = {{"vary", "Accept-Encoding"}};
+        minitts::server::append_vary_origin(headers);
+        require(headers.size() == 1 && headers.at("vary") == "Accept-Encoding, Origin",
+                "append_vary_origin duplicated lowercase vary header key");
+    }
+    {
+        std::unordered_map<std::string, std::string> headers = {{"Vary", "Accept-Encoding, origin"}};
+        minitts::server::append_vary_origin(headers);
+        require(headers.at("Vary") == "Accept-Encoding, origin",
+                "append_vary_origin duplicated existing Origin token");
+    }
+    {
+        std::unordered_map<std::string, std::string> headers = {{"Vary", "*"}};
+        minitts::server::append_vary_origin(headers);
+        require(headers.at("Vary") == "*",
+                "append_vary_origin modified Vary: *");
+    }
+    {
+        std::unordered_map<std::string, std::string> headers = {{"Vary", "   "}};
+        minitts::server::append_vary_origin(headers);
+        require(headers.at("Vary") == "Origin",
+                "append_vary_origin did not normalize whitespace-only Vary");
     }
 }
 
@@ -241,6 +329,7 @@ void test_json_config_cors_origins() {
 int main() {
     try {
         test_policy_parsing_and_matching();
+        test_vary_header_preservation();
         test_server_state_cors_handling();
         test_json_config_cors_origins();
         std::cout << "server CORS tests passed\n";

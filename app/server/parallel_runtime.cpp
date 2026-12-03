@@ -2548,6 +2548,10 @@ std::string ParallelServerState::get_allowed_origin(const HttpRequest & request)
     return cors_policy_.match(request);
 }
 
+bool ParallelServerState::cors_enabled() const noexcept {
+    return cors_policy_.enabled();
+}
+
 void ParallelServerState::LoadedModel::unload() {
     // Clear logical residency before potentially slow pool/weight teardown.
     parallel_resident.store(false);

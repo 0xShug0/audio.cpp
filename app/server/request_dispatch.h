@@ -1,6 +1,7 @@
 #pragma once
 
 #include "busy_guard.h"
+#include "cors.h"
 #include "model_memory.h"
 #include "server_protocol.h"
 
@@ -197,9 +198,11 @@ struct RequestDispatcher {
       }
       response = error_response(500, ex.what(), "server_error");
     }
+    if (state.cors_enabled()) {
+      append_vary_origin(response.headers);
+    }
     if (!allowed_origin.empty()) {
       response.headers["Access-Control-Allow-Origin"] = allowed_origin;
-      response.headers["Vary"] = "Origin";
     }
     return response;
   }

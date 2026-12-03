@@ -223,6 +223,7 @@ private:
     void unload_idle_models();
     std::string models_json(bool include_session_options = false, bool include_params = false) const;
     std::string get_allowed_origin(const HttpRequest & request) const;
+    bool cors_enabled() const noexcept;
 
     ServerConfig config_;
     CorsOriginPolicy cors_policy_;

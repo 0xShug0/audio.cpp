@@ -993,8 +993,9 @@ a JSON array of origins, or `"*"`):
 ```
 
 Each explicit origin must use `http://` or `https://` with `host[:port]` and no
-path or trailing slash. Matching responses set `Access-Control-Allow-Origin` and
-`Vary: Origin`.
+path or trailing slash. Whenever CORS is enabled, responses include `Vary: Origin`
+(preserving any existing `Vary` values), and matching origins receive
+`Access-Control-Allow-Origin`.
 
 > [!WARNING]
 > CORS is not authentication. This experimental support is intended for trusted
