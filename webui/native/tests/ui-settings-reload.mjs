@@ -1,7 +1,7 @@
 // Browser regressions with deterministic HTTP fixtures verifying that Studio
 // prompts to reload when model or weight session settings change while a model
 // is loaded, reloads on confirmation, clears when reverted, and guides users on
-// server-configured models.
+// server-configured models. Also covers the shared Studio precision buttons.
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -21,7 +21,20 @@ async function runManagedScenario(context) {
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
 
+  const d1OmniPackages = ['q8_0', 'f16', 'bf16'].map(precision => ({
+    id: `lfm_d1_omni_2b_${precision}`,
+    installed: precision === 'bf16',
+    size_bytes: 100,
+    state: 'ok',
+    load_target: {
+      family: 'lfm_d1_omni',
+      model_path: `models/d1-Omni-2B-GGUF/d1-Omni-2B-${precision.toUpperCase()}.gguf`,
+      load_options: {},
+      session_options: {}
+    }
+  }));
   const packages = [
+    ...d1OmniPackages,
     {
       id: 'm5_tts_50m_customvoice_f16',
       installed: true,
@@ -207,8 +220,37 @@ async function runManagedScenario(context) {
   await page.locator('.reload-prompt').waitFor({ state: 'visible' });
   await page.setViewportSize({ width: 390, height: 844 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'Mobile layout must not overflow horizontally');
-  assert.deepEqual(errors, [], 'Unexpected page errors in managed mode');
   console.log('PASS mobile layout fits with reload prompt visible and zero errors');
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole('button', { name: /^Audio analysis/ }).click();
+  await page.locator('#model').selectOption('lfm-d1-omni');
+  const formats = page.locator('.studio-package-buttons');
+  assert.deepEqual(await formats.getByRole('button').allTextContents().then(labels => labels.map(label => label.trim())),
+    ['GGUF Q8', 'GGUF BF16']);
+  const bf16 = formats.getByRole('button', { name: 'GGUF BF16', exact: true });
+  await bf16.click();
+  await formats.locator('button.resident').waitFor({ state: 'visible' });
+  assert.equal(loads.at(-1).path, d1OmniPackages[2].load_target.model_path);
+
+  // Also simulate a server-configured BF16 model resident under the catalog ID.
+  registered.set('lfm-d1-omni', { ...registered.get('lfm-d1-omni'), configured: true });
+  d1OmniPackages[1].installed = true;
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Search models' }).fill('d1-Omni');
+  await page.locator('#package-lfm-d1-omni').selectOption('lfm_d1_omni_2b_f16');
+  await page.locator('.model-row').filter({ has: page.locator('#package-lfm-d1-omni') })
+    .getByRole('button', { name: 'Open in Studio' }).click();
+  const preferredPackage = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('audiocpp.ui.packageIds'))['lfm-d1-omni']);
+  assert.equal(preferredPackage, 'lfm_d1_omni_2b_f16');
+  assert.equal(await formats.locator('button.resident').textContent().then(label => label?.trim()), 'GGUF BF16');
+  await bf16.click();
+  await formats.getByRole('button', { name: 'GGUF FP16', exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await formats.locator('button.resident').count(), 0);
+  assert.equal(unloads.at(-1), 'lfm-d1-omni');
+  assert.deepEqual(errors, [], 'Unexpected page errors in managed mode');
+  console.log('PASS Studio prefers resident BF16, then selected FP16 after unloading');
   await page.close();
 }
 
