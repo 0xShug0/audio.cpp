@@ -774,28 +774,16 @@
       (sizes[choice.id]?.installed === true && Boolean(sizes[choice.id]?.load_target));
   }
 
-  $: studioPackageSlots = resolveStudioPackageSlots.bind(null, loadedModels, packageSizes, selectedPackageIds);
-
-  function resolveStudioPackageSlots(
-    models: LoadedModel[],
-    sizes: Record<string, ModelPackageSize>,
-    selections: Record<string, string>,
-    entry: CatalogEntry
-  ) {
+  function studioPackageSlots(entry: CatalogEntry) {
     const choices = entry.install_packages || [];
     if (entry.family === 'ace_step' || entry.family === 'minimax_music3' ||
         exposeAllStudioPackageFamilies.has(entry.family)) {
       return choices.map((choice) => ({ key: choice.id, label: choice.label, choice }));
     }
-    const pickChoice = (precisions: string[]) => {
-      const candidates = choices.filter((choice) => choice.format === 'gguf' && precisions.includes(choice.precision));
-      const available = (choice: InstallPackageChoice) => packageIsAvailable(entry, choice, models, sizes);
-      return candidates.find((choice) => packageIsResident(entry, choice, models)) ??
-        candidates.find((choice) => choice.id === selections[entry.id] && available(choice)) ??
-        candidates.find(available) ?? candidates[0];
-    };
-    const q8 = pickChoice(['q8', 'q8_0']);
-    const fp16 = pickChoice(['f16', 'fp16', 'bf16']);
+    const q8 = choices.find((choice) => choice.format === 'gguf' &&
+      ['q8', 'q8_0'].includes(choice.precision));
+    const fp16 = choices.find((choice) => choice.format === 'gguf' &&
+      ['f16', 'fp16', 'bf16'].includes(choice.precision));
     if (!q8 && !fp16) {
       return choices.map((choice) => ({ key: choice.id, label: choice.label, choice }));
     }
