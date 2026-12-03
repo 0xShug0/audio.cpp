@@ -261,6 +261,14 @@ endif()
 # fish_audio
 if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(fish_codes_parity_probe tests/fish_audio/fish_codes_parity_probe.cpp)
+    set(AUDIOCPP_FISH_AUDIO_TEST_MODEL "" CACHE FILEPATH "Local Fish Audio S2 GGUF for the native batching test")
+    add_engine_test_target(fish_audio_batch_test tests/fish_audio/batch_test.cpp)
+    if (AUDIOCPP_FISH_AUDIO_TEST_MODEL)
+        add_test(NAME fish_audio_batch COMMAND fish_audio_batch_test
+            --model "${AUDIOCPP_FISH_AUDIO_TEST_MODEL}"
+            --voice-ref "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/b.wav"
+            --reference-text "Some call me nature. Others call me Mother Nature. I have been here for over four and a half billion years.")
+    endif()
 endif()
 
 # fish_drama3

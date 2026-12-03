@@ -17,6 +17,7 @@ namespace engine::models::fish_audio {
 class FishReferenceDiskCache;
 
 class FishAudioSession final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession,
+                               public runtime::IBatchedOfflineVoiceTaskSession,
                                public runtime::StreamingTtsSessionBase {
 public:
     FishAudioSession(
@@ -30,6 +31,11 @@ public:
     runtime::RunMode run_mode() const override;
     void prepare(const runtime::SessionPreparationRequest & request) override;
     runtime::TaskResult run(const runtime::TaskRequest & request) override;
+    // Native batching (CUDA and HIP): up to FishAudioDualARRuntime::kMaxBatch requests share each slow-AR step
+    // and fast-AR frame. Results are reported by request index as each request finishes.
+    using runtime::IBatchedOfflineVoiceTaskSession::run_batch;
+    std::vector<runtime::TaskResult> run_batch(const std::vector<runtime::TaskRequest> & requests) override;
+    void run_batch(const std::vector<runtime::TaskRequest> & requests, const ResultCallback & on_result) override;
 
 private:
     runtime::TaskResult generate_stream(const runtime::TaskRequest & request) override;

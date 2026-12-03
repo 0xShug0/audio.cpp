@@ -23,6 +23,7 @@ void check_hip(hipError_t status, const char * label) {
 
 struct Workspace {
     int32_t vocab_size = 0;
+    int32_t max_rows = 1;
     HipFastTopKResult * packed = nullptr;
     HipFastTopKResult * pinned = nullptr;
     float * embeddings = nullptr;
@@ -36,12 +37,15 @@ __device__ __forceinline__ bool better(float av, int32_t ai, float bv, int32_t b
 
 // Exact top-k for Fish Fast-AR (4096 entries for S2 Pro). Keeping only the
 // compact result on the host avoids copying and sorting the full logits tensor
-// for every acoustic codebook step.
+// for every acoustic codebook step. One block per row: block b reads row b of
+// the logits and writes result[b].
 __global__ void exact_topk_kernel(
     const float * logits,
     int32_t count,
     int32_t top_k,
     HipFastTopKResult * result) {
+    logits += static_cast<size_t>(blockIdx.x) * static_cast<size_t>(count);
+    result += blockIdx.x;
     extern __shared__ unsigned char smem_raw[];
     float * shared_logits = reinterpret_cast<float *>(smem_raw);
     float * best_values = shared_logits + count;
@@ -120,32 +124,46 @@ __global__ void exact_topk_kernel(
     }
 }
 
+// `rows` lanes at one shared position; each lane has its own mask row and, with
+// device_slots, its own cache slot.
 __global__ void prepare_fast_step_kernel(
     int32_t position,
     int32_t mask_length,
+    int32_t rows,
     int32_t * device_position,
-    uint16_t * device_mask) {
+    uint16_t * device_mask,
+    int32_t * device_slots) {
     const int32_t tid = static_cast<int32_t>(threadIdx.x);
     if (tid == 0) {
         device_position[0] = position;
     }
+    if (device_slots != nullptr && tid < rows) {
+        device_slots[tid] = tid * mask_length + position;
+    }
     if (position == 0) {
-        for (int32_t i = tid; i < mask_length; i += static_cast<int32_t>(blockDim.x)) {
-            device_mask[i] = (i == 0) ? static_cast<uint16_t>(0x0000) : static_cast<uint16_t>(0xfc00);
+        for (int32_t i = tid; i < mask_length * rows; i += static_cast<int32_t>(blockDim.x)) {
+            device_mask[i] = (i % mask_length == 0) ? static_cast<uint16_t>(0x0000) : static_cast<uint16_t>(0xfc00);
         }
-    } else if (tid == 0 && position < mask_length) {
-        device_mask[position] = static_cast<uint16_t>(0x0000);
+    } else if (tid < rows && position < mask_length) {
+        device_mask[tid * mask_length + position] = static_cast<uint16_t>(0x0000);
     }
 }
 
+struct GatherRows {
+    int32_t values[kHipFastSamplerMaxRows];
+};
+
+// Block (x, y) copies part of table row rows.values[y] to output row y.
 __global__ void gather_embedding_kernel(
     const float * table,
     int32_t dim,
-    int32_t row,
+    GatherRows rows,
     float * output) {
     const int32_t i = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
+    const int32_t lane = static_cast<int32_t>(blockIdx.y);
     if (i < dim) {
-        output[i] = table[static_cast<size_t>(row) * static_cast<size_t>(dim) + static_cast<size_t>(i)];
+        output[static_cast<size_t>(lane) * static_cast<size_t>(dim) + static_cast<size_t>(i)] =
+            table[static_cast<size_t>(rows.values[lane]) * static_cast<size_t>(dim) + static_cast<size_t>(i)];
     }
 }
 
@@ -167,14 +185,19 @@ void free_workspace(Workspace * ws) {
 
 }  // namespace
 
-void * hip_fast_sampler_create(int32_t vocab_size) {
+void * hip_fast_sampler_create(int32_t vocab_size, int32_t max_rows) {
     if (vocab_size <= 0) {
         throw std::invalid_argument("HIP Fish fast sampler requires positive vocab_size");
     }
+    if (max_rows <= 0 || max_rows > kHipFastSamplerMaxRows) {
+        throw std::invalid_argument("HIP Fish fast sampler max_rows is out of range");
+    }
     auto * ws = new Workspace{};
     ws->vocab_size = vocab_size;
+    ws->max_rows = max_rows;
     try {
-        check_hip(hipMalloc(&ws->packed, sizeof(HipFastTopKResult)), "hipMalloc Fish sampler result");
+        check_hip(hipMalloc(&ws->packed, static_cast<size_t>(max_rows) * sizeof(HipFastTopKResult)),
+            "hipMalloc Fish sampler result");
     } catch (...) {
         free_workspace(ws);
         throw;
@@ -224,6 +247,15 @@ void hip_fast_sampler_topk_on_stream(
     const float * device_logits,
     int32_t top_k,
     void * stream_ptr) {
+    hip_fast_sampler_topk_rows_on_stream(workspace, device_logits, 1, top_k, stream_ptr);
+}
+
+void hip_fast_sampler_topk_rows_on_stream(
+    void * workspace,
+    const float * device_logits,
+    int32_t rows,
+    int32_t top_k,
+    void * stream_ptr) {
     auto * ws = static_cast<Workspace *>(workspace);
     auto stream = static_cast<hipStream_t>(stream_ptr);
     if (ws == nullptr || device_logits == nullptr) {
@@ -232,8 +264,12 @@ void hip_fast_sampler_topk_on_stream(
     if (top_k <= 0 || top_k > ws->vocab_size || top_k > kHipFastSamplerMaxTopK) {
         throw std::invalid_argument("Fish fast sampler top_k is out of range");
     }
+    if (rows <= 0 || rows > ws->max_rows) {
+        throw std::invalid_argument("Fish fast sampler row count is out of range");
+    }
     if (ws->pinned == nullptr) {
-        check_hip(hipHostMalloc(reinterpret_cast<void **>(&ws->pinned), sizeof(HipFastTopKResult), hipHostMallocDefault),
+        check_hip(hipHostMalloc(reinterpret_cast<void **>(&ws->pinned),
+                                static_cast<size_t>(ws->max_rows) * sizeof(HipFastTopKResult), hipHostMallocDefault),
             "pinned Fish sampler result");
     }
     constexpr int threads = 256;
@@ -242,7 +278,7 @@ void hip_fast_sampler_topk_on_stream(
         static_cast<size_t>(threads) * (sizeof(float) + sizeof(int32_t) + sizeof(double));
     hipLaunchKernelGGL(
         exact_topk_kernel,
-        dim3(1),
+        dim3(rows),
         dim3(threads),
         shared_bytes,
         stream,
@@ -251,9 +287,10 @@ void hip_fast_sampler_topk_on_stream(
         top_k,
         ws->packed);
     check_hip(hipGetLastError(), "exact_topk_kernel Fish sampler");
-    // Only the header and the top_k entries are needed; copy the whole struct
-    // (about 2 KiB) to keep the layout simple.
-    check_hip(hipMemcpyAsync(ws->pinned, ws->packed, sizeof(HipFastTopKResult), hipMemcpyDeviceToHost, stream),
+    // Only the header and the top_k entries are needed; copy the whole structs
+    // (about 2 KiB each) to keep the layout simple.
+    check_hip(hipMemcpyAsync(ws->pinned, ws->packed, static_cast<size_t>(rows) * sizeof(HipFastTopKResult),
+                             hipMemcpyDeviceToHost, stream),
         "Fish sampler result copy");
 }
 
@@ -288,18 +325,34 @@ void hip_fast_sampler_gather_embedding(
     int32_t row,
     float * device_output,
     void * stream_ptr) {
+    hip_fast_sampler_gather_embeddings(workspace, &row, 1, device_output, stream_ptr);
+}
+
+void hip_fast_sampler_gather_embeddings(
+    void * workspace,
+    const int32_t * host_rows,
+    int32_t count,
+    float * device_output,
+    void * stream_ptr) {
     auto * ws = static_cast<Workspace *>(workspace);
     auto stream = static_cast<hipStream_t>(stream_ptr);
-    if (ws == nullptr || ws->embeddings == nullptr || device_output == nullptr ||
-        row < 0 || row >= ws->embedding_rows || ws->embedding_dim <= 0) {
+    if (ws == nullptr || ws->embeddings == nullptr || device_output == nullptr || host_rows == nullptr ||
+        count <= 0 || count > ws->max_rows || ws->embedding_dim <= 0) {
         throw std::invalid_argument("HIP Fish embedding gather received invalid arguments");
+    }
+    GatherRows rows{};
+    for (int32_t i = 0; i < count; ++i) {
+        if (host_rows[i] < 0 || host_rows[i] >= ws->embedding_rows) {
+            throw std::invalid_argument("HIP Fish embedding gather received invalid arguments");
+        }
+        rows.values[i] = host_rows[i];
     }
     constexpr int threads = 256;
     const int blocks = (ws->embedding_dim + threads - 1) / threads;
     hipLaunchKernelGGL(
         gather_embedding_kernel,
-        dim3(blocks), dim3(threads), 0, stream,
-        ws->embeddings, ws->embedding_dim, row, device_output);
+        dim3(blocks, count), dim3(threads), 0, stream,
+        ws->embeddings, ws->embedding_dim, rows, device_output);
     check_hip(hipGetLastError(), "gather_embedding_kernel Fish sampler");
 }
 
@@ -310,17 +363,31 @@ void hip_fast_sampler_prepare_step(
     int32_t * device_position,
     void * device_mask,
     void * stream_ptr) {
+    hip_fast_sampler_prepare_step_rows(
+        workspace, position, mask_length, 1, device_position, device_mask, nullptr, stream_ptr);
+}
+
+void hip_fast_sampler_prepare_step_rows(
+    void * workspace,
+    int32_t position,
+    int32_t mask_length,
+    int32_t rows,
+    int32_t * device_position,
+    void * device_mask,
+    int32_t * device_slots,
+    void * stream_ptr) {
     auto * ws = static_cast<Workspace *>(workspace);
     auto stream = static_cast<hipStream_t>(stream_ptr);
     if (ws == nullptr || device_position == nullptr || device_mask == nullptr ||
-        position < 0 || mask_length <= 0 || position >= mask_length) {
+        position < 0 || mask_length <= 0 || position >= mask_length || rows <= 0 || rows > ws->max_rows) {
         throw std::invalid_argument("HIP Fish fast step preparation received invalid arguments");
     }
     constexpr int threads = 32;
+    static_assert(threads >= kHipFastSamplerMaxRows, "one thread per lane for the slot and mask updates");
     hipLaunchKernelGGL(
         prepare_fast_step_kernel,
         dim3(1), dim3(threads), 0, stream,
-        position, mask_length, device_position, static_cast<uint16_t *>(device_mask));
+        position, mask_length, rows, device_position, static_cast<uint16_t *>(device_mask), device_slots);
     check_hip(hipGetLastError(), "prepare_fast_step_kernel Fish sampler");
 }
 
