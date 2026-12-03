@@ -54,6 +54,8 @@ int64_t validate_grouped_heads(
     return q.shape.dims[1] / k.shape.dims[1];
 }
 
+}  // namespace
+
 core::TensorValue repeat_kv_heads(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t repeats) {
     if (repeats == 1) {
         return input;
@@ -75,6 +77,8 @@ core::TensorValue repeat_kv_heads(core::ModuleBuildContext & ctx, const core::Te
         expanded,
         core::TensorShape::from_dims({batch, kv_heads * repeats, steps, dim}));
 }
+
+namespace {
 
 core::TensorValue build_flash_grouped(
     core::ModuleBuildContext & ctx,

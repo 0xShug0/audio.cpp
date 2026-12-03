@@ -4,6 +4,7 @@
 
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/modules/attention/grouped_query_attention.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/lookup_modules.h"
 #include "engine/framework/modules/norm_modules.h"
@@ -49,26 +50,7 @@ engine::core::TensorValue reshape_heads(engine::core::ModuleBuildContext &ctx,
           {input.shape.dims[0], input.shape.dims[1], heads, dim}));
 }
 
-engine::core::TensorValue
-repeat_kv_heads(engine::core::ModuleBuildContext &ctx,
-                const engine::core::TensorValue &input, int64_t repeats) {
-  if (repeats == 1) {
-    return input;
-  }
-  std::vector<engine::core::TensorValue> heads;
-  heads.reserve(static_cast<size_t>(input.shape.dims[1] * repeats));
-  for (int64_t head = 0; head < input.shape.dims[1]; ++head) {
-    auto one = engine::modules::SliceModule({1, head, 1}).build(ctx, input);
-    for (int64_t rep = 0; rep < repeats; ++rep) {
-      heads.push_back(one);
-    }
-  }
-  auto output = heads.front();
-  for (size_t i = 1; i < heads.size(); ++i) {
-    output = engine::modules::ConcatModule({1}).build(ctx, output, heads[i]);
-  }
-  return output;
-}
+using engine::modules::repeat_kv_heads;
 
 engine::core::TensorValue scale_tensor(engine::core::ModuleBuildContext &ctx,
                                        const engine::core::TensorValue &input,
