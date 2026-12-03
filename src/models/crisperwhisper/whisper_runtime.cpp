@@ -47,6 +47,11 @@ bool encoder_uses_flash_attention(ggml_backend_t backend, const modules::Whisper
     return ggml_backend_supports_op(backend, flash);
 }
 
+modules::GeluApproximation encoder_gelu(core::BackendType backend) {
+    return backend == core::BackendType::Cpu ? modules::GeluApproximation::ApproxErf
+                                             : modules::GeluApproximation::ExactErf;
+}
+
 std::unique_ptr<CrisperWhisperWeights> load_weights(
     const CrisperWhisperAssets & assets, core::ExecutionContext & execution, assets::TensorStorageType type) {
     namespace binding = modules::binding;
@@ -216,6 +221,7 @@ struct CrisperWhisperEncoderDecoderRuntime::Graphs {
         auto encoder_config = a.encoder;
         encoder_config.use_flash_attention =
             encoder_uses_flash_attention(execution.backend(), a.encoder, encoder_attention);
+        encoder_config.gelu = encoder_gelu(execution.backend_type());
         auto encoded = modules::WhisperEmbeddingModule(encoder_config).build(ctx, features, w.encoder);
         modules::AttentionConfig cross_config{d, h, true};
         cross_config.use_packed_kv = true;

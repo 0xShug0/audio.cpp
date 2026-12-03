@@ -115,6 +115,10 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `audio_chunk_duration_sec` | `30` | Encoder window length, at most 30 seconds. |
 | `audio_chunk_overlap_sec` | `4` | Overlap between windows; must be less than window length. |
 
+On the CPU backend the encoder GELUs use the vectorized approximate erf
+(`ggml_gelu_erf_approx`) instead of the scalar `erff` loop; other backends,
+which have no kernel for it, keep exact erf.
+
 ## Session Options (use with `--session-option`)
 
 | Option | Default | Meaning |

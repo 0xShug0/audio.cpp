@@ -91,7 +91,7 @@ core::TensorValue encoder_layer(
         config.n_audio_state,
         config.n_audio_state * 4,
         true,
-        GeluApproximation::ExactErf,
+        config.gelu,
     });
     auto attn_input = norm.build(ctx, input, weights.attention_norm);
     auto attn_out = whisper_attention(ctx, attn_input, weights.attention, config.n_audio_state, config.n_audio_head,
@@ -153,10 +153,10 @@ core::TensorValue WhisperEmbeddingModule::build_pre_norm(
 
     auto x = Conv1dModule({config_.n_mels, config_.n_audio_state, 3, 1, 1, 1, true})
                  .build(ctx, log_mel, weights.conv1);
-    x = GeluModule({GeluApproximation::ExactErf}).build(ctx, x);
+    x = GeluModule({config_.gelu}).build(ctx, x);
     x = Conv1dModule({config_.n_audio_state, config_.n_audio_state, 3, 2, 1, 1, true})
             .build(ctx, x, weights.conv2);
-    x = GeluModule({GeluApproximation::ExactErf}).build(ctx, x);
+    x = GeluModule({config_.gelu}).build(ctx, x);
     x = permute(ctx, x, {0, 2, 1});
     x = ensure_contiguous(ctx, x);
 

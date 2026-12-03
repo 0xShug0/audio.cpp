@@ -132,6 +132,21 @@ int main() {
     require(encoder_uses_flash_attention(cpu, config, AttentionPreference::Flash), "flash on CPU");
     require(encoder_uses_flash_attention(cpu, config, AttentionPreference::Auto), "auto on CPU");
 
+    // Approximate erf GELU only on the CPU backend, which has the kernel.
+    require(engine::models::crisperwhisper::encoder_gelu(BackendType::Cpu) ==
+            engine::modules::GeluApproximation::ApproxErf, "CPU encoder GELU");
+    for (const auto backend : {BackendType::Cuda, BackendType::Hip, BackendType::Metal, BackendType::Vulkan,
+             BackendType::WebGPU}) {
+        require(engine::models::crisperwhisper::encoder_gelu(backend) == engine::modules::GeluApproximation::ExactErf,
+            "GPU encoder GELU");
+    }
+    {
+        std::unique_ptr<ggml_context, decltype(&ggml_free)> probe(
+            ggml_init({4 * ggml_tensor_overhead(), nullptr, true}), ggml_free);
+        auto * x = ggml_new_tensor_2d(probe.get(), GGML_TYPE_F32, config.n_audio_state, config.n_audio_ctx);
+        require(ggml_backend_supports_op(cpu, ggml_gelu_erf_approx(probe.get(), x)), "CPU runs GELU_ERF_APPROX");
+    }
+
     // Flash and explicit attention compute the same encoder output up to float rounding, on every backend present.
     for (const auto backend : {BackendType::Cpu, BackendType::Cuda, BackendType::Metal, BackendType::Vulkan}) {
         if (backend != BackendType::Cpu && !backend_available(backend)) {

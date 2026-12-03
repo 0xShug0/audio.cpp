@@ -70,6 +70,10 @@ std::unique_ptr<CrisperWhisperWeights> load_weights(
 bool encoder_uses_flash_attention(ggml_backend_t backend, const modules::WhisperEmbeddingConfig & encoder,
     core::AttentionPreference preference);
 
+// Encoder GELU for a backend: the vectorized approximate erf (ggml_gelu_erf_approx) on the CPU backend, which is the
+// only backend with that kernel, and exact erf everywhere else.
+modules::GeluApproximation encoder_gelu(core::BackendType backend);
+
 class CrisperWhisperEncoderDecoderRuntime {
 public:
     CrisperWhisperEncoderDecoderRuntime(const CrisperWhisperAssets & assets,
