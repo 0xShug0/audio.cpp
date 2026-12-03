@@ -2432,6 +2432,7 @@ audiocpp_add_model(libra_tts
     SOURCES
         src/community_models/libra_tts/codec.cpp
         src/community_models/libra_tts/english_pronunciation.cpp
+        src/community_models/libra_tts/japanese_readings.cpp
         src/community_models/libra_tts/talker.cpp
         src/community_models/libra_tts/session.cpp
     INCLUDES

@@ -2,6 +2,7 @@
 
 #include "codec.h"
 #include "english_pronunciation.h"
+#include "japanese_readings.h"
 #include "talker.h"
 
 #include "engine/framework/io/text.h"
@@ -454,7 +455,12 @@ private:
             const auto frames = static_cast<int64_t>(std::min<double>(max_frames, estimate * 2.5 + 75));
             const uint32_t chunk_seed = (static_cast<uint32_t>(seed) * 1000003u + 7919u * index++) & 0x7fffffffu;
             const bool needs_gap = !audio.samples.empty();
-            auto utterance = generate_audio(build_prompt(m, text, lg, speaker->second, style_tokens),
+            std::string readings;
+            if (lg == "ja") {
+                if (!japanese_readings_) japanese_readings_.emplace();
+                readings = japanese_readings_->apply(text);
+            }
+            auto utterance = generate_audio(build_prompt(m, lg == "ja" ? readings : text, lg, speaker->second, style_tokens),
                 frames, chunk_seed, sampling, codec_chunks, sink, needs_gap);
             if (needs_gap) audio.samples.insert(audio.samples.end(), kUtterancePauseSamples, 0.0F);
             runtime::append_audio_buffer(audio, utterance);
@@ -470,6 +476,7 @@ private:
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::optional<runtime::VoiceCondition> voice_;
     std::unique_ptr<Talker> talker_;
+    std::optional<JapaneseReadings> japanese_readings_;
     std::unique_ptr<codecs::Qwen3SpeechTokenizerDecoderRuntime> decoder_;
     runtime::StreamingAudioController<int32_t> stream_audio_;
 };
