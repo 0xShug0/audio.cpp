@@ -70,8 +70,10 @@ audiocpp_cli \
 VC uses source speech tokens directly, bypassing the text tokenizer and AR model.
 It reuses the existing GGUF's speech tokenizer, reference conditioning, flow decoder
 and HiFT vocoder; no new weights or reference transcript are needed. Source audio
-is mixed to mono and resampled internally. Source clips are limited to 30 seconds,
-matching upstream; automatic long-form VC chunking is not implemented.
+is mixed to mono and resampled internally. Clips up to 30 seconds use one-shot
+conversion. Longer recordings are automatically converted in 25-second windows
+with 400 ms overlap and crossfaded into one output, using the same target reference.
+The `speed` multiplier also applies to long-form output.
 
 For server use, configure this family with `"task": "vc"`, then send source audio
 as `request.audio` and the target reference as `request.voice_ref` to

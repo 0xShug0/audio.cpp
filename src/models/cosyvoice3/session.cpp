@@ -1,6 +1,8 @@
 #include "engine/models/cosyvoice3/session.h"
 
 #include "engine/framework/assets/weight_adapter.h"
+#include "engine/framework/audio/chunking.h"
+#include "engine/framework/audio/conversion.h"
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
@@ -18,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -413,13 +416,16 @@ runtime::TaskResult CosyVoice3Session::convert_voice(const runtime::TaskRequest 
     if (!request.audio_input || request.audio_input->samples.empty()) {
         throw runtime::InvalidRequestError("CosyVoice3 voice conversion requires source audio");
     }
+    if (request.audio_input->sample_rate <= 0 || request.audio_input->channels <= 0 ||
+        request.audio_input->samples.size() % request.audio_input->channels != 0) {
+        throw runtime::InvalidRequestError("CosyVoice3 voice conversion requires a valid source audio layout");
+    }
     if (!request.voice || !request.voice->speaker || !request.voice->speaker->audio) {
         throw runtime::InvalidRequestError("CosyVoice3 voice conversion requires target reference audio");
     }
 
     const auto & reference = frontend_->prepare_reference(*request.voice->speaker->audio);
     CosyVoice3FlowRequest flow_request;
-    flow_request.speech_tokens = frontend_->tokenize_source(*request.audio_input);
     flow_request.prompt_speech_tokens = reference.speech_tokens;
     flow_request.prompt_mel = reference.prompt_mel;
     flow_request.prompt_mel_frames = reference.prompt_mel_frames;
@@ -427,12 +433,72 @@ runtime::TaskResult CosyVoice3Session::convert_voice(const runtime::TaskRequest 
     flow_request.seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(flow_request.seed);
     flow_request.num_inference_steps = runtime::parse_positive_i64_option(
         request.options, {"num_inference_steps"}, flow_request.num_inference_steps);
-    auto flow_output = flow_->generate(flow_request);
-    if (mem_saver_) {
-        flow_->release_graphs();
+    const auto * source = &*request.audio_input;
+    runtime::AudioBuffer source_16k;
+    std::vector<runtime::TimeSpan> spans;
+    const auto source_frames = static_cast<int64_t>(source->samples.size() / source->channels);
+    const bool long_form = source_frames > 30 * static_cast<int64_t>(source->sample_rate);
+    if (long_form) {
+        // Resample once, then keep chunk boundaries on the speech-token clock.
+        audio::TorchaudioSincHannResampleOptions options;
+        options.kernel_mode = audio::TorchaudioSincHannKernelMode::Float64ComputationStoredAsFloat64;
+        source_16k.sample_rate = 16000;
+        source_16k.channels = 1;
+        source_16k.samples = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
+            source->samples, source->sample_rate, source->channels, 16000, options);
+        source = &source_16k;
+        audio::AudioChunkSpec spec;
+        spec.chunk_samples = 25 * 16000;
+        spec.hop_samples = spec.chunk_samples - 6400; // 400 ms overlap, ten speech tokens.
+        const auto planned = audio::plan_audio_chunks(static_cast<int64_t>(source->samples.size()), spec);
+        for (const auto & span : planned) {
+            spans.push_back({span.output_start_sample, span.output_start_sample + span.valid_samples});
+            // The last window may already cover the tail; do not convert overlap alone.
+            if (spans.back().end_sample == static_cast<int64_t>(source->samples.size())) break;
+        }
+    } else {
+        spans.push_back({0, source_frames});
     }
+    engine::debug::timing_log_scalar("cosyvoice3.vc.chunk_count", static_cast<int64_t>(spans.size()));
     runtime::TaskResult result;
-    result.audio_output = hift_->synthesize(flow_output.mel, flow_output.frames, flow_request.seed, speed);
+    runtime::AudioBuffer merged;
+    std::vector<float> weights;
+    for (size_t index = 0; index < spans.size(); ++index) {
+        const auto chunk_source = long_form ? audio::slice_audio_buffer(*source, spans[index]) : *source;
+        flow_request.speech_tokens = frontend_->tokenize_source(chunk_source);
+        auto flow_output = flow_->generate(flow_request);
+        if (mem_saver_) {
+            flow_->release_graphs();
+        }
+        auto chunk = hift_->synthesize(flow_output.mel, flow_output.frames, flow_request.seed, speed);
+        if (!long_form) {
+            merged = std::move(chunk);
+            continue;
+        }
+        merged.sample_rate = chunk.sample_rate;
+        merged.channels = chunk.channels;
+        const int64_t start = std::llround(static_cast<double>(spans[index].start_sample) *
+            chunk.sample_rate / (source->sample_rate * static_cast<double>(speed)));
+        const int64_t count = static_cast<int64_t>(chunk.samples.size());
+        const int64_t total = std::max<int64_t>(static_cast<int64_t>(merged.samples.size()), start + count);
+        merged.samples.resize(static_cast<size_t>(total), 0.0F);
+        weights.resize(static_cast<size_t>(total), 0.0F);
+        const int64_t fade = std::min<int64_t>(count / 2,
+            std::llround(0.4 * chunk.sample_rate / speed));
+        auto window = audio::make_linear_fade_window(count, fade);
+        if (index == 0) std::fill(window.begin(), window.begin() + fade, 1.0F);
+        if (index + 1 == spans.size()) std::fill(window.end() - fade, window.end(), 1.0F);
+        audio::AudioChunkSpan output_span;
+        output_span.output_start_sample = start;
+        output_span.valid_samples = count;
+        audio::overlap_add_planar_chunk(merged.samples, weights, chunk.samples, 1, total,
+            output_span, window, audio::AudioChunkCounterMode::SharedAcrossLanes);
+    }
+    if (long_form) {
+        audio::normalize_overlap_added_planar(merged.samples, weights, 1,
+            static_cast<int64_t>(merged.samples.size()), audio::AudioChunkCounterMode::SharedAcrossLanes);
+    }
+    result.audio_output = std::move(merged);
     if (mem_saver_) {
         frontend_->release_graphs();
         hift_->release_graphs();
