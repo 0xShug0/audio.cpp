@@ -36,6 +36,13 @@ CrisperWhisper skips the audio its context prompt already covers, while Whisper
 transcribes every window from its start. The loader log still shows the family's
 display name, "CrisperWhisper 2.0".
 
+| Package | Checkpoint | License |
+|---|---|---|
+| `whisper_large_v3_turbo_q8_0` | [openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) | MIT |
+| `thewhisper_large_v3_turbo_q8_0` | [TheStageAI/thewhisper-large-v3-turbo](https://huggingface.co/TheStageAI/thewhisper-large-v3-turbo), a fine-tune of turbo | CC BY 4.0 (base model MIT) |
+
+Both packages are Q8_0 GGUFs converted from the original safetensors.
+
 Convert them like CrisperWhisper (see [Conversion](#conversion)), for example with
 `--type q8_0`. The converter keeps the tensors it does not quantize (convolutions,
 norms, biases) in the source type, so cast a checkpoint stored in FP32 (such as
