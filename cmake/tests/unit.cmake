@@ -92,6 +92,9 @@ add_engine_test(disk_cache_test tests/unittests/test_disk_cache.cpp --log)
 if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(crisperwhisper_transcript_alignment_test
         tests/unittests/test_crisperwhisper_transcript_alignment.cpp)
+    # Encoder flash attention: option resolution and the same output as explicit attention
+    add_engine_test(crisperwhisper_encoder_attention_test
+        tests/unittests/test_crisperwhisper_encoder_attention.cpp)
 endif()
 
 # ctc_host_decoder

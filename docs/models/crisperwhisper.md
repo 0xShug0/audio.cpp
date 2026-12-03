@@ -120,6 +120,7 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | Option | Default | Meaning |
 |---|---|---|
 | `crisperwhisper.weight_type` | `native` | Matmul weight storage override. |
+| `crisperwhisper.attention` | `auto` | Encoder self-attention: `flash` runs it through `ggml_flash_attn_ext`, so the `[heads, 1500, 1500]` score matrix is never stored; `eager` keeps explicit matmul + softmax; `auto` takes `flash` where the backend supports it (not on Volta/Turing CUDA, see the shared attention policy). Rounding differs between the two, so a word can occasionally change. |
 
 ## Conversion
 

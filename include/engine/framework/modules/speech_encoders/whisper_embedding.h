@@ -18,6 +18,9 @@ struct WhisperEmbeddingConfig {
     int64_t n_audio_head = 0;
     int64_t n_audio_layer = 0;
     float layer_norm_eps = 1.0e-5F;
+    // Self-attention through ggml_flash_attn_ext instead of matmul + softmax: no [heads, frames, frames] score
+    // tensor. Same math; rounding differs.
+    bool use_flash_attention = false;
 };
 
 struct WhisperAttentionWeights {

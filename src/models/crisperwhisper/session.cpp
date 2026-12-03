@@ -32,8 +32,12 @@ public:
         }
         const auto type = assets::parse_tensor_storage_type(
             runtime::find_option(options.options, {"crisperwhisper.weight_type"}).value_or("native"));
+        const auto attention = core::parse_attention_preference(
+            runtime::find_option(options.options, {"crisperwhisper.attention"}).value_or("auto"),
+            "crisperwhisper.attention");
         weights_ = load_weights(*assets_, execution_context(), type);
-        runtime_ = std::make_unique<CrisperWhisperEncoderDecoderRuntime>(*assets_, *weights_, execution_context());
+        runtime_ = std::make_unique<CrisperWhisperEncoderDecoderRuntime>(*assets_, *weights_, execution_context(),
+            attention);
     }
     std::string family() const override { return "crisperwhisper"; }
     runtime::VoiceTaskKind task_kind() const override { return task_; }

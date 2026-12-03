@@ -213,6 +213,18 @@
         ],
         "description": "Matmul weight storage type.",
         "default": "native"
+      },
+      {
+        "name": "attention",
+        "required": false,
+        "type": "enum",
+        "values": [
+          "auto",
+          "flash",
+          "eager"
+        ],
+        "description": "Encoder self-attention lowering. auto uses flash attention where the backend supports it (no [heads, 1500, 1500] score tensor); eager keeps explicit matmul + softmax.",
+        "default": "auto"
       }
     ],
     "load": []
