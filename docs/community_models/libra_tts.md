@@ -8,18 +8,20 @@
 cmake -S . -B build/libra -DCMAKE_BUILD_TYPE=Release \
   -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=libra_tts \
   -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=ON
-cmake --build build/libra --target audiocpp_cli audiocpp_gguf audiocpp_server
+cmake --build build/libra --target audiocpp_cli audiocpp_gguf audiocpp_server audiocpp_model_manager
 ```
 
 ## Use the WebUI
 
-Run the server from the repository root with model management enabled. This example uses the repository's `models/` folder for both downloaded and locally converted weights.
+Install the pinned Safetensors checkpoint with the command-line model manager, then start the server with its local path. Run these commands from the repository root.
 
 ```bash
-build/libra/bin/audiocpp_server --ui --ui-management --backend cpu --models-root "$PWD/models"
+build/libra/bin/audiocpp_model_manager install libra_tts_bf16_safetensors --models-root models
+build/libra/bin/audiocpp_server --ui --backend cpu --family libra_tts --task tts \
+  --model models/Libra-TTS
 ```
 
-In the WebUI at `http://127.0.0.1:8080`, open **Models**, find Libra-TTS, and download **Safetensors**. The package installs to `Libra-TTS/` under the selected models folder and includes the upstream codec, tokenizer, configuration, and Chinese rare-token list. After download, select **Open in Studio**.
+Open Studio at `http://127.0.0.1:8080` and choose a built-in voice. You can also point the server at a locally converted GGUF.
 
 ## Convert to GGUF
 
@@ -53,7 +55,7 @@ The `style` request option accepts `warm`, `cheerful`, `excited`, `sad`, `fright
 
 ## Stream speech
 
-Use `--mode streaming` to generate audio in chunks. The CLI writes their concatenation to the output WAV. In Studio, enable **Streaming mode**. A server-configured model entry needs `"mode": "streaming"` in its server configuration for this control to be available. With UI management enabled, use a distinct ID such as `libra-tts-streaming` to list the configured model alongside the managed package.
+Use `--mode streaming` to generate audio in chunks. The CLI writes their concatenation to the output WAV. To enable the **Streaming mode** control in Studio, launch the server with `--mode streaming` or set the model's `"mode": "streaming"` in the server configuration.
 
 ```bash
 build/libra/bin/audiocpp_cli --family libra_tts --task tts --mode streaming --backend cpu \
@@ -81,7 +83,7 @@ The Q8_0 streaming regression test exercises growing chunks, full fixed-size blo
 
 On the same CPU, a single Q8_0 session generated 390.58 seconds of 24 kHz mono audio from the 6,026-character text in the `voxtral_tts_longform` case. The run used the default framework chunker with `voice_id=nina`, `language=en`, and seed 42. Synthesis took 227.13 seconds (RTF 0.582) with 2,951 MiB peak RSS. Repeating the same seed-0 short request before and after the long request produced byte-identical WAVs. [Shared long-form test cases](../../tools/audiocpp_cli/audiocpp_cli_longform_tts_clone_cases.json)
 
-The live server resolved the installed `libra_tts_bf16_safetensors` package and returned speech WAV, speech SSE, raw PCM, and task SSE with the pinned checkpoint on the CPU backend.
+The live server returned speech WAV, speech SSE, raw PCM, and task SSE with the pinned Safetensors checkpoint on the CPU backend.
 
 With the locally converted Q8_0 GGUF in the default path above, configure, build, and run the streaming test from the repository root.
 
