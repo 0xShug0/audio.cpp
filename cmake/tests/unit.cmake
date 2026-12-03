@@ -250,6 +250,10 @@ if (lfm3_audio IN_LIST AUDIOCPP_LINKED_MODELS)
 endif()
 
 # llama_bpe_pretokenizer_hook
+if (libra_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(libra_tts_english_pronunciation_test tests/libra_tts/test_english_pronunciation.cpp)
+endif()
+
 add_engine_test(llama_bpe_pretokenizer_hook_test tests/unittests/test_llama_bpe_pretokenizer_hook.cpp)
 
 # lstm_sequence

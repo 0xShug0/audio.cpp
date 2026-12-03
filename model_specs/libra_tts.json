@@ -235,6 +235,8 @@
         "tokenizer.json",
         "model.safetensors",
         "codec.safetensors",
+        "frontend/en_lexicon.tsv",
+        "frontend/en_acronyms.txt",
         "frontend/zh_rare_tokens.json"
       ],
       "download": {
@@ -258,6 +260,8 @@
         "tokenizer": "model:tokenizer.json"
       },
       "optional_files": {
+        "en_lexicon": "model:frontend/en_lexicon.tsv",
+        "en_acronyms": "model:frontend/en_acronyms.txt",
         "zh_rare_tokens": "model:frontend/zh_rare_tokens.json"
       },
       "tensors": {
@@ -281,6 +285,8 @@
         "tokenizer": "model:tokenizer.json"
       },
       "optional_files": {
+        "en_lexicon": "model:frontend/en_lexicon.tsv",
+        "en_acronyms": "model:frontend/en_acronyms.txt",
         "zh_rare_tokens": "model:frontend/zh_rare_tokens.json"
       },
       "tensors": {

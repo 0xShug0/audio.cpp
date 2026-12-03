@@ -1,6 +1,7 @@
 #include "engine/community_models/libra_tts/loader.h"
 
 #include "codec.h"
+#include "english_pronunciation.h"
 #include "talker.h"
 
 #include "engine/framework/io/text.h"
@@ -50,6 +51,7 @@ struct ModelAssets {
     std::unordered_map<std::string, std::string> styles;
     std::unordered_map<std::string, std::string> paces;
     std::set<int32_t> chinese_rare;
+    EnglishPronunciation english_pronunciation;
     std::string default_voice;
     Sampling sampling;
     int64_t max_frames = 0;
@@ -162,6 +164,9 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
         const auto rare = resources.parse_json("zh_rare_tokens");
         for (const auto & id : rare.require("ids").as_array()) m->chinese_rare.insert(token_id(id));
     }
+    m->english_pronunciation.load(
+        resources.has_file("en_lexicon") ? resources.read_text("en_lexicon") : std::string{},
+        resources.has_file("en_acronyms") ? resources.read_text("en_acronyms") : std::string{});
     const auto & tokenizer = resources.require_file("tokenizer");
     require_downloaded(tokenizer);
     for (const auto & name : {"model.safetensors", "codec.safetensors"}) {
@@ -210,7 +215,8 @@ std::string normalize_nfc(const std::string & text) {
 
 Prompt build_prompt(const ModelAssets & m, const std::string & text, const std::string & lang,
                     int32_t voice, const std::vector<int32_t> & style) {
-    const auto tokens = m.tokenizer->encode("<|im_start|>assistant\n" + text +
+    const auto & spoken_text = lang == "en" ? m.english_pronunciation.apply(text) : text;
+    const auto tokens = m.tokenizer->encode("<|im_start|>assistant\n" + spoken_text +
         "<|im_end|>\n<|im_start|>assistant\n", true);
     const std::vector<int32_t> role{m.im_start, m.assistant, m.newline};
     const std::vector<int32_t> tail{m.im_end, m.newline, m.im_start, m.assistant, m.newline};
