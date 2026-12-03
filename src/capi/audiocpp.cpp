@@ -1327,6 +1327,27 @@ audiocpp_status audiocpp_stream_policy(const audiocpp_session * session,
     });
 }
 
+audiocpp_status audiocpp_stream_set_event_callback(audiocpp_session * session,
+                                                   audiocpp_stream_event_callback callback,
+                                                   void * user_data) {
+    if (session == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+    }
+    { const audiocpp_status s = require_streaming(session); if (s != AUDIOCPP_OK) return s; }
+    return guard([&] {
+        if (callback != nullptr) {
+            session->streaming().set_stream_event_sink([callback, user_data](const rt::StreamEvent & event) {
+                rt::StreamEvent copy = event;
+                auto wrapped = wrap_event(std::move(copy));
+                callback(wrapped.get(), user_data);
+            });
+        } else {
+            session->streaming().set_stream_event_sink({});
+        }
+        return AUDIOCPP_OK;
+    });
+}
+
 audiocpp_status audiocpp_stream_start(audiocpp_session * session, const audiocpp_request * request) {
     if (session == nullptr) {
         return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");

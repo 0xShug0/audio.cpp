@@ -51,7 +51,7 @@ extern "C" {
 /* ------------------------------------------------------------------ */
 
 #define AUDIOCPP_ABI_VERSION_MAJOR 0
-#define AUDIOCPP_ABI_VERSION_MINOR 4
+#define AUDIOCPP_ABI_VERSION_MINOR 5
 #define AUDIOCPP_ABI_VERSION_PATCH 0
 
 /* Packed as (major << 16) | (minor << 8) | patch. A caller built against a
@@ -501,8 +501,9 @@ AUDIOCPP_API audiocpp_status audiocpp_result_artifact_meta(const audiocpp_result
 /* ------------------------------------------------------------------ */
 /* Streaming                                                           */
 /* ------------------------------------------------------------------ */
-/* Pull-based, mirroring IStreamingVoiceTaskSession. No callback crosses the
- * FFI boundary. Requires a session created with mode "streaming". */
+/* Pull-based by default, with an optional synchronous event callback
+ * (`audiocpp_stream_set_event_callback`) for push-based streaming sessions
+ * such as TTS. Requires a session created with mode "streaming". */
 
 typedef enum audiocpp_stream_input_kind {
     AUDIOCPP_STREAM_INPUT_NONE = 0,
@@ -521,6 +522,21 @@ AUDIOCPP_API audiocpp_status audiocpp_stream_policy(const audiocpp_session * ses
                                                     audiocpp_stream_output_kind * out_output,
                                                     int64_t * out_preferred_chunk_samples,
                                                     double * out_preferred_chunk_seconds);
+
+typedef void (*audiocpp_stream_event_callback)(const audiocpp_event * event,
+                                               void * user_data);
+
+/* Registers a synchronous callback for streaming sessions that push events
+ * (such as TTS frame streaming). Pass NULL for callback to clear any
+ * previously registered sink.
+ *
+ * The `event` pointer passed to the callback is BORROWED and valid only for
+ * the duration of that callback invocation; do not call audiocpp_event_free()
+ * on it. Copy any audio or metadata you intend to keep. */
+AUDIOCPP_API audiocpp_status audiocpp_stream_set_event_callback(
+    audiocpp_session * session,
+    audiocpp_stream_event_callback callback,
+    void * user_data);
 
 /* request may be NULL. Resets any stream already in flight. */
 AUDIOCPP_API audiocpp_status audiocpp_stream_start(audiocpp_session * session,

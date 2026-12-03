@@ -35,6 +35,14 @@ static void test_log_callback(audiocpp_log_level level, const char * text, void 
     if (g_print_logs) fprintf(stderr, "%s\n", text);
 }
 
+static void test_stream_event_callback(const audiocpp_event * event, void * user_data) {
+    int * count = (int *)user_data;
+    (void)event;
+    if (count != NULL) {
+        (*count)++;
+    }
+}
+
 #define CHECK(cond, ...)                                         \
     do {                                                         \
         if (!(cond)) {                                           \
@@ -505,6 +513,18 @@ int main(int argc, char ** argv) {
             /* A streaming session must refuse the offline entry point. */
             CHECK(audiocpp_session_run(stream, NULL, &stream_result) == AUDIOCPP_ERR_NOT_AVAILABLE,
                   "streaming session accepted an offline run");
+            /* Stream event callback registration and clearing. */
+            {
+                int cb_count = 0;
+                CHECK(audiocpp_stream_set_event_callback(NULL, test_stream_event_callback, &cb_count)
+                      == AUDIOCPP_ERR_INVALID_ARGUMENT,
+                      "NULL session accepted stream event callback");
+                CHECK(audiocpp_stream_set_event_callback(session, test_stream_event_callback, &cb_count)
+                      == AUDIOCPP_ERR_NOT_AVAILABLE,
+                      "offline session accepted stream event callback");
+                CHECK_OK(audiocpp_stream_set_event_callback(stream, test_stream_event_callback, &cb_count));
+                CHECK_OK(audiocpp_stream_set_event_callback(stream, NULL, NULL));
+            }
             CHECK_OK(audiocpp_stream_reset(stream));
             audiocpp_session_free(stream);
         }
