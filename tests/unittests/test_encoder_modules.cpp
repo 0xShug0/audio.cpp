@@ -171,6 +171,45 @@ struct CpuModuleRunner {
 
 using ModuleRunner = CpuModuleRunner;
 
+void test_factorized_linear_projection() {
+    using engine::core::TensorShape;
+    using engine::core::write_tensor_f32;
+    CpuModuleRunner runner;
+    const auto input = runner.make_f32(TensorShape::from_dims({1, 2, 3}));
+    const auto first = runner.make_f32(TensorShape::from_dims({2, 3}));
+    const auto last = runner.make_f32(TensorShape::from_dims({3, 2}));
+    const auto bias = runner.make_f32(TensorShape::from_dims({3}));
+    const auto output = engine::modules::LinearModule({3, 3, true})
+        .build(runner.ctx, input, {last, bias, first});
+    require(output.shape.rank == input.shape.rank && output.shape.dims == input.shape.dims, "factorized projection preserves leading dimensions");
+    runner.allocate_tensors();
+    write_tensor_f32(input, {1, 2, 3, -1, 1, 2});
+    write_tensor_f32(first, {2, -1, 1, 1, 0, 2});
+    write_tensor_f32(last, {1, 2, -1, 1, 3, -2});
+    write_tensor_f32(bias, {0.5F, -1, 2});
+    require_allclose(runner.run_f32(output), {17.5F, 3, -3, 5.5F, 3, -7}, 1e-6F,
+        "factorized projection with output bias");
+}
+
+void test_factorized_linear_cuda_f16_graph() {
+    using namespace engine;
+    using core::TensorShape;
+    CpuModuleRunner runner;
+    auto ctx = runner.ctx;
+    // Exercise CUDA graph construction on hosts without a CUDA device.
+    ctx.backend_type = core::BackendType::Cuda;
+    const auto input = core::make_tensor(ctx, GGML_TYPE_F16, TensorShape::from_dims({4, 8}));
+    const auto first = core::make_tensor(ctx, GGML_TYPE_F16, TensorShape::from_dims({6, 8}));
+    const auto last = core::make_tensor(ctx, GGML_TYPE_F16, TensorShape::from_dims({10, 6}));
+    const auto bias = runner.make_f32(TensorShape::from_dims({10}));
+    modules::LinearConfig config{8, 10, true};
+    config.cuda_f16_output = true;
+
+    const auto output = modules::LinearModule(config).build(ctx, input, {last, bias, first});
+    core::validate_shape(output, TensorShape::from_dims({4, 10}), "factorized FP16 output");
+    require(output.tensor->type == GGML_TYPE_F16, "factorized CUDA projection must preserve FP16 output");
+}
+
 std::vector<float> make_patterned_f32(size_t count, float phase, float scale) {
     std::vector<float> values(count, 0.0f);
     for (size_t i = 0; i < count; ++i) {
@@ -1689,6 +1728,8 @@ int main(int argc, char ** argv) {
             std::cout << "SELU reference and backend lowering: passed\n";
             return 0;
         }
+        test_factorized_linear_projection();
+        test_factorized_linear_cuda_f16_graph();
         test_batched_rope_matches_independent_rows();
         test_cuda_f16_lowerings_default_off();
         test_mul_optional_broadcasting();

@@ -2478,6 +2478,19 @@ if (ENGINE_ENABLE_NEON)
         src/models/moonshine_asr/neon_weights.cpp)
 endif()
 
+audiocpp_add_model(libra_tts
+    SOURCES
+        src/community_models/libra_tts/codec.cpp
+        src/community_models/libra_tts/english_pronunciation.cpp
+        src/community_models/libra_tts/japanese_readings.cpp
+        src/community_models/libra_tts/talker.cpp
+        src/community_models/libra_tts/session.cpp
+    INCLUDES
+        engine/community_models/libra_tts/loader.h
+    LOADERS
+        engine::community_models::libra_tts::make_libra_tts_loader
+    OBJECT_LIBRARIES utf8proc_vendor)
+
 audiocpp_add_model(qwen3_tts
     SOURCES
         src/models/qwen3_tts/assets.cpp

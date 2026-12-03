@@ -805,6 +805,16 @@ add_engine_test(lfm_decoder_test
     tests/unittests/test_lfm_decoder.cpp
     --backend cpu --log "${CMAKE_CURRENT_BINARY_DIR}/lfm_decoder_test.log")
 
+# libra_tts
+if (libra_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    set(AUDIOCPP_LIBRA_TTS_TEST_MODEL
+        "${CMAKE_CURRENT_SOURCE_DIR}/models/Libra-TTS-GGUF/libra-tts-q8_0.gguf"
+        CACHE FILEPATH "Libra-TTS checkpoint with a streaming model spec")
+    add_engine_test(libra_tts_streaming_session_test
+        tests/libra_tts/test_streaming_session.cpp "${AUDIOCPP_LIBRA_TTS_TEST_MODEL}")
+    set_tests_properties(libra_tts_streaming_session_test PROPERTIES SKIP_RETURN_CODE 125 TIMEOUT 300)
+endif()
+
 # m5_tts
 if (m5_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(m5_tts_components tests/m5_tts/components.cpp app/cli/args.cpp)
