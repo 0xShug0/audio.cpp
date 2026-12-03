@@ -88,6 +88,7 @@ ParallelServerState::ParallelServerState(
     std::filesystem::path request_base,
     std::filesystem::path ui_resource_anchor)
     : config_(std::move(config)),
+      cors_policy_(CorsOriginPolicy::parse(config_.cors_origins)),
       request_base_(std::filesystem::absolute(std::move(request_base)).lexically_normal()) {
 #if !defined(AUDIOCPP_HAS_NATIVE_MODEL_MANAGER)
     (void) ui_resource_anchor;
@@ -2544,13 +2545,11 @@ std::string ParallelServerState::models_json(bool include_session_options, bool 
 }
 
 std::string ParallelServerState::get_allowed_origin(const HttpRequest & request) const {
-    // TODO: Handle lists of specific origins.
-    if (config_.cors_origins == "*") {
-        if (const auto it = request.headers.find("origin"); it != request.headers.end()) {
-            return it->second;
-        }
-    }
-    return "";
+    return cors_policy_.match(request);
+}
+
+bool ParallelServerState::cors_enabled() const noexcept {
+    return cors_policy_.enabled();
 }
 
 void ParallelServerState::LoadedModel::unload() {

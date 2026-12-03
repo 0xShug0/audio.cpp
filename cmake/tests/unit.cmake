@@ -530,6 +530,16 @@ endif()
 if (ENGINE_ENABLE_OPENMP)
     target_link_libraries(server_omp_threads_test PRIVATE OpenMP::OpenMP_CXX)
 endif()
+add_engine_test(server_cors_test tests/unittests/test_server_cors.cpp)
+target_sources(server_cors_test PRIVATE ${server_selection_sources})
+target_include_directories(server_cors_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_cors_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_cors_test PRIVATE ws2_32)
+endif()
 add_executable(server_runtime_selection_test
     tests/unittests/test_server_runtime_selection.cpp ${server_selection_sources})
 target_include_directories(server_runtime_selection_test PRIVATE
