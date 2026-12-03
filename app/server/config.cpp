@@ -1,4 +1,5 @@
 #include "config.h"
+#include "cors.h"
 
 #include "../cli/args.h"
 #include "../cli/request.h"
@@ -236,7 +237,32 @@ ServerConfig parse_server_config(const std::filesystem::path & path, bool parall
     ServerConfig config;
     config.host = engine::io::json::optional_string(root, "host", config.host);
     config.port = engine::io::json::optional_i32(root, "port", config.port);
-    config.cors_origins = engine::io::json::optional_string(root, "cors_origins", config.cors_origins);
+    if (const auto * value = root.find("cors_origins")) {
+        if (value->is_string()) {
+            config.cors_origins = value->as_string();
+        } else if (value->is_array()) {
+            std::string joined;
+            for (size_t i = 0; i < value->as_array().size(); ++i) {
+                const auto & item = value->as_array()[i];
+                if (!item.is_string()) {
+                    throw std::runtime_error("server cors_origins array entries must be strings");
+                }
+                const auto & origin = item.as_string();
+                if (origin.find(',') != std::string::npos) {
+                    throw std::runtime_error(
+                        "server cors_origins array entry must not contain commas: " + origin);
+                }
+                if (i > 0) {
+                    joined.push_back(',');
+                }
+                joined += origin;
+            }
+            config.cors_origins = std::move(joined);
+        } else {
+            throw std::runtime_error("server cors_origins must be a string or array of strings");
+        }
+    }
+    (void) CorsOriginPolicy::parse(config.cors_origins);
     config.ui_enabled = engine::io::json::optional_bool(root, "ui", config.ui_enabled);
     config.ui_requested = engine::io::json::optional_bool(root, "ui", false);
     config.ui_management = engine::io::json::optional_bool(root, "ui_management", config.ui_management);

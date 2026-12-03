@@ -199,6 +199,7 @@ struct RequestDispatcher {
     }
     if (!allowed_origin.empty()) {
       response.headers["Access-Control-Allow-Origin"] = allowed_origin;
+      response.headers["Vary"] = "Origin";
     }
     return response;
   }

@@ -975,25 +975,32 @@ need to evaluate the experimental one.
 ### Experimental CORS
 
 CORS is disabled by default. For trusted local browser demos on a different
-origin from the server, enable it explicitly:
+origin from the server, pass an explicit comma-separated origin allowlist (preferred)
+or `"*"`:
 
 ```bash
-build/debug/bin/audiocpp_server --config server.json --cors-origins "*"
+build/debug/bin/audiocpp_server --config server.json \
+  --cors-origins "http://localhost:3000,http://127.0.0.1:5173"
 ```
 
-or add this server-level field to `server.json`:
+or add this server-level field to `server.json` (either a comma-separated string,
+a JSON array of origins, or `"*"`):
 
 ```json
 {
-  "cors_origins": "*"
+  "cors_origins": ["http://localhost:3000", "http://127.0.0.1:5173"]
 }
 ```
 
+Each explicit origin must use `http://` or `https://` with `host[:port]` and no
+path or trailing slash. Matching responses set `Access-Control-Allow-Origin` and
+`Vary: Origin`.
+
 > [!WARNING]
 > CORS is not authentication. This experimental support is intended for trusted
-> local web apps only. With `"*"`, any browser origin can make cross-origin API
-> requests and consume local CPU/GPU resources. Do not expose the server on an
-> untrusted network.
+> local web apps only. Prefer an explicit origin allowlist over `"*"`: with `"*"`,
+> any browser origin can make cross-origin API requests and consume local CPU/GPU
+> resources. Do not expose the server on an untrusted network.
 
 ### Experimental parallel model slots
 

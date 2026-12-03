@@ -2,6 +2,7 @@
 
 #include "model_slots.h"
 #include "config.h"
+#include "cors.h"
 #include "frontend.h"
 #include "http.h"
 #include "server_protocol.h"
@@ -254,6 +255,7 @@ private:
     std::string get_allowed_origin(const HttpRequest & request) const;
 
     ServerConfig config_;
+    CorsOriginPolicy cors_policy_;
     std::filesystem::path request_base_;
     std::vector<std::unique_ptr<LoadedModel>> models_;
     std::unordered_map<std::string, size_t> model_index_;
