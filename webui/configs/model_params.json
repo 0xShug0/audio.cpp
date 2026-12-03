@@ -169,6 +169,13 @@
     {"name":"disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers for staging GGUF expert ranges when disk_experts is true and pin_experts is false. Parallel reads require OpenMP or Apple dispatch.","scope":"session","session_option":"nemotron_transcribe.disk_expert_read_threads","default":4,"minimum":1,"maximum":64,"step":1},
     {"name":"flash_attention","type":"bool","label":"Flash attention","info":"Use flash attention in the speech and speaker encoders.","scope":"session","session_option":"nemotron_transcribe.flash_attention","default":true}
   ],
+  "qwen_audio_jev": [
+    {"name":"question","type":"text","label":"Question","lines":2,"default":"Is anyone speaking in this audio?"},
+    {"name":"decision_type","type":"choice","label":"Decision type","choices":["noul","choice","score"],"default":"noul"},
+    {"name":"criteria","type":"text","label":"Criteria JSON","lines":3,"info":"Choice/Score: ordered JSON array of labels. Noul: optional object with true and false descriptions."},
+    {"name":"pad_final_chunk","type":"bool","label":"Pad final streaming window","default":true,"info":"Zero-pad a final partial 160 ms window while preserving the original end timestamp."},
+    {"name":"context_size","scope":"session","session_option":"qwen_audio_jev.context_size","type":"number","label":"Context tokens","default":2048,"minimum":256,"maximum":8192,"step":256}
+  ],
   "lfm_d1_omni": [
     {"name":"questions","type":"text","label":"Questions JSON","info":"JSON object mapping question names to typed questions, in input order.","lines":4,"default":"{\n  \"speech\": {\n    \"type\": \"noul\",\n    \"instructions\": \"Does someone speak in this recording?\"\n  },\n  \"sound\": {\n    \"type\": \"choice\",\n    \"instructions\": \"What is the main sound?\",\n    \"criteria\": {\n      \"speech\": \"A person speaking\",\n      \"music\": \"Music playing\",\n      \"noise\": \"Background noise\"\n    }\n  }\n}"},
     {"name":"set_size","type":"number","label":"Questions per batch","info":"Questions packed together per forward pass. Larger sets may affect accuracy.","default":16,"minimum":1,"step":1},
