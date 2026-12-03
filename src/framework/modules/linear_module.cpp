@@ -84,7 +84,10 @@ core::TensorValue LinearModule::build(
     if (weights.input_factor) {
         core::validate_rank_between(*weights.input_factor, 2, 2, "input_factor");
         const auto rank = weights.input_factor->shape.at(0);
-        const auto intermediate = LinearModule({config_.in_features, rank, false, config_.precision})
+        auto input_config = config_;
+        input_config.out_features = rank;
+        input_config.use_bias = false;
+        const auto intermediate = LinearModule(input_config)
             .build(ctx, input, {*weights.input_factor, std::nullopt});
         auto output_config = config_;
         output_config.in_features = rank;

@@ -35,7 +35,9 @@ struct Embedding {
 
     int64_t width() const { return projection ? projection->output : table.shape.at(1); }
     TensorValue build(core::ModuleBuildContext & ctx, const TensorValue & ids) const {
-        const auto values = modules::EmbeddingModule({table.shape.at(0), table.shape.at(1)}).build(ctx, ids, table);
+        const auto addressable_ids = core::ensure_backend_addressable_layout(ctx, ids);
+        const auto values = modules::EmbeddingModule({table.shape.at(0), table.shape.at(1)})
+            .build(ctx, addressable_ids, table);
         return projection ? projection->build(ctx, values) : values;
     }
 };
