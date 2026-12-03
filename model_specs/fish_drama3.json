@@ -196,6 +196,21 @@
         "default": 4
       },
       {
+        "name": "codec_window_frames",
+        "type": "int",
+        "description": "Offline codec decode window in frames. Bounds codec device memory by the window instead of the generation length and keeps the window graph for the next take. 0 (the default) decodes the whole generation in one graph. Try 32 where the whole decode does not fit on the device.",
+        "required": false,
+        "min": 0,
+        "default": 0
+      },
+      {
+        "name": "codec_overlap",
+        "type": "bool",
+        "description": "With an offline codec window, decode each window on a worker while the AR model generates, so only the last window is decoded after generation.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "reuse_prefill",
         "type": "bool",
         "description": "Reuse the most recent complete tokenized prompt and its prefill state in an offline session with resident experts.",

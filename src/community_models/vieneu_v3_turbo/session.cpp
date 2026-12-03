@@ -181,7 +181,8 @@ std::vector<float> mono_samples(const runtime::AudioBuffer & audio) {
 
 runtime::AudioBuffer decode_moss_audio(
     const Qwen3SpeechCodes & codes,
-    engine::codecs::MossAudioTokenizerCodecRuntime & decoder) {
+    engine::codecs::MossAudioTokenizerCodecRuntime & decoder,
+    bool streaming = false) {
     const int64_t frames = codes.frames;
     const int64_t code_groups = codes.code_groups;
     std::vector<std::vector<int32_t>> transposed(static_cast<size_t>(code_groups), std::vector<int32_t>(static_cast<size_t>(frames)));
@@ -190,7 +191,8 @@ runtime::AudioBuffer decode_moss_audio(
             transposed[static_cast<size_t>(g)][static_cast<size_t>(f)] = codes.codes[static_cast<size_t>(f * code_groups + g)];
         }
     }
-    auto decoded = decoder.decode(engine::codecs::MossAudioTokenizerCodes{frames, std::move(transposed)});
+    const engine::codecs::MossAudioTokenizerCodes tokenizer_input{frames, std::move(transposed)};
+    auto decoded = streaming ? decoder.decode_stream(tokenizer_input) : decoder.decode(tokenizer_input);
     runtime::AudioBuffer out;
     out.sample_rate = static_cast<int>(decoded.sampling_rate);
     out.channels = static_cast<int>(decoded.channels.size());
@@ -504,8 +506,8 @@ VieNeuTTSSession::VieNeuTTSSession(
     moss_speech_decoder_->prepare_decoder();
     // The same MOSS runtime encodes the voice reference into prompt codes.
     moss_speech_decoder_->prepare_encoder();
-    if (task_.mode != runtime::RunMode::Offline) {
-        throw std::runtime_error("VieNeu TTS currently supports offline sessions");
+    if (task_.mode != runtime::RunMode::Offline && task_.mode != runtime::RunMode::Streaming) {
+        throw std::runtime_error("VieNeu-TTS supports offline and streaming sessions");
     }
     if (assets_->config.variant == VieNeuTTSVariant::Base && task_.task != runtime::VoiceTaskKind::Tts) {
         throw std::runtime_error("VieNeu-TTS base TTS model only supports the Tts task");
@@ -551,6 +553,20 @@ void VieNeuTTSSession::prepare(const runtime::SessionPreparationRequest & reques
 }
 
 runtime::TaskResult VieNeuTTSSession::run(const runtime::TaskRequest & request) {
+    return synthesize(request, false);
+}
+
+runtime::TaskResult VieNeuTTSSession::generate_stream(const runtime::TaskRequest & request) {
+    return synthesize(request, true);
+}
+
+void VieNeuTTSSession::reset_stream_state() {
+    if (moss_speech_decoder_ != nullptr) {
+        moss_speech_decoder_->reset_decode_stream();
+    }
+}
+
+runtime::TaskResult VieNeuTTSSession::synthesize(const runtime::TaskRequest & request, bool streaming) {
     require_prepared("VieNeu-TTS TTS run");
     const auto wall_start = Clock::now();
     auto release_talker_cached_step_graph = [&]() {
@@ -563,11 +579,18 @@ runtime::TaskResult VieNeuTTSSession::run(const runtime::TaskRequest & request) 
             debug::timing_log_scalar("vieneu_v3_turbo.talker.cached_step_released_steps", released_steps);
         }
     };
+    struct ScopeExit {
+        decltype(release_talker_cached_step_graph) & fn;
+        ~ScopeExit() { fn(); }
+    } release_guard{release_talker_cached_step_graph};
     // Enrolment without synthesis: encode the clip, hand back the codes, read
     // nothing. Adding a voice needs the codes and not a spoken sentence, and a
     // caller that stops here keeps the encoder pass it already paid for.
     if (const auto encode_only = runtime::find_option(request.options, {"encode_reference_only"});
         encode_only.has_value() && runtime::parse_bool_option(*encode_only, "encode_reference_only")) {
+        if (streaming) {
+            throw std::runtime_error("VieNeu-TTS encode_reference_only is only supported in offline mode");
+        }
         const auto voice_clone = make_voice_clone_input(request);
         if (!voice_clone.has_value() || voice_clone->reference_audio.samples.empty()) {
             throw std::runtime_error(
@@ -647,16 +670,78 @@ runtime::TaskResult VieNeuTTSSession::run(const runtime::TaskRequest & request) 
         const auto prefill_start = Clock::now();
         const auto prefill = prompt_builder.build_prefill(qwen_request, voice_prompt);
         prefill_ms += engine::debug::elapsed_ms(prefill_start, Clock::now());
+
+        double stream_callback_ms = 0.0;
+        std::optional<StreamingPauseTracker> pause_tracker;
+        std::vector<float> chunk_tail;
+        int stream_channels = 2;
+        auto emit_silence = [&](int64_t pad_samples) {
+            if (pad_samples <= 0) {
+                return;
+            }
+            runtime::AudioBuffer silence;
+            silence.sample_rate = static_cast<int>(sample_rate);
+            silence.channels = stream_channels;
+            silence.samples.assign(
+                static_cast<size_t>(pad_samples * std::max(1, stream_channels)), 0.0F);
+            runtime::append_audio_buffer(merged_audio, silence);
+            if (stream_event_sink()) {
+                runtime::StreamEvent event;
+                event.audio_output = std::move(silence);
+                stream_event_sink()(event);
+            }
+        };
+        std::function<void(const std::vector<int32_t> &)> on_frame;
+        if (streaming) {
+            moss_speech_decoder_->reset_decode_stream();
+            if (chunk_index > 0) {
+                pause_tracker.emplace(
+                    previous_tail,
+                    sample_rate,
+                    gap_pause_sec(phoneme_chunks[chunk_index].gap_before));
+            }
+            on_frame = [&](const std::vector<int32_t> & frame_codes) {
+                const auto cb_start = Clock::now();
+                Qwen3SpeechCodes single;
+                single.frames = 1;
+                single.code_groups = static_cast<int64_t>(frame_codes.size());
+                single.codes = frame_codes;
+                const auto dec_start = Clock::now();
+                auto frame_audio = decode_moss_audio(single, *moss_speech_decoder_, true);
+                decoder_ms += engine::debug::elapsed_ms(dec_start, Clock::now());
+                stream_channels = std::max(1, frame_audio.channels);
+                auto frame_mono = mono_samples(frame_audio);
+                if (pause_tracker.has_value()) {
+                    emit_silence(pause_tracker->pad_before_frame(frame_mono));
+                }
+                const size_t max_tail = static_cast<size_t>(2 * sample_rate);
+                chunk_tail.insert(chunk_tail.end(), frame_mono.begin(), frame_mono.end());
+                if (chunk_tail.size() > max_tail * 2) {
+                    chunk_tail.erase(
+                        chunk_tail.begin(),
+                        chunk_tail.end() - static_cast<std::ptrdiff_t>(max_tail));
+                }
+                runtime::append_audio_buffer(merged_audio, frame_audio);
+                if (stream_event_sink()) {
+                    runtime::StreamEvent event;
+                    event.audio_output = std::move(frame_audio);
+                    stream_event_sink()(event);
+                }
+                stream_callback_ms += engine::debug::elapsed_ms(cb_start, Clock::now());
+            };
+        }
+
         const auto talker_start = Clock::now();
         auto codes = talker_step_->generate(
             prefill,
             qwen_request.generation,
-            qwen_request.generation.repetition_penalty);
+            qwen_request.generation.repetition_penalty,
+            on_frame);
         // Ran to the ceiling: the chunk never emitted EOS, so its tail is gone
         // and nothing downstream can tell. Generating it again is worth the wait
         // — the sampler has moved on, so the retry differs. Greedy decoding is
         // deterministic, so there is nothing to retry there.
-        if (qwen_request.generation.do_sample) {
+        if (!streaming && qwen_request.generation.do_sample) {
             for (int64_t attempt = 0; attempt < kMaxRerolls && codes.generated_codes.frames >= frame_limit; ++attempt) {
                 auto retry_options = qwen_request.generation;
                 retry_options.seed = qwen_request.generation.seed + static_cast<uint32_t>(attempt) + 1U;
@@ -666,7 +751,7 @@ runtime::TaskResult VieNeuTTSSession::run(const runtime::TaskRequest & request) 
                 }
             }
         }
-        talker_ms += engine::debug::elapsed_ms(talker_start, Clock::now());
+        talker_ms += engine::debug::elapsed_ms(talker_start, Clock::now()) - stream_callback_ms;
         // Parity hook: `codes_dump_file=<path>` appends the prompt ids, the reference
         // codes and the generated codes as text so a Python reference run can be
         // compared token-for-token (see tools/community_models/vieneu_v3_turbo).
@@ -685,6 +770,20 @@ runtime::TaskResult VieNeuTTSSession::run(const runtime::TaskRequest & request) 
             dump << "generated_codes " << gen.frames << ' ' << gen.code_groups;
             for (const auto code : gen.codes) dump << ' ' << code;
             dump << '\n';
+        }
+        if (streaming) {
+            if (pause_tracker.has_value()) {
+                emit_silence(pause_tracker->flush_shortfall());
+            }
+            const size_t max_tail = static_cast<size_t>(2 * sample_rate);
+            if (chunk_tail.size() > max_tail) {
+                previous_tail.assign(
+                    chunk_tail.end() - static_cast<std::ptrdiff_t>(max_tail),
+                    chunk_tail.end());
+            } else {
+                previous_tail = std::move(chunk_tail);
+            }
+            continue;
         }
         const auto decoder_start = Clock::now();
         auto chunk_audio = decode_moss_audio(codes.generated_codes, *moss_speech_decoder_);
@@ -743,7 +842,6 @@ runtime::TaskResult VieNeuTTSSession::run(const runtime::TaskRequest & request) 
         previous_tail.assign(mono.end() - static_cast<std::ptrdiff_t>(keep), mono.end());
         runtime::append_audio_buffer(merged_audio, chunk_audio);
     }
-    release_talker_cached_step_graph();
     runtime::TaskResult result;
     result.audio_output = std::move(merged_audio);
     if (derived_reference_codes && voice_prompt.reference_codes.has_value()) {

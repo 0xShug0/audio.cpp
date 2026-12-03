@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -49,7 +50,8 @@ public:
     VieNeuTalkerCodes generate(
         const VieNeuTalkerPrefill & prefill,
         const VieNeuTTSGenerationOptions & options,
-        float repetition_penalty = 1.05F);
+        float repetition_penalty = 1.05F,
+        const std::function<void(const std::vector<int32_t> &)> & on_frame = {});
     int64_t release_cached_step_graph();
 
 private:

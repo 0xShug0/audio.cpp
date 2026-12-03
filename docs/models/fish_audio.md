@@ -106,6 +106,8 @@ this is output streaming, not incremental text input.
 | `fish_audio.ar_weight_context_mb` | integer MiB >= 1 | `32` | AR weight context size. |
 | `fish_audio.codec_graph_arena_mb` | integer MiB >= 1 | `512` | Codec graph arena size. |
 | `fish_audio.codec_weight_context_mb` | integer MiB >= 1 | `32` | Codec weight context size. |
+| `fish_audio.codec_window_frames` | integer >= 0 | `0` | Offline codec decode window in frames. `0` decodes the whole generation in one graph, released after each request; that graph needs about 5 MiB of device memory per frame (about 4.5 GB for a 600-character take). With a window, device memory for the decode is bounded by the window (about 0.5 GB at 32 frames on CUDA) and the window graph is reused by the next request. Turn it on (`32`) where the whole decode does not fit beside the model, for example long takes on a 12 GB card, where it otherwise fails or, on WSL2, spills into shared system memory. Audio differs from whole-generation decoding by GEMM rounding only. |
+| `fish_audio.codec_overlap` | bool | `false` | With a decode window, decode each window on a worker thread while the AR model generates, so only the last window is decoded after generation. The codec runs on its own backend stream; codes are unchanged. `fish_audio.codec_decode_ms` then reports only the wait after generation. It adds a worker thread that shares the device with the AR model, so where the whole decode fits it is not expected to be faster; turn it on together with `codec_window_frames` to hide the window decodes behind generation. |
 
 To prepare a Fish Speech Lightning checkpoint, use its training alpha (not alpha/r):
 

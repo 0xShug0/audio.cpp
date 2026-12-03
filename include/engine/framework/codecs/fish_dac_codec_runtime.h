@@ -73,6 +73,32 @@ private:
     friend class FishDacCodecRuntime;
 };
 
+class FishDacCodecRuntime;
+
+// Decodes codec frames on a worker thread in windows while they are still being
+// generated, so the decode overlaps generation. Uses the runtime's windowed decode;
+// the runtime must not be used by anything else until finish() returns or the
+// object is destroyed. Destruction without finish() cancels and joins the worker.
+class FishDacOverlappedDecode {
+public:
+    FishDacOverlappedDecode(FishDacCodecRuntime & codec, int64_t codebooks, int64_t window_frames);
+    ~FishDacOverlappedDecode();
+
+    FishDacOverlappedDecode(const FishDacOverlappedDecode &) = delete;
+    FishDacOverlappedDecode & operator=(const FishDacOverlappedDecode &) = delete;
+
+    // Queues one frame of codebooks codes. Rethrows a decode error from the worker.
+    void push(const int32_t * frame);
+    // Decodes what is left, joins the worker and returns the audio of every pushed frame.
+    runtime::AudioBuffer finish();
+    int64_t frames() const noexcept { return pushed_; }
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+    int64_t pushed_ = 0;
+};
+
 class FishDacCodecRuntime {
 public:
     FishDacCodecRuntime(
@@ -93,6 +119,14 @@ public:
     // Decode consecutive frames with persistent causal attention/convolution state.
     runtime::AudioBuffer decode_stream(const FishDacCodes & codes);
     void reset_decode_stream();
+    // Decode a whole generation through the streaming graph in windows of window_frames.
+    // Device memory is bounded by the window instead of growing with the frame count,
+    // and the one window graph stays cached across calls.
+    runtime::AudioBuffer decode_codes_windowed(const FishDacCodes & codes, int64_t window_frames);
+    // The incremental form: begin, then decode consecutive windows of at most window_frames
+    // in order. A window shorter than window_frames ends the decode (its padding enters the state).
+    void begin_windowed_decode(int64_t window_frames);
+    runtime::AudioBuffer decode_window(const FishDacCodes & codes);
     runtime::AudioBuffer decode_latents(const FishDacLatents & latents);
     runtime::AudioBuffer decode_latents(const std::vector<float> & values, int64_t frames);
     void release_decode_graphs();

@@ -64,6 +64,8 @@ private:
     bool prefill_disk_write_warned_ = false;
     bool device_sampling_ = false;
     size_t codec_batch_frames_ = 4;
+    int64_t codec_window_frames_ = 0;
+    bool codec_overlap_ = false;
     bool codec_async_decode_ = true;
     runtime::StreamingAudioController<int32_t> streaming_audio_;
     std::unique_ptr<Drama3BackboneDecoderRuntime> backbone_;

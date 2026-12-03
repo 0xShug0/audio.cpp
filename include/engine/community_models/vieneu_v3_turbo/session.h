@@ -2,6 +2,7 @@
 
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/session_base.h"
+#include "engine/framework/runtime/streaming_tts_session.h"
 #include "engine/community_models/vieneu_v3_turbo/assets.h"
 #include "engine/community_models/vieneu_v3_turbo/prompt_tts_voice_clone.h"
 #include "engine/community_models/vieneu_v3_turbo/text_frontend.h"
@@ -23,7 +24,8 @@ namespace engine::models::vieneu_v3_turbo {
 
 class VieNeuTTSSession final
     : public runtime::RuntimeSessionBase
-    , public runtime::IOfflineVoiceTaskSession {
+    , public runtime::IOfflineVoiceTaskSession
+    , public runtime::StreamingTtsSessionBase {
 public:
     VieNeuTTSSession(
         runtime::TaskSpec task,
@@ -61,6 +63,9 @@ private:
     };
 
     static VoicePromptCacheKey voice_prompt_cache_key(const Qwen3VoiceCloneInput & input);
+    runtime::TaskResult generate_stream(const runtime::TaskRequest & request) override;
+    void reset_stream_state() override;
+    runtime::TaskResult synthesize(const runtime::TaskRequest & request, bool streaming);
     VieNeuTTSRequest make_request(const runtime::TaskRequest & request) const;
     std::optional<Qwen3VoiceCloneInput> make_voice_clone_input(
         const runtime::TaskRequest & request) const;

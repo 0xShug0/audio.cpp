@@ -59,6 +59,14 @@ FishAudioGenerationResult FishAudioGenerator::generate(
     double decode_ms = 0.0;
     double callback_ms = 0.0;
     std::function<void(const std::vector<int32_t> &)> on_frame;
+    const bool windowed = codec_window_frames_ > 0;
+    std::unique_ptr<engine::codecs::FishDacOverlappedDecode> overlapped;
+    if (!streaming && windowed && codec_overlap_) {
+        // Decode each window on a worker as soon as the AR model has produced it.
+        overlapped = std::make_unique<engine::codecs::FishDacOverlappedDecode>(
+            *codec_, assets_->config.fast.num_codebooks, codec_window_frames_);
+        on_frame = [&](const std::vector<int32_t> & frame) { overlapped->push(frame.data()); };
+    }
     if (streaming) {
         codec_->reset_decode_stream();
         on_frame = [&](const std::vector<int32_t> & frame) {
@@ -82,18 +90,38 @@ FishAudioGenerationResult FishAudioGenerator::generate(
         engine::debug::elapsed_ms(ar_start, Clock::now()) - callback_ms);
 
     const auto decode_start = Clock::now();
-    if (!streaming) {
-        result.audio = codec_->decode_codes(result.codes);
+    if (overlapped) {
+        // The AR model publishes exactly the frames it returns; only the last
+        // windows are left to decode here.
+        if (overlapped->frames() != result.codes.frames) {
+            throw std::runtime_error("Fish Audio overlapped codec decode lost frames");
+        }
+        result.audio = overlapped->finish();
+        overlapped.reset();
+        decode_ms = engine::debug::elapsed_ms(decode_start, Clock::now());
+    } else if (!streaming) {
+        // The windowed decode keeps device memory bounded by the window; the
+        // whole-generation graph grows with the frame count.
+        result.audio = windowed ? codec_->decode_codes_windowed(result.codes, codec_window_frames_)
+                                : codec_->decode_codes(result.codes);
         decode_ms = engine::debug::elapsed_ms(decode_start, Clock::now());
     }
     engine::debug::timing_log_scalar(
         "fish_audio.codec_decode_ms",
         decode_ms);
-    if (!streaming) codec_->release_runtime_graphs();
+    // The window graph is small and reused by the next take; the whole-generation graph is not.
+    if (!streaming && (!windowed || mem_saver)) codec_->release_runtime_graphs();
     if (mem_saver) {
         ar_->release_runtime_graphs();
     }
     return result;
+}
+
+void FishAudioGenerator::set_codec_window_frames(int64_t frames) {
+    if (frames < 0) {
+        throw std::runtime_error("Fish Audio codec_window_frames must be zero or positive");
+    }
+    codec_window_frames_ = frames;
 }
 
 }  // namespace engine::models::fish_audio

@@ -418,6 +418,11 @@ FishAudioSession::FishAudioSession(
         assets_,
         std::move(ar),
         std::move(codec));
+    generator_->set_codec_window_frames(runtime::parse_i64_option(options.options, {"fish_audio.codec_window_frames"})
+                                            .value_or(FishAudioGenerator::kDefaultCodecWindowFrames));
+    if (const auto value = runtime::find_option(options.options, {"fish_audio.codec_overlap"})) {
+        generator_->set_codec_overlap(runtime::parse_bool_option(*value, "fish_audio.codec_overlap"));
+    }
     const auto reference_dir = runtime::find_option(options.options, {"fish_audio.reference_cache_dir"}).value_or("");
     if (!reference_dir.empty()) {
         try {
