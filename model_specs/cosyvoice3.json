@@ -201,6 +201,20 @@
         "description": "JSON object of component execution plans. Component: flow. Each plan accepts impl, backend, artifacts, and params. impl is default/ggml/rknn. GGML keeps the session backend. RKNN requires artifacts.main, a comma-separated ladder of estimator engines compiled one per sequence length (tools/rknn/prepare_cosyvoice3_rknn_flow.py), and ENGINE_ENABLE_RKNN; omit backend. An utterance longer than the largest engine runs the CPU graph. Neither implementation takes params.",
         "required": false,
         "default": "{}"
+      },
+      {
+        "name": "conv1d_direct",
+        "type": "enum",
+        "values": [
+          "auto",
+          "off",
+          "scalar",
+          "avx2",
+          "avx512"
+        ],
+        "required": false,
+        "default": "auto",
+        "description": "HiFT vocoder convolutions through the direct CPU kernels (conv1d_direct) instead of the ggml im2col graphs. auto uses them on a CPU session when the CPU has AVX-512F or AVX2+FMA and keeps the ggml graphs otherwise (other backends, other CPUs); off always keeps the ggml graphs; scalar, avx2 and avx512 force one kernel and are rejected on a non-CPU session or a CPU without it."
       }
     ],
     "load": []

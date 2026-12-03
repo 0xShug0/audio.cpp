@@ -191,9 +191,12 @@ CosyVoice3Session::CosyVoice3Session(
     validation_options.options.erase("cosyvoice3.conv_weight_type");
     validation_options.options.erase("cosyvoice3.lora");
     validation_options.options.erase("cosyvoice3.lora_scale");
-    // Older embedded contracts omit exec_plan; parse_exec_plan validates its value.
+    // Older embedded contracts omit exec_plan and conv1d_direct; both are validated when parsed below.
     if (contract_->session_option_keys.find("cosyvoice3.exec_plan") == contract_->session_option_keys.end()) {
         validation_options.options.erase("cosyvoice3.exec_plan");
+    }
+    if (contract_->session_option_keys.find("cosyvoice3.conv1d_direct") == contract_->session_option_keys.end()) {
+        validation_options.options.erase("cosyvoice3.conv1d_direct");
     }
     runtime::validate_spec_backed_session_options(validation_options, *contract_, kFamily, kModelName);
     if (task_.task != runtime::VoiceTaskKind::Tts && task_.task != runtime::VoiceTaskKind::VoiceCloning) {
@@ -225,6 +228,17 @@ CosyVoice3Session::CosyVoice3Session(
         .value_or(static_cast<int64_t>(kDefaultReferenceCacheSlots));
     if (reference_cache_slots < 0) {
         throw std::runtime_error("cosyvoice3.reference_cache_slots must be non-negative");
+    }
+    auto conv1d_direct = modules::conv1d_direct::Policy::Auto;
+    // The HiFT vocoder's convolutions (cosyvoice3.conv1d_direct, auto by default): see HiftVocoderConfig.
+    const auto direct_value = runtime::find_option(options.options, {"cosyvoice3.conv1d_direct"});
+    if (direct_value && !direct_value->empty()) {
+        try {
+            conv1d_direct = modules::conv1d_direct::parse_policy(*direct_value);
+        } catch (const std::invalid_argument &) {
+            throw std::runtime_error("cosyvoice3.conv1d_direct must be auto, off, scalar, avx2 or avx512 (got '" +
+                                     *direct_value + "')");
+        }
     }
 
     frontend_ = std::make_unique<CosyVoice3Frontend>(
@@ -267,7 +281,8 @@ CosyVoice3Session::CosyVoice3Session(
     hift_ = std::make_unique<CosyVoice3HiftRuntime>(
         assets_,
         execution_context(),
-        storage_type);
+        storage_type,
+        conv1d_direct);
 }
 
 CosyVoice3Session::~CosyVoice3Session() = default;

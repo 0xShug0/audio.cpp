@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/framework/core/execution_context.h"
+#include "engine/framework/modules/optimizations/conv1d_direct.h"
 #include "engine/framework/runtime/session.h"
 #include "engine/models/cosyvoice3/assets.h"
 
@@ -14,7 +15,8 @@ public:
     CosyVoice3HiftRuntime(
         std::shared_ptr<const CosyVoice3Assets> assets,
         engine::core::ExecutionContext & execution,
-        engine::assets::TensorStorageType storage_type);
+        engine::assets::TensorStorageType storage_type,
+        engine::modules::conv1d_direct::Policy conv1d_direct);
     ~CosyVoice3HiftRuntime();
 
     CosyVoice3HiftRuntime(const CosyVoice3HiftRuntime &) = delete;

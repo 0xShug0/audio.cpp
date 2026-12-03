@@ -97,6 +97,28 @@ int64_t causal_conv1d_padding(int64_t kernel, int64_t dilation) {
     return ((kernel * dilation - dilation) / 2) * 2 + (kernel + 1) % 2;
 }
 
+// Runs a convolution through conv1d_direct with `isa`: packs its weights and fixes the op's parameters, with the same
+// padding as the ggml_conv_1d graph (read from the gathered tile instead of a pad node). Only stride-1 convolutions
+// with F32 weights; the others keep ggml_conv_1d.
+void use_direct_conv(core::BackendWeightStore & store, Conv1dWeights & conv, conv1d_direct::Isa isa) {
+    if (conv.stride != 1 || conv.weight_tensor.type != GGML_TYPE_F32) {
+        return;
+    }
+    auto packed = conv1d_direct::pack_weight(conv.weight.data(), conv.out_channels, conv.in_channels, conv.kernel);
+    const auto count = static_cast<int64_t>(packed.size());
+    conv.direct_weight_tensor = store.make_f32(core::TensorShape::from_dims({count}), std::move(packed));
+    auto params = std::make_shared<conv1d_direct::Params>();
+    params->in_channels = conv.in_channels;
+    params->out_channels = conv.out_channels;
+    params->kernel = conv.kernel;
+    params->dilation = conv.dilation;
+    const bool asymmetric = conv.pad_left != 0 || conv.pad_right != 0;
+    params->pad_left = asymmetric ? conv.pad_left : conv.padding;
+    params->pad_right = asymmetric ? conv.pad_right : conv.padding;
+    params->isa = isa;
+    conv.direct_params = std::move(params);
+}
+
 Conv1dWeights load_conv1d(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
@@ -359,6 +381,17 @@ ggml_tensor * conv1d(
             y = ggml_add(ctx, y, weight_2d(ctx, conv.bias_tensor, 1, conv.out_channels, name + ".bias"));
         }
         return named(y, name.c_str());
+    }
+
+    if (conv.direct_params) {
+        ggml_tensor * input = contiguous_if_needed(ctx, x);
+        if (input->ne[2] * input->ne[3] == 1) {
+            input = ggml_reshape_2d(ctx, input, input->ne[0], input->ne[1]);
+            ggml_tensor * y = conv1d_direct::conv(ctx, input, nullptr, conv.direct_weight_tensor.tensor,
+                                                  conv.use_bias ? conv.bias_tensor.tensor : nullptr, nullptr,
+                                                  conv.direct_params.get());
+            return named(y, name.c_str());
+        }
     }
 
     ggml_tensor * input = contiguous_if_needed(ctx, x);
@@ -1123,6 +1156,14 @@ HiftVocoderComponent HiftVocoderComponent::load_from_tensor_source(
         weights->execution_context->backend_type(),
         "framework.hift.weights",
         768ull * 1024ull * 1024ull);
+    // The kernel of conv1d_direct for this backend (Off: every convolution keeps ggml_conv_1d).
+    conv1d_direct::Isa direct_isa = conv1d_direct::Isa::Off;
+    try {
+        direct_isa = conv1d_direct::select(weights->config.conv1d_direct, weights->execution_context->backend_type());
+    } catch (const std::invalid_argument & e) {
+        throw std::runtime_error(std::string("HiFT conv1d_direct (backend ") +
+                                 ggml_backend_name(weights->execution_context->backend()) + "): " + e.what());
+    }
 
     for (const auto & tensor : source->tensors()) {
         if (!weights->config.tensor_prefix.empty() &&
@@ -1341,6 +1382,30 @@ HiftVocoderComponent HiftVocoderComponent::load_from_tensor_source(
         weights->config.nb_harmonics + 1,
         true,
         linear_storage_type);
+
+    // The F0 predictor stays on ggml_conv_1d: its output is integrated into the phase of the sine source, so a
+    // different summation order drifts the waveform (not the spectrum) over a long utterance. It is cheap.
+    if (direct_isa != conv1d_direct::Isa::Off) {
+        auto & store = *weights->store;
+        use_direct_conv(store, weights->conv_pre, direct_isa);
+        for (auto & conv : weights->up_convs) {
+            use_direct_conv(store, conv, direct_isa);
+        }
+        for (auto & conv : weights->source_downs) {
+            use_direct_conv(store, conv, direct_isa);
+        }
+        for (auto * blocks : {&weights->source_resblocks, &weights->resblocks}) {
+            for (auto & block : *blocks) {
+                for (auto & conv : block.convs1) {
+                    use_direct_conv(store, conv, direct_isa);
+                }
+                for (auto & conv : block.convs2) {
+                    use_direct_conv(store, conv, direct_isa);
+                }
+            }
+        }
+        use_direct_conv(store, weights->conv_post, direct_isa);
+    }
 
     weights->store->upload();
     source->release_storage();
