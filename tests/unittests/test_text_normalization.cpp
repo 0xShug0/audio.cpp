@@ -22,6 +22,17 @@ void test_english_numbers() {
         "English letter-digit token verbalization");
 }
 
+void test_english_dashed_and_dotted_dates() {
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("Born 2012-01-05, moved 2024.05.06 and left 2024/10/01."),
+        std::string("Born the fifth of january twenty twelve, moved the sixth of may twenty twenty four and left the first of october twenty twenty four."),
+        "English dates with dashes and dots");
+    engine::test::require_eq(
+        engine::text::normalize_english_numbers("From 2024-5-6 to (2024.10.01)."),
+        std::string("From the sixth of may twenty twenty four to (the first of october twenty twenty four)."),
+        "English dashed and dotted dates with one-digit parts and brackets");
+}
+
 void test_english_grouped_digits_and_large_numbers() {
     engine::test::require_eq(
         engine::text::normalize_english_numbers("About 1,500 people paid $2,000,000, or 1,500.25 each."),
@@ -95,6 +106,7 @@ void test_japanese_katakana() {
 int main() {
     try {
         test_english_numbers();
+        test_english_dashed_and_dotted_dates();
         test_english_grouped_digits_and_large_numbers();
         test_english_ordinals_of_scales();
         test_english_four_digit_years();

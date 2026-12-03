@@ -493,20 +493,34 @@ std::string normalize_english_numbers(std::string text) {
         "january", "february", "march", "april", "may", "june",
         "july", "august", "september", "october", "november", "december",
     };
+    const auto numeric_date = [](const std::string & whole, const std::string & year_digits,
+                                 const std::string & month_digits, const std::string & day_digits) {
+        int64_t year = 0;
+        int64_t month = 0;
+        int64_t day = 0;
+        if (!parse_non_negative_i64(year_digits, year) ||
+            !parse_non_negative_i64(month_digits, month) || month < 1 || month > 12 ||
+            !parse_non_negative_i64(day_digits, day) || day < 1 || day > 31) {
+            return whole;
+        }
+        return "the " + english_ordinal(day) + " of " + kMonths[month - 1] + " " +
+               english_year(static_cast<int>(year));
+    };
     text = normalize_english_regex(
         std::move(text),
         std::regex(R"(\b(\d{4})/(\d{1,2})/(\d{1,2})\b)"),
-        [](const std::smatch & match) {
-            int64_t year = 0;
-            int64_t month = 0;
-            int64_t day = 0;
-            if (!parse_non_negative_i64(match[1].str(), year) ||
-                !parse_non_negative_i64(match[2].str(), month) || month < 1 || month > 12 ||
-                !parse_non_negative_i64(match[3].str(), day) || day < 1 || day > 31) {
-                return match[0].str();
-            }
-            return "the " + english_ordinal(day) + " of " + kMonths[month - 1] + " " +
-                   english_year(static_cast<int>(year));
+        [&](const std::smatch & match) {
+            return numeric_date(match[0].str(), match[1].str(), match[2].str(), match[3].str());
+        });
+    // wetext reads "2024-10-01" and "2024.10.01" the same way. Both separators
+    // must be the same, and a longer run of digits, dots or dashes around the
+    // date ("1.2024.10.01", "2024-10-01-7") is left alone.
+    text = normalize_english_regex(
+        std::move(text),
+        std::regex(R"((^|[^0-9.-])\b(\d{4})([.-])(\d{1,2})\3(\d{1,2})\b(?![.-]\d))"),
+        [&](const std::smatch & match) {
+            const std::string whole(match[2].first, match[5].second);
+            return match[1].str() + numeric_date(whole, match[2].str(), match[4].str(), match[5].str());
         });
     // Currency: "$50" -> "fifty dollars".
     text = normalize_english_regex(
