@@ -7,6 +7,7 @@
 #include "engine/framework/rknn/engine.h"
 #include "engine/framework/rknn/engine_resources.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/models/cosyvoice3/ar.h"
@@ -178,8 +179,7 @@ CosyVoice3Session::CosyVoice3Session(
     : runtime::RuntimeSessionBase(options),
       task_(task),
       assets_(require_assets(std::move(assets), options)),
-      contract_(require_contract(std::move(contract))),
-      tokenizer_(std::make_unique<CosyVoice3TextTokenizer>(assets_)) {
+      contract_(require_contract(std::move(contract))) {
     // Released GGUFs predate this request option.
     if (!contract_->request_option_keys.count("speed")) {
         auto extended = std::make_shared<model_spec::ModelContract>(*contract_);
@@ -199,8 +199,9 @@ CosyVoice3Session::CosyVoice3Session(
         validation_options.options.erase("cosyvoice3.conv1d_direct");
     }
     runtime::validate_spec_backed_session_options(validation_options, *contract_, kFamily, kModelName);
-    if (task_.task != runtime::VoiceTaskKind::Tts && task_.task != runtime::VoiceTaskKind::VoiceCloning) {
-        throw std::runtime_error("CosyVoice3 supports tts and clone tasks");
+    if (task_.task != runtime::VoiceTaskKind::Tts && task_.task != runtime::VoiceTaskKind::VoiceCloning &&
+        task_.task != runtime::VoiceTaskKind::VoiceConversion) {
+        throw std::runtime_error("CosyVoice3 supports tts, clone and vc tasks");
     }
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("CosyVoice3 supports offline sessions");
@@ -241,6 +242,9 @@ CosyVoice3Session::CosyVoice3Session(
         }
     }
 
+    if (task_.task != runtime::VoiceTaskKind::VoiceConversion) {
+        tokenizer_ = std::make_unique<CosyVoice3TextTokenizer>(assets_);
+    }
     frontend_ = std::make_unique<CosyVoice3Frontend>(
         assets_,
         execution_context(),
@@ -248,12 +252,14 @@ CosyVoice3Session::CosyVoice3Session(
         weight_context_bytes,
         storage_type,
         static_cast<size_t>(reference_cache_slots));
-    ar_ = std::make_unique<CosyVoice3Qwen2ARRuntime>(
-        assets_,
-        execution_context(),
-        graph_arena_bytes,
-        weight_context_bytes,
-        storage_type);
+    if (task_.task != runtime::VoiceTaskKind::VoiceConversion) {
+        ar_ = std::make_unique<CosyVoice3Qwen2ARRuntime>(
+            assets_,
+            execution_context(),
+            graph_arena_bytes,
+            weight_context_bytes,
+            storage_type);
+    }
     // The Rockchip NPU sidecar for the flow estimator: one compiled engine per sequence length,
     // loaded up front because an engine takes seconds to init and the ODE loop needs it per step.
     // The ladder travels as the component's main artifact, comma-separated, because the roles of
@@ -317,6 +323,11 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
     runtime::validate_spec_backed_request_options(validation_options, *contract_, kModelName);
     require_prepared("CosyVoice3 run");
     const float speed = runtime::parse_positive_finite_float_option(request.options, {"speed"}).value_or(1.0F);
+    if (task_.task == runtime::VoiceTaskKind::VoiceConversion) {
+        auto result = convert_voice(request, speed);
+        engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
+        return result;
+    }
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
         throw std::runtime_error("CosyVoice3 requires text input");
     }
@@ -395,6 +406,37 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
     runtime::TaskResult result;
     result.audio_output = std::move(merged_audio);
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
+    return result;
+}
+
+runtime::TaskResult CosyVoice3Session::convert_voice(const runtime::TaskRequest & request, float speed) {
+    if (!request.audio_input || request.audio_input->samples.empty()) {
+        throw runtime::InvalidRequestError("CosyVoice3 voice conversion requires source audio");
+    }
+    if (!request.voice || !request.voice->speaker || !request.voice->speaker->audio) {
+        throw runtime::InvalidRequestError("CosyVoice3 voice conversion requires target reference audio");
+    }
+
+    const auto & reference = frontend_->prepare_reference(*request.voice->speaker->audio);
+    CosyVoice3FlowRequest flow_request;
+    flow_request.speech_tokens = frontend_->tokenize_source(*request.audio_input);
+    flow_request.prompt_speech_tokens = reference.speech_tokens;
+    flow_request.prompt_mel = reference.prompt_mel;
+    flow_request.prompt_mel_frames = reference.prompt_mel_frames;
+    flow_request.speaker_embedding = reference.speaker_embedding;
+    flow_request.seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(flow_request.seed);
+    flow_request.num_inference_steps = runtime::parse_positive_i64_option(
+        request.options, {"num_inference_steps"}, flow_request.num_inference_steps);
+    auto flow_output = flow_->generate(flow_request);
+    if (mem_saver_) {
+        flow_->release_graphs();
+    }
+    runtime::TaskResult result;
+    result.audio_output = hift_->synthesize(flow_output.mel, flow_output.frames, flow_request.seed, speed);
+    if (mem_saver_) {
+        frontend_->release_graphs();
+        hift_->release_graphs();
+    }
     return result;
 }
 

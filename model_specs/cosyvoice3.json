@@ -2,12 +2,13 @@
   "schema_version": 1,
   "family": "cosyvoice3",
   "display_name": "CosyVoice3",
-  "description": "Fun-CosyVoice3 native GGUF package for zero-shot, cross-lingual, and instruction-conditioned text-to-speech using CosyVoice3 speech-token AR generation, causal masked flow mel decoding, CAM++ speaker conditioning, and causal HiFT waveform decoding.",
+  "description": "Fun-CosyVoice3 native GGUF package for text-to-speech, voice cloning and speech-to-speech voice conversion using S3 speech tokens, causal masked flow mel decoding, CAM++ speaker conditioning, and causal HiFT waveform decoding.",
   "category": "tts",
   "status": "supported",
   "tasks": [
     "tts",
-    "clone"
+    "clone",
+    "vc"
   ],
   "modes": [
     "offline"
@@ -36,6 +37,9 @@
       "style_control"
     ],
     "clone": [
+      "speaker_reference"
+    ],
+    "vc": [
       "speaker_reference"
     ]
   },

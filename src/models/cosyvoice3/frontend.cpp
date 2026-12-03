@@ -7,6 +7,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
 #include "engine/framework/modules/speech_encoders/s3_tokenizer.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/cache_slots.h"
 
 #include <algorithm>
@@ -239,6 +240,18 @@ public:
         return *inserted;
     }
 
+    std::vector<int32_t> tokenize_source(const engine::runtime::AudioBuffer & audio) {
+        const auto started = std::chrono::steady_clock::now();
+        auto audio16 = mono_buffer(audio, 16000);
+        // Match the upstream speech-token extractor's input limit.
+        if (audio16.samples.size() > 30 * 16000) {
+            throw engine::runtime::InvalidRequestError("CosyVoice3 voice conversion supports source audio up to 30 seconds");
+        }
+        auto output = speech_tokenizer_->tokenize(audio16, std::nullopt);
+        engine::debug::timing_log_scalar("cosyvoice3.frontend.source_ms", engine::debug::elapsed_ms(started));
+        return std::move(output.tokens);
+    }
+
     void release_graphs() {
         if (speech_tokenizer_ != nullptr) {
             speech_tokenizer_->release_runtime_cache();
@@ -273,6 +286,10 @@ CosyVoice3Frontend::~CosyVoice3Frontend() = default;
 
 const CosyVoice3ReferenceFeatures & CosyVoice3Frontend::prepare_reference(const engine::runtime::AudioBuffer & audio) {
     return impl_->prepare_reference(audio);
+}
+
+std::vector<int32_t> CosyVoice3Frontend::tokenize_source(const engine::runtime::AudioBuffer & audio) {
+    return impl_->tokenize_source(audio);
 }
 
 void CosyVoice3Frontend::release_graphs() {
