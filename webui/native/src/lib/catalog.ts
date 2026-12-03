@@ -257,6 +257,17 @@ function packageModelPath(entry: PackageEntry): string {
 }
 
 function installChoices(entry: CatalogEntry): InstallPackageChoice[] {
+  if (entry.use_declared_package) {
+    return packages
+      .filter((candidate) => candidate.family === entry.family && candidate.id === entry.download_id)
+      .map((candidate) => ({
+        id: candidate.id,
+        label: packageLabel(candidate),
+        path: packageModelPath(candidate),
+        format: candidate.format,
+        precision: candidate.precision
+      }));
+  }
   if (['maya1', 'gigaam_asr', 'samsone', 'sam_audio', 'tone_color_vc', 'moss_ttsd', 'moss_voicegen',
     'mossformer2', 'mulacover', 'moss_soundeffect', 'm5_tts',
     'ditto', 'talkinghead', 'kale_tts',
@@ -339,9 +350,8 @@ function installChoices(entry: CatalogEntry): InstallPackageChoice[] {
   const otherGguf = !q8 && !fp16
     ? related.filter((candidate) => candidate.format === 'gguf')
     : [];
-  // The native model manager intentionally exposes complete GGUF packages
-  // only. Safetensors packages frequently depend on source-tree sidecars and
-  // are not yet reliable as one-click UI installs.
+  // Generic package discovery prefers complete GGUFs. Enabled source
+  // checkpoints are selected explicitly above.
   return [q8, fp16, ...otherGguf]
     .filter((candidate): candidate is PackageEntry => candidate !== undefined)
     .map((candidate) => ({
@@ -355,11 +365,8 @@ function installChoices(entry: CatalogEntry): InstallPackageChoice[] {
 
 export const catalog = (rawCatalog.models as CatalogEntry[]).flatMap((entry) => {
   const choices = installChoices(entry);
-  // A managed catalog entry with no remaining GGUF choice is Safetensors-only
-  // (or otherwise not installable by the native manager). Do not expose it as
-  // an apparently available Studio model after Safetensors UI support is
-  // disabled. Entries without a download id are bundled or locally managed
-  // and must remain visible.
+  // An entry with a download id must have an install choice. Entries without
+  // one are bundled or locally managed.
   if (entry.download_id && choices.length === 0) return [];
   const installPackage = choices[0];
   const spec = specsByFamily.get(entry.family);

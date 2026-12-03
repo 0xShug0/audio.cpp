@@ -31,6 +31,8 @@ export interface CatalogEntry {
   weights_url?: string;
   arena?: boolean;
   download_id?: string;
+  // Offer only the complete package identified by download_id.
+  use_declared_package?: boolean;
   install_packages?: InstallPackageChoice[];
   min_vram_gb?: number;
   input_hint?: string;
