@@ -196,6 +196,49 @@ int main(int argc, char ** argv) {
                 if (cosine < minimum_cosine || (plan == plans.size() - 1 && audio.samples != reference))
                     throw std::runtime_error("stream-decode waveform parity or reset failed");
             }
+            // The offline paths: the whole-generation graph (the default) and the
+            // opt-in windowed decode (a window that does not divide the frames, so
+            // the last one is padded) match the one-frame stream; a repeated
+            // windowed decode is exact.
+            engine::codecs::FishDacCodes all;
+            all.codebooks = config.total_codebooks;
+            all.frames = frames;
+            for (const auto & book : books)
+                for (const auto & code : book.as_array()) all.codes.push_back(static_cast<int32_t>(code.as_i64()));
+            const double minimum_cosine = backend.type == engine::core::BackendType::Cpu ? 0.99999 : 0.99998;
+            const auto check = [&](const std::string & name, const engine::runtime::AudioBuffer & audio) {
+                if (audio.samples.size() != reference.size()) throw std::runtime_error(name + " lost or duplicated samples");
+                double dot = 0, left = 0, right = 0;
+                for (size_t i = 0; i < reference.size(); ++i) {
+                    if (!std::isfinite(audio.samples[i])) throw std::runtime_error(name + " is not finite");
+                    dot += audio.samples[i] * reference[i];
+                    left += reference[i] * reference[i];
+                    right += audio.samples[i] * audio.samples[i];
+                }
+                const double cosine = dot / std::sqrt(left * right);
+                engine::debug::timing_log_scalar("fish_codec." + name + ".cosine", cosine);
+                if (cosine < minimum_cosine) throw std::runtime_error(name + " waveform parity failed");
+            };
+            {
+                // The whole-generation graph needs the session's arena (its graph metadata grows with the frames).
+                engine::codecs::FishDacCodecRuntime whole(component, backend, backend.threads, 512ull * 1024ull * 1024ull);
+                check("whole", whole.decode_codes(all));
+            }
+            const int64_t window = std::max<int64_t>(1, frames / 3 + 1);
+            const auto windowed = codec.decode_codes_windowed(all, window);
+            check("windowed", windowed);
+            if (codec.decode_codes_windowed(all, window).samples != windowed.samples)
+                throw std::runtime_error("windowed decode is not repeatable");
+            // The opt-in overlapped decode runs the same windows on a worker: exact.
+            engine::codecs::FishDacOverlappedDecode overlapped(codec, all.codebooks, window);
+            std::vector<int32_t> frame(static_cast<size_t>(all.codebooks));
+            for (int64_t index = 0; index < frames; ++index) {
+                for (int64_t book = 0; book < all.codebooks; ++book)
+                    frame[static_cast<size_t>(book)] = all.codes[static_cast<size_t>(book * frames + index)];
+                overlapped.push(frame.data());
+            }
+            if (overlapped.finish().samples != windowed.samples)
+                throw std::runtime_error("overlapped decode differs from the windowed decode");
             engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started).count());
             return 0;
