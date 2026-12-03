@@ -98,6 +98,7 @@ this is output streaming, not incremental text input.
 | `fish_audio.lora` | checkpoint file | not set | Prepared Fish Speech adapter. Slow/fast decoder projections and embeddings are supported; codec weights are unchanged. |
 | `fish_audio.lora_scale` | finite float | `1` | Multiplier for the adapter's alpha/r scaling. |
 | `fish_audio.reference_cache_slots` | integer | `1` | Prepared reference-audio cache slots. |
+| `fish_audio.reference_cache_dir` | directory | not set | Directory where encoded reference codes are kept across restarts, keyed by the build, the codec checkpoint, the encoder options, the device and the waveform. Unset: in-memory cache only. |
 | `fish_audio.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | AR matmul weight storage type. |
 | `fish_audio.codec_weight_type` | `native`, `f32`, `f16`, `q8_0` | `native` | Codec conv/matmul weight storage type. |
 | `fish_audio.codec_encoder_bf16_compute` | bool | `false` | Use BF16 reference-encoder arithmetic on CUDA with F16/BF16 codec weights. Does not change codec decoding. |

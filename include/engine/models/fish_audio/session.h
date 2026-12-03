@@ -14,6 +14,8 @@
 
 namespace engine::models::fish_audio {
 
+class FishReferenceDiskCache;
+
 class FishAudioSession final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession,
                                public runtime::StreamingTtsSessionBase {
 public:
@@ -58,6 +60,8 @@ private:
     std::unique_ptr<FishAudioGenerator> generator_;
     std::optional<FishAudioRequest> defaults_;
     runtime::CacheSlots<ReferenceCacheKey, ReferenceCacheEntry, ReferenceCacheKeyEqual> reference_cache_;
+    // Reference codes that outlive the process; null unless fish_audio.reference_cache_dir is set.
+    std::unique_ptr<FishReferenceDiskCache> reference_disk_cache_;
     std::optional<ReferenceCacheEntry> uncached_reference_;
 };
 
