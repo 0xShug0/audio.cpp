@@ -2,7 +2,7 @@
   "schema_version": 1,
   "family": "bs_roformer",
   "display_name": "BS-RoFormer",
-  "description": "Band-Split RoFormer music source-separation model that estimates vocals from explicit non-overlapping frequency bands and derives accompaniment from the input mixture.",
+  "description": "Band-Split RoFormer music source-separation model using explicit non-overlapping frequency bands. Supports checkpoint-defined stems; single-vocal packages also derive accompaniment from the input mixture.",
   "category": "audio_tools",
   "status": "supported",
   "tasks": [

@@ -200,8 +200,22 @@ RoformerArchitectureConfig parse_config(
     }
     config.stft_freq_bins = config.n_fft / 2 + 1;
     config.chunk_frames = 1 + config.chunk_size / config.hop_length;
-    config.instruments = {"vocals"};
-    config.target_instrument = std::string("vocals");
+    if (parsed.find("instruments") != nullptr) {
+        config.instruments = json::require_string_array(parsed, "instruments");
+    } else if (config.num_stems == 1) {
+        config.instruments = {"vocals"};
+    }
+    if (config.num_stems <= 0 || config.instruments.size() != static_cast<size_t>(config.num_stems)) {
+        throw std::runtime_error(std::string(family) + " instruments must name every predicted stem in checkpoint order");
+    }
+    for (size_t i = 0; i < config.instruments.size(); ++i) {
+        if (config.instruments[i].empty() ||
+            std::find(config.instruments.begin(), config.instruments.begin() + i, config.instruments[i]) !=
+                config.instruments.begin() + i) {
+            throw std::runtime_error(std::string(family) + " instruments must have unique nonempty names");
+        }
+    }
+    if (config.num_stems == 1) config.target_instrument = config.instruments.front();
     config.fused_qkv = impl.fused_qkv;
     config.transformer_output_norm = impl.transformer_output_norm;
     config.has_final_norm = impl.required_final_norm ||
