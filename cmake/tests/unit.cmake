@@ -97,6 +97,12 @@ if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
         tests/unittests/test_crisperwhisper_encoder_attention.cpp)
 endif()
 
+# Long-form window planning on synthetic words and speech energy (CrisperWhisper)
+if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(crisperwhisper_longform_test
+        tests/unittests/test_crisperwhisper_longform.cpp)
+endif()
+
 # ctc_host_decoder
 add_engine_test(ctc_host_decoder_test tests/unittests/test_ctc_host_decoder.cpp)
 

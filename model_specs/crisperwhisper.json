@@ -142,7 +142,7 @@
           "fixed",
           "none"
         ],
-        "description": "Continuation window planning. None requires audio no longer than 30 seconds.",
+        "description": "Continuation window planning. Auto starts each window at the last kept word of the previous one; fixed steps by duration minus overlap; none requires audio no longer than 30 seconds.",
         "default": "auto"
       },
       {
@@ -157,7 +157,7 @@
         "name": "audio_chunk_overlap_sec",
         "required": false,
         "type": "float",
-        "description": "Audio overlap between continuation windows in seconds. Must be smaller than chunk duration.",
+        "description": "Audio overlap between fixed continuation windows in seconds. Must be smaller than chunk duration.",
         "min": 0,
         "default": 4
       },

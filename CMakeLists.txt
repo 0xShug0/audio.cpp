@@ -2407,6 +2407,7 @@ audiocpp_add_model(crisperwhisper
         src/models/crisperwhisper/alignment.cpp
         src/models/crisperwhisper/transcript_alignment.cpp
         src/models/crisperwhisper/whisper_runtime.cpp
+        src/models/crisperwhisper/seek.cpp
         src/models/crisperwhisper/session.cpp
     INCLUDES
         engine/models/crisperwhisper/model.h
