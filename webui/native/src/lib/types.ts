@@ -31,8 +31,8 @@ export interface CatalogEntry {
   weights_url?: string;
   arena?: boolean;
   download_id?: string;
-  // Offer only the complete package identified by download_id.
-  use_declared_package?: boolean;
+  // Exact install choices in display order, starting with the default.
+  package_ids?: string[];
   install_packages?: InstallPackageChoice[];
   min_vram_gb?: number;
   input_hint?: string;

@@ -257,16 +257,24 @@ function packageModelPath(entry: PackageEntry): string {
 }
 
 function installChoices(entry: CatalogEntry): InstallPackageChoice[] {
-  if (entry.use_declared_package) {
-    return packages
-      .filter((candidate) => candidate.family === entry.family && candidate.id === entry.download_id)
-      .map((candidate) => ({
+  if (entry.package_ids !== undefined) {
+    const ids = entry.package_ids;
+    if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length) {
+      throw new Error(`Catalog entry ${entry.id} must declare a non-empty list of unique package IDs`);
+    }
+    return ids.map((id) => {
+      const candidate = packages.find((pkg) => pkg.family === entry.family && pkg.id === id);
+      if (!candidate) {
+        throw new Error(`Catalog entry ${entry.id} references package ${id} outside its family ${entry.family} or missing from model_specs`);
+      }
+      return {
         id: candidate.id,
         label: packageLabel(candidate),
         path: packageModelPath(candidate),
         format: candidate.format,
         precision: candidate.precision
-      }));
+      };
+    });
   }
   if (['maya1', 'gigaam_asr', 'samsone', 'sam_audio', 'tone_color_vc', 'moss_ttsd', 'moss_voicegen',
     'mossformer2', 'mulacover', 'moss_soundeffect', 'm5_tts',

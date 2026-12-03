@@ -776,7 +776,7 @@
 
   function studioPackageSlots(entry: CatalogEntry) {
     const choices = entry.install_packages || [];
-    if (entry.family === 'ace_step' || entry.family === 'minimax_music3' ||
+    if (entry.package_ids || entry.family === 'ace_step' || entry.family === 'minimax_music3' ||
         exposeAllStudioPackageFamilies.has(entry.family)) {
       return choices.map((choice) => ({ key: choice.id, label: choice.label, choice }));
     }

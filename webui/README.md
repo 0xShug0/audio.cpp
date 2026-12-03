@@ -89,9 +89,10 @@ model management is enabled, browser downloads use the same C++ package manager
 as `audiocpp_model_manager`.
 
 The managed catalog offers GGUF variants by default. A catalog entry can set
-`use_declared_package: true` to offer only the package named by `download_id`.
-Use this for packages whose declared files form a complete checkpoint that the
-model loader can open from the installation directory.
+`package_ids` to list the exact packages to offer in Models and Studio, including
+GGUF and Safetensors choices for the same model. List unique package IDs from the
+entry's family in `model_specs`, with the default first. Each package must contain
+the files its model loader needs to open the installed checkpoint.
 
 The Python managers remain available for CLI workflows and legacy conversion
 packages:
