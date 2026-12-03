@@ -19,7 +19,7 @@ Run the server from the repository root with model management enabled. This exam
 build/libra/bin/audiocpp_server --ui --ui-management --backend cpu --models-root "$PWD/models"
 ```
 
-In the WebUI at `http://127.0.0.1:8080`, open **Models**, find Libra-TTS, and download **BF16 Safetensors**. The package installs to `Libra-TTS/` under the selected models folder and includes the upstream codec, tokenizer, configuration, and Chinese rare-token list. After download, select **Open in Studio**.
+In the WebUI at `http://127.0.0.1:8080`, open **Models**, find Libra-TTS, and download **Safetensors**. The package installs to `Libra-TTS/` under the selected models folder and includes the upstream codec, tokenizer, configuration, and Chinese rare-token list. After download, select **Open in Studio**.
 
 ## Convert to GGUF
 

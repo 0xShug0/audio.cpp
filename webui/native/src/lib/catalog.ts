@@ -235,9 +235,7 @@ function packageLabel(entry: PackageEntry): string {
     if (entry.id === 'auk_vae_f32') return 'VAE F32';
     return entry.display_name || 'AuK component';
   }
-  if (entry.format === 'safetensors') {
-    return entry.precision === 'bf16' ? 'BF16 Safetensors' : 'Safetensors';
-  }
+  if (entry.format === 'safetensors') return 'Safetensors';
   if (entry.id.includes('int8_dit')) return 'GGUF Q4 ConvRot';
   if (entry.precision === 'q4_k' || entry.precision === 'q4_0') return 'GGUF Q4';
   if (entry.precision === 'q8_0' || entry.precision === 'q8') return 'GGUF Q8';
@@ -259,6 +257,17 @@ function packageModelPath(entry: PackageEntry): string {
 }
 
 function installChoices(entry: CatalogEntry): InstallPackageChoice[] {
+  if (entry.use_declared_package) {
+    return packages
+      .filter((candidate) => candidate.family === entry.family && candidate.id === entry.download_id)
+      .map((candidate) => ({
+        id: candidate.id,
+        label: packageLabel(candidate),
+        path: packageModelPath(candidate),
+        format: candidate.format,
+        precision: candidate.precision
+      }));
+  }
   if (['maya1', 'gigaam_asr', 'samsone', 'sam_audio', 'tone_color_vc', 'moss_ttsd', 'moss_voicegen',
     'mossformer2', 'mulacover', 'moss_soundeffect', 'm5_tts',
     'ditto', 'talkinghead', 'kale_tts',
@@ -308,18 +317,6 @@ function installChoices(entry: CatalogEntry): InstallPackageChoice[] {
     return related
       .filter((candidate) => candidate.format === 'gguf')
       .sort((left, right) => (order.get(left.id) ?? 99) - (order.get(right.id) ?? 99))
-      .map((candidate) => ({
-        id: candidate.id,
-        label: packageLabel(candidate),
-        path: packageModelPath(candidate),
-        format: candidate.format,
-        precision: candidate.precision
-      }));
-  }
-  if (entry.family === 'libra_tts') {
-    // The catalog explicitly selects a complete upstream checkpoint.
-    return packages
-      .filter((candidate) => candidate.family === entry.family && candidate.id === entry.download_id)
       .map((candidate) => ({
         id: candidate.id,
         label: packageLabel(candidate),
