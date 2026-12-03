@@ -53,7 +53,7 @@ The `style` request option accepts `warm`, `cheerful`, `excited`, `sad`, `fright
 
 ## Stream speech
 
-Use `--mode streaming` to generate audio in chunks. The CLI writes their concatenation to the output WAV. In Studio, enable **Streaming mode**. A server-configured model entry needs `"mode": "streaming"` in its server configuration for this control to be available.
+Use `--mode streaming` to generate audio in chunks. The CLI writes their concatenation to the output WAV. In Studio, enable **Streaming mode**. A server-configured model entry needs `"mode": "streaming"` in its server configuration for this control to be available. With UI management enabled, use a distinct ID such as `libra-tts-streaming` to list the configured model alongside the managed package.
 
 ```bash
 build/libra/bin/audiocpp_cli --family libra_tts --task tts --mode streaming --backend cpu \
