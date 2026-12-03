@@ -32,6 +32,7 @@ public:
     CosyVoice3Frontend & operator=(const CosyVoice3Frontend &) = delete;
 
     const CosyVoice3ReferenceFeatures & prepare_reference(const engine::runtime::AudioBuffer & audio);
+    std::vector<int32_t> tokenize_source(const engine::runtime::AudioBuffer & audio);
     void release_graphs();
 
 private:
