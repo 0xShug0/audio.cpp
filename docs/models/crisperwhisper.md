@@ -21,6 +21,24 @@ The BF16 and Q8_0 GGUF packages contain the tokenizer and configuration. Use
 `crisperwhisper-2-large-q8_0.gguf` for the smaller package; no external tokenizer
 files are required.
 
+## Plain Whisper checkpoints
+
+The family also runs plain Whisper checkpoints, such as
+[openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo)
+and its fine-tunes. When the tokenizer has no CrisperWhisper mode tokens
+(`[verbatim_1]`), the prompt skips them and puts the previous window's text after
+`<|startofprev|>`, as Whisper was trained. `verbatim` and `intended` then give the
+same prompt, and `verbatimize` is refused. Token suppression (`suppress_tokens`)
+and the word-timestamp heads (`alignment_heads`) come from each checkpoint's
+`generation_config.json`, as for CrisperWhisper. The loader log still shows the
+family's display name, "CrisperWhisper 2.0".
+
+Convert them like CrisperWhisper (see [Conversion](#conversion)), for example with
+`--type q8_0`. The converter keeps the tensors it does not quantize (convolutions,
+norms, biases) in the source type, so cast a checkpoint stored in FP32 (such as
+TheWhisper large-v3-turbo) to F16 first to get the layout and size of turbo, whose
+weights are F16: 587 tensors, 232 of them Q8_0, about 934 MB.
+
 ## CLI
 
 ```bash

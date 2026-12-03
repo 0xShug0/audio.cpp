@@ -88,6 +88,12 @@ add_engine_test(cpu_extra_buffers_test tests/unittests/test_cpu_extra_buffers.cp
 # Filesystem byte cache (no model checkpoints).
 add_engine_test(disk_cache_test tests/unittests/test_disk_cache.cpp --log)
 
+# Decoder prompts and token suppression for CrisperWhisper and plain Whisper checkpoints (synthetic tokenizers)
+if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(crisperwhisper_prompt_test tests/unittests/test_crisperwhisper_prompt.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/model_specs/crisperwhisper.json)
+endif()
+
 # Transcript-to-word timestamp alignment (CrisperWhisper)
 if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(crisperwhisper_transcript_alignment_test

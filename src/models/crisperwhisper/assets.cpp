@@ -81,16 +81,34 @@ std::vector<int32_t> CrisperWhisperAssets::prompt(
     if (mode != "verbatim" && mode != "intended" && mode != "verbatimize") {
         throw std::runtime_error("CrisperWhisper transcription_mode must be verbatim, intended or verbatimize");
     }
-    std::string text;
-    for (int i = 1; i <= 5; ++i) {
-        text += "[" + (mode == "verbatimize" ? std::string("verbatim") : mode) + "_" + std::to_string(i) + "]";
+    std::vector<int32_t> tokens;
+    if (!tokenizer->find_token_id("[verbatim_1]")) {
+        // A plain Whisper checkpoint (openai/whisper-* and its fine-tunes) has no CrisperWhisper mode tokens:
+        // the previous text goes after <|startofprev|>, as Whisper was trained, and both modes give one prompt.
+        if (mode == "verbatimize") {
+            throw std::runtime_error("CrisperWhisper verbatimize requires a CrisperWhisper checkpoint");
+        }
+        if (!context.empty()) {
+            const auto previous = tokenizer->find_token_id("<|startofprev|>");
+            if (!previous) {
+                throw std::runtime_error("CrisperWhisper tokenizer does not contain <|startofprev|>");
+            }
+            tokens.push_back(*previous);
+            const auto text = tokenizer->encode(" " + context, false);
+            tokens.insert(tokens.end(), text.begin(), text.end());
+        }
+    } else {
+        std::string text;
+        for (int i = 1; i <= 5; ++i) {
+            text += "[" + (mode == "verbatimize" ? std::string("verbatim") : mode) + "_" + std::to_string(i) + "]";
+        }
+        if (mode == "verbatimize") {
+            text += " <vtx> " + transcript + " <evtx>";
+        } else if (!context.empty()) {
+            text += " <ctx> " + context + " <ectx>";
+        }
+        tokens = tokenizer->encode(text, true);
     }
-    if (mode == "verbatimize") {
-        text += " <vtx> " + transcript + " <evtx>";
-    } else if (!context.empty()) {
-        text += " <ctx> " + context + " <ectx>";
-    }
-    auto tokens = tokenizer->encode(text, true);
     for (const auto & token : {std::string("<|startoftranscript|>"), "<|" + language + "|>",
                               std::string("<|transcribe|>"), std::string("<|notimestamps|>")}) {
         const auto id = tokenizer->find_token_id(token);
