@@ -1,7 +1,8 @@
 # CosyVoice3
 
-CosyVoice3 is a GGUF TTS family for zero-shot voice cloning, cross-lingual
-speech, and instruction-conditioned speech. The default package is Q8_0.
+CosyVoice3 is a GGUF family for zero-shot voice cloning, cross-lingual
+speech, instruction-conditioned speech, and audio-to-audio voice conversion.
+The default package is Q8_0.
 
 ## Quick Start
 
@@ -48,10 +49,36 @@ audiocpp_cli \
 |---|---|
 | Family | `cosyvoice3` |
 | Default GGUF | `models/CosyVoice3-GGUF/cosyvoice3-q8_0.gguf` |
-| Tasks | `tts`, `clon` |
+| Tasks | `tts`, `clon`, `vc` |
 | Modes | `offline` |
 | Languages | `zh`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `it`, `ru`, `yue` |
 | Voice input | Required reference WAV through `--voice-ref` |
+
+## Voice Conversion
+
+Convert source speech into the reference speaker's voice without a transcript:
+
+```bash
+audiocpp_cli \
+  --task vc --family cosyvoice3 \
+  --model models/CosyVoice3-GGUF/cosyvoice3-q8_0.gguf \
+  --backend cuda \
+  --audio source.wav --voice-ref target.wav \
+  --out converted.wav
+```
+
+VC uses source speech tokens directly, bypassing the text tokenizer and AR model.
+It reuses the existing GGUF's speech tokenizer, reference conditioning, flow decoder
+and HiFT vocoder; no new weights or reference transcript are needed. Source audio
+is mixed to mono and resampled internally. Clips up to 30 seconds use one-shot
+conversion. Longer recordings are automatically converted in 25-second windows
+with 400 ms overlap and crossfaded into one output, using the same target reference.
+The `speed` multiplier also applies to long-form output.
+
+For server use, configure this family with `"task": "vc"`, then send source audio
+as `request.audio` and the target reference as `request.voice_ref` to
+`POST /v1/tasks/run`. `seed`, `num_inference_steps` and `speed` apply to VC;
+text templates and AR sampling options do not.
 
 ## Templates
 
@@ -60,6 +87,8 @@ audiocpp_cli \
 | `zero_shot` | Voice cloning with prompt audio and transcript. |
 | `cross_lingual` | Cross-lingual voice cloning from prompt audio. |
 | `instruct` | Instruction-conditioned speech with prompt audio. |
+
+Templates apply to text-to-speech and cloning, not voice conversion.
 
 ## Common Options (use directly)
 
@@ -97,6 +126,34 @@ For example, add `--request-option speed=1.2` for faster speech. Speed does not 
 | `cosyvoice3.lora_scale` | finite float | `1` | Multiplier for alpha/r. Full embedding/head replacements are not scaled. |
 | `cosyvoice3.mem_saver` | bool | `false` | Release cached runtime graphs after request phases. |
 | `cosyvoice3.exec_plan` | JSON object | `{}` | Component execution plans. The only component is `flow`; see the RKNN section. |
+| `cosyvoice3.conv1d_direct` | `auto`, `off`, `scalar`, `avx2`, `avx512` | `auto` | HiFT vocoder convolutions through the direct CPU kernels; see "HiFT vocoder on CPU". |
+
+## HiFT vocoder on CPU
+
+On a CPU session the HiFT vocoder runs its stride-1 convolutions (`conv_pre`, the nearest-upsampling convolutions,
+the resblocks and source resblocks, `conv_post`) through `conv1d_direct`
+([neural_modules.md](../framework/neural_modules.md)) instead of `ggml_conv_1d`. With 64-512 channels and tens of
+thousands of samples, `ggml_conv_1d` builds an im2col matrix of `[T, IC × kernel]` per convolution and falls into
+ggml-cpu's per-element `ggml_vec_dot_f32` when `IC × kernel` is not a multiple of 16 or the output length not a
+multiple of 4. The F0 predictor stays on `ggml_conv_1d`: its output is integrated into the phase of the sine source,
+so a different summation order would drift the waveform over a long utterance.
+
+`cosyvoice3.conv1d_direct=auto` (default) uses AVX-512F or AVX2+FMA when the CPU has them and keeps the ggml graphs
+on other CPUs and on every non-CPU backend; `off` always keeps them (the previous output bit for bit); `scalar`,
+`avx2` and `avx512` force one kernel and are rejected on a non-CPU session or a CPU without it. The waveform differs
+from the ggml path only by float rounding (summation order).
+
+Measured with the Q8_0 GGUF, voice cloning from `assets/resources/b.wav`, seed 1, 2 flow steps, 6 sentences (3 English,
+3 Russian; 43-53 s of audio, the length depends on the thread count), second pass in one process, median of 3.
+"Vocoder" is the request time minus reference, LM and flow; it does not depend on the flow steps.
+
+| CPU | threads | vocoder `off` -> `auto` | synthesis `off` -> `auto` |
+|---|---:|---|---|
+| AMD Ryzen 9 5950X (AVX2) | 4 | 13.8 s -> 5.9 s | 85.2 s -> 78.0 s |
+| AMD Ryzen 9 5950X (AVX2) | 14 | 10.1 s -> 2.7 s | 47.2 s -> 40.0 s |
+| Intel Xeon Gold 5412U (AVX-512) | 4 | 13.3 s -> 4.5 s | 112.7 s -> 107.5 s |
+| Intel Xeon Gold 5412U (AVX-512) | 16 | 7.0 s -> 1.6 s | 39.6 s -> 33.9 s |
+| Intel Xeon Gold 5412U (AVX-512) | 24 | 7.8 s -> 1.8 s | 36.9 s -> 31.9 s |
 
 ## Rockchip NPU (RKNN) estimator
 

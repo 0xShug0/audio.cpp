@@ -10,6 +10,7 @@ const core::ModulePortSpec kLinearInputs[] = {
     {"input", core::PortKind::Activation, false},
     {"weight", core::PortKind::Parameter, false},
     {"bias", core::PortKind::Parameter, true},
+    {"input_factor", core::PortKind::Parameter, true},
 };
 
 const core::ModulePortSpec kLinearOutputs[] = {
@@ -20,7 +21,7 @@ const core::ModuleSchema kLinearSchema = {
     "Linear",
     "nn.primitive",
     kLinearInputs,
-    3,
+    4,
     kLinearOutputs,
     1,
     "Applies an affine projection over the last logical dimension.",
@@ -80,6 +81,18 @@ core::TensorValue LinearModule::build(
 
     core::validate_rank_between(input, 1, core::kMaxTensorRank, "input");
     core::validate_last_dim(input, config_.in_features, "input");
+    if (weights.input_factor) {
+        core::validate_rank_between(*weights.input_factor, 2, 2, "input_factor");
+        const auto rank = weights.input_factor->shape.at(0);
+        auto input_config = config_;
+        input_config.out_features = rank;
+        input_config.use_bias = false;
+        const auto intermediate = LinearModule(input_config)
+            .build(ctx, input, {*weights.input_factor, std::nullopt});
+        auto output_config = config_;
+        output_config.in_features = rank;
+        return LinearModule(output_config).build(ctx, intermediate, {weights.weight, weights.bias});
+    }
     validate_weight_shape(config_, weights);
     if (config_.cuda_f16_output && (ctx.backend_type != core::BackendType::Cuda ||
             input.type != GGML_TYPE_F16 || weights.weight.type != GGML_TYPE_F16 ||

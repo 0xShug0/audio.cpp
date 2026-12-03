@@ -193,9 +193,10 @@ near the top, with the FLOPs of the model far below what the cores can do. A qui
 `ggml_conv_1d`, is `IC × kernel` a multiple of 16 and the output length a multiple of 4? If not, it runs on
 `ggml_vec_dot_f32`.
 
-The same shapes occur in the other vocoders of the framework (`hift_vocoder` of CosyVoice3, `hifigan_vocoder`,
-`bigvgan_vocoder`, `vocos_vocoder`), which still use `ggml_conv_1d`; moving them to `conv1d_direct` is left to separate
-changes, each with its own audio checks.
+The same shapes occur in the other vocoders of the framework. `hift_vocoder` uses `conv1d_direct` when its family asks
+for it (CosyVoice3: `cosyvoice3.conv1d_direct`, see [cosyvoice3.md](cosyvoice3.md)); `hifigan_vocoder`,
+`bigvgan_vocoder` and `vocos_vocoder` still use `ggml_conv_1d`; moving them is left to separate changes, each with its
+own audio checks.
 
 ## Known limits
 

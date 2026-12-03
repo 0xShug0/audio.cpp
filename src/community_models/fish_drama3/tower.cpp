@@ -278,6 +278,15 @@ public:
         for (int32_t code : codes) {
             if (code < 0 || code >= config_.codebook_size) throw std::runtime_error("Drama 3 code is outside the codebook");
         }
+        // On CUDA the inputs go up on the backend's stream behind the previous layer; the compute below orders after them,
+        // and the host buffers stay alive until the reads at the end have synchronized. Other backends (Vulkan stages every
+        // copy of unpinned host memory and synchronizes) keep the synchronous upload.
+        auto * backend = execution_.backend();
+        const bool queued = execution_.backend_type() == core::BackendType::Cuda;
+        const auto upload = [&](ggml_tensor * tensor, const void * data, size_t bytes) {
+            if (queued) ggml_backend_tensor_set_async(backend, tensor, data, 0, bytes);
+            else ggml_backend_tensor_set(tensor, data, 0, bytes);
+        };
         std::unique_ptr<LayerGraph> temporary;
         LayerGraph * graph = nullptr;
         if (steps == 1) {
@@ -287,18 +296,18 @@ public:
             temporary = build_graph(layer, steps);
             graph = temporary.get();
         }
-        ggml_backend_tensor_set(graph->hidden, hidden.data(), 0, hidden.size() * sizeof(float));
-        ggml_backend_tensor_set(graph->codes, codes.data(), 0, codes.size() * sizeof(int32_t));
-        ggml_backend_tensor_set(graph->label_mask, masks.data(), 0, masks.size() * sizeof(float));
+        upload(graph->hidden, hidden.data(), hidden.size() * sizeof(float));
+        upload(graph->codes, codes.data(), codes.size() * sizeof(int32_t));
+        upload(graph->label_mask, masks.data(), masks.size() * sizeof(float));
+        std::vector<float> zero;
         if (graph->extra) {
-            std::vector<float> zero;
             if (extra.empty()) zero.resize(hidden.size(), 0.0F);
             const auto & values = extra.empty() ? zero : extra;
-            ggml_backend_tensor_set(graph->extra, values.data(), 0, values.size() * sizeof(float));
+            upload(graph->extra, values.data(), values.size() * sizeof(float));
         }
         std::vector<int32_t> positions(static_cast<size_t>(steps));
         for (int64_t row = 0; row < steps; ++row) positions[row] = static_cast<int32_t>(position + row);
-        ggml_backend_tensor_set(graph->positions, positions.data(), 0, positions.size() * sizeof(int32_t));
+        upload(graph->positions, positions.data(), positions.size() * sizeof(int32_t));
         std::vector<ggml_fp16_t> attention_mask(static_cast<size_t>(capacity_ * steps));
         const auto negative_infinity = ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity());
         for (int64_t row = 0; row < steps; ++row) {
@@ -306,7 +315,7 @@ public:
                 attention_mask[row * capacity_ + key] = key <= position + row ? ggml_fp32_to_fp16(0) : negative_infinity;
             }
         }
-        ggml_backend_tensor_set(graph->attention_mask, attention_mask.data(), 0, attention_mask.size() * sizeof(ggml_fp16_t));
+        upload(graph->attention_mask, attention_mask.data(), attention_mask.size() * sizeof(ggml_fp16_t));
         graph->prepared.compute();
         Drama3TowerOutput result;
         result.hidden = core::read_tensor_f32(graph->output);

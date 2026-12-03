@@ -117,6 +117,55 @@ FishAudioGenerationResult FishAudioGenerator::generate(
     return result;
 }
 
+bool FishAudioGenerator::supports_batch(const FishAudioGenerationOptions & options) const {
+    return ar_->supports_batch(options);
+}
+
+void FishAudioGenerator::generate_batch(
+    const std::vector<FishAudioBatchItem> & items,
+    bool mem_saver,
+    const std::function<void(size_t, FishAudioGenerationResult)> & on_result) {
+    engine::debug::trace_log_scalar("fish_audio.batch.requests", static_cast<int64_t>(items.size()));
+    const auto prompt_start = Clock::now();
+    std::vector<FishAudioPrompt> prompts;
+    std::vector<FishAudioGenerationOptions> options;
+    prompts.reserve(items.size());
+    options.reserve(items.size());
+    for (const auto & item : items) {
+        prompts.push_back(prompt_builder_.build(item.request, item.reference_codes, item.previous_turn));
+        options.push_back(item.request.generation);
+    }
+    engine::debug::timing_log_scalar(
+        "fish_audio.prompt_build_ms",
+        engine::debug::elapsed_ms(prompt_start, Clock::now()));
+
+    // Each sequence is decoded as it ends, between batched steps, like the offline path of generate() without the
+    // overlapped decode: the whole generation in one graph, or in windows when a window is set.
+    const bool windowed = codec_window_frames_ > 0;
+    double decode_ms = 0.0;
+    double callback_ms = 0.0;
+    const auto ar_start = Clock::now();
+    ar_->generate_batch(prompts, options, [&](size_t index, const engine::codecs::FishDacCodes & codes) {
+        const auto decode_start = Clock::now();
+        FishAudioGenerationResult result;
+        result.codes = codes;
+        result.audio = windowed ? codec_->decode_codes_windowed(result.codes, codec_window_frames_)
+                                : codec_->decode_codes(result.codes);
+        // The whole-generation graph grows with the frame count; release it before the batch goes on.
+        if (!windowed || mem_saver) codec_->release_runtime_graphs();
+        decode_ms += engine::debug::elapsed_ms(decode_start, Clock::now());
+        on_result(index, std::move(result));
+        callback_ms += engine::debug::elapsed_ms(decode_start, Clock::now());
+    });
+    engine::debug::timing_log_scalar(
+        "fish_audio.ar_generate_ms",
+        engine::debug::elapsed_ms(ar_start, Clock::now()) - callback_ms);
+    engine::debug::timing_log_scalar("fish_audio.codec_decode_ms", decode_ms);
+    if (mem_saver) {
+        ar_->release_runtime_graphs();
+    }
+}
+
 void FishAudioGenerator::set_codec_window_frames(int64_t frames) {
     if (frames < 0) {
         throw std::runtime_error("Fish Audio codec_window_frames must be zero or positive");

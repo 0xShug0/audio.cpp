@@ -11,6 +11,10 @@
 #include "engine/framework/text/chunking.h"
 #include "engine/models/fish_audio/ar.h"
 #include "engine/models/fish_audio/generator.h"
+#include "engine/framework/io/cache_key.h"
+#include "reference_disk_cache.h"
+
+#include <ggml-backend.h>
 
 #include <algorithm>
 #include <cctype>
@@ -18,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -145,6 +150,31 @@ uint64_t hash_audio_samples(const runtime::AudioBuffer & audio) {
         key = mix_reference_key(key, static_cast<uint64_t>(bits));
     }
     return key;
+}
+
+// What decides the reference codes besides the waveform: the build, the codec checkpoint (metadata identity), the
+// weight type, the encoder options and the device that runs the encoder.
+std::string reference_cache_identity(
+    const std::string & build_id,
+    const FishAudioAssets & assets,
+    const core::ExecutionContext & codec_execution,
+    assets::TensorStorageType codec_weight_type,
+    const engine::codecs::FishDacCodecRuntimeOptions & codec_options) {
+    engine::io::Sha256 hash;
+    const auto field = [&hash](std::string_view value) { engine::io::cache_key_field(hash, value); };
+    field(build_id);
+    engine::io::cache_file_identity(hash, assets.codec_weights->source_path());
+    field(std::to_string(static_cast<int>(codec_weight_type)));
+    field(codec_options.encoder_bf16_compute ? "bf16" : "native");
+    field(std::to_string(static_cast<int>(codec_execution.backend_type())));
+    field(std::to_string(codec_execution.config().device));
+    field(codec_execution.config().impl);
+    ggml_backend_dev_props props{};
+    ggml_backend_dev_get_props(ggml_backend_get_device(codec_execution.backend()), &props);
+    field(props.name ? props.name : "");
+    field(props.description ? props.description : "");
+    field(props.device_id ? props.device_id : "");
+    return hash.hex();
 }
 
 FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRequest & request) {
@@ -394,6 +424,24 @@ FishAudioSession::FishAudioSession(
     if (const auto value = runtime::find_option(options.options, {"fish_audio.codec_overlap"})) {
         generator_->set_codec_overlap(runtime::parse_bool_option(*value, "fish_audio.codec_overlap"));
     }
+    const auto reference_dir = runtime::find_option(options.options, {"fish_audio.reference_cache_dir"}).value_or("");
+    if (!reference_dir.empty()) {
+        try {
+            const auto build_id = engine::io::module_build_id();
+            if (build_id.empty()) {
+                engine::debug::log_message(engine::debug::LogLevel::Warning, "fish_audio.reference_cache",
+                    "Disk cache unavailable: could not identify the build");
+            } else {
+                reference_disk_cache_ = std::make_unique<FishReferenceDiskCache>(
+                    fs::u8path(reference_dir),
+                    reference_cache_identity(build_id, *assets_, codec_execution, codec_weight_type, codec_options),
+                    assets_->config.fast.num_codebooks);
+            }
+        } catch (const std::exception & error) {
+            engine::debug::log_message(engine::debug::LogLevel::Warning, "fish_audio.reference_cache",
+                "Disk cache setup failed: " + std::string(error.what()));
+        }
+    }
     assets_->model_weights->release_storage();
     assets_->codec_weights->release_storage();
 }
@@ -499,7 +547,19 @@ const engine::codecs::FishDacCodes & FishAudioSession::resolve_reference_codes(c
     const bool will_evict = reference_cache_.capacity() > 0 && reference_cache_.size() >= reference_cache_.capacity();
     const auto start = Clock::now();
     ReferenceCacheEntry entry;
-    entry.codes = generator_->encode_reference(*reference.audio);
+    std::optional<engine::codecs::FishDacCodes> persisted;
+    if (reference_disk_cache_ != nullptr) {
+        persisted = reference_disk_cache_->find(*reference.audio);
+        engine::debug::trace_log_scalar("fish_audio.reference_disk_cache.hit", persisted.has_value() ? 1 : 0);
+    }
+    if (persisted.has_value()) {
+        entry.codes = std::move(*persisted);
+    } else {
+        entry.codes = generator_->encode_reference(*reference.audio);
+        if (reference_disk_cache_ != nullptr) {
+            reference_disk_cache_->store(*reference.audio, entry.codes);
+        }
+    }
     engine::debug::trace_log_scalar("fish_audio.reference.frames", entry.codes.frames);
     engine::debug::trace_log_scalar("fish_audio.reference.codebooks", entry.codes.codebooks);
     if (reference_cache_.capacity() == 0) {
@@ -524,6 +584,120 @@ const engine::codecs::FishDacCodes & FishAudioSession::resolve_reference_codes(c
 
 runtime::TaskResult FishAudioSession::run(const runtime::TaskRequest & request) {
     return synthesize(request, false);
+}
+
+std::vector<runtime::TaskResult> FishAudioSession::run_batch(const std::vector<runtime::TaskRequest> & requests) {
+    std::vector<runtime::TaskResult> results(requests.size());
+    run_batch(requests, [&results](size_t index, runtime::TaskResult result) { results[index] = std::move(result); });
+    return results;
+}
+
+void FishAudioSession::run_batch(const std::vector<runtime::TaskRequest> & requests, const ResultCallback & on_result) {
+    require_prepared("Fish Audio run_batch()");
+    if (task_.mode != runtime::RunMode::Offline) {
+        throw std::runtime_error("Fish Audio batching requires an offline session");
+    }
+    const auto wall_start = Clock::now();
+    const bool mem_saver = mem_saver_from_options(options());
+
+    // A request as the batch sees it: its text chunks, generated in order with each continuing from the previous
+    // one's codes as in run(), its reference codes and its audio so far.
+    struct Pending {
+        size_t index = 0;
+        std::vector<FishAudioRequest> chunks;
+        std::vector<engine::codecs::FishDacCodes> reference_codes;
+        std::optional<FishAudioConversationTurn> previous_turn;
+        runtime::AudioBuffer audio;
+        size_t text_bytes = 0;
+    };
+    std::vector<Pending> batched;
+    std::vector<size_t> sequential;
+    for (size_t index = 0; index < requests.size(); ++index) {
+        const auto & request = requests[index];
+        const auto request_options = generation_options_from_request(request);
+        if (requests.size() < 2 || !generator_->supports_batch(request_options)) {
+            sequential.push_back(index);
+            continue;
+        }
+        const auto text_chunk_mode =
+            engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
+        Pending pending;
+        pending.index = index;
+        for (const auto & chunk_request :
+             runtime::chunk_text_request(request, request_options.text_chunk_size, text_chunk_mode)) {
+            auto fish_request = make_request(chunk_request);
+            if (!fish_request.references.empty() && pending.reference_codes.empty()) {
+                for (const auto & reference : fish_request.references) {
+                    pending.reference_codes.push_back(resolve_reference_codes(reference));
+                }
+            }
+            pending.text_bytes += fish_request.text.size();
+            pending.chunks.push_back(std::move(fish_request));
+        }
+        batched.push_back(std::move(pending));
+    }
+    // Requests the batch cannot take (another backend, top_k above the device sampler's limit) run one by one.
+    if (batched.size() < 2) {
+        for (const auto & pending : batched) {
+            sequential.push_back(pending.index);
+        }
+        batched.clear();
+    }
+    for (const size_t index : sequential) {
+        on_result(index, synthesize(requests[index], false));
+    }
+
+    // Longest first, so the lanes of a batch end at similar times; batches of up to kMaxBatch requests, and chunk k
+    // of every request in a batch generated together.
+    std::stable_sort(batched.begin(), batched.end(), [](const Pending & lhs, const Pending & rhs) {
+        return lhs.text_bytes > rhs.text_bytes;
+    });
+    const auto max_batch = static_cast<size_t>(FishAudioDualARRuntime::kMaxBatch);
+    for (size_t begin = 0; begin < batched.size(); begin += max_batch) {
+        const size_t end = std::min(batched.size(), begin + max_batch);
+        size_t rounds = 0;
+        for (size_t member = begin; member < end; ++member) {
+            rounds = std::max(rounds, batched[member].chunks.size());
+        }
+        for (size_t round = 0; round < rounds; ++round) {
+            std::vector<size_t> lanes;
+            for (size_t member = begin; member < end; ++member) {
+                if (round < batched[member].chunks.size()) {
+                    lanes.push_back(member);
+                }
+            }
+            const auto finish_chunk = [&](size_t member, FishAudioGenerationResult generated) {
+                auto & pending = batched[member];
+                runtime::append_audio_buffer(pending.audio, generated.audio);
+                if (pending.chunks.size() > 1) {
+                    pending.previous_turn = FishAudioConversationTurn{pending.chunks[round].text, std::move(generated.codes)};
+                }
+                if (round + 1 == pending.chunks.size()) {
+                    runtime::TaskResult result;
+                    result.audio_output = std::move(pending.audio);
+                    on_result(pending.index, std::move(result));
+                }
+            };
+            if (lanes.size() == 1) {
+                // A lone sequence takes the single-sequence path.
+                auto & pending = batched[lanes.front()];
+                finish_chunk(lanes.front(), generator_->generate(
+                    pending.chunks[round], pending.reference_codes, pending.previous_turn, mem_saver));
+                continue;
+            }
+            std::vector<FishAudioBatchItem> items;
+            items.reserve(lanes.size());
+            for (const size_t member : lanes) {
+                const auto & pending = batched[member];
+                items.push_back({pending.chunks[round], pending.reference_codes, pending.previous_turn});
+            }
+            generator_->generate_batch(items, mem_saver, [&](size_t lane, FishAudioGenerationResult generated) {
+                finish_chunk(lanes[lane], std::move(generated));
+            });
+        }
+    }
+    engine::debug::trace_log_scalar("fish_audio.batch.sequential_requests", static_cast<int64_t>(sequential.size()));
+    engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
 }
 
 runtime::TaskResult FishAudioSession::generate_stream(const runtime::TaskRequest & request) {

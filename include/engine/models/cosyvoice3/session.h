@@ -35,6 +35,7 @@ public:
     engine::runtime::TaskResult run(const engine::runtime::TaskRequest & request) override;
 
 private:
+    runtime::TaskResult convert_voice(const runtime::TaskRequest & request, float speed);
     engine::runtime::TaskSpec task_;
     std::shared_ptr<const CosyVoice3Assets> assets_;
     std::shared_ptr<const engine::model_spec::ModelContract> contract_;

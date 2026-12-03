@@ -2,6 +2,7 @@
 
 #include "model_slots.h"
 #include "config.h"
+#include "cors.h"
 #include "frontend.h"
 #include "http.h"
 #include "server_protocol.h"
@@ -252,8 +253,10 @@ private:
     void unload_idle_models();
     std::string models_json(bool include_session_options = false, bool include_params = false) const;
     std::string get_allowed_origin(const HttpRequest & request) const;
+    bool cors_enabled() const noexcept;
 
     ServerConfig config_;
+    CorsOriginPolicy cors_policy_;
     std::filesystem::path request_base_;
     std::vector<std::unique_ptr<LoadedModel>> models_;
     std::unordered_map<std::string, size_t> model_index_;
