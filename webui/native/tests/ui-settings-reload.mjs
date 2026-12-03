@@ -1,7 +1,7 @@
 // Browser regressions with deterministic HTTP fixtures verifying that Studio
 // prompts to reload when model or weight session settings change while a model
 // is loaded, reloads on confirmation, clears when reverted, and guides users on
-// server-configured models.
+// server-configured models. Also covers the shared Studio precision buttons.
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -21,7 +21,20 @@ async function runManagedScenario(context) {
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
 
+  const libraPackages = ['q8_0', 'f16', 'bf16'].map(precision => ({
+    id: `libra_tts_${precision}`,
+    installed: precision === 'bf16',
+    size_bytes: 100,
+    state: 'ok',
+    load_target: {
+      family: 'libra_tts',
+      model_path: `models/Libra-TTS-GGUF/libra-tts-${precision}.gguf`,
+      load_options: {},
+      session_options: {}
+    }
+  }));
   const packages = [
+    ...libraPackages,
     {
       id: 'm5_tts_50m_customvoice_f16',
       installed: true,
@@ -207,8 +220,37 @@ async function runManagedScenario(context) {
   await page.locator('.reload-prompt').waitFor({ state: 'visible' });
   await page.setViewportSize({ width: 390, height: 844 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'Mobile layout must not overflow horizontally');
-  assert.deepEqual(errors, [], 'Unexpected page errors in managed mode');
   console.log('PASS mobile layout fits with reload prompt visible and zero errors');
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole('button', { name: /^Text to speech/ }).click();
+  await page.locator('#model').selectOption('libra-tts');
+  const formats = page.locator('.studio-package-buttons');
+  assert.deepEqual(await formats.getByRole('button').allTextContents().then(labels => labels.map(label => label.trim())),
+    ['GGUF Q8', 'GGUF BF16']);
+  const bf16 = formats.getByRole('button', { name: 'GGUF BF16', exact: true });
+  await bf16.click();
+  await formats.locator('button.resident').waitFor({ state: 'visible' });
+  assert.equal(loads.at(-1).path, libraPackages[2].load_target.model_path);
+
+  // Also simulate a server-configured BF16 model resident under the catalog ID.
+  registered.set('libra-tts', { ...registered.get('libra-tts'), configured: true, mode: 'streaming' });
+  libraPackages[1].installed = true;
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Search models' }).fill('Libra-TTS');
+  await page.locator('#package-libra-tts').selectOption('libra_tts_f16');
+  await page.locator('.model-row').filter({ has: page.locator('#package-libra-tts') })
+    .getByRole('button', { name: 'Open in Studio' }).click();
+  const preferredPackage = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('audiocpp.ui.packageIds'))['libra-tts']);
+  assert.equal(preferredPackage, 'libra_tts_f16');
+  assert.equal(await formats.locator('button.resident').textContent().then(label => label?.trim()), 'GGUF BF16');
+  await bf16.click();
+  await formats.getByRole('button', { name: 'GGUF FP16', exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await formats.locator('button.resident').count(), 0);
+  assert.equal(unloads.at(-1), 'libra-tts');
+  assert.deepEqual(errors, [], 'Unexpected page errors in managed mode');
+  console.log('PASS Studio prefers resident BF16, then selected FP16 after unloading');
   await page.close();
 }
 
