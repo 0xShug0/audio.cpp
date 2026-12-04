@@ -161,7 +161,7 @@
       {
         "name": "text_chunk_mode",
         "type": "enum",
-        "description": "Framework text chunking mode; default tag_aware preserves leading style/control tags across long-form chunks.",
+        "description": "Framework text chunking mode; default tag_aware keeps inline tags whole within a chunk.",
         "values": [
           "default",
           "tag_aware",

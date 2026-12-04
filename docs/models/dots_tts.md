@@ -89,7 +89,7 @@ audiocpp_cli --task tts --family dots_tts \
 ```
 
 For long-form text, DotTTS uses the framework chunker. The default
-`tag_aware` mode preserves leading style or language tags across chunks.
+`tag_aware` mode keeps inline tags whole within a chunk.
 
 ```bash
 audiocpp_cli --task tts --family dots_tts \
