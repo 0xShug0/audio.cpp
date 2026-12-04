@@ -25,7 +25,8 @@ modules::TransformerEncoderBlockWeights make_transformer_layer_weights(
     return graph_common::make_transformer_block_weights(
         ctx,
         weights.flow.transformer_layers.at(static_cast<size_t>(layer)),
-        config.hidden_size);
+        config.hidden_size,
+        static_cast<bool>(weights.flow_repacked_store));
 }
 
 modules::TimedConditionedFlowMLPWeights make_flow_net_weights(
@@ -272,13 +273,18 @@ public:
             ctx,
             latent_,
             weights.input_linear);
-        const modules::StreamingTransformerEncoderBlockModule transformer_block({
+        modules::TransformerEncoderBlockConfig transformer_config{
             config_.hidden_size,
             config_.num_heads,
             config_.intermediate_size,
             config_.norm_eps,
             false,
-        });
+        };
+        transformer_config.use_packed_qkv = !weights.transformer_layers.empty() &&
+            weights.transformer_layers.front().self_attention.qkv_weight.has_value();
+        const modules::StreamingTransformerEncoderBlockModule transformer_block(transformer_config);
+        transformer_config.use_cpu_decode_attention = true;
+        const modules::StreamingTransformerEncoderBlockModule decode_block(transformer_config);
 
         keys_.reserve(static_cast<size_t>(config_.layers));
         values_.reserve(static_cast<size_t>(config_.layers));
@@ -297,7 +303,7 @@ public:
                 GGML_TYPE_F32,
                 core::TensorShape::from_dims({1, cache_steps_, config_.num_heads, head_dim_})));
 
-            auto outputs = transformer_block.build(
+            auto outputs = decode_block.build(
                 ctx,
                 x,
                 positions_,
@@ -309,11 +315,14 @@ public:
             keys_.push_back(outputs.key);
             values_.push_back(outputs.value);
         }
+        runtime::TransformerKVCacheOptions cache_options;
+        cache_options.direct_import = ctx.backend_type == core::BackendType::Cpu;
         step_cache_ = runtime::TransformerKVCache(
             cache_steps_,
             config_.num_heads * head_dim_,
             std::move(step_cache_keys),
-            std::move(step_cache_values));
+            std::move(step_cache_values),
+            cache_options);
         if (prompt_steps_ > 0) {
             prompt_keys_.reserve(static_cast<size_t>(config_.layers));
             prompt_values_.reserve(static_cast<size_t>(config_.layers));

@@ -129,7 +129,7 @@ AcousticPreparedRuntime AcousticModel::prepare_runtime(
         && runtime_cache_.backend == backend
         && runtime_cache_.threads == threads
         && runtime_cache_.manifest == &manifest
-        && runtime_cache_.prompt_capacity >= prompt_capacity
+        && runtime_cache_.prompt_capacity == prompt_capacity
         // The step runtime bakes the voice-prefix slot layout at creation: prompt KV
         // destinations start at initial_cache_capacity and the prefix attention view
         // spans exactly that many slots. Reusing a runtime built for a different prefix
