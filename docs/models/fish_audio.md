@@ -45,6 +45,20 @@ audiocpp_cli --task clon --family fish_audio \
   --out out_ref.wav
 ```
 
+## Directions in the text
+
+S2 Pro follows directions written in square brackets in the text, such as
+`[whispering]`, `[laughing]` or `[warm and happy]`. They are not limited to a
+fixed list; see Fish Audio's
+[emotion reference](https://docs.fish.audio/api-reference/emotion-reference).
+The text reaches the model as written.
+
+Long text is chunked in `tag_aware` mode by default: the same word and CJK
+budget splitting as `word_budget`, but a chunk never ends inside a bracket, as
+in fish-speech, which splits only between speaker turns.
+`word_budget` splits at spaces and can cut a direction such as
+`[whisper in small voice]` in two; the model then reads the second half aloud.
+
 ## Streaming
 
 Add `--mode streaming` to either CLI example to emit audio while the AR model
@@ -107,7 +121,7 @@ request. The model must be configured with `mode=offline`.
 | `--reference-text` | text | empty string | Reference transcript; required with inline reference audio. |
 | `--max-tokens` | integer | `1024` | Maximum generated semantic tokens per chunk. `0` uses the default. |
 | `--text-chunk-size` | integer chars | `200` | Long-form chunk size. |
-| `--text-chunk-mode` | `default`, `tag_aware`, `japanese`, `endline` | `default` | Framework text chunking mode. |
+| `--text-chunk-mode` | `default`, `tag_aware`, `japanese`, `endline` | `tag_aware` | Framework text chunking mode. See [Directions in the text](#directions-in-the-text). |
 | `--temperature` | `(0, 2)` | `0.8` | Sampling temperature. |
 | `--top-k` | integer | `30` | Top-k sampling limit. |
 | `--top-p` | `(0, 1]` | `0.8` | Nucleus sampling limit. |

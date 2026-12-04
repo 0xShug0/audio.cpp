@@ -38,7 +38,7 @@ runtime::ModelCliInterface cli(const FishAudioAssets &) {
         {"multi_reference_cond", "JSON", "Ordered Fish Audio reference conditioning pairs: [{\"audio\":\"ref.wav\",\"text\":\"transcript\"}, ...]."},
         {"max_tokens", "int", "Maximum Fish Audio semantic tokens to generate; default 1024. Zero selects the default token budget.", false, "1024", "0"},
         {"text_chunk_size", "N", "Long-form text chunk size; default 200.", false, "200", "1"},
-        {"text_chunk_mode", "default|word_budget|tag_aware|japanese|endline", "Framework text chunking mode.", false, "word_budget"},
+        {"text_chunk_mode", "default|word_budget|tag_aware|japanese|endline", "Framework text chunking mode; default tag_aware.", false, "tag_aware"},
         {"top_p", "FLOAT", "Top-p sampling value in (0, 1]; default 0.8.", false, "0.8", "0.0", "1.0"},
         {"top_k", "N", "Top-k sampling value.", false, "30", "1"},
         {"temperature", "FLOAT", "Semantic-token sampling temperature in (0, 2); default 0.8.", false, "0.8", "0.0", "2.0"},

@@ -47,7 +47,8 @@ fallback wrappers' behavior.
 [Text chunking](../../include/engine/framework/text/chunking.h) splits by UTF-8
 codepoint budget, not bytes or tokenizer tokens. `TextChunkMode` selects
 `Default`, `TagAware`, `Japanese` or `Endline`; choose the mode from the model's
-text contract. `parse_text_chunk_size_override()` and
+text contract. `TagAware` splits as `Default` does (words, CJK punctuation, CJK
+runs cut to the budget) but keeps each tag, `[...]`, `<...>` or `(...)`, whole. `parse_text_chunk_size_override()` and
 `parse_text_chunk_mode_override()` interpret option maps; the model still decides
 which options it accepts and when it applies the returned override.
 

@@ -95,6 +95,13 @@ int main() {
         require(chunks[1] == "How are you today?", "second latin chunk verbatim");
     }
 
+    // A sentence that ends exactly at the budget ends the chunk; it used to be cut back to its last clause break.
+    for (const auto mode : {engine::text::TextChunkMode::Default, engine::text::TextChunkMode::TagAware}) {
+        const auto chunks = engine::text::split_text_chunks("One two, three four. Five six.", 20, mode);
+        require(chunks == std::vector<std::string>{"One two, three four.", "Five six."},
+                "a sentence at the budget is one chunk: " + (chunks.empty() ? std::string() : chunks[0]));
+    }
+
     // A CJK run without punctuation has no word boundary. It is cut into equal
     // pieces that fit the budget instead of coming back as one over-budget
     // chunk; a Latin word longer than the budget still stays whole.
@@ -195,6 +202,62 @@ int main() {
             require(chunks.size() > 1 && said == 1 && chunks[0].rfind(lead + " She", 0) == 0,
                     "tag_aware leading parenthetical is said once, with its sentence: " + shown);
         }
+    }
+
+    // Tag-aware mode is word_budget plus tag protection: the same words, CJK punctuation boundaries and CJK-run
+    // cuts, with every tag kept whole. A 532-codepoint Chinese passage with only commas until its final stop used to
+    // come back as one tag-aware chunk, over a 200-codepoint budget; it must chunk exactly as word_budget does.
+    {
+        const std::string passage =
+            "晋太元中，武陵人捕鱼为业，缘溪行，忘路之远近，忽逢桃花林，夹岸数百步，中无杂树，芳草鲜美，落英缤纷，渔人甚异之，复前行，"
+            "欲穷其林，林尽水源，便得一山，山有小口，仿佛若有光，便舍船，从口入，初极狭，才通人，复行数十步，豁然开朗，土地平旷，屋舍"
+            "俨然，有良田美池桑竹之属，阡陌交通，鸡犬相闻，其中往来种作，男女衣着，悉如外人，黄发垂髫，并怡然自乐，见渔人，乃大惊，问"
+            "所从来，具答之，便要还家，设酒杀鸡作食，村中闻有此人，咸来问讯，自云先世避秦时乱，率妻子邑人来此绝境，不复出焉，遂与外人"
+            "间隔，问今是何世，乃不知有汉，无论魏晋，此人一一为具言所闻，皆叹惋，余人各复延至其家，皆出酒食，停数日，辞去，此中人语云"
+            "，不足为外人道也，既出，得其船，便扶向路，处处志之，及郡下，诣太守，说如此，太守即遣人随其往，寻向所志，遂迷，不复得路，"
+            "南阳刘子骥，高尚士也，闻之，欣然规往，未果，寻病终，后遂无问津者，庆历四年春，滕子京谪守巴陵郡，越明年，政通人和，百废具"
+            "兴，乃重修岳阳楼，增其旧制，刻唐贤今人诗赋于其上，属予作文以记之，予观夫巴陵胜状，在洞庭一湖，衔远山，吞长江，浩浩汤汤，"
+            "横无际涯，朝晖夕阴，气象万千，此则岳阳楼之大观也，前人之述备矣，然则北通巫峡，南极潇湘，迁客骚人，多会。";
+        const auto words = engine::text::split_text_chunks(passage, 200, engine::text::TextChunkMode::Default);
+        const auto tags = tag_aware(passage, 200);
+        std::string shown;
+        for (const auto & c : tags) shown += "[" + c + "]";
+        require(words.size() == 3 && tags == words, "tag_aware CJK passage chunks as word_budget: " + shown);
+
+        // A bracket direction at the budget: word_budget cuts it at its spaces, tag_aware keeps it whole.
+        const std::string direction = "[whisper in small voice]";
+        const std::string text =
+            "The old keeper leaned across the table toward the frightened boy and the guttering lamp and the long "
+            "shadows on the wall and the rain that ran down the dark glass of the window and he said " + direction +
+            " they are already inside the house with us tonight.";
+        const auto cut = engine::text::split_text_chunks(text, 200, engine::text::TextChunkMode::Default);
+        require(cut.size() == 2 && cut[0].size() > 11 && cut[0].substr(cut[0].size() - 11) == "[whisper in",
+                "word_budget cuts the direction");
+        const auto kept = tag_aware(text, 200);
+        size_t whole = 0;
+        shown.clear();
+        for (const auto & c : kept) {
+            whole += c.find(direction) != std::string::npos;
+            shown += "[" + c + "]";
+        }
+        require(kept.size() == 2 && whole == 1, "tag_aware keeps the direction whole: " + shown);
+
+        // The same inside Chinese text: a tag between CJK runs is never cut, and the runs around it still split.
+        const std::string mixed = passage.substr(0, 3 * 190) + direction + passage.substr(3 * 190);
+        whole = 0;
+        shown.clear();
+        const auto mixed_chunks = tag_aware(mixed, 200);
+        for (const auto & c : mixed_chunks) {
+            whole += c.find(direction) != std::string::npos;
+            shown += "[" + c + "]";
+            require(c.find(direction) != std::string::npos || (c.find('[') == std::string::npos &&
+                                                                c.find(']') == std::string::npos),
+                    "tag_aware never cuts a tag in Chinese text: " + c);
+            size_t codepoints = 0;
+            for (const char ch : c) codepoints += (static_cast<unsigned char>(ch) & 0xC0U) != 0x80U;
+            require(codepoints <= 200, "tag_aware CJK chunk within the budget: " + c);
+        }
+        require(mixed_chunks.size() >= 3 && whole == 1, "tag_aware CJK text with a tag: " + shown);
     }
 
     // A single oversized word without any boundary still passes through whole

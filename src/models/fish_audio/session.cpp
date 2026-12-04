@@ -177,6 +177,8 @@ std::string reference_cache_identity(
     return hash.hex();
 }
 
+}  // namespace
+
 FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRequest & request) {
     FishAudioGenerationOptions options;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_new_tokens", "max_tokens"})) {
@@ -189,6 +191,8 @@ FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRe
     }
     options.text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(options.text_chunk_size);
+    options.text_chunk_mode =
+        engine::text::parse_text_chunk_mode_override(request.options).value_or(options.text_chunk_mode);
     options.top_p = runtime::parse_float_option(request.options, {"top_p"}).value_or(options.top_p);
     options.top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(options.top_k);
     options.temperature = runtime::parse_float_option(request.options, {"temperature"}).value_or(options.temperature);
@@ -210,6 +214,8 @@ FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRe
     }
     return options;
 }
+
+namespace {
 
 std::string lower_ascii(std::string value) {
     std::transform(
@@ -619,8 +625,7 @@ void FishAudioSession::run_batch(const std::vector<runtime::TaskRequest> & reque
             sequential.push_back(index);
             continue;
         }
-        const auto text_chunk_mode =
-            engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
+        const auto text_chunk_mode = request_options.text_chunk_mode;
         Pending pending;
         pending.index = index;
         for (const auto & chunk_request :
@@ -709,8 +714,7 @@ runtime::TaskResult FishAudioSession::synthesize(const runtime::TaskRequest & re
     const auto wall_start = Clock::now();
     const bool mem_saver = mem_saver_from_options(options());
     const auto request_options = generation_options_from_request(request);
-    const auto text_chunk_mode =
-        engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
+    const auto text_chunk_mode = request_options.text_chunk_mode;
     const auto chunk_requests = runtime::chunk_text_request(request, request_options.text_chunk_size, text_chunk_mode);
     engine::debug::trace_log_scalar("fish_audio.text_chunk_size", request_options.text_chunk_size);
     engine::debug::trace_log_scalar("fish_audio.text_chunk_mode", engine::text::text_chunk_mode_name(text_chunk_mode));

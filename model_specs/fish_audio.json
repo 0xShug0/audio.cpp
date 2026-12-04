@@ -58,10 +58,10 @@
       {
         "name": "text_chunk_mode",
         "type": "enum",
-        "description": "Framework text chunking mode; default word_budget.",
+        "description": "Framework text chunking mode; default tag_aware, which keeps [bracket] directions whole.",
         "preset": "text_chunk_mode_full",
         "required": false,
-        "default": "word_budget"
+        "default": "tag_aware"
       },
       {
         "name": "top_p",

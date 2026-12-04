@@ -163,6 +163,11 @@ if (firered_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     add_test(NAME firered_vad_rules_test COMMAND firered_vad_rules_test)
 endif()
 
+# Request options: default text chunk mode (Fish Audio S2)
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(fish_audio_text_chunk_mode_test tests/fish_audio/text_chunk_mode_test.cpp)
+endif()
+
 # Expert quantization, reference caching and sampling (Drama3)
 if (fish_drama3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(fish_drama3_expert_quantization_test
