@@ -252,6 +252,7 @@ An explicit zero share is disabled. Active placement policies require staged exp
 | `moe_expert_cache_size` | `--moe-expert-cache-size` | Slots per staged layer; at least top-k (twice top-k for Zonos2/3) and at most the expert count. |
 | `moe_disk_expert_read_threads` | `--moe-disk-expert-read-threads` | Host staging readers, 1–64; parallel reads require OpenMP or Apple dispatch. |
 | `moe_cpu_expert_layers` | `--moe-cpu-expert-layers` | First N routed MoE layers execute on CPU. |
+| `moe_cpu_expert_mmap` | (session option only) | Resident CPU layers read their native expert banks straight from the GGUF's read-only mapping instead of copying them into memory: no anonymous RAM for the banks and no copy at load, the pages come from (and are shared with) the page cache. Default false. A bank the file does not hold as native storage of the bound shape is copied as before. |
 | `moe_cpu_share` | `--moe-cpu-share` | Compatibility spelling for `placement_cpu_share` with the specified share, 0–1. |
 | `moe_policy` | `--moe-policy` | Independent placement and eviction selection, separated by a comma. |
 

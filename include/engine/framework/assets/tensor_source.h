@@ -78,6 +78,10 @@ public:
 
     [[nodiscard]] virtual const std::filesystem::path & source_path() const noexcept = 0;
     [[nodiscard]] virtual bool has_tensor(std::string_view name) const noexcept = 0;
+    // The name under which the file at source_path() holds exactly the bytes this source loads for `name` (no weight
+    // adapter, merge, conversion or other change in between), or nullopt: then the file must not be read in its place.
+    // Sources that cannot say, and wrappers that change tensors, return nullopt; mapped loading (moe_cpu_expert_mmap) relies on it.
+    [[nodiscard]] virtual std::optional<std::string> file_tensor_name(std::string_view) const { return std::nullopt; }
     [[nodiscard]] virtual TensorMetadata require_metadata(std::string_view name) const = 0;
     [[nodiscard]] virtual std::vector<TensorMetadata> tensors() const = 0;
     virtual void release_storage() const {}
