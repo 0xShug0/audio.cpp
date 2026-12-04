@@ -18,7 +18,9 @@ public:
         if (task.task != runtime::VoiceTaskKind::AudioGeneration || task.mode != runtime::RunMode::Offline)
             throw runtime::InvalidRequestError("YingMusic-Singer-Plus requires offline music generation");
         pipeline_ = std::make_unique<SingerPipeline>(assets_->weights,
-            assets_->resources.require_file("phone_vocabulary"), execution_context(), assets::TensorStorageType::Native);
+            assets_->resources.require_file("phone_vocabulary"), execution_context(), assets::TensorStorageType::Native,
+            runtime::find_option(options.options, {"yingmusic_singer_plus.espeak_library_path"}).value_or(""),
+            runtime::find_option(options.options, {"yingmusic_singer_plus.espeak_data_path"}).value_or(""));
     }
     std::string family() const override { return "yingmusic_singer_plus"; }
     runtime::VoiceTaskKind task_kind() const override { return task_.task; }

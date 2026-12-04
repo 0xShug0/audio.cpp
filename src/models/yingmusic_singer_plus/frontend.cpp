@@ -12,9 +12,9 @@
 
 namespace engine::models::yingmusic_singer_plus {
 TextFrontend::TextFrontend(const assets::TensorSource & source, const std::filesystem::path & vocabulary,
-    core::ExecutionContext & execution)
+    core::ExecutionContext & execution, std::filesystem::path espeak_library, std::filesystem::path espeak_data)
     : source_(source), execution_(execution), mandarin_resources_(vocabulary.parent_path() / "mandarin.json"),
-      english_({}, {}, {"en-us"}) {
+      espeak_library_(std::move(espeak_library)), espeak_data_(std::move(espeak_data)) {
     const auto root = io::json::parse_file(vocabulary);
     for (const auto & entry : root.require("vocab").as_object())
         vocabulary_.emplace(entry.first, static_cast<int32_t>(entry.second.as_i64() + 1));
@@ -26,6 +26,8 @@ TextFrontend::TextFrontend(const assets::TensorSource & source, const std::files
 }
 
 std::string TextFrontend::english_phonemes(const std::string & input) const {
+    if (!english_) english_ = std::make_unique<audio::EspeakPhonemizer>(
+        espeak_library_, espeak_data_, std::vector<std::string>{"en-us"});
     auto value = text::normalize_index_tts_punctuation(input);
     // Amphion English frontend's abbreviation and IPA rules (MIT licensed).
     const std::pair<const char *, const char *> abbreviations[] = {
@@ -52,7 +54,7 @@ std::string TextFrontend::english_phonemes(const std::string & input) const {
     for (size_t end = 0; end <= filtered.size(); ++end) {
         if (end != filtered.size() && std::u32string_view(U",.?!;:'…").find(filtered[end]) == std::u32string_view::npos) continue;
         if (end > begin) {
-            auto raw = english_.phonemize(utf8.to_bytes(filtered.substr(begin, end - begin)), ('_' << 8) | 2);
+            auto raw = english_->phonemize(utf8.to_bytes(filtered.substr(begin, end - begin)), ('_' << 8) | 2);
             raw = text::replace_all(std::move(raw), "ˈ", "");
             raw = text::replace_all(std::move(raw), "ˌ", "");
             raw = std::regex_replace(raw, std::regex("\\([^)]*\\)"), "");

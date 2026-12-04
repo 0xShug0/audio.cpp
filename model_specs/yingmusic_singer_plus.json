@@ -27,7 +27,20 @@
   },
   "options": {
     "load": [],
-    "session": [],
+    "session": [
+      {
+        "name": "espeak_library_path",
+        "type": "path",
+        "description": "Optional explicit eSpeak-ng shared library path for English lyrics. Unused for Chinese-only lyrics.",
+        "required": false
+      },
+      {
+        "name": "espeak_data_path",
+        "type": "path",
+        "description": "Optional explicit espeak-ng-data directory or data package for English lyrics. Unused for Chinese-only lyrics.",
+        "required": false
+      }
+    ],
     "request": [
       {
         "name": "reference_text",

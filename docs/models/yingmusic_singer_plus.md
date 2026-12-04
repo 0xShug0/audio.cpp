@@ -4,6 +4,8 @@ YingMusic-Singer-Plus generates singing with new lyrics from a melody recording 
 
 Native lyric processing supports English, Mandarin and mixed English/Mandarin text.
 
+English text in either the reference transcript or target lyrics requires the shared eSpeak-ng phonemizer; Chinese-only requests do not initialize it. Use an installed eSpeak-ng library and matching data, or a build with `AUDIOCPP_STATIC_ESPEAK=ON`. Nonstandard installations can use session options `yingmusic_singer_plus.espeak_library_path` and `yingmusic_singer_plus.espeak_data_path`. Missing or invalid English phonemizer resources fail explicitly; no substitute phonemizer is used. See [eSpeak setup](../espeak_phonemizer.md).
+
 Provide isolated vocals as melody input, target lyrics as text, and reference audio with its matching transcript. This model does not separate vocals or mix a backing track. Ordinary requests without timed lyrics require the reference and target together to fit the upstream 4096-latent-frame context, approximately 190 seconds.
 
 ```bash

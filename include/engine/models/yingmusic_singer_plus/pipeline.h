@@ -26,7 +26,8 @@ struct GenerationOptions {
 class SingerPipeline {
 public:
     SingerPipeline(std::shared_ptr<const assets::TensorSource>, const std::filesystem::path & vocabulary,
-        core::ExecutionContext &, assets::TensorStorageType);
+        core::ExecutionContext &, assets::TensorStorageType,
+        std::filesystem::path espeak_library = {}, std::filesystem::path espeak_data = {});
     runtime::AudioBuffer generate(const runtime::AudioBuffer & reference, const runtime::AudioBuffer & melody,
         const std::string & reference_text, const std::string & lyrics, const GenerationOptions & options);
 private:

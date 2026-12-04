@@ -11,7 +11,8 @@
 namespace engine::models::yingmusic_singer_plus {
 class TextFrontend {
 public:
-    TextFrontend(const assets::TensorSource &, const std::filesystem::path & vocabulary, core::ExecutionContext &);
+    TextFrontend(const assets::TensorSource &, const std::filesystem::path & vocabulary, core::ExecutionContext &,
+        std::filesystem::path espeak_library = {}, std::filesystem::path espeak_data = {});
     std::vector<int32_t> tokenize(const std::string & text) const;
     std::vector<int32_t> align(const std::string & reference, const std::string & target,
         int64_t reference_frames, int64_t frames, const std::string & mode) const;
@@ -23,7 +24,8 @@ private:
     core::ExecutionContext & execution_;
     std::filesystem::path mandarin_resources_;
     mutable std::unique_ptr<MandarinFrontend> mandarin_;
-    audio::EspeakPhonemizer english_;
+    std::filesystem::path espeak_library_, espeak_data_;
+    mutable std::unique_ptr<audio::EspeakPhonemizer> english_;
     std::unordered_map<std::string, int32_t> vocabulary_;
     std::vector<std::pair<char32_t, char32_t>> word_ranges_;
     std::vector<char32_t> whitespace_;

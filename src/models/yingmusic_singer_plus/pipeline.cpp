@@ -9,8 +9,10 @@
 
 namespace engine::models::yingmusic_singer_plus {
 SingerPipeline::SingerPipeline(std::shared_ptr<const assets::TensorSource> source,
-    const std::filesystem::path & vocabulary, core::ExecutionContext & execution, assets::TensorStorageType storage)
-    : execution_(execution), frontend_(*source, vocabulary, execution), codec_(source, execution, storage),
+    const std::filesystem::path & vocabulary, core::ExecutionContext & execution, assets::TensorStorageType storage,
+    std::filesystem::path espeak_library, std::filesystem::path espeak_data)
+    : execution_(execution), frontend_(*source, vocabulary, execution, std::move(espeak_library), std::move(espeak_data)),
+      codec_(source, execution, storage),
       melody_(execution, *source, storage), conditioning_(execution, *source, storage),
       denoiser_(execution, *source, storage), sampling_(sampling::resolve_torch_cuda_sampling_policy(
           execution.backend_type(), execution.config().device, "yingmusic_singer_plus", "YingMusic-Singer-Plus")) {}
