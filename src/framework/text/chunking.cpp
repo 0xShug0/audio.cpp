@@ -426,6 +426,13 @@ std::optional<std::pair<std::string, std::string>> split_leading_parenthetical_c
     if (prefix.empty() || body.empty()) {
         return std::nullopt;
     }
+    // A control is a direction such as (laughs) or a voice description. A parenthetical that holds a sentence stop
+    // is a sentence of the text, and repeating it on every chunk would read it aloud again each time.
+    const auto prefix_spans = split_utf8_spans(prefix, "tag-aware leading text chunk tag");
+    if (std::any_of(prefix_spans.begin(), prefix_spans.end(),
+                    [](const Utf8Span & span) { return is_sentence_break(span.text); })) {
+        return std::nullopt;
+    }
     return std::make_pair(prefix, body);
 }
 
