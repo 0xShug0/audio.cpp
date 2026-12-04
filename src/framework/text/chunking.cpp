@@ -413,22 +413,6 @@ std::vector<std::string> split_tag_aware_body(
     return chunks;
 }
 
-std::optional<std::pair<std::string, std::string>> split_leading_parenthetical_control(const std::string & text) {
-    if (text.empty() || text.front() != '(') {
-        return std::nullopt;
-    }
-    const size_t close = text.find(')');
-    if (close == std::string::npos || close + 1 >= text.size()) {
-        return std::nullopt;
-    }
-    const std::string prefix = engine::io::trim_ascii_whitespace(text.substr(0, close + 1));
-    const std::string body = engine::io::trim_ascii_whitespace(text.substr(close + 1));
-    if (prefix.empty() || body.empty()) {
-        return std::nullopt;
-    }
-    return std::make_pair(prefix, body);
-}
-
 std::vector<std::string> split_text_chunks_default(
     std::string_view text,
     int64_t codepoint_budget) {
@@ -506,19 +490,7 @@ std::vector<std::string> split_text_chunks_tag_aware(
     if (trimmed.empty()) {
         return {};
     }
-    const auto parenthetical = split_leading_parenthetical_control(trimmed);
-    if (!parenthetical.has_value()) {
-        return split_tag_aware_body(trimmed, codepoint_budget);
-    }
-
-    const auto prefix_codepoints = static_cast<int64_t>(
-        utf8_codepoint_count(parenthetical->first, "tag-aware leading text chunk tag"));
-    const int64_t body_budget = std::max<int64_t>(1, codepoint_budget - prefix_codepoints - 1);
-    auto chunks = split_tag_aware_body(parenthetical->second, body_budget);
-    for (auto & chunk : chunks) {
-        chunk = parenthetical->first + " " + chunk;
-    }
-    return chunks;
+    return split_tag_aware_body(trimmed, codepoint_budget);
 }
 
 std::vector<std::string> split_text_chunks_japanese(
