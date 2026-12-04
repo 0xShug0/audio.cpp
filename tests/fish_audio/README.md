@@ -87,6 +87,21 @@ Batched audio is not token-identical to `run()`, so the test checks it rather
 than comparing it; check the words of batched outputs with an ASR model as well
 (the PR that added batching used Whisper large-v3-turbo).
 
+## Batch graph allocation failure test
+
+`fish_audio_batch_alloc_failure_test` (Linux CUDA builds; registered with CTest
+next to `fish_audio_batch` when `AUDIOCPP_FISH_AUDIO_TEST_MODEL` is set) checks
+that a batch graph whose construction fails part-way frees what it had already
+allocated. It is linked with `--wrap=cudaMalloc --wrap=cudaFree`: while armed,
+the k-th `cudaMalloc` fails and every allocation that succeeds is tracked until
+it is freed. For k = 1, 2, ... it calls `run_batch` until the batch graphs
+build; after each failed construction every byte allocated since arming must
+have been freed. A batch of 2 that needs a larger slow-step graph exercises
+`BatchStepGraph` (KV state, mask, graph buffer); a batch of 4 exercises
+`BatchFastGraph` (KV state, graph buffer, sampler result, embedding table).
+Afterwards `run_batch` must still return audio. Same arguments as
+`fish_audio_batch_test`, without `--backend`.
+
 ## Nsight Systems step breakdown
 
 ```sh

@@ -20,6 +20,7 @@
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
+#include <ggml-cpp.h>
 #include <ggml.h>
 
 #include <algorithm>
@@ -1963,6 +1964,10 @@ private:
 
 
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
+    struct FishFastSamplerDeleter {
+        void operator()(void * workspace) const noexcept { detail::hip_fast_sampler_destroy(workspace); }
+    };
+
     // Native batching (generate_batch): the slow-AR step over `batch` sequences, one KV lane each
     // ([batch, capacity, heads, head_dim] caches), per-lane positions and cache slots, and a [batch, 1, 1, steps]
     // mask whose rows each lane opens as it fills them. The graph attends over the first `steps` rows of every
@@ -2000,12 +2005,12 @@ private:
                         cache_type));
                 }
             }
-            state_buffer_ = ggml_backend_alloc_ctx_tensors(state_ctx_.get(), runtime_->backend());
+            state_buffer_.reset(ggml_backend_alloc_ctx_tensors(state_ctx_.get(), runtime_->backend()));
             if (state_buffer_ == nullptr) {
                 throw std::runtime_error("failed to allocate Fish Audio batched AR step state tensors");
             }
             // Masked rows still reach the kernels: start from zeros, never from uninitialised memory.
-            ggml_backend_buffer_clear(state_buffer_, 0);
+            ggml_backend_buffer_clear(state_buffer_.get(), 0);
             runtime::TransformerKVCacheOptions cache_options;
             cache_options.lazy_import_scratch = true;
             cache_options.allow_bf16_storage = cache_type == GGML_TYPE_BF16;
@@ -2016,21 +2021,14 @@ private:
             std::tie(lm_row_begin_, lm_rows_) = semantic_lm_rows(runtime_->assets().config);
             positions_host_.assign(static_cast<size_t>(batch_), 0);
             slots_host_.assign(static_cast<size_t>(batch_), 0);
-            gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend()));
+            gallocr_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend())));
             prepare_attention(capacity_);
         }
 
+        // The buffers, the allocator and the contexts are owned members, so a constructor that throws part-way
+        // frees what it had allocated; only the captured graph's backend resources need releasing here.
         ~BatchStepGraph() {
             core::release_backend_graph_resources(runtime_->backend(), graph_, true);
-            if (gallocr_ != nullptr) {
-                ggml_gallocr_free(gallocr_);
-            }
-            if (mask_buffer_ != nullptr) {
-                ggml_backend_buffer_free(mask_buffer_);
-            }
-            if (state_buffer_ != nullptr) {
-                ggml_backend_buffer_free(state_buffer_);
-            }
         }
 
         BatchStepGraph(const BatchStepGraph &) = delete;
@@ -2130,17 +2128,14 @@ private:
             graph_ = nullptr;
             attention_steps_ = 0;
             graph_ctx_.reset();
-            if (mask_buffer_ != nullptr) {
-                ggml_backend_buffer_free(mask_buffer_);
-                mask_buffer_ = nullptr;
-            }
+            mask_buffer_.reset();
             // The mask has its own small buffer, sized for this extent; the KV state keeps its capacity.
             mask_ctx_.reset(ggml_init({ggml_tensor_overhead() * 2, nullptr, true}));
             if (mask_ctx_ == nullptr) {
                 throw std::runtime_error("failed to initialize Fish Audio batched AR mask context");
             }
             mask_ = ggml_new_tensor_4d(mask_ctx_.get(), GGML_TYPE_F16, steps, 1, 1, batch_);
-            mask_buffer_ = ggml_backend_alloc_ctx_tensors(mask_ctx_.get(), runtime_->backend());
+            mask_buffer_.reset(ggml_backend_alloc_ctx_tensors(mask_ctx_.get(), runtime_->backend()));
             if (mask_buffer_ == nullptr) {
                 throw std::runtime_error("failed to allocate Fish Audio batched AR mask");
             }
@@ -2177,8 +2172,8 @@ private:
             constants.finish_graph();
             constants.ensure_uploaded();
             if (gallocr_ == nullptr ||
-                !ggml_gallocr_reserve(gallocr_, graph) ||
-                !ggml_gallocr_alloc_graph(gallocr_, graph)) {
+                !ggml_gallocr_reserve(gallocr_.get(), graph) ||
+                !ggml_gallocr_alloc_graph(gallocr_.get(), graph)) {
                 throw std::runtime_error("failed to allocate Fish Audio batched AR step tensors");
             }
             graph_ = graph;
@@ -2209,9 +2204,9 @@ private:
         std::vector<int32_t> positions_host_;
         std::vector<int32_t> slots_host_;
         std::vector<ggml_fp16_t> mask_scratch_;
-        ggml_gallocr_t gallocr_ = nullptr;
-        ggml_backend_buffer_t state_buffer_ = nullptr;
-        ggml_backend_buffer_t mask_buffer_ = nullptr;
+        ggml_backend_buffer_ptr state_buffer_;
+        ggml_backend_buffer_ptr mask_buffer_;
+        ggml_gallocr_ptr gallocr_;
     };
 
     // The fast AR over `batch` lanes, all at the same codebook position (one shared RoPE position, per-lane cache
@@ -2249,11 +2244,11 @@ private:
                         cache_type));
                 }
             }
-            state_buffer_ = ggml_backend_alloc_ctx_tensors(state_ctx_.get(), runtime_->backend());
+            state_buffer_.reset(ggml_backend_alloc_ctx_tensors(state_ctx_.get(), runtime_->backend()));
             if (state_buffer_ == nullptr) {
                 throw std::runtime_error("failed to allocate Fish Audio batched fast AR state tensors");
             }
-            ggml_backend_buffer_clear(state_buffer_, 0);
+            ggml_backend_buffer_clear(state_buffer_.get(), 0);
             runtime::TransformerKVCacheOptions cache_options;
             cache_options.lazy_import_scratch = true;
             cache_options.allow_bf16_storage = cache_type == GGML_TYPE_BF16;
@@ -2291,25 +2286,21 @@ private:
             ggml_build_forward_expand(graph_, logits_);
             constants.finish_graph();
             constants.ensure_uploaded();
-            gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend()));
+            gallocr_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend())));
             if (gallocr_ == nullptr ||
-                !ggml_gallocr_reserve(gallocr_, graph_) ||
-                !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
+                !ggml_gallocr_reserve(gallocr_.get(), graph_) ||
+                !ggml_gallocr_alloc_graph(gallocr_.get(), graph_)) {
                 throw std::runtime_error("failed to allocate Fish Audio batched fast AR graph");
             }
-            sampler_ = detail::hip_fast_sampler_create(static_cast<int32_t>(config.vocab_size), static_cast<int32_t>(batch_));
-            upload_fast_embeddings(sampler_, *runtime_);
+            sampler_.reset(
+                detail::hip_fast_sampler_create(static_cast<int32_t>(config.vocab_size), static_cast<int32_t>(batch_)));
+            upload_fast_embeddings(sampler_.get(), *runtime_);
         }
 
+        // Owned members free the buffer, the allocator, the sampler and the contexts, also when the constructor
+        // throws part-way.
         ~BatchFastGraph() {
-            detail::hip_fast_sampler_destroy(sampler_);
             core::release_backend_graph_resources(runtime_->backend(), graph_);
-            if (gallocr_ != nullptr) {
-                ggml_gallocr_free(gallocr_);
-            }
-            if (state_buffer_ != nullptr) {
-                ggml_backend_buffer_free(state_buffer_);
-            }
         }
 
         BatchFastGraph(const BatchFastGraph &) = delete;
@@ -2353,7 +2344,7 @@ private:
             profile.fast_mask_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             timing_start = Clock::now();
             detail::hip_fast_sampler_gather_embeddings(
-                sampler_, codes.data(), static_cast<int32_t>(batch_), static_cast<float *>(input_->data), stream);
+                sampler_.get(), codes.data(), static_cast<int32_t>(batch_), static_cast<float *>(input_->data), stream);
             profile.fast_input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             // Graph, top-k and the result copy queued on one stream; one wait.
             timing_start = Clock::now();
@@ -2362,8 +2353,8 @@ private:
                 throw std::runtime_error("Fish Audio batched fast AR graph compute failed");
             }
             detail::hip_fast_sampler_topk_rows_on_stream(
-                sampler_, static_cast<const float *>(logits_->data), static_cast<int32_t>(batch_), top_k, stream);
-            const detail::HipFastTopKResult * pinned = detail::hip_fast_sampler_wait(sampler_, stream);
+                sampler_.get(), static_cast<const float *>(logits_->data), static_cast<int32_t>(batch_), top_k, stream);
+            const detail::HipFastTopKResult * pinned = detail::hip_fast_sampler_wait(sampler_.get(), stream);
             profile.fast_graph_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             timing_start = Clock::now();
             results_.assign(pinned, pinned + batch_);
@@ -2374,7 +2365,7 @@ private:
     private:
         void prepare(int64_t position, void * stream) {
             detail::hip_fast_sampler_prepare_step_rows(
-                sampler_,
+                sampler_.get(),
                 static_cast<int32_t>(position),
                 static_cast<int32_t>(runtime_->assets().config.fast.num_codebooks),
                 static_cast<int32_t>(batch_),
@@ -2395,9 +2386,9 @@ private:
         ggml_tensor * logits_ = nullptr;
         ggml_cgraph * graph_ = nullptr;
         runtime::TransformerBatchedKVCache cache_;
-        ggml_gallocr_t gallocr_ = nullptr;
-        ggml_backend_buffer_t state_buffer_ = nullptr;
-        void * sampler_ = nullptr;
+        ggml_backend_buffer_ptr state_buffer_;
+        ggml_gallocr_ptr gallocr_;
+        std::unique_ptr<void, FishFastSamplerDeleter> sampler_;
         std::vector<detail::HipFastTopKResult> results_;
     };
 
