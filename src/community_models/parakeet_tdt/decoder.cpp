@@ -311,6 +311,7 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
     size_t current_token_end = 0;
     int64_t previous_token_end_frame = 0;
     bool has_previous_token = false;
+    bool pending_word_start = false;
 
     auto flush_word = [&](int64_t boundary_frame) {
         if (current_word_ids.empty()) return;
@@ -336,11 +337,17 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
         if (tid < 0 || tid >= static_cast<int32_t>(assets_->tokenizer->id_to_token().size())) continue;
 
         std::string piece = assets_->tokenizer->id_to_token()[static_cast<size_t>(tid)];
-        const bool starts_word = piece.rfind(kSentencePieceSpace, 0) == 0;
+        bool starts_word = piece.rfind(kSentencePieceSpace, 0) == 0;
         if (starts_word) {
             piece.erase(0, 3);
         }
-        if (piece.empty()) continue;
+        if (piece.empty()) {
+            // A lone space token, as SentencePiece writes before a digit, starts the next word.
+            pending_word_start = pending_word_start || starts_word;
+            continue;
+        }
+        starts_word = starts_word || pending_word_start;
+        pending_word_start = false;
 
         int64_t token_start = std::clamp<int64_t>(
             frame_indices[i],

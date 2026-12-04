@@ -179,6 +179,34 @@ void test_stateless_punctuation() {
                              "consecutive punctuation remains at the last speech token end");
 }
 
+// SentencePiece writes a space before a digit as a token of its own, so "Artemis 1"
+// arrives as "▁Artemis", "▁", "1".
+void test_lone_space_starts_word() {
+    using namespace engine::community_models::parakeet_tdt;
+    auto assets = std::make_shared<ParakeetTDTAssets>();
+    assets->tokenizer = std::make_shared<engine::tokenizers::HuggingFaceTokenizerJson>(
+        std::vector<std::string>{"▁Artemis", "▁", "1", "▁flight"}, "▁", true);
+    assets->config.frontend.hop_length = 1;
+    assets->config.encoder.subsampling_factor = 1;
+    assets->config.blank_token_id = 4;
+    assets->config.pad_token_id = 5;
+    auto weights = std::make_shared<ParakeetWeights>();
+    weights->decoder.predictor = std::make_shared<TimestampPredictor>();
+    engine::core::BackendConfig backend;
+    backend.type = engine::core::BackendType::Cpu;
+    engine::core::ExecutionContext execution(backend);
+    ParakeetTDTDecoderRuntime decoder(assets, weights, execution, 65536);
+    ParakeetDecodeOptions options;
+    for (const auto word_end : {ParakeetWordEnd::NextWord, ParakeetWordEnd::TokenDuration}) {
+        options.word_end = word_end;
+        auto result = decoder.format_tokens({0, 1, 2, 3}, {10, 30, 32, 50}, {10, 2, 8, 10}, options, 120);
+        std::vector<std::string> words;
+        for (const auto & word : result.word_timestamps) words.push_back(word.word);
+        engine::test::require(words == std::vector<std::string>({"Artemis", "1", "flight"}),
+                             "a lone space token starts the next word");
+    }
+}
+
 void test_token_duration_timestamps() {
     using namespace engine::community_models::parakeet_tdt;
     std::vector<size_t> word_piece_ends;
@@ -234,6 +262,7 @@ int main() {
         test_config(root);
         test_token_duration_timestamps();
         test_stateless_punctuation();
+        test_lone_space_starts_word();
         engine::test::require(
             &engine::community_models::parakeet_tdt::implementation_for_family("haas_asr") ==
                 &engine::community_models::parakeet_tdt::kHaasImplementation, "Haas selects its registered KDA implementation");
