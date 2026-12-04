@@ -180,24 +180,20 @@ int main() {
         }
     }
 
-    // A leading parenthetical control such as (laughs) or a voice description is repeated on every chunk. One that
-    // holds a sentence stop is a sentence of the text, not a control: it is read once, not before every chunk.
+    // A leading parenthetical is a tag like any other: kept whole, attached to the text after it and said once,
+    // not copied onto every chunk.
     {
-        const std::string sentence = "(The letter was never sent.)";
-        const auto chunks =
-            tag_aware(sentence + " She read it again by the window. Then she read it once more. Then she put it away.", 40);
-        size_t read = 0;
-        std::string shown;
-        for (const auto & c : chunks) {
-            read += c.find(sentence) != std::string::npos;
-            shown += "[" + c + "]";
-        }
-        require(chunks.size() > 1 && read == 1 && chunks[0].rfind(sentence, 0) == 0,
-                "tag_aware leading parenthetical sentence is read once: " + shown);
-        const auto controls = tag_aware("(laughs) She read it again by the window. Then she read it once more.", 40);
-        require(controls.size() > 1, "tag_aware leading control splits");
-        for (const auto & c : controls) {
-            require(c.rfind("(laughs) ", 0) == 0, "tag_aware leading control repeats: " + c);
+        for (const std::string lead : {"(The letter was never sent.)", "(laughs)"}) {
+            const auto chunks = tag_aware(
+                lead + " She read it again by the window. Then she read it once more. Then she put it away.", 40);
+            size_t said = 0;
+            std::string shown;
+            for (const auto & c : chunks) {
+                said += c.find(lead) != std::string::npos;
+                shown += "[" + c + "]";
+            }
+            require(chunks.size() > 1 && said == 1 && chunks[0].rfind(lead + " She", 0) == 0,
+                    "tag_aware leading parenthetical is said once, with its sentence: " + shown);
         }
     }
 
