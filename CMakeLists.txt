@@ -601,6 +601,7 @@ add_library(engine_core OBJECT
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
     src/framework/text/chunking.cpp
+    src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
     src/framework/text/moss_tts_normalization.cpp
     src/framework/text/text_normalization.cpp
