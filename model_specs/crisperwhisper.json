@@ -286,6 +286,40 @@
         "CrisperWhisper2.0-GGUF/crisperwhisper-2-large-q4_k.gguf"
       ],
       "strip_prefix": "CrisperWhisper2.0-GGUF"
+    },
+    {
+      "id": "whisper_large_v3_turbo_q8_0",
+      "display_name": "Whisper large-v3-turbo GGUF Q8_0",
+      "description": "Plain Whisper checkpoint openai/whisper-large-v3-turbo converted to audio.cpp GGUF; MIT license.",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "whisper-large-v3-turbo-GGUF",
+      "files": [
+        "whisper-large-v3-turbo-q8_0.gguf"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "amx-community/whisper-large-v3-turbo-GGUF",
+        "revision": "f9fa6fb36f38952b8d7fcce6e2272ae7429c78ea",
+        "gated": false
+      }
+    },
+    {
+      "id": "thewhisper_large_v3_turbo_q8_0",
+      "display_name": "TheWhisper large-v3-turbo GGUF Q8_0",
+      "description": "TheStageAI/thewhisper-large-v3-turbo, a fine-tune of Whisper large-v3-turbo, converted to audio.cpp GGUF; CC BY 4.0 (base model MIT).",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "TheWhisper-large-v3-turbo-GGUF",
+      "files": [
+        "thewhisper-large-v3-turbo-q8_0.gguf"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "amx-community/TheWhisper-large-v3-turbo-GGUF",
+        "revision": "bd5bef575f67570f356aa5d6c5b2e599aee2bf60",
+        "gated": false
+      }
     }
   ],
   "sources": [
