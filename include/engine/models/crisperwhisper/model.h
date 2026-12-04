@@ -2,6 +2,7 @@
 
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/audio/dsp.h"
+#include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/modules/speech_encoders/whisper_embedding.h"
@@ -63,10 +64,21 @@ std::shared_ptr<const CrisperWhisperAssets> load_assets(const std::filesystem::p
 std::unique_ptr<CrisperWhisperWeights> load_weights(
     const CrisperWhisperAssets & assets, core::ExecutionContext & execution, assets::TensorStorageType type);
 
+// Whether the encoder self-attention runs through ggml_flash_attn_ext (session option crisperwhisper.attention).
+// flash forces it and eager keeps the explicit matmul + softmax graph. auto takes flash where
+// core::resolve_flash_attention() allows it and the backend reports the op for the encoder's shapes.
+bool encoder_uses_flash_attention(ggml_backend_t backend, const modules::WhisperEmbeddingConfig & encoder,
+    core::AttentionPreference preference);
+
+// Encoder GELU for a backend: the vectorized approximate erf (ggml_gelu_erf_approx) on the CPU backend, which is the
+// only backend with that kernel, and exact erf everywhere else.
+modules::GeluApproximation encoder_gelu(core::BackendType backend);
+
 class CrisperWhisperEncoderDecoderRuntime {
 public:
     CrisperWhisperEncoderDecoderRuntime(const CrisperWhisperAssets & assets,
-        const CrisperWhisperWeights & weights, core::ExecutionContext & execution);
+        const CrisperWhisperWeights & weights, core::ExecutionContext & execution,
+        core::AttentionPreference encoder_attention = core::AttentionPreference::Auto);
     ~CrisperWhisperEncoderDecoderRuntime();
     CrisperWhisperDecodeResult transcribe(const std::vector<float> & samples,
         const std::vector<int32_t> & prompt, int64_t max_tokens,
@@ -78,6 +90,7 @@ private:
     const CrisperWhisperAssets & assets_;
     const CrisperWhisperWeights & weights_;
     core::ExecutionContext & execution_;
+    core::AttentionPreference encoder_attention_;
     audio::WhisperLogMelExtractor frontend_;
     std::unique_ptr<Graphs> graphs_;
 };

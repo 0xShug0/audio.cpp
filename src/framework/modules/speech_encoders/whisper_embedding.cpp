@@ -1,6 +1,7 @@
 #include "engine/framework/modules/speech_encoders/whisper_embedding.h"
 
 #include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/modules/attention/scaled_dot_product_attention.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 
@@ -37,7 +38,8 @@ core::TensorValue whisper_attention(
     const core::TensorValue & input,
     const WhisperAttentionWeights & weights,
     int64_t hidden_size,
-    int64_t heads) {
+    int64_t heads,
+    bool flash) {
     const int64_t head_dim = hidden_size / heads;
     const float scale = 1.0F / std::sqrt(static_cast<float>(head_dim));
     const LinearModule query({hidden_size, hidden_size, true});
@@ -53,6 +55,16 @@ core::TensorValue whisper_attention(
     auto q_heads = permute(ctx, q, {0, 2, 1, 3});
     auto k_heads = permute(ctx, k, {0, 2, 1, 3});
     auto v_heads = permute(ctx, v, {0, 2, 1, 3});
+    if (flash) {
+        // [batch, frames, heads, head_dim]; scale 1/sqrt(head_dim) on q @ k^T as below.
+        auto context = ScaledDotProductAttentionModule({head_dim, ScaledDotProductAttentionLowering::FlashPreserveViews,
+            GGML_PREC_F32}).build(ctx, q_heads, k_heads, v_heads);
+        context = core::reshape_tensor(
+            ctx,
+            ensure_contiguous(ctx, context),
+            core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], hidden_size}));
+        return out.build(ctx, context, weights.out);
+    }
     auto scores = matmul.build(ctx, q_heads, permute(ctx, k_heads, {0, 1, 3, 2}));
     // Matches the active OpenAI Whisper SDPA path, which applies the head scale to q @ k^T.
     scores = core::wrap_tensor(ggml_scale(ctx.ggml, scores.tensor, scale), scores.shape, GGML_TYPE_F32);
@@ -79,10 +91,11 @@ core::TensorValue encoder_layer(
         config.n_audio_state,
         config.n_audio_state * 4,
         true,
-        GeluApproximation::ExactErf,
+        config.gelu,
     });
     auto attn_input = norm.build(ctx, input, weights.attention_norm);
-    auto attn_out = whisper_attention(ctx, attn_input, weights.attention, config.n_audio_state, config.n_audio_head);
+    auto attn_out = whisper_attention(ctx, attn_input, weights.attention, config.n_audio_state, config.n_audio_head,
+        config.use_flash_attention);
     auto x = AddModule().build(ctx, input, attn_out);
     auto mlp_input = norm.build(ctx, x, weights.mlp_norm);
     auto mlp_out = mlp.build(ctx, mlp_input, weights.mlp);
@@ -140,10 +153,10 @@ core::TensorValue WhisperEmbeddingModule::build_pre_norm(
 
     auto x = Conv1dModule({config_.n_mels, config_.n_audio_state, 3, 1, 1, 1, true})
                  .build(ctx, log_mel, weights.conv1);
-    x = GeluModule({GeluApproximation::ExactErf}).build(ctx, x);
+    x = GeluModule({config_.gelu}).build(ctx, x);
     x = Conv1dModule({config_.n_audio_state, config_.n_audio_state, 3, 2, 1, 1, true})
             .build(ctx, x, weights.conv2);
-    x = GeluModule({GeluApproximation::ExactErf}).build(ctx, x);
+    x = GeluModule({config_.gelu}).build(ctx, x);
     x = permute(ctx, x, {0, 2, 1});
     x = ensure_contiguous(ctx, x);
 
