@@ -38,6 +38,11 @@ bool wants_frame_probabilities(const std::unordered_map<std::string, std::string
     return value.has_value() && runtime::parse_bool_option(*value, "return_frame_probabilities");
 }
 
+bool wants_speaker_embeddings(const std::unordered_map<std::string, std::string> & options) {
+    const auto value = runtime::find_option(options, {"return_speaker_embeddings"});
+    return value.has_value() && runtime::parse_bool_option(*value, "return_speaker_embeddings");
+}
+
 void validate_request_options(
     const std::unordered_map<std::string, std::string> & options,
     const model_spec::ModelContract & contract) {
@@ -46,6 +51,10 @@ void validate_request_options(
     // The runtime consumes this option locally; keep validating every other key.
     if (contract.request_option_keys.find("return_frame_probabilities") == contract.request_option_keys.end()) {
         validation_options.erase("return_frame_probabilities");
+    }
+    // Same reason, one export later.
+    if (contract.request_option_keys.find("return_speaker_embeddings") == contract.request_option_keys.end()) {
+        validation_options.erase("return_speaker_embeddings");
     }
     runtime::validate_spec_backed_request_options(
         validation_options, contract, "Nemotron 3 diarization");
@@ -93,6 +102,37 @@ runtime::VoiceArtifact frame_probability_artifact(
          {"frames", std::to_string(frames)},
          {"speakers", std::to_string(speakers)},
          {"frame_hop_samples", std::to_string(kOutputHopSamples)},
+         {"sample_rate", std::to_string(kSampleRate)}});
+}
+
+runtime::VoiceArtifact speaker_embedding_artifact(
+    const std::vector<float> & embeddings,
+    int64_t frames,
+    int64_t embedding_dim,
+    int64_t encoder_hop_samples,
+    const std::string & latency_profile,
+    const StreamingConfig & geometry) {
+    auto payload = encode_speaker_embeddings_safetensors(
+        embeddings, frames, embedding_dim,
+        {{"format_version", "1"},
+         {"source_family", kFamily},
+         {"frames", std::to_string(frames)},
+         {"embedding_dim", std::to_string(embedding_dim)},
+         {"frame_hop_samples", std::to_string(encoder_hop_samples)},
+         {"sample_rate", std::to_string(kSampleRate)},
+         {"latency_profile", latency_profile},
+         {"spkcache_len", std::to_string(geometry.spkcache_len)},
+         {"fifo_len", std::to_string(geometry.fifo_len)},
+         {"chunk_len", std::to_string(geometry.chunk_len)},
+         {"chunk_right_context", std::to_string(geometry.chunk_right_context)},
+         {"spkcache_update_period", std::to_string(geometry.spkcache_update_period)}});
+    return runtime::make_voice_artifact(
+        runtime::ArtifactKind::SpeakerEmbedding, "speaker_embeddings", std::move(payload),
+        {{"extension", "safetensors"},
+         {"mime", "application/octet-stream"},
+         {"frames", std::to_string(frames)},
+         {"embedding_dim", std::to_string(embedding_dim)},
+         {"frame_hop_samples", std::to_string(encoder_hop_samples)},
          {"sample_rate", std::to_string(kSampleRate)}});
 }
 
@@ -422,6 +462,7 @@ void Session::run_batch(
     const int64_t hidden = assets_->model_config.encoder.hidden_size;
     const int64_t chunk_len = streaming_config_.chunk_len;
     const int64_t speakers = assets_->model_config.num_speakers;
+    const int64_t upsample = assets_->model_config.head.upsample_factor;
     std::vector<bool> completed(requests.size(), false);
     auto finish_row = [&](size_t row) {
         const int64_t input_samples = static_cast<int64_t>(
@@ -436,6 +477,23 @@ void Session::run_batch(
         if (wants_frame_probabilities(requests[row].options)) {
             result.output_artifacts.push_back(frame_probability_artifact(
                 probabilities[row], frames, speakers, latency_profile_, streaming_config_));
+        }
+        if (wants_speaker_embeddings(requests[row].options)) {
+            // AOSC already consumed these. Exporting them costs a copy and a serialize.
+            const int64_t encoder_hop_samples = kOutputHopSamples * upsample;
+            // Clamped as the probabilities are: mel padding can end on a frame with no audio.
+            const int64_t embedding_frames = std::min<int64_t>(
+                features.valid_encoder_frames[row], input_samples / encoder_hop_samples);
+            if (embedding_frames > 0) {
+                const auto * row_embeddings = full_embeddings.data() +
+                    row * static_cast<size_t>(features.encoder_frames) * hidden;
+                result.output_artifacts.push_back(speaker_embedding_artifact(
+                    std::vector<float>(
+                        row_embeddings,
+                        row_embeddings + static_cast<size_t>(embedding_frames * hidden)),
+                    embedding_frames, hidden, encoder_hop_samples, latency_profile_,
+                    streaming_config_));
+            }
         }
         completed[row] = true;
         on_result(row, std::move(result));

@@ -95,4 +95,12 @@ std::vector<std::byte> encode_speaker_probabilities_safetensors(
     int64_t speakers,
     const std::vector<std::pair<std::string, std::string>> & metadata);
 
+// Serializes a [frames, embedding_dim] F32 timeline as a safetensors file holding one
+// tensor, "speaker_embeddings", with the given string __metadata__ entries.
+std::vector<std::byte> encode_speaker_embeddings_safetensors(
+    const std::vector<float> & embeddings,
+    int64_t frames,
+    int64_t embedding_dim,
+    const std::vector<std::pair<std::string, std::string>> & metadata);
+
 }  // namespace engine::models::nemotron_3_diar
