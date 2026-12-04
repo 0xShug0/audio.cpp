@@ -52,6 +52,11 @@ runs cut to the budget) but keeps each tag, `[...]`, `<...>` or `(...)`, whole. 
 `parse_text_chunk_mode_override()` interpret option maps; the model still decides
 which options it accepts and when it applies the returned override.
 
+In `TagAware`, a paired tag such as `<whisper>...</whisper>` is one unit together with the words it wraps, so no
+chunk opens the tag and leaves the next one to close it. When that unit is
+longer than the budget, its words are chunked by the same rules within the
+budget left after the tags, and each piece is wrapped in the tags again.
+
 [Audio chunking](../../include/engine/framework/audio/chunking.h) separates
 planning, copying, processing and merging:
 

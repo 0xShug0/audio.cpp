@@ -260,6 +260,19 @@ int main() {
         require(mixed_chunks.size() >= 3 && whole == 1, "tag_aware CJK text with a tag: " + shown);
     }
 
+    // Tag-aware mode: a paired tag such as <whisper>...</whisper> and the words it wraps are one unit, as in
+    // fish-speech's Drama 3 chunker, so no chunk opens the tag and leaves the next one to close it.
+    expect("I'm fine. Really. <whisper>Go on without me. Leave now.</whisper> Goodbye.", 60,
+           {"I'm fine. Really.", "<whisper>Go on without me. Leave now.</whisper> Goodbye."});
+    // Over the budget, the words inside are chunked by the same rules with the budget less the tags, and each
+    // piece is wrapped in the tags again.
+    expect("<whisper>One two three. Four five six. Seven eight nine.</whisper> Done.", 40,
+           {"<whisper>One two three.</whisper>", "<whisper>Four five six.</whisper>",
+            "<whisper>Seven eight nine.</whisper>", "Done."});
+    // A tag without its closing tag, a self-closing tag and a special token stay single units.
+    expect("<laugh> Ha. Then he went home.", 12, {"<laugh> Ha.", "Then he went", "home."});
+    expect("<|speaker:0|> Hi there. <pause/> Bye now.", 24, {"<|speaker:0|> Hi there.", "<pause/> Bye now."});
+
     // A single oversized word without any boundary still passes through whole
     // (pre-existing behavior: no hard character-level cut).
     {
