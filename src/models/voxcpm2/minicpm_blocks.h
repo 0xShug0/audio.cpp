@@ -36,7 +36,8 @@ constexpr size_t kDefaultGraphNodes = 65536;
                                         ggml_tensor *tensor, const void *data,
                                         size_t offset, size_t size) {
   if (weights.queue_uploads()) {
-    ggml_backend_tensor_set_async(weights.backend(), tensor, data, offset, size);
+    ggml_backend_tensor_set_async(weights.backend(), tensor, data, offset,
+                                  size);
   } else {
     ggml_backend_tensor_set(tensor, data, offset, size);
   }

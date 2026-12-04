@@ -676,15 +676,16 @@ public:
     if (sequence_steps_ != input.steps) {
       build(input.steps);
     }
-    upload_step_input(*weights_, input_embeddings_, input.input_embeddings.data(), 0,
-                            input.input_embeddings.size() * sizeof(float));
+    upload_step_input(*weights_, input_embeddings_,
+                      input.input_embeddings.data(), 0,
+                      input.input_embeddings.size() * sizeof(float));
     upload_step_input(*weights_, current_embeddings_,
-                            input.current_embeddings.data(), 0,
-                            input.current_embeddings.size() * sizeof(float));
+                      input.current_embeddings.data(), 0,
+                      input.current_embeddings.size() * sizeof(float));
     upload_step_input(*weights_, text_mask_, input.text_mask.data(), 0,
-                            input.text_mask.size() * sizeof(float));
+                      input.text_mask.size() * sizeof(float));
     upload_step_input(*weights_, audio_mask_, input.audio_mask.data(), 0,
-                            input.audio_mask.size() * sizeof(float));
+                      input.audio_mask.size() * sizeof(float));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
         engine::core::compute_backend_graph(weights_->backend(), graph_);
@@ -1154,11 +1155,12 @@ public:
       throw std::runtime_error("VoxCPM2 MiniCPM step exceeds cache capacity");
     }
     upload_step_input(*weights_, input_, embedding.data(), 0,
-                            embedding.size() * sizeof(float));
+                      embedding.size() * sizeof(float));
     const int32_t position = static_cast<int32_t>(step_cache_.current_end());
     upload_step_input(*weights_, position_, &position, 0, sizeof(position));
     const int32_t cache_slot = static_cast<int32_t>(step_cache_.valid_steps());
-    upload_step_input(*weights_, cache_slot_, &cache_slot, 0, sizeof(cache_slot));
+    upload_step_input(*weights_, cache_slot_, &cache_slot, 0,
+                      sizeof(cache_slot));
     std::fill(attention_mask_buffer_.begin(), attention_mask_buffer_.end(),
               ggml_fp32_to_fp16(-INFINITY));
     for (int64_t i = 0; i < step_cache_.valid_steps(); ++i) {
@@ -1166,9 +1168,9 @@ public:
     }
     attention_mask_buffer_[static_cast<size_t>(cache_slot)] =
         ggml_fp32_to_fp16(0.0F);
-    upload_step_input(*weights_, attention_mask_, attention_mask_buffer_.data(), 0,
-                            attention_mask_buffer_.size() *
-                                sizeof(ggml_fp16_t));
+    upload_step_input(*weights_, attention_mask_,
+                      attention_mask_buffer_.data(), 0,
+                      attention_mask_buffer_.size() * sizeof(ggml_fp16_t));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
         engine::core::compute_backend_graph(weights_->backend(), graph_);

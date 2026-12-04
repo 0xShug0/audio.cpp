@@ -179,7 +179,8 @@ std::string normalize_wrapper_text(const std::string &text) {
 
 } // namespace
 
-// What the generator reads from a projection run (VoxCPM2StepProjectionRuntime::Reads).
+// What the generator reads from a projection run
+// (VoxCPM2StepProjectionRuntime::Reads).
 struct VoxCPM2StepProjectionOutput {
   std::vector<float> fsq_hidden;
   std::vector<float> residual_input;
@@ -304,11 +305,11 @@ public:
           "VoxCPM2 step projection current_embed size mismatch");
     }
     upload_step_input(*weights_, lm_hidden_, lm_hidden.data(), 0,
-                            lm_hidden.size() * sizeof(float));
+                      lm_hidden.size() * sizeof(float));
     upload_step_input(*weights_, residual_hidden_, residual_hidden.data(), 0,
-                            residual_hidden.size() * sizeof(float));
+                      residual_hidden.size() * sizeof(float));
     upload_step_input(*weights_, current_embed_, current_embed.data(), 0,
-                            current_embed.size() * sizeof(float));
+                      current_embed.size() * sizeof(float));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
         engine::core::compute_backend_graph(weights_->backend(), graph_);
@@ -323,7 +324,8 @@ public:
     const auto read = [](ggml_tensor *tensor, std::vector<float> &out,
                          int64_t size) {
       out.resize(static_cast<size_t>(size), 0.0F);
-      ggml_backend_tensor_get(tensor, out.data(), 0, out.size() * sizeof(float));
+      ggml_backend_tensor_get(tensor, out.data(), 0,
+                              out.size() * sizeof(float));
     };
     if (reads == VoxCPM2StepProjectionRuntime::Reads::DitInputs) {
       read(current_lm_dit_output_, output.current_lm_dit_hidden,
@@ -584,7 +586,7 @@ public:
           "VoxCPM2 local encoder patch feature size mismatch");
     }
     upload_step_input(*weights_, input_, patch_features.data(), 0,
-                            patch_features.size() * sizeof(float));
+                      patch_features.size() * sizeof(float));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
         engine::core::compute_backend_graph(weights_->backend(), graph_);
@@ -740,7 +742,8 @@ public:
     if (static_cast<int64_t>(mu.size()) != 2 * config.dit.hidden_dim * 2) {
       throw std::runtime_error("VoxCPM2 DiT estimator mu size mismatch");
     }
-    upload_step_input(*weights_, cond_, cond.data(), 0, cond.size() * sizeof(float));
+    upload_step_input(*weights_, cond_, cond.data(), 0,
+                      cond.size() * sizeof(float));
     upload_step_input(*weights_, mu_, mu.data(), 0, mu.size() * sizeof(float));
   }
 
@@ -764,9 +767,10 @@ public:
     }
     upload_step_input(*weights_, x_, x.data(), 0, x.size() * sizeof(float));
     upload_step_input(*weights_, time_embedding_, time_embedding.data(), 0,
-                            time_embedding.size() * sizeof(float));
-    upload_step_input(*weights_, delta_time_embedding_, delta_time_embedding.data(),
-                            0, delta_time_embedding.size() * sizeof(float));
+                      time_embedding.size() * sizeof(float));
+    upload_step_input(*weights_, delta_time_embedding_,
+                      delta_time_embedding.data(), 0,
+                      delta_time_embedding.size() * sizeof(float));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
         engine::core::compute_backend_graph(weights_->backend(), graph_);
