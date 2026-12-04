@@ -55,6 +55,12 @@ window receives the last confirmed words as context. With the default
 - Words that end within 1 second of the window edge, words that could not be
   aligned and the last word of a window that ran out of tokens are left to the
   next window. Each window starts at least 1 second after the previous one.
+  Shorter chunk settings shrink both margins: the edge margin is at most
+  `audio_chunk_overlap_sec` and a quarter of `audio_chunk_duration_sec`, the
+  minimum advance at most a quarter of it. If a window ends with end-of-text,
+  every word of it reaches into the margin and the next window could not start
+  at the first one, the window steps like `fixed`: it commits the words that
+  start before the margin and the next window starts at the margin.
 - If the last window stops with at least 2 seconds left and 1 second of speech
   energy after its last word, the rest is decoded too.
 
@@ -129,7 +135,7 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `max_tokens` | `256` | Maximum generated tokens per window, up to 439 and limited by remaining decoder context. |
 | `audio_chunk_mode` | `auto` | `auto` starts each window at the last kept word of the previous one; `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
 | `audio_chunk_duration_sec` | `30` | Encoder window length, at most 30 seconds. |
-| `audio_chunk_overlap_sec` | `4` | Overlap between `fixed` windows; must be less than window length. |
+| `audio_chunk_overlap_sec` | `4` | Overlap between `fixed` windows; in `auto`, caps the margin at the window edge. Must be less than window length. |
 
 On the CPU backend the encoder GELUs use the vectorized approximate erf
 (`ggml_gelu_erf_approx`) instead of the scalar `erff` loop; other backends,

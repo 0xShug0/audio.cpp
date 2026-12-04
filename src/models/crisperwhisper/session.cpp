@@ -225,6 +225,7 @@ private:
             window.samples = span.valid_samples;
             window.input_samples = static_cast<int64_t>(audio_.size());
             window.window_samples = window_;
+            window.overlap_samples = window_ - hop_;
             window.reached_eos = decoded.reached_eos;
             window.words = &words;
             window.speech = &speech;

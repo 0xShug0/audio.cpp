@@ -157,7 +157,7 @@
         "name": "audio_chunk_overlap_sec",
         "required": false,
         "type": "float",
-        "description": "Audio overlap between fixed continuation windows in seconds. Must be smaller than chunk duration.",
+        "description": "Audio overlap between fixed continuation windows in seconds; in auto mode it caps the margin left to the next window at the window edge. Must be smaller than chunk duration.",
         "min": 0,
         "default": 4
       },

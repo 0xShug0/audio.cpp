@@ -6,6 +6,9 @@
 namespace engine::models::crisperwhisper {
 namespace {
 
+// Window margins for the default 30 s window with 4 s overlap. Shorter chunk settings scale them down:
+// the edge margin is at most the caller's overlap and a quarter of the window, the minimum advance at
+// most a quarter of the window, so a window of under a second still commits its words.
 // Where the values come from: "chosen" ones were set once and checked on five long recordings (5 to 98 min,
 // English, Russian and a documentary), not tuned.
 constexpr double kEdgeSec = 1.0;        // a word ending this close to a window edge may be cut (chosen)
@@ -67,18 +70,38 @@ CrisperWhisperSeekPlan plan_seek_window(const CrisperWhisperSeekWindow & window)
     const auto & words = window.words ? *window.words : no_words;
     const auto & speech = window.speech ? *window.speech : no_speech;
     const double window_sec = static_cast<double>(window.samples) / 16000;
+    const double full_sec = static_cast<double>(window.window_samples) / 16000;
+    const double overlap_sec = static_cast<double>(window.overlap_samples) / 16000;
+    const double edge_sec = std::min({kEdgeSec, overlap_sec, 0.25 * full_sec});
+    const double min_advance_sec = std::min(kMinAdvanceSec, 0.25 * full_sec);
     const bool final_window = window.start + window.samples >= window.input_samples;
     CrisperWhisperSeekPlan plan;
     auto & keep = plan.keep;
     keep = words.size();
+    double fixed_step = -1.0;  // >= 0: this window steps like the fixed plan
     if (!final_window) {
         // Words that end near the window edge may be cut by it, unplaced ones could not be aligned, and a
         // window that ran out of tokens may end mid-word: leave them to the next window.
-        while (keep > 0 && (words[keep - 1].start < 0 || words[keep - 1].end > window_sec - kEdgeSec)) {
+        while (keep > 0 && (words[keep - 1].start < 0 || words[keep - 1].end > window_sec - edge_sec)) {
             --keep;
         }
         if (!window.reached_eos && keep == words.size() && keep > 0) {
             --keep;
+        }
+        // With short chunk settings every word of a window may reach into the margin. If the window ended
+        // normally and the next one could not start at its first word (it begins within the minimum advance),
+        // fall back to the fixed plan for it: commit the words that start before the margin, go on from there.
+        if (keep == 0 && window.reached_eos) {
+            const auto first = std::find_if(words.begin(), words.end(),
+                [](const auto & word) { return word.start >= 0.0; });
+            if (first != words.end() && first->start < min_advance_sec) {
+                fixed_step = window_sec - edge_sec;
+                for (size_t i = 0; i < words.size() && (words[i].start < 0.0 || words[i].start < fixed_step); ++i) {
+                    if (words[i].start >= 0.0) {
+                        keep = i + 1;
+                    }
+                }
+            }
         }
     }
     double last_end = -1.0;
@@ -86,7 +109,9 @@ CrisperWhisperSeekPlan plan_seek_window(const CrisperWhisperSeekWindow & window)
         last_end = std::max(last_end, words[i].end);
     }
     double advance;
-    if (last_end >= 0.0) {
+    if (fixed_step >= 0.0) {
+        advance = fixed_step;
+    } else if (last_end >= 0.0) {
         advance = last_end;
     } else if (!final_window && keep < words.size() && words[keep].start >= 0.0) {
         advance = words[keep].start;
@@ -100,7 +125,7 @@ CrisperWhisperSeekPlan plan_seek_window(const CrisperWhisperSeekWindow & window)
             return plan;
         }
     }
-    advance = std::max(advance, kMinAdvanceSec);
+    advance = std::max(advance, min_advance_sec);
     const auto next = window.start + to_samples(advance);
     if (next < window.input_samples) {
         plan.next_start = next;

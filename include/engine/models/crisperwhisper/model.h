@@ -67,7 +67,8 @@ std::vector<CrisperWhisperWord> align_transcript(const std::string & text,
 struct CrisperWhisperSeekWindow {
     int64_t start = 0, samples = 0;     // the window decoded
     int64_t input_samples = 0;          // the whole recording
-    int64_t window_samples = 480000;    // the full window length
+    int64_t window_samples = 480000;    // the full window length (audio_chunk_duration_sec)
+    int64_t overlap_samples = 64000;    // audio_chunk_overlap_sec: caps the margin left to the next window
     bool reached_eos = false;
     const std::vector<CrisperWhisperWord> * words = nullptr;
     const std::vector<uint8_t> * speech = nullptr;  // per 10 ms frame of the window: 1 where there is speech energy
