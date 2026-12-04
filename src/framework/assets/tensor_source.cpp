@@ -895,6 +895,9 @@ public:
 
     const std::filesystem::path & source_path() const noexcept override { return source_path_; }
 
+    std::optional<std::string> file_tensor_name(std::string_view name) const override {
+        return has_tensor(name) ? std::optional<std::string>(std::string(name)) : std::nullopt;
+    }
     bool has_tensor(std::string_view name) const noexcept override {
         return info_by_name_.find(std::string(name)) != info_by_name_.end();
     }
@@ -1282,6 +1285,10 @@ public:
     const std::filesystem::path & source_path() const noexcept override { return source_->source_path(); }
     bool has_tensor(std::string_view name) const noexcept override {
         return routes_.find(std::string(name)) != routes_.end();
+    }
+    std::optional<std::string> file_tensor_name(std::string_view name) const override {
+        const auto route = routes_.find(std::string(name));
+        return route == routes_.end() ? std::nullopt : source_->file_tensor_name(route->second);
     }
     TensorMetadata require_metadata(std::string_view name) const override {
         auto metadata = source_->require_metadata(require_name(name));

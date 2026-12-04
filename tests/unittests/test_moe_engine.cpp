@@ -1,4 +1,5 @@
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/trace.h"
@@ -134,7 +135,10 @@ void compare(core::ExecutionContext & execution, const assets::TensorSource & so
     const bool primary_resident = config.residency == moe::Residency::Resident &&
         (core::is_host_backend(execution.backend()) ||
          std::find(config.cpu_layers.begin(), config.cpu_layers.end(), size_t{0}) == config.cpu_layers.end());
-    if (primary_resident) weights.upload();
+    // Banks viewed in the GGUF's mapping leave nothing to upload (this fixture has no other backbone weights).
+    const bool all_mapped = config.map_cpu_experts && std::all_of(names.begin(), names.end(),
+        [&](const std::string & name) { return source.file_tensor_name(name).has_value(); });
+    if (primary_resident && !all_mapped) weights.upload();
     engine.finalize_weights();
     core::BackendWeightStore reference_weights(execution.backend(), execution.backend_type(), "test.moe.reference.weights", 1024 * 1024);
     std::vector<core::TensorValue> native;
@@ -674,6 +678,24 @@ int main(int argc, char ** argv) {
                     compare(execution, *source, mode, 7, false);
                     compare(execution, *source, mode, 1, true);
                 }
+            }
+            // A CPU layer that reads its banks in place from the GGUF's mapping gives the copied banks' results.
+            moe::EngineConfig mapped_cpu; mapped_cpu.cpu_layers = {0}; mapped_cpu.map_cpu_experts = true;
+            compare(execution, *source, mapped_cpu, 1, false);
+            compare(execution, *source, mapped_cpu, 7, true);
+            // A weight adapter's replacement banks must reach a mapped CPU layer: they are not the file's bytes any more,
+            // so they are copied through the adapter source instead of viewed in the mapping. The replacements are large
+            // enough that reading the file's own banks instead would exceed the tolerance below.
+            {
+                assets::WeightAdapter adapter;
+                std::vector<float> replacement(static_cast<size_t>(experts * width * width));
+                for (size_t i = 0; i < replacement.size(); ++i) replacement[i] = std::cos(static_cast<float>(i) * 0.021F + 1.0F) * 1.0F;
+                for (const auto & name : names) adapter.replacements[name] = {{experts, width, width}, replacement};
+                const auto adapted = assets::make_weight_adapter_source(source, std::move(adapter), "test.moe.adapter");
+                require(!adapted->file_tensor_name(names[0]) && source->file_tensor_name(names[0]) == names[0],
+                    "an adapted bank was offered as the file's bytes");
+                compare(execution, *adapted, mapped_cpu, 1, false);
+                compare(execution, *adapted, mapped_cpu, 7, true);
             }
             bucket_boundaries(execution, *source, reference);
             // Existing CUDA fused expert lowering is a separate graph contract,

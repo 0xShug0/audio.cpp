@@ -129,6 +129,13 @@ public:
         return base_->has_tensor(name);
     }
 
+    // A tensor the adapter replaces or updates is no longer the file's bytes; every other tensor passes through.
+    std::optional<std::string> file_tensor_name(std::string_view name) const override {
+        const std::string key(name);
+        if (overrides_.count(key) || deltas_.count(key)) return std::nullopt;
+        return base_->file_tensor_name(name);
+    }
+
     TensorMetadata require_metadata(std::string_view name) const override {
         return base_->require_metadata(name);
     }

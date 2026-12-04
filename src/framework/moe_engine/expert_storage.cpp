@@ -21,15 +21,16 @@
 #endif
 
 namespace engine::moe::detail {
+namespace {
+struct ContextDeleter { void operator()(ggml_context * ctx) const { ggml_free(ctx); } };
+struct HeaderDeleter { void operator()(gguf_context * ctx) const { gguf_free(ctx); } };
+} // namespace
 using core::TensorValue;
 using core::TensorShape;
 using core::wrap_tensor;
 
 class ExpertStorage::Impl {
 public:
-    struct BufferDeleter { void operator()(ggml_backend_buffer_t buffer) const { ggml_backend_buffer_free(buffer); } };
-    struct ContextDeleter { void operator()(ggml_context * ctx) const { ggml_free(ctx); } };
-    struct HeaderDeleter { void operator()(gguf_context * ctx) const { gguf_free(ctx); } };
     struct Projection {
         ggml_type type;
         int64_t input, output, experts;
@@ -53,7 +54,7 @@ public:
         std::vector<Miss> misses;
         std::unique_ptr<ggml_context, ContextDeleter> host_context;
         std::vector<ggml_tensor *> host_tensors;
-        std::vector<std::unique_ptr<ggml_backend_buffer, BufferDeleter>> host_views;
+        std::vector<ViewBuffer> host_views;
         ~Group() {
             host_views.clear();
             if (buffer) ggml_backend_buffer_free(buffer);
@@ -80,37 +81,9 @@ public:
             throw std::runtime_error("parallel disk expert reads require ENGINE_ENABLE_OPENMP=ON");
 #endif
         if (!file) throw std::runtime_error("cannot open disk expert GGUF: " + path.string());
-        ggml_context * tensors = nullptr;
-        std::unique_ptr<gguf_context, HeaderDeleter> header(
-            gguf_init_from_file(path.string().c_str(), {true, &tensors}));
-        std::unique_ptr<ggml_context, ContextDeleter> context(tensors);
-        if (!header || !context) throw std::runtime_error("cannot read disk expert GGUF header: " + path.string());
-        const auto names = gguf_find_key(header.get(), "audiocpp.tensor_names");
-        const auto count = gguf_get_n_tensors(header.get());
-        if (names >= 0 && (gguf_get_kv_type(header.get(), names) != GGUF_TYPE_ARRAY ||
-            gguf_get_arr_type(header.get(), names) != GGUF_TYPE_STRING ||
-            gguf_get_arr_n(header.get(), names) != static_cast<size_t>(count))) {
-            throw std::runtime_error("invalid disk expert GGUF logical names");
-        }
-        file.seekg(0, std::ios::end);
-        const auto file_bytes = file.tellg();
-        for (int64_t i = 0; i < count; ++i) {
-            const auto * physical = gguf_get_tensor_name(header.get(), i);
-            const std::string name = names >= 0 ? gguf_get_arr_str(header.get(), names, i) : physical;
-            const auto * tensor = ggml_get_tensor(context.get(), physical);
-            if (tensor->ne[3] != 1) continue;
-            const auto offset = gguf_get_data_offset(header.get()) + gguf_get_tensor_offset(header.get(), i);
-            const auto bytes = gguf_get_tensor_size(header.get(), i);
-            if (file_bytes < 0 || offset > static_cast<uint64_t>(file_bytes) ||
-                bytes > static_cast<uint64_t>(file_bytes) - offset) {
-                throw std::runtime_error("truncated disk expert tensor: " + name);
-            }
-            const auto expert_bytes = ggml_row_size(tensor->type, tensor->ne[0]) * tensor->ne[1];
-            if (bytes != expert_bytes * tensor->ne[2]) throw std::runtime_error("invalid expert bank size: " + name);
-            if (!projections.emplace(name, Projection{tensor->type, tensor->ne[0], tensor->ne[1],
-                tensor->ne[2], offset, static_cast<size_t>(expert_bytes)}).second) throw std::runtime_error("duplicate expert bank: " + name);
-        }
-        mapped_file = io::read_binary_blob(path, true);
+        bank_index = std::make_unique<GgufBankIndex>(path);
+        for (const auto & [name, bank] : bank_index->banks())
+            projections.emplace(name, Projection{bank.type, bank.input, bank.output, bank.experts, bank.offset, bank.expert_bytes});
     }
 
     const std::vector<int32_t> & stage(const std::vector<int32_t> & ids, size_t index) {
@@ -159,7 +132,7 @@ public:
         if (!pin_experts && !misses.empty()) {
             file.clear();
             file.seekg(0, std::ios::end);
-            if (file.tellg() < static_cast<std::streamoff>(mapped_file.size()))
+            if (file.tellg() < static_cast<std::streamoff>(bank_index->blob().size()))
                 throw std::runtime_error("failed to read selected expert: GGUF was truncated");
         }
         size_t offset = 0;
@@ -173,7 +146,7 @@ public:
                 if (read_threads == 1 || misses.size() == 1) {
                     for (size_t m = 0; m < misses.size(); ++m) {
                         std::memcpy(staging + offset + m * bytes,
-                            mapped_file.data() + projection.offset + static_cast<size_t>(misses[m].id) * bytes, bytes);
+                            bank_index->blob().data() + projection.offset + static_cast<size_t>(misses[m].id) * bytes, bytes);
                     }
                 } else {
 #if defined(_OPENMP)
@@ -182,7 +155,7 @@ public:
                     #pragma omp parallel for num_threads(worker_count) schedule(static)
                     for (int64_t m = 0; m < static_cast<int64_t>(misses.size()); ++m) {
                         std::memcpy(staging + offset + m * bytes,
-                            mapped_file.data() + projection.offset + static_cast<size_t>(misses[m].id) * bytes, bytes);
+                            bank_index->blob().data() + projection.offset + static_cast<size_t>(misses[m].id) * bytes, bytes);
                     }
 #elif defined(__APPLE__)
                     // Apple release builds omit OpenMP; dispatch joins all reads before upload.
@@ -192,7 +165,7 @@ public:
                         const std::byte * source;
                         const std::vector<Miss> & misses;
                         size_t bytes, workers;
-                    } batch{staging + offset, mapped_file.data() + projection.offset, misses, bytes, workers};
+                    } batch{staging + offset, bank_index->blob().data() + projection.offset, misses, bytes, workers};
                     dispatch_apply_f(workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
                         &batch, [](void * context, size_t worker) {
                             const auto & batch = *static_cast<ReadBatch *>(context);
@@ -237,7 +210,7 @@ public:
 
     std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction_factory;
     std::ifstream file;
-    io::BinaryBlob mapped_file;
+    std::unique_ptr<GgufBankIndex> bank_index;  // the file mapped once; host banks and disk reads read from it
     bool pin_experts;
     size_t read_threads;
     ggml_backend_t host_buffer_backend;
@@ -248,6 +221,77 @@ public:
     uint64_t cache_epoch = 0;
     Statistics stats;
 };
+
+GgufBankIndex::GgufBankIndex(const std::filesystem::path & path) {
+    ggml_context * tensors = nullptr;
+    std::unique_ptr<gguf_context, HeaderDeleter> header(gguf_init_from_file(path.string().c_str(), {true, &tensors}));
+    std::unique_ptr<ggml_context, ContextDeleter> context(tensors);
+    if (!header || !context) throw std::runtime_error("cannot read expert GGUF header: " + path.string());
+    const auto names = gguf_find_key(header.get(), "audiocpp.tensor_names");
+    const auto count = gguf_get_n_tensors(header.get());
+    if (names >= 0 && (gguf_get_kv_type(header.get(), names) != GGUF_TYPE_ARRAY ||
+        gguf_get_arr_type(header.get(), names) != GGUF_TYPE_STRING ||
+        gguf_get_arr_n(header.get(), names) != static_cast<size_t>(count))) {
+        throw std::runtime_error("invalid expert GGUF logical names");
+    }
+    blob_ = io::read_binary_blob(path, true);
+    for (int64_t i = 0; i < count; ++i) {
+        const auto * physical = gguf_get_tensor_name(header.get(), i);
+        const std::string name = names >= 0 ? gguf_get_arr_str(header.get(), names, i) : physical;
+        const auto * tensor = ggml_get_tensor(context.get(), physical);
+        if (tensor->ne[3] != 1) continue;
+        const auto offset = gguf_get_data_offset(header.get()) + gguf_get_tensor_offset(header.get(), i);
+        const auto bytes = gguf_get_tensor_size(header.get(), i);
+        if (offset > blob_.size() || bytes > blob_.size() - offset) throw std::runtime_error("truncated expert tensor: " + name);
+        const auto expert_bytes = ggml_row_size(tensor->type, tensor->ne[0]) * tensor->ne[1];
+        if (bytes != expert_bytes * tensor->ne[2]) throw std::runtime_error("invalid expert bank size: " + name);
+        if (!banks_.emplace(name, Bank{tensor->type, tensor->ne[0], tensor->ne[1], tensor->ne[2],
+            static_cast<size_t>(offset), static_cast<size_t>(expert_bytes)}).second) throw std::runtime_error("duplicate expert bank: " + name);
+    }
+}
+
+// Wraps native expert bytes (in a mapping or a host copy) as a CPU weight tensor without copying them.
+ggml_tensor * wrap_host_bank(ggml_context * context, ggml_type type, int64_t input, int64_t output, int64_t experts,
+    const std::byte * data, std::vector<ViewBuffer> & views) {
+    auto * tensor = ggml_new_tensor_3d(context, type, input, output, experts);
+    if (!tensor) throw std::runtime_error("cannot allocate host expert tensor");
+    ViewBuffer buffer(ggml_backend_cpu_buffer_from_ptr(const_cast<std::byte *>(data), ggml_nbytes(tensor)));
+    if (!buffer) throw std::runtime_error("cannot wrap native host expert weights");
+    ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    if (ggml_backend_tensor_alloc(buffer.get(), tensor, const_cast<std::byte *>(data)) != GGML_STATUS_SUCCESS)
+        throw std::runtime_error("cannot bind native host expert weights");
+    ggml_set_param(tensor);
+    views.push_back(std::move(buffer));
+    return tensor;
+}
+
+class MappedBanks::Impl {
+public:
+    explicit Impl(const std::filesystem::path & path) : index(path) {
+        context.reset(ggml_init({index.banks().size() * ggml_tensor_overhead() + 1024, nullptr, true}));
+        if (!context) throw std::runtime_error("cannot allocate expert view metadata");
+    }
+    ~Impl() { views.clear(); }
+    GgufBankIndex index;
+    std::unique_ptr<ggml_context, ContextDeleter> context;
+    std::vector<ViewBuffer> views;
+    size_t bytes = 0;
+};
+
+MappedBanks::MappedBanks(const std::filesystem::path & gguf_path) : impl_(std::make_unique<Impl>(gguf_path)) {}
+MappedBanks::~MappedBanks() = default;
+
+ggml_tensor * MappedBanks::view(const std::string & name, const std::vector<int64_t> & shape) {
+    const auto * bank = impl_->index.find(name);
+    if (!bank || shape.size() != 3 || bank->experts != shape[0] || bank->output != shape[1] || bank->input != shape[2]) return nullptr;
+    auto * tensor = wrap_host_bank(impl_->context.get(), bank->type, bank->input, bank->output, bank->experts,
+        impl_->index.blob().data() + bank->offset, impl_->views);
+    ggml_set_name(tensor, name.c_str());
+    impl_->bytes += ggml_nbytes(tensor);
+    return tensor;
+}
+
+size_t MappedBanks::viewed_bytes() const noexcept { return impl_->bytes; }
 
 ExpertStorage::ExpertStorage(const std::filesystem::path & path, bool pin_experts, size_t read_threads,
     ggml_backend_t host_buffer_backend,
@@ -314,11 +358,11 @@ size_t ExpertStorage::add_group(const std::vector<std::string> & names, ggml_bac
         const auto started = std::chrono::steady_clock::now();
         for (auto & projection : group->projections) {
             const auto bytes = projection.expert_bytes * projection.experts;
-            std::memcpy(data, impl_->mapped_file.data() + projection.offset, bytes);
+            std::memcpy(data, impl_->bank_index->blob().data() + projection.offset, bytes);
             projection.host_data = data;
             data += bytes;
             stats.bytes_read += bytes;
-            impl_->mapped_file.discard_range(projection.offset, bytes);
+            impl_->bank_index->blob().discard_range(projection.offset, bytes);
         }
         stats.read_ms += debug::elapsed_ms(started);
         stats.host_buffer_bytes += ggml_backend_buffer_get_size(group->host_buffer);
@@ -376,26 +420,17 @@ TensorValue ExpertStorage::host_tensor(size_t index, const ggml_tensor * device_
     const auto found = std::find(group.tensors.begin(), group.tensors.end(), device_tensor);
     if (found == group.tensors.end()) throw std::invalid_argument("expert tensor does not belong to this cache group");
     if (!group.host_context) {
-        std::unique_ptr<ggml_context, Impl::ContextDeleter> context(
+        std::unique_ptr<ggml_context, ContextDeleter> context(
             ggml_init({group.projections.size() * ggml_tensor_overhead() + 1024, nullptr, true}));
         if (!context) throw std::runtime_error("cannot allocate host expert tensor metadata");
         std::vector<ggml_tensor *> tensors;
-        std::vector<std::unique_ptr<ggml_backend_buffer, Impl::BufferDeleter>> views;
+        std::vector<ViewBuffer> views;
         tensors.reserve(group.projections.size());
         views.reserve(group.projections.size());
         for (const auto & projection : group.projections) {
-            auto * tensor = ggml_new_tensor_3d(context.get(), projection.type,
-                projection.input, projection.output, projection.experts);
-            const auto * data = projection.host_data ? projection.host_data : impl_->mapped_file.data() + projection.offset;
-            std::unique_ptr<ggml_backend_buffer, Impl::BufferDeleter> buffer(
-                ggml_backend_cpu_buffer_from_ptr(const_cast<std::byte *>(data), ggml_nbytes(tensor)));
-            if (!buffer) throw std::runtime_error("cannot wrap native host expert weights");
-            ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-            if (ggml_backend_tensor_alloc(buffer.get(), tensor, const_cast<std::byte *>(data)) != GGML_STATUS_SUCCESS)
-                throw std::runtime_error("cannot bind native host expert weights");
-            ggml_set_param(tensor);
-            tensors.push_back(tensor);
-            views.push_back(std::move(buffer));
+            const auto * data = projection.host_data ? projection.host_data : impl_->bank_index->blob().data() + projection.offset;
+            tensors.push_back(wrap_host_bank(context.get(), projection.type, projection.input, projection.output,
+                projection.experts, data, views));
         }
         group.host_tensors = std::move(tensors);
         group.host_views = std::move(views);

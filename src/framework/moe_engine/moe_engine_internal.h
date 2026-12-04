@@ -2,7 +2,9 @@
 
 #include "engine/framework/moe_engine/moe_engine.h"
 #include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/io/binary.h"
 #include <filesystem>
+#include <map>
 #include <functional>
 #include <optional>
 
@@ -66,6 +68,52 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+
+// The expert banks of one GGUF, found by logical name (the audiocpp.tensor_names mapping, else the physical name) in a single
+// read-only mapping of the file. The disk-expert storage and the CPU-layer mapped banks both index and view through this.
+struct ViewBufferDeleter { void operator()(ggml_backend_buffer_t buffer) const { ggml_backend_buffer_free(buffer); } };
+using ViewBuffer = std::unique_ptr<ggml_backend_buffer, ViewBufferDeleter>;
+class GgufBankIndex {
+public:
+    struct Bank {
+        ggml_type type;
+        int64_t input, output, experts;
+        size_t offset, expert_bytes;
+    };
+    explicit GgufBankIndex(const std::filesystem::path & path);
+    const Bank * find(const std::string & name) const {
+        const auto found = banks_.find(name);
+        return found == banks_.end() ? nullptr : &found->second;
+    }
+    const std::map<std::string, Bank> & banks() const noexcept { return banks_; }
+    io::BinaryBlob & blob() noexcept { return blob_; }
+    const io::BinaryBlob & blob() const noexcept { return blob_; }
+
+private:
+    io::BinaryBlob blob_;
+    std::map<std::string, Bank> banks_;
+};
+// Wraps native expert bytes as a CPU weight tensor of the context without copying them; the buffer goes into views.
+ggml_tensor * wrap_host_bank(ggml_context * context, ggml_type type, int64_t input, int64_t output, int64_t experts,
+    const std::byte * data, std::vector<ViewBuffer> & views);
+
+// Native expert banks of one GGUF, viewed in place through a read-only mapping of the file: the pages are shared with the
+// page cache, so a CPU layer's banks cost no anonymous memory and no copy at load. A view is only given for a bank that the
+// file holds as the caller expects; anything else returns nullptr and the caller loads the bank as usual.
+class MappedBanks {
+public:
+    explicit MappedBanks(const std::filesystem::path & gguf_path);
+    ~MappedBanks();
+    MappedBanks(const MappedBanks &) = delete;
+    MappedBanks & operator=(const MappedBanks &) = delete;
+    // shape is the binding's [experts, output, input]; the tensor lives as long as this object.
+    ggml_tensor * view(const std::string & name, const std::vector<int64_t> & shape);
+    size_t viewed_bytes() const noexcept;
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 struct ProgramShape {
     uint64_t identity = 0;

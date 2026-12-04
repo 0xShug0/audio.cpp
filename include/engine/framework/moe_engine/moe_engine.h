@@ -54,6 +54,8 @@ struct EngineConfig {
     int64_t cache_slots = 8;
     int64_t read_threads = 1;
     std::vector<size_t> cpu_layers;
+    // Resident CPU layers view their native expert banks in the GGUF's mapping instead of copying them into memory.
+    bool map_cpu_experts = false;
     PolicyConfig policies;
 };
 enum class ProjectionRole { Up, Gate, Down };
