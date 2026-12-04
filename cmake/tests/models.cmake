@@ -273,11 +273,25 @@ if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(fish_codes_parity_probe tests/fish_audio/fish_codes_parity_probe.cpp)
     set(AUDIOCPP_FISH_AUDIO_TEST_MODEL "" CACHE FILEPATH "Local Fish Audio S2 GGUF for the native batching test")
     add_engine_test_target(fish_audio_batch_test tests/fish_audio/batch_test.cpp)
+    # Wraps cudaMalloc/cudaFree at link time, so it needs GNU-style --wrap and ggml-cuda linked into the test.
+    set(AUDIOCPP_FISH_BATCH_ALLOC_TEST OFF)
+    if (ENGINE_ENABLE_CUDA AND NOT BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(AUDIOCPP_FISH_BATCH_ALLOC_TEST ON)
+        add_engine_test_target(fish_audio_batch_alloc_failure_test tests/fish_audio/batch_alloc_failure_test.cpp)
+        target_link_options(fish_audio_batch_alloc_failure_test PRIVATE
+            "LINKER:--wrap=cudaMalloc" "LINKER:--wrap=cudaFree")
+    endif()
     if (AUDIOCPP_FISH_AUDIO_TEST_MODEL)
         add_test(NAME fish_audio_batch COMMAND fish_audio_batch_test
             --model "${AUDIOCPP_FISH_AUDIO_TEST_MODEL}"
             --voice-ref "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/b.wav"
             --reference-text "Some call me nature. Others call me Mother Nature. I have been here for over four and a half billion years.")
+        if (AUDIOCPP_FISH_BATCH_ALLOC_TEST)
+            add_test(NAME fish_audio_batch_alloc_failure COMMAND fish_audio_batch_alloc_failure_test
+                --model "${AUDIOCPP_FISH_AUDIO_TEST_MODEL}"
+                --voice-ref "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/b.wav"
+                --reference-text "Some call me nature. Others call me Mother Nature. I have been here for over four and a half billion years.")
+        endif()
     endif()
 endif()
 
