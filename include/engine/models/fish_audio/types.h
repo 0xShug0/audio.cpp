@@ -2,6 +2,7 @@
 
 #include "engine/framework/codecs/fish_dac_codec_runtime.h"
 #include "engine/framework/runtime/session.h"
+#include "engine/framework/text/chunking.h"
 
 #include <cstdint>
 #include <optional>
@@ -13,6 +14,9 @@ namespace engine::models::fish_audio {
 struct FishAudioGenerationOptions {
     int64_t max_new_tokens = 1024;
     int64_t text_chunk_size = 200;
+    // Tag-aware, like Drama 3 and fish-speech, which never splits inside a turn: word_budget cut a direction such as
+    // "[whisper in small voice]" at the chunk budget and the model read "small voice" aloud.
+    engine::text::TextChunkMode text_chunk_mode = engine::text::TextChunkMode::TagAware;
     float top_p = 0.8F;
     int top_k = 30;
     float temperature = 0.8F;

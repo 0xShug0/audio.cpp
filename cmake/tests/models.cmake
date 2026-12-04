@@ -271,6 +271,7 @@ endif()
 # fish_audio
 if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(fish_codes_parity_probe tests/fish_audio/fish_codes_parity_probe.cpp)
+    add_engine_test(fish_audio_text_chunk_mode_test tests/fish_audio/text_chunk_mode_test.cpp)
     set(AUDIOCPP_FISH_AUDIO_TEST_MODEL "" CACHE FILEPATH "Local Fish Audio S2 GGUF for the native batching test")
     add_engine_test_target(fish_audio_batch_test tests/fish_audio/batch_test.cpp)
     if (AUDIOCPP_FISH_AUDIO_TEST_MODEL)
