@@ -206,7 +206,11 @@ private:
             });
             const bool placed = std::any_of(words.begin(), words.end(), [](const auto & word) { return word.start >= 0; });
             const size_t count_drop = words.size() > 2 ? words.size() - 2 : 0;
-            keep = placed ? std::max(count_drop, static_cast<size_t>(overlap - words.begin())) : count_drop;
+            // CrisperWhisper skips the audio its <ctx> prompt already covers, so it may commit up to the last two words.
+            // A plain Whisper checkpoint transcribes the next window from its start: commit only the words before it.
+            const bool plain = !assets_->tokenizer->find_token_id("[verbatim_1]");
+            const auto before_next = static_cast<size_t>(overlap - words.begin());
+            keep = placed ? (plain ? before_next : std::max(count_drop, before_next)) : count_drop;
         }
         for (size_t i = 0; i < keep; ++i) {
             const auto & word = words[i];

@@ -30,8 +30,11 @@ and its fine-tunes. When the tokenizer has no CrisperWhisper mode tokens
 `<|startofprev|>`, as Whisper was trained. `verbatim` and `intended` then give the
 same prompt, and `verbatimize` is refused. Token suppression (`suppress_tokens`)
 and the word-timestamp heads (`alignment_heads`) come from each checkpoint's
-`generation_config.json`, as for CrisperWhisper. The loader log still shows the
-family's display name, "CrisperWhisper 2.0".
+`generation_config.json`, as for CrisperWhisper. On audio longer than one window,
+a plain checkpoint commits only the words that start before the next window:
+CrisperWhisper skips the audio its context prompt already covers, while Whisper
+transcribes every window from its start. The loader log still shows the family's
+display name, "CrisperWhisper 2.0".
 
 Convert them like CrisperWhisper (see [Conversion](#conversion)), for example with
 `--type q8_0`. The converter keeps the tensors it does not quantize (convolutions,
