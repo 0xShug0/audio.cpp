@@ -268,6 +268,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **soulx_singer** | Singing synthesis / voice conversion | zh, en, yue; SVC lang agnostic | [SoulX-Singer SVS/SVC](docs/models/soulx_singer.md) | GGUF F16/Q8 |
 | **stable_audio** | Music, SFX, Edit | en | [Stable Audio 3 Small Music](docs/models/stable_audio.md)<br>Stable Audio 3 Small SFX<br>Stable Audio 3 Medium | GGUF 16/Q8 |
 | **vevo2** | TTS, Music, VC, Edit | en, zh | [Vevo2](docs/models/vevo2.md) | GGUF 16 |
+| **yingmusic_singer_plus** | Singing, lyric replacement | zh, en | [YingMusic-Singer-Plus](docs/models/yingmusic_singer_plus.md) | GGUF |
 | **yue2** | Music | en | [YuE2-3B](docs/models/yue2.md) | GGUF BF16/Q8/Q4, LoRA |
 
 ## Prebuilt Binaries
