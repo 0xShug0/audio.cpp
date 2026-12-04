@@ -1000,23 +1000,29 @@ core::TensorValue build_encode_quantizer(
     return x;
 }
 
-modules::Snake1dWeights load_snake(core::BackendWeightStore & store, const assets::TensorSource & source, const std::string & name, int64_t channels, bool bf16 = false) {
-    if (bf16) {
-        auto alpha = source.require_f32(name + ".alpha", {1, channels, 1});
-        core::round_f32_to_bf16_in_place(alpha);
-        std::vector<float> inverse(alpha.size());
-        for (size_t i = 0; i < alpha.size(); ++i) {
-            // TorchScript fuses Snake in F32 and rounds only its output.
-            const float denominator = alpha[i] + ggml_bf16_to_fp32(ggml_fp32_to_bf16(1.0e-9F));
-            inverse[i] = 1.0F / denominator;
-        }
-        const auto shape = core::TensorShape::from_dims({1, channels, 1});
-        return {store.make_f32(shape, std::move(alpha)),
-            store.make_f32(shape, std::move(inverse))};
+// With `bf16` (the encoder) or `inverse` (the decoder), the snake is loaded with 1/alpha beside alpha, both in the
+// [1, C, 1] layout Snake1d reads directly. Its graph is then the mul -> sin -> sqr -> mul -> add chain that the CUDA
+// backend fuses into one kernel, instead of the five-kernel chain that divides by alpha. Multiplying by 1/alpha differs
+// from that divide by about 1 ulp of the activation.
+modules::Snake1dWeights load_snake(core::BackendWeightStore & store, const assets::TensorSource & source, const std::string & name, int64_t channels, bool bf16 = false, bool inverse = false) {
+    if (!bf16 && !inverse) {
+        return {store.make_f32(
+            core::TensorShape::from_dims({channels}),
+            source.require_f32(name + ".alpha", {1, channels, 1}))};
     }
-    return {store.make_f32(
-        core::TensorShape::from_dims({channels}),
-        source.require_f32(name + ".alpha", {1, channels, 1}))};
+    auto alpha = source.require_f32(name + ".alpha", {1, channels, 1});
+    // TorchScript fuses Snake in F32 and rounds only its output.
+    const float epsilon = bf16 ? ggml_bf16_to_fp32(ggml_fp32_to_bf16(1.0e-9F)) : 0.0F;
+    if (bf16) {
+        core::round_f32_to_bf16_in_place(alpha);
+    }
+    std::vector<float> inverse_alpha(alpha.size());
+    for (size_t i = 0; i < alpha.size(); ++i) {
+        inverse_alpha[i] = 1.0F / (alpha[i] + epsilon);
+    }
+    const auto shape = core::TensorShape::from_dims({1, channels, 1});
+    return {store.make_f32(shape, std::move(alpha)),
+        store.make_f32(shape, std::move(inverse_alpha))};
 }
 
 CodecTransformerWeights load_transformer(
@@ -1053,16 +1059,17 @@ ResidualUnitWeights load_residual_unit(
     const std::string & prefix,
     assets::TensorStorageType storage_type,
     int64_t channels,
-    bool bf16 = false) {
+    bool bf16 = false,
+    bool inverse_snake = false) {
     ResidualUnitWeights out;
-    out.snake1 = load_snake(store, source, prefix + ".block.0", channels, bf16);
+    out.snake1 = load_snake(store, source, prefix + ".block.0", channels, bf16, inverse_snake);
     out.conv1 = binding::conv1d_from_named_source(
         store,
         source,
         prefix + ".block.1.conv.weight",
         prefix + ".block.1.conv.bias",
         storage_type);
-    out.snake2 = load_snake(store, source, prefix + ".block.2", channels, bf16);
+    out.snake2 = load_snake(store, source, prefix + ".block.2", channels, bf16, inverse_snake);
     out.conv2 = binding::conv1d_from_named_source(
         store,
         source,
@@ -1244,7 +1251,7 @@ std::shared_ptr<FishCodecWeights> load_weights(
     for (int64_t block_index = 0; block_index < 4; ++block_index) {
         const std::string prefix = decoder + ".model." + std::to_string(block_index + 1) + ".block";
         DecoderBlockWeights block;
-        block.snake = load_snake(store, source, prefix + ".0", decoder_channels);
+        block.snake = load_snake(store, source, prefix + ".0", decoder_channels, false, true);
         block.conv = binding::conv_transpose1d_from_named_source(
             store,
             source,
@@ -1252,12 +1259,12 @@ std::shared_ptr<FishCodecWeights> load_weights(
             prefix + ".1.conv.bias",
             conv_storage_type, prepack);
         decoder_channels /= 2;
-        block.residual1 = load_residual_unit(store, source, prefix + ".2", conv_storage_type, decoder_channels);
-        block.residual3 = load_residual_unit(store, source, prefix + ".3", conv_storage_type, decoder_channels);
-        block.residual9 = load_residual_unit(store, source, prefix + ".4", conv_storage_type, decoder_channels);
+        block.residual1 = load_residual_unit(store, source, prefix + ".2", conv_storage_type, decoder_channels, false, true);
+        block.residual3 = load_residual_unit(store, source, prefix + ".3", conv_storage_type, decoder_channels, false, true);
+        block.residual9 = load_residual_unit(store, source, prefix + ".4", conv_storage_type, decoder_channels, false, true);
         weights->decoder_blocks.push_back(std::move(block));
     }
-    weights->decoder_final_snake = load_snake(store, source, decoder + ".model.5", 96);
+    weights->decoder_final_snake = load_snake(store, source, decoder + ".model.5", 96, false, true);
     weights->decoder_final = binding::conv1d_from_named_source(
         store,
         source,
