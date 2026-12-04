@@ -169,8 +169,11 @@ LayerId MoeEngine::register_layer(LayerBindings bindings, LayerMath math) {
         }
         for (const auto & binding : layer.bindings.experts) {
             ggml_tensor * view = nullptr;
-            if (cpu && s.mapped && binding.storage == assets::TensorStorageType::Native && !binding.disk_name.empty())
-                view = s.mapped->view(binding.disk_name, binding.shape);
+            // Only a bank the source serves as the file's own bytes: an adapter's replacement or merged weights, or any
+            // other change between file and source, must reach the engine through the copy below.
+            if (cpu && s.mapped && binding.storage == assets::TensorStorageType::Native) {
+                if (const auto file_name = s.source.file_tensor_name(binding.name)) view = s.mapped->view(*file_name, binding.shape);
+            }
             if (!view) {
                 auto * store = &s.primary;
                 if (cpu && s.cpu) {
