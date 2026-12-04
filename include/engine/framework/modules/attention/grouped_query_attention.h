@@ -22,6 +22,10 @@ struct GroupedQueryAttentionConfig {
     AttentionCausality causality = AttentionCausality::NonCausal;
 };
 
+// [batch, kv_heads, steps, dim] -> [batch, kv_heads * repeats, steps, dim]: each key/value head repeated in place
+// (torch's repeat_interleave order), as one repeat over a size-1 axis. Returns the input unchanged when repeats is 1.
+core::TensorValue repeat_kv_heads(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t repeats);
+
 class GroupedQueryAttentionModule {
 public:
     explicit GroupedQueryAttentionModule(GroupedQueryAttentionConfig config);
