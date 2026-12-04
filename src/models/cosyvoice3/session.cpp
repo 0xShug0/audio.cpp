@@ -1,12 +1,15 @@
 #include "engine/models/cosyvoice3/session.h"
 
 #include "engine/framework/assets/weight_adapter.h"
+#include "engine/framework/audio/chunking.h"
+#include "engine/framework/audio/conversion.h"
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/rknn/engine.h"
 #include "engine/framework/rknn/engine_resources.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/models/cosyvoice3/ar.h"
@@ -17,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -178,8 +182,7 @@ CosyVoice3Session::CosyVoice3Session(
     : runtime::RuntimeSessionBase(options),
       task_(task),
       assets_(require_assets(std::move(assets), options)),
-      contract_(require_contract(std::move(contract))),
-      tokenizer_(std::make_unique<CosyVoice3TextTokenizer>(assets_)) {
+      contract_(require_contract(std::move(contract))) {
     // Released GGUFs predate this request option.
     if (!contract_->request_option_keys.count("speed")) {
         auto extended = std::make_shared<model_spec::ModelContract>(*contract_);
@@ -191,13 +194,17 @@ CosyVoice3Session::CosyVoice3Session(
     validation_options.options.erase("cosyvoice3.conv_weight_type");
     validation_options.options.erase("cosyvoice3.lora");
     validation_options.options.erase("cosyvoice3.lora_scale");
-    // Older embedded contracts omit exec_plan; parse_exec_plan validates its value.
+    // Older embedded contracts omit exec_plan and conv1d_direct; both are validated when parsed below.
     if (contract_->session_option_keys.find("cosyvoice3.exec_plan") == contract_->session_option_keys.end()) {
         validation_options.options.erase("cosyvoice3.exec_plan");
     }
+    if (contract_->session_option_keys.find("cosyvoice3.conv1d_direct") == contract_->session_option_keys.end()) {
+        validation_options.options.erase("cosyvoice3.conv1d_direct");
+    }
     runtime::validate_spec_backed_session_options(validation_options, *contract_, kFamily, kModelName);
-    if (task_.task != runtime::VoiceTaskKind::Tts && task_.task != runtime::VoiceTaskKind::VoiceCloning) {
-        throw std::runtime_error("CosyVoice3 supports tts and clone tasks");
+    if (task_.task != runtime::VoiceTaskKind::Tts && task_.task != runtime::VoiceTaskKind::VoiceCloning &&
+        task_.task != runtime::VoiceTaskKind::VoiceConversion) {
+        throw std::runtime_error("CosyVoice3 supports tts, clone and vc tasks");
     }
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("CosyVoice3 supports offline sessions");
@@ -226,7 +233,21 @@ CosyVoice3Session::CosyVoice3Session(
     if (reference_cache_slots < 0) {
         throw std::runtime_error("cosyvoice3.reference_cache_slots must be non-negative");
     }
+    auto conv1d_direct = modules::conv1d_direct::Policy::Auto;
+    // The HiFT vocoder's convolutions (cosyvoice3.conv1d_direct, auto by default): see HiftVocoderConfig.
+    const auto direct_value = runtime::find_option(options.options, {"cosyvoice3.conv1d_direct"});
+    if (direct_value && !direct_value->empty()) {
+        try {
+            conv1d_direct = modules::conv1d_direct::parse_policy(*direct_value);
+        } catch (const std::invalid_argument &) {
+            throw std::runtime_error("cosyvoice3.conv1d_direct must be auto, off, scalar, avx2 or avx512 (got '" +
+                                     *direct_value + "')");
+        }
+    }
 
+    if (task_.task != runtime::VoiceTaskKind::VoiceConversion) {
+        tokenizer_ = std::make_unique<CosyVoice3TextTokenizer>(assets_);
+    }
     frontend_ = std::make_unique<CosyVoice3Frontend>(
         assets_,
         execution_context(),
@@ -234,12 +255,14 @@ CosyVoice3Session::CosyVoice3Session(
         weight_context_bytes,
         storage_type,
         static_cast<size_t>(reference_cache_slots));
-    ar_ = std::make_unique<CosyVoice3Qwen2ARRuntime>(
-        assets_,
-        execution_context(),
-        graph_arena_bytes,
-        weight_context_bytes,
-        storage_type);
+    if (task_.task != runtime::VoiceTaskKind::VoiceConversion) {
+        ar_ = std::make_unique<CosyVoice3Qwen2ARRuntime>(
+            assets_,
+            execution_context(),
+            graph_arena_bytes,
+            weight_context_bytes,
+            storage_type);
+    }
     // The Rockchip NPU sidecar for the flow estimator: one compiled engine per sequence length,
     // loaded up front because an engine takes seconds to init and the ODE loop needs it per step.
     // The ladder travels as the component's main artifact, comma-separated, because the roles of
@@ -267,7 +290,8 @@ CosyVoice3Session::CosyVoice3Session(
     hift_ = std::make_unique<CosyVoice3HiftRuntime>(
         assets_,
         execution_context(),
-        storage_type);
+        storage_type,
+        conv1d_direct);
 }
 
 CosyVoice3Session::~CosyVoice3Session() = default;
@@ -302,6 +326,11 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
     runtime::validate_spec_backed_request_options(validation_options, *contract_, kModelName);
     require_prepared("CosyVoice3 run");
     const float speed = runtime::parse_positive_finite_float_option(request.options, {"speed"}).value_or(1.0F);
+    if (task_.task == runtime::VoiceTaskKind::VoiceConversion) {
+        auto result = convert_voice(request, speed);
+        engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
+        return result;
+    }
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
         throw std::runtime_error("CosyVoice3 requires text input");
     }
@@ -380,6 +409,100 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
     runtime::TaskResult result;
     result.audio_output = std::move(merged_audio);
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
+    return result;
+}
+
+runtime::TaskResult CosyVoice3Session::convert_voice(const runtime::TaskRequest & request, float speed) {
+    if (!request.audio_input || request.audio_input->samples.empty()) {
+        throw runtime::InvalidRequestError("CosyVoice3 voice conversion requires source audio");
+    }
+    if (request.audio_input->sample_rate <= 0 || request.audio_input->channels <= 0 ||
+        request.audio_input->samples.size() % request.audio_input->channels != 0) {
+        throw runtime::InvalidRequestError("CosyVoice3 voice conversion requires a valid source audio layout");
+    }
+    if (!request.voice || !request.voice->speaker || !request.voice->speaker->audio) {
+        throw runtime::InvalidRequestError("CosyVoice3 voice conversion requires target reference audio");
+    }
+
+    const auto & reference = frontend_->prepare_reference(*request.voice->speaker->audio);
+    CosyVoice3FlowRequest flow_request;
+    flow_request.prompt_speech_tokens = reference.speech_tokens;
+    flow_request.prompt_mel = reference.prompt_mel;
+    flow_request.prompt_mel_frames = reference.prompt_mel_frames;
+    flow_request.speaker_embedding = reference.speaker_embedding;
+    flow_request.seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(flow_request.seed);
+    flow_request.num_inference_steps = runtime::parse_positive_i64_option(
+        request.options, {"num_inference_steps"}, flow_request.num_inference_steps);
+    const auto * source = &*request.audio_input;
+    runtime::AudioBuffer source_16k;
+    std::vector<runtime::TimeSpan> spans;
+    const auto source_frames = static_cast<int64_t>(source->samples.size() / source->channels);
+    const bool long_form = source_frames > 30 * static_cast<int64_t>(source->sample_rate);
+    if (long_form) {
+        // Resample once, then keep chunk boundaries on the speech-token clock.
+        audio::TorchaudioSincHannResampleOptions options;
+        options.kernel_mode = audio::TorchaudioSincHannKernelMode::Float64ComputationStoredAsFloat64;
+        source_16k.sample_rate = 16000;
+        source_16k.channels = 1;
+        source_16k.samples = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
+            source->samples, source->sample_rate, source->channels, 16000, options);
+        source = &source_16k;
+        audio::AudioChunkSpec spec;
+        spec.chunk_samples = 25 * 16000;
+        spec.hop_samples = spec.chunk_samples - 6400; // 400 ms overlap, ten speech tokens.
+        const auto planned = audio::plan_audio_chunks(static_cast<int64_t>(source->samples.size()), spec);
+        for (const auto & span : planned) {
+            spans.push_back({span.output_start_sample, span.output_start_sample + span.valid_samples});
+            // The last window may already cover the tail; do not convert overlap alone.
+            if (spans.back().end_sample == static_cast<int64_t>(source->samples.size())) break;
+        }
+    } else {
+        spans.push_back({0, source_frames});
+    }
+    engine::debug::timing_log_scalar("cosyvoice3.vc.chunk_count", static_cast<int64_t>(spans.size()));
+    runtime::TaskResult result;
+    runtime::AudioBuffer merged;
+    std::vector<float> weights;
+    for (size_t index = 0; index < spans.size(); ++index) {
+        const auto chunk_source = long_form ? audio::slice_audio_buffer(*source, spans[index]) : *source;
+        flow_request.speech_tokens = frontend_->tokenize_source(chunk_source);
+        auto flow_output = flow_->generate(flow_request);
+        if (mem_saver_) {
+            flow_->release_graphs();
+        }
+        auto chunk = hift_->synthesize(flow_output.mel, flow_output.frames, flow_request.seed, speed);
+        if (!long_form) {
+            merged = std::move(chunk);
+            continue;
+        }
+        merged.sample_rate = chunk.sample_rate;
+        merged.channels = chunk.channels;
+        const int64_t start = std::llround(static_cast<double>(spans[index].start_sample) *
+            chunk.sample_rate / (source->sample_rate * static_cast<double>(speed)));
+        const int64_t count = static_cast<int64_t>(chunk.samples.size());
+        const int64_t total = std::max<int64_t>(static_cast<int64_t>(merged.samples.size()), start + count);
+        merged.samples.resize(static_cast<size_t>(total), 0.0F);
+        weights.resize(static_cast<size_t>(total), 0.0F);
+        const int64_t fade = std::min<int64_t>(count / 2,
+            std::llround(0.4 * chunk.sample_rate / speed));
+        auto window = audio::make_linear_fade_window(count, fade);
+        if (index == 0) std::fill(window.begin(), window.begin() + fade, 1.0F);
+        if (index + 1 == spans.size()) std::fill(window.end() - fade, window.end(), 1.0F);
+        audio::AudioChunkSpan output_span;
+        output_span.output_start_sample = start;
+        output_span.valid_samples = count;
+        audio::overlap_add_planar_chunk(merged.samples, weights, chunk.samples, 1, total,
+            output_span, window, audio::AudioChunkCounterMode::SharedAcrossLanes);
+    }
+    if (long_form) {
+        audio::normalize_overlap_added_planar(merged.samples, weights, 1,
+            static_cast<int64_t>(merged.samples.size()), audio::AudioChunkCounterMode::SharedAcrossLanes);
+    }
+    result.audio_output = std::move(merged);
+    if (mem_saver_) {
+        frontend_->release_graphs();
+        hift_->release_graphs();
+    }
     return result;
 }
 

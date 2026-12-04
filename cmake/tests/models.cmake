@@ -11,6 +11,16 @@ if (neutts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(fsq_codec_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+# qwen_audio_jev
+if (qwen_audio_jev IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(qwen_audio_jev_reference tests/qwen_audio_jev/reference.cpp)
+    target_sources(qwen_audio_jev_reference PRIVATE app/cli/args.cpp)
+    target_include_directories(qwen_audio_jev_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_engine_test_target(qwen_audio_jev_session_lifecycle tests/qwen_audio_jev/session_lifecycle.cpp)
+    target_sources(qwen_audio_jev_session_lifecycle PRIVATE app/cli/args.cpp)
+    target_include_directories(qwen_audio_jev_session_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
 # talkinghead
 if (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(talkinghead_components tests/talkinghead/components.cpp)
@@ -261,6 +271,28 @@ endif()
 # fish_audio
 if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(fish_codes_parity_probe tests/fish_audio/fish_codes_parity_probe.cpp)
+    set(AUDIOCPP_FISH_AUDIO_TEST_MODEL "" CACHE FILEPATH "Local Fish Audio S2 GGUF for the native batching test")
+    add_engine_test_target(fish_audio_batch_test tests/fish_audio/batch_test.cpp)
+    # Wraps cudaMalloc/cudaFree at link time, so it needs GNU-style --wrap and ggml-cuda linked into the test.
+    set(AUDIOCPP_FISH_BATCH_ALLOC_TEST OFF)
+    if (ENGINE_ENABLE_CUDA AND NOT BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(AUDIOCPP_FISH_BATCH_ALLOC_TEST ON)
+        add_engine_test_target(fish_audio_batch_alloc_failure_test tests/fish_audio/batch_alloc_failure_test.cpp)
+        target_link_options(fish_audio_batch_alloc_failure_test PRIVATE
+            "LINKER:--wrap=cudaMalloc" "LINKER:--wrap=cudaFree")
+    endif()
+    if (AUDIOCPP_FISH_AUDIO_TEST_MODEL)
+        add_test(NAME fish_audio_batch COMMAND fish_audio_batch_test
+            --model "${AUDIOCPP_FISH_AUDIO_TEST_MODEL}"
+            --voice-ref "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/b.wav"
+            --reference-text "Some call me nature. Others call me Mother Nature. I have been here for over four and a half billion years.")
+        if (AUDIOCPP_FISH_BATCH_ALLOC_TEST)
+            add_test(NAME fish_audio_batch_alloc_failure COMMAND fish_audio_batch_alloc_failure_test
+                --model "${AUDIOCPP_FISH_AUDIO_TEST_MODEL}"
+                --voice-ref "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/b.wav"
+                --reference-text "Some call me nature. Others call me Mother Nature. I have been here for over four and a half billion years.")
+        endif()
+    endif()
 endif()
 
 # fish_drama3
@@ -786,6 +818,16 @@ endif()
 add_engine_test(lfm_decoder_test
     tests/unittests/test_lfm_decoder.cpp
     --backend cpu --log "${CMAKE_CURRENT_BINARY_DIR}/lfm_decoder_test.log")
+
+# libra_tts
+if (libra_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    set(AUDIOCPP_LIBRA_TTS_TEST_MODEL
+        "${CMAKE_CURRENT_SOURCE_DIR}/models/Libra-TTS-GGUF/libra-tts-q8_0.gguf"
+        CACHE FILEPATH "Libra-TTS checkpoint with a streaming model spec")
+    add_engine_test(libra_tts_streaming_session_test
+        tests/libra_tts/test_streaming_session.cpp "${AUDIOCPP_LIBRA_TTS_TEST_MODEL}")
+    set_tests_properties(libra_tts_streaming_session_test PROPERTIES SKIP_RETURN_CODE 125 TIMEOUT 300)
+endif()
 
 # m5_tts
 if (m5_tts IN_LIST AUDIOCPP_LINKED_MODELS)

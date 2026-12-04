@@ -92,6 +92,9 @@ add_engine_test(disk_cache_test tests/unittests/test_disk_cache.cpp --log)
 if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(crisperwhisper_transcript_alignment_test
         tests/unittests/test_crisperwhisper_transcript_alignment.cpp)
+    # Encoder flash attention: option resolution and the same output as explicit attention
+    add_engine_test(crisperwhisper_encoder_attention_test
+        tests/unittests/test_crisperwhisper_encoder_attention.cpp)
 endif()
 
 # ctc_host_decoder
@@ -254,6 +257,10 @@ if (lfm3_audio IN_LIST AUDIOCPP_LINKED_MODELS)
 endif()
 
 # llama_bpe_pretokenizer_hook
+if (libra_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(libra_tts_english_pronunciation_test tests/libra_tts/test_english_pronunciation.cpp)
+endif()
+
 add_engine_test(llama_bpe_pretokenizer_hook_test tests/unittests/test_llama_bpe_pretokenizer_hook.cpp)
 
 # lstm_sequence
@@ -530,6 +537,16 @@ endif()
 if (ENGINE_ENABLE_OPENMP)
     target_link_libraries(server_omp_threads_test PRIVATE OpenMP::OpenMP_CXX)
 endif()
+add_engine_test(server_cors_test tests/unittests/test_server_cors.cpp)
+target_sources(server_cors_test PRIVATE ${server_selection_sources})
+target_include_directories(server_cors_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_cors_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_cors_test PRIVATE ws2_32)
+endif()
 add_executable(server_runtime_selection_test
     tests/unittests/test_server_runtime_selection.cpp ${server_selection_sources})
 target_include_directories(server_runtime_selection_test PRIVATE
@@ -707,3 +724,6 @@ if (vieneu_v3_turbo IN_LIST AUDIOCPP_LINKED_MODELS)
         tests/vieneu_v3_turbo/test_streaming.cpp)
     target_link_libraries(vieneu_v3_turbo_streaming_test PRIVATE engine_model_vieneu_v3_turbo)
 endif()
+
+# hift_vocoder: the vocoder's conv1d_direct path against its ggml_conv_1d graphs (generated weights)
+add_engine_test(hift_vocoder_direct_test tests/unittests/test_hift_vocoder_direct.cpp)

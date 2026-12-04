@@ -7,6 +7,7 @@
 | BS-RoFormer | `bs_roformer` | `sep` | [BS-RoFormer](#bs-roformer) |
 | Built-in audio utilities | `builtin_audio_utils` | `s2s` denoise/enhance/super-resolution | [Built-in audio utilities](#built-in-audio-utilities) |
 | ControlFoley | `controlfoley` | `gen` Foley/SFX generation | [ControlFoley](#controlfoley) |
+| CosyVoice3 | `cosyvoice3` | `vc` (also TTS and cloning) | [CosyVoice3](models/cosyvoice3.md#voice-conversion) |
 | Dettato (experimental) | `dettato` | `midi` multi-instrument audio transcription | [Dettato](models/dettato.md) |
 | GTCRN | `gtcrn`, `gtcrn_dns3`, `gtcrn_vctk`, `gtcrn_streaming` | framework denoise utility API | [GTCRN](#gtcrn) |
 | HTDemucs | `htdemucs` | `sep` | [HTDemucs](#htdemucs) |
@@ -77,7 +78,7 @@ RoFormer loader remains unchanged.
 | Task | `sep` |
 | Modes | `offline` |
 | Input | 44.1 kHz mono or stereo WAV through `--audio` |
-| Output | `vocals.wav` and derived `instrumental.wav` under `--out-dir` |
+| Output | Checkpoint-defined stems under `--out-dir`; single-vocal packages return `vocals.wav` and derived `instrumental.wav` |
 | Weight types | `native`, `f32`, `f16`, `bf16`, `q8_0` |
 
 Standalone GGUF:
@@ -115,6 +116,24 @@ python tools/gguf/bs_roformer_weights_prepare.py \
   --ckpt model_bs_roformer.ckpt \
   --config-path model_bs_roformer.yaml \
   --output-dir models/BS-RoFormer
+```
+
+Multi-stem BS-RoFormer checkpoints such as BS-RoFormer-SW use the same
+runtime. The converter preserves the training configuration's ordered stem
+names, and inference returns one learned output per stem. For SW these are
+`bass`, `drums`, `other`, `vocals`, `guitar`, and `piano`. The backbone is shared
+across the mask heads; it is not run separately for each stem. Existing
+single-vocal packages still return `vocals` and the derived `instrumental`.
+
+Prepare a multi-stem checkpoint with the same command above and its matching
+YAML. Package the prepared directory as a standalone GGUF:
+
+```bash
+audiocpp_gguf --input weights=models/BS-RoFormer/model.safetensors \
+  --root models/BS-RoFormer --family bs_roformer --type f16 \
+  --output bs-roformer-sw-f16.gguf --log
+audiocpp_cli --task sep --model bs-roformer-sw-f16.gguf --backend cuda \
+  --audio song_44k.wav --out-dir stems --log
 ```
 
 ## Built-in Audio Utilities
@@ -345,6 +364,12 @@ Mel-Band RoFormer is wired as a vocal/source-separation model. The CLI uses the 
 | Input | 44.1 kHz music mixture WAV through `--audio` |
 | Output | Named separated artifacts under `--out-dir` |
 | Notes | Uses the package overlap count by default; `mel_band_roformer.num_overlap` can lower the overlap for faster inference with a quality tradeoff. CUDA and Vulkan use F32-accumulating Flash Attention; CPU and other backends use the explicit attention path |
+
+Multi-stem Mel-Band checkpoints use the same per-stem mask and reconstruction
+path as BS-RoFormer. Their prepared configuration must contain `num_stems`
+ordered `instruments` names. Use the Mel-Band preparation script with the
+checkpoint's matching architecture configuration; changing the stem count of
+an existing single-stem package does not create additional learned heads.
 
 ```bash
 audiocpp_cli --task sep --family mel_band_roformer --model models/mel-roformer-mlx --backend cuda --audio song_44k.wav --out-dir stems

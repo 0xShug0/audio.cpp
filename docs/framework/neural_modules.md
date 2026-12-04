@@ -86,6 +86,13 @@ AVX2+FMA (checked at run time) on a CPU session and `Isa::Off` on every other ba
 every `Params::isa` and `gate_tanh_sigmoid` call. `conv1d_direct_test` compares each supported kernel with the ggml
 graph and checks the selection.
 
+The HiFT vocoder ([`hift_vocoder`](../../include/engine/framework/modules/vocoders/hift_vocoder.h)) takes the policy in
+`HiftVocoderConfig::conv1d_direct` (default `Off`) and resolves it against its backend the same way: its stride-1
+convolutions with F32 weights then run through the op, the F0 predictor stays on `ggml_conv_1d` (its output is
+integrated into the phase of the sine source, so a different summation order drifts the waveform over a long
+utterance). A family that sets it declares a session option for it; CosyVoice3 does (`cosyvoice3.conv1d_direct`,
+default `auto`). `hift_vocoder_direct_test` compares a CosyVoice3-shaped vocoder with generated weights on both paths.
+
 Backend-specific lowerings must be explicit supported choices. `ModuleBuildContext::elide_identity_reshapes` is opt-in because changing views can enable fusion and alter rounding. Weight dtype, accumulation precision and activation dtype are separate controls. A module's availability does not prove every dtype/layout works on every backend.
 
 ## Errors and limitations

@@ -85,6 +85,7 @@ const exposeAllGgufPackageFamilies = new Set([
   'irodori_tts',
   'kitten_tts2',
   'kokoro_tts',
+  'libra_tts',
   'meanvc2',
   'midashenglm_gen',
   'sanotts',

@@ -134,3 +134,25 @@ HTDemucs and Mel-Band RoFormer in the Source separation tab, uploaded the same
 8-second WAV, and ran the visible Separate action. It loaded the standalone
 GGUF in 0.5 seconds and displayed two playable/downloadable tracks after a
 2.7-second separation run.
+
+## Multi-stem checkpoints
+
+The same preparation script supports BS-RoFormer-SW and preserves the YAML's
+ordered `training.instruments` when `target_instrument` is null. The runtime
+returns every learned stem; do not rename stems by an independently supplied
+order. Existing single-stem packages retain vocals plus derived instrumental.
+
+`run_python_reference.py --out <directory>` writes one float WAV per stem for
+multi-stem models. For a direct model comparison, use exactly one configured
+chunk of audio and `bs_roformer.num_overlap=1` in audio.cpp, so overlap-add
+policy does not confound the comparison. `--warmup` measures the second Python
+inference and reports `session.wall_ms` and CUDA peak allocator memory.
+
+Regression coverage should include existing BS and Mel single-stem packages,
+a multi-stem chunk versus Python, and multiple overlapping chunks reused in
+one session. Compare all named outputs and their frame counts, not only vocals.
+
+Install the reference checkout's declared dependencies before comparing outputs.
+The audio-separator revision used for the multi-stem validation requires
+`rotary-embedding-torch>=0.6.1,<0.7.0`; using 0.8.x can produce incorrect RoPE
+cache behavior in that reference implementation.

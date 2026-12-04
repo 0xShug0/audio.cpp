@@ -264,8 +264,9 @@ runtime::TaskResult RoformerSession::run(const runtime::TaskRequest & request) {
         log_prefix + "audio_prepare_ms",
         engine::debug::elapsed_ms(prepare_start));
 
-    result_work_.assign(static_cast<size_t>(audio.channels * total_length), 0.0f);
-    counter_work_.assign(static_cast<size_t>(audio.channels * total_length), 0.0f);
+    const int output_channels = audio.channels * config.num_stems;
+    result_work_.assign(static_cast<size_t>(output_channels * total_length), 0.0f);
+    counter_work_.assign(static_cast<size_t>(output_channels * total_length), 0.0f);
 
     const engine::audio::AudioChunkSpec chunk_spec{
         chunk_size_,
@@ -298,7 +299,7 @@ runtime::TaskResult RoformerSession::run(const runtime::TaskRequest & request) {
             result_work_,
             counter_work_,
             vocals_planar,
-            audio.channels,
+            output_channels,
             total_length,
             chunk,
             chunk_window,
@@ -313,15 +314,15 @@ runtime::TaskResult RoformerSession::run(const runtime::TaskRequest & request) {
     engine::audio::normalize_overlap_added_planar(
         vocals_planar_work_,
         counter_work_,
-        audio.channels,
+        output_channels,
         total_length,
         engine::audio::AudioChunkCounterMode::PerLane);
 
     int64_t final_frames = total_length;
     if (padded_borders) {
-        std::vector<float> cropped(static_cast<size_t>(audio.channels * (total_length - 2 * border_)), 0.0f);
+        std::vector<float> cropped(static_cast<size_t>(output_channels * (total_length - 2 * border_)), 0.0f);
         final_frames = total_length - 2 * border_;
-        for (int ch = 0; ch < audio.channels; ++ch) {
+        for (int ch = 0; ch < output_channels; ++ch) {
             const float * src = vocals_planar_work_.data() + static_cast<size_t>(ch * total_length + border_);
             float * dst = cropped.data() + static_cast<size_t>(ch * final_frames);
             std::copy(src, src + final_frames, dst);
@@ -329,27 +330,37 @@ runtime::TaskResult RoformerSession::run(const runtime::TaskRequest & request) {
         vocals_planar_work_ = std::move(cropped);
     }
 
-    runtime::AudioBuffer vocals_audio;
-    vocals_audio.sample_rate = audio.sample_rate;
-    vocals_audio.channels = audio.channels;
-    vocals_audio.samples = engine::audio::interleave_planar_channels(vocals_planar_work_, audio.channels, final_frames);
-    runtime::AudioBuffer mixture_audio = audio;
-    if (static_cast<int64_t>(mixture_audio.samples.size()) != final_frames * audio.channels) {
-        throw std::runtime_error("RoFormer output length does not match the original mixture length");
-    }
-    runtime::AudioBuffer instrumental_audio = derive_instrumental(mixture_audio, vocals_audio);
-
-    if (original_mono) {
-        vocals_audio.samples = engine::audio::extract_interleaved_channel(vocals_audio.samples, vocals_audio.channels, 0);
-        vocals_audio.channels = 1;
-        instrumental_audio.samples =
-            engine::audio::extract_interleaved_channel(instrumental_audio.samples, instrumental_audio.channels, 0);
-        instrumental_audio.channels = 1;
-    }
-
     runtime::TaskResult result_task;
-    result_task.named_audio_outputs.push_back({"vocals", std::move(vocals_audio), {}});
-    result_task.named_audio_outputs.push_back({"instrumental", std::move(instrumental_audio), {{"derived", "mixture_minus_vocals"}}});
+    const size_t stem_samples = static_cast<size_t>(audio.channels * final_frames);
+    for (int stem = 0; stem < config.num_stems; ++stem) {
+        const auto begin = vocals_planar_work_.begin() + static_cast<size_t>(stem) * stem_samples;
+        const auto stem_planar = config.num_stems == 1
+            ? std::move(vocals_planar_work_)
+            : std::vector<float>(begin, begin + stem_samples);
+        runtime::AudioBuffer stem_audio;
+        stem_audio.sample_rate = audio.sample_rate;
+        stem_audio.channels = audio.channels;
+        stem_audio.samples = engine::audio::interleave_planar_channels(stem_planar, audio.channels, final_frames);
+        if (stem_audio.samples.size() != audio.samples.size()) {
+            throw std::runtime_error("RoFormer output length does not match the original mixture length");
+        }
+        std::optional<runtime::AudioBuffer> instrumental;
+        if (config.num_stems == 1 && config.instruments.front() == "vocals") {
+            instrumental = derive_instrumental(audio, stem_audio);
+        }
+        if (original_mono) {
+            stem_audio.samples = engine::audio::extract_interleaved_channel(stem_audio.samples, stem_audio.channels, 0);
+            stem_audio.channels = 1;
+            if (instrumental) {
+                instrumental->samples = engine::audio::extract_interleaved_channel(instrumental->samples, instrumental->channels, 0);
+                instrumental->channels = 1;
+            }
+        }
+        result_task.named_audio_outputs.push_back({config.instruments[static_cast<size_t>(stem)], std::move(stem_audio), {}});
+        if (instrumental) {
+            result_task.named_audio_outputs.push_back({"instrumental", std::move(*instrumental), {{"derived", "mixture_minus_vocals"}}});
+        }
+    }
     engine::debug::timing_log_scalar(
         log_prefix + "assemble_ms",
         engine::debug::elapsed_ms(assemble_start));

@@ -127,6 +127,8 @@ void option_contracts() {
             {"moe_expert_cache_size", "4"}, {prefix + "disk_expert_read_threads", "2"},
             {"moe_cpu_expert_layers", "2"}, {"moe_cpu_share", "0.5"}}, family, defaults, 6);
         require(translated.residency == moe::Residency::Staged && !translated.pin_host_weights && translated.cache_slots == 4 && translated.read_threads == 2 && translated.cpu_layers == std::vector<size_t>({0, 1}), "legacy controls lost residency/whole-layer semantics");
+        require(!baseline.map_cpu_experts && resolve_moe_options({{"moe_cpu_expert_mmap", "true"}}, family, defaults, 6).map_cpu_experts &&
+            resolve_moe_options({{prefix + "cpu_expert_mmap", "true"}}, family, defaults, 6).map_cpu_experts, "CPU expert mmap is not off by default or its spellings are not parsed");
         require(translated.policies.placement.name == "placement_cpu_share" && translated.policies.placement.parameters.at("share") == "0.5", "legacy CPU share was not translated to placement selection");
         bool conflict = false;
         try { (void)resolve_moe_options({{"moe_disk_experts", "true"}, {prefix + "disk_experts", "false"}}, family, defaults, 6); }

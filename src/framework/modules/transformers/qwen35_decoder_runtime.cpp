@@ -107,14 +107,19 @@ struct Qwen35LayerWeights {
 
 struct Qwen35Weights {
     explicit Qwen35Weights(const Qwen35DecoderConfig & config)
-        : delta_net({config.hidden_size, config.linear_key_head_dim, config.linear_num_key_heads,
-            config.linear_value_head_dim, config.linear_num_value_heads, config.linear_conv_kernel_dim,
-            config.rms_norm_eps, config.round_bf16_activations, config.rms_norm_lowering}),
+        : delta_net([&] {
+              modules::GatedDeltaNetConfig linear{config.hidden_size, config.linear_key_head_dim, config.linear_num_key_heads,
+                  config.linear_value_head_dim, config.linear_num_value_heads, config.linear_conv_kernel_dim,
+                  config.rms_norm_eps, config.round_bf16_activations, config.rms_norm_lowering};
+              linear.projection_precision = config.projection_precision;
+              return linear;
+          }()),
           feed_forward([&] {
               modules::GatedFeedForwardConfig ffn;
               ffn.hidden_size = config.hidden_size;
               ffn.intermediate_size = config.intermediate_size;
               ffn.activation = modules::GatedFeedForwardActivation::Silu;
+              ffn.projection_precision = config.projection_precision;
               ffn.round_projections = ffn.round_activation = config.round_bf16_activations;
               ffn.round_product = ffn.round_output = config.round_bf16_activations;
               return ffn;
@@ -238,7 +243,7 @@ std::shared_ptr<Qwen35Weights> load_qwen35_weights(
     weights->final_norm = binding::norm_weight_from_source(*weights->store, source, root + ".norm", c.hidden_size);
     if (c.tie_word_embeddings) {
         weights->lm_head = {weights->token_embedding, std::nullopt};
-    } else {
+    } else if (!c.lm_head_prefix.empty()) {
         weights->lm_head = binding::linear_from_source(
             *weights->store,
             source,
@@ -326,7 +331,7 @@ public:
         const core::TensorValue & positions, const FullAttentionWeights & weights,
         const Qwen35DecoderConfig & config)
         : ctx_(ctx), weights_(weights), config_(config) {
-        auto q_gate = modules::LinearModule({config.hidden_size, config.heads * config.head_dim * 2, false}).build(ctx, input, weights.q_proj);
+        auto q_gate = modules::LinearModule({config.hidden_size, config.heads * config.head_dim * 2, false, config.projection_precision}).build(ctx, input, weights.q_proj);
         q_gate = round_activation(ctx, q_gate, config);
         q_gate = reshape_heads(ctx, q_gate, config.heads, config.head_dim * 2);
         query = modules::SliceModule({3, 0, config.head_dim}).build(ctx, q_gate);
@@ -335,8 +340,8 @@ public:
             ctx,
             core::ensure_backend_addressable_layout(ctx, gate),
             core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], config.heads * config.head_dim}));
-        key = modules::LinearModule({config.hidden_size, config.kv_heads * config.head_dim, false}).build(ctx, input, weights.k_proj);
-        value = modules::LinearModule({config.hidden_size, config.kv_heads * config.head_dim, false}).build(ctx, input, weights.v_proj);
+        key = modules::LinearModule({config.hidden_size, config.kv_heads * config.head_dim, false, config.projection_precision}).build(ctx, input, weights.k_proj);
+        value = modules::LinearModule({config.hidden_size, config.kv_heads * config.head_dim, false, config.projection_precision}).build(ctx, input, weights.v_proj);
         key = round_activation(ctx, key, config);
         value = round_activation(ctx, value, config);
         key = reshape_heads(ctx, key, config.kv_heads, config.head_dim);
@@ -377,7 +382,7 @@ public:
         context = modules::MulModule{}.build(ctx, context, gate);
         context = round_activation(ctx, context, config);
         return round_activation(ctx,
-            modules::LinearModule({config.heads * config.head_dim, config.hidden_size, false}).build(ctx, context, weights.o_proj), config);
+            modules::LinearModule({config.heads * config.head_dim, config.hidden_size, false, config.projection_precision}).build(ctx, context, weights.o_proj), config);
     }
 
     core::TensorValue query, key, value;
@@ -703,7 +708,7 @@ private:
         auto x = core::make_tensor(input_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config_.hidden_size}));
         input_ = x.tensor;
         ggml_set_input(input_);
-        x = modules::LinearModule({config_.hidden_size, config_.vocab_size, false}).build(ctx, x, weights_->lm_head);
+        x = modules::LinearModule({config_.hidden_size, config_.vocab_size, false, config_.projection_precision}).build(ctx, x, weights_->lm_head);
         output_ = core::ensure_backend_addressable_layout(ctx, x).tensor;
         ggml_set_output(output_);
         mem_.graph = ggml_new_graph_custom(mem_.ctx.get(), 4096, false);
@@ -1082,6 +1087,9 @@ public:
     }
 
     std::vector<float> lm_head(const std::vector<float> & hidden) {
+        if (!config_.tie_word_embeddings && config_.lm_head_prefix.empty()) {
+            throw std::runtime_error("Qwen3.5 decoder has no language-model output projection");
+        }
         return lm_head_.run(hidden);
     }
 

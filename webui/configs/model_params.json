@@ -57,6 +57,11 @@
     {"name": "word_boundary_threshold", "type": "number", "label": "Word boundary threshold", "default": 0.5, "minimum": 0, "maximum": 1, "step": 0.01},
     {"name": "word_durations_file", "type": "text", "label": "Word durations JSON path", "info": "Optional server-side file containing word durations in seconds."}
   ],
+  "libra_tts": [
+    {"name": "language", "type": "choice", "label": "Language", "default": "auto", "choices": ["auto", "en", "zh", "ja", "ko", "de", "fr", "es", "it", "pt", "ru", "ar", "hi", "pa", "bn", "ur", "id"]},
+    {"name": "style", "type": "choice", "label": "Style", "choices": ["", "warm", "cheerful", "excited", "sad", "frightened", "calm", "serious", "wry", "tender", "whispering", "dramatic", "documentary"]},
+    {"name": "pace", "type": "choice", "label": "Pace", "info": "Select a speaking style before setting a pace.", "choices": ["", "slow", "fast"]}
+  ],
   "m5_tts": [
     {"name": "temperature", "type": "number", "label": "Temperature", "info": "Audio-token sampling temperature.", "default": 0.9, "minimum": 0, "step": 0.1},
     {"name": "top_k", "type": "number", "label": "Top k", "info": "Top-k audio-token sampling cutoff.", "default": 10, "minimum": 1, "step": 1},
@@ -168,6 +173,13 @@
     {"name":"expert_cache_size","type":"number","label":"GPU expert slots per layer","info":"Resident expert slots per routed layer with disk_experts. Must cover the model's experts per token and cannot exceed its expert count.","scope":"session","session_option":"nemotron_transcribe.expert_cache_size","default":8,"minimum":1,"step":1},
     {"name":"disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers for staging GGUF expert ranges when disk_experts is true and pin_experts is false. Parallel reads require OpenMP or Apple dispatch.","scope":"session","session_option":"nemotron_transcribe.disk_expert_read_threads","default":4,"minimum":1,"maximum":64,"step":1},
     {"name":"flash_attention","type":"bool","label":"Flash attention","info":"Use flash attention in the speech and speaker encoders.","scope":"session","session_option":"nemotron_transcribe.flash_attention","default":true}
+  ],
+  "qwen_audio_jev": [
+    {"name":"question","type":"text","label":"Question","lines":2,"default":"Is anyone speaking in this audio?"},
+    {"name":"decision_type","type":"choice","label":"Decision type","choices":["noul","choice","score"],"default":"noul"},
+    {"name":"criteria","type":"text","label":"Criteria JSON","lines":3,"info":"Choice/Score: ordered JSON array of labels. Noul: optional object with true and false descriptions."},
+    {"name":"pad_final_chunk","type":"bool","label":"Pad final streaming window","default":true,"info":"Zero-pad a final partial 160 ms window while preserving the original end timestamp."},
+    {"name":"context_size","scope":"session","session_option":"qwen_audio_jev.context_size","type":"number","label":"Context tokens","default":2048,"minimum":256,"maximum":8192,"step":256}
   ],
   "lfm_d1_omni": [
     {"name":"questions","type":"text","label":"Questions JSON","info":"JSON object mapping question names to typed questions, in input order.","lines":4,"default":"{\n  \"speech\": {\n    \"type\": \"noul\",\n    \"instructions\": \"Does someone speak in this recording?\"\n  },\n  \"sound\": {\n    \"type\": \"choice\",\n    \"instructions\": \"What is the main sound?\",\n    \"criteria\": {\n      \"speech\": \"A person speaking\",\n      \"music\": \"Music playing\",\n      \"noise\": \"Background noise\"\n    }\n  }\n}"},

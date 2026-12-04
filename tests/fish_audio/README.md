@@ -61,6 +61,47 @@ is missing or malformed. Identical codes with different WAVs point at the
 codec decode rather than the AR model. Compare runs on the same backend: CPU
 and CUDA results are not expected to match.
 
+## Native batching test
+
+`fish_audio_batch_test` (built with `ENGINE_BUILD_MODEL_TESTS=ON`) drives an
+offline voice-cloning session with four public-domain requests of different
+lengths and seeds. It checks that `run_batch` of one request equals `run`; for
+batches of 2, 3 (run as 4 with an idle lane) and 4, that every result is finite
+audio at a plausible speaking rate and level, that the same batch again gives
+the same audio, that `run_batch` is faster than `run` of each request in turn,
+and that device memory in use stays within 512 MiB per lane over the single
+runs; and, in the batch of 4, that the shortest request is reported first and
+the longest last. It prints the wall time, RTF, speed-up and memory per batch
+size. Set `AUDIOCPP_FISH_AUDIO_TEST_MODEL` to the GGUF to register it with
+CTest, or run it directly:
+
+```sh
+build/release/bin/fish_audio_batch_test \
+  --model models/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf \
+  --voice-ref assets/resources/b.wav \
+  --reference-text "Some call me nature. Others call me Mother Nature. I have been here for over four and a half billion years." \
+  --backend cuda
+```
+
+Batched audio is not token-identical to `run()`, so the test checks it rather
+than comparing it; check the words of batched outputs with an ASR model as well
+(the PR that added batching used Whisper large-v3-turbo).
+
+## Batch graph allocation failure test
+
+`fish_audio_batch_alloc_failure_test` (Linux CUDA builds; registered with CTest
+next to `fish_audio_batch` when `AUDIOCPP_FISH_AUDIO_TEST_MODEL` is set) checks
+that a batch graph whose construction fails part-way frees what it had already
+allocated. It is linked with `--wrap=cudaMalloc --wrap=cudaFree`: while armed,
+the k-th `cudaMalloc` fails and every allocation that succeeds is tracked until
+it is freed. For k = 1, 2, ... it calls `run_batch` until the batch graphs
+build; after each failed construction every byte allocated since arming must
+have been freed. A batch of 2 that needs a larger slow-step graph exercises
+`BatchStepGraph` (KV state, mask, graph buffer); a batch of 4 exercises
+`BatchFastGraph` (KV state, graph buffer, sampler result, embedding table).
+Afterwards `run_batch` must still return audio. Same arguments as
+`fish_audio_batch_test`, without `--backend`.
+
 ## Nsight Systems step breakdown
 
 ```sh

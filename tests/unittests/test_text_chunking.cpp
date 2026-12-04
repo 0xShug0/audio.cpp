@@ -180,6 +180,23 @@ int main() {
         }
     }
 
+    // A leading parenthetical is a tag like any other: kept whole, attached to the text after it and said once,
+    // not copied onto every chunk.
+    {
+        for (const std::string lead : {"(The letter was never sent.)", "(laughs)"}) {
+            const auto chunks = tag_aware(
+                lead + " She read it again by the window. Then she read it once more. Then she put it away.", 40);
+            size_t said = 0;
+            std::string shown;
+            for (const auto & c : chunks) {
+                said += c.find(lead) != std::string::npos;
+                shown += "[" + c + "]";
+            }
+            require(chunks.size() > 1 && said == 1 && chunks[0].rfind(lead + " She", 0) == 0,
+                    "tag_aware leading parenthetical is said once, with its sentence: " + shown);
+        }
+    }
+
     // A single oversized word without any boundary still passes through whole
     // (pre-existing behavior: no hard character-level cut).
     {

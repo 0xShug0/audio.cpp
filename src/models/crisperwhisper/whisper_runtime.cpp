@@ -19,6 +19,39 @@
 
 namespace engine::models::crisperwhisper {
 
+bool encoder_uses_flash_attention(ggml_backend_t backend, const modules::WhisperEmbeddingConfig & encoder,
+    core::AttentionPreference preference) {
+    const int64_t head_dim = encoder.n_audio_state / encoder.n_audio_head;
+    if (!core::resolve_flash_attention(backend, head_dim, preference)) {
+        return false;
+    }
+    if (preference == core::AttentionPreference::Flash || backend == nullptr) {
+        return true;
+    }
+    // Probe the op with the encoder's layout: per-head views of [frames, heads, head_dim] F32 projections.
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> probe(
+        ggml_init({8 * ggml_tensor_overhead(), nullptr, true}), ggml_free);
+    if (!probe) {
+        throw std::runtime_error("CrisperWhisper attention probe context allocation failed");
+    }
+    const auto heads = [&] {
+        auto * t = ggml_new_tensor_4d(probe.get(), GGML_TYPE_F32, head_dim, encoder.n_audio_head, encoder.n_audio_ctx, 1);
+        return ggml_permute(probe.get(), t, 0, 2, 1, 3);
+    };
+    auto * q = heads();
+    auto * k = heads();
+    auto * v = heads();
+    auto * flash = ggml_flash_attn_ext(probe.get(), q, k, v, nullptr,
+        1.0f / std::sqrt(static_cast<float>(head_dim)), 0.0f, 0.0f);
+    ggml_flash_attn_ext_set_prec(flash, GGML_PREC_F32);
+    return ggml_backend_supports_op(backend, flash);
+}
+
+modules::GeluApproximation encoder_gelu(core::BackendType backend) {
+    return backend == core::BackendType::Cpu ? modules::GeluApproximation::ApproxErf
+                                             : modules::GeluApproximation::ExactErf;
+}
+
 std::unique_ptr<CrisperWhisperWeights> load_weights(
     const CrisperWhisperAssets & assets, core::ExecutionContext & execution, assets::TensorStorageType type) {
     namespace binding = modules::binding;
@@ -152,7 +185,8 @@ struct CrisperWhisperEncoderDecoderRuntime::Graphs {
     WhisperGraph encoder, decoder;
     runtime::BoundedStaticKVDecodeCursor cursor;
 
-    Graphs(const CrisperWhisperAssets & a, const CrisperWhisperWeights & w, core::ExecutionContext & execution)
+    Graphs(const CrisperWhisperAssets & a, const CrisperWhisperWeights & w, core::ExecutionContext & execution,
+        core::AttentionPreference encoder_attention)
         : execution(execution), encoder(execution), decoder(execution) {
         state.reset(ggml_init({4 * 1024 * 1024, nullptr, true}));
         if (!state) {
@@ -184,7 +218,11 @@ struct CrisperWhisperEncoderDecoderRuntime::Graphs {
         ctx.ggml = encoder.context.get();
         ctx.module_instance_name = "crisperwhisper.encoder";
         ggml_set_input(features.tensor);
-        auto encoded = modules::WhisperEmbeddingModule(a.encoder).build(ctx, features, w.encoder);
+        auto encoder_config = a.encoder;
+        encoder_config.use_flash_attention =
+            encoder_uses_flash_attention(execution.backend(), a.encoder, encoder_attention);
+        encoder_config.gelu = encoder_gelu(execution.backend_type());
+        auto encoded = modules::WhisperEmbeddingModule(encoder_config).build(ctx, features, w.encoder);
         modules::AttentionConfig cross_config{d, h, true};
         cross_config.use_packed_kv = true;
         for (size_t i = 0; i < w.decoder.size(); ++i) {
@@ -244,8 +282,9 @@ struct CrisperWhisperEncoderDecoderRuntime::Graphs {
 };
 
 CrisperWhisperEncoderDecoderRuntime::CrisperWhisperEncoderDecoderRuntime(
-    const CrisperWhisperAssets & assets, const CrisperWhisperWeights & weights, core::ExecutionContext & execution)
-    : assets_(assets), weights_(weights), execution_(execution),
+    const CrisperWhisperAssets & assets, const CrisperWhisperWeights & weights, core::ExecutionContext & execution,
+    core::AttentionPreference encoder_attention)
+    : assets_(assets), weights_(weights), execution_(execution), encoder_attention_(encoder_attention),
       frontend_({16000, 400, 160, assets.encoder.n_mels, audio::STFTFamily::Kokoro}) {}
 
 CrisperWhisperEncoderDecoderRuntime::~CrisperWhisperEncoderDecoderRuntime() = default;
@@ -261,7 +300,7 @@ CrisperWhisperDecodeResult CrisperWhisperEncoderDecoderRuntime::transcribe(
         throw std::runtime_error("CrisperWhisper invalid decoder prompt or token limit");
     }
     if (!graphs_) {
-        graphs_ = std::make_unique<Graphs>(assets_, weights_, execution_);
+        graphs_ = std::make_unique<Graphs>(assets_, weights_, execution_, encoder_attention_);
     }
     auto & g = *graphs_;
     std::vector<float> padded = samples;

@@ -58,6 +58,35 @@ only new PCM audio, not a growing prefix. See the [server API](../../app/server/
 for the streaming response format. The complete text is supplied up front;
 this is output streaming, not incremental text input.
 
+## Native Batching
+
+Offline Fish Audio sessions implement native batching
+(`IBatchedOfflineVoiceTaskSession::run_batch`), so the server's
+[`/v1/tasks/batch`](../../app/server/api.md#post-v1tasksbatch) generates up to
+four requests together: each slow-AR step and each fast-AR codebook step runs
+once for all of them, which reads the weights once instead of once per
+request. The model must be configured with `mode=offline`.
+
+- Batches run at 2 or 4 sequences (CUDA graphs are captured per shape); three
+  requests run as a batch of 4 with one idle lane, and more than four are split
+  into batches of up to four, longest text first. A lone request takes the
+  single-request path, so `run_batch` of one request equals `run`.
+- Each request keeps its own prompt (prefilled into its own KV lane), seed,
+  sampling options and repetition window. A request ends at `im_end` or its
+  `max_new_tokens`; its audio is decoded and reported at once, by request
+  index, while the others go on.
+- Requests above `text_chunk_size` are split as in `run()`; chunk *k* of
+  every request in a batch is generated together.
+- Batched sequences are not token-identical to `run()`: the batched slow step
+  rounds attention differently, as any change of attention shape does. A batch
+  gives the same audio for the same requests, seeds and batch composition; the
+  attention length is the batch's longest prompt plus its `max_new_tokens`.
+- Batching needs the device fast-AR sampler (CUDA or HIP) and `top_k` up to
+  256. Other backends, and requests outside that, run one after another.
+- Each extra sequence adds its own slow-AR KV cache (36 layers x K/V x attention
+  rows x 8 heads x 128, F16 on CUDA): about 220 MiB at 1,500 rows. The weights
+  are shared.
+
 ## Model
 
 | Field | Value |

@@ -30,6 +30,7 @@ struct Qwen35DecoderConfig {
     float rope_theta = 10000000.0F;
     float partial_rotary_factor = 0.25F;
     std::string weight_prefix = "backbone_llm.model.language_model";
+    // With untied embeddings, empty omits the output projection for hidden-state consumers.
     std::string lm_head_prefix = "backbone_llm.lm_head";
     bool tie_word_embeddings = false;
     bool round_bf16_activations = false;
@@ -37,6 +38,7 @@ struct Qwen35DecoderConfig {
     // Allocate cached-decode state on first use instead of construction.
     bool lazy_decode_cache = false;
     RMSNormLowering rms_norm_lowering = RMSNormLowering::Default;
+    ggml_prec projection_precision = GGML_PREC_DEFAULT;
 };
 
 struct Qwen35DecoderForwardResult {

@@ -1,4 +1,5 @@
 #include "config.h"
+#include "cors.h"
 #include "http.h"
 #include "omp_threads.h"
 #include "runtime.h"
@@ -184,8 +185,8 @@ void print_help() {
         << "  --voice-dir <directory>          override the shared reference voice library directory\n"
         << "  --frontend-listener <name>       opt-in frontend transport listener, e.g. https or websocket\n"
         << "  --frontend-option key=value      listener-specific option; may be repeated\n"
-        << "  --cors-origins \"*\"              experimental; disabled by default. Allows browser\n"
-        << "                                   requests from any origin for trusted local demos only\n"
+        << "  --cors-origins <origins>         experimental; disabled by default. Use \"*\" or a\n"
+        << "                                   comma-separated list of http(s)://host[:port] origins\n"
         << "  --load-progress 0|1              with --log/--log-file, emit model-load progress keys\n"
         << "                                   (runtime.load.phase, <store>.weights.upload_progress,\n"
         << "                                   server.load.progress); default 0 (no new log lines)\n"
@@ -385,9 +386,7 @@ int main(int argc, char ** argv) {
         if (config.frontend_listener.empty() && !config.frontend_options.empty()) {
             throw std::runtime_error("--frontend-option requires --frontend-listener");
         }
-        if (!(config.cors_origins == "*" || config.cors_origins == "")) {
-            throw std::runtime_error("--cors-origins must be '*' (allow all origins) or '' (disabled)");
-        }
+        (void) minitts::server::CorsOriginPolicy::parse(config.cors_origins);
         if (config.threads <= 0) {
             throw std::runtime_error("--threads must be positive");
         }

@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "family": "qwen_audio_jev",
+  "display_name": "Qwen-Audio-Jev Tiny",
+  "description": "Question-conditioned audio decisions using the Qwen-Audio-3.1-Jev-Tiny encoder, Qwen3.5 backbone and Choice, Noul and Score heads.",
+  "category": "speech_analysis",
+  "status": "supported",
+  "tasks": [
+    "classify"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "multilingual"
+  ],
+  "capabilities": {
+    "classify": [
+      "scores"
+    ]
+  },
+  "dependencies": [],
+  "options": {
+    "request": [
+      {
+        "name": "question",
+        "type": "string",
+        "required": false,
+        "description": "Question about the supplied audio; text_input/CLI --text is also accepted."
+      },
+      {
+        "name": "decision_type",
+        "type": "enum",
+        "values": [
+          "choice",
+          "noul",
+          "score"
+        ],
+        "default": "noul",
+        "description": "Decision head to evaluate.",
+        "required": false
+      },
+      {
+        "name": "criteria",
+        "type": "string",
+        "description": "Choice: ordered JSON array or object mapping labels to descriptions/null. Score: ordered level array. Noul: [0,1] or true/false descriptions.",
+        "required": false
+      },
+      {
+        "name": "pad_final_chunk",
+        "type": "bool",
+        "required": false,
+        "default": false,
+        "description": "Zero-pad a final partial 160 ms streaming chunk; otherwise reject it."
+      },
+      {
+        "name": "question_id",
+        "type": "string",
+        "required": false,
+        "default": "q1",
+        "description": "Question identifier used in the model prompt and returned answers."
+      },
+      {
+        "name": "audio_roles",
+        "type": "string",
+        "required": false,
+        "description": "JSON array of input, reference or comparison roles, one per recording in attachment order."
+      },
+      {
+        "name": "score_values",
+        "type": "string",
+        "required": false,
+        "description": "Optional JSON array of strictly increasing numerical values for Score levels; adds mapped_score without changing the prompt."
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "values": [
+          "native",
+          "f32",
+          "f16",
+          "bf16",
+          "q8_0"
+        ],
+        "default": "native",
+        "description": "Weight storage override; native retains packaged precision.",
+        "required": false
+      },
+      {
+        "name": "context_size",
+        "type": "int",
+        "required": false,
+        "default": 2048,
+        "min": 256,
+        "max": 8192,
+        "description": "Maximum combined question and audio-token context; also sizes the streaming decoder cache."
+      }
+    ],
+    "load": []
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "packages": [
+    {
+      "id": "qwen_audio_jev_tiny_gguf_bf16",
+      "display_name": "Qwen-Audio-Jev Tiny GGUF BF16",
+      "format": "gguf",
+      "precision": "bf16",
+      "default": false,
+      "target_directory": "Qwen-Audio-Jev-GGUF",
+      "files": [
+        "qwen-audio-3.1-jev-tiny-bf16.gguf"
+      ]
+    },
+    {
+      "id": "qwen_audio_jev_tiny_gguf_q8_0",
+      "display_name": "Qwen-Audio-Jev Tiny GGUF Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": true,
+      "target_directory": "Qwen-Audio-Jev-GGUF",
+      "files": [
+        "qwen-audio-3.1-jev-tiny-q8_0.gguf"
+      ]
+    },
+    {
+      "id": "qwen_audio_jev_tiny_gguf_f16",
+      "display_name": "Qwen-Audio-Jev Tiny GGUF F16",
+      "format": "gguf",
+      "precision": "f16",
+      "default": false,
+      "target_directory": "Qwen-Audio-Jev-GGUF",
+      "files": [
+        "qwen-audio-3.1-jev-tiny-f16.gguf"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "vocab": "model:vocab.json",
+        "merges": "model:merges.txt",
+        "tokenizer": "model:tokenizer.json",
+        "tokenizer_config": "model:tokenizer_config.json",
+        "license": "model:LICENSE",
+        "notices": "model:THIRD_PARTY_NOTICES.md",
+        "code_license": "model:LICENSE_CODE.txt",
+        "encoder_license": "model:LICENSE_MEGATRON.txt"
+      },
+      "tensors": {
+        "weights": "weights:"
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "config": "model:config.json",
+        "vocab": "model:vocab.json",
+        "merges": "model:merges.txt",
+        "tokenizer": "model:tokenizer.json",
+        "tokenizer_config": "model:tokenizer_config.json",
+        "license": "model:LICENSE",
+        "notices": "model:THIRD_PARTY_NOTICES.md",
+        "code_license": "model:LICENSE_CODE.txt",
+        "encoder_license": "model:LICENSE_MEGATRON.txt"
+      },
+      "tensors": {
+        "weights": "model:model.safetensors.index.json"
+      }
+    }
+  ],
+  "ui": {
+    "tags": [
+      "Classify",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/qwen_audio_jev.md"
+    ],
+    "recommended_package": "qwen_audio_jev_tiny_gguf_q8_0"
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/Qwen-Audio-Jev-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  }
+}

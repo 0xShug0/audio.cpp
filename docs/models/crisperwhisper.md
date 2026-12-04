@@ -115,11 +115,16 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `audio_chunk_duration_sec` | `30` | Encoder window length, at most 30 seconds. |
 | `audio_chunk_overlap_sec` | `4` | Overlap between windows; must be less than window length. |
 
+On the CPU backend the encoder GELUs use the vectorized approximate erf
+(`ggml_gelu_erf_approx`) instead of the scalar `erff` loop; other backends,
+which have no kernel for it, keep exact erf.
+
 ## Session Options (use with `--session-option`)
 
 | Option | Default | Meaning |
 |---|---|---|
 | `crisperwhisper.weight_type` | `native` | Matmul weight storage override. |
+| `crisperwhisper.attention` | `auto` | Encoder self-attention: `flash` runs it through `ggml_flash_attn_ext`, so the `[heads, 1500, 1500]` score matrix is never stored; `eager` keeps explicit matmul + softmax; `auto` takes `flash` where the backend supports it (not on Volta/Turing CUDA, see the shared attention policy). Rounding differs between the two, so a word can occasionally change. |
 
 ## Conversion
 
