@@ -324,6 +324,42 @@ static void ggml_compute_forward_dup_to_q(
     }
 }
 
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_NEON)
+static void ggml_copy_transposed_f32(
+        const float * src, float * dst, int64_t width, int64_t height, size_t stride) {
+    const int64_t full_width = width - width % 4;
+    const int64_t full_height = height - height % 4;
+    // Tile the time/channel transpose used by the audio graphs. Each load and
+    // store stays contiguous, including when the input is a padded view.
+    for (int64_t block = 0; block < full_width; block += 32) {
+        const int64_t end = std::min(block + 32, full_width);
+        for (int64_t y = 0; y < full_height; y += 4) {
+            for (int64_t x = block; x < end; x += 4) {
+                const auto * s = src + x * stride + y;
+                const auto a = vld1q_f32(s);
+                const auto b = vld1q_f32(s + stride);
+                const auto c = vld1q_f32(s + 2 * stride);
+                const auto d = vld1q_f32(s + 3 * stride);
+                const auto ab0 = vzip1q_f32(a, b);
+                const auto ab1 = vzip2q_f32(a, b);
+                const auto cd0 = vzip1q_f32(c, d);
+                const auto cd1 = vzip2q_f32(c, d);
+                auto * out = dst + y * width + x;
+                vst1q_f32(out, vcombine_f32(vget_low_f32(ab0), vget_low_f32(cd0)));
+                vst1q_f32(out + width, vcombine_f32(vget_high_f32(ab0), vget_high_f32(cd0)));
+                vst1q_f32(out + 2 * width, vcombine_f32(vget_low_f32(ab1), vget_low_f32(cd1)));
+                vst1q_f32(out + 3 * width, vcombine_f32(vget_high_f32(ab1), vget_high_f32(cd1)));
+            }
+        }
+    }
+    for (int64_t y = 0; y < height; ++y) {
+        for (int64_t x = y < full_height ? full_width : 0; x < width; ++x) {
+            dst[y * width + x] = src[x * stride + y];
+        }
+    }
+}
+#endif
+
 // A simplified version of ggml_compute_forward_dup that doesn't do float upcasting, and just plain old memcpy.
 static void ggml_compute_forward_dup_bytes(
         const ggml_compute_params * params,
@@ -372,6 +408,31 @@ static void ggml_compute_forward_dup_bytes(
     }
 
     if (ggml_is_contiguous(dst)) {
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_NEON)
+        if (nth == 1 && src0->type == GGML_TYPE_F32 && nb00 != sizeof(float) &&
+            src0->data != dst->data) {
+            auto * out = static_cast<float *>(dst->data);
+            const size_t x_stride = nb00 / sizeof(float);
+            const size_t y_stride = nb01 / sizeof(float);
+            for (int64_t i03 = 0; i03 < ne03; ++i03) {
+                for (int64_t i02 = 0; i02 < ne02; ++i02) {
+                    const auto * in = reinterpret_cast<const float *>(
+                        static_cast<const char *>(src0->data) + i03 * nb03 + i02 * nb02);
+                    if (y_stride == 1 && ne00 >= 4 && ne01 >= 4) {
+                        ggml_copy_transposed_f32(in, out, ne00, ne01, x_stride);
+                    } else {
+                        for (int64_t y = 0; y < ne01; ++y) {
+                            for (int64_t x = 0; x < ne00; ++x) {
+                                out[y * ne00 + x] = in[y * y_stride + x * x_stride];
+                            }
+                        }
+                    }
+                    out += ne00 * ne01;
+                }
+            }
+            return;
+        }
+#endif
         size_t id = 0;
         char * dst_ptr = (char *) dst->data;
         const size_t rs = ne00 * type_size;
