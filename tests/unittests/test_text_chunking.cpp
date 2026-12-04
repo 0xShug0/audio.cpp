@@ -95,6 +95,13 @@ int main() {
         require(chunks[1] == "How are you today?", "second latin chunk verbatim");
     }
 
+    // A sentence that ends exactly at the budget ends the chunk; it used to be cut back to its last clause break.
+    for (const auto mode : {engine::text::TextChunkMode::Default, engine::text::TextChunkMode::TagAware}) {
+        const auto chunks = engine::text::split_text_chunks("One two, three four. Five six.", 20, mode);
+        require(chunks == std::vector<std::string>{"One two, three four.", "Five six."},
+                "a sentence at the budget is one chunk: " + (chunks.empty() ? std::string() : chunks[0]));
+    }
+
     // A CJK run without punctuation has no word boundary. It is cut into equal
     // pieces that fit the budget instead of coming back as one over-budget
     // chunk; a Latin word longer than the budget still stays whole.

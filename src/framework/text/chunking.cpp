@@ -344,13 +344,16 @@ std::vector<std::string> pack_word_ranges(
 
         size_t chunk_end = hard_end;
         if (hard_end < words.size() && hard_end > word_start + 1) {
+            bool at_sentence = false;
             for (size_t i = hard_end; i > word_start + 1; --i) {
                 if (words[i - 1].sentence_break) {
                     chunk_end = i;
+                    at_sentence = true;
                     break;
                 }
             }
-            if (chunk_end == hard_end) {
+            // A sentence that ends right at the budget is a whole chunk, not cut back to its last clause break.
+            if (!at_sentence) {
                 for (size_t i = hard_end; i > word_start + 1; --i) {
                     if (words[i - 1].clause_break) {
                         chunk_end = i;
