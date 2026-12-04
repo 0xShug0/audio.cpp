@@ -85,7 +85,7 @@
     "download": {
       "kind": "huggingface_snapshot",
       "repo": "audio-cpp/Audio-Decision",
-      "revision": "590a6f6a8291d3a6ee37fb05002cf2468c4f6421",
+      "revision": "main",
       "gated": false
     }
   },
@@ -98,8 +98,7 @@
       "default": true,
       "target_directory": "d1-Omni-2B-GGUF",
       "files": [
-        "d1-omni/d1-Omni-2B-Q8_0.gguf",
-        "d1-omni/mmproj-d1-Omni-2B-Q8_0.gguf"
+        "d1-omni/d1-omni-2b-q8_0.gguf"
       ],
       "strip_prefix": "d1-omni"
     },
@@ -111,8 +110,7 @@
       "default": false,
       "target_directory": "d1-Omni-2B-GGUF",
       "files": [
-        "d1-omni/d1-Omni-2B-F16.gguf",
-        "d1-omni/mmproj-d1-Omni-2B-F16.gguf"
+        "d1-omni/d1-omni-2b-f16.gguf"
       ],
       "strip_prefix": "d1-omni"
     },
@@ -124,8 +122,7 @@
       "default": false,
       "target_directory": "d1-Omni-2B-GGUF",
       "files": [
-        "d1-omni/d1-Omni-2B-BF16.gguf",
-        "d1-omni/mmproj-d1-Omni-2B-BF16.gguf"
+        "d1-omni/d1-omni-2b-bf16.gguf"
       ],
       "strip_prefix": "d1-omni"
     }
@@ -148,10 +145,20 @@
         "weights": "$gguf"
       },
       "files": {
-        "model": "weights:"
+        "config": "model:config.json",
+        "tokenizer": "model:tokenizer.json",
+        "calibration": "model:calibration.json",
+        "license": "model:LICENSE"
       },
       "tensors": {
-        "model": "weights:"
+        "model": {
+          "prefix": "backbone",
+          "source": "weights:"
+        },
+        "audio_encoder": {
+          "prefix": "audio_encoder",
+          "source": "weights:"
+        }
       }
     }
   ]
