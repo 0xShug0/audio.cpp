@@ -1,17 +1,21 @@
 # audio.cpp — Build and publish Docker images
 #
 # Produces multi-arch (amd64, arm64) images on ghcr.io:
-#   full-cpu                     (latest, mutable)
-#   full-cpu-YYYYMMDD-HHHHHHH    (pinned to date + short SHA, immutable)
-#   full-cuda12                  (latest, mutable)
-#   full-cuda12-YYYYMMDD-HHHHHHH (pinned to date + short SHA, immutable)
-#   full-cuda13                  (latest, mutable)
-#   full-cuda13-YYYYMMDD-HHHHHHH (pinned to date + short SHA, immutable)
-#   full-vulkan                  (latest, mutable)
-#   full-vulkan-YYYYMMDD-HHHHHHH (pinned to date + short SHA, immutable)
+#   full-cpu                                (latest, mutable; daily/branch builds)
+#   full-cpu-YYYYMMDD-HHHHHHH               (pinned to date + short SHA, immutable)
+#   <version>-full-cpu                      (pinned to release version, e.g. 0.9.7-full-cpu)
+#   full-cuda12                             (latest, mutable; daily/branch builds)
+#   full-cuda12-YYYYMMDD-HHHHHHH            (pinned to date + short SHA, immutable)
+#   <version>-full-cuda12                   (pinned to release version, e.g. 0.9.7-full-cuda12)
+#   full-cuda13                             (latest, mutable; daily/branch builds)
+#   full-cuda13-YYYYMMDD-HHHHHHH            (pinned to date + short SHA, immutable)
+#   <version>-full-cuda13                   (pinned to release version, e.g. 0.9.7-full-cuda13)
+#   full-vulkan                             (latest, mutable; daily/branch builds)
+#   full-vulkan-YYYYMMDD-HHHHHHH            (pinned to date + short SHA, immutable)
+#   <version>-full-vulkan                   (pinned to release version, e.g. 0.9.7-full-vulkan)
 #   full-rockchip-2.3.2                     (latest, mutable; the suffix is the
 #   full-rockchip-2.3.2-YYYYMMDD-HHHHHHH    pinned librknnrt version — engines
-#                                           are converted per SDK release, so
+#   <version>-full-rockchip-2.3.2           are converted per SDK release, so
 #                                           the runtime version is part of the
 #                                           image's identity; arm64 only)
 
@@ -21,6 +25,11 @@ on:
   # Runs daily at 03:21 UTC
   schedule:
     - cron: '21 3 * * *'
+  # Runs on semver release tags (same trigger as release.yml) to publish
+  # version-pinned tags such as 0.9.7-full-cuda12
+  push:
+    tags:
+      - 'v*'
   # or when triggered manually
   workflow_dispatch:
     inputs:
@@ -29,7 +38,7 @@ on:
         type: boolean
         default: true
       version:
-        description: 'audio.cpp version string embedded in the binaries'
+        description: 'audio.cpp version string embedded in the binaries (semver also publishes <version>-full-<variant> tags)'
         type: string
         default: dev
 
@@ -61,7 +70,10 @@ jobs:
           SHORT_SHA=$(git rev-parse --short=7 HEAD)
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.force_build }}" == 'true' ]]; then
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            echo "Release tag push (${GITHUB_REF_NAME}) — building"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.force_build }}" == 'true' ]]; then
             echo "Manual trigger (force_build=true) — building"
             echo "skip=false" >> "$GITHUB_OUTPUT"
           else
@@ -89,10 +101,12 @@ jobs:
     if: ${{ needs.check-commits.outputs.skip_build != 'true' }}
     runs-on: ubuntu-24.04
     outputs:
-      build_date: ${{ steps.date.outputs.date }}
-      date_tag:   ${{ steps.date.outputs.tag }}
-      app_version: ${{ steps.version.outputs.version }}
-      image_repo: ${{ steps.image_repo.outputs.image_repo }}
+      build_date:      ${{ steps.date.outputs.date }}
+      date_tag:        ${{ steps.date.outputs.tag }}
+      app_version:     ${{ steps.version.outputs.version }}
+      release_version: ${{ steps.version.outputs.release_version }}
+      publish_mutable: ${{ steps.version.outputs.publish_mutable }}
+      image_repo:      ${{ steps.image_repo.outputs.image_repo }}
     steps:
       - name: Get build date
         id: date
@@ -102,13 +116,44 @@ jobs:
 
       - name: Resolve app version
         id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
-          VERSION="${{ github.event.inputs.version }}"
+          if [[ "$REF_TYPE" == "tag" && ( "$EVENT_NAME" == "push" || -z "$INPUT_VERSION" || "$INPUT_VERSION" == "dev" ) ]]; then
+            VERSION="$REF_NAME"
+          else
+            VERSION="$INPUT_VERSION"
+          fi
           if [[ -z "$VERSION" ]]; then
             VERSION="dev"
           fi
-          VERSION="${VERSION#v}"
+          if [[ "$VERSION" =~ ^v[0-9] ]]; then
+            VERSION="${VERSION#v}"
+          fi
+
+          # Publish <version>-full-<variant> tags only when the version is a
+          # semver release string (e.g. 0.9.7, 1.2.0-rc1, 0.9.2-drama3-base-small).
+          RELEASE_VERSION=""
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            RELEASE_VERSION="$VERSION"
+          elif [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then
+            echo "::notice::Tag '${REF_NAME}' is not a semver release tag; skipping <version>-full-* Docker tag."
+          fi
+
+          # Never move the mutable full-<variant> tags when building from a git tag
+          # (e.g. a release tag push or a manual backfill on an older tag).
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            PUBLISH_MUTABLE="false"
+          else
+            PUBLISH_MUTABLE="true"
+          fi
+
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "release_version=${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "publish_mutable=${PUBLISH_MUTABLE}" >> "$GITHUB_OUTPUT"
 
       - name: Determine lowercase image repository
         id: image_repo
@@ -288,6 +333,10 @@ jobs:
 
       - name: Create manifest
         shell: bash
+        env:
+          APP_VERSION: ${{ needs.metadata.outputs.app_version }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.release_version }}
+          PUBLISH_MUTABLE: ${{ needs.metadata.outputs.publish_mutable }}
         run: |
           set -euo pipefail
 
@@ -296,6 +345,9 @@ jobs:
           short_sha="${{ needs.check-commits.outputs.short_sha }}"
           tag="${{ matrix.tag }}"
           build_date="${{ needs.metadata.outputs.build_date }}"
+          app_version="${APP_VERSION}"
+          release_version="${RELEASE_VERSION}"
+          publish_mutable="${PUBLISH_MUTABLE}"
           image_url="${{ github.server_url }}/${{ github.repository }}"
 
           mutable="full-${tag}"
@@ -323,21 +375,30 @@ jobs:
           annotations=(
             --annotation "index:org.opencontainers.image.created=${build_date}"
             --annotation "index:org.opencontainers.image.revision=${{ github.sha }}"
+            --annotation "index:org.opencontainers.image.version=${app_version}"
             --annotation "index:org.opencontainers.image.url=${image_url}"
             --annotation "index:org.opencontainers.image.source=${image_url}"
           )
 
-          echo "  → ${mutable}"
-          docker buildx imagetools create "${annotations[@]}" --tag "${repo}:${mutable}" "${refs[@]}"
+          if [[ "$publish_mutable" == "true" ]]; then
+            echo "  → ${mutable}"
+            docker buildx imagetools create "${annotations[@]}" --tag "${repo}:${mutable}" "${refs[@]}"
+          fi
 
           echo "  → ${immutable}"
           docker buildx imagetools create "${annotations[@]}" --tag "${repo}:${immutable}" "${refs[@]}"
+
+          if [[ -n "$release_version" ]]; then
+            versioned="${release_version}-full-${tag}"
+            echo "  → ${versioned}"
+            docker buildx imagetools create "${annotations[@]}" --tag "${repo}:${versioned}" "${refs[@]}"
+          fi
 
   # ── Update last-docker-build tag ────────────────────────────────────────────
   update-tag:
     name: Update build tag
     needs: [check-commits, merge]
-    if: ${{ needs.check-commits.outputs.skip_build != 'true' && needs.merge.result == 'success' }}
+    if: ${{ needs.check-commits.outputs.skip_build != 'true' && needs.merge.result == 'success' && github.ref_type != 'tag' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
