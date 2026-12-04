@@ -39,20 +39,20 @@ struct LfmD1OmniDecisionSpec {
 
 struct LfmD1OmniAssets {
     assets::ResourceBundle resources;
-    std::shared_ptr<const assets::TensorSource> model, mmproj;
+    std::shared_ptr<const assets::TensorSource> model, audio_weights;
     std::shared_ptr<const tokenizers::LlamaBpeTokenizer> tokenizer;
     LfmD1OmniBackboneSpec backbone;
     LfmD1OmniAudioSpec audio;
     LfmD1OmniDecisionSpec decision;
     int32_t audio_token_id = -1;
-    // Always populated from GGUF temperatures and pinned official estimate/multiple tables.
+    // Native packages embed calibration; legacy pairs use their pinned checkpoint contract.
     io::json::Value calibration;
 };
 
-// A main GGUF uses the exact sibling mmproj-<main filename>. A directory selects
-// d1-Omni-2B-Q8_0.gguf and mmproj-d1-Omni-2B-Q8_0.gguf, without scanning variants.
+// Native packages embed every tensor and sidecar. Legacy upstream GGUFs use the
+// exact sibling mmproj-<main filename>; no variant scanning is performed.
 std::shared_ptr<const LfmD1OmniAssets> load_lfm_d1_omni_assets(const std::filesystem::path & model_path);
-// Existing spec-package entry: model/mmproj are the matching pair.
+// Native bundles provide config/model/audio_encoder; legacy bundles provide model/mmproj.
 std::shared_ptr<const LfmD1OmniAssets> load_lfm_d1_omni_assets(assets::ResourceBundle resources);
 
 struct LfmD1OmniModelWeights {

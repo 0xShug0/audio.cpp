@@ -1,8 +1,8 @@
 # d1-Omni-2B audio decisions
 
 Family: `lfm_d1_omni`. Upstream: [LiquidAI/d1-Omni-2B](https://huggingface.co/LiquidAI/d1-Omni-2B).
-Use Liquid AI's [published GGUFs](https://huggingface.co/LiquidAI/d1-Omni-2B-GGUF);
-no audio.cpp conversion or repackaging is required.
+Self-contained audio.cpp GGUFs are packaged under
+[Audio-Decision/d1-omni](https://huggingface.co/audio-cpp/Audio-Decision/tree/main/d1-omni).
 
 This integration answers named questions about an audio recording. It reads the
 recording and questions in a full-sequence forward pass and returns calibrated
@@ -11,17 +11,17 @@ text-state inputs are not exposed by this integration.
 
 ## Download and run
 
-Keep the main GGUF and its matching `mmproj-` file together. Their precision
-suffixes must match. Q8_0, F16, and BF16 pairs are available upstream.
+Each Q8_0, F16 or BF16 package is one GGUF containing the backbone, audio encoder,
+projector, tokenizer, configuration, calibration and license. No `mmproj` file
+or external sidecar is required.
 
 ```bash
-hf download LiquidAI/d1-Omni-2B-GGUF \
-  d1-Omni-2B-Q8_0.gguf mmproj-d1-Omni-2B-Q8_0.gguf \
-  --local-dir models/d1-Omni-2B-GGUF
+hf download audio-cpp/Audio-Decision d1-omni/d1-omni-2b-q8_0.gguf \
+  --local-dir models/Audio-Decision
 
 build/debug/bin/audiocpp_cli \
   --family lfm_d1_omni --task cls --backend cuda \
-  --model models/d1-Omni-2B-GGUF/d1-Omni-2B-Q8_0.gguf \
+  --model models/Audio-Decision/d1-omni/d1-omni-2b-q8_0.gguf \
   --audio recording.wav \
   --request-option 'questions={"speech":{"type":"noul","instructions":"Does someone speak in the recording?"},"sound":{"type":"choice","instructions":"What is the main sound?","criteria":{"speech":"A person speaking","music":"Music playing","noise":"Background noise"}}}' \
   --log
@@ -30,6 +30,31 @@ build/debug/bin/audiocpp_cli \
 The result is an `audio_decisions` custom-schema output containing `answers`
 and `usage`. Answer names match the input question names. `output_tokens` is
 zero because the model reads answer slots rather than generating tokens.
+
+## Convert an upstream package
+
+The converter repackages a matching published GGUF pair without changing tensor
+bytes or precision. It removes the vision tensors unused by this audio-only
+integration and embeds the resources through `audiocpp_gguf`.
+
+Install the Python `gguf` and `numpy` packages, build `audiocpp_gguf`, and download
+`calibration.json` from `LiquidAI/d1-Omni-2B` at revision
+`81222dae8bf8bdd7f903643b5b2a8803bf2e3176`. Use the published GGUF pair from
+`LiquidAI/d1-Omni-2B-GGUF` at revision
+`36707287af55fc9ab03e34bda6a6cc82075499b1` and its license:
+
+```bash
+python tools/gguf/lfm_d1_omni_convert.py \
+  --model upstream/d1-Omni-2B-Q8_0.gguf \
+  --audio-projector upstream/mmproj-d1-Omni-2B-Q8_0.gguf \
+  --calibration upstream/calibration.json --license upstream/LICENSE \
+  --converter build/debug/bin/audiocpp_gguf \
+  --output models/Audio-Decision/d1-omni/d1-omni-2b-q8_0.gguf
+```
+
+Use the matching F16 or BF16 pair to preserve that precision. The loader also
+continues to accept the original two-file upstream format, with the matching
+`mmproj-<main filename>` beside the main GGUF.
 
 ## Model
 

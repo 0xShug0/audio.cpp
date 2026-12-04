@@ -69,7 +69,7 @@ public:
             if (assets_->tokenizer->is_special_token_id(id)) { questions_.special_tokens.push_back(assets_->tokenizer->decode({id})); }
         }
         assets_->model->release_storage();
-        assets_->mmproj->release_storage();
+        assets_->audio_weights->release_storage();
     }
 
     std::string family() const override { return kFamily; }
@@ -202,14 +202,6 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_lfm_d1_omni_loader() {
     runtime::SpecBackedVoiceModelConfig<LfmD1OmniAssets> config;
     config.family = kFamily;
     config.load_assets = [](const std::filesystem::path & path) { return load_lfm_d1_omni_assets(path); };
-    config.package_load = [](const assets::ModelPackage & package) {
-        std::vector<std::filesystem::path> main;
-        for (const auto & file : package.files) {
-            if (file.extension() == ".gguf" && file.filename().string().rfind("d1-Omni-2B-", 0) == 0) { main.push_back(file); }
-        }
-        if (main.size() != 1) { throw std::invalid_argument("d1 package must select one main GGUF"); }
-        return runtime::PackageLoadTarget{kFamily, package.root / main.front(), {}, {}};
-    };
     config.create_session = [](const runtime::TaskSpec & task, const runtime::SessionOptions & options,
         std::shared_ptr<const LfmD1OmniAssets> assets, std::shared_ptr<const model_spec::ModelContract> contract) {
         return std::make_unique<Session>(task, options, std::move(assets), std::move(contract));
