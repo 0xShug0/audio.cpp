@@ -52,6 +52,9 @@ Pull the latest images using these tags:
 - **vulkan**: `ghcr.io/0xshug0/audio.cpp:full-vulkan`
 - **cpu**: `ghcr.io/0xshug0/audio.cpp:full-cpu`
 
+Images for a specific release version are published on `v*` release tags using the
+format `<version>-full-<backend>`, e.g. `0.9.7-full-cuda12` or `0.9.7-full-cpu`.
+
 Images for a specific day/commit can be found in the
 [versions](https://github.com/0xShug0/audio.cpp/pkgs/container/audio.cpp/versions?filters%5Bversion_type%5D=tagged)
 history.
