@@ -33,6 +33,11 @@ def load_config(path: Path) -> dict[str, Any]:
 def export_config_json(config: dict[str, Any]) -> dict[str, Any]:
     model = dict(config["model"])
     inference = dict(config["inference"])
+    training = config.get("training", {})
+    target = training.get("target_instrument")
+    instruments = [target] if target else training.get("instruments", ["vocals"])
+    if len(instruments) != int(model["num_stems"]):
+        raise ValueError("training instruments must name every predicted stem in checkpoint order")
     return {
         "model_type": "mel_band_roformer",
         "sample_rate": int(model["sample_rate"]),
@@ -42,6 +47,8 @@ def export_config_json(config: dict[str, Any]) -> dict[str, Any]:
         "depth": int(model["depth"]),
         "num_bands": int(model["num_bands"]),
         "num_stems": int(model["num_stems"]),
+        "stereo": bool(model.get("stereo", True)),
+        "instruments": instruments,
         "time_transformer_depth": int(model["time_transformer_depth"]),
         "freq_transformer_depth": int(model["freq_transformer_depth"]),
         "dim_head": int(model["dim_head"]),

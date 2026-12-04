@@ -2,7 +2,7 @@
   "schema_version": 1,
   "family": "bs_roformer",
   "display_name": "BS-RoFormer",
-  "description": "Band-Split RoFormer music source-separation model that estimates vocals from explicit non-overlapping frequency bands and derives accompaniment from the input mixture.",
+  "description": "Band-Split RoFormer music source-separation model using explicit non-overlapping frequency bands. Supports checkpoint-defined stems; single-vocal packages also derive accompaniment from the input mixture.",
   "category": "audio_tools",
   "status": "supported",
   "tasks": [
@@ -94,6 +94,28 @@
         "BS-RoFormer-ep368-GGUF/bs-roformer-ep368-q8_0.gguf"
       ],
       "strip_prefix": "BS-RoFormer-ep368-GGUF"
+    },
+    {
+      "id": "bs_roformer_sw_q8_0",
+      "display_name": "BS-RoFormer-SW six-stem Q8_0 GGUF",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "BS-RoFormer-SW-GGUF",
+      "files": [
+        "BS-RoFormer-SW-GGUF/bs-roformer-sw-q8_0.gguf"
+      ],
+      "strip_prefix": "BS-RoFormer-SW-GGUF"
+    },
+    {
+      "id": "bs_roformer_sw_f32",
+      "display_name": "BS-RoFormer-SW six-stem F32 GGUF",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "BS-RoFormer-SW-GGUF",
+      "files": [
+        "BS-RoFormer-SW-GGUF/bs-roformer-sw-f32.gguf"
+      ],
+      "strip_prefix": "BS-RoFormer-SW-GGUF"
     }
   ],
   "dependencies": [],
