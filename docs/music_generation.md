@@ -15,6 +15,7 @@
 | Stable Audio | `stable_audio` | music, SFX, init-audio, inpaint | [Stable Audio](#stable-audio) |
 | TalkingHead | `talkinghead` | speech-driven portrait animation | [TalkingHead](models/talkinghead.md) |
 | YuE2 | `yue2` | lyrics/style to music, optional ABC score conditioning | [YuE2](models/yue2.md) |
+| YingMusic-Singer-Plus | `yingmusic_singer_plus` | melody audio and new lyrics with a reference singing voice | [YingMusic-Singer-Plus](models/yingmusic_singer_plus.md) |
 
 Use `--task gen` for models that generate music, sound effects, video, or audio from text and optional audio conditioning. These models are not normal TTS models: text chunking for speech TTS does not apply unless a model explicitly documents a long-output mode.
 

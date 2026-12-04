@@ -113,6 +113,34 @@ void check_condition_prefix(core::ExecutionContext & execution, const assets::Te
         for (size_t i = 0; i < expected.size(); ++i)
             test::require_close(reloaded[i], expected[i], 2e-5f, "prefix release/reprepare scalar reference");
     }
+    c.prepend_condition_token = false;
+    modules::DitConditioning condition; condition.frames = 2;
+    modules::DitRuntime projected(execution, source, config, names);
+    projected.prepare_conditioning(condition);
+    const auto projected_output = projected.predict(latent, .25f);
+    names.input = {};
+    bool rejected = false;
+    try {
+        modules::DitRuntime missing(execution, source, config, names);
+        missing.prepare_conditioning(condition);
+        (void)missing.predict(latent, .25f);
+    } catch (const std::runtime_error &) { rejected = true; }
+    require(rejected, "configured DiT input embedding requires weights");
+    c.input_embedding = modules::DitInputEmbedding::None;
+    modules::DitRuntime embedded(execution, source, config, names);
+    embedded.prepare_conditioning(condition);
+    const auto actual = embedded.predict(latent, .25f);
+    require(actual == projected_output, "pre-embedded input matches configured identity projection");
+    c.input_channels = c.output_channels = 3;
+    rejected = false;
+    try {
+        modules::DitRuntime wrong_width(execution, source, config, names);
+        wrong_width.prepare_conditioning(condition);
+        (void)wrong_width.predict(std::vector<float>(6), .25f);
+    } catch (const std::runtime_error & error) {
+        rejected = std::string(error.what()).find("DiT hidden input last dimension mismatch") != std::string::npos;
+    }
+    require(rejected, "pre-embedded input requires hidden-width tokens");
 }
 
 void check_checkpoint_rope(core::ExecutionContext & execution, const assets::TensorSource & source) {

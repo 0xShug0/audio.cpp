@@ -1564,3 +1564,11 @@ if (gigaedge_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     # Manual probe: the text stage (normalized, stressed, plain and marked text) of every line of a file.
     add_engine_test_target(gigaedge_tts_frontend_probe tests/gigaedge_tts/frontend_probe.cpp)
 endif()
+
+# yingmusic_singer_plus
+if (yingmusic_singer_plus IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_executable(yingmusic_singer_plus_components
+        tests/yingmusic_singer_plus/components.cpp app/cli/args.cpp)
+    target_link_libraries(yingmusic_singer_plus_components PRIVATE engine_runtime ggml)
+    target_include_directories(yingmusic_singer_plus_components PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()

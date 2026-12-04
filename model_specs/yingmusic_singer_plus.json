@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "family": "yingmusic_singer_plus",
+  "display_name": "YingMusic-Singer-Plus",
+  "description": "Singing synthesis from melody audio, new lyrics and a reference voice.",
+  "category": "audio_generation",
+  "status": "supported",
+  "tasks": [
+    "music"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "en",
+    "zh"
+  ],
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "capabilities": {
+    "music": [
+      "lyrics"
+    ]
+  },
+  "options": {
+    "load": [],
+    "session": [],
+    "request": [
+      {
+        "name": "reference_text",
+        "type": "string",
+        "description": "Transcript of the reference voice recording.",
+        "required": true
+      },
+      {
+        "name": "num_inference_steps",
+        "type": "int",
+        "description": "Euler flow-matching steps.",
+        "required": false,
+        "default": 32,
+        "min": 1
+      },
+      {
+        "name": "guidance_scale",
+        "type": "float",
+        "description": "Classifier-free guidance strength.",
+        "required": false,
+        "default": 3.0,
+        "min": 0.0
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Generation seed.",
+        "required": false,
+        "default": 666,
+        "min": 0
+      },
+      {
+        "name": "timestep_shift",
+        "type": "float",
+        "description": "Positive sampling schedule shift.",
+        "required": false,
+        "default": 0.5,
+        "min": 0.0
+      },
+      {
+        "name": "reference_silence_sec",
+        "type": "float",
+        "description": "Silence appended to the reference before encoding, in seconds.",
+        "required": false,
+        "default": 0.5,
+        "min": 0.0
+      },
+      {
+        "name": "audio_chunk_duration_sec",
+        "type": "float",
+        "description": "Maximum aligned lyric phrase duration per generation window. Requires a lyrics TranscriptAlignment artifact; ordinary whole-song inference is unchanged.",
+        "required": false,
+        "min": 0.0
+      },
+      {
+        "name": "lyric_alignment",
+        "type": "enum",
+        "description": "Place each recording\u2019s lyrics at its starting frame or concatenate lyric lines at the beginning.",
+        "required": false,
+        "default": "sentence_level",
+        "values": [
+          "sentence_level",
+          "put_to_front"
+        ]
+      }
+    ]
+  },
+  "packages": [
+    {
+      "id": "yingmusic_singer_plus_gguf_f16",
+      "display_name": "YingMusic-Singer-Plus GGUF F16",
+      "format": "gguf",
+      "precision": "f16",
+      "default": true,
+      "target_directory": "YingMusic-Singer-Plus-GGUF",
+      "files": [
+        "yingmusic-singer-plus-f16.gguf"
+      ]
+    },
+    {
+      "id": "yingmusic_singer_plus_gguf_q8_0",
+      "display_name": "YingMusic-Singer-Plus GGUF Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": false,
+      "target_directory": "YingMusic-Singer-Plus-GGUF",
+      "files": [
+        "yingmusic-singer-plus-q8_0.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "Music",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/yingmusic_singer_plus.md"
+    ],
+    "recommended_package": "yingmusic_singer_plus_gguf_f16"
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "phone_vocabulary": "model:phone_vocab.json",
+        "mandarin_resources": "model:mandarin.json"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "model"
+        }
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "phone_vocabulary": "model:phone_vocab.json",
+        "mandarin_resources": "model:mandarin.json"
+      },
+      "tensors": {
+        "weights": "model:model.safetensors"
+      }
+    }
+  ],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/YingMusic-Singer-Plus-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  }
+}
