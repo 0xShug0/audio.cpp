@@ -319,6 +319,9 @@ public:
   bool weights_uploaded() const noexcept {
     return weights_ != nullptr && weights_->store != nullptr;
   }
+  bool queue_uploads() const noexcept {
+    return execution_context_.backend_type() == engine::core::BackendType::Cuda;
+  }
 
 private:
   std::shared_ptr<const VoxCPM2Assets> assets_;
@@ -355,6 +358,10 @@ bool VoxCPM2WeightsRuntime::weights_uploaded() const noexcept {
   return impl_->weights_uploaded();
 }
 
+bool VoxCPM2WeightsRuntime::queue_uploads() const noexcept {
+  return impl_->queue_uploads();
+}
+
 class VoxCPM2TextEmbeddingRuntime::Impl {
 public:
   Impl(std::shared_ptr<const VoxCPM2WeightsRuntime> weights,
@@ -383,7 +390,7 @@ public:
       throw std::runtime_error(
           "VoxCPM2 text embedding token id is out of range");
     }
-    ggml_backend_tensor_set(token_id_, &token_id, 0, sizeof(token_id));
+    upload_step_input(*weights_, token_id_, &token_id, 0, sizeof(token_id));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
         engine::core::compute_backend_graph(weights_->backend(), graph_);
@@ -669,14 +676,14 @@ public:
     if (sequence_steps_ != input.steps) {
       build(input.steps);
     }
-    ggml_backend_tensor_set(input_embeddings_, input.input_embeddings.data(), 0,
+    upload_step_input(*weights_, input_embeddings_, input.input_embeddings.data(), 0,
                             input.input_embeddings.size() * sizeof(float));
-    ggml_backend_tensor_set(current_embeddings_,
+    upload_step_input(*weights_, current_embeddings_,
                             input.current_embeddings.data(), 0,
                             input.current_embeddings.size() * sizeof(float));
-    ggml_backend_tensor_set(text_mask_, input.text_mask.data(), 0,
+    upload_step_input(*weights_, text_mask_, input.text_mask.data(), 0,
                             input.text_mask.size() * sizeof(float));
-    ggml_backend_tensor_set(audio_mask_, input.audio_mask.data(), 0,
+    upload_step_input(*weights_, audio_mask_, input.audio_mask.data(), 0,
                             input.audio_mask.size() * sizeof(float));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
@@ -1146,12 +1153,12 @@ public:
     if (step_cache_.valid_steps() >= cache_steps_) {
       throw std::runtime_error("VoxCPM2 MiniCPM step exceeds cache capacity");
     }
-    ggml_backend_tensor_set(input_, embedding.data(), 0,
+    upload_step_input(*weights_, input_, embedding.data(), 0,
                             embedding.size() * sizeof(float));
     const int32_t position = static_cast<int32_t>(step_cache_.current_end());
-    ggml_backend_tensor_set(position_, &position, 0, sizeof(position));
+    upload_step_input(*weights_, position_, &position, 0, sizeof(position));
     const int32_t cache_slot = static_cast<int32_t>(step_cache_.valid_steps());
-    ggml_backend_tensor_set(cache_slot_, &cache_slot, 0, sizeof(cache_slot));
+    upload_step_input(*weights_, cache_slot_, &cache_slot, 0, sizeof(cache_slot));
     std::fill(attention_mask_buffer_.begin(), attention_mask_buffer_.end(),
               ggml_fp32_to_fp16(-INFINITY));
     for (int64_t i = 0; i < step_cache_.valid_steps(); ++i) {
@@ -1159,7 +1166,7 @@ public:
     }
     attention_mask_buffer_[static_cast<size_t>(cache_slot)] =
         ggml_fp32_to_fp16(0.0F);
-    ggml_backend_tensor_set(attention_mask_, attention_mask_buffer_.data(), 0,
+    upload_step_input(*weights_, attention_mask_, attention_mask_buffer_.data(), 0,
                             attention_mask_buffer_.size() *
                                 sizeof(ggml_fp16_t));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());

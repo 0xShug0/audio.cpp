@@ -179,15 +179,13 @@ std::string normalize_wrapper_text(const std::string &text) {
 
 } // namespace
 
+// What the generator reads from a projection run (VoxCPM2StepProjectionRuntime::Reads).
 struct VoxCPM2StepProjectionOutput {
   std::vector<float> fsq_hidden;
-  std::vector<float> current_residual_input;
   std::vector<float> residual_input;
   std::vector<float> current_lm_dit_hidden;
-  std::vector<float> fsq_lm_dit_hidden;
   std::vector<float> residual_dit_hidden;
   std::vector<float> current_stop_logits;
-  std::vector<float> fsq_stop_logits;
 };
 
 class VoxCPM2StepProjectionRuntime final {
@@ -197,9 +195,13 @@ public:
       size_t graph_context_bytes, bool mem_saver = false);
   ~VoxCPM2StepProjectionRuntime();
 
+  // Which outputs the caller reads: each is a synchronous device read.
+  enum class Reads { DitInputs, NextStep };
+
   VoxCPM2StepProjectionOutput run(const std::vector<float> &lm_hidden,
                                   const std::vector<float> &residual_hidden,
-                                  const std::vector<float> &current_embed);
+                                  const std::vector<float> &current_embed,
+                                  Reads reads);
 
 private:
   class Impl;
@@ -228,9 +230,11 @@ public:
       size_t graph_context_bytes, bool mem_saver = false);
   ~VoxCPM2DiTEstimatorRuntime();
 
+  // The conditioning (mu, cond) is the same for every estimator call of a
+  // patch: upload it once per patch, then run the steps.
+  void set_conditioning(const std::vector<float> &mu,
+                        const std::vector<float> &cond);
   std::vector<float> run(const std::vector<float> &x,
-                         const std::vector<float> &mu,
-                         const std::vector<float> &cond,
                          const std::vector<float> &time_embedding,
                          const std::vector<float> &delta_time_embedding);
 
@@ -281,9 +285,11 @@ public:
     }
   }
 
-  VoxCPM2StepProjectionOutput run(const std::vector<float> &lm_hidden,
-                                  const std::vector<float> &residual_hidden,
-                                  const std::vector<float> &current_embed) {
+  VoxCPM2StepProjectionOutput
+  run(const std::vector<float> &lm_hidden,
+      const std::vector<float> &residual_hidden,
+      const std::vector<float> &current_embed,
+      VoxCPM2StepProjectionRuntime::Reads reads) {
     const auto &config = weights_->assets().config;
     if (static_cast<int64_t>(lm_hidden.size()) != config.lm.hidden_size) {
       throw std::runtime_error(
@@ -297,11 +303,11 @@ public:
       throw std::runtime_error(
           "VoxCPM2 step projection current_embed size mismatch");
     }
-    ggml_backend_tensor_set(lm_hidden_, lm_hidden.data(), 0,
+    upload_step_input(*weights_, lm_hidden_, lm_hidden.data(), 0,
                             lm_hidden.size() * sizeof(float));
-    ggml_backend_tensor_set(residual_hidden_, residual_hidden.data(), 0,
+    upload_step_input(*weights_, residual_hidden_, residual_hidden.data(), 0,
                             residual_hidden.size() * sizeof(float));
-    ggml_backend_tensor_set(current_embed_, current_embed.data(), 0,
+    upload_step_input(*weights_, current_embed_, current_embed.data(), 0,
                             current_embed.size() * sizeof(float));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
@@ -310,42 +316,26 @@ public:
     if (status != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("VoxCPM2 step projection graph compute failed");
     }
+    // Each read below is a synchronous device copy, so read only what the
+    // caller uses: the DiT's inputs and the stop logits before a patch, the
+    // next step's inputs after it.
     VoxCPM2StepProjectionOutput output;
-    output.fsq_hidden.resize(static_cast<size_t>(config.lm.hidden_size), 0.0F);
-    output.current_residual_input.resize(
-        static_cast<size_t>(config.lm.hidden_size), 0.0F);
-    output.residual_input.resize(static_cast<size_t>(config.lm.hidden_size),
-                                 0.0F);
-    output.current_lm_dit_hidden.resize(
-        static_cast<size_t>(config.dit.hidden_dim), 0.0F);
-    output.fsq_lm_dit_hidden.resize(static_cast<size_t>(config.dit.hidden_dim),
-                                    0.0F);
-    output.residual_dit_hidden.resize(
-        static_cast<size_t>(config.dit.hidden_dim), 0.0F);
-    output.current_stop_logits.resize(2, 0.0F);
-    output.fsq_stop_logits.resize(2, 0.0F);
-    ggml_backend_tensor_get(fsq_hidden_output_, output.fsq_hidden.data(), 0,
-                            output.fsq_hidden.size() * sizeof(float));
-    ggml_backend_tensor_get(
-        current_residual_input_output_, output.current_residual_input.data(), 0,
-        output.current_residual_input.size() * sizeof(float));
-    ggml_backend_tensor_get(residual_input_output_,
-                            output.residual_input.data(), 0,
-                            output.residual_input.size() * sizeof(float));
-    ggml_backend_tensor_get(
-        current_lm_dit_output_, output.current_lm_dit_hidden.data(), 0,
-        output.current_lm_dit_hidden.size() * sizeof(float));
-    ggml_backend_tensor_get(fsq_lm_dit_output_, output.fsq_lm_dit_hidden.data(),
-                            0, output.fsq_lm_dit_hidden.size() * sizeof(float));
-    ggml_backend_tensor_get(residual_dit_output_,
-                            output.residual_dit_hidden.data(), 0,
-                            output.residual_dit_hidden.size() * sizeof(float));
-    ggml_backend_tensor_get(current_stop_logits_output_,
-                            output.current_stop_logits.data(), 0,
-                            output.current_stop_logits.size() * sizeof(float));
-    ggml_backend_tensor_get(fsq_stop_logits_output_,
-                            output.fsq_stop_logits.data(), 0,
-                            output.fsq_stop_logits.size() * sizeof(float));
+    const auto read = [](ggml_tensor *tensor, std::vector<float> &out,
+                         int64_t size) {
+      out.resize(static_cast<size_t>(size), 0.0F);
+      ggml_backend_tensor_get(tensor, out.data(), 0, out.size() * sizeof(float));
+    };
+    if (reads == VoxCPM2StepProjectionRuntime::Reads::DitInputs) {
+      read(current_lm_dit_output_, output.current_lm_dit_hidden,
+           config.dit.hidden_dim);
+      read(residual_dit_output_, output.residual_dit_hidden,
+           config.dit.hidden_dim);
+      read(current_stop_logits_output_, output.current_stop_logits, 2);
+    } else {
+      read(fsq_hidden_output_, output.fsq_hidden, config.lm.hidden_size);
+      read(residual_input_output_, output.residual_input,
+           config.lm.hidden_size);
+    }
     return output;
   }
 
@@ -558,8 +548,9 @@ VoxCPM2StepProjectionRuntime::~VoxCPM2StepProjectionRuntime() = default;
 VoxCPM2StepProjectionOutput
 VoxCPM2StepProjectionRuntime::run(const std::vector<float> &lm_hidden,
                                   const std::vector<float> &residual_hidden,
-                                  const std::vector<float> &current_embed) {
-  return impl_->run(lm_hidden, residual_hidden, current_embed);
+                                  const std::vector<float> &current_embed,
+                                  Reads reads) {
+  return impl_->run(lm_hidden, residual_hidden, current_embed, reads);
 }
 
 class VoxCPM2LocalEncoderRuntime::Impl {
@@ -592,7 +583,7 @@ public:
       throw std::runtime_error(
           "VoxCPM2 local encoder patch feature size mismatch");
     }
-    ggml_backend_tensor_set(input_, patch_features.data(), 0,
+    upload_step_input(*weights_, input_, patch_features.data(), 0,
                             patch_features.size() * sizeof(float));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
@@ -739,21 +730,27 @@ public:
     }
   }
 
+  void set_conditioning(const std::vector<float> &mu,
+                        const std::vector<float> &cond) {
+    const auto &config = weights_->assets().config;
+    const int64_t patch_elems = 2 * config.feat_dim * config.patch_size;
+    if (static_cast<int64_t>(cond.size()) != patch_elems) {
+      throw std::runtime_error("VoxCPM2 DiT estimator cond size mismatch");
+    }
+    if (static_cast<int64_t>(mu.size()) != 2 * config.dit.hidden_dim * 2) {
+      throw std::runtime_error("VoxCPM2 DiT estimator mu size mismatch");
+    }
+    upload_step_input(*weights_, cond_, cond.data(), 0, cond.size() * sizeof(float));
+    upload_step_input(*weights_, mu_, mu.data(), 0, mu.size() * sizeof(float));
+  }
+
   std::vector<float> run(const std::vector<float> &x,
-                         const std::vector<float> &mu,
-                         const std::vector<float> &cond,
                          const std::vector<float> &time_embedding,
                          const std::vector<float> &delta_time_embedding) {
     const auto &config = weights_->assets().config;
     const int64_t patch_elems = 2 * config.feat_dim * config.patch_size;
     if (static_cast<int64_t>(x.size()) != patch_elems) {
       throw std::runtime_error("VoxCPM2 DiT estimator x size mismatch");
-    }
-    if (static_cast<int64_t>(cond.size()) != patch_elems) {
-      throw std::runtime_error("VoxCPM2 DiT estimator cond size mismatch");
-    }
-    if (static_cast<int64_t>(mu.size()) != 2 * config.dit.hidden_dim * 2) {
-      throw std::runtime_error("VoxCPM2 DiT estimator mu size mismatch");
     }
     if (static_cast<int64_t>(time_embedding.size()) !=
         2 * config.dit.hidden_dim) {
@@ -765,12 +762,10 @@ public:
       throw std::runtime_error(
           "VoxCPM2 DiT estimator delta-time embedding size mismatch");
     }
-    ggml_backend_tensor_set(x_, x.data(), 0, x.size() * sizeof(float));
-    ggml_backend_tensor_set(cond_, cond.data(), 0, cond.size() * sizeof(float));
-    ggml_backend_tensor_set(mu_, mu.data(), 0, mu.size() * sizeof(float));
-    ggml_backend_tensor_set(time_embedding_, time_embedding.data(), 0,
+    upload_step_input(*weights_, x_, x.data(), 0, x.size() * sizeof(float));
+    upload_step_input(*weights_, time_embedding_, time_embedding.data(), 0,
                             time_embedding.size() * sizeof(float));
-    ggml_backend_tensor_set(delta_time_embedding_, delta_time_embedding.data(),
+    upload_step_input(*weights_, delta_time_embedding_, delta_time_embedding.data(),
                             0, delta_time_embedding.size() * sizeof(float));
     engine::core::set_backend_threads(weights_->backend(), weights_->threads());
     const ggml_status status =
@@ -814,8 +809,11 @@ private:
                 engine::core::TensorShape::from_dims(
                     {2, root_config.feat_dim, root_config.patch_size}))
                 .tensor;
+    // cond_ and mu_ are uploaded once per patch and read by every estimator
+    // call of it, so the allocator must not reuse their memory (as positions_).
     if (mem_saver_) {
       ggml_set_input(cond_);
+      ggml_set_output(cond_);
     }
     mu_ = engine::core::make_tensor(
               ctx, GGML_TYPE_F32,
@@ -823,6 +821,7 @@ private:
               .tensor;
     if (mem_saver_) {
       ggml_set_input(mu_);
+      ggml_set_output(mu_);
     }
     time_embedding_ =
         engine::core::make_tensor(
@@ -981,11 +980,15 @@ VoxCPM2DiTEstimatorRuntime::VoxCPM2DiTEstimatorRuntime(
 
 VoxCPM2DiTEstimatorRuntime::~VoxCPM2DiTEstimatorRuntime() = default;
 
+void VoxCPM2DiTEstimatorRuntime::set_conditioning(
+    const std::vector<float> &mu, const std::vector<float> &cond) {
+  impl_->set_conditioning(mu, cond);
+}
+
 std::vector<float> VoxCPM2DiTEstimatorRuntime::run(
-    const std::vector<float> &x, const std::vector<float> &mu,
-    const std::vector<float> &cond, const std::vector<float> &time_embedding,
+    const std::vector<float> &x, const std::vector<float> &time_embedding,
     const std::vector<float> &delta_time_embedding) {
-  return impl_->run(x, mu, cond, time_embedding, delta_time_embedding);
+  return impl_->run(x, time_embedding, delta_time_embedding);
 }
 
 
@@ -1086,6 +1089,7 @@ public:
     float dt = t_span[0] - t_span[1];
     const int64_t zero_init_steps =
         std::max<int64_t>(1, static_cast<int64_t>(t_span.size() * 0.04));
+    bool conditioning_set = false;
     for (int64_t step = 1; step < static_cast<int64_t>(t_span.size()); ++step) {
       std::vector<float> dphi(static_cast<size_t>(patch_elems), 0.0F);
       if (step > zero_init_steps) {
@@ -1110,8 +1114,12 @@ public:
                   delta_embedding.begin() +
                       static_cast<std::ptrdiff_t>(config.dit.hidden_dim));
 
-        const auto estimator = estimator_.run(x_in, mu_in, cond_in,
-                                              time_embedding, delta_embedding);
+        if (!conditioning_set) {
+          estimator_.set_conditioning(mu_in, cond_in);
+          conditioning_set = true;
+        }
+        const auto estimator =
+            estimator_.run(x_in, time_embedding, delta_embedding);
         const float scale = optimized_cfg_scale(estimator, patch_elems);
         for (int64_t i = 0; i < patch_elems; ++i) {
           const size_t index = static_cast<size_t>(i);
@@ -1612,7 +1620,8 @@ private:
     const int64_t left_ctx = std::max<int64_t>(0, options.stream_left_context);
     for (int64_t index = 0; index < max_tokens; ++index) {
       const auto projected =
-          projection_.run(lm_hidden, residual_hidden, zero_hidden);
+          projection_.run(lm_hidden, residual_hidden, zero_hidden,
+                          VoxCPM2StepProjectionRuntime::Reads::DitInputs);
       const auto mu = concat_dit_mu(projected.current_lm_dit_hidden,
                                     projected.residual_dit_hidden);
       const auto patch = cfm_.generate_patch(
@@ -1669,7 +1678,8 @@ private:
       }
       const auto next_lm = base_lm_->run_step(curr_embed).hidden;
       const auto next_projected =
-          projection_.run(next_lm, residual_hidden, curr_embed);
+          projection_.run(next_lm, residual_hidden, curr_embed,
+                          VoxCPM2StepProjectionRuntime::Reads::NextStep);
       lm_hidden = next_projected.fsq_hidden;
       residual_hidden =
           residual_lm_->run_step(next_projected.residual_input).hidden;

@@ -123,6 +123,8 @@ public:
   ggml_backend_t backend() const noexcept;
   int threads() const noexcept;
   bool weights_uploaded() const noexcept;
+  // CUDA queues step inputs on the backend stream (see upload_step_input).
+  bool queue_uploads() const noexcept;
 
 private:
   class Impl;
