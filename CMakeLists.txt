@@ -1882,7 +1882,7 @@ audiocpp_add_model(yingmusic_singer_plus
         src/models/yingmusic_singer_plus/conditioning.cpp
         src/models/yingmusic_singer_plus/denoiser.cpp
     INCLUDES engine/models/yingmusic_singer_plus/session.h
-    LOADERS engine::models::yingmusic_singer_plus::make_loader
+    LOADERS engine::models::yingmusic_singer_plus::make_yingmusic_singer_plus_loader
 )
 
 audiocpp_add_model(foundation_1

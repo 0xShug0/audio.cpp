@@ -69,7 +69,7 @@ private:
     std::unique_ptr<SingerPipeline> pipeline_;
 };
 }
-std::shared_ptr<runtime::IVoiceModelLoader> make_loader() {
+std::shared_ptr<runtime::IVoiceModelLoader> make_yingmusic_singer_plus_loader() {
     runtime::SpecBackedVoiceModelConfig<SingerAssets> config;
     config.family = "yingmusic_singer_plus";
     config.load_assets = load_assets;

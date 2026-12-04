@@ -17,7 +17,7 @@ Use `num_inference_steps` for Euler steps (default 32), `guidance_scale` for gui
 
 Upstream: [code](https://github.com/ASLP-lab/YingMusic-Singer-Plus), [checkpoint](https://huggingface.co/ASLP-lab/YingMusic-Singer-Plus). Preserve the upstream attribution and Stability AI codec license notices when distributing converted packages.
 
-GGUF packages: [audio-cpp/YingMusic-Singer-Plus-GGUF](https://huggingface.co/audio-cpp/YingMusic-Singer-Plus-GGUF).
+GGUF packages: [audio-cpp/audio.cpp-gguf](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/YingMusic-Singer-Plus-GGUF).
 F16 is the default package; Q8_0 is also available. Each GGUF embeds its frontend resources.
 
 ## Timed long-form lyrics

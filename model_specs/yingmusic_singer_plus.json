@@ -104,8 +104,9 @@
       "default": true,
       "target_directory": "YingMusic-Singer-Plus-GGUF",
       "files": [
-        "yingmusic-singer-plus-f16.gguf"
-      ]
+        "YingMusic-Singer-Plus-GGUF/yingmusic-singer-plus-f16.gguf"
+      ],
+      "strip_prefix": "YingMusic-Singer-Plus-GGUF"
     },
     {
       "id": "yingmusic_singer_plus_gguf_q8_0",
@@ -115,8 +116,9 @@
       "default": false,
       "target_directory": "YingMusic-Singer-Plus-GGUF",
       "files": [
-        "yingmusic-singer-plus-q8_0.gguf"
-      ]
+        "YingMusic-Singer-Plus-GGUF/yingmusic-singer-plus-q8_0.gguf"
+      ],
+      "strip_prefix": "YingMusic-Singer-Plus-GGUF"
     }
   ],
   "dependencies": [],
@@ -165,7 +167,7 @@
   "package_defaults": {
     "download": {
       "kind": "huggingface_snapshot",
-      "repo": "audio-cpp/YingMusic-Singer-Plus-GGUF",
+      "repo": "audio-cpp/audio.cpp-gguf",
       "revision": "main",
       "gated": false
     }
