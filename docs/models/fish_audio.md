@@ -53,8 +53,9 @@ fixed list; see Fish Audio's
 [emotion reference](https://docs.fish.audio/api-reference/emotion-reference).
 The text reaches the model as written.
 
-Long text is chunked in `tag_aware` mode by default, so a chunk never ends
-inside a bracket, as in fish-speech, which splits only between speaker turns.
+Long text is chunked in `tag_aware` mode by default: the same word and CJK
+budget splitting as `word_budget`, but a chunk never ends inside a bracket, as
+in fish-speech, which splits only between speaker turns.
 `word_budget` splits at spaces and can cut a direction such as
 `[whisper in small voice]` in two; the model then reads the second half aloud.
 
