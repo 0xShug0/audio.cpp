@@ -115,8 +115,9 @@
       "default": false,
       "target_directory": "Qwen-Audio-Jev-GGUF",
       "files": [
-        "qwen-audio-3.1-jev-tiny-bf16.gguf"
-      ]
+        "qwen-audio-jev/qwen-audio-3.1-jev-tiny-bf16.gguf"
+      ],
+      "strip_prefix": "qwen-audio-jev"
     },
     {
       "id": "qwen_audio_jev_tiny_gguf_q8_0",
@@ -126,8 +127,9 @@
       "default": true,
       "target_directory": "Qwen-Audio-Jev-GGUF",
       "files": [
-        "qwen-audio-3.1-jev-tiny-q8_0.gguf"
-      ]
+        "qwen-audio-jev/qwen-audio-3.1-jev-tiny-q8_0.gguf"
+      ],
+      "strip_prefix": "qwen-audio-jev"
     },
     {
       "id": "qwen_audio_jev_tiny_gguf_f16",
@@ -137,8 +139,9 @@
       "default": false,
       "target_directory": "Qwen-Audio-Jev-GGUF",
       "files": [
-        "qwen-audio-3.1-jev-tiny-f16.gguf"
-      ]
+        "qwen-audio-jev/qwen-audio-3.1-jev-tiny-f16.gguf"
+      ],
+      "strip_prefix": "qwen-audio-jev"
     }
   ],
   "sources": [
@@ -197,7 +200,7 @@
   "package_defaults": {
     "download": {
       "kind": "huggingface_snapshot",
-      "repo": "audio-cpp/Qwen-Audio-Jev-GGUF",
+      "repo": "audio-cpp/Audio-Decision",
       "revision": "main",
       "gated": false
     }

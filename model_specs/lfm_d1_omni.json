@@ -84,8 +84,8 @@
   "package_defaults": {
     "download": {
       "kind": "huggingface_snapshot",
-      "repo": "LiquidAI/d1-Omni-2B-GGUF",
-      "revision": "36707287af55fc9ab03e34bda6a6cc82075499b1",
+      "repo": "audio-cpp/Audio-Decision",
+      "revision": "590a6f6a8291d3a6ee37fb05002cf2468c4f6421",
       "gated": false
     }
   },
@@ -98,9 +98,10 @@
       "default": true,
       "target_directory": "d1-Omni-2B-GGUF",
       "files": [
-        "d1-Omni-2B-Q8_0.gguf",
-        "mmproj-d1-Omni-2B-Q8_0.gguf"
-      ]
+        "d1-omni/d1-Omni-2B-Q8_0.gguf",
+        "d1-omni/mmproj-d1-Omni-2B-Q8_0.gguf"
+      ],
+      "strip_prefix": "d1-omni"
     },
     {
       "id": "lfm_d1_omni_2b_f16",
@@ -110,9 +111,10 @@
       "default": false,
       "target_directory": "d1-Omni-2B-GGUF",
       "files": [
-        "d1-Omni-2B-F16.gguf",
-        "mmproj-d1-Omni-2B-F16.gguf"
-      ]
+        "d1-omni/d1-Omni-2B-F16.gguf",
+        "d1-omni/mmproj-d1-Omni-2B-F16.gguf"
+      ],
+      "strip_prefix": "d1-omni"
     },
     {
       "id": "lfm_d1_omni_2b_bf16",
@@ -122,9 +124,10 @@
       "default": false,
       "target_directory": "d1-Omni-2B-GGUF",
       "files": [
-        "d1-Omni-2B-BF16.gguf",
-        "mmproj-d1-Omni-2B-BF16.gguf"
-      ]
+        "d1-omni/d1-Omni-2B-BF16.gguf",
+        "d1-omni/mmproj-d1-Omni-2B-BF16.gguf"
+      ],
+      "strip_prefix": "d1-omni"
     }
   ],
   "ui": {
