@@ -167,6 +167,9 @@ void print_help() {
         << "  --device-name <name>             select backend device by ggml name (e.g. CUDA0) or unique description substring\n"
         << "  --list-devices                   list available backend devices and exit; add --json\n"
         << "                                   for PCI ids and free/total memory as JSON\n"
+        << "  --output-gain-db <dB>            Output gain; default 0 (no processing)\n"
+        << "  --peak-policy <policy>           hard_clip (default) or lookahead\n"
+        << "  --ceiling-dbfs <dBFS>            Lookahead ceiling; default -1\n"
         << "  --threads <n>                    GGML and OpenMP threads; default 4, matching the CLI\n"
         << "  --busy-timeout-ms <ms>           fail a request with 503 when the model has been\n"
         << "                                   busy this long; default 300000, 0 disables\n"
@@ -291,6 +294,11 @@ int main(int argc, char ** argv) {
             : minitts::server::ServerConfig{};
         if (!config_path.has_value() && !has_arg(argc, argv, "--model")) {
             config.lazy_load = true;
+        }
+        config.audio_output = minitts::cli::audio_output_options_from_cli(argc, argv, config.audio_output);
+        for (auto & model : config.models) {
+            if (model.audio_output)
+                model.audio_output = minitts::cli::audio_output_options_from_cli(argc, argv, *model.audio_output);
         }
         if (ui_requested) {
             config.ui_enabled = true;

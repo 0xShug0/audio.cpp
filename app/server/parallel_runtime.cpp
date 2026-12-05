@@ -1035,7 +1035,19 @@ HttpResponse ParallelServerState::handle_speech(const std::string & body_text) {
     const auto timed_result = model_run_mode(model) == engine::runtime::RunMode::Streaming
         ? run_streaming_model(model, request, {}, busy_timeout_ms, request_lease)
         : run_model(model, request, busy_timeout_ms, request_lease);
-    const auto & audio = select_audio_output(timed_result.result);
+    const auto & original_audio = select_audio_output(timed_result.result);
+    engine::audio::AudioOutputOptions output_options;
+    {
+        std::shared_lock<std::shared_mutex> metadata_lock(model.metadata_mutex);
+        output_options = model.config.audio_output.value_or(config_.audio_output);
+    }
+    std::optional<engine::runtime::AudioBuffer> processed_audio;
+    if (output_options.enabled()) {
+        processed_audio = original_audio;
+        engine::audio::process_audio_output_in_place(processed_audio->samples,
+            processed_audio->channels, processed_audio->sample_rate, output_options);
+    }
+    const auto & audio = processed_audio ? *processed_audio : original_audio;
     const auto response_format = engine::io::json::optional_string(body, "response_format", "wav");
     if (response_format == "json" || response_format == "b64_json") {
         const auto wav = encode_pcm16_wav(audio);
@@ -1056,6 +1068,12 @@ HttpResponse ParallelServerState::handle_speech_stream(
     const engine::runtime::TaskRequest & request,
     const Value & body,
     RequestLease request_lease) {
+    {
+        std::shared_lock<std::shared_mutex> metadata_lock(model.metadata_mutex);
+        if (model.config.audio_output.value_or(config_.audio_output).enabled()) {
+            throw engine::runtime::InvalidRequestError("output gain and peak limiting support non-streaming output only");
+        }
+    }
     if (model_run_mode(model) != engine::runtime::RunMode::Streaming) {
         throw std::runtime_error("speech streaming requires a model configured with mode=streaming");
     }
@@ -1166,6 +1184,12 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
         }
         const auto body = engine::io::json::Value::make_object(std::move(fields));
         auto & model = require_model(body);
+        {
+            std::shared_lock<std::shared_mutex> metadata_lock(model.metadata_mutex);
+            if (model.config.audio_output.value_or(config_.audio_output).enabled()) {
+                throw engine::runtime::InvalidRequestError("output gain and peak limiting support non-streaming output only");
+            }
+        }
 
         model_ptr = &model;
 

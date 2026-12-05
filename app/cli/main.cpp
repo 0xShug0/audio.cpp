@@ -171,6 +171,9 @@ void print_task_list_help() {
         << "    --out <file>\n"
         << "    --out-dir <dir>  Write named multi-audio outputs or batch request outputs\n"
         << "    --out-format pcm16|pcm24|float32  WAV sample format for --out/--out-dir audio, default pcm16\n"
+        << "    --output-gain-db <dB>            Output gain; default 0\n"
+        << "    --peak-policy hard_clip|lookahead  Output peak handling; default hard_clip\n"
+        << "    --ceiling-dbfs <dBFS>           Lookahead sample-peak ceiling; default -1\n"
         << "    --text-out <txt>\n"
         << "    --segments-out <json>\n"
         << "    --vad-chunks-out <json>  Write offline VAD-based chunk windows\n"
@@ -358,7 +361,10 @@ void print_model_help(const engine::runtime::ModelInspection & inspection) {
               << "    --vad-chunk-merge-gap-seconds <float>\n"
               << "    --vad-chunk-padding-seconds <float>\n"
               << "    --turns-out <json>\n"
-              << "    --words-out <json>\n";
+              << "    --words-out <json>\n"
+              << "    --output-gain-db <dB> (default 0)\n"
+              << "    --peak-policy hard_clip|lookahead (default hard_clip)\n"
+              << "    --ceiling-dbfs <dBFS> (default -1 for lookahead)\n";
 }
 
 void write_text_output(
@@ -970,6 +976,10 @@ int audiocpp_cli_main(int argc, char ** argv) {
         session_options.options = common_session_options;
         // Parsed before the model loads so a bad value fails fast.
         const auto wav_options = wav_write_options_from_cli(argc, argv);
+        if (task_spec.mode == engine::runtime::RunMode::Streaming &&
+            audio_output_options_from_cli(argc, argv).enabled()) {
+            throw std::runtime_error("output gain and peak limiting support non-streaming output only");
+        }
         auto model = registry.load(load_request);
         auto session = model->create_task_session(task_spec, session_options);
         // The weight stores uploaded during session construction: close the

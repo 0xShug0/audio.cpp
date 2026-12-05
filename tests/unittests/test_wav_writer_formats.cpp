@@ -1,3 +1,4 @@
+#include "engine/framework/audio/output_processing.h"
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/audio/wav_writer.h"
 
@@ -406,6 +407,28 @@ void test_block_boundaries() {
     }
 }
 
+void test_offline_output_processing() {
+    using namespace engine::audio;
+    const std::vector<float> input = {-0.0F, 0.25F, -0.5F, 1.5F};
+    auto actual = input;
+    AudioOutputOptions options;
+    process_audio_output_in_place(actual, 2, 24000, options);
+    engine::test::require_eq(std::memcmp(actual.data(), input.data(), input.size() * sizeof(float)),
+                             0, "disabled processing preserves samples exactly");
+    options.output_gain_db = 6.0F;
+    auto expected = input;
+    for (auto & sample : expected) sample *= std::pow(10.0F, 6.0F / 20.0F);
+    process_audio_output_in_place(actual, 2, 24000, options);
+    engine::test::require_eq(max_abs_error(actual, expected), 0.0, "gain applied once");
+    options.peak_policy = WavPeakPolicy::LookaheadLimit;
+    actual = input;
+    LookaheadLimiterOptions limiter;
+    limiter.ceiling = std::pow(10.0F, options.ceiling_dbfs / 20.0F);
+    apply_lookahead_limiter_in_place(expected, 2, 24000, limiter);
+    process_audio_output_in_place(actual, 2, 24000, options);
+    engine::test::require_eq(max_abs_error(actual, expected), 0.0, "gain precedes existing limiter");
+}
+
 void test_format_metadata_helpers() {
     engine::test::require_eq(
         engine::audio::wav_sample_format_bit_depth(engine::audio::WavSampleFormat::Pcm16), 16, "pcm16 depth");
@@ -423,6 +446,7 @@ void test_format_metadata_helpers() {
 
 int main() {
     try {
+        test_offline_output_processing();
         test_format_round_trips();
         test_pcm16_default_is_unchanged();
         test_dither_is_opt_in_and_bounded();

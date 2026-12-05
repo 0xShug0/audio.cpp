@@ -328,6 +328,17 @@ void test_out_format_selects_wav_sample_format() {
         defaults.peak_policy == engine::audio::WavPeakPolicy::HardClip,
         "no --out-format keeps hard clip");
 
+    engine::test::require(defaults.output_gain_db == 0.0F && defaults.limiter.ceiling == 0.995F,
+        "no processing flags preserve historical WAV defaults");
+    const char * processing[] = {"cli", "--output-gain-db", "6", "--peak-policy", "lookahead", "--ceiling-dbfs", "-2"};
+    const auto selected = minitts::cli::audio_output_options_from_cli(7, const_cast<char **>(processing));
+    engine::test::require(selected.output_gain_db == 6.0F && selected.ceiling_dbfs == -2.0F &&
+        selected.peak_policy == engine::audio::WavPeakPolicy::LookaheadLimit, "output processing CLI options");
+    const char * bad_policy[] = {"cli", "--peak-policy", "soft_clip"};
+    bool rejected = false;
+    try { minitts::cli::audio_output_options_from_cli(3, const_cast<char **>(bad_policy)); }
+    catch (const std::runtime_error &) { rejected = true; }
+    engine::test::require(rejected, "unsupported peak policies fail explicitly");
     const char * float_flag[] = {"audiocpp_cli", "--out", "a.wav", "--out-format", "float32"};
     engine::test::require(
         minitts::cli::wav_write_options_from_cli(5, const_cast<char **>(float_flag)).format ==
