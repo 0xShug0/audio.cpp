@@ -42,9 +42,10 @@ bool supports(const ggml_tensor * t, bool avx512) {
         (ggml_type_size(t->type) == 2 || ggml_type_size(t->type) == 4) &&
         t->src[0]->nb[0] == ggml_type_size(t->type) && t->src[1]->nb[0] == ggml_type_size(t->type)) return true;
     if ((t->op == GGML_OP_CONT || t->op == GGML_OP_DUP || t->op == GGML_OP_CPY) && t->src[0] &&
-        t->type == t->src[0]->type && ggml_is_contiguous(t) && ggml_blck_size(t->type) == 1 &&
+        t->type == t->src[0]->type && ggml_blck_size(t->type) == 1 &&
         (ggml_type_size(t->type) == 2 || ggml_type_size(t->type) == 4) &&
-        t->src[0]->nb[0] > ggml_type_size(t->type)) {
+        ((ggml_is_contiguous(t) && t->src[0]->nb[0] > ggml_type_size(t->type)) ||
+         (ggml_is_contiguous(t->src[0]) && !ggml_is_contiguous(t)))) {
         const auto src = reinterpret_cast<uintptr_t>(t->src[0]->data), dst = reinterpret_cast<uintptr_t>(t->data);
         return src + ggml_nbytes(t->src[0]) <= dst || dst + ggml_nbytes(t) <= src;
     }
@@ -130,29 +131,46 @@ static void concat(ggml_tensor * dst, kernel & state, int ith, int nth) {
     }
 }
 
-// Block strided reads and contiguous writes, preserving every element bit.
-// Constant-size element transfers inline instead of calling memcpy per scalar.
+// Tile either side of a noncontiguous copy, preserving element bits. A
+// contiguous source can also be reshaped into destination rows with bulk copies.
 template <typename T>
 static void reorder(ggml_tensor * dst, int ith, int nth) {
     const auto * src = dst->src[0];
-    const int64_t width = src->ne[0], rows = ggml_nrows(src), blocks = (width + 31) / 32;
-    const int64_t jobs = ((rows + 31) / 32) * blocks;
+    const bool write_contiguous = ggml_is_contiguous(dst);
+    const auto * layout = write_contiguous ? src : dst;
+    const int64_t width = layout->ne[0], rows = ggml_nrows(layout);
     auto * out = static_cast<char *>(dst->data);
     const auto * input = static_cast<const char *>(src->data);
+    if (!write_contiguous && dst->nb[0] == sizeof(T)) {
+        for (int64_t row = rows * ith / nth; row < rows * (ith + 1) / nth; ++row) {
+            const size_t offset = row % dst->ne[1] * dst->nb[1] + row / dst->ne[1] % dst->ne[2] * dst->nb[2] +
+                row / dst->ne[1] / dst->ne[2] * dst->nb[3];
+            std::memcpy(out + offset, input + row * width * sizeof(T), width * sizeof(T));
+        }
+        return;
+    }
+    const int64_t blocks = (width + 31) / 32, jobs = ((rows + 31) / 32) * blocks;
     for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
         const int64_t x = job % blocks * 32, row = job / blocks * 32;
         const int64_t nx = std::min<int64_t>(32, width - x), ny = std::min<int64_t>(32, rows - row);
         size_t offsets[32];
         for (int64_t y = 0; y < ny; ++y) {
             const int64_t i = row + y;
-            offsets[y] = i % src->ne[1] * src->nb[1] + i / src->ne[1] % src->ne[2] * src->nb[2] +
-                i / src->ne[1] / src->ne[2] * src->nb[3];
+            offsets[y] = i % layout->ne[1] * layout->nb[1] + i / layout->ne[1] % layout->ne[2] * layout->nb[2] +
+                i / layout->ne[1] / layout->ne[2] * layout->nb[3];
         }
         T tile[32][32];
-        for (int64_t k = 0; k < nx; ++k) for (int64_t y = 0; y < ny; ++y)
-            std::memcpy(&tile[y][k], input + offsets[y] + (x + k) * src->nb[0], sizeof(T));
-        for (int64_t y = 0; y < ny; ++y)
-            std::memcpy(out + ((row + y) * width + x) * sizeof(T), tile[y], nx * sizeof(T));
+        if (write_contiguous) {
+            for (int64_t k = 0; k < nx; ++k) for (int64_t y = 0; y < ny; ++y)
+                std::memcpy(&tile[y][k], input + offsets[y] + (x + k) * src->nb[0], sizeof(T));
+            for (int64_t y = 0; y < ny; ++y)
+                std::memcpy(out + ((row + y) * width + x) * sizeof(T), tile[y], nx * sizeof(T));
+        } else {
+            for (int64_t y = 0; y < ny; ++y)
+                std::memcpy(tile[y], input + ((row + y) * width + x) * sizeof(T), nx * sizeof(T));
+            for (int64_t k = 0; k < nx; ++k) for (int64_t y = 0; y < ny; ++y)
+                std::memcpy(out + offsets[y] + (x + k) * dst->nb[0], &tile[y][k], sizeof(T));
+        }
     }
 }
 
@@ -251,10 +269,17 @@ static void gemv_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
         const auto * input = inputs + (i3 * b->ne[2] + i2) * nb;
         __m512 acc[2] = {_mm512_setzero_ps(), _mm512_setzero_ps()};
         const auto zero = _mm512_setzero_si512();
+        const __m512i scale_indices[2] = {
+            _mm512_setr_epi32(0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1),
+            _mm512_setr_epi32(2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3)};
         for (int64_t block = 0; block < nb; ++block) {
             const auto bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(input[block].qs));
             const auto values = _mm512_inserti64x4(_mm512_castsi256_si512(bytes), bytes, 1);
             const float scale = _cvtsh_ss(input[block].d);
+            const auto half_scales = _mm_set_epi16(0,0,0,0, weights[3][block].d,
+                weights[2][block].d, weights[1][block].d, weights[0][block].d);
+            const auto row_scales = _mm_mul_ps(_mm_set1_ps(scale), _mm_cvtph_ps(half_scales));
+            const auto all_scales = _mm512_broadcast_f32x4(row_scales);
             for (int pair = 0; pair < 2; ++pair) {
                 const auto * w0 = weights[pair * 2] + block;
                 const auto * w1 = weights[pair * 2 + 1] + block;
@@ -264,9 +289,7 @@ static void gemv_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
                 const auto negative = _mm512_cmp_epi8_mask(weights_q, zero, _MM_CMPINT_LT);
                 const auto signed_values = _mm512_mask_sub_epi8(values, negative, zero, values);
                 const auto dots = _mm512_dpbusd_epi32(zero, _mm512_abs_epi8(weights_q), signed_values);
-                const float d0 = scale * _cvtsh_ss(w0->d);
-                const float d1 = scale * _cvtsh_ss(w1->d);
-                const auto scales = _mm512_mask_blend_ps(0xff00, _mm512_set1_ps(d0), _mm512_set1_ps(d1));
+                const auto scales = _mm512_permutexvar_ps(scale_indices[pair], all_scales);
                 acc[pair] = _mm512_fmadd_ps(scales, _mm512_cvtepi32_ps(dots), acc[pair]);
             }
         }

@@ -10082,6 +10082,7 @@ template<class Base> struct test_onednn_probe : Base {
     ggml_op execution_probe_op() const override {
         if constexpr (std::is_base_of_v<test_snake_fuse, Base>) return GGML_OP_SNAKE_1D;
         if constexpr (std::is_base_of_v<test_mul_mat, Base>) return GGML_OP_MUL_MAT;
+        if constexpr (std::is_base_of_v<test_cpy, Base>) return GGML_OP_CPY;
         if constexpr (std::is_base_of_v<test_cont, Base>) return GGML_OP_CONT;
         if constexpr (std::is_base_of_v<test_concat, Base>) return GGML_OP_CONCAT;
         if constexpr (std::is_base_of_v<test_im2col, Base>) return GGML_OP_IM2COL;
@@ -10098,7 +10099,7 @@ template<class Base> struct test_onednn_probe : Base {
         return Base::vars() + (optimized ? ",expected_impl=onednn_v1" : ",expected_impl=default");
     }
     double max_nmse_err() override {
-        if constexpr (std::is_same_v<Base, test_cont> || std::is_same_v<Base, test_concat> || std::is_same_v<Base, test_im2col>) return 0;
+        if constexpr (std::is_same_v<Base, test_cpy> || std::is_same_v<Base, test_cont> || std::is_same_v<Base, test_concat> || std::is_same_v<Base, test_im2col>) return 0;
         if constexpr (std::is_base_of_v<test_snake_fuse, Base>) return 0;
         return std::min(1e-8, Base::max_nmse_err());
     }
@@ -10116,6 +10117,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool ba
     cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{257, 7, 1, 1}, GGML_OP_DIV, 0, 2));
     cases.emplace_back(new test_onednn_probe<test_onednn_snake>(false, dims{131, 7, 1, 1}, GGML_OP_DIV, 1));
     cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{512, 7, 1, 1}, GGML_OP_DIV, 0, 0, 4));
+    // Contiguous input copied into permuted output, including reshaped row copies.
+    cases.emplace_back(new test_onednn_probe<test_cpy>(true, GGML_TYPE_F32, GGML_TYPE_F32,
+        dims{128, 1024, 20, 1}, dims{0, 0, 0, 0}, dims{1, 0, 2, 3}));
+    cases.emplace_back(new test_onednn_probe<test_cpy>(true, GGML_TYPE_F32, GGML_TYPE_F32,
+        dims{128, 17, 20, 1}, dims{0, 0, 0, 0}, dims{0, 2, 1, 3}));
+    cases.emplace_back(new test_onednn_probe<test_cpy>(true, GGML_TYPE_F16, GGML_TYPE_F16,
+        dims{131, 33, 4, 2}, dims{0, 0, 0, 0}, dims{1, 0, 2, 3}));
+    cases.emplace_back(new test_onednn_probe<test_cpy>(true, GGML_TYPE_I32, GGML_TYPE_I32,
+        dims{65, 129, 3, 1}, dims{0, 0, 0, 0}, dims{1, 0, 2, 3}));
+    cases.emplace_back(new test_onednn_probe<test_cpy>(false, GGML_TYPE_F32, GGML_TYPE_F32,
+        dims{65, 33, 4, 2}, dims{1, 0, 2, 3}, dims{0, 2, 1, 3}));
     // PL-BERT projections/FFN, recurrent gates and codec pointwise projections.
     for (const auto shape : {std::array<int64_t, 3>{768, 128, 768}, {2048, 128, 768},
                              {512, 1, 128}, {512, 96, 128}, {132, 259, 264}, {64, 2048, 32}})
