@@ -97,6 +97,7 @@ struct FullAttentionWeights {
 };
 
 struct Qwen35LayerWeights {
+    size_t index = 0;
     bool full_attention = false;
     modules::NormWeights input_norm;
     modules::NormWeights post_norm;
@@ -111,6 +112,8 @@ struct Qwen35Weights {
               modules::GatedDeltaNetConfig linear{config.hidden_size, config.linear_key_head_dim, config.linear_num_key_heads,
                   config.linear_value_head_dim, config.linear_num_value_heads, config.linear_conv_kernel_dim,
                   config.rms_norm_eps, config.round_bf16_activations, config.rms_norm_lowering};
+              linear.qk_norm = config.linear_qk_norm;
+              linear.value_head_order = config.linear_value_head_order;
               linear.projection_precision = config.projection_precision;
               return linear;
           }()),
@@ -123,10 +126,17 @@ struct Qwen35Weights {
               ffn.round_projections = ffn.round_activation = config.round_bf16_activations;
               ffn.round_product = ffn.round_output = config.round_bf16_activations;
               return ffn;
-          }()) {}
+          }()), feed_forward_override(config.feed_forward_override) {}
+
+    core::TensorValue build_feed_forward(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+        const Qwen35LayerWeights & layer) const {
+        if (feed_forward_override) return feed_forward_override(ctx, layer.index, input);
+        return feed_forward.build(ctx, input, layer.mlp);
+    }
 
     modules::GatedDeltaNetModule delta_net;
     modules::GatedFeedForwardModule feed_forward;
+    decltype(Qwen35DecoderConfig::feed_forward_override) feed_forward_override;
     std::shared_ptr<core::BackendWeightStore> store;
     core::TensorValue token_embedding;
     std::vector<Qwen35LayerWeights> layers;
@@ -227,6 +237,7 @@ std::shared_ptr<Qwen35Weights> load_qwen35_weights(
     for (int64_t layer = 0; layer < c.layers; ++layer) {
         const std::string prefix = root + ".layers." + std::to_string(layer);
         Qwen35LayerWeights out;
+        out.index = static_cast<size_t>(layer);
         out.full_attention = c.full_attention_interval > 0 && ((layer + 1) % c.full_attention_interval) == 0;
         out.input_norm = binding::norm_weight_from_source(*weights->store, source, prefix + ".input_layernorm", c.hidden_size);
         out.post_norm = binding::norm_weight_from_source(*weights->store, source, prefix + ".post_attention_layernorm", c.hidden_size);
@@ -235,9 +246,11 @@ std::shared_ptr<Qwen35Weights> load_qwen35_weights(
         } else {
             out.linear = load_linear_attention(*weights->store, source, prefix + ".linear_attn", c, storage_type);
         }
-        out.mlp.gate_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.gate_proj", storage_type, c.intermediate_size, c.hidden_size, false);
-        out.mlp.up_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.up_proj", storage_type, c.intermediate_size, c.hidden_size, false);
-        out.mlp.down_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.down_proj", storage_type, c.hidden_size, c.intermediate_size, false);
+        if (!c.feed_forward_override) {
+            out.mlp.gate_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.gate_proj", storage_type, c.intermediate_size, c.hidden_size, false);
+            out.mlp.up_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.up_proj", storage_type, c.intermediate_size, c.hidden_size, false);
+            out.mlp.down_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.down_proj", storage_type, c.hidden_size, c.intermediate_size, false);
+        }
         weights->layers.push_back(std::move(out));
     }
     weights->final_norm = binding::norm_weight_from_source(*weights->store, source, root + ".norm", c.hidden_size);
@@ -539,7 +552,7 @@ private:
             residual = x;
             h = modules::GemmaRMSNormModule({config_.hidden_size, config_.rms_norm_eps, true, false}, config_.rms_norm_lowering).build(ctx, x, layer.post_norm);
             h = round_activation(ctx, h, config_);
-            h = weights_->feed_forward.build(ctx, h, layer.mlp);
+            h = weights_->build_feed_forward(ctx, h, layer);
             x = modules::AddModule{}.build(ctx, residual, h);
             x = round_activation(ctx, x, config_);
         }
@@ -809,7 +822,7 @@ public:
             residual = x;
             h = modules::GemmaRMSNormModule({config_.hidden_size, config_.rms_norm_eps, true, false}, config_.rms_norm_lowering).build(ctx, x, layer.post_norm);
             h = round_activation(ctx, h, config_);
-            h = weights_->feed_forward.build(ctx, h, layer.mlp);
+            h = weights_->build_feed_forward(ctx, h, layer);
             x = modules::AddModule{}.build(ctx, residual, h);
             x = round_activation(ctx, x, config_);
         }
@@ -993,7 +1006,7 @@ private:
             residual = x;
             h = modules::GemmaRMSNormModule({config_.hidden_size, config_.rms_norm_eps, true, false}, config_.rms_norm_lowering).build(ctx, x, layer.post_norm);
             h = round_activation(ctx, h, config_);
-            h = weights_->feed_forward.build(ctx, h, layer.mlp);
+            h = weights_->build_feed_forward(ctx, h, layer);
             x = modules::AddModule{}.build(ctx, residual, h);
             x = round_activation(ctx, x, config_);
         }
@@ -1094,6 +1107,7 @@ public:
     }
 
     std::unique_ptr<Qwen35DecoderRuntime::DecodeSession> create_decode_session(int64_t cache_steps);
+    std::unique_ptr<Qwen35DecoderRuntime::DecodeSession> create_independent_decode_session(int64_t cache_steps);
 
     Qwen35CachedDecodeGraph & decode_graph(int64_t cache_steps) {
         if (cache_steps > config_.decode_cache_steps) {
@@ -1128,6 +1142,8 @@ private:
 class Qwen35DecodeSession final : public Qwen35DecoderRuntime::DecodeSession {
 public:
     explicit Qwen35DecodeSession(Qwen35CachedDecodeGraph & graph) : graph_(graph) {}
+    explicit Qwen35DecodeSession(std::unique_ptr<Qwen35CachedDecodeGraph> graph)
+        : owned_(std::move(graph)), graph_(*owned_) {}
 
     void reset() override {
         graph_.get().reset();
@@ -1148,11 +1164,21 @@ public:
     }
 
 private:
+    std::unique_ptr<Qwen35CachedDecodeGraph> owned_;
     std::reference_wrapper<Qwen35CachedDecodeGraph> graph_;
 };
 
 std::unique_ptr<Qwen35DecoderRuntime::DecodeSession> Qwen35DecoderRuntime::Impl::create_decode_session(int64_t cache_steps) {
     return std::make_unique<Qwen35DecodeSession>(decode_graph(cache_steps));
+}
+
+std::unique_ptr<Qwen35DecoderRuntime::DecodeSession>
+Qwen35DecoderRuntime::Impl::create_independent_decode_session(int64_t cache_steps) {
+    if (cache_steps <= 0 || cache_steps > config_.decode_cache_steps) {
+        throw std::invalid_argument("Qwen3.5 decoder independent session cache length is out of range");
+    }
+    return std::make_unique<Qwen35DecodeSession>(std::make_unique<Qwen35CachedDecodeGraph>(
+        execution_, weights_, config_, cache_steps, graph_arena_bytes_));
 }
 
 Qwen35DecoderRuntime::Qwen35DecoderRuntime(
@@ -1183,6 +1209,11 @@ std::vector<float> Qwen35DecoderRuntime::lm_head(const std::vector<float> & hidd
 
 std::unique_ptr<Qwen35DecoderRuntime::DecodeSession> Qwen35DecoderRuntime::create_decode_session(int64_t cache_steps) {
     return impl_->create_decode_session(cache_steps);
+}
+
+std::unique_ptr<Qwen35DecoderRuntime::DecodeSession>
+Qwen35DecoderRuntime::create_independent_decode_session(int64_t cache_steps) {
+    return impl_->create_independent_decode_session(cache_steps);
 }
 
 void Qwen35DecoderRuntime::release_graphs() {

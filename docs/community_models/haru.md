@@ -1,0 +1,58 @@
+# Haru
+
+Haru generates audio and incremental text while receiving speech. Each
+conversation position combines a text token, the model's audio and the
+user's audio. The acoustic codec runs at 24 kHz with 3,200 samples per
+frame, about 133 ms.
+
+Build audio.cpp with `-DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=haru`.
+Use a standalone GGUF produced by `tools/gguf/haru/haru_convert.py`. The
+converter reads a pinned Haru checkpoint and uses audio.cpp's native GGUF
+converter for both quantization and model-spec v1 packaging.
+
+| Checkpoint | Converter profile | Runtime weights |
+|---|---|---|
+| [Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) | `q8_0` or `q4_k` | FP32 by default |
+| [Haru-122B-A10B-Preview IQ](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) | `qat-iq` | Native IQ2_S/IQ4_XS expert banks on a single backend |
+
+The 122B IQ package retains the authors' expert quantization. The runtime
+loads one resident set of weights per prepared model instance. Budget
+additional device memory for the codec, graphs and per-conversation caches.
+
+For 4B, use checkpoint revision
+`8d6e83bcd3701a76fc27a764965665da1df7da78`. Pass the
+[Haru license](https://github.com/higurashi-ai/Haru/blob/69442f20726c72d72c43e8ed09328dfe2aec1772/LICENSE)
+as `--haru-license`, the
+[VibeVoice license from the official IQ release](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF/blob/97aac210069b78574ab89e7be5c2f31525f4274b/LICENSE-MIT)
+as `--codec-license`, and the
+[upstream notices](https://github.com/higurashi-ai/Haru/blob/69442f20726c72d72c43e8ed09328dfe2aec1772/THIRD_PARTY_NOTICES.md)
+as `--notices`. The official 122B IQ snapshot includes its license files.
+
+```text
+uv run --no-project --python 3.12 python tools/gguf/haru/haru_convert.py --source HARU_4B_SNAPSHOT --source-revision 8d6e83bcd3701a76fc27a764965665da1df7da78 --profile q8_0 --haru-license HARU_LICENSE --codec-license CODEC_LICENSE --notices HARU_NOTICES --converter AUDIOCPP_GGUF --output Haru-4B-Q8_0.gguf
+uv run --no-project --python 3.12 --with gguf==0.19.0 python tools/gguf/haru/haru_convert.py --source HARU_122B_IQ_SNAPSHOT --source-revision 97aac210069b78574ab89e7be5c2f31525f4274b --profile qat-iq --converter AUDIOCPP_GGUF --output Haru-122B-A10B-Preview-IQ.gguf
+```
+
+```text
+audiocpp_cli --task s2s --family haru --model Haru-4B-Q8_0.gguf --mode offline --audio input.wav --voice-ref reference.wav --request-option "system_prompt=You are Haru, a friendly conversational partner." --request-option speak_first=true --out answer.wav --text-out answer.txt
+```
+
+Omit `--voice-ref` to run without a reference voice. Haru trims leading
+and trailing quiet from a supplied reference and retains up to its last
+180 seconds. Plain `system_prompt` text becomes a ChatML system turn.
+`speak_first` asks the model to open the conversation.
+
+For live input, choose `--mode streaming --audio - --input-format s16le
+--input-rate 24000 --input-channels 1`, or send PCM to the legacy server's
+`POST /v1/audio/speech/live` endpoint with `return_text=true`. Live
+generation emits a prompt-generated frame before reading audio. Each full
+input frame then produces the following output frame. Offline mode produces
+audio aligned to the input duration rounded up to a whole model frame.
+Use `max_frames` to cap the response, including the prompt-generated frame.
+If loading from a slow drive takes longer than the live ingest deadline,
+send a warmup request with `max_frames=1` before opening the live capture.
+Read the terminal event before starting the next request.
+
+Haru is a conversational base model. Treat factual claims and instruction
+following as unverified. The model weights are Apache-2.0. The VibeVoice
+acoustic codec uses the MIT license. Both notices are included in the GGUF.

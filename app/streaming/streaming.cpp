@@ -42,7 +42,8 @@ void feed_audio_stream(
     engine::runtime::IStreamingVoiceTaskSession & session,
     const AudioChunkStream & stream,
     int64_t chunk_samples,
-    const StreamEventSink & sink) {
+    const StreamEventSink & sink,
+    const bool & input_finished) {
     if (chunk_samples <= 0) {
         throw std::runtime_error("streaming audio chunk size must be positive");
     }
@@ -55,7 +56,7 @@ void feed_audio_stream(
 
     int64_t start_sample = 0;
     std::vector<float> samples;
-    while (true) {
+    while (!input_finished) {
         samples.clear();
         const bool has_more = stream.read(chunk_samples, samples);
         if (samples.size() % static_cast<size_t>(stream.format.channels) != 0) {
@@ -120,7 +121,13 @@ engine::runtime::TaskResult run_stream(
     const StreamEventSink & sink,
     const AudioChunkStream * stream) {
     const auto policy = session.streaming_policy();
-    session.set_stream_event_sink(sink);
+    bool input_finished = false;
+    const StreamEventSink receiver = policy.stop_audio_on_final_event ?
+        StreamEventSink([&](const engine::runtime::StreamEvent & event) {
+            input_finished = input_finished || event.is_final;
+            if (sink) sink(event);
+        }) : sink;
+    session.set_stream_event_sink(receiver);
     try {
         session.start_stream(request);
         if (policy.input == engine::runtime::StreamingInputKind::AudioChunks) {
@@ -129,7 +136,7 @@ engine::runtime::TaskResult run_stream(
                     "streaming audio input mode requires samples in audio_input, or an "
                     "AudioChunkStream for a live source");
             }
-            feed_audio_stream(session, *stream, resolve_chunk_samples(policy, stream->format), sink);
+            feed_audio_stream(session, *stream, resolve_chunk_samples(policy, stream->format), receiver, input_finished);
         }
         if (policy.output == engine::runtime::StreamingOutputKind::PullEvents) {
             pull_stream_events(session, sink);
@@ -139,6 +146,9 @@ engine::runtime::TaskResult run_stream(
         return result;
     } catch (...) {
         session.set_stream_event_sink(nullptr);
+        if (policy.stop_audio_on_final_event) {
+            try { session.reset(); } catch (...) { /* Preserve the original failure. */ }
+        }
         throw;
     }
 }
