@@ -271,7 +271,7 @@ target_include_directories(streaming_audio_input_test PRIVATE ${CMAKE_CURRENT_SO
 add_test(NAME streaming_audio_input_test COMMAND streaming_audio_input_test)
 
 # test-backend-ops
-if (ENGINE_ENABLE_WEBGPU OR ENGINE_ENABLE_CUDA)
+if (GGML_CPU OR ENGINE_ENABLE_WEBGPU OR ENGINE_ENABLE_CUDA)
     add_executable(test-backend-ops external/ggml/tests/test-backend-ops.cpp)
     target_link_libraries(test-backend-ops PRIVATE ggml Threads::Threads)
     if (NOT ENGINE_ENABLE_WEBGPU)

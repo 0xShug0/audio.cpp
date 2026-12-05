@@ -1197,6 +1197,7 @@ struct test_case {
     }
 
     virtual bool run_whole_graph() { return false; }
+    virtual ggml_op execution_probe_op() const { return GGML_OP_NONE; }
     virtual std::vector<ggml_tensor *> fusion_test_nodes() { return {}; }
 
     ggml_cgraph * gf = nullptr;
@@ -1469,7 +1470,8 @@ struct test_case {
         return test_passed ? test_status_t::OK : test_status_t::FAIL;
     }
 
-    bool eval_perf(ggml_backend_t backend, const char * op_names_filter, printer * output_printer) {
+    bool eval_perf(ggml_backend_t backend, const char * op_names_filter, printer * output_printer, bool * executed = nullptr, bool single_graph = false) {
+        if (executed) *executed = false;
         mode = MODE_PERF;
 
         static const size_t graph_nodes = 8192;
@@ -1514,6 +1516,7 @@ struct test_case {
         ggml_cgraph * gf = ggml_new_graph_custom(ctx.get(), graph_nodes, false);
         ggml_build_forward_expand(gf, out);
 
+        if (executed) *executed = true;
         // warmup run
         ggml_status status = ggml_backend_graph_compute(backend, gf);
         if (status != GGML_STATUS_SUCCESS) {
@@ -1539,6 +1542,8 @@ struct test_case {
             size_t target_size = is_cpu ? target_size_cpu : target_size_gpu;
             n_runs = (int)std::min<int64_t>(ggml_graph_size(gf) - ggml_graph_n_nodes(gf), target_size / op_size(out)) + 1;
         }
+
+        if (single_graph) n_runs = 1;
 
         // duplicate the op
         for (int i = 1; i < n_runs; i++) {
@@ -3352,6 +3357,7 @@ struct test_norm_mul_add : public test_case {
     const std::array<int64_t, 4> ne;
     float eps;
     const bool broadcast;
+    const int protect;
 
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
@@ -3361,14 +3367,14 @@ struct test_norm_mul_add : public test_case {
     bool run_whole_graph() override { return true; }
 
     std::string vars() override {
-        return VARS_TO_STR4(type, ne, eps, broadcast);
+        return VARS_TO_STR5(type, ne, eps, broadcast, protect);
     }
 
     test_norm_mul_add(ggml_type type = GGML_TYPE_F32,
             std::array<int64_t, 4> ne = {128, 2, 1, 1},
             float eps = 1e-5f,
-            bool broadcast = false)
-        : type(type), ne(ne), eps(eps), broadcast(broadcast) {}
+            bool broadcast = false, int protect = 0)
+        : type(type), ne(ne), eps(eps), broadcast(broadcast), protect(protect) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         std::array<int64_t, 4> broadcast_dims = {ne[0], ne[1] * 2, ne[2] * 2, ne[3] * 2};
@@ -3384,6 +3390,8 @@ struct test_norm_mul_add : public test_case {
 
         ggml_tensor * n = ggml_norm(ctx, a, eps);
         ggml_tensor * m = ggml_mul(ctx, n, w);
+        if (protect & 1) ggml_set_output(n);
+        if (protect & 2) ggml_set_output(m);
         ggml_tensor * out = ggml_add(ctx, m, b);
         ggml_set_name(out, "out");
         return out;
@@ -5183,24 +5191,25 @@ struct test_conv_transpose_1d : public test_case {
     const std::array<int64_t, 4> ne_input;
     const std::array<int64_t, 4> ne_kernel;
 
+    const ggml_type kernel_type;
     const int s0; // stride
     const int p0; // padding
     const int d0; // dilation
 
     std::string vars() override {
-        return VARS_TO_STR5(ne_input, ne_kernel, s0, p0, d0);
+        return VARS_TO_STR6(ne_input, ne_kernel, s0, p0, d0, kernel_type);
     }
 
     test_conv_transpose_1d(std::array<int64_t, 4> ne_input = {197, 32, 1, 1}, // [input_width, input_channels, 1 /* assert in cpu kernel*/, 1 (should be batch)]
                            std::array<int64_t, 4> ne_kernel = {16, 32, 32, 1}, // [kernel_width, output_channels, input_channels, 1 (should be batch)]
-                           int s0 = 1, int p0 = 0, int d0 = 1)
-        : ne_input(ne_input), ne_kernel(ne_kernel), s0(s0), p0(p0), d0(d0) {}
+                           int s0 = 1, int p0 = 0, int d0 = 1, ggml_type kernel_type = GGML_TYPE_F32)
+        : ne_input(ne_input), ne_kernel(ne_kernel), kernel_type(kernel_type), s0(s0), p0(p0), d0(d0) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * input = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne_input.data());
         ggml_set_name(input, "input");
 
-        ggml_tensor * kernel = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne_kernel.data());
+        ggml_tensor * kernel = ggml_new_tensor(ctx, kernel_type, 4, ne_kernel.data());
         ggml_set_name(kernel, "kernel");
 
         ggml_tensor * out = ggml_conv_transpose_1d(ctx, kernel, input, s0, p0, d0);
@@ -9992,8 +10001,286 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_gfx1151_v1() {
     return cases;
 }
 
+// Temporal depthwise convolution pads/strides time only, matching audio modules.
+struct test_onednn_temporal_dw : test_conv_2d_dw {
+    using test_conv_2d_dw::test_conv_2d_dw;
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * x = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne_input.data());
+        auto * w = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne_kernel.data());
+        return ggml_conv_2d_dw_direct(ctx, w, x, stride, 1, padding, 0, dilation, 1);
+    }
+};
+
+struct test_onednn_norm_range : test_group_norm {
+    using test_group_norm::test_group_norm;
+    std::string vars() override { return test_group_norm::vars() + ",input_range=near_constant"; }
+    void initialize_tensors(ggml_context * ctx) override {
+        test_group_norm::initialize_tensors(ctx);
+        init_tensor_uniform(ggml_get_tensor(ctx, "a"), 1023.997f, 1024.003f);
+    }
+};
+
+struct test_onednn_norm_first_use : test_norm_mul_add {
+    explicit test_onednn_norm_first_use(int protect = 0)
+        : test_norm_mul_add(GGML_TYPE_F32, {1024, 1, 1, 1}, 1e-5f, false, protect) {}
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * input = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0]);
+        auto * weight = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0]);
+        auto * bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0]);
+        ggml_set_param(input); ggml_set_param(weight); ggml_set_param(bias);
+        auto * norm = ggml_norm(ctx, input, eps);
+        if (protect) ggml_set_output(norm);
+        return ggml_add(ctx, ggml_mul(ctx, norm, weight), bias);
+    }
+    std::string vars() override { return test_norm_mul_add::vars() + ",parameters=first_use"; }
+};
+
+struct test_onednn_norm_alias : test_norm_mul_add {
+    test_onednn_norm_alias() : test_norm_mul_add(GGML_TYPE_F32, {1024, 1, 1, 1}) {}
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * out = test_norm_mul_add::build_graph(ctx);
+        return ggml_add_inplace(ctx, out->src[1], out->src[0]);
+    }
+    std::string vars() override { return test_norm_mul_add::vars() + ",alias=bias"; }
+};
+
+struct test_onednn_snake : test_snake_fuse {
+    ggml_op scale_op;
+    int protect, alias, parameter_width;
+    test_onednn_snake(std::array<int64_t, 4> shape, ggml_op scale_op = GGML_OP_DIV,
+                     int protect = 0, int alias = 0, int parameter_width = 1)
+        : test_snake_fuse(GGML_TYPE_F32, shape), scale_op(scale_op), protect(protect),
+          alias(alias), parameter_width(parameter_width) {}
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * x = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
+        auto * a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, alias == 2 ? ne[0] : parameter_width, ne[1]);
+        ggml_set_name(x, "x"); ggml_set_name(a, "a");
+        ggml_set_param(x); ggml_set_param(a);
+        auto * ax = ggml_mul(ctx, x, a);
+        auto * sine = ggml_sin(ctx, ax);
+        if (protect) ggml_set_output(sine);
+        auto * square = scale_op == GGML_OP_DIV ? ggml_mul(ctx, sine, sine) : ggml_sqr(ctx, sine);
+        ggml_tensor * fraction;
+        if (scale_op == GGML_OP_DIV) fraction = ggml_div(ctx, square, a);
+        else {
+            auto * inverse = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, ne[1]);
+            ggml_set_name(inverse, "inv_b");
+            fraction = ggml_mul(ctx, square, inverse);
+        }
+        if (alias) return ggml_add_inplace(ctx, alias == 2 ? a : x, fraction);
+        return ggml_add(ctx, x, fraction);
+    }
+    std::string vars() override {
+        return test_snake_fuse::vars() + ",scale=" + ggml_op_name(scale_op) + "," + VARS_TO_STR3(protect, alias, parameter_width);
+    }
+};
+
+template<class Base> struct test_onednn_probe : Base {
+    bool optimized;
+    template<class... Args> test_onednn_probe(bool optimized, Args &&... args)
+        : Base(std::forward<Args>(args)...), optimized(optimized) {}
+    ggml_op execution_probe_op() const override {
+        if constexpr (std::is_base_of_v<test_snake_fuse, Base>) return GGML_OP_SNAKE_1D;
+        if constexpr (std::is_base_of_v<test_mul_mat, Base>) return GGML_OP_MUL_MAT;
+        if constexpr (std::is_base_of_v<test_cont, Base>) return GGML_OP_CONT;
+        if constexpr (std::is_base_of_v<test_concat, Base>) return GGML_OP_CONCAT;
+        if constexpr (std::is_base_of_v<test_im2col, Base>) return GGML_OP_IM2COL;
+        if constexpr (std::is_base_of_v<test_norm_mul_add, Base>) return GGML_OP_AFFINE;
+        if constexpr (std::is_base_of_v<test_conv_2d_dw, Base>) return GGML_OP_CONV_2D_DW;
+        if constexpr (std::is_base_of_v<test_conv_2d, Base>) return GGML_OP_CONV_2D;
+        if constexpr (std::is_base_of_v<test_conv_transpose_1d, Base>) return GGML_OP_CONV_TRANSPOSE_1D;
+        if constexpr (std::is_base_of_v<test_group_norm, Base>) return GGML_OP_GROUP_NORM;
+        if constexpr (std::is_base_of_v<test_norm, Base>) return GGML_OP_NORM;
+        if constexpr (std::is_base_of_v<test_rms_norm, Base> || std::is_same_v<Base, test_rms_norm_mul_vector>) return GGML_OP_RMS_NORM;
+        return GGML_OP_NONE;
+    }
+    std::string vars() override {
+        return Base::vars() + (optimized ? ",expected_impl=onednn_v1" : ",expected_impl=default");
+    }
+    double max_nmse_err() override {
+        if constexpr (std::is_same_v<Base, test_cont> || std::is_same_v<Base, test_concat> || std::is_same_v<Base, test_im2col>) return 0;
+        if constexpr (std::is_base_of_v<test_snake_fuse, Base>) return 0;
+        return std::min(1e-8, Base::max_nmse_err());
+    }
+};
+
+static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool bavx512_isa, bool vnni_isa, bool avx512_isa) {
+    using dims = std::array<int64_t, 4>;
+    const std::array<int64_t, 2> one{1, 1};
+    std::vector<std::unique_ptr<test_case>> cases;
+    cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{8192, 64, 1, 1}));
+    cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{4096, 32, 1, 1}, GGML_OP_MUL));
+    cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{131, 7, 2, 3}));
+    cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{513, 1, 1, 1}));
+    cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{257, 7, 1, 1}, GGML_OP_DIV, 0, 1));
+    cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{257, 7, 1, 1}, GGML_OP_DIV, 0, 2));
+    cases.emplace_back(new test_onednn_probe<test_onednn_snake>(false, dims{131, 7, 1, 1}, GGML_OP_DIV, 1));
+    cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{512, 7, 1, 1}, GGML_OP_DIV, 0, 0, 4));
+    // PL-BERT projections/FFN, recurrent gates and codec pointwise projections.
+    for (const auto shape : {std::array<int64_t, 3>{768, 128, 768}, {2048, 128, 768},
+                             {512, 1, 128}, {512, 96, 128}, {132, 259, 264}, {64, 2048, 32}})
+        cases.emplace_back(new test_onednn_probe<test_mul_mat>(true, GGML_TYPE_F32, GGML_TYPE_F32,
+            shape[0], shape[1], shape[2], one, one));
+    // Whisper large FFN dimensions, at a short encoder/decoder sequence length.
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(false, GGML_TYPE_F32, GGML_TYPE_F32,
+        5120, 64, 1280, one, one));
+    cases.emplace_back(new test_onednn_probe<test_gfx1151_v1_mul_mat_precision>(true,
+        GGML_TYPE_F32, 132, 31, 128, true, true));
+    // Batched attention, padded leading dimensions and SIMD tails.
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(true, GGML_TYPE_F32, GGML_TYPE_F32,
+        77, 77, 64, std::array<int64_t, 2>{2, 1}, std::array<int64_t, 2>{2, 1}));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(true, GGML_TYPE_F32, GGML_TYPE_F32,
+        132, 31, 128, one, one, dims{0, 1, 2, 3}, int64_t(144)));
+    // Quantized recurrent/decoder projections, including batched output tails.
+    for (const auto shape : {std::array<int64_t, 3>{1024, 1, 1024}, {3072, 1, 1024}, {512, 1, 512}})
+        cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
+            shape[0], shape[1], shape[2], one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
+        131, 1, 128, std::array<int64_t, 2>{2, 1}, std::array<int64_t, 2>{2, 1}));
+    for (const auto shape : {std::array<int64_t, 3>{32, 128, 768}, {640, 64, 384}})
+        cases.emplace_back(new test_onednn_probe<test_mul_mat>(false, GGML_TYPE_F16, GGML_TYPE_F16,
+            shape[0], shape[1], shape[2], one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(false, GGML_TYPE_F16, GGML_TYPE_F16,
+        77, 33, 129, std::array<int64_t, 2>{2, 1}, std::array<int64_t, 2>{2, 1}, dims{0, 1, 2, 3}, int64_t(144)));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(false, GGML_TYPE_Q4_0, GGML_TYPE_F32,
+        128, 64, 128, one, one));
+    for (const auto shape : {std::array<int64_t, 3>{1280, 166, 1280}, {3680, 166, 1280}, {257, 97, 129}})
+        for (const auto type : {GGML_TYPE_F32, GGML_TYPE_F16})
+            cases.emplace_back(new test_onednn_probe<test_mul_mat>(avx512_isa && shape[2] % 16 != 0, GGML_TYPE_F16, type,
+                shape[0], shape[1], shape[2], one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(avx512_isa, GGML_TYPE_F16, GGML_TYPE_F32,
+        259, 113, 513, std::array<int64_t, 2>{2, 1}, std::array<int64_t, 2>{2, 1}));
+    // Native BF16 projection/FFN shapes plus padded, batched and odd-K tails.
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(bavx512_isa, GGML_TYPE_BF16, GGML_TYPE_F32,
+        5120, 1, 1280, one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(bavx512_isa, GGML_TYPE_BF16, GGML_TYPE_F32,
+        51866, 1, 1280, one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(bavx512_isa, GGML_TYPE_BF16, GGML_TYPE_F32,
+        132, 1, 129, std::array<int64_t, 2>{2, 1}, std::array<int64_t, 2>{2, 1}, dims{0, 1, 2, 3}, int64_t(144)));
+
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(bavx512_isa, GGML_TYPE_BF16, GGML_TYPE_F32,
+        1280, 1500, 1280, one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(bavx512_isa, GGML_TYPE_BF16, GGML_TYPE_F32,
+        5120, 1500, 1280, one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(bavx512_isa, GGML_TYPE_BF16, GGML_TYPE_F32,
+        132, 33, 129, std::array<int64_t, 2>{2, 1}, std::array<int64_t, 2>{2, 1}, dims{0, 1, 2, 3}, int64_t(144)));
+    cases.emplace_back(new test_onednn_probe<test_cont>(true, GGML_TYPE_F32, dims{1500, 80, 20, 1}));
+    cases.emplace_back(new test_onednn_probe<test_cont>(true, GGML_TYPE_F16, dims{1500, 80, 20, 1}));
+    cases.emplace_back(new test_onednn_probe<test_cont>(true, GGML_TYPE_BF16, dims{77, 129, 4, 2}));
+    cases.emplace_back(new test_onednn_probe<test_cont>(true, GGML_TYPE_I32, dims{77, 129, 4, 2}));
+    for (int axis = 0; axis < 4; ++axis)
+        cases.emplace_back(new test_onednn_probe<test_concat>(true, GGML_TYPE_F32,
+            dims{80, 64, 20, 2}, axis == 0 ? 17 : 3, axis, 3));
+    cases.emplace_back(new test_onednn_probe<test_concat>(true, GGML_TYPE_F16,
+        dims{80, 128, 20, 1}, 1, 1, 3));
+    cases.emplace_back(new test_onednn_probe<test_concat>(true, GGML_TYPE_I32,
+        dims{80, 64, 4, 1}, 4, 2, 0, true));
+    cases.emplace_back(new test_onednn_probe<test_conv_transpose_1d>(true,
+        dims{8, 512, 1, 1}, dims{8, 256, 512, 1}, 4, 0, 1, GGML_TYPE_F16));
+    cases.emplace_back(new test_onednn_probe<test_conv_transpose_1d>(true,
+        dims{32, 256, 1, 1}, dims{10, 128, 256, 1}, 5, 0, 1, GGML_TYPE_F16));
+    cases.emplace_back(new test_onednn_probe<test_conv_transpose_1d>(true,
+        dims{160, 128, 1, 1}, dims{12, 64, 128, 1}, 6, 0, 1, GGML_TYPE_F16));
+    cases.emplace_back(new test_onednn_probe<test_conv_transpose_1d>(true,
+        dims{33, 17, 1, 1}, dims{7, 19, 17, 1}, 3));
+    cases.emplace_back(new test_onednn_probe<test_im2col>(avx512_isa, GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32,
+        dims{4096, 64, 1, 1}, dims{7, 64, 128, 1}, 1, 0, 3, 0, 1, 0, false));
+    cases.emplace_back(new test_onednn_probe<test_im2col>(avx512_isa, GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32,
+        dims{47, 19, 5, 2}, dims{5, 3, 5, 9}, 2, 1, 4, 2, 2, 2, true));
+    cases.emplace_back(new test_onednn_probe<test_im2col>(avx512_isa, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F16,
+        dims{640, 128, 1, 1}, dims{3, 128, 64, 1}, 1, 0, 1, 0, 1, 0, false));
+    cases.emplace_back(new test_onednn_probe<test_im2col>(avx512_isa, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F16,
+        dims{2048, 1, 1, 1}, dims{7, 1, 64, 1}, 1, 0, 3, 0, 1, 0, false));
+    cases.emplace_back(new test_onednn_probe<test_im2col>(avx512_isa, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F16,
+        dims{129, 33, 2, 2}, dims{3, 3, 2, 64}, 2, 1, 3, 1, 3, 2, true));
+    cases.emplace_back(new test_onednn_probe<test_im2col>(avx512_isa, GGML_TYPE_F16, GGML_TYPE_F16, GGML_TYPE_F16,
+        dims{129, 17, 2, 1}, dims{5, 17, 32, 1}, 2, 0, 3, 0, 3, 0, false));
+    cases.emplace_back(new test_onednn_probe<test_norm_mul_add>(true, GGML_TYPE_F32, dims{1024, 1, 1, 1}));
+    cases.emplace_back(new test_onednn_probe<test_norm_mul_add>(true, GGML_TYPE_F32, dims{1280, 1, 1, 1}, 1e-5f, true));
+    cases.emplace_back(new test_onednn_probe<test_norm_mul_add>(true, GGML_TYPE_F32, dims{8192, 1, 1, 1}));
+    cases.emplace_back(new test_onednn_probe<test_norm_mul_add>(false, GGML_TYPE_F32, dims{1024, 1, 1, 1}, 1e-5f, false, 1));
+    cases.emplace_back(new test_onednn_probe<test_norm_mul_add>(false, GGML_TYPE_F32, dims{1024, 1, 1, 1}, 1e-5f, false, 2));
+    cases.emplace_back(new test_onednn_probe<test_onednn_norm_alias>(true));
+    cases.emplace_back(new test_onednn_probe<test_onednn_norm_first_use>(true));
+    cases.emplace_back(new test_onednn_probe<test_onednn_norm_first_use>(false, 1));
+    // Audio frontend spatial convolutions and vocoder/ConvNeXt depthwise filters.
+    cases.emplace_back(new test_onednn_probe<test_conv_2d>(true, dims{259, 65, 2, 1}, dims{3, 3, 2, 64},
+        GGML_TYPE_F32, 2, 2, 1, 1));
+    cases.emplace_back(new test_onednn_probe<test_conv_2d>(true, dims{130, 33, 64, 1}, dims{3, 3, 64, 128},
+        GGML_TYPE_F32, 2, 2, 1, 1));
+    cases.emplace_back(new test_onednn_probe<test_conv_2d>(true, dims{259, 32, 2, 1}, dims{1, 1, 2, 132}));
+    cases.emplace_back(new test_onednn_probe<test_onednn_temporal_dw>(true, dims{259, 1, 256, 3}, dims{5, 1, 1, 256}, 1, 2));
+    cases.emplace_back(new test_onednn_probe<test_onednn_temporal_dw>(true, dims{2048, 1, 64, 1}, dims{7, 1, 1, 64}, 1, 9, 3));
+    cases.emplace_back(new test_onednn_probe<test_onednn_temporal_dw>(true, dims{259, 1, 256, 1}, dims{5, 1, 1, 256}, 2, 2));
+    cases.emplace_back(new test_onednn_probe<test_norm>(true, GGML_TYPE_F32, dims{768, 128, 1, 1}));
+    cases.emplace_back(new test_onednn_probe<test_rms_norm>(true, GGML_TYPE_F32, dims{2048, 1, 1, 1}));
+    cases.emplace_back(new test_onednn_probe<test_group_norm>(true, GGML_TYPE_F32, dims{259, 1, 256, 3}, 1));
+    cases.emplace_back(new test_onednn_probe<test_group_norm>(true, GGML_TYPE_F32, dims{2048, 1, 64, 1}, 1));
+    cases.emplace_back(new test_onednn_probe<test_group_norm>(true, GGML_TYPE_F32, dims{33, 7, 132, 2}, 4, 1e-8f, false, true));
+    cases.emplace_back(new test_onednn_probe<test_onednn_norm_range>(true, GGML_TYPE_F32,
+        dims{33, 7, 132, 2}, 4, 1e-8f));
+    // Existing CPU fusions and structural hints must retain native execution.
+    cases.emplace_back(new test_onednn_probe<test_mul_mat_hadamard>(false, GGML_TYPE_F32, GGML_TYPE_F32, 128, 32, 128));
+    cases.emplace_back(new test_onednn_probe<test_rms_norm_mul_vector>(false, dims{2048, 32, 1, 1}));
+    cases.emplace_back(new test_onednn_probe<test_rms_norm_mul_vector>(true, dims{2048, 32, 1, 1}, false, 1));
+    // Unsupported layouts/types must still execute correctly on default CPU kernels.
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(false, GGML_TYPE_F16, GGML_TYPE_F32,
+        128, 64, 128, one, one));
+    cases.emplace_back(new test_onednn_probe<test_norm>(false, GGML_TYPE_F32, dims{128, 16, 4, 2}, true));
+    cases.emplace_back(new test_onednn_probe<test_conv_2d_dw>(false, dims{128, 1, 64, 2}, dims{3, 1, 1, 64}, 1, 1, 1, true));
+    return cases;
+}
+
+static bool test_onednn_plan_reuse(ggml_backend_t backend) {
+    // Real pointwise dimensions, independent scalar reference. Five executions
+    // cover repeat, changed input, changed/rebound weights, and return to A.
+    constexpr int64_t k = 128, m = 132, n = 31;
+    ggml_context_ptr ctx(ggml_init({2 * 1024 * 1024, nullptr, true}));
+    auto * a = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, m);
+    auto * b = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, n);
+    auto * out = ggml_mul_mat(ctx.get(), a, b);
+    auto * small = ggml_mul_mat(ctx.get(), a, ggml_view_2d(ctx.get(), b, k, 1, b->nb[1], 0));
+    auto * graph = ggml_new_graph(ctx.get()); ggml_build_forward_expand(graph, out);
+    auto * small_graph = ggml_new_graph(ctx.get()); ggml_build_forward_expand(small_graph, small);
+    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(ctx.get(), backend));
+    if (!buffer) return false;
+    auto * original_a = a->data;
+    auto * plan = ggml_backend_graph_plan_create(backend, graph);
+    if (!plan) return false;
+    std::vector<float> av(k * m), bv(k * n), values(m * n), initial;
+    bool ok = true;
+    for (int step = 0; ok && step < 5; ++step) {
+        for (size_t i = 0; i < av.size(); ++i) av[i] = 0.1f * std::sin(float(i + (step == 3 ? 73 : 0)));
+        for (size_t i = 0; i < bv.size(); ++i) bv[i] = 0.1f * std::cos(float(i + (step == 2 ? 29 : 0)));
+        a->data = original_a;
+        if (step != 3) ggml_backend_tensor_set(a, av.data(), 0, av.size() * sizeof(float));
+        ggml_backend_tensor_set(b, bv.data(), 0, bv.size() * sizeof(float));
+        if (step == 3) a->data = av.data(); // Rebinding is legal for a fixed-layout CPU plan.
+        if (step == 2) {
+            ok = ggml_backend_graph_compute(backend, small_graph) == GGML_STATUS_SUCCESS;
+            if (!ok) break;
+        }
+        const auto status = step == 2 || step == 4 ? ggml_backend_graph_compute(backend, graph)
+                                                   : ggml_backend_graph_plan_compute(backend, plan);
+        if (status != GGML_STATUS_SUCCESS) { ok = false; break; }
+        ggml_backend_tensor_get(out, values.data(), 0, values.size() * sizeof(float));
+        for (int64_t col = 0; ok && col < n; ++col)
+            for (int64_t row = 0; ok && row < m; ++row) {
+                double sum = 0;
+                for (int64_t p = 0; p < k; ++p) sum += double(av[row * k + p]) * bv[col * k + p];
+                ok = std::isfinite(values[col * m + row]) && std::abs(values[col * m + row] - sum) < 1e-6;
+            }
+        if (step == 0) initial = values;
+        if (step == 1 || step == 4) ok = ok && initial == values;
+    }
+    a->data = original_a;
+    ggml_backend_graph_plan_free(backend, plan);
+    printf("onednn_v1.plan_reuse=%s (repeat/input/weight-rebind/shape/return)\n", ok ? "OK" : "FAIL");
+    return ok;
+}
+
 static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op_names_filter, const char * params_filter,
-                         printer * output_printer, const char * test_file_path, bool gfx1151_v1_suite) {
+                         printer * output_printer, const char * test_file_path, bool gfx1151_v1_suite, bool onednn_v1_suite, bool log_impl, bool bavx512_isa, bool vnni_isa, bool avx512_isa) {
     auto filter_test_cases = [](std::vector<std::unique_ptr<test_case>> & test_cases, const char * params_filter) {
         if (params_filter == nullptr) {
             return;
@@ -10013,7 +10300,9 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
 
     std::vector<std::unique_ptr<test_case>> test_cases;
 
-    if (gfx1151_v1_suite) {
+    if (onednn_v1_suite) {
+        test_cases = make_test_cases_onednn_v1(bavx512_isa, vnni_isa, avx512_isa);
+    } else if (gfx1151_v1_suite) {
         test_cases = make_test_cases_gfx1151_v1();
     } else if (test_file_path == nullptr) {
         switch (mode) {
@@ -10031,6 +10320,22 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
     }
 
     filter_test_cases(test_cases, params_filter);
+
+    auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+    auto executions = reinterpret_cast<uint64_t (*)(ggml_backend_t, ggml_op)>(
+        ggml_backend_reg_get_proc_address(reg, "ggml_backend_onednn_executions"));
+    const auto check_dispatch = [&](test_case & test, uint64_t before) {
+        if (!log_impl && !onednn_v1_suite) return true;
+        const auto count = executions ? executions(backend, test.execution_probe_op()) - before : 0;
+        if (log_impl) printf("impl.probe=%s optimized_executions=%llu\n", test.vars().c_str(), (unsigned long long)count);
+        if (!onednn_v1_suite || strcmp(ggml_backend_get_impl(backend), "onednn_v1") != 0) return true;
+        const bool expected = test.vars().find("expected_impl=onednn_v1") != std::string::npos;
+        if (expected != (count > 0)) {
+            fprintf(stderr, "Unexpected onednn_v1 dispatch: %s\n", test.vars().c_str());
+            return false;
+        }
+        return true;
+    };
 
     if (mode == MODE_TEST) {
         ggml_backend_t backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, NULL);
@@ -10052,7 +10357,10 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
         size_t                   tests_run = 0;
         std::vector<std::string> failed_tests;
         for (auto & test : test_cases) {
+            const uint64_t before = executions ? executions(backend, test->execution_probe_op()) : 0;
             test_status_t status = test->eval(backend, backend_cpu, op_names_filter, output_printer);
+            if (status != test_status_t::SKIPPED && status != test_status_t::NOT_SUPPORTED && !check_dispatch(*test, before))
+                status = test_status_t::FAIL;
             if (status == test_status_t::SKIPPED || status == test_status_t::NOT_SUPPORTED) {
                 continue;
             }
@@ -10068,7 +10376,7 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
 
         ggml_backend_free(backend_cpu);
 
-        return n_ok == tests_run;
+        return n_ok == tests_run && (!onednn_v1_suite || test_onednn_plan_reuse(backend));
     }
 
     if (mode == MODE_GRAD) {
@@ -10084,10 +10392,15 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
     }
 
     if (mode == MODE_PERF) {
+        bool ok = true;
         for (auto & test : test_cases) {
-            test->eval_perf(backend, op_names_filter, output_printer);
+            const uint64_t before = executions ? executions(backend, test->execution_probe_op()) : 0;
+            bool executed = false;
+            const bool passed = test->eval_perf(backend, op_names_filter, output_printer, &executed, onednn_v1_suite && test->run_whole_graph());
+            if (onednn_v1_suite) ok = passed && ok;
+            if (executed) ok = check_dispatch(*test, before) && ok;
         }
-        return true;
+        return ok;
     }
 
     if (mode == MODE_SUPPORT) {
@@ -10219,7 +10532,9 @@ static void usage(char ** argv) {
     printf("    op names for -o are as given by ggml_op_desc() (e.g. ADD, MUL_MAT, etc),\n");
     printf("        optionally including the full test case string (e.g. \"ADD(type=f16,ne=[1,1,8,1],nr=[1,1,1,1],nf=1)\")\n");
     printf("    --output specifies output format (default: console, options: console, sql, csv)\n");
-    printf("    --backend-impl selects an optional backend implementation\n");
+    printf("    --backend-impl selects an optional backend implementation; --backend-params passes implementation parameters\n");
+    printf("    --suite onednn_v1 selects real audio-model shapes and default-path controls\n");
+    printf("    --threads <n> sets backend threads; --log reports implementation execution counts\n");
     printf("    --suite gfx1151_v1 selects focused matmul and IM2COL1D correctness/performance cases\n");
     printf("    --list-ops lists all available GGML operations\n");
     printf("    --show-coverage shows test coverage\n");
@@ -10234,7 +10549,12 @@ int main(int argc, char ** argv) {
     const char * params_filter = nullptr;
     const char * test_file_path = nullptr;
     const char * impl = nullptr;
+    const char * backend_params = nullptr;
     bool gfx1151_v1_suite = false;
+    bool onednn_v1_suite = false;
+    bool log_impl = false;
+    int backend_threads = N_THREADS;
+    const auto session_started = ggml_time_us();
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "test") == 0) {
@@ -10269,9 +10589,19 @@ int main(int argc, char ** argv) {
         } else if (strcmp(argv[i], "--backend-impl") == 0) {
             if (i + 1 >= argc) return 1;
             impl = argv[++i];
+        } else if (strcmp(argv[i], "--backend-params") == 0) {
+            if (i + 1 >= argc) return 1;
+            backend_params = argv[++i];
         } else if (strcmp(argv[i], "--suite") == 0) {
-            if (i + 1 >= argc || strcmp(argv[++i], "gfx1151_v1") != 0) return 1;
-            gfx1151_v1_suite = true;
+            if (i + 1 >= argc) return 1;
+            const std::string suite = argv[++i];
+            gfx1151_v1_suite = suite == "gfx1151_v1";
+            onednn_v1_suite = suite == "onednn_v1";
+            if (!gfx1151_v1_suite && !onednn_v1_suite) return 1;
+        } else if (strcmp(argv[i], "--threads") == 0) {
+            if (i + 1 >= argc || (backend_threads = atoi(argv[++i])) <= 0) return 1;
+        } else if (strcmp(argv[i], "--log") == 0) {
+            log_impl = true;
         } else if (strcmp(argv[i], "--output") == 0) {
             if (i + 1 < argc) {
                 if (!output_format_from_str(argv[++i], output_format)) {
@@ -10301,7 +10631,7 @@ int main(int argc, char ** argv) {
         }
     }
 
-    if (gfx1151_v1_suite && (test_file_path || mode == MODE_GRAD)) return 1;
+    if ((gfx1151_v1_suite || onednn_v1_suite) && (test_file_path || mode == MODE_GRAD)) return 1;
 
     // load and enumerate backends
     ggml_backend_load_all();
@@ -10333,7 +10663,7 @@ int main(int argc, char ** argv) {
             continue;
         }
 
-        ggml_backend_t backend = ggml_backend_dev_init_with_impl(dev, impl, nullptr);
+        ggml_backend_t backend = ggml_backend_dev_init_with_impl(dev, impl, backend_params);
         if (!backend) return 1;
         printf("backend.impl=%s\n", ggml_backend_get_impl(backend));
 
@@ -10341,7 +10671,7 @@ int main(int argc, char ** argv) {
         auto ggml_backend_set_n_threads_fn = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
         if (ggml_backend_set_n_threads_fn) {
             // TODO: better value for n_threads
-            ggml_backend_set_n_threads_fn(backend, N_THREADS);
+            ggml_backend_set_n_threads_fn(backend, backend_threads);
         }
 
         size_t free, total;  // NOLINT
@@ -10350,7 +10680,32 @@ int main(int argc, char ** argv) {
                                                              false, "", ggml_backend_dev_description(dev),
                                                              total / 1024 / 1024, free / 1024 / 1024, true));
 
-        bool ok = test_backend(backend, mode, op_names_filter, params_filter, output_printer.get(), test_file_path, gfx1151_v1_suite);
+        // Both implementations receive the same persistent pool. This excludes
+        // thread creation from the kernel comparison.
+        ggml_threadpool_t probe_pool = nullptr;
+        auto new_pool = reinterpret_cast<ggml_threadpool_t (*)(ggml_threadpool_params *)>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
+        auto free_pool = reinterpret_cast<void (*)(ggml_threadpool_t)>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
+        auto set_pool = reinterpret_cast<void (*)(ggml_backend_t, ggml_threadpool_t)>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool"));
+        if (onednn_v1_suite && new_pool && free_pool && set_pool) {
+            auto parameters = ggml_threadpool_params_default(backend_threads);
+            parameters.poll = 0;
+            probe_pool = new_pool(&parameters);
+            set_pool(backend, probe_pool);
+        }
+        bool bavx512_isa = false, vnni_isa = false, avx512_isa = false;
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+        avx512_isa = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+            __builtin_cpu_supports("avx512vl") && (!backend_params || strcmp(backend_params, "isa=avx2") != 0);
+        vnni_isa = __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512bw") &&
+            __builtin_cpu_supports("f16c") &&
+            (!backend_params || strcmp(backend_params, "isa=avx2") != 0);
+        bavx512_isa = __builtin_cpu_supports("avx512bf16") &&
+            (!backend_params || strcmp(backend_params, "isa=avx2") != 0);
+#endif
+        bool ok = test_backend(backend, mode, op_names_filter, params_filter, output_printer.get(), test_file_path, gfx1151_v1_suite, onednn_v1_suite, log_impl, bavx512_isa, vnni_isa, avx512_isa);
 
         if (ok) {
             n_ok++;
@@ -10358,7 +10713,9 @@ int main(int argc, char ** argv) {
         output_printer->print_backend_status(
             backend_status_info(ggml_backend_name(backend), ok ? test_status_t::OK : test_status_t::FAIL));
 
+        if (probe_pool) set_pool(backend, nullptr);
         ggml_backend_free(backend);
+        if (probe_pool) free_pool(probe_pool);
     }
 
     ggml_quantize_free();
@@ -10370,6 +10727,7 @@ int main(int argc, char ** argv) {
     output_printer->print_overall_summary(
         overall_summary_info(n_ok, ggml_backend_dev_count(), n_ok == ggml_backend_dev_count()));
 
+    if (log_impl) printf("[TIMING] session.wall_ms %.3f\n", (ggml_time_us() - session_started) / 1000.0);
     if (n_ok != ggml_backend_dev_count()) {
         return 1;
     }

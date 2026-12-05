@@ -1,0 +1,896 @@
+#include "kernels.h"
+#include "ggml-cpu-impl.h"
+#include "ggml-impl.h"
+#include "ggml-quants.h"
+#include "vec.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define ONEDNN_V1_X86
+#define AVX2 __attribute__((target("avx2,fma")))
+#define AVX512 __attribute__((target("avx512f,fma")))
+#endif
+
+namespace ggml_onednn_v1 {
+bool available() {
+#ifdef ONEDNN_V1_X86
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#else
+    return false;
+#endif
+}
+bool has_avx512() {
+#ifdef ONEDNN_V1_X86
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx512f");
+#else
+    return false;
+#endif
+}
+
+bool supports(const ggml_tensor * t, bool avx512) {
+    if (!t->data || t->extra || (t->buffer && !ggml_backend_buffer_is_host(t->buffer))) return false;
+    for (const auto * src : t->src)
+        if (src && (!src->data || src->extra || (src->buffer && !ggml_backend_buffer_is_host(src->buffer)))) return false;
+    if (t->op == GGML_OP_CONCAT && t->src[0] && t->src[1] && ggml_is_contiguous(t) &&
+        t->type == t->src[0]->type && t->type == t->src[1]->type && ggml_blck_size(t->type) == 1 &&
+        (ggml_type_size(t->type) == 2 || ggml_type_size(t->type) == 4) &&
+        t->src[0]->nb[0] == ggml_type_size(t->type) && t->src[1]->nb[0] == ggml_type_size(t->type)) return true;
+    if ((t->op == GGML_OP_CONT || t->op == GGML_OP_DUP || t->op == GGML_OP_CPY) && t->src[0] &&
+        t->type == t->src[0]->type && ggml_is_contiguous(t) && ggml_blck_size(t->type) == 1 &&
+        (ggml_type_size(t->type) == 2 || ggml_type_size(t->type) == 4) &&
+        t->src[0]->nb[0] > ggml_type_size(t->type)) {
+        const auto src = reinterpret_cast<uintptr_t>(t->src[0]->data), dst = reinterpret_cast<uintptr_t>(t->data);
+        return src + ggml_nbytes(t->src[0]) <= dst || dst + ggml_nbytes(t) <= src;
+    }
+#ifdef ONEDNN_V1_X86
+    if (t->op == GGML_OP_IM2COL)
+        return avx512 && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") &&
+            ((t->type == GGML_TYPE_F16 && t->src[0]->type == GGML_TYPE_F16 &&
+              (t->src[1]->type == GGML_TYPE_F32 || t->src[1]->type == GGML_TYPE_F16)) ||
+             (t->type == GGML_TYPE_F32 && t->src[1]->type == GGML_TYPE_F32)) && ggml_is_contiguous(t) &&
+            t->src[1]->nb[0] == ggml_type_size(t->src[1]->type);
+#endif
+    if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t) || !t->src[0])
+        return false;
+#ifdef ONEDNN_V1_X86
+    if (t->op == GGML_OP_MUL_MAT && t->src[0]->type == GGML_TYPE_F16)
+        return avx512 && __builtin_cpu_supports("f16c") && t->op_params[1] == GGML_HINT_NONE &&
+            t->src[0]->nb[0] == sizeof(ggml_fp16_t) && ggml_is_contiguous(t->src[1]) &&
+            (t->src[1]->type == GGML_TYPE_F32 || t->src[1]->type == GGML_TYPE_F16) &&
+            t->src[0]->ne[1] >= 256 && t->src[1]->ne[1] >= 96 && t->src[0]->ne[0] >= 128 &&
+            t->src[0]->ne[0] % 16 != 0;
+    if (t->op == GGML_OP_MUL_MAT && t->src[0]->type == GGML_TYPE_Q8_0)
+        return avx512 && __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512bw") &&
+            __builtin_cpu_supports("f16c") &&
+            !t->src[0]->extra && t->op_params[1] == GGML_HINT_NONE && t->src[1]->type == GGML_TYPE_F32 &&
+            t->src[1]->ne[1] == 1 && t->src[0]->nb[0] == sizeof(block_q8_0) && t->src[1]->nb[0] == sizeof(float);
+    if (t->op == GGML_OP_MUL_MAT && t->src[0]->type == GGML_TYPE_BF16)
+        return avx512 && __builtin_cpu_supports("avx512bf16") && t->op_params[1] == GGML_HINT_NONE &&
+            t->src[1]->type == GGML_TYPE_F32 && t->src[0]->nb[0] == sizeof(ggml_bf16_t) &&
+            t->src[1]->nb[0] == sizeof(float) && (t->src[1]->ne[1] == 1 || t->src[1]->ne[1] >= 32);
+#else
+    GGML_UNUSED(avx512);
+#endif
+    if (t->op == GGML_OP_CONV_TRANSPOSE_1D)
+        return (t->src[0]->type == GGML_TYPE_F16 || t->src[0]->type == GGML_TYPE_F32) &&
+            t->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(t->src[0]) && ggml_is_contiguous(t->src[1]) &&
+            t->src[0]->ne[3] == 1 && t->src[1]->ne[2] == 1 && t->src[1]->ne[3] == 1;
+    if (t->src[0]->type != GGML_TYPE_F32) return false;
+    if (t->op == GGML_OP_NORM || t->op == GGML_OP_RMS_NORM || t->op == GGML_OP_GROUP_NORM) {
+        if (!ggml_is_contiguous(t->src[0])) return false;
+        return t->op != GGML_OP_GROUP_NORM || (t->op_params[0] > 0 && t->op_params[0] <= t->ne[2] &&
+            (t->op_params[0] - 1) * ((t->ne[2] + t->op_params[0] - 1) / t->op_params[0]) < t->ne[2]);
+    }
+    if (t->op == GGML_OP_MUL_MAT) {
+        if (t->op_params[1] != GGML_HINT_NONE) return false;
+        // Large-weight small-N products already have a fast unpacked CPU kernel.
+        // A packing pass is not amortized over enough columns in this regime.
+        if (t->src[1]->ne[1] > 1 && t->src[1]->ne[1] < 96 && ggml_nbytes(t->src[0]) > 1024 * 1024) return false;
+        return t->src[1]->type == GGML_TYPE_F32 && t->src[0]->nb[0] == sizeof(float) &&
+            t->src[1]->nb[0] == sizeof(float);
+    }
+    if (t->op == GGML_OP_CONV_2D || t->op == GGML_OP_CONV_2D_DW)
+        return t->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(t->src[0]) &&
+            ggml_is_contiguous(t->src[1]) && (t->op != GGML_OP_CONV_2D || t->op_params[8] == 0);
+    return false;
+}
+
+// Split rows across the existing worker pool, including strided input views.
+// Each row is one or two bulk copies; no value conversion or scalar dispatch.
+static void concat(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const int axis = state.params[0];
+    const size_t bytes = ggml_type_size(dst->type);
+    const int64_t rows = ggml_nrows(dst);
+    auto * output = static_cast<char *>(dst->data);
+    for (int64_t row = rows * ith / nth; row < rows * (ith + 1) / nth; ++row) {
+        int64_t index[4] = {0, row % dst->ne[1], row / dst->ne[1] % dst->ne[2], row / dst->ne[1] / dst->ne[2]};
+        auto * out = output + row * dst->ne[0] * bytes;
+        if (axis == 0) {
+            for (int part = 0; part < 2; ++part) {
+                const auto * src = dst->src[part];
+                const auto * input = static_cast<const char *>(src->data) +
+                    index[1] * src->nb[1] + index[2] * src->nb[2] + index[3] * src->nb[3];
+                std::memcpy(out, input, src->ne[0] * bytes);
+                out += src->ne[0] * bytes;
+            }
+        } else {
+            const int part = index[axis] >= dst->src[0]->ne[axis];
+            if (part) index[axis] -= dst->src[0]->ne[axis];
+            const auto * src = dst->src[part];
+            const auto * input = static_cast<const char *>(src->data) +
+                index[1] * src->nb[1] + index[2] * src->nb[2] + index[3] * src->nb[3];
+            std::memcpy(out, input, dst->ne[0] * bytes);
+        }
+    }
+}
+
+// Block strided reads and contiguous writes, preserving every element bit.
+// Constant-size element transfers inline instead of calling memcpy per scalar.
+template <typename T>
+static void reorder(ggml_tensor * dst, int ith, int nth) {
+    const auto * src = dst->src[0];
+    const int64_t width = src->ne[0], rows = ggml_nrows(src), blocks = (width + 31) / 32;
+    const int64_t jobs = ((rows + 31) / 32) * blocks;
+    auto * out = static_cast<char *>(dst->data);
+    const auto * input = static_cast<const char *>(src->data);
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
+        const int64_t x = job % blocks * 32, row = job / blocks * 32;
+        const int64_t nx = std::min<int64_t>(32, width - x), ny = std::min<int64_t>(32, rows - row);
+        size_t offsets[32];
+        for (int64_t y = 0; y < ny; ++y) {
+            const int64_t i = row + y;
+            offsets[y] = i % src->ne[1] * src->nb[1] + i / src->ne[1] % src->ne[2] * src->nb[2] +
+                i / src->ne[1] / src->ne[2] * src->nb[3];
+        }
+        T tile[32][32];
+        for (int64_t k = 0; k < nx; ++k) for (int64_t y = 0; y < ny; ++y)
+            std::memcpy(&tile[y][k], input + offsets[y] + (x + k) * src->nb[0], sizeof(T));
+        for (int64_t y = 0; y < ny; ++y)
+            std::memcpy(out + ((row + y) * width + x) * sizeof(T), tile[y], nx * sizeof(T));
+    }
+}
+
+#ifdef ONEDNN_V1_X86
+// Whole patch rows belong to one worker: adjacent channels never ping-pong
+// their small output spans between cores. Padding and conversion stay exact.
+template<class T>
+__attribute__((target("avx512f,avx512bw,avx512vl")))
+static void im2col(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const auto * w = dst->src[0]; const auto * x = dst->src[1];
+    const bool spatial = state.params[6] == 1;
+    const int64_t kw = w->ne[0], kh = spatial ? w->ne[1] : 1;
+    const int64_t iw = x->ne[0], ih = spatial ? x->ne[1] : 1, ic = spatial ? x->ne[2] : x->ne[1];
+    const int64_t ow = dst->ne[1], oh = spatial ? dst->ne[2] : 1;
+    const int64_t batches = spatial ? x->ne[3] : x->ne[2], rows = batches * ow * oh;
+    auto * output = static_cast<T *>(dst->data);
+    for (int64_t row = rows * ith / nth; row < rows * (ith + 1) / nth; ++row) {
+        const int64_t ox = row % ow, oy = row / ow % oh, batch = row / ow / oh;
+        auto * patch = output + row * ic * kh * kw;
+        std::memset(patch, 0, ic * kh * kw * sizeof(T));
+        for (int64_t ci = 0; ci < ic; ++ci) for (int64_t ky = 0; ky < kh; ++ky) {
+            const int64_t y = spatial ? oy * state.params[1] + ky * state.params[5] - state.params[3] : 0;
+            if (y < 0 || y >= ih) continue;
+            const auto * input = static_cast<const char *>(x->data) +
+                batch * x->nb[spatial ? 3 : 2] + ci * x->nb[spatial ? 2 : 1] + (spatial ? y * x->nb[1] : 0);
+            auto * target = patch + (ci * kh + ky) * kw;
+            const int64_t base = ox * state.params[0] - state.params[2], dilation = state.params[4];
+            if constexpr (sizeof(T) == sizeof(float)) {
+                const auto * values = reinterpret_cast<const float *>(input);
+                if (dilation == 1) {
+                    const int64_t begin = std::max<int64_t>(0, -base), end = std::min(kw, iw - base);
+                    if (begin < end) std::memcpy(target + begin, values + base + begin, (end - begin) * sizeof(float));
+                } else for (int64_t tap = 0; tap < kw; ++tap) {
+                    const int64_t pos = base + tap * dilation;
+                    if (pos >= 0 && pos < iw) target[tap] = values[pos];
+                }
+            } else for (int64_t tap = 0; tap < kw; tap += 16) {
+                const int64_t count = std::min<int64_t>(16, kw - tap);
+                if (dilation == 1) {
+                    const int64_t first = base + tap, begin = std::max<int64_t>(0, -first), end = std::min(count, iw - first);
+                    if (begin >= end) continue;
+                    const int64_t length = end - begin;
+                    if (x->type == GGML_TYPE_F16) {
+                        const auto mask = (__mmask16)((1u << length) - 1);
+                        const auto values = _mm256_maskz_loadu_epi16(mask, reinterpret_cast<const ggml_fp16_t *>(input) + first + begin);
+                        _mm256_mask_storeu_epi16(target + tap + begin, mask, values);
+                    }
+                    else {
+                        const auto mask = (__mmask16)((1u << length) - 1);
+                        const auto values = _mm512_maskz_loadu_ps(mask, reinterpret_cast<const float *>(input) + first + begin);
+                        const auto halves = _mm512_cvtps_ph(values, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                        _mm256_mask_storeu_epi16(target + tap + begin, mask, halves);
+                    }
+                } else if (x->type == GGML_TYPE_F16) {
+                    for (int64_t j = 0; j < count; ++j) {
+                        const int64_t pos = base + (tap + j) * dilation;
+                        if (pos >= 0 && pos < iw) target[tap + j] = reinterpret_cast<const ggml_fp16_t *>(input)[pos];
+                    }
+                } else {
+                    alignas(64) float temp[16] = {};
+                    for (int64_t j = 0; j < count; ++j) {
+                        const int64_t pos = base + (tap + j) * dilation;
+                        if (pos >= 0 && pos < iw) temp[j] = reinterpret_cast<const float *>(input)[pos];
+                    }
+                    const auto halves = _mm512_cvtps_ph(_mm512_loadu_ps(temp), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                    _mm256_mask_storeu_epi16(target + tap, (__mmask16)((1u << count) - 1), halves);
+                }
+            }
+        }
+    }
+}
+
+// Four output rows share quantized activation loads. Signed-byte handling,
+// block scales and the eight-lane reduction follow GGML's Q8_0 dot contract.
+__attribute__((target("avx512f,avx512bw,avx512vnni,fma,f16c")))
+static void gemv_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const auto * a = dst->src[0]; const auto * b = dst->src[1];
+    const int64_t m = a->ne[1], k = a->ne[0], nb = k / QK8_0;
+    auto * inputs = reinterpret_cast<block_q8_0 *>(state.quantized_inputs.data());
+    const auto quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
+    for (int64_t row = ith; row < ggml_nrows(b); row += nth) {
+        const int64_t i2 = row % b->ne[2], i3 = row / b->ne[2];
+        const auto * input = reinterpret_cast<const float *>(static_cast<const char *>(b->data) + i2 * b->nb[2] + i3 * b->nb[3]);
+        quantize(input, inputs + row * nb, k);
+    }
+    ggml_barrier(state.pool);
+    const int64_t blocks = (m + 3) / 4, jobs = blocks * dst->ne[2] * dst->ne[3];
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
+        const int64_t first = job % blocks * 4, i2 = job / blocks % dst->ne[2], i3 = job / blocks / dst->ne[2];
+        const int64_t active = std::min<int64_t>(4, m - first);
+        const auto * base = static_cast<const char *>(a->data) +
+            i2 / (dst->ne[2] / a->ne[2]) * a->nb[2] + i3 / (dst->ne[3] / a->ne[3]) * a->nb[3];
+        const block_q8_0 * weights[4];
+        for (int r = 0; r < 4; ++r) weights[r] = reinterpret_cast<const block_q8_0 *>(
+            base + (first + std::min<int64_t>(r, active - 1)) * a->nb[1]);
+        const auto * input = inputs + (i3 * b->ne[2] + i2) * nb;
+        __m512 acc[2] = {_mm512_setzero_ps(), _mm512_setzero_ps()};
+        const auto zero = _mm512_setzero_si512();
+        for (int64_t block = 0; block < nb; ++block) {
+            const auto bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(input[block].qs));
+            const auto values = _mm512_inserti64x4(_mm512_castsi256_si512(bytes), bytes, 1);
+            const float scale = _cvtsh_ss(input[block].d);
+            for (int pair = 0; pair < 2; ++pair) {
+                const auto * w0 = weights[pair * 2] + block;
+                const auto * w1 = weights[pair * 2 + 1] + block;
+                const auto weights_q = _mm512_inserti64x4(_mm512_castsi256_si512(
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w0->qs))),
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w1->qs)), 1);
+                const auto negative = _mm512_cmp_epi8_mask(weights_q, zero, _MM_CMPINT_LT);
+                const auto signed_values = _mm512_mask_sub_epi8(values, negative, zero, values);
+                const auto dots = _mm512_dpbusd_epi32(zero, _mm512_abs_epi8(weights_q), signed_values);
+                const float d0 = scale * _cvtsh_ss(w0->d);
+                const float d1 = scale * _cvtsh_ss(w1->d);
+                const auto scales = _mm512_mask_blend_ps(0xff00, _mm512_set1_ps(d0), _mm512_set1_ps(d1));
+                acc[pair] = _mm512_fmadd_ps(scales, _mm512_cvtepi32_ps(dots), acc[pair]);
+            }
+        }
+        alignas(64) float sums[32];
+        _mm512_storeu_ps(sums, acc[0]); _mm512_storeu_ps(sums + 16, acc[1]);
+        auto * output = reinterpret_cast<float *>(static_cast<char *>(dst->data) + i2 * dst->nb[2] + i3 * dst->nb[3]);
+        for (int64_t r = 0; r < active; ++r) {
+            auto sum = _mm_add_ps(_mm_loadu_ps(sums + r * 8 + 4), _mm_loadu_ps(sums + r * 8));
+            sum = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
+            sum = _mm_add_ss(sum, _mm_movehdup_ps(sum));
+            output[first + r] = _mm_cvtss_f32(sum);
+        }
+    }
+}
+
+// Pair-packed weights make each BF16 dot-product lane one output channel.
+// Activations use GGML's conversion once per execution, shared across workers.
+// The input scratch is shared by serialized operations in a prepared plan.
+__attribute__((target("avx512f,avx512bf16")))
+static void gemm_bf16(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const auto * a = dst->src[0]; const auto * b = dst->src[1];
+    const int64_t m = a->ne[1], n = b->ne[1], k = a->ne[0], depth = (k + 1) / 2 * 2;
+    auto * inputs = state.bf16_inputs->data();
+    for (int64_t row = ith; row < ggml_nrows(b); row += nth) {
+        const int64_t col = row % n, i2 = row / n % b->ne[2], i3 = row / n / b->ne[2];
+        const auto * source = reinterpret_cast<const float *>(reinterpret_cast<const char *>(b->data) +
+            col * b->nb[1] + i2 * b->nb[2] + i3 * b->nb[3]);
+        ggml_fp32_to_bf16_row(source, inputs + row * depth, k);
+        if (depth != k) inputs[row * depth + k].bits = 0;
+    }
+    ggml_barrier(state.pool);
+    if (n == 1) {
+        const int64_t blocks = (m + 3) / 4, jobs = blocks * dst->ne[2] * dst->ne[3];
+        for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
+            const int64_t first = job % blocks * 4, i2 = job / blocks % dst->ne[2], i3 = job / blocks / dst->ne[2];
+            const auto * base = reinterpret_cast<const char *>(a->data) +
+                i2 / (dst->ne[2] / a->ne[2]) * a->nb[2] + i3 / (dst->ne[3] / a->ne[3]) * a->nb[3];
+            const auto * input = inputs + (i3 * b->ne[2] + i2) * depth;
+            const int64_t active = std::min<int64_t>(4, m - first);
+            const ggml_bf16_t * rows[4];
+            for (int r = 0; r < 4; ++r) rows[r] = reinterpret_cast<const ggml_bf16_t *>(
+                base + (first + std::min<int64_t>(r, active - 1)) * a->nb[1]);
+            __m512 low[4] = {_mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps()};
+            __m512 high[4] = {_mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps()};
+            int64_t p = 0;
+            for (; p + 64 <= k; p += 64) {
+                const auto x0 = (__m512bh)_mm512_loadu_si512(input + p);
+                const auto x1 = (__m512bh)_mm512_loadu_si512(input + p + 32);
+                for (int r = 0; r < 4; ++r) {
+                    low[r] = _mm512_dpbf16_ps(low[r], (__m512bh)_mm512_loadu_si512(rows[r] + p), x0);
+                    high[r] = _mm512_dpbf16_ps(high[r], (__m512bh)_mm512_loadu_si512(rows[r] + p + 32), x1);
+                }
+            }
+            auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) + i2 * dst->nb[2] + i3 * dst->nb[3]);
+            for (int64_t r = 0; r < active; ++r) {
+                double sum = static_cast<double>(_mm512_reduce_add_ps(low[r])) + _mm512_reduce_add_ps(high[r]);
+                for (int64_t tail = p; tail < k; ++tail)
+                    sum += static_cast<double>(ggml_bf16_to_fp32(rows[r][tail]) * ggml_bf16_to_fp32(input[tail]));
+                out[first + r] = static_cast<float>(sum);
+            }
+        }
+        return;
+    }
+    const int64_t blocks = (m + 15) / 16, batches = dst->ne[2] * dst->ne[3];
+    const int64_t splits = std::min<int64_t>((n + 5) / 6, (nth + blocks * batches - 1) / (blocks * batches));
+    const int64_t span = (n + splits - 1) / splits;
+    auto * panel = state.bf16_weights.data() + static_cast<size_t>(ith) * depth * 16;
+    for (int64_t job = ith; job < blocks * splits * batches; job += nth) {
+        int64_t q = job;
+        const int64_t first = q % blocks * 16; q /= blocks;
+        const int64_t start = q % splits * span; q /= splits;
+        const int64_t i2 = q % dst->ne[2], i3 = q / dst->ne[2];
+        const auto * ap = reinterpret_cast<const char *>(a->data) +
+            i2 / (dst->ne[2] / a->ne[2]) * a->nb[2] + i3 / (dst->ne[3] / a->ne[3]) * a->nb[3];
+        const int64_t active = std::min<int64_t>(16, m - first);
+        for (int64_t p = 0; p < depth; p += 2) for (int r = 0; r < 16; ++r) {
+            const auto * source = reinterpret_cast<const ggml_bf16_t *>(ap + (first + std::min<int64_t>(r, active - 1)) * a->nb[1]);
+            panel[p * 16 + r * 2].bits = r < active ? source[p].bits : 0;
+            panel[p * 16 + r * 2 + 1].bits = r < active && p + 1 < k ? source[p + 1].bits : 0;
+        }
+        for (int64_t col = start; col < std::min(n, start + span); col += 6) {
+            const int64_t count = std::min<int64_t>(6, std::min(n, start + span) - col);
+            __m512 sums[6] = {};
+            for (int64_t p = 0; p < depth; p += 2) {
+                const auto weights = (__m512bh)_mm512_loadu_si512(panel + p * 16);
+                for (int j = 0; j < 6; ++j) {
+                    uint32_t pair;
+                    const int64_t row = (i3 * b->ne[2] + i2) * n + col + std::min<int64_t>(j, count - 1);
+                    std::memcpy(&pair, inputs + row * depth + p, sizeof(pair));
+                    sums[j] = _mm512_dpbf16_ps(sums[j], weights, (__m512bh)_mm512_set1_epi32(pair));
+                }
+            }
+            for (int64_t j = 0; j < count; ++j) {
+                auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) +
+                    (col + j) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]) + first;
+                _mm512_mask_storeu_ps(out, (__mmask16)((1u << active) - 1), sums[j]);
+            }
+        }
+    }
+}
+
+// Reduction widths not divisible by 16 miss native SGEMM's fast path.
+// Packed panels preserve native FP16 input rounding.
+__attribute__((target("avx512f,f16c,fma")))
+static void gemm_f16(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const auto * a = dst->src[0]; const auto * b = dst->src[1];
+    const int64_t m = a->ne[1], n = b->ne[1], depth = a->ne[0];
+    auto * inputs = state.rounded_inputs->data();
+    for (int64_t row = ith; row < ggml_nrows(b); row += nth) {
+        if (b->type == GGML_TYPE_F16)
+            ggml_fp16_to_fp32_row(static_cast<const ggml_fp16_t *>(b->data) + row * depth, inputs + row * depth, depth);
+        else {
+            auto * halves = state.fp16_inputs.data() + ith * depth;
+            ggml_fp32_to_fp16_row(static_cast<const float *>(b->data) + row * depth, halves, depth);
+            ggml_fp16_to_fp32_row(halves, inputs + row * depth, depth);
+        }
+    }
+    ggml_barrier(state.pool);
+    const int64_t blocks = (m + 15) / 16, batches = dst->ne[2] * dst->ne[3];
+    const int64_t splits = std::min<int64_t>((n + 11) / 12, (nth + blocks * batches - 1) / (blocks * batches));
+    const int64_t span = (n + splits - 1) / splits;
+    auto * panel = state.fp16_weights.data() + static_cast<size_t>(ith) * std::min<int64_t>(depth, 256) * 16;
+    for (int64_t job = ith; job < blocks * splits * batches; job += nth) {
+        int64_t q = job;
+        const int64_t first = q % blocks * 16; q /= blocks;
+        const int64_t start = q % splits * span; q /= splits;
+        const int64_t i2 = q % dst->ne[2], i3 = q / dst->ne[2];
+        const auto * ap = reinterpret_cast<const char *>(a->data) +
+            i2 / (dst->ne[2] / a->ne[2]) * a->nb[2] + i3 / (dst->ne[3] / a->ne[3]) * a->nb[3];
+        const int64_t active = std::min<int64_t>(16, m - first);
+        for (int64_t offset = 0; offset < depth; offset += 256) {
+            const int64_t size = std::min<int64_t>(256, depth - offset);
+            for (int r = 0; r < 16; ++r) {
+                const auto * source = reinterpret_cast<const ggml_fp16_t *>(ap + (first + std::min<int64_t>(r, active - 1)) * a->nb[1]);
+                for (int64_t p = 0; p < size; ++p) panel[p * 16 + r] = r < active ? source[offset + p] : ggml_fp16_t{};
+            }
+            for (int64_t col = start; col < std::min(n, start + span); col += 12) {
+                const int64_t count = std::min<int64_t>(12, std::min(n, start + span) - col);
+                __m512 sums[12] = {};
+                if (offset) for (int64_t j = 0; j < count; ++j) {
+                    const auto * out = reinterpret_cast<const float *>(reinterpret_cast<const char *>(dst->data) +
+                        (col + j) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]) + first;
+                    sums[j] = _mm512_maskz_loadu_ps((__mmask16)((1u << active) - 1), out);
+                }
+                for (int64_t p = 0; p < size; ++p) {
+                    const auto weights = _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(panel + p * 16)));
+                    for (int j = 0; j < 12; ++j) {
+                        const int64_t row = (i3 * b->ne[2] + i2) * n + col + std::min<int64_t>(j, count - 1);
+                        sums[j] = _mm512_fmadd_ps(weights, _mm512_set1_ps(inputs[row * depth + offset + p]), sums[j]);
+                    }
+                }
+                for (int64_t j = 0; j < count; ++j) {
+                    auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) +
+                        (col + j) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]) + first;
+                    _mm512_mask_storeu_ps(out, (__mmask16)((1u << active) - 1), sums[j]);
+                }
+            }
+        }
+    }
+}
+
+// Transpose 4x4 register tiles while packing output-channel panels. This
+// preserves every input bit and avoids scalar strided stores for each element.
+template<int Rows>
+__attribute__((target("sse2")))
+static void pack_f32_tile(const char * source, size_t stride, int64_t active,
+                          int64_t offset, int64_t depth, float * panel) {
+    static_assert(Rows % 4 == 0, "packing tile must contain complete register groups");
+    for (int r = 0; r < Rows; r += 4) {
+        const float * input[4];
+        for (int j = 0; j < 4; ++j)
+            input[j] = reinterpret_cast<const float *>(source + std::min<int64_t>(r + j, active - 1) * stride) + offset;
+        int64_t p = 0;
+        for (; p + 4 <= depth; p += 4) {
+            auto a = r < active ? _mm_loadu_ps(input[0] + p) : _mm_setzero_ps();
+            auto b = r + 1 < active ? _mm_loadu_ps(input[1] + p) : _mm_setzero_ps();
+            auto c = r + 2 < active ? _mm_loadu_ps(input[2] + p) : _mm_setzero_ps();
+            auto d = r + 3 < active ? _mm_loadu_ps(input[3] + p) : _mm_setzero_ps();
+            _MM_TRANSPOSE4_PS(a, b, c, d);
+            _mm_storeu_ps(panel + (p + 0) * Rows + r, a);
+            _mm_storeu_ps(panel + (p + 1) * Rows + r, b);
+            _mm_storeu_ps(panel + (p + 2) * Rows + r, c);
+            _mm_storeu_ps(panel + (p + 3) * Rows + r, d);
+        }
+        for (; p < depth; ++p) for (int j = 0; j < 4; ++j)
+            panel[p * Rows + r + j] = r + j < active ? input[j][p] : 0.0f;
+    }
+}
+
+// The SIMD axis is output channels for GEMM, spatial samples for convolution.
+// Each worker owns its output tile and packing panel; there is no cross-worker
+// reduction or write sharing in these kernels. All arithmetic remains F32.
+#define GEMM(NAME, ATTR, V, W, ZERO, LOAD, SET, FMA, STORE) \
+ATTR static void NAME(ggml_tensor * dst, kernel & state, int ith, int nth) { \
+    const auto * a = dst->src[0]; const auto * b = dst->src[1]; \
+    const int64_t m = a->ne[1], n = b->ne[1], depth = a->ne[0]; \
+    const int64_t mb = (m + W - 1) / W, batches = dst->ne[2] * dst->ne[3]; \
+    const int64_t nb = std::min<int64_t>((n + 5) / 6, (nth + mb * batches - 1) / (mb * batches)); \
+    const int64_t span = (n + nb - 1) / nb; \
+    if (n == 1) { \
+        const int64_t blocks = (m + 3) / 4, total = blocks * dst->ne[2] * dst->ne[3]; \
+        for (int64_t job = total * ith / nth; job < total * (ith + 1) / nth; ++job) { \
+            const int64_t row = job % blocks * 4, i2 = job / blocks % dst->ne[2], i3 = job / blocks / dst->ne[2]; \
+            const auto * ap = reinterpret_cast<const char *>(a->data) + \
+                (i2 / (dst->ne[2] / a->ne[2])) * a->nb[2] + (i3 / (dst->ne[3] / a->ne[3])) * a->nb[3]; \
+            const auto * bp = reinterpret_cast<const float *>(reinterpret_cast<const char *>(b->data) + i2 * b->nb[2] + i3 * b->nb[3]); \
+            auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) + i2 * dst->nb[2] + i3 * dst->nb[3]); \
+            for (int64_t r = row; r < std::min(m, row + 4); ++r) { \
+                const auto * values = reinterpret_cast<const float *>(ap + r * a->nb[1]); \
+                V sum = ZERO(); int64_t k = 0; \
+                for (; k + W <= depth; k += W) sum = FMA(LOAD(values + k), LOAD(bp + k), sum); \
+                alignas(64) float partial[W]; STORE(partial, sum); \
+                double result = 0; for (float v : partial) result += v; \
+                for (; k < depth; ++k) result += double(values[k]) * bp[k]; \
+                out[r] = static_cast<float>(result); \
+            } \
+        } \
+        return; \
+    } \
+    auto * panel = state.packing.data() + static_cast<size_t>(ith) * depth * W; \
+    for (int64_t job = ith; job < mb * nb * batches; job += nth) { \
+        int64_t q = job; const int64_t im = q % mb * W; q /= mb; \
+        const int64_t in = q % nb * span; q /= nb; \
+        const int64_t i2 = q % dst->ne[2], i3 = q / dst->ne[2]; \
+        const auto * ap = reinterpret_cast<const char *>(a->data) + \
+            (i2 / (dst->ne[2] / a->ne[2])) * a->nb[2] + (i3 / (dst->ne[3] / a->ne[3])) * a->nb[3]; \
+        const auto * bp = reinterpret_cast<const char *>(b->data) + i2 * b->nb[2] + i3 * b->nb[3]; \
+        const int64_t rows = std::min<int64_t>(W, m - im); \
+        pack_f32_tile<W>(ap + im * a->nb[1], a->nb[1], rows, 0, depth, panel); \
+        for (int64_t col = in; col < std::min(n, in + span); col += 6) { \
+            const int64_t cols = std::min<int64_t>(6, std::min(n, in + span) - col); \
+            V r0 = ZERO(), r1 = ZERO(), r2 = ZERO(), r3 = ZERO(), r4 = ZERO(), r5 = ZERO(); \
+            const auto rhs = [&](int j) { return reinterpret_cast<const float *>(bp + (col + std::min<int64_t>(j, cols - 1)) * b->nb[1]); }; \
+            const float * b0 = rhs(0), * b1 = rhs(1), * b2 = rhs(2), * b3 = rhs(3), * b4 = rhs(4), * b5 = rhs(5); \
+            for (int64_t k = 0; k < depth; ++k) { \
+                const V weights = LOAD(panel + k * W); \
+                r0 = FMA(weights, SET(b0[k]), r0); r1 = FMA(weights, SET(b1[k]), r1); \
+                r2 = FMA(weights, SET(b2[k]), r2); r3 = FMA(weights, SET(b3[k]), r3); \
+                r4 = FMA(weights, SET(b4[k]), r4); r5 = FMA(weights, SET(b5[k]), r5); \
+            } \
+            const V accum[6] = {r0, r1, r2, r3, r4, r5}; \
+            for (int64_t j = 0; j < cols; ++j) { \
+                auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) + \
+                    (col + j) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]) + im; \
+                if (rows == W) STORE(out, accum[j]); \
+                else { alignas(64) float tail[W]; STORE(tail, accum[j]); std::memcpy(out, tail, rows * sizeof(float)); } \
+            } \
+        } \
+    } \
+}
+GEMM(gemm_avx2, AVX2, __m256, 8, _mm256_setzero_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_fmadd_ps, _mm256_storeu_ps)
+GEMM(gemm_avx512, AVX512, __m512, 16, _mm512_setzero_ps, _mm512_loadu_ps, _mm512_set1_ps, _mm512_fmadd_ps, _mm512_storeu_ps)
+#undef GEMM
+
+#define CONV(NAME, ATTR, V, W, ZERO, LOAD, SET, FMA, STORE) \
+ATTR static void NAME(ggml_tensor * dst, const kernel & state, int ith, int nth) { \
+    const auto * weights = dst->src[0]; const auto * input = dst->src[1]; \
+    const bool dw = state.op == GGML_OP_CONV_2D_DW; \
+    const int64_t kw = weights->ne[0], kh = weights->ne[1], ic = input->ne[2], oc = dst->ne[2]; \
+    const int64_t iw = input->ne[0], ih = input->ne[1], ow = dst->ne[0], oh = dst->ne[1]; \
+    const int sx = state.params[0], sy = state.params[1], px = state.params[2], py = state.params[3]; \
+    const int dx = state.params[4], dy = state.params[5]; \
+    const int64_t channel_tile = dw ? 1 : 4, blocks = (oc + channel_tile - 1) / channel_tile; \
+    const auto * src = static_cast<const float *>(input->data); \
+    const auto * w = static_cast<const float *>(weights->data); \
+    auto * out = static_cast<float *>(dst->data); \
+    const int64_t jobs = dst->ne[3] * blocks; \
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) { \
+        const int64_t co = job % blocks * channel_tile, batch = job / blocks; \
+        for (int64_t y = 0; y < oh; ++y) for (int64_t x = 0; x < ow; x += W) { \
+        const int64_t active = std::min(channel_tile, oc - co), lanes = std::min<int64_t>(W, ow - x); \
+        V accum[4] = {ZERO(), ZERO(), ZERO(), ZERO()}; \
+        for (int64_t ci = dw ? co : 0; ci < (dw ? co + 1 : ic); ++ci) \
+            for (int64_t ky = 0; ky < kh; ++ky) { \
+                const int64_t iy = y * sy + ky * dy - py; \
+                if (iy < 0 || iy >= ih) continue; \
+                for (int64_t kx = 0; kx < kw; ++kx) { \
+                    const int64_t ix = x * sx + kx * dx - px; \
+                    const auto * row = src + (batch * ic + ci) * iw * ih + iy * iw; \
+                    V values; \
+                    if (sx == 1 && ix >= 0 && ix + W <= iw) values = LOAD(row + ix); \
+                    else { alignas(64) float tail[W] = {}; \
+                        for (int64_t lane = 0; lane < lanes; ++lane) { \
+                            const int64_t pos = ix + lane * sx; if (pos >= 0 && pos < iw) tail[lane] = row[pos]; \
+                        } values = LOAD(tail); \
+                    } \
+                    for (int64_t c = 0; c < active; ++c) { \
+                        const int64_t offset = dw ? ((co + c) * kh + ky) * kw + kx : \
+                            (((co + c) * ic + ci) * kh + ky) * kw + kx; \
+                        accum[c] = FMA(values, SET(w[offset]), accum[c]); \
+                    } \
+                } \
+            } \
+        for (int64_t c = 0; c < active; ++c) { \
+            auto * target = out + ((batch * oc + co + c) * oh + y) * ow + x; \
+            if (lanes == W) STORE(target, accum[c]); \
+            else { alignas(64) float tail[W]; STORE(tail, accum[c]); std::memcpy(target, tail, lanes * sizeof(float)); } \
+        } \
+        } \
+    } \
+}
+CONV(conv_avx2, AVX2, __m256, 8, _mm256_setzero_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_fmadd_ps, _mm256_storeu_ps)
+CONV(conv_avx512, AVX512, __m512, 16, _mm512_setzero_ps, _mm512_loadu_ps, _mm512_set1_ps, _mm512_fmadd_ps, _mm512_storeu_ps)
+#undef CONV
+
+// High-reduction convolutions pack one six-position patch tile per worker and
+// reuse it over output-channel blocks. The weight panel is refreshed in parallel
+// once per execution, then shared read-only. This avoids re-gathering each patch
+// for every output channel and never creates the complete im2col matrix.
+#define PACKED_CONV(NAME, ATTR, V, W, ZERO, LOAD, SET, FMA, STORE) \
+ATTR static void NAME(ggml_tensor * dst, kernel & state, int ith, int nth) { \
+    const auto * w = dst->src[0]; const auto * x = dst->src[1]; \
+    const int64_t kw = w->ne[0], kh = w->ne[1], ic = w->ne[2], oc = w->ne[3], depth = kw * kh * ic; \
+    const int64_t iw = x->ne[0], ih = x->ne[1], ow = dst->ne[0], oh = dst->ne[1], positions = ow * oh; \
+    const int64_t blocks = (oc + W - 1) / W, tiles = (positions + 5) / 6; \
+    const auto * source_w = static_cast<const float *>(w->data); \
+    for (int64_t block = ith; block < blocks; block += nth) \
+        for (int64_t r = 0; r < W; ++r) for (int64_t k = 0; k < depth; ++k) \
+            state.weights[(block * depth + k) * W + r] = block * W + r < oc ? source_w[(block * W + r) * depth + k] : 0.0f; \
+    ggml_barrier(state.pool); \
+    auto * patch = state.packing.data() + static_cast<size_t>(ith) * depth * 6; \
+    auto * output = static_cast<float *>(dst->data); \
+    const auto * input = static_cast<const float *>(x->data); \
+    const int64_t jobs = dst->ne[3] * tiles; \
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) { \
+        const int64_t batch = job / tiles, start = job % tiles * 6, count = std::min<int64_t>(6, positions - start); \
+        for (int j = 0; j < 6; ++j) { \
+            const int64_t pos = start + std::min<int64_t>(j, count - 1), ox = pos % ow, oy = pos / ow; \
+            for (int64_t ci = 0; ci < ic; ++ci) for (int64_t ky = 0; ky < kh; ++ky) for (int64_t kx = 0; kx < kw; ++kx) { \
+                const int64_t iy = oy * state.params[1] + ky * state.params[5] - state.params[3]; \
+                const int64_t ix = ox * state.params[0] + kx * state.params[4] - state.params[2]; \
+                patch[j * depth + (ci * kh + ky) * kw + kx] = iy >= 0 && iy < ih && ix >= 0 && ix < iw \
+                    ? input[((batch * ic + ci) * ih + iy) * iw + ix] : 0.0f; \
+            } \
+        } \
+        for (int64_t block = 0; block < blocks; ++block) { \
+            V r0 = ZERO(), r1 = ZERO(), r2 = ZERO(), r3 = ZERO(), r4 = ZERO(), r5 = ZERO(); \
+            for (int64_t k = 0; k < depth; ++k) { \
+                const V weights = LOAD(state.weights.data() + (block * depth + k) * W); \
+                r0 = FMA(weights, SET(patch[k]), r0); r1 = FMA(weights, SET(patch[depth + k]), r1); \
+                r2 = FMA(weights, SET(patch[2 * depth + k]), r2); r3 = FMA(weights, SET(patch[3 * depth + k]), r3); \
+                r4 = FMA(weights, SET(patch[4 * depth + k]), r4); r5 = FMA(weights, SET(patch[5 * depth + k]), r5); \
+            } \
+            const V accum[6] = {r0, r1, r2, r3, r4, r5}; \
+            for (int64_t j = 0; j < count; ++j) { \
+                alignas(64) float values[W]; STORE(values, accum[j]); \
+                for (int64_t r = 0; r < std::min<int64_t>(W, oc - block * W); ++r) \
+                    output[(batch * oc + block * W + r) * positions + start + j] = values[r]; \
+            } \
+        } \
+    } \
+}
+PACKED_CONV(packed_conv_avx2, AVX2, __m256, 8, _mm256_setzero_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_fmadd_ps, _mm256_storeu_ps)
+PACKED_CONV(packed_conv_avx512, AVX512, __m512, 16, _mm512_setzero_ps, _mm512_loadu_ps, _mm512_set1_ps, _mm512_fmadd_ps, _mm512_storeu_ps)
+#undef PACKED_CONV
+
+// Output-channel panels reuse each input across six output positions. A tap's
+// channel reduction is completed before adding overlapping contributions.
+#define CONV_TRANSPOSE(NAME, ATTR, V, W, ZERO, LOAD, SET, FMA, ADD, STORE) \
+ATTR static void NAME(ggml_tensor * dst, kernel & state, int ith, int nth) { \
+    const auto * w = dst->src[0]; const auto * x = dst->src[1]; \
+    const int64_t kw = w->ne[0], oc = w->ne[1], ic = w->ne[2], width = x->ne[0], out_width = dst->ne[0]; \
+    const int64_t blocks = (oc + W - 1) / W, stride = state.params[0]; \
+    for (int64_t job = ith; job < kw * blocks; job += nth) { \
+        const int64_t tap = job / blocks, first = job % blocks * W; \
+        for (int64_t ci = 0; ci < ic; ++ci) for (int r = 0; r < W; ++r) { \
+            float value = 0; \
+            if (first + r < oc) { \
+                const int64_t index = (ci * oc + first + r) * kw + tap; \
+                value = w->type == GGML_TYPE_F32 ? static_cast<const float *>(w->data)[index] : \
+                    GGML_COMPUTE_FP16_TO_FP32(static_cast<const ggml_fp16_t *>(w->data)[index]); \
+            } \
+            state.weights[(job * ic + ci) * W + r] = value; \
+        } \
+    } \
+    for (int64_t ci = ith; ci < ic; ci += nth) { \
+        const auto * input = reinterpret_cast<const float *>(static_cast<const char *>(x->data) + ci * x->nb[1]); \
+        if (w->type == GGML_TYPE_F16) { \
+            ggml_fp32_to_fp16_row(input, state.fp16_inputs.data() + ci * width, width); \
+            ggml_fp16_to_fp32_row(state.fp16_inputs.data() + ci * width, state.inputs.data() + ci * width, width); \
+        } else std::memcpy(state.inputs.data() + ci * width, input, width * sizeof(float)); \
+    } \
+    ggml_barrier(state.pool); \
+    const int64_t tiles = ((out_width + stride - 1) / stride + 5) / 6, jobs = blocks * stride * tiles; \
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) { \
+        const int64_t block = job / tiles / stride, phase = job / tiles % stride, start = job % tiles * 6; \
+        const int64_t count = std::min<int64_t>(6, (out_width - phase + stride - 1) / stride - start); \
+        if (count <= 0) continue; \
+        V total[6] = {ZERO(), ZERO(), ZERO(), ZERO(), ZERO(), ZERO()}; \
+        for (int64_t tap = kw - 1; tap >= 0; --tap) { \
+            if (tap % stride != phase) continue; \
+            int64_t positions[6]; bool valid[6]; bool any = false; \
+            for (int j = 0; j < 6; ++j) { \
+                const int64_t offset = phase + (start + std::min<int64_t>(j, count - 1)) * stride - tap; \
+                valid[j] = offset >= 0 && offset % stride == 0 && offset / stride < width; \
+                positions[j] = valid[j] ? offset / stride : 0; any |= valid[j]; \
+            } \
+            if (!any) continue; \
+            V sums[6] = {ZERO(), ZERO(), ZERO(), ZERO(), ZERO(), ZERO()}; \
+            for (int64_t ci = 0; ci < ic; ++ci) { \
+                const V weights = LOAD(state.weights.data() + ((tap * blocks + block) * ic + ci) * W); \
+                for (int j = 0; j < 6; ++j) \
+                    sums[j] = FMA(weights, SET(valid[j] ? state.inputs[ci * width + positions[j]] : 0.0f), sums[j]); \
+            } \
+            for (int j = 0; j < 6; ++j) total[j] = ADD(total[j], sums[j]); \
+        } \
+        auto * output = static_cast<float *>(dst->data); \
+        for (int64_t j = 0; j < count; ++j) { \
+            alignas(64) float values[W]; STORE(values, total[j]); \
+            for (int64_t r = 0; r < std::min<int64_t>(W, oc - block * W); ++r) \
+                output[(block * W + r) * out_width + phase + (start + j) * stride] = values[r]; \
+        } \
+    } \
+}
+CONV_TRANSPOSE(conv_transpose_avx2, AVX2, __m256, 8, _mm256_setzero_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_fmadd_ps, _mm256_add_ps, _mm256_storeu_ps)
+CONV_TRANSPOSE(conv_transpose_avx512, AVX512, __m512, 16, _mm512_setzero_ps, _mm512_loadu_ps, _mm512_set1_ps, _mm512_fmadd_ps, _mm512_add_ps, _mm512_storeu_ps)
+#undef CONV_TRANSPOSE
+
+// Double accumulation preserves GGML's reduction precision. Squaring and the
+// centering/scaling operations intentionally round in F32.
+AVX2 static double statistics(const float * x, float * y, int64_t n, float mean, bool variance, bool rms) {
+    __m256d lo = _mm256_setzero_pd(), hi = _mm256_setzero_pd();
+    const __m256 center = _mm256_set1_ps(mean);
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        __m256 v = _mm256_loadu_ps(x + i);
+        if (variance && !rms) { v = _mm256_sub_ps(v, center); _mm256_storeu_ps(y + i, v); }
+        if (variance) v = _mm256_mul_ps(v, v);
+        lo = _mm256_add_pd(lo, _mm256_cvtps_pd(_mm256_castps256_ps128(v)));
+        hi = _mm256_add_pd(hi, _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1)));
+    }
+    double sum[8]; _mm256_storeu_pd(sum, lo); _mm256_storeu_pd(sum + 4, hi);
+    double result = 0; for (double v : sum) result += v;
+    for (; i < n; ++i) {
+        float v = x[i]; if (variance && !rms) { v -= mean; y[i] = v; }
+        result += variance ? static_cast<double>(v * v) : static_cast<double>(v);
+    }
+    return result;
+}
+AVX2 static void scale(const float * x, float * y, int64_t n, float value) {
+    const auto factor = _mm256_set1_ps(value);
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) _mm256_storeu_ps(y + i, _mm256_mul_ps(_mm256_loadu_ps(x + i), factor));
+    for (; i < n; ++i) y[i] = x[i] * value;
+}
+
+static void norm(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    auto * out = static_cast<float *>(dst->data);
+    const auto * input = static_cast<const float *>((state.affine_input ? state.affine_input : dst->src[0])->data);
+    const float * affine_scale = nullptr, * affine_bias = nullptr;
+    if (state.affine_scale) {
+        affine_scale = static_cast<const float *>(state.affine_scale->data);
+        affine_bias = static_cast<const float *>(state.affine_bias->data);
+        const auto first = reinterpret_cast<uintptr_t>(out), last = first + ggml_nbytes(dst);
+        const auto weight = reinterpret_cast<uintptr_t>(affine_scale), bias = reinterpret_cast<uintptr_t>(affine_bias);
+        const size_t size = dst->ne[0] * sizeof(float);
+        if ((first < weight + size && weight < last) || (first < bias + size && bias < last)) {
+            // Explicit in-place outputs may share scale/bias storage. Snapshot
+            // before normalization writes output; allocation stays plan-owned.
+            for (int64_t i = dst->ne[0] * ith / nth; i < dst->ne[0] * (ith + 1) / nth; ++i) {
+                state.affine_values[i] = affine_scale[i];
+                state.affine_values[dst->ne[0] + i] = affine_bias[i];
+            }
+            ggml_barrier(state.pool);
+            affine_scale = state.affine_values.data();
+            affine_bias = affine_scale + dst->ne[0];
+        }
+    }
+    float eps; std::memcpy(&eps, state.params + (state.op == GGML_OP_GROUP_NORM ? 1 : 0), sizeof(eps));
+    const bool rms = state.op == GGML_OP_RMS_NORM;
+    const int64_t groups = state.op == GGML_OP_GROUP_NORM ? state.params[0] : dst->ne[1] * dst->ne[2];
+    const int64_t per = state.op == GGML_OP_GROUP_NORM ? (dst->ne[2] + groups - 1) / groups : 1;
+    const int64_t total = groups * dst->ne[3];
+    const auto bounds = [&](int64_t row) {
+        if (state.op != GGML_OP_GROUP_NORM) return std::pair<int64_t, int64_t>{row * dst->ne[0], dst->ne[0]};
+        const int64_t group = row % groups, batch = row / groups;
+        const int64_t channels = std::min(per, dst->ne[2] - group * per);
+        return std::pair<int64_t, int64_t>{(batch * dst->ne[2] + group * per) * dst->ne[0] * dst->ne[1], channels * dst->ne[0] * dst->ne[1]};
+    };
+    if (total >= nth || bounds(0).second <= 4096) {
+        for (int64_t row = ith; row < total; row += nth) {
+            const auto span = bounds(row); const int64_t begin = span.first, n = span.second;
+            const double sum = rms ? 0 : statistics(input + begin, nullptr, n, 0, false, false);
+            const float mean = rms ? 0 : (state.op == GGML_OP_GROUP_NORM
+                ? static_cast<float>(sum / n) : static_cast<float>(sum) / n);
+            const double squares = statistics(input + begin, out + begin, n, mean, true, rms);
+            const float variance = state.op == GGML_OP_GROUP_NORM ? static_cast<float>(squares / n) : static_cast<float>(squares) / n;
+            scale(rms ? input + begin : out + begin, out + begin, n, 1.0f / std::sqrt(variance + eps));
+            if (affine_scale) {
+                ggml_vec_mul_f32(n, out + begin, out + begin, affine_scale);
+                ggml_vec_add_f32(n, out + begin, out + begin, affine_bias);
+            }
+        }
+    } else {
+        // Large groups must use all threads, not just one thread per group.
+        for (int64_t row = 0; row < total; ++row) {
+            const auto span = bounds(row); const int64_t n = span.second;
+            const int64_t begin = span.first + n * ith / nth, count = n * (ith + 1) / nth - n * ith / nth;
+            state.reductions[ith] = rms ? 0 : statistics(input + begin, nullptr, count, 0, false, false);
+            ggml_barrier(state.pool);
+            if (ith == 0) {
+                double sum = 0; for (int i = 0; i < nth; ++i) sum += state.reductions[i];
+                state.reductions[2 * nth] = rms ? 0 : (state.op == GGML_OP_GROUP_NORM
+                    ? static_cast<float>(sum / n) : static_cast<float>(sum) / n);
+            }
+            ggml_barrier(state.pool);
+            state.reductions[nth + ith] = statistics(input + begin, out + begin, count,
+                static_cast<float>(state.reductions[2 * nth]), true, rms);
+            ggml_barrier(state.pool);
+            if (ith == 0) {
+                double sum = 0; for (int i = 0; i < nth; ++i) sum += state.reductions[nth + i];
+                const float variance = state.op == GGML_OP_GROUP_NORM ? static_cast<float>(sum / n) : static_cast<float>(sum) / n;
+                state.reductions[2 * nth + 1] = 1.0f / std::sqrt(variance + eps);
+            }
+            ggml_barrier(state.pool);
+            scale(rms ? input + begin : out + begin, out + begin, count, static_cast<float>(state.reductions[2 * nth + 1]));
+            if (affine_scale) {
+                const auto offset = n * ith / nth;
+                ggml_vec_mul_f32(count, out + begin, out + begin, affine_scale + offset);
+                ggml_vec_add_f32(count, out + begin, out + begin, affine_bias + offset);
+            }
+            ggml_barrier(state.pool);
+        }
+    }
+}
+#endif
+
+// Execute the existing primitive arithmetic on cache-sized spans. Parameter
+// indexing follows GGML repeat broadcasting; sine and division stay unchanged.
+static void snake(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const auto * x = state.snake_input;
+    ggml_tensor alpha_copy = *state.snake_alpha, scale_copy = *state.snake_scale;
+    const auto * alpha = &alpha_copy;
+    const auto * scale = &scale_copy;
+    const auto begin = reinterpret_cast<uintptr_t>(dst->data), end = begin + ggml_nbytes(dst);
+    bool snapshot = false;
+    for (const auto * t : {alpha, scale}) {
+        const auto address = reinterpret_cast<uintptr_t>(t->data);
+        snapshot = snapshot || (begin < address + ggml_nbytes(t) && address < end);
+    }
+    if (snapshot) {
+        const int64_t na = ggml_nelements(alpha), nb = ggml_nelements(scale);
+        for (int64_t i = (na + nb) * ith / nth; i < (na + nb) * (ith + 1) / nth; ++i)
+            state.snake_values[i] = i < na ? static_cast<const float *>(alpha->data)[i] : static_cast<const float *>(scale->data)[i - na];
+        ggml_barrier(state.pool);
+        alpha_copy.data = state.snake_values.data();
+        scale_copy.data = state.snake_values.data() + na;
+    }
+    const int64_t width = x->ne[0], blocks = (width + 255) / 256;
+    const int64_t jobs = blocks * ggml_nrows(x);
+    alignas(64) float values[256], repeated[256];
+    const auto * source = static_cast<const float *>(x->data);
+    auto * output = static_cast<float *>(dst->data);
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
+        const int64_t row = job / blocks, start = job % blocks * 256, end = std::min(width, start + 256);
+        const int64_t i1 = row % x->ne[1], i2 = row / x->ne[1] % x->ne[2], i3 = row / x->ne[1] / x->ne[2];
+        const auto * a = reinterpret_cast<const float *>(static_cast<const char *>(alpha->data) +
+            i1 % alpha->ne[1] * alpha->nb[1] + i2 % alpha->ne[2] * alpha->nb[2] + i3 % alpha->ne[3] * alpha->nb[3]);
+        const auto * b = reinterpret_cast<const float *>(static_cast<const char *>(scale->data) +
+            i1 % scale->ne[1] * scale->nb[1] + i2 % scale->ne[2] * scale->nb[2] + i3 % scale->ne[3] * scale->nb[3]);
+        for (int64_t pos = start; pos < end;) {
+            int64_t count = end - pos;
+            if (alpha->ne[0] != 1) count = std::min(count, alpha->ne[0] - pos % alpha->ne[0]);
+            if (scale->ne[0] != 1) count = std::min(count, scale->ne[0] - pos % scale->ne[0]);
+            const auto * input = source + row * width + pos;
+            if (alpha->ne[0] == 1) {
+                std::memcpy(values, input, count * sizeof(float));
+                ggml_vec_scale_f32(count, values, a[0]);
+            } else ggml_vec_mul_f32(count, values, input, a + pos % alpha->ne[0]);
+            ggml_vec_sin_f32(count, values, values);
+            ggml_vec_mul_f32(count, values, values, values);
+            const auto * factor = b + pos % scale->ne[0];
+            if (scale->ne[0] == 1) { ggml_vec_set_f32(count, repeated, b[0]); factor = repeated; }
+            if (state.snake_scale_op == GGML_OP_DIV) ggml_vec_div_f32(count, values, values, factor);
+            else ggml_vec_mul_f32(count, values, values, factor);
+            ggml_vec_add_f32(count, output + row * width + pos, input, values);
+            pos += count;
+        }
+    }
+}
+
+void compute(ggml_tensor * dst, int ith, int nth, void * data) {
+    auto & state = *static_cast<kernel *>(data);
+    if (ith == 0) state.executions->fetch_add(1, std::memory_order_relaxed);
+    if (state.op == GGML_OP_SNAKE_1D) { snake(dst, state, ith, nth); return; }
+    if (state.op == GGML_OP_CONCAT) { concat(dst, state, ith, nth); return; }
+    if (state.op == GGML_OP_CONT || state.op == GGML_OP_DUP || state.op == GGML_OP_CPY) {
+        if (ggml_type_size(dst->type) == 2) reorder<uint16_t>(dst, ith, nth);
+        else reorder<uint32_t>(dst, ith, nth);
+        return;
+    }
+#ifdef ONEDNN_V1_X86
+    switch (state.op) {
+        case GGML_OP_IM2COL:
+            if (dst->type == GGML_TYPE_F32) im2col<float>(dst, state, ith, nth);
+            else im2col<ggml_fp16_t>(dst, state, ith, nth);
+            break;
+        case GGML_OP_MUL_MAT:
+            if (dst->src[0]->type == GGML_TYPE_F16) { gemm_f16(dst, state, ith, nth); break; }
+            if (dst->src[0]->type == GGML_TYPE_Q8_0) { gemv_q8(dst, state, ith, nth); break; }
+            if (dst->src[0]->type == GGML_TYPE_BF16) { gemm_bf16(dst, state, ith, nth); break; }
+            if (state.avx512) gemm_avx512(dst, state, ith, nth); else gemm_avx2(dst, state, ith, nth);
+            break;
+        case GGML_OP_CONV_TRANSPOSE_1D:
+            if (state.avx512) conv_transpose_avx512(dst, state, ith, nth); else conv_transpose_avx2(dst, state, ith, nth);
+            break;
+        case GGML_OP_CONV_2D:
+            if (!state.weights.empty()) {
+                if (state.avx512) packed_conv_avx512(dst, state, ith, nth); else packed_conv_avx2(dst, state, ith, nth);
+                break;
+            }
+            // Low-reduction convolution shares the spatial-vectorized path.
+            [[fallthrough]];
+        case GGML_OP_CONV_2D_DW:
+            if (state.avx512) conv_avx512(dst, state, ith, nth); else conv_avx2(dst, state, ith, nth);
+            break;
+        case GGML_OP_NORM:
+        case GGML_OP_RMS_NORM:
+        case GGML_OP_GROUP_NORM: norm(dst, state, ith, nth); break;
+        default: GGML_ABORT("invalid onednn_v1 kernel");
+    }
+#else
+    GGML_UNUSED(dst); GGML_UNUSED(nth);
+    GGML_ABORT("onednn_v1 requires AVX2/FMA");
+#endif
+}
+} // namespace ggml_onednn_v1
