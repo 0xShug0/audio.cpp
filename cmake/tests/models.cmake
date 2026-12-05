@@ -33,6 +33,11 @@ if (ace_step IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(ace_step_timbre_cache_probe tests/ace_step/timbre_cache_probe.cpp)
 endif()
 
+# ASR timestamp clock contract; explicit checkpoint-dependent invocation.
+add_engine_test_target(asr_timestamp_sample_rate_test tests/audio/asr_timestamp_sample_rate.cpp)
+target_sources(asr_timestamp_sample_rate_test PRIVATE app/cli/args.cpp)
+target_include_directories(asr_timestamp_sample_rate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 # asr_standalone_gguf
 if (hviske_asr IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(asr_standalone_gguf_test tests/unittests/test_asr_standalone_gguf.cpp)
