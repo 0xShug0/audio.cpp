@@ -28,7 +28,9 @@ struct kernel {
     std::vector<ggml_fp16_t> fp16_inputs;
     std::vector<ggml_fp16_t> fp16_weights;
     std::vector<float> * rounded_inputs = nullptr;
-    std::vector<uint8_t> quantized_inputs;
+    std::vector<uint8_t> * quantized_inputs = nullptr;
+    std::vector<uint8_t> * quantized_weights = nullptr;
+    std::vector<float> * quantized_scales = nullptr;
     std::vector<ggml_bf16_t> bf16_weights;
     std::vector<ggml_bf16_t> * bf16_inputs = nullptr;
     std::vector<double> reductions;

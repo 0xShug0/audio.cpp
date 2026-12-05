@@ -26,6 +26,8 @@ struct ggml_cpu_onednn_plan {
     std::vector<uint8_t> work;
     std::vector<ggml_bf16_t> bf16_inputs;
     std::vector<float> rounded_inputs;
+    std::vector<uint8_t> quantized_inputs, quantized_weights;
+    std::vector<float> quantized_scales;
     std::shared_ptr<ggml_threadpool> owned_pool;
 };
 
@@ -214,7 +216,16 @@ ggml_cpu_onednn_plan * ggml_cpu_onednn_plan_create(ggml_cpu_onednn * impl, const
             k->executions = &impl->executions[affine_norm ? GGML_OP_AFFINE : k->op];
             k->reductions.resize(static_cast<size_t>(threads) * 2 + 2);
             if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_Q8_0) {
-                k->quantized_inputs.resize(ggml_row_size(GGML_TYPE_Q8_0, node->src[1]->ne[0]) * ggml_nrows(node->src[1]));
+                k->quantized_inputs = &plan->quantized_inputs;
+                k->quantized_weights = &plan->quantized_weights;
+                k->quantized_scales = &plan->quantized_scales;
+                const size_t count = ggml_row_size(GGML_TYPE_Q8_0, node->src[1]->ne[0]) * ggml_nrows(node->src[1]);
+                plan->quantized_inputs.resize(std::max(plan->quantized_inputs.size(), count));
+                if (node->src[1]->ne[1] != 1) {
+                    const size_t packed = static_cast<size_t>(threads) * node->src[0]->ne[0] * 16;
+                    plan->quantized_weights.resize(std::max(plan->quantized_weights.size(), packed));
+                    plan->quantized_scales.resize(std::max(plan->quantized_scales.size(), packed / ggml_blck_size(GGML_TYPE_Q8_0)));
+                }
             } else if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_BF16) {
                 const int64_t depth = (node->src[0]->ne[0] + 1) / 2 * 2;
                 if (node->src[1]->ne[1] != 1)

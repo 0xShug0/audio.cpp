@@ -56,6 +56,12 @@ Hadamard-hinted products retain their native implementation.
   copies complete contiguous rows. Both retain the source bits exactly.
 - Single-column BF16 and Q8_0 matrix products use packing-free vector dot products
   on supporting AVX-512 CPUs, with native quantization and reduction order.
+- Q8_0 matrix products with at least 32 columns use AVX-512 VNNI integer tiles.
+  Sixteen output channels share each activation load; four columns share packed
+  weights. The kernel sums each 32-value quantization block in integers before
+  applying its existing scales. This changes floating reduction order, without
+  changing quantization or introducing a precision conversion. Products with
+  2–31 columns retain native execution because packing was not amortized.
 - F16 products with reduction widths not divisible by 16 use depth-blocked half-precision panels
   and FP32 accumulation on AVX-512. Native SGEMM retains SIMD-aligned products.
   Activations keep native FP16 rounding, and their converted storage is shared
@@ -96,6 +102,11 @@ by any operation in the plan.
 These F16 products use `threads * min(K, 256) * 16` half elements for panels,
 per-thread rounding scratch, and one shared FP32 activation buffer sized for the
 largest eligible operation. They do not retain expanded copies of all weights.
+Q8 activation, packed-weight and scale scratch is shared across serialized
+operations in each plan, sized for the largest operation rather than their sum.
+Packed weights are refreshed on every execution. With K reduction values, the
+weight/scale panels require `threads * K * 18` bytes; activation storage is the
+largest Q8_0 input matrix. No expanded full-model weight copies are retained.
 Snake parameter snapshot storage is plan-owned and refreshed only when parameters
 overlap output storage; ordinary execution reads the current parameter values
 directly. The execution-local arithmetic spans use 2 KiB per worker.

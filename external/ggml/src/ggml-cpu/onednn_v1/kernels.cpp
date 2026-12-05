@@ -70,7 +70,7 @@ bool supports(const ggml_tensor * t, bool avx512) {
         return avx512 && __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512bw") &&
             __builtin_cpu_supports("f16c") &&
             !t->src[0]->extra && t->op_params[1] == GGML_HINT_NONE && t->src[1]->type == GGML_TYPE_F32 &&
-            t->src[1]->ne[1] == 1 && t->src[0]->nb[0] == sizeof(block_q8_0) && t->src[1]->nb[0] == sizeof(float);
+            (t->src[1]->ne[1] == 1 || t->src[1]->ne[1] >= 32) && t->src[0]->nb[0] == sizeof(block_q8_0) && t->src[1]->nb[0] == sizeof(float);
     if (t->op == GGML_OP_MUL_MAT && t->src[0]->type == GGML_TYPE_BF16)
         return avx512 && __builtin_cpu_supports("avx512bf16") && t->op_params[1] == GGML_HINT_NONE &&
             t->src[1]->type == GGML_TYPE_F32 && t->src[0]->nb[0] == sizeof(ggml_bf16_t) &&
@@ -249,7 +249,7 @@ __attribute__((target("avx512f,avx512bw,avx512vnni,fma,f16c")))
 static void gemv_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
     const auto * a = dst->src[0]; const auto * b = dst->src[1];
     const int64_t m = a->ne[1], k = a->ne[0], nb = k / QK8_0;
-    auto * inputs = reinterpret_cast<block_q8_0 *>(state.quantized_inputs.data());
+    auto * inputs = reinterpret_cast<block_q8_0 *>(state.quantized_inputs->data());
     const auto quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
     for (int64_t row = ith; row < ggml_nrows(b); row += nth) {
         const int64_t i2 = row % b->ne[2], i3 = row / b->ne[2];
@@ -301,6 +301,70 @@ static void gemv_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
             sum = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
             sum = _mm_add_ss(sum, _mm_movehdup_ps(sum));
             output[first + r] = _mm_cvtss_f32(sum);
+        }
+    }
+}
+
+// Blocked Q8 matrix products: each integer accumulator lane owns one output
+// channel. Sum one quantization block in integers before applying its scales.
+__attribute__((target("avx512f,avx512bw,avx512vnni,fma,f16c")))
+static void gemm_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const auto * a = dst->src[0]; const auto * b = dst->src[1];
+    const int64_t m = a->ne[1], n = b->ne[1], k = a->ne[0], nb = k / QK8_0;
+    auto * inputs = reinterpret_cast<block_q8_0 *>(state.quantized_inputs->data());
+    const auto quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
+    for (int64_t row = ith; row < ggml_nrows(b); row += nth) {
+        const int64_t i1 = row % n, i2 = row / n % b->ne[2], i3 = row / n / b->ne[2];
+        const auto * input = reinterpret_cast<const float *>(static_cast<const char *>(b->data) +
+            i1 * b->nb[1] + i2 * b->nb[2] + i3 * b->nb[3]);
+        quantize(input, inputs + row * nb, k);
+    }
+    ggml_barrier(state.pool);
+    auto * packed = state.quantized_weights->data() + static_cast<size_t>(ith) * k * 16;
+    auto * weight_scales = state.quantized_scales->data() + static_cast<size_t>(ith) * nb * 16;
+    const int64_t tiles = (m + 15) / 16, jobs = tiles * dst->ne[2] * dst->ne[3];
+    const auto zero = _mm512_setzero_si512();
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
+        const int64_t first = job % tiles * 16, i2 = job / tiles % dst->ne[2], i3 = job / tiles / dst->ne[2];
+        const int64_t active = std::min<int64_t>(16, m - first);
+        const auto * base = static_cast<const char *>(a->data) +
+            i2 / (dst->ne[2] / a->ne[2]) * a->nb[2] + i3 / (dst->ne[3] / a->ne[3]) * a->nb[3];
+        for (int64_t block = 0; block < nb; ++block) for (int r = 0; r < 16; ++r) {
+            const auto * w = reinterpret_cast<const block_q8_0 *>(base +
+                (first + std::min<int64_t>(r, active - 1)) * a->nb[1]) + block;
+            weight_scales[block * 16 + r] = _cvtsh_ss(w->d);
+            for (int group = 0; group < 8; ++group)
+                std::memcpy(packed + (block * 8 + group) * 64 + r * 4, w->qs + group * 4, 4);
+        }
+        for (int64_t column = 0; column < n; column += 4) {
+            const int columns = static_cast<int>(std::min<int64_t>(4, n - column));
+            const auto * input = inputs + ((i3 * b->ne[2] + i2) * n + column) * nb;
+            __m512 acc[4] = {_mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps()};
+            for (int64_t block = 0; block < nb; ++block) {
+                __m512i dots[4] = {zero, zero, zero, zero};
+                for (int group = 0; group < 8; ++group) {
+                    const auto weights = _mm512_loadu_si512(packed + (block * 8 + group) * 64);
+                    const auto negative = _mm512_cmp_epi8_mask(weights, zero, _MM_CMPINT_LT);
+                    const auto absolute = _mm512_abs_epi8(weights);
+                    for (int c = 0; c < columns; ++c) {
+                        int32_t bytes;
+                        std::memcpy(&bytes, input[c * nb + block].qs + group * 4, 4);
+                        const auto values = _mm512_set1_epi32(bytes);
+                        const auto signed_values = _mm512_mask_sub_epi8(values, negative, zero, values);
+                        dots[c] = _mm512_dpbusd_epi32(dots[c], absolute, signed_values);
+                    }
+                }
+                const auto scales = _mm512_loadu_ps(weight_scales + block * 16);
+                for (int c = 0; c < columns; ++c) {
+                    const auto scale = _mm512_mul_ps(scales, _mm512_set1_ps(_cvtsh_ss(input[c * nb + block].d)));
+                    acc[c] = _mm512_fmadd_ps(scale, _mm512_cvtepi32_ps(dots[c]), acc[c]);
+                }
+            }
+            for (int c = 0; c < columns; ++c) {
+                auto * output = reinterpret_cast<float *>(static_cast<char *>(dst->data) +
+                    (column + c) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]);
+                _mm512_mask_storeu_ps(output + first, static_cast<__mmask16>((1U << active) - 1), acc[c]);
+            }
         }
     }
 }
@@ -889,7 +953,11 @@ void compute(ggml_tensor * dst, int ith, int nth, void * data) {
             break;
         case GGML_OP_MUL_MAT:
             if (dst->src[0]->type == GGML_TYPE_F16) { gemm_f16(dst, state, ith, nth); break; }
-            if (dst->src[0]->type == GGML_TYPE_Q8_0) { gemv_q8(dst, state, ith, nth); break; }
+            if (dst->src[0]->type == GGML_TYPE_Q8_0) {
+                if (dst->src[1]->ne[1] == 1) gemv_q8(dst, state, ith, nth);
+                else gemm_q8(dst, state, ith, nth);
+                break;
+            }
             if (dst->src[0]->type == GGML_TYPE_BF16) { gemm_bf16(dst, state, ith, nth); break; }
             if (state.avx512) gemm_avx512(dst, state, ith, nth); else gemm_avx2(dst, state, ith, nth);
             break;

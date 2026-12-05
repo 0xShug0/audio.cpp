@@ -10149,6 +10149,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool ba
             shape[0], shape[1], shape[2], one, one));
     cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
         131, 1, 128, std::array<int64_t, 2>{2, 1}, std::array<int64_t, 2>{2, 1}));
+    // Batched Q8 encoder/flow projections, column tails and broadcast batches.
+    for (const auto shape : {std::array<int64_t, 3>{1024, 352, 1024}, {4096, 352, 1024}, {131, 37, 128}})
+        cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
+            shape[0], shape[1], shape[2], one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
+        131, 35, 128, one, std::array<int64_t, 2>{2, 2}));
+    for (int64_t columns : {2, 32})
+        cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa && columns >= 32, GGML_TYPE_Q8_0, GGML_TYPE_F32,
+            1024, columns, 1024, one, one));
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
+        131, 37, 128, one, one, dims{0, 1, 2, 3}, int64_t(160)));
     // A 68 MiB weight matrix complements the hot-cache probes above.
     cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
         16384, 1, 4096, one, one));
@@ -10246,12 +10257,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool ba
     return cases;
 }
 
-static bool test_onednn_plan_reuse(ggml_backend_t backend) {
+static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML_TYPE_F32) {
     // Real pointwise dimensions, independent scalar reference. Five executions
     // cover repeat, changed input, changed/rebound weights, and return to A.
-    constexpr int64_t k = 128, m = 132, n = 31;
+    constexpr int64_t k = 128, m = 132;
+    const int64_t n = type == GGML_TYPE_Q8_0 ? 35 : 31;
     ggml_context_ptr ctx(ggml_init({2 * 1024 * 1024, nullptr, true}));
-    auto * a = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, m);
+    auto * a = ggml_new_tensor_2d(ctx.get(), type, k, m);
     auto * b = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, n);
     auto * out = ggml_mul_mat(ctx.get(), a, b);
     auto * small = ggml_mul_mat(ctx.get(), a, ggml_view_2d(ctx.get(), b, k, 1, b->nb[1], 0));
@@ -10263,14 +10275,25 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend) {
     auto * plan = ggml_backend_graph_plan_create(backend, graph);
     if (!plan) return false;
     std::vector<float> av(k * m), bv(k * n), values(m * n), initial;
+    std::vector<uint8_t> aq(ggml_row_size(type, k) * m);
+    std::vector<uint8_t> bq(ggml_row_size(GGML_TYPE_Q8_0, k) * n);
+    std::vector<float> reference_b(k * n);
     bool ok = true;
     for (int step = 0; ok && step < 5; ++step) {
         for (size_t i = 0; i < av.size(); ++i) av[i] = 0.1f * std::sin(float(i + (step == 3 ? 73 : 0)));
         for (size_t i = 0; i < bv.size(); ++i) bv[i] = 0.1f * std::cos(float(i + (step == 2 ? 29 : 0)));
+        reference_b = bv;
+        if (type == GGML_TYPE_Q8_0) {
+            ggml_quantize_chunk(type, av.data(), aq.data(), 0, m, k, nullptr);
+            ggml_get_type_traits(type)->to_float(aq.data(), av.data(), k * m);
+            ggml_quantize_chunk(type, bv.data(), bq.data(), 0, n, k, nullptr);
+            ggml_get_type_traits(type)->to_float(bq.data(), reference_b.data(), k * n);
+        }
         a->data = original_a;
-        if (step != 3) ggml_backend_tensor_set(a, av.data(), 0, av.size() * sizeof(float));
+        if (step != 3) ggml_backend_tensor_set(a,
+            type == GGML_TYPE_F32 ? static_cast<void *>(av.data()) : static_cast<void *>(aq.data()), 0, ggml_nbytes(a));
         ggml_backend_tensor_set(b, bv.data(), 0, bv.size() * sizeof(float));
-        if (step == 3) a->data = av.data(); // Rebinding is legal for a fixed-layout CPU plan.
+        if (step == 3) a->data = type == GGML_TYPE_F32 ? static_cast<void *>(av.data()) : static_cast<void *>(aq.data()); // Rebinding is legal for a fixed-layout CPU plan.
         if (step == 2) {
             ok = ggml_backend_graph_compute(backend, small_graph) == GGML_STATUS_SUCCESS;
             if (!ok) break;
@@ -10282,7 +10305,7 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend) {
         for (int64_t col = 0; ok && col < n; ++col)
             for (int64_t row = 0; ok && row < m; ++row) {
                 double sum = 0;
-                for (int64_t p = 0; p < k; ++p) sum += double(av[row * k + p]) * bv[col * k + p];
+                for (int64_t p = 0; p < k; ++p) sum += double(av[row * k + p]) * reference_b[col * k + p];
                 ok = std::isfinite(values[col * m + row]) && std::abs(values[col * m + row] - sum) < 1e-6;
             }
         if (step == 0) initial = values;
@@ -10290,7 +10313,7 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend) {
     }
     a->data = original_a;
     ggml_backend_graph_plan_free(backend, plan);
-    printf("onednn_v1.plan_reuse=%s (repeat/input/weight-rebind/shape/return)\n", ok ? "OK" : "FAIL");
+    printf("onednn_v1.plan_reuse.%s=%s (repeat/input/weight-rebind/shape/return)\n", ggml_type_name(type), ok ? "OK" : "FAIL");
     return ok;
 }
 
@@ -10391,7 +10414,7 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
 
         ggml_backend_free(backend_cpu);
 
-        return n_ok == tests_run && (!onednn_v1_suite || test_onednn_plan_reuse(backend));
+        return n_ok == tests_run && (!onednn_v1_suite || (test_onednn_plan_reuse(backend) && test_onednn_plan_reuse(backend, GGML_TYPE_Q8_0)));
     }
 
     if (mode == MODE_GRAD) {
