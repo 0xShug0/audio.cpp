@@ -215,6 +215,13 @@ public:
         audio.samples.insert(audio.samples.begin(), kBark3InputPrefixSamples, 0.f);
         auto result = inner_->run(padded);
         remove_bark3_prefix_timestamps(result.word_timestamps, original_samples);
+        if (request.audio_input->sample_rate != kSampleRate) {
+            const double scale = static_cast<double>(request.audio_input->sample_rate) / kSampleRate;
+            for (auto & word : result.word_timestamps) {
+                word.span.start_sample = std::llround(word.span.start_sample * scale);
+                word.span.end_sample = std::llround(word.span.end_sample * scale);
+            }
+        }
         return result;
     }
 private:
