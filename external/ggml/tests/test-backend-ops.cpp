@@ -10149,6 +10149,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool ba
             shape[0], shape[1], shape[2], one, one));
     cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
         131, 1, 128, std::array<int64_t, 2>{2, 1}, std::array<int64_t, 2>{2, 1}));
+    // A 68 MiB weight matrix complements the hot-cache probes above.
+    cases.emplace_back(new test_onednn_probe<test_mul_mat>(vnni_isa, GGML_TYPE_Q8_0, GGML_TYPE_F32,
+        16384, 1, 4096, one, one));
     for (const auto shape : {std::array<int64_t, 3>{32, 128, 768}, {640, 64, 384}})
         cases.emplace_back(new test_onednn_probe<test_mul_mat>(false, GGML_TYPE_F16, GGML_TYPE_F16,
             shape[0], shape[1], shape[2], one, one));
