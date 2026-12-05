@@ -939,9 +939,15 @@ std::string ttft_timing_json(double ttft_ms) {
 }
 
 std::string live_speech_timing_json(double request_start_to_first_audio_ms,
-                                    double input_end_ms) {
+                                    std::optional<double> input_end_ms) {
+  if (!input_end_ms) {
+    std::ostringstream out;
+    out << "{\"ttft_ms\":null,\"request_start_to_first_audio_ms\":"
+        << request_start_to_first_audio_ms << "}";
+    return out.str();
+  }
   const double input_end_to_first_audio_ms =
-      request_start_to_first_audio_ms - input_end_ms;
+      request_start_to_first_audio_ms - *input_end_ms;
   const bool first_audio_before_input_end = input_end_to_first_audio_ms < 0.0;
   const double overlap_ms =
       first_audio_before_input_end ? -input_end_to_first_audio_ms : 0.0;
@@ -955,7 +961,7 @@ std::string live_speech_timing_json(double request_start_to_first_audio_ms,
   out << ",\"first_audio_before_input_end\":"
       << (first_audio_before_input_end ? "true" : "false")
       << ",\"request_start_to_first_audio_ms\":"
-      << request_start_to_first_audio_ms << ",\"input_end_ms\":" << input_end_ms
+      << request_start_to_first_audio_ms << ",\"input_end_ms\":" << *input_end_ms
       << ",\"overlap_ms\":" << overlap_ms << "}";
   return out.str();
 }

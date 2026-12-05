@@ -120,6 +120,8 @@ public:
     void release_execution();
 
     Routing route(core::ModuleBuildContext & ctx, LayerId layer, ggml_tensor * input) const;
+    // Composes a single-backend graph with fully resident expert banks.
+    ggml_tensor * build_resident(core::ModuleBuildContext & ctx, LayerId layer, ggml_tensor * input) const;
     ggml_tensor * build(MoePreparedGraph & graph, LayerId layer, ggml_tensor * input,
         const Routing * routing = nullptr, ExpertLowering lowering = ExpertLowering::Default);
     CallId add_call(LayerId layer, CallShape shape, std::shared_ptr<core::GraphWorkspace> workspace);

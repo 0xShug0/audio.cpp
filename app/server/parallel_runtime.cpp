@@ -1257,6 +1257,7 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
         add_query_option("top_k", "top_k");
         add_query_option("top_p", "top_p");
         add_query_option("max_tokens", "max_tokens");
+        add_query_option("max_frames", "max_frames");
         add_query_option("max_steps", "max_steps");
         add_query_option("repetition_penalty", "repetition_penalty");
         add_query_option("guidance_scale", "guidance_scale");
@@ -1323,12 +1324,14 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
                 return has_more;
             };
             bool wrote_audio = false;
+            bool final_output = false;
             std::string streamed_text;
             const auto timed_result = run_streaming_model_from(
                 *model_ptr,
                 task_request,
                 timed_audio,
                 [&](const engine::runtime::StreamEvent & event) {
+                    final_output = final_output || event.is_final;
                     // An event's text goes before its audio: a model that
                     // speaks what it writes writes it first.
                     if (return_text && event.partial_text.has_value() && !event.partial_text->text.empty()) {
@@ -1368,6 +1371,7 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
             if (!wrote_audio) {
                 throw std::runtime_error("live speech model produced no audio delta events");
             }
+            if (!input_end_ms && !final_output) (void)require_input_end_ms(input_end_ms);
             if (return_text) {
                 // The model's final text when it gives one, else what it
                 // streamed; a model that writes none fails the request rather
@@ -1387,7 +1391,7 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
                 "{\"type\":\"speech.audio.done\",\"timing\":" +
                     live_speech_timing_json(
                         require_ttft_ms(first_audio_ms),
-                        require_input_end_ms(input_end_ms)) +
+                        input_end_ms) +
                     "}");
             write_sse_done(writer);
         });

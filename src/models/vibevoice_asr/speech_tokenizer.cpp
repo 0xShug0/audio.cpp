@@ -1,5 +1,7 @@
 #include "engine/models/vibevoice_asr/speech_tokenizer.h"
 
+#include "engine/framework/core/execution_context.h"
+
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/core/backend.h"
@@ -1527,6 +1529,88 @@ private:
     ggml_cgraph * graph_ = nullptr;
     ggml_gallocr_t gallocr_ = nullptr;
 };
+
+class VibeVoiceAcousticCodec::Impl {
+public:
+    Impl(const assets::TensorSource & source, VibeVoiceTokenizerConfig config,
+        const std::string & encoder_prefix, const std::string & decoder_prefix,
+        core::ExecutionContext & execution, assets::TensorStorageType storage)
+        : config_(std::move(config)), execution_(execution) {
+        auto weights = std::make_shared<VibeVoiceTokenizerWeightsBundle>();
+        weights->store = std::make_shared<core::BackendWeightStore>(
+            execution.backend(), execution.backend_type(), "vibevoice.acoustic.weights", 8ull * 1024ull * 1024ull);
+        weights->acoustic.encoder = load_encoder(*weights->store, source, encoder_prefix, config_, storage);
+        weights->acoustic.decoder = load_decoder(*weights->store, source, decoder_prefix, config_, storage);
+        weights->store->upload();
+        weights_ = std::move(weights);
+    }
+
+    VibeVoiceTokenizerLatents encode(const std::vector<float> & waveform,
+        VibeVoiceTokenizerStreamingState & state, bool final) {
+        if (waveform.empty()) throw std::invalid_argument("VibeVoice acoustic encoder needs audio");
+        return graph(encoder_, VibeVoiceTokenizerStreamingGraph::Kind::AcousticEncoder,
+            static_cast<int64_t>(waveform.size()), final).run_acoustic_encoder(waveform, state);
+    }
+
+    runtime::AudioBuffer decode(const VibeVoiceTokenizerLatents & latents,
+        VibeVoiceTokenizerStreamingState & state) {
+        if (latents.frames <= 0 || latents.dim != config_.vae_dim ||
+            latents.values.size() % static_cast<size_t>(config_.vae_dim) != 0 ||
+            latents.values.size() / static_cast<size_t>(config_.vae_dim) != static_cast<size_t>(latents.frames)) {
+            throw std::invalid_argument("VibeVoice acoustic decoder received invalid latents");
+        }
+        return graph(decoder_, VibeVoiceTokenizerStreamingGraph::Kind::AcousticDecoder,
+            latents.frames, false).run_acoustic_decoder(latents, state);
+    }
+
+private:
+    struct GraphSlot {
+        std::unique_ptr<core::ConstantTensorCache> constants;
+        std::unique_ptr<VibeVoiceTokenizerStreamingGraph> graph;
+    };
+
+    VibeVoiceTokenizerStreamingGraph & graph(GraphSlot & slot,
+        VibeVoiceTokenizerStreamingGraph::Kind kind, int64_t input_frames, bool final) {
+        const auto backend = execution_.backend();
+        const int threads = std::max(1, execution_.config().threads);
+        if (!slot.graph || !slot.graph->matches(kind, 1, input_frames, final, backend, threads)) {
+            slot.graph.reset();
+            if (!slot.constants) {
+                slot.constants = std::make_unique<core::ConstantTensorCache>(
+                    backend, threads, "vibevoice.acoustic.constants", 16ull * 1024ull * 1024ull);
+            }
+            const bool encode = kind == VibeVoiceTokenizerStreamingGraph::Kind::AcousticEncoder;
+            slot.graph = std::make_unique<VibeVoiceTokenizerStreamingGraph>(
+                weights_, encode ? &weights_->acoustic.encoder : nullptr, encode ? nullptr : &weights_->acoustic.decoder,
+                config_, kind, 1, input_frames, final, backend, execution_.backend_type(), threads,
+                *slot.constants, 32ull * 1024ull * 1024ull);
+        }
+        return *slot.graph;
+    }
+
+    VibeVoiceTokenizerConfig config_;
+    core::ExecutionContext & execution_;
+    std::shared_ptr<const VibeVoiceTokenizerWeightsBundle> weights_;
+    GraphSlot encoder_;
+    GraphSlot decoder_;
+};
+
+VibeVoiceAcousticCodec::VibeVoiceAcousticCodec(const assets::TensorSource & source, VibeVoiceTokenizerConfig config,
+    const std::string & encoder_prefix, const std::string & decoder_prefix,
+    core::ExecutionContext & execution, assets::TensorStorageType storage)
+    : impl_(std::make_unique<Impl>(source, std::move(config), encoder_prefix, decoder_prefix, execution, storage)) {}
+
+VibeVoiceAcousticCodec::~VibeVoiceAcousticCodec() = default;
+
+VibeVoiceTokenizerLatents VibeVoiceAcousticCodec::encode(const std::vector<float> & waveform,
+    VibeVoiceTokenizerStreamingState & state, bool final) {
+    return impl_->encode(waveform, state, final);
+}
+
+runtime::AudioBuffer VibeVoiceAcousticCodec::decode(const VibeVoiceTokenizerLatents & latents,
+    VibeVoiceTokenizerStreamingState & state) {
+    return impl_->decode(latents, state);
+}
 
 VibeVoiceTokenizerWeightsBundle load_vibevoice_tokenizer_weights(
     const VibeVoiceASRAssets & assets,
