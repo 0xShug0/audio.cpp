@@ -32,7 +32,72 @@ using minitts::app::base64_decode;
 using minitts::app::base64_encode;
 using Clock = ServerClock;
 
+// Every top-level field build_speech_request and the speech handlers read.
+// tests/server/test_openapi.py checks it against SpeechRequest in
+// server_contract.json, so the two cannot drift apart.
+constexpr std::string_view kSpeechRequestFields[] = {
+    "busy_timeout_ms", "guidance_scale", "input", "instruct", "instructions",
+    "language", "max_steps", "max_tokens", "model", "num_inference_steps",
+    "options", "reference_text", "repetition_penalty", "response_format",
+    "seed", "speaking_rate", "speed", "stream", "stream_format",
+    "temperature", "top_k", "top_p", "voice", "voice_ref",
+};
+
 } // namespace
+
+Value parse_request_body(std::string_view text) {
+  try {
+    return engine::io::json::parse(text);
+  } catch (const std::runtime_error &error) {
+    throw engine::runtime::InvalidRequestError(
+        std::string("request body is not valid JSON: ") + error.what());
+  }
+}
+
+std::string require_request_model_id(const Value &body) {
+  try {
+    return engine::io::json::require_string(body, "model");
+  } catch (const std::runtime_error &error) {
+    throw engine::runtime::InvalidRequestError(error.what());
+  }
+}
+
+std::vector<std::string> ignored_speech_request_fields(const Value &body) {
+  std::vector<std::string> ignored;
+  if (!body.is_object()) {
+    return ignored;
+  }
+  for (const auto &[name, value] : body.as_object()) {
+    (void)value;
+    if (std::find(std::begin(kSpeechRequestFields),
+                  std::end(kSpeechRequestFields),
+                  name) == std::end(kSpeechRequestFields)) {
+      ignored.push_back(name);
+    }
+  }
+  std::sort(ignored.begin(), ignored.end());
+  return ignored;
+}
+
+void add_ignored_fields_header(
+    std::unordered_map<std::string, std::string> &headers,
+    const std::vector<std::string> &ignored) {
+  if (ignored.empty()) {
+    return;
+  }
+  std::string value;
+  for (const auto &name : ignored) {
+    if (!value.empty()) {
+      value += ", ";
+    }
+    value += name;
+  }
+  headers["X-AudioCPP-Ignored-Fields"] = value;
+  if (engine::debug::log_enabled()) {
+    engine::debug::log_message(
+        "[SERVER_HTTP_DEBUG] speech request fields ignored: " + value);
+  }
+}
 
 // Per-request override for the busy timeout. Absent means "use the model's
 // configured ceiling"; a value is clamped to that ceiling by
@@ -66,8 +131,8 @@ engine::runtime::TaskRequest apply_default_request_options(
   return request;
 }
 
-engine::runtime::TaskRequest
-build_speech_request(const Value &body, const SpeechRequestContext &context) {
+static engine::runtime::TaskRequest
+read_speech_request(const Value &body, const SpeechRequestContext &context) {
   engine::runtime::TaskRequest request;
   request.text_input = engine::runtime::Transcript{
       engine::io::json::require_string(body, "input"),
@@ -265,6 +330,23 @@ build_speech_request(const Value &body, const SpeechRequestContext &context) {
     merged.options.erase("instruct");
   }
   return merged;
+}
+
+engine::runtime::TaskRequest
+build_speech_request(const Value &body, const SpeechRequestContext &context) {
+  // Everything read here is what the caller sent: a missing or ill-typed
+  // field, an unsupported speed or an unreadable voice_ref is theirs to fix,
+  // so it is a 400 rather than a 500 that sends them looking for a server
+  // fault. Configured presets were loaded at startup and are not read here.
+  try {
+    return read_speech_request(body, context);
+  } catch (const engine::runtime::InvalidRequestError &) {
+    throw;
+  } catch (const engine::runtime::CapacityError &) {
+    throw;
+  } catch (const std::runtime_error &error) {
+    throw engine::runtime::InvalidRequestError(error.what());
+  }
 }
 
 static bool is_missing_model_contract_error(std::string_view message) {

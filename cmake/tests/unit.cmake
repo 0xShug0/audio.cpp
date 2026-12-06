@@ -595,6 +595,18 @@ if (WIN32)
     target_link_libraries(server_voice_preset_test PRIVATE ws2_32)
 endif()
 add_test(NAME server_voice_preset_test COMMAND server_voice_preset_test)
+# Speech request errors the caller can fix are 400s; unread top-level fields are reported.
+add_executable(server_request_errors_test
+    tests/unittests/test_server_request_errors.cpp ${server_selection_sources})
+target_include_directories(server_request_errors_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_request_errors_test PRIVATE engine_runtime ggml Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_request_errors_test PRIVATE ws2_32)
+endif()
+add_test(NAME server_request_errors_test COMMAND server_request_errors_test)
 add_executable(session_pool_test tests/unittests/test_session_pool.cpp)
 target_include_directories(session_pool_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/app/server)
 target_link_libraries(session_pool_test PRIVATE engine_runtime ggml-base Threads::Threads)

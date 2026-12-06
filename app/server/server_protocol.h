@@ -21,6 +21,12 @@ namespace minitts::server {
 
 using ServerClock = std::chrono::steady_clock;
 
+// Parses a request body the caller sent. A body that is not JSON is the
+// caller's to fix, so it throws engine::runtime::InvalidRequestError (400).
+engine::io::json::Value parse_request_body(std::string_view text);
+// The request's "model" string; a missing or non-string field throws
+// engine::runtime::InvalidRequestError (400).
+std::string require_request_model_id(const engine::io::json::Value &body);
 std::optional<int>
 parse_busy_timeout_override(const engine::io::json::Value &body);
 bool model_accepts_request_option(
@@ -61,9 +67,23 @@ struct SpeechRequestContext {
   const std::unordered_map<std::string, std::string> &default_options;
 };
 
+// Reads a /v1/audio/speech body. Everything it reads is what the caller sent,
+// so a missing, ill-typed or out-of-range field throws
+// engine::runtime::InvalidRequestError (400).
 engine::runtime::TaskRequest build_speech_request(
     const engine::io::json::Value &body,
     const SpeechRequestContext &context);
+// The top-level fields of a /v1/audio/speech body that the server does not
+// read, sorted by name. They are not rejected, for OpenAI-style clients that
+// send fields of their own; the response names them in
+// X-AudioCPP-Ignored-Fields instead, so that a misplaced model option (one
+// that belongs under "options") does not pass unnoticed.
+std::vector<std::string>
+ignored_speech_request_fields(const engine::io::json::Value &body);
+// The header that names those fields, or nothing when there are none.
+void add_ignored_fields_header(
+    std::unordered_map<std::string, std::string> &headers,
+    const std::vector<std::string> &ignored);
 engine::runtime::TaskRequest apply_default_request_options(
     const std::unordered_map<std::string, std::string> &default_options,
     engine::runtime::TaskRequest request);

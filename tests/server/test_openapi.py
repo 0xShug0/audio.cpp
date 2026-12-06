@@ -61,12 +61,15 @@ class ContractTests(unittest.TestCase):
 
     def test_speech_and_transcription_inputs_match_handlers(self):
         source = (ROOT / 'app/server/server_protocol.cpp').read_text()
-        speech = source.split('build_speech_request(const Value &body,', 1)[1].split('\n}\n', 1)[0]
+        speech = source.split('read_speech_request(const Value &body,', 1)[1].split('\n}\n', 1)[0]
         fields = set(re.findall(r'body\.find\("([^"]+)"', speech))
         fields.update(re.findall(r'(?:require_string|optional_string)\(body,\s*"([^"]+)"', speech))
         fields.update(re.findall(r'add_option_from_json\(request.options,\s*body,\s*"([^"]+)"', speech))
         declared = set(DOCUMENT['components']['schemas']['SpeechRequest']['properties'])
         self.assertFalse(fields - declared, fields - declared)
+        # The fields the server reports as ignored are exactly those it does not read.
+        known = source.split('kSpeechRequestFields[] = {', 1)[1].split('};', 1)[0]
+        self.assertEqual(set(re.findall(r'"([^"]+)"', known)), declared)
         runtime = (ROOT / 'app/server/runtime.cpp').read_text()
         multipart = runtime.split('HttpResponse ServerState::handle_transcription_multipart(', 1)[1].split('\n}\n', 1)[0]
         fields = set(re.findall(r'part.name == "([^"]+)"', multipart))

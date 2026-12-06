@@ -136,6 +136,11 @@ The `model` field is a configured entry's `id`. `input` is the text to speak;
 `voice` selects a [server preset, reference-library name, or model-native voice](README.md#voices).
 Model-specific controls belong in `options` and must be accepted by that family.
 For example, a BreezeTTS entry can receive `"options": {"instruct": "A calm narrator."}`.
+Top-level fields the server does not read are ignored rather than rejected, for
+OpenAI-style clients that send their own; a successful response names them in
+`X-AudioCPP-Ignored-Fields`. A request the caller can fix (a body that is not
+JSON, a missing or ill-typed field, an unknown `model`, an option the model does
+not accept) is answered with 400 `invalid_request_error`.
 
 Top-level `instruct` forwards option `instruct`. It cannot be supplied together with `instructions`. The OpenAI-style top-level `instructions` field is distinct: the current server
 maps it to the model option `instruction`. It is not a universal replacement for
@@ -262,6 +267,7 @@ Response headers (200):
 - `X-AudioCPP-Wall-Ms`: Inference wall time in milliseconds. Present on non-streaming WAV responses.
 - `X-AudioCPP-Audio-Duration-Ms`: Output duration in milliseconds. Present on non-streaming WAV responses.
 - `X-AudioCPP-RTF`: Wall time divided by audio duration. Present on non-streaming WAV responses.
+- `X-AudioCPP-Ignored-Fields`: Comma-separated top-level request fields the server does not read, sorted by name. Present only when there are any, on every successful speech response. The request is not rejected; a model control sent at the top level instead of under `options` is listed here.
 
 ### SSE event payloads
 
