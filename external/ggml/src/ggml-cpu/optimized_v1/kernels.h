@@ -5,7 +5,7 @@
 #include <atomic>
 #include <vector>
 
-namespace ggml_onednn_v1 {
+namespace ggml_optimized_v1 {
 
 // Per-plan storage. No tensor values are cached across executions.
 struct kernel {
@@ -46,4 +46,4 @@ bool has_avx512();
 bool supports(const ggml_tensor * node, bool avx512);
 void compute(ggml_tensor * dst, int ith, int nth, void * data);
 
-} // namespace ggml_onednn_v1
+} // namespace ggml_optimized_v1

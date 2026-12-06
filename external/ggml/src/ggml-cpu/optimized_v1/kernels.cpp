@@ -10,14 +10,14 @@
 
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
-#define ONEDNN_V1_X86
+#define OPTIMIZED_V1_X86
 #define AVX2 __attribute__((target("avx2,fma")))
 #define AVX512 __attribute__((target("avx512f,fma")))
-#if defined(GGML_CPU_ONEDNN_LIBMVEC) && defined(__GLIBC__) && defined(__x86_64__)
+#if defined(GGML_CPU_OPTIMIZED_LIBMVEC) && defined(__GLIBC__) && defined(__x86_64__)
 #if __GLIBC_PREREQ(2, 35)
-#define ONEDNN_V1_LIBMVEC
+#define OPTIMIZED_V1_LIBMVEC
 #include <dlfcn.h>
-// Loaded only when onednn_v1 is explicitly initialized.
+// Loaded only when optimized_v1 is explicitly initialized.
 struct vector_math_library {
     void * handle = nullptr;
     __m256 (*tanh8)(__m256) = nullptr;
@@ -31,13 +31,13 @@ static vector_math_library vector_math;
 #endif
 #endif
 
-namespace ggml_onednn_v1 {
+namespace ggml_optimized_v1 {
 bool initialize_vector_math() {
-#ifdef ONEDNN_V1_LIBMVEC
+#ifdef OPTIMIZED_V1_LIBMVEC
     static const bool loaded = [] {
         vector_math.handle = dlopen("libmvec.so.1", RTLD_NOW | RTLD_LOCAL);
         if (!vector_math.handle) {
-            GGML_LOG_ERROR("CPU: onednn_v1 cannot load libmvec.so.1: %s\n", dlerror());
+            GGML_LOG_ERROR("CPU: optimized_v1 cannot load libmvec.so.1: %s\n", dlerror());
             return false;
         }
         vector_math.tanh8 = reinterpret_cast<decltype(vector_math.tanh8)>(dlsym(vector_math.handle, "_ZGVdN8v_tanhf"));
@@ -45,7 +45,7 @@ bool initialize_vector_math() {
         vector_math.tanh16 = reinterpret_cast<decltype(vector_math.tanh16)>(dlsym(vector_math.handle, "_ZGVeN16v_tanhf"));
         vector_math.exp16 = reinterpret_cast<decltype(vector_math.exp16)>(dlsym(vector_math.handle, "_ZGVeN16v_expf"));
         if (!vector_math.tanh8 || !vector_math.exp8 || !vector_math.tanh16 || !vector_math.exp16) {
-            GGML_LOG_ERROR("CPU: onednn_v1 libmvec.so.1 is missing required vector math symbols\n");
+            GGML_LOG_ERROR("CPU: optimized_v1 libmvec.so.1 is missing required vector math symbols\n");
             return false;
         }
         return true;
@@ -57,7 +57,7 @@ bool initialize_vector_math() {
 }
 
 bool available() {
-#ifdef ONEDNN_V1_X86
+#ifdef OPTIMIZED_V1_X86
     __builtin_cpu_init();
     return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
 #else
@@ -65,7 +65,7 @@ bool available() {
 #endif
 }
 bool has_avx512() {
-#ifdef ONEDNN_V1_X86
+#ifdef OPTIMIZED_V1_X86
     __builtin_cpu_init();
     return __builtin_cpu_supports("avx512f");
 #else
@@ -89,7 +89,7 @@ bool supports(const ggml_tensor * t, bool avx512) {
         const auto src = reinterpret_cast<uintptr_t>(t->src[0]->data), dst = reinterpret_cast<uintptr_t>(t->data);
         return src + ggml_nbytes(t->src[0]) <= dst || dst + ggml_nbytes(t) <= src;
     }
-#ifdef ONEDNN_V1_X86
+#ifdef OPTIMIZED_V1_X86
     if (t->op == GGML_OP_IM2COL)
         return avx512 && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") &&
             ((t->type == GGML_TYPE_F16 && t->src[0]->type == GGML_TYPE_F16 &&
@@ -99,7 +99,7 @@ bool supports(const ggml_tensor * t, bool avx512) {
 #endif
     if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t) || !t->src[0])
         return false;
-#ifdef ONEDNN_V1_X86
+#ifdef OPTIMIZED_V1_X86
     if (t->op == GGML_OP_MUL_MAT && t->src[0]->type == GGML_TYPE_F16)
         return avx512 && __builtin_cpu_supports("f16c") && t->op_params[1] == GGML_HINT_NONE &&
             t->src[0]->nb[0] == sizeof(ggml_fp16_t) && ggml_is_contiguous(t->src[1]) &&
@@ -123,7 +123,7 @@ bool supports(const ggml_tensor * t, bool avx512) {
             t->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(t->src[0]) && ggml_is_contiguous(t->src[1]) &&
             t->src[0]->ne[3] == 1 && t->src[1]->ne[2] == 1 && t->src[1]->ne[3] == 1;
     if (t->src[0]->type != GGML_TYPE_F32) return false;
-#ifdef ONEDNN_V1_LIBMVEC
+#ifdef OPTIMIZED_V1_LIBMVEC
     if (t->op == GGML_OP_UNARY && t->src[0]->nb[0] == sizeof(float) && ggml_nelements(t) >= 512) {
         const auto op = ggml_get_unary_op(t);
         if (op != GGML_UNARY_OP_TANH && op != GGML_UNARY_OP_SIGMOID) return false;
@@ -223,7 +223,7 @@ static void reorder(ggml_tensor * dst, int ith, int nth) {
     }
 }
 
-#ifdef ONEDNN_V1_X86
+#ifdef OPTIMIZED_V1_X86
 // Whole patch rows belong to one worker: adjacent channels never ping-pong
 // their small output spans between cores. Padding and conversion stay exact.
 template<class T>
@@ -1010,7 +1010,7 @@ static void bias_unary(ggml_tensor * dst, kernel & state, int ith, int nth) {
     }
 }
 
-#ifdef ONEDNN_V1_LIBMVEC
+#ifdef OPTIMIZED_V1_LIBMVEC
 #define VECTOR_UNARY(NAME, ATTR, V, W, LOAD, STORE, ONE, ZERO, SUB, ADD, DIV, TANH, EXP) \
 ATTR static void NAME(int n, float * output, const float * input, bool sigmoid) { \
     int i = 0; \
@@ -1032,7 +1032,7 @@ VECTOR_UNARY(unary_avx512, AVX512, __m512, 16, _mm512_loadu_ps, _mm512_storeu_ps
 void compute(ggml_tensor * dst, int ith, int nth, void * data) {
     auto & state = *static_cast<kernel *>(data);
     if (ith == 0) state.executions->fetch_add(1, std::memory_order_relaxed);
-#ifdef ONEDNN_V1_LIBMVEC
+#ifdef OPTIMIZED_V1_LIBMVEC
     if (state.op == GGML_OP_UNARY && !state.bias_input) {
         const auto * src = dst->src[0];
         const int64_t width = src->ne[0], blocks = (width + 255) / 256;
@@ -1058,7 +1058,7 @@ void compute(ggml_tensor * dst, int ith, int nth, void * data) {
         else reorder<uint32_t>(dst, ith, nth);
         return;
     }
-#ifdef ONEDNN_V1_X86
+#ifdef OPTIMIZED_V1_X86
     switch (state.op) {
         case GGML_OP_IM2COL:
             if (dst->type == GGML_TYPE_F32) im2col<float>(dst, state, ith, nth);
@@ -1090,11 +1090,11 @@ void compute(ggml_tensor * dst, int ith, int nth, void * data) {
         case GGML_OP_NORM:
         case GGML_OP_RMS_NORM:
         case GGML_OP_GROUP_NORM: norm(dst, state, ith, nth); break;
-        default: GGML_ABORT("invalid onednn_v1 kernel");
+        default: GGML_ABORT("invalid optimized_v1 kernel");
     }
 #else
     GGML_UNUSED(dst); GGML_UNUSED(nth);
-    GGML_ABORT("onednn_v1 requires AVX2/FMA");
+    GGML_ABORT("optimized_v1 requires AVX2/FMA");
 #endif
 }
-} // namespace ggml_onednn_v1
+} // namespace ggml_optimized_v1

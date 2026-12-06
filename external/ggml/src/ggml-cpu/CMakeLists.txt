@@ -29,8 +29,8 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
     list (APPEND GGML_CPU_SOURCES
         ggml-cpu/ggml-cpu.c
         ggml-cpu/ggml-cpu.cpp
-        ggml-cpu/onednn_v1/onednn.cpp
-        ggml-cpu/onednn_v1/kernels.cpp
+        ggml-cpu/optimized_v1/execution.cpp
+        ggml-cpu/optimized_v1/kernels.cpp
         ggml-cpu/repack.cpp
         ggml-cpu/repack.h
         ggml-cpu/hbm.cpp
@@ -77,7 +77,7 @@ int main() { _ZGVdN8v_tanhf(); _ZGVdN8v_expf(); _ZGVeN16v_tanhf(); _ZGVeN16v_exp
             GGML_CPU_HAS_LIBMVEC)
         cmake_pop_check_state()
         if (GGML_CPU_HAS_LIBMVEC)
-            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_CPU_ONEDNN_LIBMVEC)
+            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_CPU_OPTIMIZED_LIBMVEC)
             target_link_libraries(${GGML_CPU_NAME} PRIVATE ${CMAKE_DL_LIBS})
         endif()
     endif()

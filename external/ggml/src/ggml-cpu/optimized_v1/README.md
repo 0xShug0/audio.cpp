@@ -1,14 +1,14 @@
-# CPU `onednn_v1` implementation
+# CPU `optimized_v1` implementation
 
-Select with `--backend cpu --backend-impl onednn_v1`, or with
-`ggml_backend_dev_init_with_impl(cpu_device, "onednn_v1", params)`.
+Select with `--backend cpu --backend-impl optimized_v1`, or with
+`ggml_backend_dev_init_with_impl(cpu_device, "optimized_v1", params)`.
 The default implementation is unchanged. Models need no changes. The framework's
 backend-name registry includes CPU so the CLI can select the implementation.
 
-This is a self-contained implementation of oneDNN-style CPU optimization techniques
-for GGML layouts. It does not link to oneDNN or copy its JIT infrastructure.
+This implementation uses blocked matrix multiplication, packing, operation fusion,
+and SIMD math for GGML layouts.
 Eligible Linux x86-64 builds load glibc's system `libmvec.so.1` only when
-`onednn_v1` is selected. CMake checks its four required entry points at build
+`optimized_v1` is selected. CMake checks its four required entry points at build
 time; the CPU backend has no direct `libmvec` link dependency. Missing libraries
 or symbols at runtime fail explicit initialization with an error.
 The kernels require an x86 GCC/Clang build with
@@ -87,7 +87,7 @@ Hadamard-hinted products retain their native implementation.
   Small tensors, unsupported layouts and other builds retain native execution.
   These system vector functions can differ by a few ULPs from scalar libm;
   this is not a bit-identical activation path. The CPU feature list reports
-  `ONEDNN_LIBMVEC` when the build includes it.
+  `OPTIMIZED_LIBMVEC` when the build includes it.
 - Eligible primitive Snake sequences share one cache-blocked execution using
   existing GGML vector functions. Division and inverse multiplication remain
   distinct, and sine is unchanged. Broadcast parameters, in-place output and
@@ -138,14 +138,14 @@ excluded from the default build unless WebGPU requires it.
 
 ```bash
 cmake --build build/debug --target test-backend-ops -j 12
-conda run --no-capture-output -n qwen3-tts build/debug/bin/test-backend-ops test -b CPU --backend-impl onednn_v1 \
-  --suite onednn_v1 --threads 8 --log
-conda run --no-capture-output -n qwen3-tts build/debug/bin/test-backend-ops test -b CPU --backend-impl onednn_v1 \
-  --backend-params isa=avx2 --suite onednn_v1 --threads 8 --log
+conda run --no-capture-output -n qwen3-tts build/debug/bin/test-backend-ops test -b CPU --backend-impl optimized_v1 \
+  --suite optimized_v1 --threads 8 --log
+conda run --no-capture-output -n qwen3-tts build/debug/bin/test-backend-ops test -b CPU --backend-impl optimized_v1 \
+  --backend-params isa=avx2 --suite optimized_v1 --threads 8 --log
 conda run --no-capture-output -n qwen3-tts build/debug/bin/test-backend-ops perf -b CPU --backend-impl default \
-  --suite onednn_v1 --threads 8 --log
-conda run --no-capture-output -n qwen3-tts build/debug/bin/test-backend-ops perf -b CPU --backend-impl onednn_v1 \
-  --suite onednn_v1 --threads 8 --log
+  --suite optimized_v1 --threads 8 --log
+conda run --no-capture-output -n qwen3-tts build/debug/bin/test-backend-ops perf -b CPU --backend-impl optimized_v1 \
+  --suite optimized_v1 --threads 8 --log
 ```
 
 Run performance comparisons sequentially. Both implementations receive identical
@@ -163,11 +163,7 @@ large F32 ranges, in-place output, mutable weights, rebound allocations, repeate
 execution and shape replacement. These are operation probes, not end-to-end model
 validation. Application/model workloads are a separate holdout validation set.
 
-## Design references
-
-- [oneDNN blocked memory formats](https://uxlfoundation.github.io/oneDNN/dev_guide_understanding_memory_formats.html)
-- [oneDNN GEMM driver](https://github.com/uxlfoundation/oneDNN/blob/1255a4ee5b1d66abaede0b12ff95c0bc351a6dd0/src/cpu/x64/gemm/gemm_driver.cpp)
-- [oneDNN depthwise convolution](https://github.com/uxlfoundation/oneDNN/blob/1255a4ee5b1d66abaede0b12ff95c0bc351a6dd0/src/cpu/x64/jit_uni_dw_conv_kernel_f32.cpp)
+## Existing project patterns
 
 Existing project patterns reviewed include Earshot's independent register
 accumulation chains, packed integer products and immutable per-session ISA
