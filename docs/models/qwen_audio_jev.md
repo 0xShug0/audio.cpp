@@ -12,7 +12,7 @@ an audio adaptor, a Qwen3.5-0.8B backbone and three decision heads.
 | Modes | Offline and streaming |
 | Inputs | Audio and a question through `--text` |
 | Output | Structured JSON through `custom_schema_output` |
-| Weights | [BF16 / F16 / Q8 GGUF](https://huggingface.co/audio-cpp/Qwen-Audio-Jev-GGUF) or native BF16 safetensors |
+| Weights | [BF16 / F16 / Q8 GGUF](https://huggingface.co/audio-cpp/Audio-Decision/tree/main/qwen-audio-jev) or native BF16 safetensors |
 | License | [CC BY-NC-SA 4.0](https://huggingface.co/FunAudioLLM/Qwen-Audio-3.1-Jev-Tiny/blob/main/LICENSE), non-commercial |
 
 ## Usage
@@ -150,4 +150,4 @@ fallback without optional FLA/causal-conv1d kernels.
 Reference source: `144576d77fe302426c5bb5edc6acbcd68ccd1635`;
 weights: `63057b786f90c0faf5a98ffaa285e05c9bb76a5d`.
 Further performance and VRAM results are in the
-[HF README](https://huggingface.co/audio-cpp/Qwen-Audio-Jev-GGUF/blob/main/README.md#validation).
+[HF README](https://huggingface.co/audio-cpp/Audio-Decision/blob/main/qwen-audio-jev/README.md#validation).
