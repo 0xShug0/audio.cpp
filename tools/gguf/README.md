@@ -30,6 +30,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [bs_roformer_weights_prepare.py](bs_roformer_weights_prepare.py) | Prepare source weights or package assets |
 | [canary_asr_weights_prepare.py](canary_asr_weights_prepare.py) | Prepare source weights or package assets |
 | [ced_convert.py](ced_convert.py) | Model weights to GGUF |
+| [chatterbox/chatterbox_ja_dict_prepare.py](chatterbox/chatterbox_ja_dict_prepare.py) | Prepare source weights or package assets |
 | [chatterbox_turbo_repack.py](chatterbox_turbo_repack.py) | GGUF repacking |
 | [confucius4_tts_convert.py](confucius4_tts_convert.py) | Model weights to GGUF |
 | [controlfoley_convert.py](controlfoley_convert.py) | Model weights to GGUF |

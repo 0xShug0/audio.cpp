@@ -98,7 +98,7 @@ Chatterbox is a voice-clone TTS model with an audio-to-audio voice-conversion pa
 | Model directory | `models/chatterbox` |
 | Tasks | `tts`, `clon`, `vc` |
 | Modes | `offline` |
-| Languages | `ar`, `da`, `de`, `el`, `en`, `es`, `fi`, `fr`, `hi`, `it`, `ko`, `ms`, `nl`, `no`, `pl`, `pt`, `sv`, `sw`, `tr` |
+| Languages | `ar`, `da`, `de`, `el`, `en`, `es`, `fi`, `fr`, `hi`, `it`, `ja`, `ko`, `ms`, `nl`, `no`, `pl`, `pt`, `sv`, `sw`, `tr`, `zh` |
 | Voice input | Required reference WAV through `--voice-ref`; VC also requires source audio through `--audio` |
 | Built-in voices | Not exposed by this integration |
 
@@ -109,6 +109,31 @@ audiocpp_cli --task clon --family chatterbox --model models/chatterbox --backend
 ```
 
 `tts` is an alias to the same voice-cloning synthesis path.
+
+Chinese and Japanese follow the reference tokenizer's text preparation:
+
+- `zh`: each Chinese character is written as its Cangjie code, from the
+  `Cangjie5_TC.json` table that every Chatterbox package already carries. The
+  reference also cuts the text into words with pkuseg first; audio.cpp does not,
+  which matches the reference when pkuseg is not installed. Text that is already
+  cut into words with spaces keeps those spaces.
+- `ja`: kana are used as written. Words written with kanji are replaced by their
+  reading in hiragana, which needs the dictionary `chatterbox-ja.dict`; without it,
+  Japanese is accepted in kana only and text with kanji is refused. The reference
+  reads kanji with pykakasi; audio.cpp reads them with IPAdic (MeCab's lattice
+  search over its word and connection costs), so a few readings differ from the
+  reference's.
+
+To build the dictionary (16.7 MB, from IPAdic; Python standard library only):
+
+```bash
+python tools/gguf/chatterbox/chatterbox_ja_dict_prepare.py --fetch build/ipadic --output models/chatterbox/chatterbox-ja.dict
+```
+
+Put it next to the model file (or in a safetensors package directory) under that
+name; a package that embeds a file of that name is used first. IPAdic's licence,
+[`tools/gguf/chatterbox/LICENSE.ipadic`](../tools/gguf/chatterbox/LICENSE.ipadic),
+must travel with the dictionary.
 
 Voice conversion:
 
