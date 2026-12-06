@@ -265,11 +265,18 @@ void write_wav(
     // rather than per sample. When nothing exceeds the ceiling it returns 0 dB
     // and the copy is bit-identical to the input.
     std::vector<float> limited;
-    if (options.peak_policy == WavPeakPolicy::LookaheadLimit) {
+    const bool process = options.output_gain_db != 0.0F || options.peak_policy == WavPeakPolicy::LookaheadLimit;
+    if (process) {
+        const float gain = std::pow(10.0F, options.output_gain_db / 20.0F);
+        if (!std::isfinite(options.output_gain_db) || !std::isfinite(gain))
+            throw std::runtime_error("output_gain_db must produce a finite gain");
         limited = audio;
-        apply_lookahead_limiter_in_place(limited, channel_count, sample_rate, options.limiter);
+        if (options.output_gain_db != 0.0F)
+            for (auto & sample : limited) sample *= gain;
+        if (options.peak_policy == WavPeakPolicy::LookaheadLimit)
+            apply_lookahead_limiter_in_place(limited, channel_count, sample_rate, options.limiter);
     }
-    const std::vector<float> & source = options.peak_policy == WavPeakPolicy::LookaheadLimit ? limited : audio;
+    const std::vector<float> & source = process ? limited : audio;
 
     // Float32 is the format whose point is that it has no ceiling, so the hard
     // clamp does not apply to it; an explicit limiter still does.

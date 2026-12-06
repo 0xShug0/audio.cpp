@@ -1071,3 +1071,21 @@ when teardown starts; unload completes when resources have been destroyed, and
 physical-memory guards still apply. Registry lookup/snapshot locks never span
 model admission or metadata waits. See the
 [behavior contract](../../docs/maintainers/parallel_server_behavior_contract.md).
+
+## Offline audio output gain and limiting
+
+For complete `/v1/audio/speech` WAV or JSON responses, configure
+`output_gain_db` (default `0`), `peak_policy` (`hard_clip`, the default, or
+`lookahead`), and `ceiling_dbfs` (default `-1`). Gain is applied before the
+existing lookahead limiter and final encoding. With default settings, processing
+is bypassed and output is unchanged.
+
+Set these fields at the root of `server.json` for defaults, or inside a model
+entry for an override. Explicit `--output-gain-db`, `--peak-policy`, and
+`--ceiling-dbfs` command-line fields override configuration fields. The same
+flags control non-streaming CLI WAV output.
+
+This processing supports complete responses only. Active gain or lookahead
+limiting rejects streaming speech requests and streaming CLI output explicitly.
+Generic task and recipe outputs remain unchanged. A streaming model can still
+use these controls when returning a complete speech response.

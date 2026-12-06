@@ -61,6 +61,7 @@ struct WavWriteOptions {
     // Dither is generated from a deterministic per-call sequence so a written
     // file is reproducible; change the seed to decorrelate repeated renders.
     uint64_t dither_seed = 0x9E3779B97F4A7C15ULL;
+    float output_gain_db = 0.0F;
 };
 
 // Smoothed lookahead peak limiter, for callers that need to manage peaks before

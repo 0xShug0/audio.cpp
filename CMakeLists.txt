@@ -723,6 +723,7 @@ add_library(engine_core OBJECT
     src/framework/audio/waveform_ops.cpp
     src/framework/audio/wav_reader.cpp
     src/framework/audio/wav_writer.cpp
+    src/framework/audio/output_processing.cpp
     src/framework/audio/utilities/zipenhancer.cpp
     src/framework/runtime/flow_kv_cache.cpp
     src/framework/modules/speaker_encoders/ecapa_tdnn_runtime.cpp

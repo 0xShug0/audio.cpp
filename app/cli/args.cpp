@@ -1,6 +1,9 @@
 #include "args.h"
 
 #include "engine/framework/io/yaml.h"
+#include "engine/framework/runtime/options.h"
+
+#include <cmath>
 
 #include <charconv>
 #include <fstream>
@@ -32,6 +35,7 @@ const std::set<std::string> & boolean_flags() {
 const std::set<std::string> & value_options() {
     // expand_cli_args runs before runtime lookups populate value_names().
     static const std::set<std::string> options = {
+        "--output-gain-db", "--peak-policy", "--ceiling-dbfs",
         "--audio", "--audio-chunk-mode", "--audio-chunk-seconds", "--audio-converter", "--backend",
         "--backend-impl", "--batch-audio-dir", "--batch-audio-role", "--batch-manifest-out",
         "--batch-merge-audio", "--batch-text-dir", "--batch-text-file", "--config", "--device",
@@ -584,11 +588,28 @@ engine::audio::WavSampleFormat parse_wav_sample_format(const std::string & value
     throw std::runtime_error("unsupported --out-format: " + value + " (expected pcm16, pcm24, or float32)");
 }
 
+engine::audio::AudioOutputOptions audio_output_options_from_cli(
+    int argc, char ** argv, engine::audio::AudioOutputOptions options) {
+    std::unordered_map<std::string, std::string> values;
+    if (const auto value = find_arg(argc, argv, "--output-gain-db")) values["output_gain_db"] = *value;
+    if (const auto value = find_arg(argc, argv, "--ceiling-dbfs")) values["ceiling_dbfs"] = *value;
+    if (const auto value = engine::runtime::parse_finite_float_option(values, {"output_gain_db"})) options.output_gain_db = *value;
+    if (const auto value = engine::runtime::parse_finite_float_option(values, {"ceiling_dbfs"})) options.ceiling_dbfs = *value;
+    if (const auto value = find_arg(argc, argv, "--peak-policy")) options.peak_policy = engine::audio::parse_wav_peak_policy(*value);
+    options.validate();
+    return options;
+}
+
 engine::audio::WavWriteOptions wav_write_options_from_cli(int argc, char ** argv) {
     engine::audio::WavWriteOptions options;
     if (const auto value = find_arg(argc, argv, "--out-format")) {
         options.format = parse_wav_sample_format(*value);
     }
+    const auto output = audio_output_options_from_cli(argc, argv);
+    options.output_gain_db = output.output_gain_db;
+    options.peak_policy = output.peak_policy;
+    if (output.peak_policy == engine::audio::WavPeakPolicy::LookaheadLimit || find_arg(argc, argv, "--ceiling-dbfs"))
+        options.limiter.ceiling = std::pow(10.0F, output.ceiling_dbfs / 20.0F);
     return options;
 }
 

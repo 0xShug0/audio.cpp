@@ -15,6 +15,18 @@
 
 namespace minitts::server {
 
+namespace {
+engine::audio::AudioOutputOptions parse_audio_output(
+    const engine::io::json::Value & object, engine::audio::AudioOutputOptions options) {
+    options.output_gain_db = engine::io::json::optional_f32(object, "output_gain_db", options.output_gain_db);
+    options.ceiling_dbfs = engine::io::json::optional_f32(object, "ceiling_dbfs", options.ceiling_dbfs);
+    if (const auto * value = object.find("peak_policy"))
+        options.peak_policy = engine::audio::parse_wav_peak_policy(value->as_string());
+    options.validate();
+    return options;
+}
+}  // namespace
+
 // The request reader caps the artifact payloads of one request at the default
 // body limit, so the two have to move together.
 static_assert(minitts::cli::kMaxRequestArtifactBytes == kDefaultMaxRequestBodyBytes,
@@ -272,6 +284,7 @@ ServerConfig parse_server_config(const std::filesystem::path & path, bool parall
         }
         config.models_root = resolve_path(base, value->as_string());
     }
+    config.audio_output = parse_audio_output(root, config.audio_output);
     config.backend_explicit = root.find("backend") != nullptr;
     config.backend = parse_server_backend(engine::io::json::optional_string(root, "backend", "cuda"));
     config.backend_impl = engine::io::json::optional_string(root, "backend_impl", "");
@@ -437,6 +450,9 @@ ServerConfig parse_server_config(const std::filesystem::path & path, bool parall
         }
         if (const auto * value = item.find("weight")) {
             model.weight_id = value->as_string();
+        }
+        if (item.find("output_gain_db") || item.find("peak_policy") || item.find("ceiling_dbfs")) {
+            model.audio_output = parse_audio_output(item, config.audio_output);
         }
         model.load_options = options_from_object(item.find("load_options"));
         model.session_options = options_from_object(item.find("session_options"));
@@ -668,6 +684,7 @@ void inherit_configured_model_fields(const ServerModelConfig & configured, Serve
     if (configured.family != model.family || configured.task != model.task) {
         return;
     }
+    model.audio_output = configured.audio_output;
     model.busy_timeout_ms = configured.busy_timeout_ms;
     model.live_ingest = configured.live_ingest;
     model.default_request_options = configured.default_request_options;

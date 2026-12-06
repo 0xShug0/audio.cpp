@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/framework/audio/wav_writer.h"
+#include "engine/framework/audio/output_processing.h"
 #include "engine/framework/core/backend.h"
 
 #include <filesystem>
@@ -57,6 +58,8 @@ engine::core::BackendConfig parse_backend_config_from_cli(
 engine::audio::WavSampleFormat parse_wav_sample_format(const std::string & value);
 // WAV writer settings for --out and --out-dir audio. With no --out-format this is the default
 // 16-bit hard-clipped output every route has always written.
+engine::audio::AudioOutputOptions audio_output_options_from_cli(
+    int argc, char ** argv, engine::audio::AudioOutputOptions options = {});
 engine::audio::WavWriteOptions wav_write_options_from_cli(int argc, char ** argv);
 
 }  // namespace minitts::cli
