@@ -25,6 +25,7 @@ struct TransformerEncoderBlockConfig {
     bool use_packed_qkv = false;
     bool use_flash_attention = false;
     GeluApproximation gelu_approximation = GeluApproximation::ExactErf;
+    bool use_cpu_decode_attention = false;
 };
 
 struct TransformerEncoderBlockWeights {
