@@ -15,6 +15,7 @@
 #include "engine/framework/sampling/torch_random.h"
 
 #include "engine/framework/core/constant_tensor_cache.h"
+#include "engine/framework/io/text.h"
 
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -178,13 +179,6 @@ struct CodePredictorTiming {
     double graph_compute_ms = 0.0;
     double output_read_ms = 0.0;
 };
-
-std::string ascii_lower(std::string value) {
-    for (char & ch : value) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-    return value;
-}
 
 template <typename Config>
 int64_t attention_head_dim(const Config & config) {
@@ -474,9 +468,9 @@ PromptEmbeddingState build_prompt_state(
     const auto tts_pad = row_at(tts_special, 2, config.hidden_size);
 
     std::vector<float> custom_voice_speaker_embed;
-    std::string language = ascii_lower(prefill.language);
+    std::string language = engine::io::lowercase_ascii(prefill.language);
     if (prefill.prompt_mode == VieNeuTalkerPromptMode::CustomVoice) {
-        const std::string speaker = ascii_lower(prefill.speaker);
+        const std::string speaker = engine::io::lowercase_ascii(prefill.speaker);
         const auto speaker_it = config.speaker_id.find(speaker);
         if (speaker_it == config.speaker_id.end()) {
             throw std::runtime_error("VieNeu-TTS custom voice unsupported speaker: " + prefill.speaker);

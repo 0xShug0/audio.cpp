@@ -4,6 +4,7 @@
 
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <array>
@@ -17,13 +18,6 @@
 namespace engine::models::kokoro_tts {
 
 namespace {
-
-std::string lower_ascii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
 
 std::string trim_ascii(std::string value) {
     const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
@@ -43,7 +37,7 @@ std::string default_voice_id() {
 }
 
 std::string resolve_language_code_alias(const std::string & value) {
-    const std::string normalized = lower_ascii(trim_ascii(value));
+    const std::string normalized = engine::io::lowercase_ascii(trim_ascii(value));
     if (normalized.empty()) {
         return {};
     }

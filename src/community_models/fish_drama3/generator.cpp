@@ -203,6 +203,11 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_encoder_bf16_compute"})) {
         codec_options.encoder_bf16_compute = runtime::parse_bool_option(*value, "fish_drama3.codec_encoder_bf16_compute");
     }
+    // The fused snake kernel is validated on CUDA; other backends keep the division-based snake.
+    codec_options.fused_snake = codec_backend.type == core::BackendType::Cuda;
+    if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_fused_snake"})) {
+        codec_options.fused_snake = runtime::parse_bool_option(*value, "fish_drama3.codec_fused_snake");
+    }
     const auto component = codecs::FishDacCodecComponent::load_from_tensor_source(assets_->codec_weights,
         assets_->codec, {}, codec_execution_->backend(), codec_backend.type, codec_options);
     bool codec_encoder_f32_accumulation = false;

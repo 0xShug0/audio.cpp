@@ -14,6 +14,7 @@
 #include "engine/models/miotts/causal_lm.h"
 #include "engine/models/miotts/tokenizer.h"
 #include "engine/models/qwen3_asr/loader.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <chrono>
@@ -297,13 +298,6 @@ bool is_ascii_alnum_or_apostrophe(unsigned char ch) {
     return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '\'';
 }
 
-std::string lowercase_ascii(std::string value) {
-    for (char & ch : value) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-    return value;
-}
-
 std::vector<uint32_t> utf8_codepoints(std::string_view text, std::string_view label) {
     std::vector<uint32_t> out;
     out.reserve(engine::text::utf8_codepoint_count(text, label));
@@ -526,7 +520,7 @@ double silence_penalty(const std::vector<float> & audio, int sample_rate) {
 }
 
 std::vector<std::string> normalize_for_wer(const std::string & text) {
-    const auto lowered = lowercase_ascii(text);
+    const auto lowered = engine::io::lowercase_ascii(text);
     std::vector<std::string> words;
     std::string current;
     for (const unsigned char ch : lowered) {
@@ -545,7 +539,7 @@ std::vector<std::string> normalize_for_wer(const std::string & text) {
 
 std::vector<uint32_t> normalize_for_cer(const std::string & text) {
     std::vector<uint32_t> out;
-    for (const uint32_t cp : utf8_codepoints(lowercase_ascii(text), "MioTTS best_of_n ASR text")) {
+    for (const uint32_t cp : utf8_codepoints(engine::io::lowercase_ascii(text), "MioTTS best_of_n ASR text")) {
         if ((cp <= 0x7FU && std::isalnum(static_cast<unsigned char>(cp)) != 0) || is_japanese_codepoint(cp)) {
             out.push_back(cp);
         }

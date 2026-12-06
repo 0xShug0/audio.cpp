@@ -1,4 +1,5 @@
 #include "engine/models/omnivoice/prompt_builder.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -104,16 +105,6 @@ bool decode_codepoint(std::string_view text, size_t offset, uint32_t & codepoint
         throw std::runtime_error("OmniVoice prompt builder encountered invalid UTF-8");
     }
     return true;
-}
-
-std::string lowercase_ascii(std::string_view text) {
-    std::string out(text);
-    for (char & ch : out) {
-        if (ch >= 'A' && ch <= 'Z') {
-            ch = static_cast<char>(ch + ('a' - 'A'));
-        }
-    }
-    return out;
 }
 
 bool ends_with(std::string_view text, std::string_view suffix) {
@@ -240,7 +231,7 @@ const LanguageMap & load_language_map() {
         LanguageMap out;
         for (const auto & entry : kLanguageMapEntries) {
             const std::string id = trim_copy(entry.id);
-            const std::string name = lowercase_ascii(trim_copy(entry.name));
+            const std::string name = engine::io::lowercase_ascii(trim_copy(entry.name));
             if (id.empty() || name.empty()) {
                 continue;
             }
@@ -258,7 +249,7 @@ std::optional<std::string> resolve_language(const OmniVoiceAssets & assets, cons
     if (trimmed.empty()) {
         return std::nullopt;
     }
-    const std::string lowered = lowercase_ascii(trimmed);
+    const std::string lowered = engine::io::lowercase_ascii(trimmed);
     if (lowered == "none" || lowered == "auto") {
         return std::nullopt;
     }
@@ -383,7 +374,7 @@ std::string resolve_instruct(const std::string & instruct, bool use_zh) {
     for (auto it = begin; it != end; ++it) {
         const std::string item = trim_copy(it->str());
         if (!item.empty()) {
-            raw_items.push_back(lowercase_ascii(item));
+            raw_items.push_back(engine::io::lowercase_ascii(item));
         }
     }
 

@@ -1,4 +1,5 @@
 #include "engine/community_models/confucius4_r2t2/text_postprocess.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <array>
@@ -292,16 +293,6 @@ bool starts_with_ascii(const std::string & text, const char * prefix) {
     return text.compare(0, length, prefix) == 0;
 }
 
-std::string to_lower_ascii(const std::string & text) {
-    std::string out = text;
-    for (char & ch : out) {
-        if (ch >= 'A' && ch <= 'Z') {
-            ch += 'a' - 'A';
-        }
-    }
-    return out;
-}
-
 R2T2ParsedOutput parse_tagged_output(const std::string & raw, const std::string & user_language, bool apply_repetition_fix) {
     if (user_language.empty()) {
         std::string s = strip_python(raw);
@@ -316,7 +307,7 @@ R2T2ParsedOutput parse_tagged_output(const std::string & raw, const std::string 
         }
         const std::string meta_part = text_before_asr_tag(s);
         const std::string text_part = text_after_asr_tag(s);
-        const std::string meta_lower = to_lower_ascii(meta_part);
+        const std::string meta_lower = engine::io::lowercase_ascii(meta_part);
         if (meta_lower.find("language none") != std::string::npos) {
             const std::string t = strip_python(text_part);
             if (t.empty()) {
@@ -513,7 +504,7 @@ std::string resolve_language(const std::string & language) {
         {"hu", "Hungarian"},    {"mk", "Macedonian"},  {"ro", "Romanian"},
         {"auto", ""},           {"none", ""},
     };
-    const std::string lowered = to_lower_ascii(trimmed);
+    const std::string lowered = engine::io::lowercase_ascii(trimmed);
     for (const auto & [code, name] : kIsoToName) {
         if (lowered == code) {
             return name;

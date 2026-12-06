@@ -1,6 +1,7 @@
 #include "engine/models/qwen3_forced_aligner/processor.h"
 #include "engine/models/qwen3_forced_aligner/nagisa_segmenter.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cmath>
@@ -166,21 +167,12 @@ std::vector<std::string> tokenize_chinese_mixed(const std::string & text) {
     return words;
 }
 
-std::string lower_ascii(std::string value) {
-    for (char & ch : value) {
-        if (ch >= 'A' && ch <= 'Z') {
-            ch = static_cast<char>(ch + ('a' - 'A'));
-        }
-    }
-    return value;
-}
-
 }  // namespace
 
 std::vector<std::string> tokenize_alignable_words(
     const std::string & text,
     const std::string & language) {
-    const auto normalized_language = lower_ascii(language);
+    const auto normalized_language = engine::io::lowercase_ascii(language);
     if (normalized_language == "chinese" || normalized_language == "cantonese") {
         return tokenize_chinese_mixed(text);
     }
@@ -309,7 +301,7 @@ std::vector<std::string> Qwen3ForcedAlignProcessor::tokenize_words(
         }
         if (!cleaned.empty()) words.push_back(std::move(cleaned));
     };
-    const auto normalized_language = lower_ascii(language);
+    const auto normalized_language = engine::io::lowercase_ascii(language);
     if (((normalized_language == "ja" || normalized_language == "japanese") &&
          (!assets_.resources.has_file("nagisa_config") || !assets_.resources.has_tensor_source("nagisa_weights"))) ||
         ((normalized_language == "ko" || normalized_language == "korean") &&
