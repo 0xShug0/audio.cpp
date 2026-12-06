@@ -1411,6 +1411,16 @@ if (voice_isolator IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(voice_isolator_domain_test tests/voice_isolator/test_domain.cpp)
 endif()
 
+# voxcpm2
+if (voxcpm2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    set(AUDIOCPP_VOXCPM2_TEST_MODEL "" CACHE FILEPATH "Local VoxCPM2 GGUF for the step-input test")
+    add_engine_test_target(voxcpm2_step_inputs_test tests/voxcpm2/step_inputs_test.cpp)
+    if (AUDIOCPP_VOXCPM2_TEST_MODEL)
+        add_test(NAME voxcpm2_step_inputs COMMAND voxcpm2_step_inputs_test
+            --model "${AUDIOCPP_VOXCPM2_TEST_MODEL}")
+    endif()
+endif()
+
 # voxmel_tts
 if (voxmel_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(voxmel_tts_components tests/voxmel_tts/components.cpp app/cli/args.cpp)

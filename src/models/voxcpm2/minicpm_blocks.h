@@ -27,6 +27,22 @@ namespace binding = engine::modules::binding;
 
 constexpr size_t kDefaultGraphNodes = 65536;
 
+// A per-call graph input. On CUDA it goes up on the backend stream, ahead of
+// the graph compute that follows in stream order (ggml_backend_tensor_set
+// copies on cudaStreamPerThread and waits for it); the compute synchronizes
+// before the caller can change or free the host data. Other backends keep the
+// synchronous upload.
+[[maybe_unused]] void upload_step_input(const VoxCPM2WeightsRuntime &weights,
+                                        ggml_tensor *tensor, const void *data,
+                                        size_t offset, size_t size) {
+  if (weights.queue_uploads()) {
+    ggml_backend_tensor_set_async(weights.backend(), tensor, data, offset,
+                                  size);
+  } else {
+    ggml_backend_tensor_set(tensor, data, offset, size);
+  }
+}
+
 struct GgmlContextDeleter {
   void operator()(ggml_context *ctx) const noexcept {
     if (ctx != nullptr) {
