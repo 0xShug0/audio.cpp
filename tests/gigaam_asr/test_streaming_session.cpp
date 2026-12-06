@@ -17,6 +17,7 @@
 #include "engine/framework/runtime/session.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -236,6 +237,25 @@ int main(int argc, char ** argv) {
             check(same, "endpoints: the same endpoint_silence_ms again gives the same segments");
             std::printf("endpoints: %zu segments at 300 ms, %zu at 700 ms, then 300 ms again\n", first.segments.size(),
                 longer.segments.size());
+            // vad_gate (on by default) holds a segment's text until the VAD hears speech: speech keeps all its text,
+            // 20 s of near-silence (+-1 LSB of noise; GigaAM-v4 decodes "Да." from it) gives none.
+            const auto ungated = run_stream(*vad_streaming, paused, 16000, 1, 320,
+                {{"endpoint_silence_ms", "300"}, {"vad_gate", "false"}});
+            check(first.text == ungated.text && first.deltas == first.text,
+                "vad_gate: speech text \"" + first.text + "\", without the gate \"" + ungated.text + "\"");
+            std::vector<float> hiss(static_cast<size_t>(20 * 16000));  // the word comes after 10-20 s of it
+            uint32_t state = 1;
+            for (auto & x : hiss) {
+                state = state * 1664525u + 1013904223u;
+                x = static_cast<float>(static_cast<int>((state >> 16) % 3u) - 1) / 32768.0f;
+            }
+            const auto hiss_gated = run_stream(*vad_streaming, hiss, 16000, 1, 320, {{"endpoint_silence_ms", "300"}});
+            const auto hiss_ungated = run_stream(*vad_streaming, hiss, 16000, 1, 320,
+                {{"endpoint_silence_ms", "300"}, {"vad_gate", "false"}});
+            check(hiss_gated.text.empty() && hiss_gated.deltas.empty() && hiss_gated.segments.empty(),
+                "vad_gate: near-silence gave \"" + hiss_gated.text + "\"");
+            std::printf("vad_gate: speech text kept; near-silence \"%s\" without the gate, \"\" with it\n",
+                hiss_ungated.text.c_str());
         }
         if (failures == 0) std::printf("gigaam_asr streaming session test passed\n");
         return failures == 0 ? 0 : 1;

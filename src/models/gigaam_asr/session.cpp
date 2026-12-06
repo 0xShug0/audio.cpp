@@ -176,7 +176,9 @@ protected:
     // Streaming (modeling_gigaam.GigaAMStreaming): audio -> 16 kHz mono -> log-mel frames as soon as a full STFT window
     // is available -> one encoder chunk per 4 * chunk mel frames -> greedy RNN-T with a state kept across chunks.
     // With endpoint_silence_ms and a streaming VAD, a pause of that length ends the segment like GigaAMStreaming.flush()
-    // (the rest of the chunk is decoded at once) and the next speech starts a fresh stream.
+    // (the rest of the chunk is decoded at once) and the next speech starts a fresh stream. With vad_gate (on by
+    // default) the text of a segment is published only once the VAD has heard speech in it: GigaAM-v4 often decodes
+    // a short word ("Да.", "Okay.") from near-silence, music or background noise.
     void begin_stream(const runtime::TaskRequest & request) override {
         require_prepared("GigaAM start_stream");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "GigaAM ASR");
@@ -188,6 +190,8 @@ protected:
         if (stream_endpoint_ms_ < 0) {
             throw std::runtime_error("GigaAM endpoint_silence_ms must not be negative");
         }
+        stream_gate_ = stream_endpoint_ms_ > 0 &&
+            runtime::parse_bool_option(runtime::find_option(request.options, {"vad_gate"}).value_or("true"), "vad_gate");
         if (stream_endpoint_ms_ > 0) {
             start_stream_vad();
         }
@@ -205,6 +209,8 @@ protected:
         stream_vad_pending_.clear();
         stream_speech_segments_.clear();
         stream_endpoint_ms_ = 0;
+        stream_gate_ = false;
+        stream_voiced_ = false;
         stream_resampler_.reset();
         stream_source_rate_ = 0;
         stream_source_channels_ = 0;
@@ -243,7 +249,7 @@ protected:
         runtime::AsrStreamMetadata metadata;
         metadata.is_final = true;
         if (stream_endpoint_ms_ > 0) {
-            close_segment(metadata, assets_->decode(stream_ids_, head_), stream_received_);
+            close_segment(metadata, segment_text(), stream_received_);
         }
         publish_stream(true, std::move(metadata));
         result.speech_segments = stream_speech_segments_;
@@ -311,6 +317,7 @@ private:
         runtime::AsrStreamMetadata metadata;
         for (const auto & activity : event.voice_activity) {
             if (activity.kind == runtime::VoiceActivityEvent::Kind::SpeechStart) {
+                stream_voiced_ = true;
                 auto start = activity;
                 start.sample = to_input_samples(activity.sample);
                 metadata.voice_activity.push_back(start);
@@ -348,12 +355,12 @@ private:
     void end_segment() {
         stream_features();
         stream_encode(true);
-        const auto text = assets_->decode(stream_ids_, head_);
+        const auto text = segment_text();
         if (!text.empty()) {
             if (!stream_committed_text_.empty()) stream_committed_text_ += ' ';
             stream_committed_text_ += text;
         }
-        if (stream_timestamps_) {
+        if (stream_timestamps_ && !text.empty()) {
             const size_t first = stream_committed_words_.size();
             append_stream_words(stream_ids_.size(), stream_committed_words_);
             if (stream_committed_words_.size() > first) {  // as the final result: the last word ends with the audio
@@ -369,10 +376,18 @@ private:
         close_segment(metadata, text, stream_received_);
         publish_stream(false, std::move(metadata));
         stream_segment_start_ = stream_received_;
+        stream_voiced_ = false;
         ++stream_segments_;
         debug::trace_log_scalar("gigaam_asr.stream.endpoint_sample", stream_received_);
         runtime_->stream_begin(stream_context_.encoder, stream_language_);
     }
+
+    // vad_gate: the current segment has no speech from the VAD yet, so its text is held back: all of it is published
+    // once the VAD hears speech start, and it is dropped if the stream ends first. (A segment never ends at an endpoint
+    // without a speech start: the endpoint is the VAD's speech end.)
+    bool gated() const { return stream_gate_ && !stream_voiced_; }
+
+    std::string segment_text() const { return gated() ? std::string() : assets_->decode(stream_ids_, head_); }
 
     void start_stream_vad() {
         const auto path = runtime::find_option(options().options, {"gigaam_asr.vad_model_path", "vad_model_path"});
@@ -471,7 +486,7 @@ private:
     // GigaAMStreaming._publish with word_timestamps); the final one publishes all and clips the last end.
     void publish_stream(bool final, runtime::AsrStreamMetadata metadata) {
         auto text = stream_committed_text_;
-        const auto current = assets_->decode(stream_ids_, head_);
+        const auto current = segment_text();
         if (!current.empty()) {
             if (!text.empty()) text += ' ';
             text += current;
@@ -479,8 +494,8 @@ private:
         std::vector<runtime::WordTimestamp> words;
         if (stream_timestamps_) {
             words = stream_committed_words_;
-            size_t count = final ? stream_ids_.size() : 0;
-            for (size_t i = stream_ids_.size(); !final && i-- > 0;) {
+            size_t count = final && !gated() ? stream_ids_.size() : 0;
+            for (size_t i = stream_ids_.size(); !final && !gated() && i-- > 0;) {
                 const auto piece = piece_text(stream_ids_[i]);
                 if (piece == " " || piece.compare(0, 3, "\xE2\x96\x81") == 0) {
                     count = piece == " " ? i + 1 : i;
@@ -577,6 +592,8 @@ private:
     int64_t stream_segments_ = 0;
     int64_t stream_endpoint_ms_ = 0, stream_vad_endpoint_ms_ = 0;
     bool stream_timestamps_ = false;
+    bool stream_gate_ = false;    // vad_gate for this stream
+    bool stream_voiced_ = false;  // the VAD heard speech start in the current segment
     std::vector<float> stream_language_;
     double stream_frontend_ms_ = 0.0;
     std::unique_ptr<runtime::ILoadedVoiceModel> stream_vad_model_;
