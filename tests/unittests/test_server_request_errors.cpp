@@ -38,6 +38,7 @@ void expect_invalid_request(const std::function<void()> & run, const std::string
     throw std::runtime_error(what + ": expected InvalidRequestError, nothing was thrown");
 }
 
+// accepts_speed covers both spellings the model may declare: speed and speaking_rate.
 engine::runtime::TaskRequest speech(const std::string & body_text, bool accepts_speed = true) {
     static const std::unordered_map<std::string, RuntimeVoicePreset> presets;
     static const std::optional<RuntimeVoicePreset> default_preset;
@@ -46,7 +47,7 @@ engine::runtime::TaskRequest speech(const std::string & body_text, bool accepts_
     const std::optional<fs::path> voice_dir;
     return minitts::server::build_speech_request(
         engine::io::json::parse(body_text),
-        SpeechRequestContext{base, voice_dir, presets, default_preset, true, accepts_speed, true, default_options});
+        SpeechRequestContext{base, voice_dir, presets, default_preset, true, accepts_speed, accepts_speed, default_options});
 }
 
 std::vector<std::string> ignored(const std::string & body_text) {
