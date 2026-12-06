@@ -13,6 +13,7 @@
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cmath>
@@ -184,14 +185,6 @@ std::string trim_ascii(std::string text) {
   return text;
 }
 
-std::string lower_ascii(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(),
-                 [](unsigned char ch) {
-                   return static_cast<char>(std::tolower(ch));
-                 });
-  return text;
-}
-
 // Predicts how many latents this chunk needs. Deliberately generous: a window
 // that is too short costs a full-length retry, while one that is slightly too
 // long only wastes the difference.
@@ -303,7 +296,7 @@ EchoTtsSession::EchoTtsSession(
         }
     if (const auto value = runtime::find_option(
         RuntimeSessionBase::options().options, {"echo_tts.cfg_mode"})) {
-      const auto mode = lower_ascii(trim_ascii(*value));
+      const auto mode = engine::io::lowercase_ascii(trim_ascii(*value));
       if (mode == "independent") {
           cfg_mode_ = EchoCfgMode::Independent;
       } else if (mode == "joint") {
@@ -351,7 +344,7 @@ EchoSamplerOptions EchoTtsSession::parse_sampler_options(
     EchoSamplerOptions sampler;
     sampler.cfg_mode = cfg_mode_; // Session-only option (for now), copy from the session
     if (const auto t_schedule_mode_raw = runtime::find_option(options, {"t_schedule_mode"})) {
-        const auto t_schedule_mode = lower_ascii(trim_ascii(*t_schedule_mode_raw));
+        const auto t_schedule_mode = engine::io::lowercase_ascii(trim_ascii(*t_schedule_mode_raw));
         if (t_schedule_mode == "linear") {
             sampler.t_schedule_mode = EchoScheduleMode::Linear;
         } else if (t_schedule_mode == "sway") {

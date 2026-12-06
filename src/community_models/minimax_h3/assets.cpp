@@ -4,6 +4,7 @@
 #include "engine/framework/io/config.h"
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -27,22 +28,15 @@ bool ends_with(std::string_view value, std::string_view suffix) {
         value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-std::string lower_ascii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
-
 bool is_gguf_file(const std::filesystem::path & path) {
-    return engine::io::is_existing_file(path) && lower_ascii(path.extension().string()) == ".gguf";
+    return engine::io::is_existing_file(path) && engine::io::lowercase_ascii(path.extension().string()) == ".gguf";
 }
 
 std::optional<std::filesystem::path> direct_dit_entry_path(const std::filesystem::path & model_path) {
     if (!is_gguf_file(model_path)) {
         return std::nullopt;
     }
-    const auto filename = lower_ascii(model_path.filename().string());
+    const auto filename = engine::io::lowercase_ascii(model_path.filename().string());
     if (filename == "dit.gguf" || filename == "dit_int8.gguf") {
         return std::filesystem::weakly_canonical(model_path);
     }

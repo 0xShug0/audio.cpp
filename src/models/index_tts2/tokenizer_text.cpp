@@ -5,6 +5,7 @@
 
 #include "bpe-core.h"
 #include "unicode.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <array>
@@ -96,13 +97,6 @@ std::string trim_ascii(const std::string & text) {
 std::string uppercase_ascii(std::string text) {
     for (char & ch : text) {
         ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-    }
-    return text;
-}
-
-std::string lowercase_ascii(std::string text) {
-    for (char & ch : text) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
     return text;
 }
@@ -759,7 +753,7 @@ int32_t IndexTTS2TextTokenizer::special_token_id(const std::string & token_text)
 }
 
 int32_t IndexTTS2TextTokenizer::lang_to_id(const std::string & lang) {
-    const std::string normalized = lowercase_ascii(lang);
+    const std::string normalized = engine::io::lowercase_ascii(lang);
     for (size_t i = 0; i < kLanguages.size(); ++i) {
         if (normalized == kLanguages[i]) {
             return static_cast<int32_t>(i);
@@ -818,7 +812,7 @@ IndexTTS2TextEncoding IndexTTS2TextTokenizer::encode_for_inference_v2_5(
     int max_text_tokens_per_segment,
     const std::string & lang,
     bool text_normalization) const {
-    std::string resolved_lang = lowercase_ascii(lang);
+    std::string resolved_lang = engine::io::lowercase_ascii(lang);
     if (resolved_lang.empty()) {
         resolved_lang = contains_han(text) ? "zh" : "en";
     }
@@ -844,7 +838,7 @@ IndexTTS2TextEncoding IndexTTS2TextTokenizer::encode_for_inference_v2_5(
         }
     }
     if (resolved_lang == "zh" || resolved_lang == "ja" || resolved_lang == "en") {
-        processed = lowercase_ascii(std::move(processed));
+        processed = engine::io::lowercase_ascii(std::move(processed));
     } else if (resolved_lang == "es") {
         processed = uppercase_ascii(std::move(processed));
     }

@@ -2,6 +2,7 @@
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/core/host_memory.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -119,14 +120,6 @@ std::string trim_ascii(const std::string & value) {
         --end;
     }
     return value.substr(start, end - start);
-}
-
-std::string to_lower_ascii(const std::string & value) {
-    std::string out = value;
-    for (char & ch : out) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-    return out;
 }
 
 std::string format_selectable_devices(const std::vector<BackendDeviceInfo> & devices) {
@@ -393,7 +386,7 @@ ResolvedBackendDevice resolve_backend_device(
         }
     }
 
-    const std::string lower_query = to_lower_ascii(trimmed);
+    const std::string lower_query = engine::io::lowercase_ascii(trimmed);
     const auto match_description = [](const BackendDeviceInfo & device) -> const std::string & {
         return !device.description.empty() ? device.description : device.name;
     };
@@ -401,7 +394,7 @@ ResolvedBackendDevice resolve_backend_device(
     // Tier 1: exact case-insensitive match on ggml device name (e.g. "CUDA0", "Vulkan1", "CPU").
     std::vector<BackendDeviceInfo> matches;
     for (const auto & device : candidates) {
-        if (!device.device_name.empty() && to_lower_ascii(device.device_name) == lower_query) {
+        if (!device.device_name.empty() && engine::io::lowercase_ascii(device.device_name) == lower_query) {
             matches.push_back(device);
         }
     }
@@ -409,7 +402,7 @@ ResolvedBackendDevice resolve_backend_device(
     if (matches.empty()) {
         for (const auto & device : candidates) {
             const std::string & desc = match_description(device);
-            if (!desc.empty() && to_lower_ascii(desc) == lower_query) {
+            if (!desc.empty() && engine::io::lowercase_ascii(desc) == lower_query) {
                 matches.push_back(device);
             }
         }
@@ -418,7 +411,7 @@ ResolvedBackendDevice resolve_backend_device(
     if (matches.empty()) {
         for (const auto & device : candidates) {
             const std::string & desc = match_description(device);
-            if (!desc.empty() && to_lower_ascii(desc).find(lower_query) != std::string::npos) {
+            if (!desc.empty() && engine::io::lowercase_ascii(desc).find(lower_query) != std::string::npos) {
                 matches.push_back(device);
             }
         }

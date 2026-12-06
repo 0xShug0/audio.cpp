@@ -12,14 +12,8 @@ namespace engine::models::kitten_tts {
 
 namespace {
 
-std::string lower_ascii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    return value;
-}
-
 std::string resolve_language_code_alias(const std::string &value) {
-    const std::string normalized = lower_ascii(engine::io::trim_ascii_whitespace(value));
+    const std::string normalized = engine::io::lowercase_ascii(engine::io::trim_ascii_whitespace(value));
     if (normalized.empty()) {
         return {};
     }
@@ -42,7 +36,7 @@ std::string resolve_voice_id(const std::optional<runtime::VoiceCondition> &voice
         voice_id = *voice->speaker->cached_voice_id;
     }
     if (assets.route->variant == KittenVariant::Mini2) {
-        voice_id = lower_ascii(std::move(voice_id));
+        voice_id = engine::io::lowercase_ascii(std::move(voice_id));
         auto requested = language;
         if (voice && voice->style && voice->style->language) requested = *voice->style->language;
         const auto qualified = requested + "." + voice_id;
