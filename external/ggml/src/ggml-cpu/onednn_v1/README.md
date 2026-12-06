@@ -6,8 +6,12 @@ The default implementation is unchanged. Models need no changes. The framework's
 backend-name registry includes CPU so the CLI can select the implementation.
 
 This is a self-contained implementation of oneDNN-style CPU optimization techniques
-for GGML layouts. It does not link to oneDNN, copy its JIT infrastructure, or require
-an additional runtime library. The kernels require an x86 GCC/Clang build with
+for GGML layouts. It does not link to oneDNN or copy its JIT infrastructure.
+Eligible Linux x86-64 builds load glibc's system `libmvec.so.1` only when
+`onednn_v1` is selected. CMake checks its four required entry points at build
+time; the CPU backend has no direct `libmvec` link dependency. Missing libraries
+or symbols at runtime fail explicit initialization with an error.
+The kernels require an x86 GCC/Clang build with
 AVX2 and FMA at runtime. AVX-512F is selected when available. Other builds/devices
 continue to expose `default`; requesting an unavailable implementation fails explicitly.
 The optional backend parameters `isa=avx2` and `isa=avx512` force a supported ISA.
@@ -76,13 +80,22 @@ Hadamard-hinted products retain their native implementation.
   the existing GGML vector routines, preserving the separate arithmetic. Reshape
   chains are supported; requested intermediates and additional consumers prevent
   fusion. Aliased bias values use one plan-owned snapshot buffer.
+- F32 tanh and sigmoid use glibc's SIMD `tanhf` and `expf` entry points on
+  Linux x86-64 with glibc >= 2.35 and detected `libmvec` support. AVX2 and
+  AVX-512 implementations retain F32 values; scalar GGML routines handle vector
+  tails. Row-strided views and contiguous in-place output are supported.
+  Small tensors, unsupported layouts and other builds retain native execution.
+  These system vector functions can differ by a few ULPs from scalar libm;
+  this is not a bit-identical activation path. The CPU feature list reports
+  `ONEDNN_LIBMVEC` when the build includes it.
 - Eligible primitive Snake sequences share one cache-blocked execution using
   existing GGML vector functions. Division and inverse multiplication remain
   distinct, and sine is unchanged. Broadcast parameters, in-place output and
   parameter/output aliases are supported. GGML subgraph checks protect requested
   intermediates and other consumers.
 
-No weight precision changes or activation approximations are introduced. Other
+No weight precision changes are introduced. Apart from the documented system
+SIMD math selection, existing activation routines remain unchanged. Other
 F16 matmul, unsupported quantization/layouts and other operations retain the original
 CPU kernels. Tensors with backend-specific extra storage retain native handling.
 

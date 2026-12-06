@@ -56,6 +56,32 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
         ggml-cpu/ops.cpp
         )
 
+    # Optional system SIMD math; other toolchains retain native unary kernels.
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+            AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        include(CheckCXXSourceCompiles)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_REQUIRED_LIBRARIES mvec)
+        check_cxx_source_compiles("
+#include <features.h>
+#if !defined(__GLIBC__) || !defined(__x86_64__) || !__GLIBC_PREREQ(2,35)
+#error unsupported vector math platform
+#endif
+extern \"C\" void _ZGVdN8v_tanhf();
+extern \"C\" void _ZGVdN8v_expf();
+extern \"C\" void _ZGVeN16v_tanhf();
+extern \"C\" void _ZGVeN16v_expf();
+int main() { _ZGVdN8v_tanhf(); _ZGVdN8v_expf(); _ZGVeN16v_tanhf(); _ZGVeN16v_expf(); }
+"
+            GGML_CPU_HAS_LIBMVEC)
+        cmake_pop_check_state()
+        if (GGML_CPU_HAS_LIBMVEC)
+            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_CPU_ONEDNN_LIBMVEC)
+            target_link_libraries(${GGML_CPU_NAME} PRIVATE ${CMAKE_DL_LIBS})
+        endif()
+    endif()
+
     target_compile_features(${GGML_CPU_NAME} PRIVATE c_std_11 cxx_std_17)
     target_include_directories(${GGML_CPU_NAME} PRIVATE . ggml-cpu)
 

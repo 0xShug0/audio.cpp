@@ -13,9 +13,49 @@
 #define ONEDNN_V1_X86
 #define AVX2 __attribute__((target("avx2,fma")))
 #define AVX512 __attribute__((target("avx512f,fma")))
+#if defined(GGML_CPU_ONEDNN_LIBMVEC) && defined(__GLIBC__) && defined(__x86_64__)
+#if __GLIBC_PREREQ(2, 35)
+#define ONEDNN_V1_LIBMVEC
+#include <dlfcn.h>
+// Loaded only when onednn_v1 is explicitly initialized.
+struct vector_math_library {
+    void * handle = nullptr;
+    __m256 (*tanh8)(__m256) = nullptr;
+    __m256 (*exp8)(__m256) = nullptr;
+    __m512 (*tanh16)(__m512) = nullptr;
+    __m512 (*exp16)(__m512) = nullptr;
+    ~vector_math_library() { if (handle) dlclose(handle); }
+};
+static vector_math_library vector_math;
+#endif
+#endif
 #endif
 
 namespace ggml_onednn_v1 {
+bool initialize_vector_math() {
+#ifdef ONEDNN_V1_LIBMVEC
+    static const bool loaded = [] {
+        vector_math.handle = dlopen("libmvec.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!vector_math.handle) {
+            GGML_LOG_ERROR("CPU: onednn_v1 cannot load libmvec.so.1: %s\n", dlerror());
+            return false;
+        }
+        vector_math.tanh8 = reinterpret_cast<decltype(vector_math.tanh8)>(dlsym(vector_math.handle, "_ZGVdN8v_tanhf"));
+        vector_math.exp8 = reinterpret_cast<decltype(vector_math.exp8)>(dlsym(vector_math.handle, "_ZGVdN8v_expf"));
+        vector_math.tanh16 = reinterpret_cast<decltype(vector_math.tanh16)>(dlsym(vector_math.handle, "_ZGVeN16v_tanhf"));
+        vector_math.exp16 = reinterpret_cast<decltype(vector_math.exp16)>(dlsym(vector_math.handle, "_ZGVeN16v_expf"));
+        if (!vector_math.tanh8 || !vector_math.exp8 || !vector_math.tanh16 || !vector_math.exp16) {
+            GGML_LOG_ERROR("CPU: onednn_v1 libmvec.so.1 is missing required vector math symbols\n");
+            return false;
+        }
+        return true;
+    }();
+    return loaded;
+#else
+    return true;
+#endif
+}
+
 bool available() {
 #ifdef ONEDNN_V1_X86
     __builtin_cpu_init();
@@ -83,6 +123,15 @@ bool supports(const ggml_tensor * t, bool avx512) {
             t->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(t->src[0]) && ggml_is_contiguous(t->src[1]) &&
             t->src[0]->ne[3] == 1 && t->src[1]->ne[2] == 1 && t->src[1]->ne[3] == 1;
     if (t->src[0]->type != GGML_TYPE_F32) return false;
+#ifdef ONEDNN_V1_LIBMVEC
+    if (t->op == GGML_OP_UNARY && t->src[0]->nb[0] == sizeof(float) && ggml_nelements(t) >= 512) {
+        const auto op = ggml_get_unary_op(t);
+        if (op != GGML_UNARY_OP_TANH && op != GGML_UNARY_OP_SIGMOID) return false;
+        const auto src = reinterpret_cast<uintptr_t>(t->src[0]->data), dst = reinterpret_cast<uintptr_t>(t->data);
+        return (src == dst && ggml_is_contiguous(t->src[0])) ||
+            src + ggml_nbytes(t->src[0]) <= dst || dst + ggml_nbytes(t) <= src;
+    }
+#endif
     if (t->op == GGML_OP_NORM || t->op == GGML_OP_RMS_NORM || t->op == GGML_OP_GROUP_NORM) {
         if (!ggml_is_contiguous(t->src[0])) return false;
         return t->op != GGML_OP_GROUP_NORM || (t->op_params[0] > 0 && t->op_params[0] <= t->ne[2] &&
@@ -961,9 +1010,46 @@ static void bias_unary(ggml_tensor * dst, kernel & state, int ith, int nth) {
     }
 }
 
+#ifdef ONEDNN_V1_LIBMVEC
+#define VECTOR_UNARY(NAME, ATTR, V, W, LOAD, STORE, ONE, ZERO, SUB, ADD, DIV, TANH, EXP) \
+ATTR static void NAME(int n, float * output, const float * input, bool sigmoid) { \
+    int i = 0; \
+    for (; i + W <= n; i += W) { \
+        const V x = LOAD(input + i); \
+        const V value = sigmoid ? DIV(ONE(1.0f), ADD(ONE(1.0f), EXP(SUB(ZERO(), x)))) : TANH(x); \
+        STORE(output + i, value); \
+    } \
+    if (sigmoid) ggml_vec_sigmoid_f32(n - i, output + i, input + i); \
+    else ggml_vec_tanh_f32(n - i, output + i, input + i); \
+}
+VECTOR_UNARY(unary_avx2, AVX2, __m256, 8, _mm256_loadu_ps, _mm256_storeu_ps, _mm256_set1_ps,
+    _mm256_setzero_ps, _mm256_sub_ps, _mm256_add_ps, _mm256_div_ps, vector_math.tanh8, vector_math.exp8)
+VECTOR_UNARY(unary_avx512, AVX512, __m512, 16, _mm512_loadu_ps, _mm512_storeu_ps, _mm512_set1_ps,
+    _mm512_setzero_ps, _mm512_sub_ps, _mm512_add_ps, _mm512_div_ps, vector_math.tanh16, vector_math.exp16)
+#undef VECTOR_UNARY
+#endif
+
 void compute(ggml_tensor * dst, int ith, int nth, void * data) {
     auto & state = *static_cast<kernel *>(data);
     if (ith == 0) state.executions->fetch_add(1, std::memory_order_relaxed);
+#ifdef ONEDNN_V1_LIBMVEC
+    if (state.op == GGML_OP_UNARY && !state.bias_input) {
+        const auto * src = dst->src[0];
+        const int64_t width = src->ne[0], blocks = (width + 255) / 256;
+        const int64_t jobs = ggml_nrows(src) * blocks;
+        for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
+            const int64_t row = job / blocks, col = job % blocks * 256;
+            const auto * input = reinterpret_cast<const float *>(static_cast<const char *>(src->data) +
+                row % src->ne[1] * src->nb[1] + row / src->ne[1] % src->ne[2] * src->nb[2] +
+                row / src->ne[1] / src->ne[2] * src->nb[3]) + col;
+            auto * output = static_cast<float *>(dst->data) + row * width + col;
+            const int n = static_cast<int>(std::min<int64_t>(256, width - col));
+            if (state.avx512) unary_avx512(n, output, input, state.params[0] == GGML_UNARY_OP_SIGMOID);
+            else unary_avx2(n, output, input, state.params[0] == GGML_UNARY_OP_SIGMOID);
+        }
+        return;
+    }
+#endif
     if (state.bias_input) { bias_unary(dst, state, ith, nth); return; }
     if (state.op == GGML_OP_SNAKE_1D) { snake(dst, state, ith, nth); return; }
     if (state.op == GGML_OP_CONCAT) { concat(dst, state, ith, nth); return; }

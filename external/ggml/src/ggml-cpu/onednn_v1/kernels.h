@@ -40,6 +40,7 @@ struct kernel {
     std::atomic<uint64_t> * executions = nullptr;
 };
 
+bool initialize_vector_math();
 bool available();
 bool has_avx512();
 bool supports(const ggml_tensor * node, bool avx512);

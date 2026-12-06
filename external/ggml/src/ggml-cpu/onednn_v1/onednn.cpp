@@ -49,6 +49,7 @@ ggml_cpu_onednn * ggml_cpu_onednn_create(const char * params) {
             return nullptr;
         }
     }
+    if (!ggml_onednn_v1::initialize_vector_math()) return nullptr;
     auto * impl = new ggml_cpu_onednn;
     impl->avx512 = avx512;
     GGML_LOG_INFO("CPU: onednn_v1 isa=%s\n", avx512 ? "avx512" : "avx2");

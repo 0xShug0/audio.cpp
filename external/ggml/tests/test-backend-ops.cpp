@@ -10098,11 +10098,30 @@ struct test_onednn_snake : test_snake_fuse {
     }
 };
 
+struct test_onednn_unary : test_unary {
+    bool inplace;
+    float range;
+    test_onednn_unary(ggml_unary_op op, std::array<int64_t, 4> shape, int view = 0, bool inplace = false, float range = 150.f)
+        : test_unary(op, GGML_TYPE_F32, shape, view), inplace(inplace), range(range) {}
+    std::string vars() override { return test_unary::vars() + "," + VARS_TO_STR2(inplace, range); }
+    void initialize_tensors(ggml_context * ctx) override {
+        for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) init_tensor_uniform(t, -range, range);
+        const float tiny = std::numeric_limits<float>::denorm_min();
+        const float values[] = {0.f, -0.f, tiny, -tiny, 1e-4f, -1e-4f, 0.5f, -0.5f, 9.f, -9.f, 88.f, -88.f, 104.f, -104.f};
+        ggml_backend_tensor_set(ggml_get_tensor(ctx, "a"), values, 0, sizeof(values));
+    }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * out = test_unary::build_graph(ctx);
+        return inplace ? ggml_unary_inplace(ctx, out->src[0], op) : out;
+    }
+};
+
 template<class Base> struct test_onednn_probe : Base {
     bool optimized;
     template<class... Args> test_onednn_probe(bool optimized, Args &&... args)
         : Base(std::forward<Args>(args)...), optimized(optimized) {}
     ggml_op execution_probe_op() const override {
+        if constexpr (std::is_base_of_v<test_unary, Base>) return GGML_OP_UNARY;
         if constexpr (std::is_base_of_v<test_snake_fuse, Base>) return GGML_OP_SNAKE_1D;
         if constexpr (std::is_base_of_v<test_mul_mat, Base>) return GGML_OP_MUL_MAT;
         if constexpr (std::is_base_of_v<test_cpy, Base>) return GGML_OP_CPY;
@@ -10123,15 +10142,25 @@ template<class Base> struct test_onednn_probe : Base {
     }
     double max_nmse_err() override {
         if constexpr (std::is_same_v<Base, test_cpy> || std::is_same_v<Base, test_cont> || std::is_same_v<Base, test_concat> || std::is_same_v<Base, test_im2col>) return 0;
+        if constexpr (std::is_base_of_v<test_unary, Base>) return 1e-12;
         if constexpr (std::is_base_of_v<test_snake_fuse, Base>) return 0;
         return std::min(1e-8, Base::max_nmse_err());
     }
 };
 
-static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool bavx512_isa, bool vnni_isa, bool avx512_isa) {
+static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool bavx512_isa, bool vnni_isa, bool avx512_isa, bool vector_math) {
     using dims = std::array<int64_t, 4>;
     const std::array<int64_t, 2> one{1, 1};
     std::vector<std::unique_ptr<test_case>> cases;
+    for (auto op : {GGML_UNARY_OP_TANH, GGML_UNARY_OP_SIGMOID}) {
+        cases.emplace_back(new test_onednn_probe<test_onednn_unary>(vector_math, op, dims{128, 128, 1, 1}));
+        cases.emplace_back(new test_onednn_probe<test_onednn_unary>(vector_math, op, dims{257, 7, 2, 3}, 0, true));
+        cases.emplace_back(new test_onednn_probe<test_onednn_unary>(vector_math, op, dims{513, 1, 1, 1}));
+        cases.emplace_back(new test_onednn_probe<test_onednn_unary>(vector_math, op, dims{1024, 17, 1, 1}, 0, false, 5.f));
+        cases.emplace_back(new test_onednn_probe<test_onednn_unary>(false, op, dims{255, 1, 1, 1}));
+        cases.emplace_back(new test_onednn_probe<test_onednn_unary>(vector_math, op, dims{128, 7, 1, 1}, 1));
+        cases.emplace_back(new test_onednn_probe<test_unary>(false, op, GGML_TYPE_F16, dims{128, 16, 1, 1}));
+    }
     cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{8192, 64, 1, 1}));
     cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{4096, 32, 1, 1}, GGML_OP_MUL));
     cases.emplace_back(new test_onednn_probe<test_onednn_snake>(true, dims{131, 7, 2, 3}));
@@ -10285,7 +10314,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool ba
     return cases;
 }
 
-static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML_TYPE_F32, bool bias_activation = false) {
+static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML_TYPE_F32, bool bias_activation = false,
+                                  ggml_unary_op unary = GGML_UNARY_OP_COUNT) {
     // Real pointwise dimensions, independent scalar reference. Five executions
     // cover repeat, changed input, changed/rebound weights, and return to A.
     constexpr int64_t k = 128, m = 132;
@@ -10299,6 +10329,7 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML
         bias = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, m);
         out = ggml_silu(ctx.get(), ggml_add(ctx.get(), out, bias));
     }
+    if (unary != GGML_UNARY_OP_COUNT) out = ggml_unary(ctx.get(), out, unary);
     auto * small = ggml_mul_mat(ctx.get(), a, ggml_view_2d(ctx.get(), b, k, 1, b->nb[1], 0));
     auto * graph = ggml_new_graph(ctx.get()); ggml_build_forward_expand(graph, out);
     auto * small_graph = ggml_new_graph(ctx.get()); ggml_build_forward_expand(small_graph, small);
@@ -10352,6 +10383,8 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML
                     const float z = static_cast<float>(sum) + bias_values[row];
                     sum = z / (1.0 + std::exp(-double(z)));
                 }
+                if (unary == GGML_UNARY_OP_TANH) sum = std::tanh(static_cast<float>(sum));
+                if (unary == GGML_UNARY_OP_SIGMOID) sum = 1.f / (1.f + std::exp(-static_cast<float>(sum)));
                 ok = std::isfinite(values[col * m + row]) && std::abs(values[col * m + row] - sum) < 1e-6;
             }
         if (step == 0) initial = values;
@@ -10359,9 +10392,14 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML
     }
     if (bias_activation && strcmp(ggml_backend_get_impl(backend), "onednn_v1") == 0)
         ok = ok && executions && executions(backend, GGML_OP_UNARY) - before == 5;
+    if (unary != GGML_UNARY_OP_COUNT && strcmp(ggml_backend_get_impl(backend), "onednn_v1") == 0)
+        ok = ok && executions && executions(backend, GGML_OP_UNARY) - before ==
+            (backend_has_feature(backend, "ONEDNN_LIBMVEC") ? 5u : 0u);
     a->data = original_a;
     ggml_backend_graph_plan_free(backend, plan);
-    printf("onednn_v1.plan_reuse.%s%s=%s (repeat/input/weight-rebind/shape/return)\n", ggml_type_name(type), bias_activation ? ".bias_unary" : "", ok ? "OK" : "FAIL");
+    const char * suffix = unary == GGML_UNARY_OP_TANH ? ".tanh" :
+        unary == GGML_UNARY_OP_SIGMOID ? ".sigmoid" : bias_activation ? ".bias_unary" : "";
+    printf("onednn_v1.plan_reuse.%s%s=%s (repeat/input/weight-rebind/shape/return)\n", ggml_type_name(type), suffix, ok ? "OK" : "FAIL");
     return ok;
 }
 
@@ -10387,7 +10425,7 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
     std::vector<std::unique_ptr<test_case>> test_cases;
 
     if (onednn_v1_suite) {
-        test_cases = make_test_cases_onednn_v1(bavx512_isa, vnni_isa, avx512_isa);
+        test_cases = make_test_cases_onednn_v1(bavx512_isa, vnni_isa, avx512_isa, backend_has_feature(backend, "ONEDNN_LIBMVEC"));
     } else if (gfx1151_v1_suite) {
         test_cases = make_test_cases_gfx1151_v1();
     } else if (test_file_path == nullptr) {
@@ -10462,7 +10500,9 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
 
         ggml_backend_free(backend_cpu);
 
-        return n_ok == tests_run && (!onednn_v1_suite || (test_onednn_plan_reuse(backend) && test_onednn_plan_reuse(backend, GGML_TYPE_Q8_0) && test_onednn_plan_reuse(backend, GGML_TYPE_F32, true)));
+        return n_ok == tests_run && (!onednn_v1_suite || (test_onednn_plan_reuse(backend) && test_onednn_plan_reuse(backend, GGML_TYPE_Q8_0) && test_onednn_plan_reuse(backend, GGML_TYPE_F32, true) &&
+            test_onednn_plan_reuse(backend, GGML_TYPE_F32, false, GGML_UNARY_OP_TANH) &&
+            test_onednn_plan_reuse(backend, GGML_TYPE_F32, false, GGML_UNARY_OP_SIGMOID)));
     }
 
     if (mode == MODE_GRAD) {
