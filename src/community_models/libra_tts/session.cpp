@@ -255,19 +255,12 @@ Prompt build_prompt(const ModelAssets & m, const std::string & text, const std::
     return prompt;
 }
 
-std::string lowercase_ascii(std::string value) {
-    for (auto & c : value) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return value;
-}
-
 std::string selected_style(const ModelAssets & m, const runtime::TaskRequest & request,
                            const std::optional<runtime::VoiceCondition> & voice) {
     auto style = runtime::find_option(request.options, {"style", "instruct", "instruction"}).value_or("");
     if (style.empty() && voice && voice->style && voice->style->emotion) style = *voice->style->emotion;
     const auto pace = runtime::find_option(request.options, {"pace"}).value_or("");
-    style = lowercase_ascii(io::trim_ascii_whitespace(std::move(style)));
+    style = engine::io::lowercase_ascii(io::trim_ascii_whitespace(std::move(style)));
     if (!style.empty()) {
         const auto found = m.styles.find(style);
         if (found == m.styles.end()) throw runtime::InvalidRequestError("Unknown Libra-TTS style " + style);
@@ -387,14 +380,14 @@ private:
             if (voice->speaker->audio) throw runtime::InvalidRequestError("Libra-TTS requires a built-in voice preset");
             if (voice->speaker->cached_voice_id) voice_name = *voice->speaker->cached_voice_id;
         }
-        voice_name = lowercase_ascii(std::move(voice_name));
+        voice_name = engine::io::lowercase_ascii(std::move(voice_name));
         if (voice_name.empty() || voice_name == "default") voice_name = m.default_voice;
         const auto speaker = m.voices.find(voice_name);
         if (speaker == m.voices.end()) throw runtime::InvalidRequestError("Unknown Libra-TTS voice " + voice_name);
 
         auto language = runtime::find_option(request.options, {"language"}).value_or(request.text_input->language);
         if (voice && voice->style && voice->style->language) language = *voice->style->language;
-        language = lowercase_ascii(std::move(language));
+        language = engine::io::lowercase_ascii(std::move(language));
         if (const auto found = m.language_names.find(language); found != m.language_names.end()) language = found->second;
         const bool detect = language.empty() || language == "auto";
         if (!detect && !m.languages.count(language)) throw runtime::InvalidRequestError("Unknown Libra-TTS language " + language);

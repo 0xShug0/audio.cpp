@@ -12,6 +12,7 @@
 #include "engine/community_models/audio8_tts/ar.h"
 #include "engine/community_models/audio8_tts/codec.h"
 #include "engine/community_models/audio8_tts/generator.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -158,15 +159,6 @@ Audio8TtsGenerationOptions generation_options_from_request(const runtime::TaskRe
     return options;
 }
 
-std::string lower_ascii(std::string value) {
-    std::transform(
-        value.begin(),
-        value.end(),
-        value.begin(),
-        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    return value;
-}
-
 bool valid_reference_id_char(unsigned char ch) {
     return std::isalnum(ch) != 0 || ch == '-' || ch == '_' || ch == ' ';
 }
@@ -185,7 +177,7 @@ void validate_reference_id(const std::string & id) {
 }
 
 bool is_supported_saved_reference_audio(const fs::path & path) {
-    return lower_ascii(path.extension().string()) == ".wav";
+    return engine::io::lowercase_ascii(path.extension().string()) == ".wav";
 }
 
 std::vector<fs::path> collect_saved_reference_audio_files(const fs::path & directory) {
