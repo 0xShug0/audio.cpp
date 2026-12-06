@@ -211,6 +211,7 @@ protected:
         stream_endpoint_ms_ = 0;
         stream_gate_ = false;
         stream_voiced_ = false;
+        stream_vad_in_speech_ = false;
         stream_resampler_.reset();
         stream_source_rate_ = 0;
         stream_source_channels_ = 0;
@@ -318,11 +319,13 @@ private:
         for (const auto & activity : event.voice_activity) {
             if (activity.kind == runtime::VoiceActivityEvent::Kind::SpeechStart) {
                 stream_voiced_ = true;
+                stream_vad_in_speech_ = true;
                 auto start = activity;
                 start.sample = to_input_samples(activity.sample);
                 metadata.voice_activity.push_back(start);
             } else {
                 end = true;  // SpeechEnd or a closed SpeechSegment
+                stream_vad_in_speech_ = false;
             }
         }
         if (!metadata.voice_activity.empty()) {
@@ -376,15 +379,19 @@ private:
         close_segment(metadata, text, stream_received_);
         publish_stream(false, std::move(metadata));
         stream_segment_start_ = stream_received_;
-        stream_voiced_ = false;
+        // The next segment has speech already if the VAD's last event in this window was a speech start: a VAD that
+        // caps speech length (FireRed Stream-VAD's max_speech_duration_sec) ends a segment and starts the next one at
+        // once, so the window holds [SpeechEnd, SpeechStart].
+        stream_voiced_ = stream_vad_in_speech_;
         ++stream_segments_;
         debug::trace_log_scalar("gigaam_asr.stream.endpoint_sample", stream_received_);
         runtime_->stream_begin(stream_context_.encoder, stream_language_);
     }
 
     // vad_gate: the current segment has no speech from the VAD yet, so its text is held back: all of it is published
-    // once the VAD hears speech start, and it is dropped if the stream ends first. (A segment never ends at an endpoint
-    // without a speech start: the endpoint is the VAD's speech end.)
+    // once the VAD hears speech start, and it is dropped if the stream ends first. A segment that ends at an endpoint
+    // always had speech: the endpoint is the VAD's speech end, and a segment that opens while the VAD is still in
+    // speech (see end_segment) starts voiced.
     bool gated() const { return stream_gate_ && !stream_voiced_; }
 
     std::string segment_text() const { return gated() ? std::string() : assets_->decode(stream_ids_, head_); }
@@ -594,6 +601,7 @@ private:
     bool stream_timestamps_ = false;
     bool stream_gate_ = false;    // vad_gate for this stream
     bool stream_voiced_ = false;  // the VAD heard speech start in the current segment
+    bool stream_vad_in_speech_ = false;  // the VAD's last event was a speech start (not yet ended)
     std::vector<float> stream_language_;
     double stream_frontend_ms_ = 0.0;
     std::unique_ptr<runtime::ILoadedVoiceModel> stream_vad_model_;

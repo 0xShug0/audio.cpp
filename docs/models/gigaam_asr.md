@@ -169,7 +169,7 @@ text of each segment equals what `GigaAMStreaming` gives for that stretch of aud
 Text without speech: GigaAM-v4 often decodes a short word (`Да.`, `Okay.`) from near-silence, music or background
 noise, and the checkpoint's own PyTorch code does the same. With an endpoint VAD the stream therefore publishes a
 segment's text only once the VAD has reported speech in it (`vad_gate`, on by default): until the speech start the
-segment's text is held back, then all of it is published, and a segment that ends without any speech start
+segment's text is held back, then all of it is published, and a segment that ends without the VAD hearing speech in it
 (typically the audio after the last endpoint) gives no text and no segment. Speech the VAD does not detect (very
 quiet or distant) is dropped as well; `--request-option vad_gate=false` keeps every decoded token, as before.
 

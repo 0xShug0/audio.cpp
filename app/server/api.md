@@ -550,8 +550,11 @@ Which models send what: `transcript.words.delta` comes from `gigaam_asr` (with `
 Parakeet TDT's buffered streaming (whole lists without its provisional last word) and `crisperwhisper` with
 `return_timestamps` (whole lists, per window). `gigaam_asr` with `chunking_strategy` (or `endpoint_silence_ms`) and a
 streaming VAD in its session options also sends `speech_started` and `transcript.text.segment`, and `kroko_asr` with
-`enable_endpoint` sends `transcript.text.segment`. `nemotron_asr` returns its timestamps (one per token piece) only
-with the final result, so they appear in `transcript.text.done`.
+`enable_endpoint` sends `transcript.text.segment`. With an endpoint VAD, `gigaam_asr` also drops the text of a segment
+in which the VAD heard no speech (its `vad_gate` request option, on by default), so such clients get less text than
+before: no stray word from noise after the last phrase. `options={"vad_gate":"false"}` (the form field, or the `options`
+query parameter of the live route) keeps every decoded word. `nemotron_asr` returns its timestamps (one per token piece)
+only with the final result, so they appear in `transcript.text.done`.
 
 ### Request: `application/json`
 
