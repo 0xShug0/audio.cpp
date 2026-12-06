@@ -42,13 +42,17 @@ On macOS with Apple clang, add `-DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF`
 
 Numbers, symbols and abbreviations are rewritten into spoken form by
 [zyphra-textnorm](https://github.com/Zyphra/zyphra-textnorm), a Rust library.
-It is only linked when you ask for it, because it needs `cargo`:
+The Windows release packages link it. A source build links it only when you
+ask for it, because it needs `cargo`:
 
 ```bash
 git clone --branch v0.1.0 https://github.com/Zyphra/zyphra-textnorm ../zyphra-textnorm
 cmake -S . -B build/zonos3 ... \
   -DAUDIOCPP_ZONOS3_TEXTNORM=ON -DAUDIOCPP_ZONOS3_TEXTNORM_DIR=$PWD/../zyphra-textnorm
 ```
+
+On Windows, `scripts/build_windows.ps1 -Zonos3TextnormDir <checkout>` passes
+both options.
 
 Without it, the runtime only collapses line breaks, and the first request
 prints a one-line warning. Write numbers as words in that case ("forty-two
@@ -317,8 +321,10 @@ Streaming output equals offline output exactly.
 The weights are Apache-2.0 according to the
 [model card](https://huggingface.co/Zyphra/ZONOS3-Mini). The runtime code is
 ported from [Zyphra/ZONOS3](https://github.com/Zyphra/ZONOS3) (MIT, Copyright
-2026 Zyphra, Inc.). zyphra-textnorm (MIT) is linked only when you build with
-`AUDIOCPP_ZONOS3_TEXTNORM=ON`.
+2026 Zyphra, Inc.). zyphra-textnorm (MIT, with NeMo text-processing grammars
+under Apache-2.0; see its `NOTICE`) is linked only when you build with
+`AUDIOCPP_ZONOS3_TEXTNORM=ON`, as the Windows release packages do; they carry
+its license files under `licenses/zyphra-textnorm/`.
 
 ### MoE engine policies
 

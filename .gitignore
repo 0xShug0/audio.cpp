@@ -33,6 +33,7 @@ __pycache__/
 /*.wav
 /flutter/
 /.cache/
+/.deps/
 
 # --- portable bundle: distributed manually, never committed ---
 /audiocpp-portable/

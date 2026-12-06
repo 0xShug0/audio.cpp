@@ -21,7 +21,10 @@ param(
     [string]$ModelSet = "full",
     [string]$Models = "",
     [string]$Version = "dev",
-    [string]$VsInstall = ""
+    [string]$VsInstall = "",
+    # A zyphra-textnorm checkout (Cargo.toml root). When given, ZONOS3 links it
+    # for text normalization (AUDIOCPP_ZONOS3_TEXTNORM); needs cargo.
+    [string]$Zonos3TextnormDir = ""
 )
 
 Set-StrictMode -Version Latest
@@ -579,6 +582,12 @@ if ($Models -ne "") {
     Write-Host "Selected models: $Models"
 }
 Write-Host "audio.cpp version: $Version"
+if ($Zonos3TextnormDir -ne "") {
+    if (-not (Test-Path (Join-Path $Zonos3TextnormDir "Cargo.toml"))) {
+        throw "-Zonos3TextnormDir must point at a zyphra-textnorm checkout (Cargo.toml root): $Zonos3TextnormDir"
+    }
+    Write-Host "ZONOS3 text normalization: $Zonos3TextnormDir"
+}
 
 if ($Clean) {
     $buildDirForClean = Join-Path (Join-Path (Split-Path $PSScriptRoot -Parent) "build") $Preset
@@ -625,6 +634,10 @@ if ($boringSslArchivePath -ne "") {
     $configureArgs += "-DAUDIOCPP_BORINGSSL_ARCHIVE=$boringSslArchivePath"
 }
 $configureArgs += $cpuArchSettings.CMakeArgs
+if ($Zonos3TextnormDir -ne "") {
+    $configureArgs += "-DAUDIOCPP_ZONOS3_TEXTNORM=ON"
+    $configureArgs += "-DAUDIOCPP_ZONOS3_TEXTNORM_DIR=$(Convert-ToCMakePath (Resolve-Path $Zonos3TextnormDir).Path)"
+}
 if ($settings.CFlagsDebug -ne "") {
     $configureArgs += "-DCMAKE_C_FLAGS_DEBUG=$($settings.CFlagsDebug)"
 }

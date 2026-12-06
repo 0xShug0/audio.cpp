@@ -527,12 +527,19 @@ jobs:
           fetch-depth: 0
           repository: ${{ inputs.source_repository || github.repository }}
           ref: ${{ needs.get-version.outputs.source_sha }}
+      # ZONOS3 text normalization (numbers, symbols, abbreviations). cargo is
+      # preinstalled on the Windows runners.
+      - uses: actions/checkout@v4
+        with:
+          repository: Zyphra/zyphra-textnorm
+          ref: 342e8f980bd472d02673fc616a6ea3b6cbe36474  # v0.1.0
+          path: .deps/zyphra-textnorm
       - name: Build
         shell: pwsh
         run: |
-          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_cli -DeploymentBuild -NativeModelManager -Version ${{ needs.get-version.outputs.version }}
-          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_server -DeploymentBuild -NativeModelManager -Version ${{ needs.get-version.outputs.version }}
-          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_gguf -DeploymentBuild -NativeModelManager -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_cli -DeploymentBuild -NativeModelManager -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_server -DeploymentBuild -NativeModelManager -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_gguf -DeploymentBuild -NativeModelManager -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
       - name: Bundle VC runtime
         shell: pwsh
         working-directory: build/windows-cpu-release/bin
@@ -562,6 +569,8 @@ jobs:
           cp ..\..\..\LICENSE . 2>$null
           Copy-Item -Recurse ..\..\..\tools .\tools -ErrorAction SilentlyContinue
           Copy-Item -Recurse ..\..\..\model_specs .\model_specs -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force licenses\zyphra-textnorm | Out-Null
+          Copy-Item ..\..\..\.deps\zyphra-textnorm\LICENSE, ..\..\..\.deps\zyphra-textnorm\NOTICE, ..\..\..\.deps\zyphra-textnorm\licenses\* licenses\zyphra-textnorm\
       - uses: actions/upload-artifact@v4
         with:
           name: audio-${{ needs.get-version.outputs.tag }}-bin-windows-x64-cpu
@@ -580,6 +589,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-lib/libs, dist-lib/include | Out-Null
           Copy-Item include/audiocpp.h dist-lib/include/
           Copy-Item LICENSE dist-lib/
+          New-Item -ItemType Directory -Force -Path dist-lib/licenses/zyphra-textnorm | Out-Null
+          Copy-Item .deps/zyphra-textnorm/LICENSE, .deps/zyphra-textnorm/NOTICE, .deps/zyphra-textnorm/licenses/* dist-lib/licenses/zyphra-textnorm/
           Copy-Item build/windows-cpu-release/bin/*.dll dist-lib/libs/
           Move-Item build/windows-cpu-release/bin/audiocpp.* dist-lib/libs/ -Force
           Compress-Archive -Path dist-lib/* -DestinationPath audio-${{ needs.get-version.outputs.tag }}-lib-windows-x64-cpu.zip
@@ -600,12 +611,19 @@ jobs:
           fetch-depth: 0
           repository: ${{ inputs.source_repository || github.repository }}
           ref: ${{ needs.get-version.outputs.source_sha }}
+      # ZONOS3 text normalization (numbers, symbols, abbreviations). cargo is
+      # preinstalled on the Windows runners.
+      - uses: actions/checkout@v4
+        with:
+          repository: Zyphra/zyphra-textnorm
+          ref: 342e8f980bd472d02673fc616a6ea3b6cbe36474  # v0.1.0
+          path: .deps/zyphra-textnorm
       - name: Build
         shell: pwsh
         run: |
-          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_cli -DeploymentBuild -NativeModelManager -CpuArch all -Llamafile OFF -Version ${{ needs.get-version.outputs.version }}
-          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_server -DeploymentBuild -NativeModelManager -CpuArch all -Llamafile OFF -Version ${{ needs.get-version.outputs.version }}
-          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_gguf -DeploymentBuild -NativeModelManager -CpuArch all -Llamafile OFF -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_cli -DeploymentBuild -NativeModelManager -CpuArch all -Llamafile OFF -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_server -DeploymentBuild -NativeModelManager -CpuArch all -Llamafile OFF -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-cpu-release -Target audiocpp_gguf -DeploymentBuild -NativeModelManager -CpuArch all -Llamafile OFF -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
       - name: Bundle VC runtime
         shell: pwsh
         working-directory: build/windows-cpu-release/bin
@@ -635,6 +653,8 @@ jobs:
           cp ..\..\..\LICENSE . 2>$null
           Copy-Item -Recurse ..\..\..\tools .\tools -ErrorAction SilentlyContinue
           Copy-Item -Recurse ..\..\..\model_specs .\model_specs -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force licenses\zyphra-textnorm | Out-Null
+          Copy-Item ..\..\..\.deps\zyphra-textnorm\LICENSE, ..\..\..\.deps\zyphra-textnorm\NOTICE, ..\..\..\.deps\zyphra-textnorm\licenses\* licenses\zyphra-textnorm\
       - uses: actions/upload-artifact@v4
         with:
           name: audio-${{ needs.get-version.outputs.tag }}-bin-windows-x64-cpu-portable
@@ -653,6 +673,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-lib/libs, dist-lib/include | Out-Null
           Copy-Item include/audiocpp.h dist-lib/include/
           Copy-Item LICENSE dist-lib/
+          New-Item -ItemType Directory -Force -Path dist-lib/licenses/zyphra-textnorm | Out-Null
+          Copy-Item .deps/zyphra-textnorm/LICENSE, .deps/zyphra-textnorm/NOTICE, .deps/zyphra-textnorm/licenses/* dist-lib/licenses/zyphra-textnorm/
           Copy-Item build/windows-cpu-release/bin/*.dll dist-lib/libs/
           Move-Item build/windows-cpu-release/bin/audiocpp.* dist-lib/libs/ -Force
           Compress-Archive -Path dist-lib/* -DestinationPath audio-${{ needs.get-version.outputs.tag }}-lib-windows-x64-cpu-portable.zip
@@ -673,6 +695,13 @@ jobs:
           fetch-depth: 0
           repository: ${{ inputs.source_repository || github.repository }}
           ref: ${{ needs.get-version.outputs.source_sha }}
+      # ZONOS3 text normalization (numbers, symbols, abbreviations). cargo is
+      # preinstalled on the Windows runners.
+      - uses: actions/checkout@v4
+        with:
+          repository: Zyphra/zyphra-textnorm
+          ref: 342e8f980bd472d02673fc616a6ea3b6cbe36474  # v0.1.0
+          path: .deps/zyphra-textnorm
       - name: Install Vulkan SDK
         shell: pwsh
         run: |
@@ -683,9 +712,9 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          .\scripts\build_windows.ps1 -Preset windows-vulkan-release -Target audiocpp_cli -DeploymentBuild -NativeModelManager -Version ${{ needs.get-version.outputs.version }}
-          .\scripts\build_windows.ps1 -Preset windows-vulkan-release -Target audiocpp_server -DeploymentBuild -NativeModelManager -Version ${{ needs.get-version.outputs.version }}
-          .\scripts\build_windows.ps1 -Preset windows-vulkan-release -Target audiocpp_gguf -DeploymentBuild -NativeModelManager -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-vulkan-release -Target audiocpp_cli -DeploymentBuild -NativeModelManager -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-vulkan-release -Target audiocpp_server -DeploymentBuild -NativeModelManager -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-vulkan-release -Target audiocpp_gguf -DeploymentBuild -NativeModelManager -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
       - name: Bundle VC runtime
         shell: pwsh
         working-directory: build/windows-vulkan-release/bin
@@ -712,6 +741,8 @@ jobs:
           cp ..\..\..\LICENSE . 2>$null
           Copy-Item -Recurse ..\..\..\tools .\tools -ErrorAction SilentlyContinue
           Copy-Item -Recurse ..\..\..\model_specs .\model_specs -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force licenses\zyphra-textnorm | Out-Null
+          Copy-Item ..\..\..\.deps\zyphra-textnorm\LICENSE, ..\..\..\.deps\zyphra-textnorm\NOTICE, ..\..\..\.deps\zyphra-textnorm\licenses\* licenses\zyphra-textnorm\
       - uses: actions/upload-artifact@v4
         with:
           name: audio-${{ needs.get-version.outputs.tag }}-bin-windows-x64-vulkan
@@ -730,6 +761,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-lib/libs, dist-lib/include | Out-Null
           Copy-Item include/audiocpp.h dist-lib/include/
           Copy-Item LICENSE dist-lib/
+          New-Item -ItemType Directory -Force -Path dist-lib/licenses/zyphra-textnorm | Out-Null
+          Copy-Item .deps/zyphra-textnorm/LICENSE, .deps/zyphra-textnorm/NOTICE, .deps/zyphra-textnorm/licenses/* dist-lib/licenses/zyphra-textnorm/
           Copy-Item build/windows-vulkan-release/bin/*.dll dist-lib/libs/
           Move-Item build/windows-vulkan-release/bin/audiocpp.* dist-lib/libs/ -Force
           Compress-Archive -Path dist-lib/* -DestinationPath audio-${{ needs.get-version.outputs.tag }}-lib-windows-x64-vulkan.zip
@@ -750,6 +783,13 @@ jobs:
           fetch-depth: 0
           repository: ${{ inputs.source_repository || github.repository }}
           ref: ${{ needs.get-version.outputs.source_sha }}
+      # ZONOS3 text normalization (numbers, symbols, abbreviations). cargo is
+      # preinstalled on the Windows runners.
+      - uses: actions/checkout@v4
+        with:
+          repository: Zyphra/zyphra-textnorm
+          ref: 342e8f980bd472d02673fc616a6ea3b6cbe36474  # v0.1.0
+          path: .deps/zyphra-textnorm
       - name: Install Vulkan SDK
         shell: pwsh
         run: |
@@ -760,7 +800,7 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          .\scripts\build_windows.ps1 -Preset windows-vulkan-release -ConfigureOnly -DeploymentBuild -NativeModelManager -CpuArch all -Llamafile OFF -Version ${{ needs.get-version.outputs.version }}
+          .\scripts\build_windows.ps1 -Preset windows-vulkan-release -ConfigureOnly -DeploymentBuild -NativeModelManager -CpuArch all -Llamafile OFF -Zonos3TextnormDir .deps\zyphra-textnorm -Version ${{ needs.get-version.outputs.version }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Keep the baseline backend portable; individual CPU variants select
           # their own ISA flags.
@@ -794,6 +834,8 @@ jobs:
           cp ..\..\..\LICENSE . 2>$null
           Copy-Item -Recurse ..\..\..\tools .\tools -ErrorAction SilentlyContinue
           Copy-Item -Recurse ..\..\..\model_specs .\model_specs -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force licenses\zyphra-textnorm | Out-Null
+          Copy-Item ..\..\..\.deps\zyphra-textnorm\LICENSE, ..\..\..\.deps\zyphra-textnorm\NOTICE, ..\..\..\.deps\zyphra-textnorm\licenses\* licenses\zyphra-textnorm\
       - uses: actions/upload-artifact@v4
         with:
           name: audio-${{ needs.get-version.outputs.tag }}-bin-windows-x64-vulkan-portable
@@ -812,6 +854,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-lib/libs, dist-lib/include | Out-Null
           Copy-Item include/audiocpp.h dist-lib/include/
           Copy-Item LICENSE dist-lib/
+          New-Item -ItemType Directory -Force -Path dist-lib/licenses/zyphra-textnorm | Out-Null
+          Copy-Item .deps/zyphra-textnorm/LICENSE, .deps/zyphra-textnorm/NOTICE, .deps/zyphra-textnorm/licenses/* dist-lib/licenses/zyphra-textnorm/
           Copy-Item build/windows-vulkan-release/bin/*.dll dist-lib/libs/
           Move-Item build/windows-vulkan-release/bin/audiocpp.* dist-lib/libs/ -Force
           Compress-Archive -Path dist-lib/* -DestinationPath audio-${{ needs.get-version.outputs.tag }}-lib-windows-x64-vulkan-portable.zip
@@ -842,6 +886,13 @@ jobs:
           fetch-depth: 0
           repository: ${{ inputs.source_repository || github.repository }}
           ref: ${{ needs.get-version.outputs.source_sha }}
+      # ZONOS3 text normalization (numbers, symbols, abbreviations). cargo is
+      # preinstalled on the Windows runners.
+      - uses: actions/checkout@v4
+        with:
+          repository: Zyphra/zyphra-textnorm
+          ref: 342e8f980bd472d02673fc616a6ea3b6cbe36474  # v0.1.0
+          path: .deps/zyphra-textnorm
       - name: Install CUDA build tools
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
@@ -874,6 +925,7 @@ jobs:
             -DENGINE_ENABLE_CPU_ALL_VARIANTS=ON ^
             "-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.cuda_archs }}" ^
             -DAUDIOCPP_VERSION=${{ needs.get-version.outputs.version }} ^
+            -DAUDIOCPP_ZONOS3_TEXTNORM=ON "-DAUDIOCPP_ZONOS3_TEXTNORM_DIR:PATH=%CD%/.deps/zyphra-textnorm" ^
             -DAUDIOCPP_DEPLOYMENT_BUILD=ON -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=ON -DCUDAToolkit_ROOT="%CUDA_PATH%"
           cmake --build build --config Release -j %NUMBER_OF_PROCESSORS% --target ${{ env.BUILD_TARGETS }}
       - name: Bundle CUDA runtime
@@ -927,6 +979,8 @@ jobs:
           cp ..\..\LICENSE . 2>$null
           Copy-Item -Recurse ..\..\tools .\tools -ErrorAction SilentlyContinue
           Copy-Item -Recurse ..\..\model_specs .\model_specs -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force licenses\zyphra-textnorm | Out-Null
+          Copy-Item ..\..\.deps\zyphra-textnorm\LICENSE, ..\..\.deps\zyphra-textnorm\NOTICE, ..\..\.deps\zyphra-textnorm\licenses\* licenses\zyphra-textnorm\
       - uses: actions/upload-artifact@v4
         with:
           name: audio-${{ needs.get-version.outputs.tag }}-bin-windows-x64-cuda${{ matrix.label }}
@@ -950,6 +1004,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-lib/libs, dist-lib/include | Out-Null
           Copy-Item include/audiocpp.h dist-lib/include/
           Copy-Item LICENSE dist-lib/
+          New-Item -ItemType Directory -Force -Path dist-lib/licenses/zyphra-textnorm | Out-Null
+          Copy-Item .deps/zyphra-textnorm/LICENSE, .deps/zyphra-textnorm/NOTICE, .deps/zyphra-textnorm/licenses/* dist-lib/licenses/zyphra-textnorm/
           Copy-Item build/bin/*.dll dist-lib/libs/
           Move-Item build/bin/audiocpp.* dist-lib/libs/ -Force
           Compress-Archive -Path dist-lib/* -DestinationPath audio-${{ needs.get-version.outputs.tag }}-lib-windows-x64-cuda${{ matrix.label }}.zip

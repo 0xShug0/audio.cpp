@@ -23,6 +23,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Same as the release jobs: ZONOS3 links zyphra-textnorm (built by cargo).
+      - name: Checkout zyphra-textnorm
+        uses: actions/checkout@v4
+        with:
+          repository: Zyphra/zyphra-textnorm
+          ref: 342e8f980bd472d02673fc616a6ea3b6cbe36474  # v0.1.0
+          path: .deps/zyphra-textnorm
+
       - name: Check loader/spec sync
         shell: pwsh
         run: |
@@ -35,6 +43,7 @@ jobs:
           .\scripts\build_windows.ps1 `
             -Preset windows-cpu-release `
             -Target audiocpp_cli `
+            -Zonos3TextnormDir .deps\zyphra-textnorm `
             -Version ci
 
       - name: Build audiocpp_server
@@ -43,6 +52,7 @@ jobs:
           .\scripts\build_windows.ps1 `
             -Preset windows-cpu-release `
             -Target audiocpp_server `
+            -Zonos3TextnormDir .deps\zyphra-textnorm `
             -Version ci
 
       - name: Build audiocpp_gguf
@@ -51,4 +61,5 @@ jobs:
           .\scripts\build_windows.ps1 `
             -Preset windows-cpu-release `
             -Target audiocpp_gguf `
+            -Zonos3TextnormDir .deps\zyphra-textnorm `
             -Version ci

@@ -189,7 +189,7 @@ Licenses change. If a row is wrong or out of date, please open a PR.
 | `yue2` | [m-a-p/YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B) | CC-BY-NC-4.0 | No | | 2026-09-21 |
 | `zipvoice` | [k2-fsa/ZipVoice](https://huggingface.co/k2-fsa/ZipVoice) | Not stated | Unclear | The model card states no license; the [code](https://github.com/k2-fsa/ZipVoice) is Apache-2.0. | 2026-09-21 |
 | `zonos2` | [Zyphra/ZONOS2](https://huggingface.co/Zyphra/ZONOS2) | Apache-2.0 | Yes | GGUFs from [Zyphra/ZONOS2-GGUF](https://huggingface.co/Zyphra/ZONOS2-GGUF) (Apache-2.0). | 2026-11-12 |
-| `zonos3` | [Zyphra/ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) | Apache-2.0 | Yes | Runtime code ported from [Zyphra/ZONOS3](https://github.com/Zyphra/ZONOS3) (MIT); optional zyphra-textnorm (MIT) is linked only with `AUDIOCPP_ZONOS3_TEXTNORM`. | 2026-11-12 |
+| `zonos3` | [Zyphra/ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) | Apache-2.0 | Yes | Runtime code ported from [Zyphra/ZONOS3](https://github.com/Zyphra/ZONOS3) (MIT); optional zyphra-textnorm (MIT AND Apache-2.0) is linked only with `AUDIOCPP_ZONOS3_TEXTNORM`, which the Windows release packages enable. | 2026-11-12 |
 
 ## Adding or updating a row
 
