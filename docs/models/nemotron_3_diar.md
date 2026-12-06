@@ -123,6 +123,7 @@ Use these with `--request-option`.
 | `speaker_min_frames` | integer >= 0 | `0` | Minimum turn duration in 10 ms output frames. |
 | `speaker_pad_frames` | integer >= 0 | `0` | Padding around turns in 10 ms output frames. |
 | `return_frame_probabilities` | `true`, `false` | `false` | Attach the raw 10 ms speaker-activity timeline as the `speaker_probabilities` artifact. With `--out-dir`, the CLI writes `speaker_probabilities.safetensors`. It holds one F32 tensor `speaker_probabilities` `[frames, 8]` and string metadata: `format_version`, `source_family`, `frames`, `speakers`, `frame_hop_samples`, `sample_rate`, `latency_profile`, and the five geometry values. `nemotron_asr` reads this file for speaker-tagged transcription. |
+| `return_speaker_embeddings` | `true`, `false` | `false` | Attach the per-frame speaker vectors as the `speaker_embeddings` artifact. With `--out-dir`, the CLI writes `speaker_embeddings.safetensors`. It holds one F32 tensor `speaker_embeddings` `[frames, embedding_dim]` and string metadata: `format_version`, `source_family`, `frames`, `embedding_dim`, `frame_hop_samples`, `sample_rate`, `latency_profile`, and the five geometry values. One vector per 80 ms encoder frame, so `frame_hop_samples` is `head.upsample_factor` times the 10 ms hop of `speaker_probabilities`. Offline mode; ignored in streaming mode. |
 
 ## Session Options
 

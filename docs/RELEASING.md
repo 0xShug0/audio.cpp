@@ -53,7 +53,8 @@ Notes:
 ## When the workflow runs
 
 - **Pushing a `v*` tag** (e.g. by drafting + Publishing a Release) → builds and
-  attaches the binaries to that tag's Release.
+  attaches the binaries to that tag's Release, and triggers the Docker workflow
+  to publish `<version>-full-<backend>` images (e.g. `0.9.7-full-cuda12`).
 - **Manual run from the Actions UI** (with a version) → builds; publishes only
   if **Publish** is checked.
 - `main` pushes do **not** trigger a release.

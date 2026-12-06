@@ -250,8 +250,8 @@ int main(int argc, char ** argv) {
                 const auto & expected = long_form_result.word_timestamps[i];
                 const auto & actual = stereo_result.word_timestamps[i];
                 if (actual.word != expected.word ||
-                    actual.span.start_sample != expected.span.start_sample ||
-                    actual.span.end_sample != expected.span.end_sample) {
+                    actual.span.start_sample != expected.span.start_sample * sample_rate / wav.sample_rate ||
+                    actual.span.end_sample != expected.span.end_sample * sample_rate / wav.sample_rate) {
                     throw std::runtime_error("resampled stereo long-form timestamp mismatch");
                 }
             }

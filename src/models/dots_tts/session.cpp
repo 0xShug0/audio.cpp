@@ -6,6 +6,7 @@
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/markup_tags.h"
 #include "engine/framework/text/utf8.h"
 #include "engine/framework/io/text.h"
 #include "engine/models/dots_tts/audio_features.h"
@@ -166,13 +167,6 @@ void append_projected(std::vector<float> & dst, const DotsProjectedSequence & pr
     dst.insert(dst.end(), values.begin(), values.end());
 }
 
-std::string lowercase_ascii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
-
 std::string trim_ascii(std::string_view value) {
     return engine::io::trim_ascii_whitespace(std::string(value));
 }
@@ -194,44 +188,6 @@ std::string html_unescape(std::string value) {
         }
     }
     return value;
-}
-
-std::string tag_name(std::string_view tag) {
-    size_t pos = 1;
-    while (pos < tag.size() && std::isspace(static_cast<unsigned char>(tag[pos]))) {
-        ++pos;
-    }
-    if (pos < tag.size() && tag[pos] == '/') {
-        ++pos;
-    }
-    while (pos < tag.size() && std::isspace(static_cast<unsigned char>(tag[pos]))) {
-        ++pos;
-    }
-    const size_t start = pos;
-    while (pos < tag.size()) {
-        const unsigned char ch = static_cast<unsigned char>(tag[pos]);
-        if (!std::isalnum(ch) && tag[pos] != '_' && tag[pos] != '-') {
-            break;
-        }
-        ++pos;
-    }
-    return lowercase_ascii(std::string(tag.substr(start, pos - start)));
-}
-
-bool closing_tag(std::string_view tag) {
-    size_t pos = 1;
-    while (pos < tag.size() && std::isspace(static_cast<unsigned char>(tag[pos]))) {
-        ++pos;
-    }
-    return pos < tag.size() && tag[pos] == '/';
-}
-
-bool self_closing_tag(std::string_view tag) {
-    size_t pos = tag.size();
-    while (pos > 0 && std::isspace(static_cast<unsigned char>(tag[pos - 1]))) {
-        --pos;
-    }
-    return pos >= 2 && tag[pos - 2] == '/';
 }
 
 std::optional<std::string> sub_target(std::string_view tag) {
@@ -294,11 +250,11 @@ RenderedEditInstruction render_edit_instruction(const std::string & instruction)
             append_text(std::string_view(instruction).substr(cursor, static_cast<size_t>(match.position()) - cursor));
         }
         const std::string raw_tag = match.str();
-        const std::string tag = tag_name(raw_tag);
+        const std::string tag = engine::text::markup_tag_name(raw_tag);
         if (tag.empty()) {
             throw std::runtime_error("DotTTS edit instruction contains malformed tag");
         }
-        if (closing_tag(raw_tag)) {
+        if (engine::text::is_closing_markup_tag(raw_tag)) {
             if (stack.empty() || stack.back().tag != tag) {
                 throw std::runtime_error("DotTTS edit instruction contains mismatched closing tag: " + raw_tag);
             }
@@ -311,7 +267,7 @@ RenderedEditInstruction render_edit_instruction(const std::string & instruction)
         if (known_edit_empty_tag(tag)) {
             has_operation_tag = true;
             has_non_xvector_disable_tag = true;
-            if (!self_closing_tag(raw_tag)) {
+            if (!engine::text::is_self_closing_markup_tag(raw_tag)) {
                 throw std::runtime_error("DotTTS edit empty tag must be self-closing: " + raw_tag);
             }
             cursor = static_cast<size_t>(match.position() + match.length());

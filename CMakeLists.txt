@@ -601,6 +601,7 @@ add_library(engine_core OBJECT
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
     src/framework/text/chunking.cpp
+    src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
     src/framework/text/moss_tts_normalization.cpp
     src/framework/text/text_normalization.cpp
@@ -1869,6 +1870,21 @@ if (TARGET engine_model_talkinghead AND ENGINE_ENABLE_ANE AND ENGINE_ENABLE_META
     target_compile_definitions(engine_model_talkinghead PRIVATE ENGINE_TALKINGHEAD_ANE=1)
 endif()
 
+audiocpp_add_model(yingmusic_singer_plus
+    SOURCES src/models/yingmusic_singer_plus/assets.cpp
+        src/models/yingmusic_singer_plus/session.cpp
+        src/models/yingmusic_singer_plus/pipeline.cpp
+        src/models/yingmusic_singer_plus/frontend.cpp
+        src/models/yingmusic_singer_plus/mandarin_encoder.cpp
+        src/models/yingmusic_singer_plus/mandarin.cpp
+        src/models/yingmusic_singer_plus/codec.cpp
+        src/models/yingmusic_singer_plus/melody.cpp
+        src/models/yingmusic_singer_plus/conditioning.cpp
+        src/models/yingmusic_singer_plus/denoiser.cpp
+    INCLUDES engine/models/yingmusic_singer_plus/session.h
+    LOADERS engine::models::yingmusic_singer_plus::make_yingmusic_singer_plus_loader
+)
+
 audiocpp_add_model(foundation_1
     SOURCES src/models/foundation_1/assets.cpp src/models/foundation_1/pipeline.cpp src/models/foundation_1/session.cpp
     INCLUDES engine/models/foundation_1/pipeline.h
@@ -2407,6 +2423,7 @@ audiocpp_add_model(crisperwhisper
         src/models/crisperwhisper/alignment.cpp
         src/models/crisperwhisper/transcript_alignment.cpp
         src/models/crisperwhisper/whisper_runtime.cpp
+        src/models/crisperwhisper/seek.cpp
         src/models/crisperwhisper/session.cpp
     INCLUDES
         engine/models/crisperwhisper/model.h

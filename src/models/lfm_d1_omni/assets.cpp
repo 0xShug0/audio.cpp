@@ -1,6 +1,7 @@
 #include "engine/models/lfm_d1_omni/assets.h"
 
 #include "engine/framework/assets/gguf_metadata.h"
+#include "engine/framework/model_spec/package.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -114,6 +115,26 @@ LfmD1OmniBackboneSpec backbone_spec(const assets::GgufMetadata & meta, const ass
     return out;
 }
 
+void configure_frontend(LfmD1OmniAudioSpec & out) {
+    auto & f = out.frontend;
+    f.sample_rate = 16000;
+    f.n_fft = f.win_length = 400;
+    f.hop_length = 160;
+    f.n_mels = out.mel_bins;
+    f.mel_fmax = 8000;
+    f.window = audio::MelHannWindow::Periodic;
+    f.filterbank_normalization = audio::MelFilterbankNormalization::Slaney;
+    f.filterbank_projection = audio::MelFilterbankProjection::DenseF32;
+    f.log_precision = audio::MelLogPrecision::F32;
+    f.layout = audio::MelOutputLayout::FeatureMajor;
+    f.waveform_padding = audio::MelWaveformPadding::None;
+    f.stft_center = false;
+    f.spectrum_mode = audio::MelSpectrumMode::PowerBeforeProjection;
+    f.value_transform = audio::MelValueTransform::Log10;
+    f.log_floor = 1e-12;
+    f.require_mono = true;
+}
+
 LfmD1OmniAudioSpec audio_spec(const assets::GgufMetadata & meta, const assets::TensorSource & source, int64_t output_size) {
     if (meta.require_string("general.architecture") != "clip" || meta.require_string("general.type") != "mmproj" ||
         !meta.require_bool("clip.has_audio_encoder") || meta.require_string("clip.audio.projector_type") != "lfm3a") {
@@ -158,24 +179,8 @@ LfmD1OmniAudioSpec audio_spec(const assets::GgufMetadata & meta, const assets::T
         throw std::runtime_error("d1: audio downsampler/projector dimensions disagree");
     }
     out.conv_channels = conv[0];
-    auto & f = out.frontend;
-    f.sample_rate = 16000;
-    f.n_fft = f.win_length = 400;
-    f.hop_length = 160;
-    f.n_mels = mels;
     out.mel_bins = mels;
-    f.mel_fmax = 8000;
-    f.window = audio::MelHannWindow::Periodic;
-    f.filterbank_normalization = audio::MelFilterbankNormalization::Slaney;
-    f.filterbank_projection = audio::MelFilterbankProjection::DenseF32;
-    f.log_precision = audio::MelLogPrecision::F32;
-    f.layout = audio::MelOutputLayout::FeatureMajor;
-    f.waveform_padding = audio::MelWaveformPadding::None;
-    f.stft_center = false;
-    f.spectrum_mode = audio::MelSpectrumMode::PowerBeforeProjection;
-    f.value_transform = audio::MelValueTransform::Log10;
-    f.log_floor = 1e-12;
-    f.require_mono = true;
+    configure_frontend(out);
     return out;
 }
 
@@ -222,9 +227,100 @@ modules::LfmDecoderWeights bind_decoder(core::BackendWeightStore & store, const 
     return out;
 }
 
+modules::LfmDecoderConfig decoder_config(const io::json::Value & config) {
+    namespace json = io::json;
+    modules::LfmDecoderConfig out;
+    out.hidden_size = json::require_i64(config, "hidden_size");
+    out.intermediate_size = json::require_i64(config, "intermediate_size");
+    out.num_attention_heads = json::require_i64(config, "num_attention_heads");
+    out.num_key_value_heads = json::require_i64(config, "num_key_value_heads");
+    out.head_dim = json::require_i64(config, "head_dim");
+    out.conv_kernel_size = json::require_i64(config, "conv_kernel_size");
+    out.norm_eps = json::require_f32(config, "norm_eps");
+    out.attention_gate = json::require_bool(config, "attention_gate");
+    out.sandwich_norm = json::require_bool(config, "sandwich_norm");
+    out.full_rope.theta = json::require_f32(config, "rope_theta");
+    out.sliding_rope.theta = json::require_f32(config, "sliding_rope_theta");
+    out.full_rope.rotary_dims = json::require_i64(config, "rotary_dims");
+    for (const auto & item : config.require("layers").as_array()) {
+        const auto & kind = item.as_string();
+        if (kind == "conv") out.layers.push_back(LfmDecoderLayerKind::ShortConv);
+        else if (kind == "full_attention") out.layers.push_back(LfmDecoderLayerKind::FullAttention);
+        else if (kind == "sliding_attention") out.layers.push_back(LfmDecoderLayerKind::SlidingAttention);
+        else throw std::runtime_error("d1: unknown decoder layer type: " + kind);
+    }
+    if (out.layers.empty() || out.hidden_size <= 0 || out.intermediate_size <= 0 || out.head_dim <= 0 ||
+        out.head_dim % 2 != 0 || out.num_attention_heads <= 0 || out.num_key_value_heads <= 0 ||
+        out.num_attention_heads % out.num_key_value_heads != 0 ||
+        out.hidden_size != out.num_attention_heads * out.head_dim || out.conv_kernel_size <= 0 ||
+        out.norm_eps <= 0 || out.full_rope.rotary_dims < 0 || out.full_rope.rotary_dims > out.head_dim ||
+        out.full_rope.rotary_dims % 2 != 0) {
+        throw std::runtime_error("d1: unsupported packaged decoder configuration");
+    }
+    return out;
+}
+
+std::shared_ptr<const LfmD1OmniAssets> load_native_assets(assets::ResourceBundle resources) {
+    namespace json = io::json;
+    auto out = std::make_shared<LfmD1OmniAssets>();
+    out->resources = std::move(resources);
+    const auto config = out->resources.parse_json("config");
+    if (json::require_string(config, "model_type") != "lfm_d1_omni") {
+        throw std::runtime_error("d1: expected an lfm_d1_omni package");
+    }
+    const auto & backbone = config.require("backbone");
+    out->backbone.decoder = decoder_config(backbone);
+    out->backbone.vocab_size = json::require_i64(backbone, "vocab_size");
+    out->backbone.context_length = json::require_i64(backbone, "context_length");
+    out->backbone.sliding_window = json::require_i64(backbone, "sliding_window");
+    const auto & audio = config.require("audio_encoder");
+    out->audio.decoder = decoder_config(audio);
+    out->audio.output_size = out->backbone.decoder.hidden_size;
+    out->audio.sliding_window = json::require_i64(audio, "sliding_window");
+    out->audio.conv_channels = json::require_i64(audio, "conv_channels");
+    out->audio.mel_bins = json::require_i64(audio, "mel_bins");
+    if (out->backbone.vocab_size <= 0 || out->backbone.context_length <= 0 || out->backbone.sliding_window <= 0 ||
+        out->audio.sliding_window <= 0 || out->audio.conv_channels <= 0 || out->audio.mel_bins <= 0 ||
+        out->audio.mel_bins % 8 != 0) {
+        throw std::runtime_error("d1: unsupported packaged model dimensions");
+    }
+    configure_frontend(out->audio);
+    out->model = out->resources.open_tensor_source("model", {true});
+    out->audio_weights = out->resources.open_tensor_source("audio_encoder", {true});
+    out->calibration = out->resources.parse_json("calibration");
+    out->decision.noul_temperature = out->calibration.require("default").as_number();
+    const auto & temperatures = out->calibration.require("temperatures");
+    out->decision.choice_temperature = temperatures.require("choice:small").as_number();
+    out->decision.score_temperature = temperatures.require("score:2").as_number();
+    const auto vocabulary_json = out->resources.parse_json("tokenizer");
+    tokenizers::LlamaBpeGgufVocabulary vocabulary;
+    for (const auto & token : vocabulary_json.require("tokens").as_array()) vocabulary.tokens.push_back(token.as_string());
+    for (const auto & merge : vocabulary_json.require("merges").as_array()) vocabulary.merges.push_back(merge.as_string());
+    for (const auto & type : vocabulary_json.require("token_types").as_array()) vocabulary.token_types.push_back(type.as_i64());
+    vocabulary.ignore_merges = json::require_bool(vocabulary_json, "ignore_merges");
+    if (static_cast<int64_t>(vocabulary.tokens.size()) != out->backbone.vocab_size) {
+        throw std::runtime_error("d1: tokenizer and embedding vocabulary sizes disagree");
+    }
+    tokenizers::LlamaBpeTokenizerSpec tokenizer;
+    tokenizer.pre_type = tokenizers::LlamaBpePreTokenizer::Llama3;
+    tokenizer.gguf_vocabulary = std::move(vocabulary);
+    out->tokenizer = std::make_shared<tokenizers::LlamaBpeTokenizer>(std::move(tokenizer));
+    const auto audio_id = out->tokenizer->find_token_id("<|audio|>");
+    if (!audio_id) throw std::runtime_error("d1: tokenizer has no audio placeholder");
+    out->audio_token_id = *audio_id;
+    return out;
+}
+
 }  // namespace
 
 std::shared_ptr<const LfmD1OmniAssets> load_lfm_d1_omni_assets(const fs::path & model_path) {
+    if (fs::is_regular_file(model_path) && assets::gguf_has_embedded_sidecars(model_path)) {
+        return load_native_assets(model_spec::load_resource_bundle_for_family(model_path, "lfm_d1_omni"));
+    }
+    if (fs::is_directory(model_path) && fs::is_regular_file(model_path / "d1-omni-2b-q8_0.gguf")) {
+        return load_native_assets(model_spec::load_resource_bundle_for_family(
+            model_path / "d1-omni-2b-q8_0.gguf", "lfm_d1_omni"));
+    }
     const auto main = fs::is_directory(model_path) ? model_path / "d1-Omni-2B-Q8_0.gguf" : model_path;
     if (main.extension() != ".gguf" || !fs::is_regular_file(main)) {
         throw std::runtime_error("d1: expected the main GGUF file: " + main.string());
@@ -237,6 +333,7 @@ std::shared_ptr<const LfmD1OmniAssets> load_lfm_d1_omni_assets(const fs::path & 
 }
 
 std::shared_ptr<const LfmD1OmniAssets> load_lfm_d1_omni_assets(assets::ResourceBundle resources) {
+    if (resources.has_file("config")) return load_native_assets(std::move(resources));
     const auto main_path = resources.require_file("model");
     const auto projector_path = resources.require_file("mmproj");
     const auto filename = main_path.filename().string();
@@ -291,8 +388,8 @@ std::shared_ptr<const LfmD1OmniAssets> load_lfm_d1_omni_assets(assets::ResourceB
     const auto audio_id = out->tokenizer->find_token_id("<|audio|>");
     if (!audio_id) { throw std::runtime_error("d1: tokenizer has no audio placeholder"); }
     out->audio_token_id = *audio_id;
-    out->mmproj = out->resources.open_tensor_source("mmproj", {true});
-    out->audio = audio_spec(assets::GgufMetadata(projector_path), *out->mmproj, out->backbone.decoder.hidden_size);
+    out->audio_weights = out->resources.open_tensor_source("mmproj", {true});
+    out->audio = audio_spec(assets::GgufMetadata(projector_path), *out->audio_weights, out->backbone.decoder.hidden_size);
     return out;
 }
 
@@ -307,7 +404,7 @@ LfmD1OmniModelWeights load_model_weights(const LfmD1OmniAssets & assets, core::B
 
 modules::Lfm3AudioEncoderWeights load_audio_weights(const LfmD1OmniAssets & assets, core::BackendWeightStore & store) {
     const auto & config = assets.audio;
-    const auto & source = *assets.mmproj;
+    const auto & source = *assets.audio_weights;
     const int64_t c = config.conv_channels, d = config.decoder.hidden_size, output = config.output_size;
     const auto conv = [&](int index, int64_t in, int64_t kernel) {
         const std::string p = "a.conv1d." + std::to_string(index);

@@ -16,6 +16,9 @@ namespace engine::models::fish_audio {
 
 class FishReferenceDiskCache;
 
+// A request's generation options: its options over the defaults in FishAudioGenerationOptions.
+FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRequest & request);
+
 class FishAudioSession final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession,
                                public runtime::IBatchedOfflineVoiceTaskSession,
                                public runtime::StreamingTtsSessionBase {

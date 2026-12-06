@@ -14,12 +14,40 @@ license. See the checkpoint's license before using or redistributing them.
 | Tasks | `asr`, `align` |
 | Modes | ASR: `offline`, `streaming`; alignment: `offline` |
 | Output | Transcript and optional word timestamps |
-| Long-form audio | Overlapping continuation windows, up to 30 seconds each |
+| Long-form audio | Continuation windows up to 30 seconds; each starts where the previous one's last kept word ends |
 | Languages | Explicit Whisper language codes; English by default |
 
 The BF16 and Q8_0 GGUF packages contain the tokenizer and configuration. Use
 `crisperwhisper-2-large-q8_0.gguf` for the smaller package; no external tokenizer
 files are required.
+
+## Plain Whisper checkpoints
+
+The family also runs plain Whisper checkpoints, such as
+[openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo)
+and its fine-tunes. When the tokenizer has no CrisperWhisper mode tokens
+(`[verbatim_1]`), the prompt skips them and puts the previous window's text after
+`<|startofprev|>`, as Whisper was trained. `verbatim` and `intended` then give the
+same prompt, and `verbatimize` is refused. Token suppression (`suppress_tokens`)
+and the word-timestamp heads (`alignment_heads`) come from each checkpoint's
+`generation_config.json`, as for CrisperWhisper. On audio longer than one window,
+a plain checkpoint commits only the words that start before the next window:
+CrisperWhisper skips the audio its context prompt already covers, while Whisper
+transcribes every window from its start. The loader log still shows the family's
+display name, "CrisperWhisper 2.0".
+
+| Package | Checkpoint | License |
+|---|---|---|
+| `whisper_large_v3_turbo_q8_0` | [openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) | MIT |
+| `thewhisper_large_v3_turbo_q8_0` | [TheStageAI/thewhisper-large-v3-turbo](https://huggingface.co/TheStageAI/thewhisper-large-v3-turbo), a fine-tune of turbo | CC BY 4.0 (base model MIT) |
+
+Both packages are Q8_0 GGUFs converted from the original safetensors.
+
+Convert them like CrisperWhisper (see [Conversion](#conversion)), for example with
+`--type q8_0`. The converter keeps the tensors it does not quantize (convolutions,
+norms, biases) in the source type, so cast a checkpoint stored in FP32 (such as
+TheWhisper large-v3-turbo) to F16 first to get the layout and size of turbo, whose
+weights are F16: 587 tensors, 232 of them Q8_0, about 934 MB.
 
 ## CLI
 
@@ -45,8 +73,30 @@ then maps the supplied words onto those timestamps. Unmatched words are
 interpolated between neighboring anchors; they are not independently detected
 in the audio. Alignment supports long recordings in offline mode.
 
-Long recordings are processed in overlapping windows. Each window receives the
-last confirmed words as context. `--mode streaming` emits newly committed text
+Long recordings are processed in continuation windows of up to 30 seconds. Each
+window receives the last confirmed words as context. With the default
+`audio_chunk_mode=auto`:
+
+- The next window starts where the last word kept from the previous one ends,
+  as openai/whisper `transcribe()` does with word timestamps, so a window that
+  ends early does not drop the rest of its audio.
+- Words that end within 1 second of the window edge, words that could not be
+  aligned and the last word of a window that ran out of tokens are left to the
+  next window. Each window starts at least 1 second after the previous one.
+  Shorter chunk settings shrink both margins: the edge margin is at most
+  `audio_chunk_overlap_sec` and a quarter of `audio_chunk_duration_sec`, the
+  minimum advance at most a quarter of it. If a window ends with end-of-text,
+  every word of it reaches into the margin and the next window could not start
+  at the first one, the window steps like `fixed`: it commits the words that
+  start before the margin and the next window starts at the margin.
+- If the last window stops with at least 2 seconds left and 1 second of speech
+  energy after its last word, the rest is decoded too.
+
+`audio_chunk_mode=fixed` keeps the constant plan: overlapping windows every
+`audio_chunk_duration_sec - audio_chunk_overlap_sec` seconds. Audio of at most
+one window is decoded the same way in both modes.
+
+`--mode streaming` emits newly committed text
 after each window. It requires the complete input recording; it is not live PCM
 or causal streaming. Concatenate text deltas to obtain the final transcript.
 
@@ -111,9 +161,9 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `transcription_mode` | `verbatim` | `verbatim`, `intended`, or `verbatimize` with a clean transcript supplied through `--text`. |
 | `return_timestamps` | `false` | Return word timestamps. |
 | `max_tokens` | `256` | Maximum generated tokens per window, up to 439 and limited by remaining decoder context. |
-| `audio_chunk_mode` | `auto` | `auto` and `fixed` use continuation windows; `none` requires at most 30 seconds. |
+| `audio_chunk_mode` | `auto` | `auto` starts each window at the last kept word of the previous one; `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
 | `audio_chunk_duration_sec` | `30` | Encoder window length, at most 30 seconds. |
-| `audio_chunk_overlap_sec` | `4` | Overlap between windows; must be less than window length. |
+| `audio_chunk_overlap_sec` | `4` | Overlap between `fixed` windows; in `auto`, caps the margin at the window edge. Must be less than window length. |
 
 On the CPU backend the encoder GELUs use the vectorized approximate erf
 (`ggml_gelu_erf_approx`) instead of the scalar `erff` loop; other backends,

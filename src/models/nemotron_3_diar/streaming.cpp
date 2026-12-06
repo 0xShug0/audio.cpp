@@ -44,6 +44,27 @@ int64_t option_or(
     return value.value_or(fallback);
 }
 
+// Shared body of the two timeline serializers: one F32 tensor named here, [frames, columns],
+// plus the caller's __metadata__. The wrappers differ only in tensor name and mismatch wording.
+std::vector<std::byte> encode_f32_timeline_safetensors(
+    const std::vector<float> & values,
+    const std::string & tensor_name,
+    int64_t frames,
+    int64_t columns,
+    const std::string & mismatch_message,
+    const std::vector<std::pair<std::string, std::string>> & metadata) {
+    if (frames < 0 || columns <= 0 || values.size() != static_cast<size_t>(frames * columns)) {
+        throw std::invalid_argument(mismatch_message);
+    }
+    engine::io::SafeTensorWriteEntry entry{tensor_name, "F32", {frames, columns}, {}};
+    const auto * data = reinterpret_cast<const unsigned char *>(values.data());
+    entry.data.assign(data, data + values.size() * sizeof(float));
+    const auto bytes = engine::io::encode_safetensors({entry}, metadata);
+    std::vector<std::byte> out(bytes.size());
+    std::memcpy(out.data(), bytes.data(), bytes.size());
+    return out;
+}
+
 }  // namespace
 
 StreamingConfig streaming_profile(
@@ -111,17 +132,19 @@ std::vector<std::byte> encode_speaker_probabilities_safetensors(
     int64_t frames,
     int64_t speakers,
     const std::vector<std::pair<std::string, std::string>> & metadata) {
-    if (frames < 0 || speakers <= 0 ||
-        probabilities.size() != static_cast<size_t>(frames * speakers)) {
-        throw std::invalid_argument("speaker probability timeline shape mismatch");
-    }
-    engine::io::SafeTensorWriteEntry entry{"speaker_probabilities", "F32", {frames, speakers}, {}};
-    const auto * data = reinterpret_cast<const unsigned char *>(probabilities.data());
-    entry.data.assign(data, data + probabilities.size() * sizeof(float));
-    const auto bytes = engine::io::encode_safetensors({entry}, metadata);
-    std::vector<std::byte> out(bytes.size());
-    std::memcpy(out.data(), bytes.data(), bytes.size());
-    return out;
+    return encode_f32_timeline_safetensors(
+        probabilities, "speaker_probabilities", frames, speakers,
+        "speaker probability timeline shape mismatch", metadata);
+}
+
+std::vector<std::byte> encode_speaker_embeddings_safetensors(
+    const std::vector<float> & embeddings,
+    int64_t frames,
+    int64_t embedding_dim,
+    const std::vector<std::pair<std::string, std::string>> & metadata) {
+    return encode_f32_timeline_safetensors(
+        embeddings, "speaker_embeddings", frames, embedding_dim,
+        "speaker embedding timeline shape mismatch", metadata);
 }
 
 StreamScheduler::StreamScheduler(

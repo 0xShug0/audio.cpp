@@ -511,19 +511,15 @@ runtime::TaskResult ParakeetTDTOfflineSession::run(const runtime::TaskRequest & 
     if (chunk_mode == engine::audio::AudioChunkMode::QuietEnergy) {
         throw std::runtime_error("Parakeet TDT supports audio_chunk_mode=auto, fixed, vad, or none");
     }
-    if (chunk_mode == engine::audio::AudioChunkMode::Vad) {
-        auto result = run_vad_chunks(*normalized_request.audio_input, normalized_request.options, decode_options);
-        debug::timing_log_scalar(
-            "session.wall_ms",
-            engine::debug::elapsed_ms(wall_start, Clock::now()));
-        return result;
-    }
+    runtime::TaskResult result;
     const bool use_long_form =
         chunk_mode == engine::audio::AudioChunkMode::Fixed ||
         (chunk_mode == engine::audio::AudioChunkMode::Auto &&
          (offline_mode_ == "long_form" ||
           (offline_mode_ == "auto" && target_samples > auto_full_context_max_samples_)));
-    if (use_long_form) {
+    if (chunk_mode == engine::audio::AudioChunkMode::Vad) {
+        result = run_vad_chunks(*normalized_request.audio_input, normalized_request.options, decode_options);
+    } else if (use_long_form) {
         auto & audio = *normalized_request.audio_input;
         const int sample_rate = assets_->config.frontend.sample_rate;
         if (audio.sample_rate != sample_rate || audio.channels != 1) {
@@ -532,22 +528,26 @@ runtime::TaskResult ParakeetTDTOfflineSession::run(const runtime::TaskRequest & 
             audio.sample_rate = sample_rate;
             audio.channels = 1;
         }
-        auto result = long_form_strategy_ == LongFormStrategy::Stateless
+        result = long_form_strategy_ == LongFormStrategy::Stateless
             ? run_independent_windows(audio, decode_options)
             : run_long_form(audio, decode_options);
-        debug::timing_log_scalar(
-            "session.wall_ms",
-            engine::debug::elapsed_ms(wall_start, Clock::now()));
-        return result;
+    } else {
+        const auto frontend = frontend_.extract(*normalized_request.audio_input, true);
+        const auto encoded = encoder_->encode(frontend);
+        auto decoded = decoder_->decode(encoded, decode_options);
+        result.text_output = runtime::Transcript{decoded.text, ""};
+        result.word_timestamps = std::move(decoded.word_timestamps);
     }
-
-    const auto frontend = frontend_.extract(*normalized_request.audio_input, true);
-    const auto encoded = encoder_->encode(frontend);
-    auto decoded = decoder_->decode(encoded, decode_options);
-
-    runtime::TaskResult result;
-    result.text_output = runtime::Transcript{decoded.text, ""};
-    result.word_timestamps = std::move(decoded.word_timestamps);
+    // Internal decoding and chunk joins use frontend samples. Public spans use
+    // the original request's clock, including after long-form normalization.
+    if (request.audio_input->sample_rate != assets_->config.frontend.sample_rate) {
+        const double scale = static_cast<double>(request.audio_input->sample_rate) /
+            assets_->config.frontend.sample_rate;
+        for (auto & word : result.word_timestamps) {
+            word.span.start_sample = std::llround(word.span.start_sample * scale);
+            word.span.end_sample = std::llround(word.span.end_sample * scale);
+        }
+    }
     debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
     return result;
 }

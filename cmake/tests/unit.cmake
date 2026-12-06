@@ -88,6 +88,12 @@ add_engine_test(cpu_extra_buffers_test tests/unittests/test_cpu_extra_buffers.cp
 # Filesystem byte cache (no model checkpoints).
 add_engine_test(disk_cache_test tests/unittests/test_disk_cache.cpp --log)
 
+# Decoder prompts and token suppression for CrisperWhisper and plain Whisper checkpoints (synthetic tokenizers)
+if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(crisperwhisper_prompt_test tests/unittests/test_crisperwhisper_prompt.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/model_specs/crisperwhisper.json)
+endif()
+
 # Transcript-to-word timestamp alignment (CrisperWhisper)
 if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(crisperwhisper_transcript_alignment_test
@@ -95,6 +101,12 @@ if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     # Encoder flash attention: option resolution and the same output as explicit attention
     add_engine_test(crisperwhisper_encoder_attention_test
         tests/unittests/test_crisperwhisper_encoder_attention.cpp)
+endif()
+
+# Long-form window planning on synthetic words and speech energy (CrisperWhisper)
+if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(crisperwhisper_longform_test
+        tests/unittests/test_crisperwhisper_longform.cpp)
 endif()
 
 # ctc_host_decoder
@@ -161,6 +173,11 @@ if (firered_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(firered_vad_rules_test tests/firered_vad/test_rules.cpp)
     target_link_libraries(firered_vad_rules_test PRIVATE engine_runtime ggml)
     add_test(NAME firered_vad_rules_test COMMAND firered_vad_rules_test)
+endif()
+
+# Request options: default text chunk mode (Fish Audio S2)
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(fish_audio_text_chunk_mode_test tests/fish_audio/text_chunk_mode_test.cpp)
 endif()
 
 # Expert quantization, reference caching and sampling (Drama3)
@@ -350,9 +367,10 @@ if (nemo_conformer_ctc IN_LIST AUDIOCPP_LINKED_MODELS)
     target_compile_definitions(nemo_conformer_ctc_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
-# Streaming frame scheduling and frontend state (Nemotron Diarization)
+# Streaming frame scheduling, frontend state and the embedding artifact (Nemotron Diarization)
 if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemotron_3_diar_streaming_test tests/nemotron_3_diar/streaming_schedule_test.cpp)
+    add_engine_test(nemotron_3_diar_embedding_artifact_test tests/nemotron_3_diar/embedding_artifact_test.cpp)
 endif()
 
 # Speaker tagging and word-event assembly (Nemotron ASR)

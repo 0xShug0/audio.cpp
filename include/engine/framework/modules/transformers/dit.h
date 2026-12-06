@@ -19,6 +19,7 @@ namespace engine::modules {
 
 enum class DitModulation { None, PerLayer, SharedTable, AdaptiveRms };
 enum class DitProjectionType { Native, Bf16Autocast };
+enum class DitInputEmbedding { Configured, None };
 enum class DitQKNorm { None, Heads, Projection };
 enum class DitResidualGate { Linear, SigmoidOneMinus };
 enum class DitNormalization { Layer, Rms };
@@ -68,6 +69,8 @@ struct DitConfig {
     // DitRuntime exposes this composition through prepare_conditioning and
     // predict/predict_cfg/sample, rather than its hidden-token sequence API.
     bool prepend_condition_token = false;
+    // None accepts already-embedded tokens with width hidden_size.
+    DitInputEmbedding input_embedding = DitInputEmbedding::Configured;
 };
 
 // Checkpoint naming belongs to binding, not architecture or graph dispatch.

@@ -2,12 +2,14 @@
 
 #include "engine/framework/io/text.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/text/markup_tags.h"
 #include "engine/framework/text/utf8.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -31,6 +33,10 @@ struct WordRange {
     size_t byte_end = 0;
     bool sentence_break = false;
     bool clause_break = false;
+    bool tag = false;  // a tag-aware tag unit: never cut, never merged
+    // A paired tag (<whisper>...</whisper>): the bytes of the words between its tags.
+    size_t inner_start = 0;
+    size_t inner_end = 0;
 };
 
 struct TextUnit {
@@ -40,6 +46,9 @@ struct TextUnit {
     size_t byte_end = 0;
     bool tag = false;
     bool sentence_break = false;
+    // A paired tag (<whisper>...</whisper>) is one unit; these are the bytes of the words between its tags.
+    size_t inner_start = 0;
+    size_t inner_end = 0;
 };
 
 bool is_ascii_space(std::string_view token) noexcept {
@@ -164,14 +173,19 @@ std::vector<Utf8Span> split_utf8_spans(std::string_view text, std::string_view l
     return spans;
 }
 
-std::vector<WordRange> split_word_ranges(const std::vector<Utf8Span> & spans) {
+// Words of spans [begin, end), the whole text by default.
+std::vector<WordRange> split_word_ranges(
+    const std::vector<Utf8Span> & spans,
+    size_t begin = 0,
+    size_t end = std::numeric_limits<size_t>::max()) {
+    end = std::min(end, spans.size());
     std::vector<WordRange> words;
-    size_t span_pos = 0;
-    while (span_pos < spans.size()) {
-        while (span_pos < spans.size() && is_ascii_space(spans[span_pos].text)) {
+    size_t span_pos = begin;
+    while (span_pos < end) {
+        while (span_pos < end && is_ascii_space(spans[span_pos].text)) {
             ++span_pos;
         }
-        if (span_pos >= spans.size()) {
+        if (span_pos >= end) {
             break;
         }
         // A CJK punctuation token forms a word of its own (attached to nothing),
@@ -190,7 +204,7 @@ std::vector<WordRange> split_word_ranges(const std::vector<Utf8Span> & spans) {
         }
         const size_t word_start = span_pos;
         size_t word_end = span_pos + 1;
-        while (word_end < spans.size() &&
+        while (word_end < end &&
                !is_ascii_space(spans[word_end].text) &&
                !is_cjk_punctuation_delimiter(spans[word_end].text)) {
             ++word_end;
@@ -223,7 +237,7 @@ std::vector<WordRange> fit_cjk_runs(
     for (const auto & word : words) {
         const size_t length = word.span_end - word.span_start;
         std::vector<size_t> cuts;
-        if (length > budget) {
+        if (length > budget && !word.tag) {
             for (size_t pos = word.span_start + 1; pos < word.span_end; ++pos) {
                 if (is_cjk_letter(spans[pos - 1].text) && is_cjk_letter(spans[pos].text)) {
                     cuts.push_back(pos);
@@ -269,6 +283,8 @@ std::vector<TextUnit> split_tag_aware_units(const std::vector<Utf8Span> & spans)
 
         const size_t unit_start = span_pos;
         bool tag = false;
+        size_t inner_start = 0;
+        size_t inner_end = 0;
         if (is_tag_open(spans[span_pos].text)) {
             const auto open = spans[span_pos].text;
             ++span_pos;
@@ -278,6 +294,37 @@ std::vector<TextUnit> split_tag_aware_units(const std::vector<Utf8Span> & spans)
             if (span_pos < spans.size()) {
                 ++span_pos;
                 tag = true;
+                // An opening tag with its closing tag later in the text: the tags and the words between them
+                // are one unit, so a chunk boundary never falls inside. Special tokens (<|speaker:0|>), closing and
+                // self-closing tags have no pair.
+                const auto tag_text = [&spans](size_t start, size_t end) {
+                    return std::string_view(spans[start].text.data(), spans[end - 1].end - spans[start].start);
+                };
+                const auto opening = tag_text(unit_start, span_pos);
+                const auto name = open == "<" && !is_closing_markup_tag(opening) && !is_self_closing_markup_tag(opening)
+                    ? markup_tag_name(opening)
+                    : std::string();
+                for (size_t close = span_pos; !name.empty() && close < spans.size(); ++close) {
+                    if (!is_tag_open(spans[close].text)) {
+                        continue;
+                    }
+                    size_t close_end = close + 1;
+                    while (close_end < spans.size() && !is_tag_close(spans[close_end].text, spans[close].text)) {
+                        ++close_end;
+                    }
+                    if (close_end == spans.size()) {
+                        break;
+                    }
+                    ++close_end;
+                    const auto closing = tag_text(close, close_end);
+                    if (is_closing_markup_tag(closing) && markup_tag_name(closing) == name) {
+                        inner_start = spans[span_pos - 1].end;
+                        inner_end = spans[close].start;
+                        span_pos = close_end;
+                        break;
+                    }
+                    close = close_end - 1;
+                }
             } else {
                 span_pos = unit_start + 1;
                 while (span_pos < spans.size() &&
@@ -306,111 +353,95 @@ std::vector<TextUnit> split_tag_aware_units(const std::vector<Utf8Span> & spans)
             spans[span_pos - 1].end,
             tag,
             !tag && ends_sentence(spans, unit_start, span_pos),
+            inner_start,
+            inner_end,
         });
     }
     return units;
 }
 
-std::string join_units(
+// Packs words into chunks of at most codepoint_budget codepoints (a single word over the budget is a chunk of its
+// own), ending each chunk at the last sentence break that fits, else the last clause break, else the last word.
+std::vector<std::string> pack_word_ranges(
     const std::string & text,
-    const std::vector<TextUnit> & units,
-    size_t start,
-    size_t end) {
-    if (start >= end) {
-        return {};
-    }
-    return engine::io::trim_ascii_whitespace(
-        text.substr(units[start].byte_start, units[end - 1].byte_end - units[start].byte_start));
-}
-
-int64_t unit_range_codepoints(const std::vector<TextUnit> & units, size_t start, size_t end) {
-    if (start >= end) {
-        return 0;
-    }
-    return static_cast<int64_t>(units[end - 1].span_end - units[start].span_start);
-}
-
-void append_piece_chunks(
-    const std::string & text,
-    const std::vector<TextUnit> & units,
-    size_t start,
-    size_t end,
-    int64_t codepoint_budget,
-    std::vector<std::string> & chunks) {
-    size_t unit_start = start;
-    while (unit_start < end) {
-        size_t hard_end = unit_start;
-        while (hard_end < end && unit_range_codepoints(units, unit_start, hard_end + 1) <= codepoint_budget) {
-            ++hard_end;
-        }
-        if (hard_end == unit_start) {
-            hard_end = unit_start + 1;
-        }
-        auto chunk = join_units(text, units, unit_start, hard_end);
-        if (!chunk.empty()) {
-            chunks.push_back(std::move(chunk));
-        }
-        unit_start = hard_end;
-    }
-}
-
-std::vector<std::string> split_tag_aware_body(
-    const std::string & text,
+    const std::vector<WordRange> & words,
     int64_t codepoint_budget) {
-    const auto spans = split_utf8_spans(text, "tag-aware text chunk");
-    if (static_cast<int64_t>(spans.size()) <= codepoint_budget) {
-        return {text};
-    }
-    const auto units = split_tag_aware_units(spans);
-    if (units.empty()) {
-        return {};
-    }
-
-    std::vector<std::pair<size_t, size_t>> sentences;
-    size_t sentence_start = 0;
-    for (size_t i = 0; i < units.size(); ++i) {
-        if (units[i].sentence_break) {
-            sentences.emplace_back(sentence_start, i + 1);
-            sentence_start = i + 1;
-        }
-    }
-    if (sentence_start < units.size()) {
-        sentences.emplace_back(sentence_start, units.size());
-    }
-
     std::vector<std::string> chunks;
-    size_t sentence_index = 0;
-    while (sentence_index < sentences.size()) {
-        const auto [sentence_start_unit, sentence_end_unit] = sentences[sentence_index];
-        if (unit_range_codepoints(units, sentence_start_unit, sentence_end_unit) > codepoint_budget) {
-            append_piece_chunks(text, units, sentence_start_unit, sentence_end_unit, codepoint_budget, chunks);
-            ++sentence_index;
-            continue;
-        }
-
-        size_t chunk_sentence_end = sentence_index;
-        while (chunk_sentence_end < sentences.size()) {
-            const size_t chunk_start_unit = sentences[sentence_index].first;
-            const size_t candidate_end_unit = sentences[chunk_sentence_end].second;
-            if (unit_range_codepoints(units, chunk_start_unit, candidate_end_unit) > codepoint_budget) {
+    size_t word_start = 0;
+    while (word_start < words.size()) {
+        size_t hard_end = word_start;
+        while (hard_end < words.size()) {
+            const size_t chunk_span_start = words[word_start].span_start;
+            const size_t candidate_span_end = words[hard_end].span_end;
+            const auto chunk_codepoints = static_cast<int64_t>(candidate_span_end - chunk_span_start);
+            if (chunk_codepoints > codepoint_budget) {
                 break;
             }
-            ++chunk_sentence_end;
+            ++hard_end;
         }
-        if (chunk_sentence_end == sentence_index) {
-            chunk_sentence_end = sentence_index + 1;
+
+        if (hard_end == word_start) {
+            hard_end = word_start + 1;
         }
-        auto chunk = join_units(
-            text,
-            units,
-            sentences[sentence_index].first,
-            sentences[chunk_sentence_end - 1].second);
+
+        size_t chunk_end = hard_end;
+        if (hard_end < words.size() && hard_end > word_start + 1) {
+            bool at_sentence = false;
+            for (size_t i = hard_end; i > word_start + 1; --i) {
+                if (words[i - 1].sentence_break) {
+                    chunk_end = i;
+                    at_sentence = true;
+                    break;
+                }
+            }
+            // A sentence that ends right at the budget is a whole chunk, not cut back to its last clause break.
+            if (!at_sentence) {
+                for (size_t i = hard_end; i > word_start + 1; --i) {
+                    if (words[i - 1].clause_break) {
+                        chunk_end = i;
+                        break;
+                    }
+                }
+            }
+        }
+
+        const size_t byte_start = words[word_start].byte_start;
+        const size_t byte_end = words[chunk_end - 1].byte_end;
+        auto chunk = engine::io::trim_ascii_whitespace(text.substr(byte_start, byte_end - byte_start));
         if (!chunk.empty()) {
             chunks.push_back(std::move(chunk));
         }
-        sentence_index = chunk_sentence_end;
+        word_start = chunk_end;
     }
     return chunks;
+}
+
+// Tag-aware words: the word_budget words of each text unit, with a tag unit as one word that is never cut. A unit's
+// closing quotes and brackets after its sentence stop stay with the stop, and the unit's last word carries its
+// sentence break.
+std::vector<WordRange> split_tag_aware_word_ranges(const std::vector<Utf8Span> & spans) {
+    std::vector<WordRange> words;
+    for (const auto & unit : split_tag_aware_units(spans)) {
+        if (unit.tag) {
+            words.push_back({unit.span_start, unit.span_end, unit.byte_start, unit.byte_end, false, false, true,
+                unit.inner_start, unit.inner_end});
+            continue;
+        }
+        auto unit_words = split_word_ranges(spans, unit.span_start, unit.span_end);
+        while (unit_words.size() > 1 &&
+               unit_words.back().span_end - unit_words.back().span_start == 1 &&
+               is_sentence_closer(spans[unit_words.back().span_start].text)) {
+            const auto closer = unit_words.back();
+            unit_words.pop_back();
+            unit_words.back().span_end = closer.span_end;
+            unit_words.back().byte_end = closer.byte_end;
+        }
+        if (!unit_words.empty()) {
+            unit_words.back().sentence_break = unit_words.back().sentence_break || unit.sentence_break;
+        }
+        words.insert(words.end(), unit_words.begin(), unit_words.end());
+    }
+    return words;
 }
 
 std::vector<std::string> split_text_chunks_default(
@@ -433,51 +464,7 @@ std::vector<std::string> split_text_chunks_default(
         return {};
     }
 
-    std::vector<std::string> chunks;
-    size_t word_start = 0;
-    while (word_start < words.size()) {
-        size_t hard_end = word_start;
-        while (hard_end < words.size()) {
-            const size_t chunk_span_start = words[word_start].span_start;
-            const size_t candidate_span_end = words[hard_end].span_end;
-            const auto chunk_codepoints = static_cast<int64_t>(candidate_span_end - chunk_span_start);
-            if (chunk_codepoints > codepoint_budget) {
-                break;
-            }
-            ++hard_end;
-        }
-
-        if (hard_end == word_start) {
-            hard_end = word_start + 1;
-        }
-
-        size_t chunk_end = hard_end;
-        if (hard_end < words.size() && hard_end > word_start + 1) {
-            for (size_t i = hard_end; i > word_start + 1; --i) {
-                if (words[i - 1].sentence_break) {
-                    chunk_end = i;
-                    break;
-                }
-            }
-            if (chunk_end == hard_end) {
-                for (size_t i = hard_end; i > word_start + 1; --i) {
-                    if (words[i - 1].clause_break) {
-                        chunk_end = i;
-                        break;
-                    }
-                }
-            }
-        }
-
-        const size_t byte_start = words[word_start].byte_start;
-        const size_t byte_end = words[chunk_end - 1].byte_end;
-        auto chunk = engine::io::trim_ascii_whitespace(trimmed.substr(byte_start, byte_end - byte_start));
-        if (!chunk.empty()) {
-            chunks.push_back(std::move(chunk));
-        }
-        word_start = chunk_end;
-    }
-    return chunks;
+    return pack_word_ranges(trimmed, words, codepoint_budget);
 }
 
 std::vector<std::string> split_text_chunks_tag_aware(
@@ -490,7 +477,39 @@ std::vector<std::string> split_text_chunks_tag_aware(
     if (trimmed.empty()) {
         return {};
     }
-    return split_tag_aware_body(trimmed, codepoint_budget);
+    const auto spans = split_utf8_spans(trimmed, "tag-aware text chunk");
+    if (static_cast<int64_t>(spans.size()) <= codepoint_budget) {
+        return {trimmed};
+    }
+    // word_budget's splitting (words, CJK punctuation, CJK runs cut to the budget), with each tag kept whole.
+    const auto words = fit_cjk_runs(spans, split_tag_aware_word_ranges(spans), codepoint_budget);
+    // A paired tag longer than the budget is chunked on its own: its words by these same rules, within the budget
+    // left after the tags, and each piece wrapped in the tags again. The words around it are packed as usual.
+    std::vector<std::string> chunks;
+    size_t start = 0;
+    for (size_t i = 0; i <= words.size(); ++i) {
+        const bool long_pair = i < words.size() && words[i].inner_end > words[i].inner_start &&
+            static_cast<int64_t>(words[i].span_end - words[i].span_start) > codepoint_budget;
+        if (i < words.size() && !long_pair) {
+            continue;
+        }
+        for (auto & chunk : pack_word_ranges(
+                 trimmed, std::vector<WordRange>(words.begin() + start, words.begin() + i), codepoint_budget)) {
+            chunks.push_back(std::move(chunk));
+        }
+        if (long_pair) {
+            const auto & pair = words[i];
+            const auto open = trimmed.substr(pair.byte_start, pair.inner_start - pair.byte_start);
+            const auto close = trimmed.substr(pair.inner_end, pair.byte_end - pair.inner_end);
+            const auto tags = static_cast<int64_t>(utf8_codepoint_count(open + close, "tag-aware paired tag"));
+            const auto inner = trimmed.substr(pair.inner_start, pair.inner_end - pair.inner_start);
+            for (const auto & piece : split_text_chunks_tag_aware(inner, std::max<int64_t>(1, codepoint_budget - tags))) {
+                chunks.push_back(open + piece + close);
+            }
+        }
+        start = i + 1;
+    }
+    return chunks;
 }
 
 std::vector<std::string> split_text_chunks_japanese(

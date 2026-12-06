@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iomanip>
+#include <optional>
+#include <sstream>
 #include <stdexcept>
 
 namespace engine::models::crisperwhisper {
@@ -171,23 +174,32 @@ private:
             throw std::runtime_error("CrisperWhisper audio exceeds 30 seconds; use audio_chunk_mode=auto");
         }
         hop_ = static_cast<int64_t>((duration - overlap) * 16000);
-        const auto window = static_cast<int64_t>(duration * 16000);
-        chunks_ = audio::plan_audio_chunks(audio_.size(), {window, hop_});
-        // The shared planner emits every hop; continuation stops at the first
-        // window that already covers the input end, as the reference does.
-        const auto last = std::find_if(chunks_.begin(), chunks_.end(), [&](const auto & span) {
-            return span.copy_start_sample + span.valid_samples >= static_cast<int64_t>(audio_.size());
-        });
-        if (last != chunks_.end()) {
-            chunks_.erase(last + 1, chunks_.end());
+        window_ = static_cast<int64_t>(duration * 16000);
+        // auto: each window starts where the previous one's last kept word ends (openai/whisper seek with word
+        // timestamps), so a window that stops early does not drop the rest of its audio. fixed: constant hop.
+        seek_ = chunk_mode == audio::AudioChunkMode::Auto && static_cast<int64_t>(audio_.size()) > window_;
+        if (seek_) {
+            chunks_ = {make_span(0)};
+        } else {
+            chunks_ = audio::plan_audio_chunks(audio_.size(), {window_, hop_});
+            // The shared planner emits every hop; continuation stops at the first
+            // window that already covers the input end, as the reference does.
+            const auto last = std::find_if(chunks_.begin(), chunks_.end(), [&](const auto & span) {
+                return span.copy_start_sample + span.valid_samples >= static_cast<int64_t>(audio_.size());
+            });
+            if (last != chunks_.end()) {
+                chunks_.erase(last + 1, chunks_.end());
+            }
         }
+        single_window_ = !seek_ && chunks_.size() == 1;
         result_.text_output = runtime::Transcript{"", language_};
         started_ = true;
         trace(debug::LogLevel::Info, "crisperwhisper", "language=" + language_ + " mode=" + transcription_mode_ +
-            " windows=" + std::to_string(chunks_.size()) + " max_tokens=" + std::to_string(max_tokens_));
+            " windows=" + (seek_ ? std::string("seek") : std::to_string(chunks_.size())) +
+            " max_tokens=" + std::to_string(max_tokens_));
     }
     void decode_chunk() {
-        const auto & span = chunks_.at(next_chunk_);
+        const auto span = chunks_.at(next_chunk_);
         std::string context;
         for (size_t i = words_.size() > 12 ? words_.size() - 12 : 0; i < words_.size(); ++i) {
             if (!context.empty()) {
@@ -197,20 +209,40 @@ private:
         }
         const std::vector<float> samples(audio_.begin() + span.copy_start_sample,
             audio_.begin() + span.copy_start_sample + span.valid_samples);
+        const bool final_window = span.copy_start_sample + span.valid_samples >= static_cast<int64_t>(audio_.size());
         const auto decoded = runtime_->transcribe(samples,
             assets_->prompt(language_, transcription_mode_, context, transcript_), max_tokens_, language_,
-            chunks_.size() == 1 ? 0.0 : next_chunk_ + 1 == chunks_.size() ? 2.0 : 4.0,
+            single_window_ ? 0.0 : (seek_ ? final_window : next_chunk_ + 1 == chunks_.size()) ? 2.0 : 4.0,
             transcription_mode_ == "verbatimize" ? std::vector<int32_t>{} :
                 assets_->prompt(language_, transcription_mode_ == "verbatim" ? "intended" : "verbatim", context));
         const auto & words = decoded.words;
         size_t keep = words.size();
-        if (next_chunk_ + 1 < chunks_.size()) {
+        std::optional<int64_t> next_start;
+        if (seek_) {
+            const auto speech = speech_frames(decoded.features);
+            CrisperWhisperSeekWindow window;
+            window.start = span.copy_start_sample;
+            window.samples = span.valid_samples;
+            window.input_samples = static_cast<int64_t>(audio_.size());
+            window.window_samples = window_;
+            window.overlap_samples = window_ - hop_;
+            window.reached_eos = decoded.reached_eos;
+            window.words = &words;
+            window.speech = &speech;
+            const auto plan = plan_seek_window(window);
+            keep = plan.keep;
+            next_start = plan.next_start;
+        } else if (next_chunk_ + 1 < chunks_.size()) {
             const auto overlap = std::find_if(words.begin(), words.end(), [&](const auto & word) {
                 return word.start >= static_cast<double>(hop_) / 16000;
             });
             const bool placed = std::any_of(words.begin(), words.end(), [](const auto & word) { return word.start >= 0; });
             const size_t count_drop = words.size() > 2 ? words.size() - 2 : 0;
-            keep = placed ? std::max(count_drop, static_cast<size_t>(overlap - words.begin())) : count_drop;
+            // CrisperWhisper skips the audio its <ctx> prompt already covers, so it may commit up to the last two words.
+            // A plain Whisper checkpoint transcribes the next window from its start: commit only the words before it.
+            const bool plain = !assets_->tokenizer->find_token_id("[verbatim_1]");
+            const auto before_next = static_cast<size_t>(overlap - words.begin());
+            keep = placed ? (plain ? before_next : std::max(count_drop, before_next)) : count_drop;
         }
         for (size_t i = 0; i < keep; ++i) {
             const auto & word = words[i];
@@ -232,13 +264,30 @@ private:
                 result_.word_timestamps.push_back(std::move(timed));
             }
         }
-        if (chunks_.size() == 1) {
+        if (single_window_) {
             result_.text_output->text = io::trim_ascii_whitespace(assets_->decode_text(decoded.tokens));
         }
         trace(debug::LogLevel::Info, "crisperwhisper", "window=" + std::to_string(next_chunk_) +
             " tokens=" + std::to_string(decoded.tokens.size()) + " committed_words=" + std::to_string(keep) +
-            " eos=" + (decoded.reached_eos ? "true" : "false"));
+            " eos=" + (decoded.reached_eos ? "true" : "false") +
+            (seek_ ? " start_sec=" + seconds(span.copy_start_sample) +
+                " next_sec=" + (next_start ? seconds(*next_start) : std::string("end")) : std::string()));
+        if (next_start) {
+            chunks_.push_back(make_span(*next_start));
+        }
         ++next_chunk_;
+    }
+    audio::AudioChunkSpan make_span(int64_t start) const {
+        audio::AudioChunkSpan span;
+        span.index = static_cast<int64_t>(chunks_.size());
+        span.output_start_sample = span.copy_start_sample = start;
+        span.valid_samples = std::min<int64_t>(window_, static_cast<int64_t>(audio_.size()) - start);
+        return span;
+    }
+    static std::string seconds(int64_t samples) {
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(2) << static_cast<double>(samples) / 16000;
+        return out.str();
     }
     std::shared_ptr<const CrisperWhisperAssets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
@@ -247,7 +296,8 @@ private:
     runtime::RunMode mode_;
     runtime::VoiceTaskKind task_;
     std::string language_, transcription_mode_, transcript_;
-    int64_t max_tokens_ = 256, hop_ = 416000;
+    int64_t max_tokens_ = 256, hop_ = 416000, window_ = 480000;
+    bool seek_ = false, single_window_ = false;
     int sample_rate_ = 16000;
     std::vector<float> audio_;
     std::vector<audio::AudioChunkSpan> chunks_;

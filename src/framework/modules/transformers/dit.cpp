@@ -469,8 +469,13 @@ TensorValue DitModule::build(core::ModuleBuildContext & ctx, const DitForwardInp
     }
     input = core::ensure_backend_addressable_layout(ctx, input);
     if (weights.preprocess.weight.valid()) input = AddModule().build(ctx, project(ctx, input, weights.preprocess, c, true), input);
-    auto x = weights.input_embedding.empty() ? project(ctx, input, weights.input, c, true)
-        : mlp(ctx, input, weights.input_embedding, c, true);
+    auto x = input;
+    if (c.input_embedding == DitInputEmbedding::None) {
+        core::validate_last_dim(input, c.hidden_size, "DiT hidden input");
+    } else {
+        x = weights.input_embedding.empty() ? project(ctx, input, weights.input, c, true)
+            : mlp(ctx, input, weights.input_embedding, c, true);
+    }
     if (c.additive_frame_conditioning)
         for (const auto & condition : in.frame_conditions)
             x = AddModule().build(ctx, x, mlp(ctx, condition, weights.frame_embedding, c, true));
