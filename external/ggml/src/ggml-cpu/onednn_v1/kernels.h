@@ -10,6 +10,9 @@ namespace ggml_onednn_v1 {
 // Per-plan storage. No tensor values are cached across executions.
 struct kernel {
     ggml_op op;
+    const ggml_tensor * bias_input = nullptr;
+    const ggml_tensor * bias = nullptr;
+    std::vector<float> * bias_snapshot = nullptr;
     const ggml_tensor * affine_input = nullptr;
     const ggml_tensor * affine_scale = nullptr;
     const ggml_tensor * affine_bias = nullptr;

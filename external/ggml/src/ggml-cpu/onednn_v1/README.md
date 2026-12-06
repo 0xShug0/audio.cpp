@@ -72,6 +72,10 @@ Hadamard-hinted products retain their native implementation.
 - Eligible LayerNorm/multiply/add sequences share one execution, preserving the
   existing separate multiply and add arithmetic. Requested intermediate outputs
   prevent fusion; aliased scale/bias values are preserved before writing output.
+- Eligible bias-add followed by SiLU runs on cache-sized spans using
+  the existing GGML vector routines, preserving the separate arithmetic. Reshape
+  chains are supported; requested intermediates and additional consumers prevent
+  fusion. Aliased bias values use one plan-owned snapshot buffer.
 - Eligible primitive Snake sequences share one cache-blocked execution using
   existing GGML vector functions. Division and inverse multiplication remain
   distinct, and sine is unchanged. Broadcast parameters, in-place output and

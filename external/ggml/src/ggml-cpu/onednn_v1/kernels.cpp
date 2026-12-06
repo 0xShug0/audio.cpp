@@ -935,9 +935,36 @@ static void snake(ggml_tensor * dst, kernel & state, int ith, int nth) {
     }
 }
 
+// Preserve the existing bias-add and activation arithmetic, but execute both
+// on cache-sized spans without materializing an extra full-sized activation.
+static void bias_unary(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const auto * x = state.bias_input;
+    const int64_t width = x->ne[0];
+    const auto * bias = static_cast<const float *>(state.bias->data);
+    auto * output = static_cast<float *>(dst->data);
+    const auto begin = reinterpret_cast<uintptr_t>(dst->data), end = begin + ggml_nbytes(dst);
+    const auto address = reinterpret_cast<uintptr_t>(bias);
+    if (begin < address + ggml_nbytes(state.bias) && address < end) {
+        for (int64_t i = width * ith / nth; i < width * (ith + 1) / nth; ++i)
+            (*state.bias_snapshot)[i] = bias[i];
+        ggml_barrier(state.pool);
+        bias = state.bias_snapshot->data();
+    }
+    const auto * input = static_cast<const float *>(x->data);
+    const int64_t blocks = (width + 1023) / 1024, jobs = ggml_nrows(x) * blocks;
+    alignas(64) float values[1024];
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
+        const int64_t row = job / blocks, offset = job % blocks * 1024;
+        const int count = static_cast<int>(std::min<int64_t>(1024, width - offset));
+        ggml_vec_add_f32(count, values, input + row * width + offset, bias + offset);
+        ggml_vec_silu_f32(count, output + row * width + offset, values);
+    }
+}
+
 void compute(ggml_tensor * dst, int ith, int nth, void * data) {
     auto & state = *static_cast<kernel *>(data);
     if (ith == 0) state.executions->fetch_add(1, std::memory_order_relaxed);
+    if (state.bias_input) { bias_unary(dst, state, ith, nth); return; }
     if (state.op == GGML_OP_SNAKE_1D) { snake(dst, state, ith, nth); return; }
     if (state.op == GGML_OP_CONCAT) { concat(dst, state, ith, nth); return; }
     if (state.op == GGML_OP_CONT || state.op == GGML_OP_DUP || state.op == GGML_OP_CPY) {

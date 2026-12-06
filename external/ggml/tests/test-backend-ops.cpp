@@ -3351,6 +3351,29 @@ struct test_norm : public test_case {
     }
 };
 
+// GGML_OP_ADD + GGML_OP_UNARY (SiLU)
+struct test_bias_unary : public test_case {
+    const std::array<int64_t, 4> ne;
+    const int reshapes, protect;
+    test_bias_unary(std::array<int64_t, 4> ne, int reshapes = 0, int protect = 0)
+        : ne(ne), reshapes(reshapes), protect(protect) {}
+    std::string op_desc(ggml_tensor *) override { return "BIAS_UNARY"; }
+    std::string vars() override { return VARS_TO_STR3(ne, reshapes, protect); }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 0; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * x = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data());
+        auto * bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0]);
+        ggml_set_param(x); ggml_set_param(bias);
+        auto * sum = protect == 3 ? ggml_add_inplace(ctx, x, bias) : ggml_add(ctx, x, bias);
+        if (protect == 1) ggml_set_output(sum);
+        auto * input = sum;
+        for (int i = 0; i < reshapes; ++i) input = ggml_reshape_4d(ctx, input, ne[0], ne[1], ne[2], ne[3]);
+        auto * out = ggml_silu(ctx, input);
+        return protect == 2 ? ggml_add(ctx, out, sum) : out;
+    }
+};
+
 // GGML_OP_NORM + GGML_OP_MUL + GGML_OP_ADD
 struct test_norm_mul_add : public test_case {
     const ggml_type type;
@@ -10221,6 +10244,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool ba
         dims{129, 33, 2, 2}, dims{3, 3, 2, 64}, 2, 1, 3, 1, 3, 2, true));
     cases.emplace_back(new test_onednn_probe<test_im2col>(avx512_isa, GGML_TYPE_F16, GGML_TYPE_F16, GGML_TYPE_F16,
         dims{129, 17, 2, 1}, dims{5, 17, 32, 1}, 2, 0, 3, 0, 3, 0, false));
+    // Bias/activation chains, including real encoder widths and protected intermediates.
+    cases.emplace_back(new test_onednn_probe<test_bias_unary>(true, dims{3072, 352, 1, 1}, 1));
+    cases.emplace_back(new test_onednn_probe<test_bias_unary>(true, dims{259, 17, 2, 2}, 3));
+    for (int protect : {1, 2, 3})
+        cases.emplace_back(new test_onednn_probe<test_bias_unary>(false, dims{259, 17, 1, 1}, 1, protect));
     cases.emplace_back(new test_onednn_probe<test_norm_mul_add>(true, GGML_TYPE_F32, dims{1024, 1, 1, 1}));
     cases.emplace_back(new test_onednn_probe<test_norm_mul_add>(true, GGML_TYPE_F32, dims{1280, 1, 1, 1}, 1e-5f, true));
     cases.emplace_back(new test_onednn_probe<test_norm_mul_add>(true, GGML_TYPE_F32, dims{8192, 1, 1, 1}));
@@ -10257,7 +10285,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_onednn_v1(bool ba
     return cases;
 }
 
-static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML_TYPE_F32) {
+static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML_TYPE_F32, bool bias_activation = false) {
     // Real pointwise dimensions, independent scalar reference. Five executions
     // cover repeat, changed input, changed/rebound weights, and return to A.
     constexpr int64_t k = 128, m = 132;
@@ -10266,6 +10294,11 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML
     auto * a = ggml_new_tensor_2d(ctx.get(), type, k, m);
     auto * b = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, n);
     auto * out = ggml_mul_mat(ctx.get(), a, b);
+    ggml_tensor * bias = nullptr;
+    if (bias_activation) {
+        bias = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, m);
+        out = ggml_silu(ctx.get(), ggml_add(ctx.get(), out, bias));
+    }
     auto * small = ggml_mul_mat(ctx.get(), a, ggml_view_2d(ctx.get(), b, k, 1, b->nb[1], 0));
     auto * graph = ggml_new_graph(ctx.get()); ggml_build_forward_expand(graph, out);
     auto * small_graph = ggml_new_graph(ctx.get()); ggml_build_forward_expand(small_graph, small);
@@ -10278,11 +10311,20 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML
     std::vector<uint8_t> aq(ggml_row_size(type, k) * m);
     std::vector<uint8_t> bq(ggml_row_size(GGML_TYPE_Q8_0, k) * n);
     std::vector<float> reference_b(k * n);
+    std::vector<float> bias_values(bias_activation ? m : 0);
+    auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+    auto executions = reinterpret_cast<uint64_t (*)(ggml_backend_t, ggml_op)>(
+        ggml_backend_reg_get_proc_address(reg, "ggml_backend_onednn_executions"));
+    const uint64_t before = executions ? executions(backend, GGML_OP_UNARY) : 0;
     bool ok = true;
     for (int step = 0; ok && step < 5; ++step) {
         for (size_t i = 0; i < av.size(); ++i) av[i] = 0.1f * std::sin(float(i + (step == 3 ? 73 : 0)));
         for (size_t i = 0; i < bv.size(); ++i) bv[i] = 0.1f * std::cos(float(i + (step == 2 ? 29 : 0)));
         reference_b = bv;
+        if (bias_activation) {
+            for (int64_t row = 0; row < m; ++row) bias_values[row] = 0.03f * std::sin(float(row + (step == 2 ? 17 : 0)));
+            ggml_backend_tensor_set(bias, bias_values.data(), 0, bias_values.size() * sizeof(float));
+        }
         if (type == GGML_TYPE_Q8_0) {
             ggml_quantize_chunk(type, av.data(), aq.data(), 0, m, k, nullptr);
             ggml_get_type_traits(type)->to_float(aq.data(), av.data(), k * m);
@@ -10306,14 +10348,20 @@ static bool test_onednn_plan_reuse(ggml_backend_t backend, ggml_type type = GGML
             for (int64_t row = 0; ok && row < m; ++row) {
                 double sum = 0;
                 for (int64_t p = 0; p < k; ++p) sum += double(av[row * k + p]) * reference_b[col * k + p];
+                if (bias_activation) {
+                    const float z = static_cast<float>(sum) + bias_values[row];
+                    sum = z / (1.0 + std::exp(-double(z)));
+                }
                 ok = std::isfinite(values[col * m + row]) && std::abs(values[col * m + row] - sum) < 1e-6;
             }
         if (step == 0) initial = values;
         if (step == 1 || step == 4) ok = ok && initial == values;
     }
+    if (bias_activation && strcmp(ggml_backend_get_impl(backend), "onednn_v1") == 0)
+        ok = ok && executions && executions(backend, GGML_OP_UNARY) - before == 5;
     a->data = original_a;
     ggml_backend_graph_plan_free(backend, plan);
-    printf("onednn_v1.plan_reuse.%s=%s (repeat/input/weight-rebind/shape/return)\n", ggml_type_name(type), ok ? "OK" : "FAIL");
+    printf("onednn_v1.plan_reuse.%s%s=%s (repeat/input/weight-rebind/shape/return)\n", ggml_type_name(type), bias_activation ? ".bias_unary" : "", ok ? "OK" : "FAIL");
     return ok;
 }
 
@@ -10414,7 +10462,7 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
 
         ggml_backend_free(backend_cpu);
 
-        return n_ok == tests_run && (!onednn_v1_suite || (test_onednn_plan_reuse(backend) && test_onednn_plan_reuse(backend, GGML_TYPE_Q8_0)));
+        return n_ok == tests_run && (!onednn_v1_suite || (test_onednn_plan_reuse(backend) && test_onednn_plan_reuse(backend, GGML_TYPE_Q8_0) && test_onednn_plan_reuse(backend, GGML_TYPE_F32, true)));
     }
 
     if (mode == MODE_GRAD) {

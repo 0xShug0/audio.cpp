@@ -25,7 +25,7 @@ struct ggml_cpu_onednn_plan {
     ggml_cplan cplan{};
     std::vector<uint8_t> work;
     std::vector<ggml_bf16_t> bf16_inputs;
-    std::vector<float> rounded_inputs;
+    std::vector<float> rounded_inputs, bias_snapshot;
     std::vector<uint8_t> quantized_inputs, quantized_weights;
     std::vector<float> quantized_scales;
     std::shared_ptr<ggml_threadpool> owned_pool;
@@ -96,12 +96,43 @@ ggml_cpu_onednn_plan * ggml_cpu_onednn_plan_create(ggml_cpu_onednn * impl, const
             plan->nodes.push_back(lowered.at(node));
             continue;
         }
+        const ggml_tensor * bias_input = nullptr, * bias = nullptr;
         const ggml_tensor * affine_norm = nullptr, * affine_scale = nullptr, * affine_bias = nullptr;
         const ggml_tensor * snake_input = nullptr, * snake_alpha = nullptr, * snake_scale = nullptr;
         ggml_op snake_scale_op = GGML_OP_DIV;
         int fused_nodes[5] = {i}, fused_count = 0;
         int affine_nodes[3] = {i, i + 1, i + 2};
         const ggml_op affine_ops[3] = {GGML_OP_NORM, GGML_OP_MUL, GGML_OP_ADD};
+        if (!use_ref && node->op == GGML_OP_ADD) {
+            int count = 1, next = i + 1;
+            const ggml_tensor * previous = node;
+            ggml_op ops[5] = {GGML_OP_ADD};
+            while (next < graph->n_nodes && count < 4 && graph->nodes[next]->op == GGML_OP_RESHAPE &&
+                   graph->nodes[next]->src[0] == previous) {
+                fused_nodes[count] = next;
+                ops[count++] = GGML_OP_RESHAPE;
+                previous = graph->nodes[next++];
+            }
+            if (next < graph->n_nodes && graph->nodes[next]->op == GGML_OP_UNARY &&
+                graph->nodes[next]->src[0] == previous) {
+                const auto * activation = graph->nodes[next];
+                const auto unary = ggml_get_unary_op(activation);
+                const auto * x = node->src[0];
+                const auto * b = node->src[1];
+                fused_nodes[count] = next;
+                ops[count++] = GGML_OP_UNARY;
+                const int outputs[] = {next};
+                bool valid = unary == GGML_UNARY_OP_SILU;
+                for (const auto * t : {x, b, activation})
+                    valid = valid && t && t->type == GGML_TYPE_F32 && t->data && !t->extra &&
+                        ggml_is_contiguous(t) && (!t->buffer || ggml_backend_buffer_is_host(t->buffer));
+                if (valid && ggml_nelements(b) == x->ne[0] && b->ne[0] == x->ne[0] &&
+                    ggml_nelements(activation) == ggml_nelements(x) &&
+                    ggml_can_fuse_subgraph_ext(graph, fused_nodes, count, ops, outputs, 1)) {
+                    bias_input = x; bias = b; fused_count = count;
+                }
+            }
+        }
         if (node->op == GGML_OP_NORM) for (int j = 1; j < 3; ++j) {
             affine_nodes[j] = affine_nodes[j - 1] + 1;
             while (affine_nodes[j] < graph->n_nodes && ggml_op_is_empty(graph->nodes[affine_nodes[j]]->op))
@@ -193,7 +224,7 @@ ggml_cpu_onednn_plan * ggml_cpu_onednn_plan_create(ggml_cpu_onednn * impl, const
             native_fusion = node->src[0]->type == GGML_TYPE_F32 && mul->type == GGML_TYPE_F32 &&
                 weight->type == GGML_TYPE_F32 && weight->ne[0] == node->ne[0] && weight->nb[0] == sizeof(float);
         }
-        if (!use_ref && !native_fusion && (affine_norm || snake_input || ggml_onednn_v1::supports(node, impl->avx512))) {
+        if (!use_ref && !native_fusion && (affine_norm || snake_input || bias_input || ggml_onednn_v1::supports(node, impl->avx512))) {
             plan->original_tensors.push_back(node);
             auto copy = std::make_unique<ggml_tensor>(*node);
             lowered.emplace(node, copy.get());
@@ -201,6 +232,12 @@ ggml_cpu_onednn_plan * ggml_cpu_onednn_plan_create(ggml_cpu_onednn * impl, const
             plan->tensors.push_back(std::move(copy));
             auto k = std::make_unique<ggml_onednn_v1::kernel>();
             k->op = affine_norm ? GGML_OP_NORM : snake_input ? GGML_OP_SNAKE_1D : node->op;
+            k->bias_input = bias_input;
+            k->bias = bias;
+            if (bias_input) {
+                k->bias_snapshot = &plan->bias_snapshot;
+                plan->bias_snapshot.resize(std::max(plan->bias_snapshot.size(), static_cast<size_t>(ggml_nelements(bias))));
+            }
             k->affine_input = affine_norm ? affine_norm->src[0] : nullptr;
             k->affine_scale = affine_scale;
             k->affine_bias = affine_bias;
