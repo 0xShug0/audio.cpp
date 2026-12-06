@@ -402,6 +402,11 @@ FishAudioSession::FishAudioSession(
     if (const auto value = runtime::find_option(options.options, {"fish_audio.codec_encoder_bf16_compute"})) {
         codec_options.encoder_bf16_compute = runtime::parse_bool_option(*value, "fish_audio.codec_encoder_bf16_compute");
     }
+    // The fused snake kernel is validated on CUDA; other backends keep the division-based snake.
+    codec_options.fused_snake = options.backend.type == core::BackendType::Cuda;
+    if (const auto value = runtime::find_option(options.options, {"fish_audio.codec_fused_snake"})) {
+        codec_options.fused_snake = runtime::parse_bool_option(*value, "fish_audio.codec_fused_snake");
+    }
     core::ExecutionContext codec_execution(options.backend);
     auto codec_component = engine::codecs::FishDacCodecComponent::load_from_tensor_source(
         assets_->codec_weights,

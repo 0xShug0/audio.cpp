@@ -339,6 +339,12 @@
         "default": true
       },
       {
+        "name": "codec_fused_snake",
+        "type": "bool",
+        "description": "Load the codec decoder's snakes with 1/alpha, so CUDA fuses each snake into one kernel; the audio differs from the division by rounding only. Default true on CUDA, false on other backends.",
+        "required": false
+      },
+      {
         "name": "codec_encoder_chunk_samples",
         "type": "int",
         "description": "Reference-encoder convolution chunk size in samples at the codec sample rate. Use 0 for full encoding or a positive multiple of 512; default 0.",

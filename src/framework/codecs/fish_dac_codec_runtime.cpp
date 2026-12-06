@@ -1000,10 +1000,10 @@ core::TensorValue build_encode_quantizer(
     return x;
 }
 
-// With `bf16` (the encoder) or `inverse` (the decoder), the snake is loaded with 1/alpha beside alpha, both in the
-// [1, C, 1] layout Snake1d reads directly. Its graph is then the mul -> sin -> sqr -> mul -> add chain that the CUDA
-// backend fuses into one kernel, instead of the five-kernel chain that divides by alpha. Multiplying by 1/alpha differs
-// from that divide by about 1 ulp of the activation.
+// With `bf16` (the encoder) or `inverse` (the decoder with FishDacCodecRuntimeOptions::fused_snake), the snake is
+// loaded with 1/alpha beside alpha, both in the [1, C, 1] layout Snake1d reads directly. Its graph is then the
+// mul -> sin -> sqr -> mul -> add chain that the CUDA backend fuses into one kernel, instead of the five-kernel chain
+// that divides by alpha. Multiplying by 1/alpha differs from that divide by about 1 ulp of the activation.
 modules::Snake1dWeights load_snake(core::BackendWeightStore & store, const assets::TensorSource & source, const std::string & name, int64_t channels, bool bf16 = false, bool inverse = false) {
     if (!bf16 && !inverse) {
         return {store.make_f32(
@@ -1145,7 +1145,8 @@ std::shared_ptr<FishCodecWeights> load_weights(
     assets::TensorStorageType matmul_storage_type,
     assets::TensorStorageType conv_storage_type,
     bool encoder_bf16_compute,
-    bool decoder_prepack_weights) {
+    bool decoder_prepack_weights,
+    bool fused_snake) {
     auto weights = std::make_shared<FishCodecWeights>();
     const bool prepack = decoder_prepack_weights &&
         (core::uses_ggml_cuda_or_hip_backend(backend_type) ||
@@ -1251,7 +1252,7 @@ std::shared_ptr<FishCodecWeights> load_weights(
     for (int64_t block_index = 0; block_index < 4; ++block_index) {
         const std::string prefix = decoder + ".model." + std::to_string(block_index + 1) + ".block";
         DecoderBlockWeights block;
-        block.snake = load_snake(store, source, prefix + ".0", decoder_channels, false, true);
+        block.snake = load_snake(store, source, prefix + ".0", decoder_channels, false, fused_snake);
         block.conv = binding::conv_transpose1d_from_named_source(
             store,
             source,
@@ -1259,12 +1260,12 @@ std::shared_ptr<FishCodecWeights> load_weights(
             prefix + ".1.conv.bias",
             conv_storage_type, prepack);
         decoder_channels /= 2;
-        block.residual1 = load_residual_unit(store, source, prefix + ".2", conv_storage_type, decoder_channels, false, true);
-        block.residual3 = load_residual_unit(store, source, prefix + ".3", conv_storage_type, decoder_channels, false, true);
-        block.residual9 = load_residual_unit(store, source, prefix + ".4", conv_storage_type, decoder_channels, false, true);
+        block.residual1 = load_residual_unit(store, source, prefix + ".2", conv_storage_type, decoder_channels, false, fused_snake);
+        block.residual3 = load_residual_unit(store, source, prefix + ".3", conv_storage_type, decoder_channels, false, fused_snake);
+        block.residual9 = load_residual_unit(store, source, prefix + ".4", conv_storage_type, decoder_channels, false, fused_snake);
         weights->decoder_blocks.push_back(std::move(block));
     }
-    weights->decoder_final_snake = load_snake(store, source, decoder + ".model.5", 96, false, true);
+    weights->decoder_final_snake = load_snake(store, source, decoder + ".model.5", 96, false, fused_snake);
     weights->decoder_final = binding::conv1d_from_named_source(
         store,
         source,
@@ -2132,7 +2133,8 @@ std::shared_ptr<const FishDacCodecComponent> FishDacCodecComponent::load_from_te
         options.matmul_weight_storage_type,
         options.conv_weight_storage_type,
         options.encoder_bf16_compute,
-        options.decoder_prepack_weights);
+        options.decoder_prepack_weights,
+        options.fused_snake);
     return std::shared_ptr<const FishDacCodecComponent>(new FishDacCodecComponent(std::move(impl)));
 }
 

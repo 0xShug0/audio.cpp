@@ -131,6 +131,7 @@ request. The model must be configured with `mode=offline`.
 | `fish_audio.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | AR matmul weight storage type. |
 | `fish_audio.codec_weight_type` | `native`, `f32`, `f16`, `q8_0` | `native` | Codec conv/matmul weight storage type. |
 | `fish_audio.codec_encoder_bf16_compute` | bool | `false` | Use BF16 reference-encoder arithmetic on CUDA with F16/BF16 codec weights. Does not change codec decoding. |
+| `fish_audio.codec_fused_snake` | bool | `true` on CUDA, `false` elsewhere | Load the codec decoder's snakes with 1/alpha, so the CUDA backend fuses each snake (mul, sin, sqr, mul, add) into one kernel. Multiplying by 1/alpha differs from dividing by alpha by rounding only. Codes are unchanged. |
 | `fish_audio.ar_graph_arena_mb` | integer MiB >= 1 | `512` | AR graph arena size. |
 | `fish_audio.ar_weight_context_mb` | integer MiB >= 1 | `32` | AR weight context size. |
 | `fish_audio.codec_graph_arena_mb` | integer MiB >= 1 | `512` | Codec graph arena size. |
