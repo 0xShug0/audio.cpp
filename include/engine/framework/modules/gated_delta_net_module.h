@@ -7,6 +7,7 @@ namespace engine::modules {
 
 // L2 clamps the norm; SumSquares adds epsilon inside the square root.
 enum class GatedDeltaNetQkNorm { L2, SumSquares };
+enum class GatedDeltaNetValueHeadOrder { Grouped, Tiled };
 
 struct GatedDeltaNetConfig {
     int64_t hidden_size = 0;
@@ -21,6 +22,7 @@ struct GatedDeltaNetConfig {
     GatedDeltaNetQkNorm qk_norm = GatedDeltaNetQkNorm::L2;
     float qk_epsilon = 1e-6F;
     ggml_prec projection_precision = GGML_PREC_DEFAULT;
+    GatedDeltaNetValueHeadOrder value_head_order = GatedDeltaNetValueHeadOrder::Grouped;
 };
 
 struct GatedDeltaNetWeights {

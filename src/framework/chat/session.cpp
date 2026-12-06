@@ -1,4 +1,5 @@
 #include "engine/framework/chat/session.h"
+#include "pcm_duplex.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/errors.h"
@@ -134,7 +135,12 @@ Duplex::Duplex(DuplexSource source) : impl_(std::make_unique<Impl>()) {
 }
 Duplex::~Duplex() = default;
 
-void Duplex::begin(const std::optional<runtime::AudioBuffer> & complete_input) {
+Duplex::Duplex(PcmDuplexSource source) : pcm_(std::make_unique<PcmDuplex>(std::move(source))) {}
+
+bool Duplex::is_pcm() const noexcept { return static_cast<bool>(pcm_); }
+
+runtime::StreamEvent Duplex::begin(const std::optional<runtime::AudioBuffer> & complete_input) {
+    if (pcm_) return pcm_->begin();
     auto & m = *impl_;
     if (m.used) throw std::logic_error("Duplex execution has already been used; start a new conversation execution");
     m.used = true;
@@ -145,9 +151,11 @@ void Duplex::begin(const std::optional<runtime::AudioBuffer> & complete_input) {
         m.encoding = Impl::Encoding::Complete;
     }
     m.started = true;
+    return {};
 }
 
 runtime::StreamEvent Duplex::push(const runtime::AudioChunk & chunk) {
+    if (pcm_) return pcm_->push(chunk);
     auto & m = *impl_;
     if (!m.started || m.input_closed) throw std::logic_error("Duplex chat input is not open");
     if (chunk.sample_rate <= 0 || chunk.channels <= 0 || chunk.samples.size() % static_cast<size_t>(chunk.channels) != 0) {
@@ -175,6 +183,7 @@ runtime::StreamEvent Duplex::push(const runtime::AudioChunk & chunk) {
 }
 
 runtime::StreamEvent Duplex::end_input() {
+    if (pcm_) return pcm_->end_input();
     auto & m = *impl_;
     if (!m.started || m.source_frames == 0) throw runtime::InvalidRequestError("Duplex chat requires audio before completion");
     if (m.input_closed) return {};
@@ -189,6 +198,7 @@ runtime::StreamEvent Duplex::end_input() {
 }
 
 runtime::TaskResult Duplex::finalize() {
+    if (pcm_) return pcm_->finalize();
     (void)end_input();
     auto & m = *impl_;
     runtime::TaskResult result;
@@ -198,6 +208,7 @@ runtime::TaskResult Duplex::finalize() {
 }
 
 runtime::TaskResult Duplex::interrupt() {
+    if (pcm_) return pcm_->interrupt();
     auto & m = *impl_;
     if (!m.started) throw std::logic_error("Duplex chat has not been started");
     runtime::TaskResult result;
@@ -206,7 +217,8 @@ runtime::TaskResult Duplex::interrupt() {
     return result;
 }
 
-void Duplex::interrupt_output(int64_t played_frames) {
+void Duplex::interrupt_output(int64_t played_frames, std::optional<size_t> published_text_bytes) {
+    if (pcm_) return pcm_->interrupt_output(played_frames, published_text_bytes);
     auto & m = *impl_;
     if (!m.started || m.input_closed) throw std::logic_error("Duplex chat input is not open");
     if (played_frames < 0 || played_frames > m.emitted_samples / m.output.channels) {
@@ -220,12 +232,14 @@ void Duplex::interrupt_output(int64_t played_frames) {
 }
 
 void Duplex::resume_output() {
+    if (pcm_) return pcm_->resume_output();
     auto & m = *impl_;
     if (!m.started || m.input_closed) throw std::logic_error("Duplex chat input is not open");
     m.output_suspended = false;
 }
 
 runtime::TaskResult Duplex::run(const runtime::AudioBuffer & input) {
+    if (pcm_) return pcm_->run(input);
     auto & m = *impl_;
     if (m.used) throw std::logic_error("Duplex execution has already been used; start a new conversation execution");
     m.used = true;
@@ -257,6 +271,7 @@ struct Session::Impl {
         size_t imported_turns = 0;
         std::unique_ptr<std::deque<runtime::StreamEvent>> ready;
         size_t published_samples = 0;
+        size_t published_text_bytes = 0;
         int output_channels = 1;
         int64_t received_frames = 0;
     };
@@ -364,7 +379,10 @@ void Session::begin_user(const runtime::TaskRequest & request, bool streaming, H
     if (next->turn.duplex) {
         next->duplex = next->turn.duplex();
         next->ready = std::make_unique<std::deque<runtime::StreamEvent>>();
-        if (streaming) next->duplex->begin(request.audio_input);
+        if (streaming) {
+            auto initial = next->duplex->begin(request.audio_input);
+            if (initial.audio_output || initial.partial_text) next->ready->push_back(std::move(initial));
+        }
     }
     impl_->limited = false;
     impl_->active = std::move(next);
@@ -388,7 +406,7 @@ void Session::push_audio(const runtime::AudioChunk & chunk) {
     if (a.duplex) {
         auto event = a.duplex->push(chunk);
         if (a.retain_history) a.input.samples.insert(a.input.samples.end(), chunk.samples.begin(), chunk.samples.end());
-        if (event.audio_output || event.partial_text) a.ready->push_back(std::move(event));
+        if (event.audio_output || event.partial_text || event.is_final) a.ready->push_back(std::move(event));
     } else {
         a.input.samples.insert(a.input.samples.end(), chunk.samples.begin(), chunk.samples.end());
     }
@@ -403,7 +421,7 @@ void Session::end_input() {
     auto & active = impl_->require_active();
     if (active.duplex) {
         auto event = active.duplex->end_input();
-        if (event.audio_output || event.partial_text) active.ready->push_back(std::move(event));
+        if (event.audio_output || event.partial_text || event.is_final) active.ready->push_back(std::move(event));
     } else {
         end_turn();
     }
@@ -419,6 +437,7 @@ std::optional<runtime::StreamEvent> Session::poll() {
             active.output_channels = event.audio_output->channels;
             active.published_samples += event.audio_output->samples.size();
         }
+        if (event.partial_text) active.published_text_bytes += event.partial_text->text.size();
         return event;
     }
     if (!active.reply) return std::nullopt;
@@ -481,6 +500,9 @@ void Session::interrupt() {
         auto & a = *impl_->active;
         auto prefix = a.duplex->interrupt();
         if (prefix.audio_output) prefix.audio_output->samples.resize(a.published_samples);
+        if (prefix.text_output && a.published_text_bytes < prefix.text_output->text.size()) {
+            prefix.text_output->text.resize(a.published_text_bytes);
+        }
         a.user.audio_input = std::move(a.input);
         impl_->commit_exchange({std::move(a.user), std::move(prefix), false, {}});
         impl_->active.reset();
@@ -496,7 +518,7 @@ void Session::interrupt_output(int64_t played_frames) {
     if (played_frames < 0 || played_frames > static_cast<int64_t>(a.published_samples / static_cast<size_t>(a.output_channels))) {
         throw runtime::InvalidRequestError("Played audio exceeds published chat output");
     }
-    a.duplex->interrupt_output(played_frames);
+    a.duplex->interrupt_output(played_frames, a.published_text_bytes);
     a.ready->clear();
     a.published_samples = static_cast<size_t>(played_frames) * static_cast<size_t>(a.output_channels);
 }
@@ -537,15 +559,25 @@ bool Session::reply_limited() const {
     const auto & a = impl_->active;
     return a && a->reply ? a->reply->done() && !a->reply->reached_eos() : impl_->limited;
 }
+bool Session::is_pcm_duplex() const noexcept {
+    return impl_->active && impl_->active->duplex && impl_->active->duplex->is_pcm();
+}
 void TaskSession::start_stream(const runtime::TaskRequest & request) {
     if (run_mode() != runtime::RunMode::Streaming) throw runtime::InvalidRequestError("Chat streaming requires a streaming session");
     reset();
     stream_start_ = std::chrono::steady_clock::now();
     chat_->begin(request, HistoryMode::Request);
+    if (event_sink_ && chat_->is_pcm_duplex()) {
+        if (const auto event = chat_->poll()) event_sink_(*event);
+    }
 }
 std::optional<runtime::StreamEvent> TaskSession::next_stream_event() { chat_->end_turn(); return chat_->poll(); }
-void TaskSession::set_stream_event_sink(runtime::StreamEventCallback) {} // The task driver forwards returned events.
+void TaskSession::set_stream_event_sink(runtime::StreamEventCallback sink) { event_sink_ = std::move(sink); }
 runtime::TaskResult TaskSession::finish_stream() {
+    if (event_sink_ && chat_->is_pcm_duplex()) {
+        chat_->end_input();
+        while (const auto event = chat_->poll()) event_sink_(*event);
+    }
     auto result = chat_->finalize();
     debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(stream_start_));
     return result;
@@ -554,7 +586,23 @@ void TaskSession::reset() { chat_->cancel(); }
 runtime::StreamEvent TaskSession::process_audio_chunk(const runtime::AudioChunk & chunk) {
     chat_->push_audio(chunk);
     auto event = chat_->poll();
-    return event ? std::move(*event) : runtime::StreamEvent{};
+    if (!event) return {};
+    if (chat_->is_pcm_duplex()) {
+        // A pull-only caller may send input before polling frame zero.
+        // Return the queued output in order alongside this chunk's output.
+        while (auto next = chat_->poll()) {
+            if (next->audio_output) {
+                if (event->audio_output) runtime::append_audio_buffer(*event->audio_output, *next->audio_output);
+                else event->audio_output = std::move(next->audio_output);
+            }
+            if (next->partial_text) {
+                if (event->partial_text) event->partial_text->text += next->partial_text->text;
+                else event->partial_text = std::move(next->partial_text);
+            }
+            event->is_final = event->is_final || next->is_final;
+        }
+    }
+    return std::move(*event);
 }
 runtime::TaskResult TaskSession::finalize() { return policy_.output == runtime::StreamingOutputKind::FinalResult ? finish_stream() : runtime::TaskResult{}; }
 

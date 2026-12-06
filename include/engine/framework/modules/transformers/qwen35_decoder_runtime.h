@@ -2,10 +2,12 @@
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/execution_context.h"
+#include "engine/framework/modules/gated_delta_net_module.h"
 #include "engine/framework/modules/norm_modules.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,6 +41,11 @@ struct Qwen35DecoderConfig {
     bool lazy_decode_cache = false;
     RMSNormLowering rms_norm_lowering = RMSNormLowering::Default;
     ggml_prec projection_precision = GGML_PREC_DEFAULT;
+    GatedDeltaNetQkNorm linear_qk_norm = GatedDeltaNetQkNorm::L2;
+    GatedDeltaNetValueHeadOrder linear_value_head_order = GatedDeltaNetValueHeadOrder::Grouped;
+    // Optional layer-specific feed-forward graph, e.g. resident routed experts.
+    // The input has already passed the decoder's post-attention norm.
+    std::function<core::TensorValue(core::ModuleBuildContext &, size_t, const core::TensorValue &)> feed_forward_override;
 };
 
 struct Qwen35DecoderForwardResult {
@@ -77,6 +84,9 @@ public:
     };
 
     std::unique_ptr<DecodeSession> create_decode_session(int64_t cache_steps);
+    // Owns separate attention and recurrent state. The execution context must
+    // outlive the session. Calls on one execution context are serialized.
+    std::unique_ptr<DecodeSession> create_independent_decode_session(int64_t cache_steps);
 
 private:
     class Impl;
