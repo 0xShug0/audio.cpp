@@ -794,6 +794,9 @@ private:
         audio_mask_, engine::core::TensorShape::from_dims({1, steps, 1}),
         GGML_TYPE_F32);
     positions_ = ggml_new_tensor_1d(ctx_.get(), GGML_TYPE_I32, steps);
+    // Uploaded once; preserve these IDs when the prefill graph is reused.
+    ggml_set_input(positions_);
+    ggml_set_output(positions_);
     auto positions = engine::core::wrap_tensor(
         positions_, engine::core::TensorShape::from_dims({steps}),
         GGML_TYPE_I32);

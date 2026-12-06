@@ -8,6 +8,7 @@
 //     bit, as with voxcpm2.mem_saver=false (inputs in their own buffer).
 //   - repeat: the same request again in the mem_saver session gives the same samples (graphs are rebuilt per
 //     request).
+//   - repeat without mem_saver: the retained prefill graph preserves its position IDs across requests.
 //
 // Usage (one command; the CPU backend needs no GPU):
 //   voxcpm2_step_inputs_test --model models/VoxCPM2-GGUF/voxcpm2-q8_0.gguf [--backend cpu|cuda] [--device 0]
@@ -95,10 +96,11 @@ int main(int argc, char ** argv) {
         };
 
         const auto saver = run_with("true", 2);
-        const auto full = run_with("false", 1);
+        const auto full = run_with("false", 2);
         std::cout << "  samples: " << (saver[0].audio_output ? saver[0].audio_output->samples.size() : 0) << "\n";
         check(identical(saver[0], full[0]), "mem_saver: mem_saver=true equals mem_saver=false");
         check(identical(saver[1], saver[0]), "repeat: the same request again in the mem_saver session");
+        check(identical(full[1], full[0]), "repeat: the same request again without mem_saver");
     } catch (const std::exception & error) {
         std::cerr << "voxcpm2_step_inputs_test: " << error.what() << "\n";
         return 1;
