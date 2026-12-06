@@ -95,7 +95,7 @@
       {
         "name": "vad_model_path",
         "type": "path",
-        "description": "VAD model for offline VAD chunking (audio_chunk_mode=auto and vad) and for endpoint_silence_ms (streaming; the model must support streaming, e.g. the bundled Silero VAD). Empty disables the VAD.",
+        "description": "VAD model for offline VAD chunking (audio_chunk_mode=auto and vad) and for endpoint_silence_ms (streaming; the model must support streaming, e.g. the bundled Silero VAD). To run offline without a VAD, set audio_chunk_mode=quiet_energy.",
         "required": false,
         "default": "assets/framework/models/silero_vad"
       },
