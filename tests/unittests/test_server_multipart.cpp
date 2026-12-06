@@ -23,8 +23,17 @@ void test_extract_multipart_boundary() {
         extract_multipart_boundary("multipart/form-data; boundary=\"abc def\"") == std::string("abc def"),
         "quoted boundary");
     require(
+        extract_multipart_boundary("multipart/form-data; boundary=\"abc;def\"") == std::string("abc;def"),
+        "quoted boundary containing semicolon");
+    require(
+        extract_multipart_boundary("multipart/form-data; myboundary=wrong; boundary=right") == std::string("right"),
+        "whole parameter name match for boundary");
+    require(
         extract_multipart_boundary("multipart/form-data; charset=utf-8; boundary=xyz") == std::string("xyz"),
         "boundary after other parameters");
+    require(
+        !extract_multipart_boundary("multipart/form-data; boundary=\"\"").has_value(),
+        "empty quoted boundary yields no boundary");
     require(
         !extract_multipart_boundary("application/json").has_value(),
         "non-multipart content-type yields no boundary");
@@ -90,6 +99,29 @@ void test_parse_multipart_body_binary_with_embedded_nul() {
 
 void test_parse_multipart_body_no_boundary_match() {
     require(parse_multipart_body("not a multipart body", "BOUNDARY").empty(), "no matching boundary yields no parts");
+    require(parse_multipart_body("--BOUNDARY\r\n\r\ndata\r\n--BOUNDARY--\r\n", "").empty(),
+            "empty boundary yields no parts");
+}
+
+void test_parse_multipart_body_boundary_edge_cases() {
+    // Payload containing inline "--BOUNDARY" (not at line start) and "--BOUNDARY2"
+    // (prefix collision at line start) must not split the part prematurely.
+    const std::string boundary = "BOUNDARY";
+    const std::string payload = "prefix --BOUNDARY middle\r\n--BOUNDARY2\r\nsuffix";
+    const std::string body =
+        "preamble text\r\n"
+        "--BOUNDARY  \r\n"
+        "Content-Disposition: form-data;\tname=\"file\"; filename=\"say \\\"hi\\\".wav\"\r\n"
+        "Content-Type: audio/wav\r\n"
+        "\r\n" +
+        payload +
+        "\r\n--BOUNDARY--\r\n";
+
+    const auto parts = parse_multipart_body(body, boundary);
+    require(parts.size() == 1, "expected one part despite inline/prefix boundary strings");
+    require(parts[0].name == "file", "tab-separated name parameter");
+    require(parts[0].filename == "say \"hi\".wav", "escaped quotes in filename");
+    require(parts[0].data == payload, "payload with inline/prefix boundary preserved intact");
 }
 
 }  // namespace
@@ -100,6 +132,7 @@ int main() {
         test_parse_multipart_body_fields_and_file();
         test_parse_multipart_body_binary_with_embedded_nul();
         test_parse_multipart_body_no_boundary_match();
+        test_parse_multipart_body_boundary_edge_cases();
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
         return 1;
