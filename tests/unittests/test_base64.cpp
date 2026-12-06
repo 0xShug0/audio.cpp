@@ -42,6 +42,7 @@ bool same_bytes(const std::vector<std::byte> & bytes, const std::vector<uint8_t>
 }
 
 void test_roundtrip() {
+    require(base64_encode(nullptr, 0).empty(), "null pointer with zero size encodes to empty");
     for (size_t size = 0; size <= 64; ++size) {
         std::vector<uint8_t> bytes(size);
         for (size_t i = 0; i < size; ++i) {
@@ -51,6 +52,14 @@ void test_roundtrip() {
         require(base64_decode(encoded) == bytes, "roundtrip size " + std::to_string(size));
         require(same_bytes(base64_decode_bytes(encoded), bytes), "std::byte roundtrip size " + std::to_string(size));
     }
+    // Larger buffer covering all 256 byte values and many fast-path quartets.
+    std::vector<uint8_t> all_bytes(4099);
+    for (size_t i = 0; i < all_bytes.size(); ++i) {
+        all_bytes[i] = static_cast<uint8_t>(i & 0xff);
+    }
+    const auto large_encoded = base64_encode(all_bytes);
+    require(base64_decode(large_encoded) == all_bytes, "large roundtrip");
+    require(same_bytes(base64_decode_bytes(large_encoded), all_bytes), "large std::byte roundtrip");
 }
 
 void test_known_vectors() {
@@ -64,6 +73,8 @@ void test_known_vectors() {
 void test_whitespace_and_data_uri() {
     const auto spaced = base64_decode("aGVs\nbG8=");
     require(std::string(spaced.begin(), spaced.end()) == "hello", "whitespace tolerated");
+    const auto mid_quartet = base64_decode("  a\tG\r\nVs bG8= \n");
+    require(std::string(mid_quartet.begin(), mid_quartet.end()) == "hello", "whitespace mid-quartet tolerated");
     const auto uri = base64_decode("data:audio/wav;base64,aGVsbG8=");
     require(std::string(uri.begin(), uri.end()) == "hello", "data URI prefix stripped");
     const auto charset_uri = base64_decode("data:audio/wav;charset=utf-8;base64,aGVsbG8=");
@@ -77,6 +88,7 @@ void test_malformed_inputs() {
     require(decode_throws("aG==bG8="), "data after padding rejected");
     require(decode_throws("a"), "single leftover character rejected");
     require(decode_throws("data:audio/wav,aGVsbG8="), "data URI without base64 marker rejected");
+    require(decode_throws("data:audio/wav,aGVs;base64"), "base64 marker after comma rejected");
     require(decode_throws("data:audio/wav;base64"), "data URI without payload rejected");
 }
 
