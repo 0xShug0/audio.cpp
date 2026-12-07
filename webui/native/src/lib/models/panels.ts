@@ -1,3 +1,4 @@
+import YingMusicSingerPanel from './yingmusic_singer_plus/YingMusicSingerPanel.svelte';
 import SoulXSingerPanel from './soulx_singer/SoulXSingerPanel.svelte';
 import AuKPanel from './auk/AuKPanel.svelte';
 import Lfm2AudioPanel from './lfm2_audio/Lfm2AudioPanel.svelte';
@@ -24,6 +25,12 @@ export interface GenericControlReplacements {
 }
 
 export const modelStudioPanels = {
+  yingmusic_singer_plus: {
+    component: YingMusicSingerPanel,
+    requestMode: 'panel',
+    blocksRunWhileUploading: false,
+    replacesGenericControls: { text: true, genSource: true, language: true, voice: true, duration: true, chunking: true }
+  },
   ditto: {
     component: TalkingPortraitPanel,
     requestMode: 'panel',

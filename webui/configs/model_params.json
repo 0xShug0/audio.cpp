@@ -57,6 +57,19 @@
     {"name": "word_boundary_threshold", "type": "number", "label": "Word boundary threshold", "default": 0.5, "minimum": 0, "maximum": 1, "step": 0.01},
     {"name": "word_durations_file", "type": "text", "label": "Word durations JSON path", "info": "Optional server-side file containing word durations in seconds."}
   ],
+  "gigaedge_tts": [
+    {"name": "speed", "type": "number", "label": "Speed", "default": 1, "minimum": 0.25, "maximum": 4, "step": 0.05},
+    {"name": "gain_db", "type": "number", "label": "Gain (dB)", "default": 0, "minimum": -60, "maximum": 40, "step": 1},
+    {"name": "conv1d_direct", "type": "choice", "label": "CPU convolution", "scope": "session", "session_option": "gigaedge_tts.conv1d_direct", "default": "auto", "choices": ["auto", "off", "scalar", "avx2", "avx512"]}
+  ],
+  "reverb": [
+    {"name": "speed", "type": "number", "label": "Speed", "default": 1, "minimum": 0.1, "step": 0.1}
+  ],
+  "yingmusic_singer_plus": [
+    {"name": "num_inference_steps", "type": "number", "label": "Sampling steps", "default": 32, "minimum": 1, "step": 1},
+    {"name": "guidance_scale", "type": "number", "label": "Guidance scale", "default": 3, "minimum": 0, "step": 0.1},
+    {"name": "lyric_alignment", "type": "choice", "label": "Lyric placement", "default": "sentence_level", "choices": ["sentence_level", "put_to_front"]}
+  ],
   "libra_tts": [
     {"name": "language", "type": "choice", "label": "Language", "default": "auto", "choices": ["auto", "en", "zh", "ja", "ko", "de", "fr", "es", "it", "pt", "ru", "ar", "hi", "pa", "bn", "ur", "id"]},
     {"name": "style", "type": "choice", "label": "Style", "choices": ["", "warm", "cheerful", "excited", "sad", "frightened", "calm", "serious", "wry", "tender", "whispering", "dramatic", "documentary"]},

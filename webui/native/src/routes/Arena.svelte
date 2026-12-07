@@ -221,6 +221,7 @@
 
   function arenaEntryRequiresReferenceText(entry: CatalogEntry, usingReferenceAudio: boolean) {
     return requiresRequestOption(entry, 'reference_text') ||
+      (entry.family === 'reverb' && entry.task === 'clon') ||
       (usingReferenceAudio && isQwenBaseTts(entry));
   }
 
