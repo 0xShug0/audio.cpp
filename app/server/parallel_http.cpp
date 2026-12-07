@@ -611,8 +611,9 @@ HttpRequest read_http_request(
         if (received <= 0) {
             throw std::runtime_error("socket receive failed before HTTP headers");
         }
+        const size_t search_from = data.size() >= 3 ? data.size() - 3 : 0;
         data.append(buffer.data(), static_cast<size_t>(received));
-        header_end = data.find("\r\n\r\n");
+        header_end = data.find("\r\n\r\n", search_from);
         if (data.size() > 1024 * 1024 && header_end == std::string::npos) {
             throw std::runtime_error("HTTP headers exceed 1 MiB");
         }
@@ -663,6 +664,14 @@ HttpRequest read_http_request(
                 slot.append(", ");
             }
             slot.append(value);
+            continue;
+        }
+        if (name == "content-length") {
+            const auto existing = request.headers.find(name);
+            if (existing != request.headers.end() && existing->second != value) {
+                throw std::runtime_error("conflicting Content-Length headers");
+            }
+            request.headers[name] = value;
             continue;
         }
         request.headers[name] = value;
