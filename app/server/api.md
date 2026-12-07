@@ -136,6 +136,9 @@ The `model` field is a configured entry's `id`. `input` is the text to speak;
 `voice` selects a [server preset, reference-library name, or model-native voice](README.md#voices).
 Model-specific controls belong in `options` and must be accepted by that family.
 For example, a BreezeTTS entry can receive `"options": {"instruct": "A calm narrator."}`.
+A request the caller can fix (a body that is not JSON, a missing or ill-typed
+field, an unknown `model`, an option the model does not accept) is answered with
+400 `invalid_request_error`.
 
 Top-level `instruct` forwards option `instruct`. It cannot be supplied together with `instructions`. The OpenAI-style top-level `instructions` field is distinct: the current server
 maps it to the model option `instruction`. It is not a universal replacement for

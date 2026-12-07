@@ -61,7 +61,7 @@ class ContractTests(unittest.TestCase):
 
     def test_speech_and_transcription_inputs_match_handlers(self):
         source = (ROOT / 'app/server/server_protocol.cpp').read_text()
-        speech = source.split('build_speech_request(const Value &body,', 1)[1].split('\n}\n', 1)[0]
+        speech = source.split('read_speech_request(const Value &body,', 1)[1].split('\n}\n', 1)[0]
         fields = set(re.findall(r'body\.find\("([^"]+)"', speech))
         fields.update(re.findall(r'(?:require_string|optional_string)\(body,\s*"([^"]+)"', speech))
         fields.update(re.findall(r'add_option_from_json\(request.options,\s*body,\s*"([^"]+)"', speech))

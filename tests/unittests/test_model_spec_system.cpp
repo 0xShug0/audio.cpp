@@ -1536,11 +1536,12 @@ void test_unknown_request_option_guidance() {
                 engine::runtime::validate_spec_backed_request_options(
                     {{"speeed", "1.0"}}, contract, "Kokoro TTS");
             }
-        } catch (const std::runtime_error & error) {
+        } catch (const engine::runtime::InvalidRequestError & error) {
+            // The caller's to fix: servers answer 400, not 500.
             engine::test::require_eq(std::string(error.what()), expected, "unknown option guidance");
             rejected = true;
         }
-        engine::test::require(rejected, "unknown scalar and list options must still be rejected");
+        engine::test::require(rejected, "unknown scalar and list options must be rejected as invalid requests");
     }
 }
 

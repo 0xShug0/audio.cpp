@@ -34,6 +34,23 @@ using Clock = ServerClock;
 
 } // namespace
 
+Value parse_request_body(std::string_view text) {
+  try {
+    return engine::io::json::parse(text);
+  } catch (const std::runtime_error &error) {
+    throw engine::runtime::InvalidRequestError(
+        std::string("request body is not valid JSON: ") + error.what());
+  }
+}
+
+std::string require_request_model_id(const Value &body) {
+  try {
+    return engine::io::json::require_string(body, "model");
+  } catch (const std::runtime_error &error) {
+    throw engine::runtime::InvalidRequestError(error.what());
+  }
+}
+
 // Per-request override for the busy timeout. Absent means "use the model's
 // configured ceiling"; a value is clamped to that ceiling by
 // resolve_busy_timeout_ms so a client can shorten its own wait but never weaken
@@ -66,8 +83,8 @@ engine::runtime::TaskRequest apply_default_request_options(
   return request;
 }
 
-engine::runtime::TaskRequest
-build_speech_request(const Value &body, const SpeechRequestContext &context) {
+static engine::runtime::TaskRequest
+read_speech_request(const Value &body, const SpeechRequestContext &context) {
   engine::runtime::TaskRequest request;
   request.text_input = engine::runtime::Transcript{
       engine::io::json::require_string(body, "input"),
@@ -265,6 +282,23 @@ build_speech_request(const Value &body, const SpeechRequestContext &context) {
     merged.options.erase("instruct");
   }
   return merged;
+}
+
+engine::runtime::TaskRequest
+build_speech_request(const Value &body, const SpeechRequestContext &context) {
+  // Everything read here is what the caller sent: a missing or ill-typed
+  // field, an unsupported speed or an unreadable voice_ref is theirs to fix,
+  // so it is a 400 rather than a 500 that sends them looking for a server
+  // fault. Configured presets were loaded at startup and are not read here.
+  try {
+    return read_speech_request(body, context);
+  } catch (const engine::runtime::InvalidRequestError &) {
+    throw;
+  } catch (const engine::runtime::CapacityError &) {
+    throw;
+  } catch (const std::runtime_error &error) {
+    throw engine::runtime::InvalidRequestError(error.what());
+  }
 }
 
 static bool is_missing_model_contract_error(std::string_view message) {

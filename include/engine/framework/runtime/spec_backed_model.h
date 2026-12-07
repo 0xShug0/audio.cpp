@@ -2,6 +2,7 @@
 
 #include "engine/framework/model_spec/metadata.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/model.h"
 
 #include <algorithm>
@@ -63,13 +64,17 @@ inline void validate_spec_backed_session_options(
     }
 }
 
+// An unknown request option is the caller's to fix (a misspelled or
+// misplaced key), so it is an InvalidRequestError: servers answer 400 and the
+// C API AUDIOCPP_ERR_INVALID_ARGUMENT. Unknown session options stay
+// runtime_error: they come from the server's own configuration.
 inline void validate_spec_backed_request_options(
     const std::unordered_map<std::string, std::string> & options,
     const engine::model_spec::ModelContract & contract,
     std::string_view model_name) {
     for (const auto & [key, _] : options) {
         if (contract.request_option_keys.find(key) == contract.request_option_keys.end()) {
-            throw std::runtime_error(
+            throw InvalidRequestError(
                 "unknown " + std::string(model_name) + " request option: " + key +
                 ". The option may be misspelled or require a newer audio.cpp runtime. "
                 "Supported options: https://github.com/0xShug0/audio.cpp/blob/main/model_specs/" +
@@ -90,7 +95,7 @@ inline void validate_spec_backed_request_options(
     validate_spec_backed_request_options(options, contract, model_name);
     for (const auto & [key, _] : option_arrays) {
         if (contract.request_option_keys.find(key) == contract.request_option_keys.end()) {
-            throw std::runtime_error(
+            throw InvalidRequestError(
                 "unknown " + std::string(model_name) + " request option: " + key +
                 ". The option may be misspelled or require a newer audio.cpp runtime. "
                 "Supported options: https://github.com/0xShug0/audio.cpp/blob/main/model_specs/" +

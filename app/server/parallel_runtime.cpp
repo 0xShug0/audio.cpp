@@ -364,7 +364,7 @@ HttpResponse ParallelServerState::handle_model_load(const std::string & body_tex
     if (!config_.ui_management) {
         return error_response(403, "dynamic model management is disabled", "forbidden");
     }
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     const auto * slots = body.find("slots");
     if (slots != nullptr) {
         if (!slots->is_number() || !std::isfinite(slots->as_number()) ||
@@ -476,7 +476,7 @@ HttpResponse ParallelServerState::handle_model_unload(const std::string & body_t
     if (!config_.ui_management) {
         return error_response(403, "dynamic model management is disabled", "forbidden");
     }
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     const std::string id = engine::io::json::require_string(body, "id");
     LoadedModel * model = nullptr;
     {
@@ -515,7 +515,7 @@ HttpResponse ParallelServerState::handle_package_model_load(const std::string & 
     if (!config_.ui_management) {
         return handle_model_load(body_text);
     }
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     std::string package_id;
     if (auto error = ui_model_load_package_id(body, package_id)) {
         return *error;
@@ -623,7 +623,7 @@ HttpResponse ParallelServerState::handle_models_root_set(const std::string & bod
     if (!config_.ui_management) {
         return error_response(403, "UI model management is disabled", "forbidden");
     }
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     const auto requested_text = engine::io::json::optional_string(body, "path", "");
     auto requested = requested_text.empty()
         ? default_models_root_
@@ -677,7 +677,7 @@ HttpResponse ParallelServerState::handle_directory_browser(const std::string & b
     if (!config_.ui_management) {
         return error_response(403, "UI directory browsing is disabled", "forbidden");
     }
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     const auto requested_path = engine::io::json::optional_string(body, "path", "");
     std::filesystem::path models_root;
     {
@@ -880,11 +880,12 @@ LiveIngestLimits ParallelServerState::live_ingest_limits(const HttpRequest & req
 }
 
 ParallelServerState::LoadedModel & ParallelServerState::require_model(const Value & body) {
-    const std::string id = engine::io::json::require_string(body, "model");
+    const std::string id = require_request_model_id(body);
     std::lock_guard<std::mutex> state_lock(models_mutex_);
     const auto it = model_index_.find(id);
     if (it == model_index_.end()) {
-        throw std::runtime_error("unknown model id: " + id);
+        // The id names no configured model: the caller's to fix.
+        throw engine::runtime::InvalidRequestError("unknown model id: " + id);
     }
     return *models_.at(it->second);
 }
@@ -1024,7 +1025,7 @@ ParallelServerState::TimedTaskResult ParallelServerState::run_streaming_model_fr
 }
 
 HttpResponse ParallelServerState::handle_speech(const std::string & body_text) {
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     auto & model = require_model(body);
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
     auto request_lease = bind_request(model, busy_timeout_ms);
@@ -1440,7 +1441,7 @@ HttpResponse ParallelServerState::handle_transcription(const HttpRequest & reque
 }
 
 HttpResponse ParallelServerState::handle_transcription_json(const std::string & body_text, bool detail) {
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     auto & model = require_model(body);
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
     auto request_lease = bind_request(model, busy_timeout_ms);
@@ -1615,7 +1616,7 @@ HttpResponse ParallelServerState::handle_batch_transcriptions_multipart(
         } else if (part.name == "prompt" || part.name == "text") {
             prompt = part.data;
         } else if (part.name == "options") {
-            const auto option_fields = engine::io::json::parse(part.data);
+            const auto option_fields = parse_request_body(part.data);
             options = options_from_object(&option_fields);
         } else if (part.name == "busy_timeout_ms") {
             try {
@@ -2241,7 +2242,7 @@ engine::runtime::TaskRequest parallel_drop_unsupported_language_option(
 }
 
 HttpResponse ParallelServerState::handle_generic_run(const std::string & body_text) {
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     auto & model = require_model(body);
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
     auto request_lease = bind_request(model, busy_timeout_ms);
@@ -2284,7 +2285,7 @@ HttpResponse ParallelServerState::handle_generic_run(const std::string & body_te
 }
 
 HttpResponse ParallelServerState::handle_generic_batch(const std::string & body_text) {
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     auto & model = require_model(body);
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
     auto request_lease = bind_request(model, busy_timeout_ms);
@@ -2393,7 +2394,7 @@ HttpResponse ParallelServerState::handle_generic_batch(const std::string & body_
 }
 
 HttpResponse ParallelServerState::handle_generic_stream(const std::string & body_text) {
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     auto & model = require_model(body);
     const bool sse = task_stream_sse_requested(body);
     const bool include_artifacts = bool_field(body, "include_artifacts", false);
@@ -2731,7 +2732,7 @@ void ParallelServerState::unload_registered_models(
 }
 
 HttpResponse ParallelServerState::handle_unload_models(const std::string & body_text) {
-    const auto body = engine::io::json::parse(body_text);
+    const auto body = parse_request_body(body_text);
     const auto * ids = body.find("model_ids");
     if (ids == nullptr || !ids->is_array()) {
         return error_response(400, "request requires a 'model_ids' string array", "invalid_request_error");

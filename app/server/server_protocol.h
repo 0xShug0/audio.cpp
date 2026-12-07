@@ -21,6 +21,12 @@ namespace minitts::server {
 
 using ServerClock = std::chrono::steady_clock;
 
+// Parses a request body the caller sent. A body that is not JSON is the
+// caller's to fix, so it throws engine::runtime::InvalidRequestError (400).
+engine::io::json::Value parse_request_body(std::string_view text);
+// The request's "model" string; a missing or non-string field throws
+// engine::runtime::InvalidRequestError (400).
+std::string require_request_model_id(const engine::io::json::Value &body);
 std::optional<int>
 parse_busy_timeout_override(const engine::io::json::Value &body);
 bool model_accepts_request_option(
@@ -61,6 +67,9 @@ struct SpeechRequestContext {
   const std::unordered_map<std::string, std::string> &default_options;
 };
 
+// Reads a /v1/audio/speech body. Everything it reads is what the caller sent,
+// so a missing, ill-typed or out-of-range field throws
+// engine::runtime::InvalidRequestError (400).
 engine::runtime::TaskRequest build_speech_request(
     const engine::io::json::Value &body,
     const SpeechRequestContext &context);
