@@ -600,6 +600,7 @@ add_library(engine_core OBJECT
     src/framework/io/text.cpp
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
+    src/framework/text/japanese_kanji_reader.cpp
     src/framework/text/chunking.cpp
     src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
@@ -2943,7 +2944,6 @@ audiocpp_add_model(chatterbox
         src/models/chatterbox/audio_processing.cpp
         src/models/chatterbox/component_weights.cpp
         src/models/chatterbox/conditionals.cpp
-        src/models/chatterbox/japanese_reader.cpp
         src/models/chatterbox/loader.cpp
         src/models/chatterbox/s3_tokenizer_impl.cpp
         src/models/chatterbox/session.cpp
