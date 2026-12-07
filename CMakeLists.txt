@@ -1397,6 +1397,9 @@ audiocpp_add_model(gigaedge_tts
     LOADERS
         engine::models::gigaedge_tts::make_gigaedge_tts_loader
 )
+if (MSVC)
+    target_compile_options(engine_model_gigaedge_tts PRIVATE /utf-8)
+endif()
 
 audiocpp_add_model(kitten_tts2
     SOURCES
