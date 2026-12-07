@@ -1888,6 +1888,9 @@ audiocpp_add_model(yingmusic_singer_plus
     INCLUDES engine/models/yingmusic_singer_plus/session.h
     LOADERS engine::models::yingmusic_singer_plus::make_yingmusic_singer_plus_loader
 )
+if (MSVC)
+    target_compile_options(engine_model_yingmusic_singer_plus PRIVATE /utf-8)
+endif()
 
 audiocpp_add_model(foundation_1
     SOURCES src/models/foundation_1/assets.cpp src/models/foundation_1/pipeline.cpp src/models/foundation_1/session.cpp
@@ -2511,6 +2514,10 @@ audiocpp_add_model(libra_tts
     LOADERS
         engine::community_models::libra_tts::make_libra_tts_loader
     OBJECT_LIBRARIES utf8proc_vendor)
+
+if (MSVC)
+    target_compile_options(engine_model_libra_tts PRIVATE /utf-8)
+endif()
 
 audiocpp_add_model(qwen3_tts
     SOURCES
