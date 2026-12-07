@@ -651,6 +651,12 @@ add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
 
 # text_normalization
 add_engine_test(text_normalization_test tests/unittests/test_text_normalization.cpp)
+add_engine_test(text_normalization_frontend_moss_legacy_test tests/unittests/test_text_normalization_frontend_moss_legacy.cpp --log --vectors ${CMAKE_SOURCE_DIR}/tests/moss_tts_v15/reference/text_normalization_vectors.json --regressions ${CMAKE_SOURCE_DIR}/tests/moss_tts_v15/reference/text_normalization_regressions.json)
+add_engine_test(text_normalization_frontend_test tests/unittests/test_text_normalization_frontend.cpp --log)
+add_engine_test(text_normalization_frontend_legacy_test tests/unittests/test_text_normalization_frontend_legacy.cpp --log)
+add_engine_test(text_normalization_frontend_chinese_legacy_test tests/unittests/test_text_normalization_frontend_chinese_legacy.cpp --log)
+add_engine_test(text_normalization_frontend_unicode_legacy_test tests/unittests/test_text_normalization_frontend_unicode_legacy.cpp --log)
+target_link_libraries(text_normalization_frontend_unicode_legacy_test PRIVATE utf8proc_vendor)
 
 # Text rules, source-filter math and graph-cache behavior (Tiny Voca)
 if (tiny_voca IN_LIST AUDIOCPP_LINKED_MODELS)

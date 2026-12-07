@@ -605,6 +605,30 @@ add_library(engine_core OBJECT
     src/framework/text/subtitle.cpp
     src/framework/text/moss_tts_normalization.cpp
     src/framework/text/text_normalization.cpp
+    src/framework/text/normalization/frontend.cpp
+    src/framework/text/normalization/rules.cpp
+    src/framework/text/normalization/lexicon.cpp
+    src/framework/text/normalization/languages.cpp
+    src/framework/text/normalization/english.cpp
+    src/framework/text/normalization/number_words.cpp
+    src/framework/text/normalization/rendering.cpp
+    src/framework/text/normalization/text_rules.cpp
+    src/framework/text/normalization/layout.cpp
+    src/framework/text/normalization/cjk.cpp
+    src/framework/text/normalization/danish.cpp
+    src/framework/text/normalization/french.cpp
+    src/framework/text/normalization/german.cpp
+    src/framework/text/normalization/spanish.cpp
+    src/framework/text/normalization/italian.cpp
+    src/framework/text/normalization/turkish.cpp
+    src/framework/text/normalization/dutch.cpp
+    src/framework/text/normalization/hungarian.cpp
+    src/framework/text/normalization/czech.cpp
+    src/framework/text/normalization/vietnamese.cpp
+    src/framework/text/normalization/arabic.cpp
+    src/framework/text/normalization/hindi.cpp
+    src/framework/text/normalization/korean.cpp
+    src/framework/text/normalization/russian.cpp
     src/framework/text/unicode_normalization.cpp
     src/framework/io/yaml.cpp
     src/framework/io/binary.cpp
@@ -2042,6 +2066,7 @@ add_library(utf8proc_vendor OBJECT external/utf8proc/utf8proc.c)
 set_target_properties(utf8proc_vendor PROPERTIES EXCLUDE_FROM_ALL TRUE POSITION_INDEPENDENT_CODE ON)
 target_include_directories(utf8proc_vendor PUBLIC external/utf8proc)
 target_compile_definitions(utf8proc_vendor PUBLIC UTF8PROC_STATIC)
+target_link_libraries(engine_core PRIVATE utf8proc_vendor)
 
 audiocpp_add_model(ming3_audio
     SOURCES
@@ -3416,7 +3441,8 @@ set(AUDIOCPP_RUNTIME_OBJECTS
 if (ENGINE_ENABLE_NEON)
     list(APPEND AUDIOCPP_RUNTIME_OBJECTS $<TARGET_OBJECTS:engine_neon>)
 endif()
-set(AUDIOCPP_MODEL_OBJECT_LIBRARIES "")
+# Unicode normalization is a framework dependency, independent of selected models.
+set(AUDIOCPP_MODEL_OBJECT_LIBRARIES utf8proc_vendor)
 foreach(model_name IN LISTS AUDIOCPP_LINKED_MODELS)
     list(APPEND AUDIOCPP_RUNTIME_OBJECTS $<TARGET_OBJECTS:engine_model_${model_name}>)
     list(APPEND AUDIOCPP_MODEL_OBJECT_LIBRARIES ${AUDIOCPP_MODEL_${model_name}_OBJECT_LIBRARIES})
