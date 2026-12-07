@@ -124,6 +124,11 @@ if ((audiocpp_abi_version() & 0xffff) < 0x0300) {
 if ((audiocpp_abi_version() & 0xffff) < 0x0400) {
     /* custom-schema result access is not available */
 }
+
+/* audiocpp_session_backend arrived in 0.6. */
+if ((audiocpp_abi_version() & 0xffff) < 0x0600) {
+    /* resolved session backend inspection is not available */
+}
 ```
 
 A C caller can also just resolve the symbol and test for NULL, which is exact
@@ -183,6 +188,26 @@ takes the same spellings as `--backend`. Options map 1:1 onto `--load-option`,
 `--session-option`, and `--request-option`, and the fields of
 `audiocpp_model_config` map onto `--family`, `--config`, `--weight` and
 `--model-spec-override`.
+
+When creating a session with `backend = "best"`, call `audiocpp_session_backend()`
+(ABI `0.6`+) to inspect the concrete primary backend and device selected:
+
+```c
+audiocpp_backend_config best = { "best", 0, 4 };
+audiocpp_session_create(model, "tts", "offline", &best, NULL, &session);
+
+const char * resolved_backend = NULL;
+const char * device_name = NULL;
+const char * device_desc = NULL;
+int device_index = 0;
+if (audiocpp_session_backend(session, &resolved_backend, &device_index,
+                             &device_name, &device_desc) == AUDIOCPP_OK) {
+    /* resolved_backend is e.g. "cuda", "vulkan", "metal", or "cpu" */
+}
+```
+
+Individual model families may still run auxiliary stages on CPU by design even
+when the primary session backend resolves to a GPU.
 
 Beyond text and audio, a request carries everything `TaskRequest` does: a
 speaker reference (`audiocpp_request_set_voice_id` /

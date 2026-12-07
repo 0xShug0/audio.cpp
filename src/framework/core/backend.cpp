@@ -94,21 +94,6 @@ std::optional<BackendType> backend_type_for_option(const std::string & option) {
     return std::nullopt;
 }
 
-const char * backend_option_label(BackendType type) {
-    if (type == BackendType::Cpu) {
-        return "cpu";
-    }
-    if (type == BackendType::BestAvailable) {
-        return "best";
-    }
-    for (const BackendRegNames & entry : k_backend_reg_names) {
-        if (entry.type == type) {
-            return entry.option;
-        }
-    }
-    return "unknown";
-}
-
 std::string trim_ascii(const std::string & value) {
     size_t start = 0;
     while (start < value.size() && std::isspace(static_cast<unsigned char>(value[start])) != 0) {
@@ -459,6 +444,66 @@ ResolvedBackendDevice resolve_backend_device(
     const std::string & query,
     std::optional<BackendType> backend_filter) {
     return resolve_backend_device(query, backend_filter, list_backend_devices(false));
+}
+
+const char * backend_option_label(BackendType type) noexcept {
+    if (type == BackendType::Cpu) {
+        return "cpu";
+    }
+    if (type == BackendType::BestAvailable) {
+        return "best";
+    }
+    for (const BackendRegNames & entry : k_backend_reg_names) {
+        if (entry.type == type) {
+            return entry.option;
+        }
+    }
+    return "unknown";
+}
+
+ResolvedBackendDevice resolve_best_backend_device(const std::vector<BackendDeviceInfo> & devices) {
+    for (const char * wanted_type : {"GPU", "IGPU", "CPU"}) {
+        for (const auto & device : devices) {
+            if (device.type == wanted_type) {
+                const BackendType resolved_type =
+                    backend_type_for_option(device.backend_option).value_or(BackendType::BestAvailable);
+                return ResolvedBackendDevice{resolved_type, device.index, device};
+            }
+        }
+    }
+    throw std::runtime_error("no selectable backend device available for 'best'");
+}
+
+ResolvedBackendDevice resolve_best_backend_device() {
+    return resolve_best_backend_device(list_backend_devices(false));
+}
+
+ResolvedBackendDevice resolve_effective_backend_device(
+    const BackendConfig & config,
+    const std::vector<BackendDeviceInfo> & devices) {
+    if (config.type == BackendType::BestAvailable) {
+        return resolve_best_backend_device(devices);
+    }
+    const int target_index =
+        (config.type == BackendType::Cpu && (config.impl.empty() || config.impl == "default"))
+            ? 0
+            : config.device;
+    for (const auto & device : devices) {
+        const auto type = backend_type_for_option(device.backend_option);
+        if (type.has_value() && *type == config.type && device.index == target_index) {
+            return ResolvedBackendDevice{config.type, device.index, device};
+        }
+    }
+    ResolvedBackendDevice fallback;
+    fallback.type = config.type;
+    fallback.device = target_index;
+    fallback.info.index = target_index;
+    fallback.info.backend_option = backend_option_label(config.type);
+    return fallback;
+}
+
+ResolvedBackendDevice resolve_effective_backend_device(const BackendConfig & config) {
+    return resolve_effective_backend_device(config, list_backend_devices(false));
 }
 
 void print_backend_devices(std::ostream & out) {

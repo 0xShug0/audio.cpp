@@ -398,6 +398,46 @@ int main(int argc, char ** argv) {
     }
     if (session == NULL) { fprintf(stderr, "no session; aborting\n"); return 1; }
     CHECK(strlen(audiocpp_session_family(session)) > 0, "session reports no family");
+    CHECK(audiocpp_session_backend(NULL, NULL, NULL, NULL, NULL) == AUDIOCPP_ERR_INVALID_ARGUMENT,
+          "NULL session accepted by audiocpp_session_backend");
+    {
+        const char * resolved_backend = NULL;
+        const char * device_name = NULL;
+        const char * device_desc = NULL;
+        int resolved_device = -1;
+        CHECK_OK(audiocpp_session_backend(session, &resolved_backend, &resolved_device,
+                                          &device_name, &device_desc));
+        CHECK(resolved_backend != NULL && strlen(resolved_backend) > 0,
+              "session reports empty backend");
+        CHECK(resolved_device >= 0, "session reports negative device %d", resolved_device);
+        CHECK(device_name != NULL && device_desc != NULL,
+              "session backend returned NULL device string");
+        CHECK_OK(audiocpp_session_backend(session, NULL, NULL, NULL, NULL));
+    }
+    {
+        audiocpp_backend_config best_cfg;
+        audiocpp_session * best_session = NULL;
+        const char * resolved_backend = NULL;
+        const char * device_name = NULL;
+        const char * device_desc = NULL;
+        int resolved_device = -1;
+        best_cfg.backend = "best";
+        best_cfg.device = 0;
+        best_cfg.threads = 2;
+        CHECK_OK(audiocpp_session_create(model, "vad", "offline", &best_cfg, NULL, &best_session));
+        if (best_session != NULL) {
+            CHECK_OK(audiocpp_session_backend(best_session, &resolved_backend, &resolved_device,
+                                              &device_name, &device_desc));
+            CHECK(resolved_backend != NULL && strlen(resolved_backend) > 0,
+                  "best session reports empty backend");
+            CHECK(resolved_backend != NULL && strcmp(resolved_backend, "best") != 0,
+                  "best session did not resolve to a concrete backend");
+            CHECK(resolved_device >= 0, "best session reports negative device %d", resolved_device);
+            CHECK(device_name != NULL && device_desc != NULL,
+                  "best session backend returned NULL device string");
+            audiocpp_session_free(best_session);
+        }
+    }
 
     run_once(session, &clip, &first);
     run_once(session, &clip, &second);
