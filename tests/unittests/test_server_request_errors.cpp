@@ -50,10 +50,6 @@ engine::runtime::TaskRequest speech(const std::string & body_text, bool accepts_
         SpeechRequestContext{base, voice_dir, presets, default_preset, true, accepts_speed, accepts_speed, default_options});
 }
 
-std::vector<std::string> ignored(const std::string & body_text) {
-    return minitts::server::ignored_speech_request_fields(engine::io::json::parse(body_text));
-}
-
 }  // namespace
 
 int main() {
@@ -81,19 +77,6 @@ int main() {
         expect_invalid_request([] { speech(R"({"input":"x","voice_ref":{"type":"base64","data":""}})"); },
                                "empty voice_ref data");
         expect(speech(R"({"input":"x"})").text_input->text == "x", "a valid request must still build");
-
-        expect(ignored(R"({"model":"m","input":"x","options":{"exaggeration":"0.7"}})").empty(),
-               "known fields and options must not be reported");
-        const auto misplaced = ignored(R"({"model":"m","input":"x","exaggeration":0.7,"cfg_weight":0.3})");
-        expect(misplaced == std::vector<std::string>{"cfg_weight", "exaggeration"},
-               "misplaced model controls must be reported, sorted");
-        expect(ignored("[1]").empty(), "a non-object body has no fields to report");
-
-        std::unordered_map<std::string, std::string> headers;
-        minitts::server::add_ignored_fields_header(headers, {});
-        expect(headers.empty(), "no header when nothing is ignored");
-        minitts::server::add_ignored_fields_header(headers, misplaced);
-        expect(headers.at("X-AudioCPP-Ignored-Fields") == "cfg_weight, exaggeration", "header lists the fields");
     } catch (const std::exception & error) {
         std::cerr << "server_request_errors_test failed: " << error.what() << "\n";
         return 1;

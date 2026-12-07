@@ -32,17 +32,6 @@ using minitts::app::base64_decode;
 using minitts::app::base64_encode;
 using Clock = ServerClock;
 
-// Every top-level field build_speech_request and the speech handlers read.
-// tests/server/test_openapi.py checks it against SpeechRequest in
-// server_contract.json, so the two cannot drift apart.
-constexpr std::string_view kSpeechRequestFields[] = {
-    "busy_timeout_ms", "guidance_scale", "input", "instruct", "instructions",
-    "language", "max_steps", "max_tokens", "model", "num_inference_steps",
-    "options", "reference_text", "repetition_penalty", "response_format",
-    "seed", "speaking_rate", "speed", "stream", "stream_format",
-    "temperature", "top_k", "top_p", "voice", "voice_ref",
-};
-
 } // namespace
 
 Value parse_request_body(std::string_view text) {
@@ -59,43 +48,6 @@ std::string require_request_model_id(const Value &body) {
     return engine::io::json::require_string(body, "model");
   } catch (const std::runtime_error &error) {
     throw engine::runtime::InvalidRequestError(error.what());
-  }
-}
-
-std::vector<std::string> ignored_speech_request_fields(const Value &body) {
-  std::vector<std::string> ignored;
-  if (!body.is_object()) {
-    return ignored;
-  }
-  for (const auto &[name, value] : body.as_object()) {
-    (void)value;
-    if (std::find(std::begin(kSpeechRequestFields),
-                  std::end(kSpeechRequestFields),
-                  name) == std::end(kSpeechRequestFields)) {
-      ignored.push_back(name);
-    }
-  }
-  std::sort(ignored.begin(), ignored.end());
-  return ignored;
-}
-
-void add_ignored_fields_header(
-    std::unordered_map<std::string, std::string> &headers,
-    const std::vector<std::string> &ignored) {
-  if (ignored.empty()) {
-    return;
-  }
-  std::string value;
-  for (const auto &name : ignored) {
-    if (!value.empty()) {
-      value += ", ";
-    }
-    value += name;
-  }
-  headers["X-AudioCPP-Ignored-Fields"] = value;
-  if (engine::debug::log_enabled()) {
-    engine::debug::log_message(
-        "[SERVER_HTTP_DEBUG] speech request fields ignored: " + value);
   }
 }
 

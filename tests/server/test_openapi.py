@@ -67,9 +67,6 @@ class ContractTests(unittest.TestCase):
         fields.update(re.findall(r'add_option_from_json\(request.options,\s*body,\s*"([^"]+)"', speech))
         declared = set(DOCUMENT['components']['schemas']['SpeechRequest']['properties'])
         self.assertFalse(fields - declared, fields - declared)
-        # The fields the server reports as ignored are exactly those it does not read.
-        known = source.split('kSpeechRequestFields[] = {', 1)[1].split('};', 1)[0]
-        self.assertEqual(set(re.findall(r'"([^"]+)"', known)), declared)
         runtime = (ROOT / 'app/server/runtime.cpp').read_text()
         multipart = runtime.split('HttpResponse ServerState::handle_transcription_multipart(', 1)[1].split('\n}\n', 1)[0]
         fields = set(re.findall(r'part.name == "([^"]+)"', multipart))

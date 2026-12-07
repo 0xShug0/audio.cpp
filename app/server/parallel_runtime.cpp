@@ -1030,11 +1030,8 @@ HttpResponse ParallelServerState::handle_speech(const std::string & body_text) {
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
     auto request_lease = bind_request(model, busy_timeout_ms);
     const auto request = build_speech_request(model, body);
-    const auto ignored_fields = ignored_speech_request_fields(body);
     if (body.find("stream_format") != nullptr || bool_field(body, "stream", false)) {
-        auto response = handle_speech_stream(model, request, body, request_lease);
-        add_ignored_fields_header(response.headers, ignored_fields);
-        return response;
+        return handle_speech_stream(model, request, body, request_lease);
     }
     const auto timed_result = model_run_mode(model) == engine::runtime::RunMode::Streaming
         ? run_streaming_model(model, request, {}, busy_timeout_ms, request_lease)
@@ -1055,18 +1052,15 @@ HttpResponse ParallelServerState::handle_speech(const std::string & body_text) {
     const auto response_format = engine::io::json::optional_string(body, "response_format", "wav");
     if (response_format == "json" || response_format == "b64_json") {
         const auto wav = encode_pcm16_wav(audio);
-        auto response = json_response(
+        return json_response(
             "{\"audio\":" + json_quote(base64_encode(wav)) +
             ",\"format\":\"wav\",\"timing\":" + timing_json(timed_result.wall_ms, audio) + "}");
-        add_ignored_fields_header(response.headers, ignored_fields);
-        return response;
     }
     HttpResponse response;
     response.status = 200;
     response.content_type = "audio/wav";
     response.body = encode_pcm16_wav_string(audio);
     response.headers = timing_headers(timed_result.wall_ms, audio);
-    add_ignored_fields_header(response.headers, ignored_fields);
     return response;
 }
 
