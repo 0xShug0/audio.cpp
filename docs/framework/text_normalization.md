@@ -52,17 +52,17 @@ configuration uses the same rule engine and semantic types as the defaults.
 
 ## Public API
 
-- [`frontend.h`](../../include/engine/framework/text/normalization/frontend.h):
+- [`frontend.h`](../../include/engine/framework/text/TN/frontend.h):
   `Frontend`, `Language`, `Profile`, typed `Value`, `Options` and `Result`.
-- [`rules.h`](../../include/engine/framework/text/normalization/rules.h): numeric
+- [`rules.h`](../../include/engine/framework/text/TN/rules.h): numeric
   grammar, compiled lexicons/regexes, literal/codepoint/repetition rules and
   protected delimiters.
-- [`languages.h`](../../include/engine/framework/text/normalization/languages.h):
+- [`languages.h`](../../include/engine/framework/text/TN/languages.h):
   native language packs and language-specific reading options.
-- [`number_words.h`](../../include/engine/framework/text/normalization/number_words.h):
+- [`number_words.h`](../../include/engine/framework/text/TN/number_words.h):
   shared `NumberGrammar`/`NumberWords` sign, decimal, digit and range handling,
   plus English compound, conjunction and fraction styles.
-- [`rendering.h`](../../include/engine/framework/text/normalization/rendering.h):
+- [`rendering.h`](../../include/engine/framework/text/TN/rendering.h):
   compiled conditional templates over semantic fields; heuristic alternatives
   follow the same opt-in policy as recognition rules.
 
@@ -100,10 +100,10 @@ otherwise a template using only `{minor_words} {minor_unit}` would discard part
 of the amount. For example, `$0.27` can read “twenty-seven cents”, while
 `$-0.27` and `$0.27 million` must retain their sign and qualifier. These are
 semantic conditions on the parsed amount, not guesses from surrounding prose.
-- [`text_rules.h`](../../include/engine/framework/text/normalization/text_rules.h):
+- [`text_rules.h`](../../include/engine/framework/text/TN/text_rules.h):
   Unicode-to-ASCII transliteration, sentence-line formatting, opt-in capital-word
   splitting, balanced inline-link reading and configurable punctuation-run reduction.
-- [`layout.h`](../../include/engine/framework/text/normalization/layout.h):
+- [`layout.h`](../../include/engine/framework/text/TN/layout.h):
   ordered token-boundary spacing with explicit script/token classes and protected-token classification.
 
 `normalize` returns the final text. `analyze` additionally returns the prepared
@@ -125,7 +125,7 @@ analysis trace; they identify grammar behavior rather than a source model.
 Construct once in model/session-owned state:
 
 ```cpp
-#include "engine/framework/text/normalization/languages.h"
+#include "engine/framework/text/TN/languages.h"
 
 namespace tn = engine::text::normalization;
 

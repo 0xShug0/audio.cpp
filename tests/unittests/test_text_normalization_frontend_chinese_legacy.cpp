@@ -1,7 +1,7 @@
 // The legacy Chinese corpus is included unchanged; only its normalizer call is
 // redirected to the extension. No expected reading is copied or weakened.
 #include "engine/framework/text/chinese_normalization.h"
-#include "engine/framework/text/normalization/languages.h"
+#include "engine/framework/text/TN/languages.h"
 #include "engine/framework/debug/trace.h"
 #include <chrono>
 #include <cstdlib>

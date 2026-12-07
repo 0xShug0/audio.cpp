@@ -1,7 +1,7 @@
 #include "engine/framework/text/moss_tts_normalization.h"
-#include "engine/framework/text/normalization/languages.h"
-#include "engine/framework/text/normalization/layout.h"
-#include "engine/framework/text/normalization/text_rules.h"
+#include "engine/framework/text/TN/languages.h"
+#include "engine/framework/text/TN/layout.h"
+#include "engine/framework/text/TN/text_rules.h"
 #include "engine/framework/debug/trace.h"
 
 #include <algorithm>

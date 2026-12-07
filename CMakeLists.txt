@@ -605,30 +605,30 @@ add_library(engine_core OBJECT
     src/framework/text/subtitle.cpp
     src/framework/text/moss_tts_normalization.cpp
     src/framework/text/text_normalization.cpp
-    src/framework/text/normalization/frontend.cpp
-    src/framework/text/normalization/rules.cpp
-    src/framework/text/normalization/lexicon.cpp
-    src/framework/text/normalization/languages.cpp
-    src/framework/text/normalization/english.cpp
-    src/framework/text/normalization/number_words.cpp
-    src/framework/text/normalization/rendering.cpp
-    src/framework/text/normalization/text_rules.cpp
-    src/framework/text/normalization/layout.cpp
-    src/framework/text/normalization/cjk.cpp
-    src/framework/text/normalization/danish.cpp
-    src/framework/text/normalization/french.cpp
-    src/framework/text/normalization/german.cpp
-    src/framework/text/normalization/spanish.cpp
-    src/framework/text/normalization/italian.cpp
-    src/framework/text/normalization/turkish.cpp
-    src/framework/text/normalization/dutch.cpp
-    src/framework/text/normalization/hungarian.cpp
-    src/framework/text/normalization/czech.cpp
-    src/framework/text/normalization/vietnamese.cpp
-    src/framework/text/normalization/arabic.cpp
-    src/framework/text/normalization/hindi.cpp
-    src/framework/text/normalization/korean.cpp
-    src/framework/text/normalization/russian.cpp
+    src/framework/text/TN/frontend.cpp
+    src/framework/text/TN/rules.cpp
+    src/framework/text/TN/lexicon.cpp
+    src/framework/text/TN/languages.cpp
+    src/framework/text/TN/english.cpp
+    src/framework/text/TN/number_words.cpp
+    src/framework/text/TN/rendering.cpp
+    src/framework/text/TN/text_rules.cpp
+    src/framework/text/TN/layout.cpp
+    src/framework/text/TN/cjk.cpp
+    src/framework/text/TN/danish.cpp
+    src/framework/text/TN/french.cpp
+    src/framework/text/TN/german.cpp
+    src/framework/text/TN/spanish.cpp
+    src/framework/text/TN/italian.cpp
+    src/framework/text/TN/turkish.cpp
+    src/framework/text/TN/dutch.cpp
+    src/framework/text/TN/hungarian.cpp
+    src/framework/text/TN/czech.cpp
+    src/framework/text/TN/vietnamese.cpp
+    src/framework/text/TN/arabic.cpp
+    src/framework/text/TN/hindi.cpp
+    src/framework/text/TN/korean.cpp
+    src/framework/text/TN/russian.cpp
     src/framework/text/unicode_normalization.cpp
     src/framework/io/yaml.cpp
     src/framework/io/binary.cpp

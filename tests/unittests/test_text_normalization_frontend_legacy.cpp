@@ -2,7 +2,7 @@
 // normalization calls to the new frontend. This is a compatibility gate, not a
 // second copy of golden expectations.
 #include "engine/framework/text/text_normalization.h"
-#include "engine/framework/text/normalization/languages.h"
+#include "engine/framework/text/TN/languages.h"
 #include "engine/framework/debug/trace.h"
 #include <chrono>
 #include <stdexcept>

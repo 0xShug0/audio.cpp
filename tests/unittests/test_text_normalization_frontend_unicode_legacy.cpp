@@ -1,8 +1,8 @@
 // Run the original corpus unchanged. Its direct Unicode decomposition calls
 // use the new frontend; Supertonic cleanup cases use the adapter below. Its
 // language wrapper/indexer mapping remain outside the shared normalizer.
-#include "engine/framework/text/normalization/languages.h"
-#include "engine/framework/text/normalization/text_rules.h"
+#include "engine/framework/text/TN/languages.h"
+#include "engine/framework/text/TN/text_rules.h"
 #include "engine/framework/text/unicode_normalization.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/models/supertonic/tokenizer_text.h"
