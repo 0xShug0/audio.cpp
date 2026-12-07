@@ -1,4 +1,4 @@
-#include "components/japanese_reader.h"
+#include "engine/framework/text/japanese_kanji_reader.h"
 
 #include <algorithm>
 #include <cstring>
@@ -6,8 +6,9 @@
 #include <iterator>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
-namespace engine::models::chatterbox {
+namespace engine::text {
 
 namespace {
 
@@ -19,7 +20,7 @@ constexpr size_t kMaxGrouping = 24;
 constexpr char kMagic[8] = {'C', 'B', 'J', 'A', 'D', 'I', 'C', '1'};
 
 bool is_kanji(uint32_t cp) {
-    // The reference's is_kanji: the CJK Unified Ideographs block only.
+    // The CJK Unified Ideographs block supported by this reading lookup.
     return cp >= 0x4E00U && cp <= 0x9FFFU;
 }
 
@@ -78,18 +79,18 @@ bool take(const std::string & blob, size_t & pos, size_t count, std::vector<T> &
 
 // The file is little-endian and read as is: every platform audio.cpp builds for is
 // little-endian.
-ChatterboxJapaneseReader::ChatterboxJapaneseReader(const std::filesystem::path & path) {
+IpadicKanjiReader::IpadicKanjiReader(const std::filesystem::path & path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        throw std::runtime_error("cannot open the Chatterbox Japanese dictionary: " + path.string());
+        throw std::runtime_error("cannot open the IPAdic Japanese dictionary: " + path.string());
     }
     const std::string blob((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     const auto bad = [&](const char * why) {
-        return std::runtime_error("invalid Chatterbox Japanese dictionary " + path.string() + ": " + why);
+        return std::runtime_error("invalid IPAdic Japanese dictionary " + path.string() + ": " + why);
     };
     if (blob.size() < sizeof(kMagic) + 8 * sizeof(uint32_t) ||
         std::memcmp(blob.data(), kMagic, sizeof(kMagic)) != 0) {
-        throw bad("not a dictionary written by chatterbox_ja_dict_prepare.py");
+        throw bad("not an IPAdic reading dictionary (CBJADIC1)");
     }
     size_t pos = sizeof(kMagic);
     std::vector<uint32_t> header;
@@ -164,7 +165,7 @@ ChatterboxJapaneseReader::ChatterboxJapaneseReader(const std::filesystem::path &
     }
 }
 
-void ChatterboxJapaneseReader::char_info(uint32_t cp, uint32_t & mask, uint32_t & def) const {
+void IpadicKanjiReader::char_info(uint32_t cp, uint32_t & mask, uint32_t & def) const {
     size_t lo = 0;
     size_t hi = ranges_.size();
     while (lo < hi) {
@@ -184,7 +185,7 @@ void ChatterboxJapaneseReader::char_info(uint32_t cp, uint32_t & mask, uint32_t 
     }
 }
 
-int64_t ChatterboxJapaneseReader::find_surface(const char * s, size_t len, bool & has_longer) const {
+int64_t IpadicKanjiReader::find_surface(const char * s, size_t len, bool & has_longer) const {
     const size_t n = surface_offset_.size() - 1;
     // First surface that is not below [s, s + len) in byte order.
     size_t lo = 0;
@@ -215,7 +216,7 @@ int64_t ChatterboxJapaneseReader::find_surface(const char * s, size_t len, bool 
     return exact ? static_cast<int64_t>(lo) : -1;
 }
 
-const char * ChatterboxJapaneseReader::single_kanji_reading(const char * s, size_t len) const {
+const char * IpadicKanjiReader::single_kanji_reading(const char * s, size_t len) const {
     bool has_longer = false;
     const int64_t i = find_surface(s, len, has_longer);
     if (i < 0) {
@@ -231,9 +232,9 @@ const char * ChatterboxJapaneseReader::single_kanji_reading(const char * s, size
     return nullptr;
 }
 
-std::string ChatterboxJapaneseReader::to_kana(const std::string & text) const {
+std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(const std::string & text) const {
     if (n_ids_ == 0 || text.empty()) {
-        return text;
+        return {{text, text}};
     }
 
     // Characters: codepoint, byte offset, categories.
@@ -261,7 +262,7 @@ std::string ChatterboxJapaneseReader::to_kana(const std::string & text) const {
         --n;
     }
     if (n == 0) {
-        return text;
+        return {{text, text}};
     }
 
     struct Node {
@@ -379,7 +380,7 @@ std::string ChatterboxJapaneseReader::to_kana(const std::string & text) const {
         }
     }
     if (last < 0) {
-        return text;  // a dictionary without a template for the default category
+        return {{text, text}};  // a dictionary without a template for the default category
     }
     std::vector<int32_t> path;
     for (int32_t i = last; i > 0; i = nodes[i].prev) {
@@ -387,17 +388,21 @@ std::string ChatterboxJapaneseReader::to_kana(const std::string & text) const {
     }
     std::reverse(path.begin(), path.end());
 
-    std::string out;
-    out.reserve(text.size() * 2);
+    std::vector<Segment> out;
+    out.reserve(path.size());
     for (const int32_t i : path) {
         const Node & w = nodes[i];
-        out.append(text, off[w.from], off[w.begin] - off[w.from]);
+        if (w.from != w.begin) {
+            auto gap = text.substr(off[w.from], off[w.begin] - off[w.from]);
+            out.push_back({gap, gap});
+        }
+        auto surface = text.substr(off[w.begin], off[w.end] - off[w.begin]);
         bool kanji = false;
         for (uint32_t c = w.begin; c < w.end; ++c) {
             kanji = kanji || is_kanji(cps[c]);
         }
         if (!kanji) {
-            out.append(text, off[w.begin], off[w.end] - off[w.begin]);
+            out.push_back({surface, surface});
             continue;
         }
         std::string reading;
@@ -417,14 +422,13 @@ std::string ChatterboxJapaneseReader::to_kana(const std::string & text) const {
                 }
             }
         }
-        // U+306F HA, U+3078 HE.
-        if (reading.compare(0, 3, "\xE3\x81\xAF") == 0 || reading.compare(0, 3, "\xE3\x81\xB8") == 0) {
-            out.push_back(' ');
-        }
-        out += reading;
+        out.push_back({std::move(surface), std::move(reading)});
     }
-    out.append(text, off[n], std::string::npos);
+    if (off[n] != text.size()) {
+        auto trailing = text.substr(off[n]);
+        out.push_back({trailing, trailing});
+    }
     return out;
 }
 
-}  // namespace engine::models::chatterbox
+}  // namespace engine::text

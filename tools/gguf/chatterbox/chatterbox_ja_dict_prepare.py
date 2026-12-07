@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Prepare chatterbox-ja.dict, the dictionary the Chatterbox multilingual tokenizer
-reads Japanese kanji with (src/models/chatterbox/japanese_reader.cpp).
+reads Japanese kanji with (src/framework/text/japanese_kanji_reader.cpp).
 
 Input: the source files of IPAdic as distributed with MeCab
 (github.com/taku910/mecab, folder mecab-ipadic: the *.csv word lists, matrix.def,
@@ -26,7 +26,7 @@ words written with kanji (the only ones the tokenizer rewrites). Words that
 differ only by features the search does not use are merged, keeping the lowest
 cost.
 
-Layout (little-endian), read by ChatterboxJapaneseReader:
+Layout (little-endian), read by engine::text::IpadicKanjiReader:
     char[8]  "CBJADIC1"
     u32      n_ids, n_surfaces, n_entries, surface_bytes, reading_bytes,
              n_categories, n_ranges, n_unknown

@@ -1,6 +1,6 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
 
-#include "components/japanese_reader.h"
+#include "engine/framework/text/japanese_kanji_reader.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/unicode_normalization.h"
 #include "unicode.h"
@@ -47,7 +47,7 @@ struct ChatterboxEnglishTokenizerModel {
     int32_t start_id = -1;
     int32_t stop_id = -1;
     mutable LazyTextResource<CangjieTable> cangjie;
-    mutable LazyTextResource<ChatterboxJapaneseReader> japanese;
+    mutable LazyTextResource<engine::text::IpadicKanjiReader> japanese;
 };
 
 namespace {
@@ -574,18 +574,29 @@ std::vector<int32_t> encode_chatterbox_multilingual_text(
     const std::string & language) {
     const auto & tokenizer = tokenizer_base;
     const std::string normalized_language = normalize_chatterbox_language_code(language);
-    std::shared_ptr<const ChatterboxJapaneseReader> japanese;
+    std::shared_ptr<const engine::text::IpadicKanjiReader> japanese;
     std::string prepared = text;
     if (normalized_language == "ja") {
         japanese = lazy_resource(tokenizer.japanese, [](const std::filesystem::path & path) {
-            return std::make_shared<const ChatterboxJapaneseReader>(path);
+            return std::make_shared<const engine::text::IpadicKanjiReader>(path);
         });
         // NFKC before the lookup: the dictionary's words are written with composed,
         // canonical characters. The reference normalizes the readings too (NFKD at
         // the end of its hiragana_normalize), which the step below keeps.
         prepared = normalize_nfkc(prepared);
         if (japanese) {
-            prepared = japanese->to_kana(prepared);
+            std::string kana;
+            kana.reserve(prepared.size() * 2);
+            for (const auto & segment : japanese->resolve_readings(prepared)) {
+                // Chatterbox distinguishes these kanji readings from the particles は/へ.
+                if (has_kanji(segment.text) &&
+                    (segment.reading.compare(0, 3, "\xE3\x81\xAF") == 0 ||
+                     segment.reading.compare(0, 3, "\xE3\x81\xB8") == 0)) {
+                    kana.push_back(' ');
+                }
+                kana += segment.reading;
+            }
+            prepared = std::move(kana);
         }
     }
     prepared = lower_and_normalize_nfkd(prepared);

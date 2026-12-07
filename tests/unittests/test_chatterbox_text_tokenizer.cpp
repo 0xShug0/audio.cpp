@@ -1,4 +1,5 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
+#include "engine/framework/text/japanese_kanji_reader.h"
 
 #include "test_assert.h"
 
@@ -273,6 +274,22 @@ void test_japanese_kanji_are_read_as_hiragana() {
                         "\u304b", "\u3099"});
     const auto tokenizer_path = write_tokenizer(pieces, kCjkSpecialTokenCount);
     const auto dictionary_path = write_japanese_dictionary();
+    const engine::text::IpadicKanjiReader reader(dictionary_path);
+    const std::string original = " \u65e5\u672c\u306e\u82b1 ";
+    std::string text;
+    std::string readings;
+    bool found_flower = false;
+    for (const auto & segment : reader.resolve_readings(original)) {
+        text += segment.text;
+        readings += segment.reading;
+        if (segment.text == "\u82b1") {
+            found_flower = segment.reading == "\u306f\u306a";
+        }
+    }
+    engine::test::require(text == original, "reader segments preserve original text and whitespace");
+    engine::test::require(readings == " \u306b\u307b\u3093\u306e\u306f\u306a ",
+                          "framework readings do not add Chatterbox spacing");
+    engine::test::require(found_flower, "reader returns the original word and its hiragana reading");
     const auto tokenizer = chatterbox::load_chatterbox_multilingual_tokenizer(
         tokenizer_path, chatterbox::ChatterboxMultilingualTextResources{{}, dictionary_path});
 
