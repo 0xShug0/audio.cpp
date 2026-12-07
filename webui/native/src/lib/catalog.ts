@@ -65,6 +65,7 @@ const specsByFamily = new Map(Object.values(specModules).map((spec) => [spec.fam
 export const modelCapabilities = Object.fromEntries(Object.values(specModules).map(spec =>
   [spec.family, [...new Set(Object.values(spec.capabilities || {}).flat())]])) as Record<string, string[]>;
 const exposeAllGgufPackageFamilies = new Set([
+  'gigaedge_tts', 'bs_roformer', 'qwen_audio_jev',
   'zonos2', 'zonos3',
   'fluid_speech', 'haas_asr', 'lfm_d1_omni', 'nemotron_transcribe', 'phonon2_asr',
   'pocket_tts_small', 'realtime_reuse', 'underdog_bark3', 'lfm3_audio',
