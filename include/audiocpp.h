@@ -51,7 +51,7 @@ extern "C" {
 /* ------------------------------------------------------------------ */
 
 #define AUDIOCPP_ABI_VERSION_MAJOR 0
-#define AUDIOCPP_ABI_VERSION_MINOR 5
+#define AUDIOCPP_ABI_VERSION_MINOR 6
 #define AUDIOCPP_ABI_VERSION_PATCH 0
 
 /* Packed as (major << 16) | (minor << 8) | patch. A caller built against a
@@ -283,6 +283,23 @@ AUDIOCPP_API audiocpp_status audiocpp_session_create_with_impl(
 AUDIOCPP_API void            audiocpp_session_free(audiocpp_session * session);
 
 AUDIOCPP_API const char * audiocpp_session_family(const audiocpp_session * session);
+
+/* Added in ABI 0.6. Reports the concrete primary backend and device selected
+ * for this session. When created with backend "best", this returns the
+ * resolved backend ("cuda", "hip", "vulkan", "metal", "webgpu", "sycl", or
+ * "cpu") rather than "best"; "rocm" is normalized to "hip". Individual model
+ * families may still run auxiliary stages on CPU by design.
+ *
+ * Every out parameter is optional -- pass NULL for anything you don't want.
+ * Returned strings are BORROWED and stay valid until `session` is freed;
+ * unavailable string fields come back as "" rather than NULL.
+ * Returns AUDIOCPP_ERR_INVALID_ARGUMENT if `session` is NULL, or
+ * AUDIOCPP_ERR_NOT_AVAILABLE if the session has no backend metadata. */
+AUDIOCPP_API audiocpp_status audiocpp_session_backend(const audiocpp_session * session,
+                                                      const char ** out_backend,
+                                                      int * out_device,
+                                                      const char ** out_device_name,
+                                                      const char ** out_device_description);
 
 /* Optional. audiocpp_session_run() and audiocpp_stream_start() always prepare
  * with the request they are about to run -- preparation carries the input

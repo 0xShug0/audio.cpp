@@ -71,6 +71,25 @@ ResolvedBackendDevice resolve_backend_device(
 ResolvedBackendDevice resolve_backend_device(
     const std::string & query,
     std::optional<BackendType> backend_filter = std::nullopt);
+// Canonical --backend option label for a BackendType (e.g. "cpu", "cuda", "best").
+const char * backend_option_label(BackendType type) noexcept;
+// Resolves which device `BackendType::BestAvailable` ("best") selects,
+// mirroring ggml_backend_init_best() (first GPU, then IGPU, then CPU in GGML
+// registry order, ignoring ACCEL/META) without probing properties or creating
+// a backend context. Throws std::runtime_error if no GPU, IGPU, or CPU device
+// is present.
+ResolvedBackendDevice resolve_best_backend_device(const std::vector<BackendDeviceInfo> & devices);
+ResolvedBackendDevice resolve_best_backend_device();
+// Resolves the concrete backend and device that `init_backend(config)` selects
+// without creating a backend context. Delegates to resolve_best_backend_device()
+// for BackendType::BestAvailable; for explicit backends, looks up the matching
+// (type, device) entry (using device 0 for default-impl CPU, matching
+// ggml_backend_init_by_type) and falls back to the canonical option label if no
+// enumerated device matches.
+ResolvedBackendDevice resolve_effective_backend_device(
+    const BackendConfig & config,
+    const std::vector<BackendDeviceInfo> & devices);
+ResolvedBackendDevice resolve_effective_backend_device(const BackendConfig & config);
 void print_backend_devices(std::ostream & out);
 // --list-devices --json: schema_version 1, documented in docs/usage.md.
 void print_backend_devices_json(std::ostream & out);
