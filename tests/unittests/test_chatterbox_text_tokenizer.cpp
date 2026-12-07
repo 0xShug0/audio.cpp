@@ -286,6 +286,9 @@ void test_japanese_kanji_are_read_as_hiragana() {
         {"\u65e5\u672c\u306e\u82b1", "\u306b\u307b\u3093\u306e \u306f\u306a"},
         // 猫 is in no word and has no reading of its own: it stays.
         {"\u732b\u306e\u672c", "\u732b\u306e\u307b\u3093"},
+        // NFKC before the lookup: the Kangxi radical ⽇ (U+2F47) is 日, so 日本 is
+        // still found as one word.
+        {"⽇本の花", "にほんの はな"},
         // Kana pass through, then NFKD splits が into か and the combining mark.
         {"\u304c", "\u304b\u3099"},
     };

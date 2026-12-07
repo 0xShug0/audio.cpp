@@ -2945,6 +2945,8 @@ audiocpp_add_model(chatterbox
         src/models/chatterbox/voice_encoder_impl.cpp
     INCLUDES
         engine/models/chatterbox/loader.h
+    OBJECT_LIBRARIES
+        utf8proc_vendor
     LOADERS
         engine::models::chatterbox::make_chatterbox_loader
 )

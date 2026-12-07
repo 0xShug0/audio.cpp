@@ -4,11 +4,13 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/unicode_normalization.h"
 #include "unicode.h"
+#include "utf8proc.h"
 #include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
@@ -330,6 +332,22 @@ std::string cangjie_convert(const CangjieTable & table, const std::string & text
     return out;
 }
 
+// Compatibility forms (half-width kana, full-width letters, CJK radicals and
+// compatibility ideographs) become the characters the dictionary is written
+// with, so that they are found there; the NFKD below still applies after.
+std::string normalize_nfkc(const std::string & text) {
+    utf8proc_uint8_t * output = nullptr;
+    const auto size = utf8proc_map(
+        reinterpret_cast<const utf8proc_uint8_t *>(text.data()),
+        static_cast<utf8proc_ssize_t>(text.size()), &output,
+        static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPOSE | UTF8PROC_COMPAT));
+    const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> normalized(output, &std::free);
+    if (size < 0) {
+        throw std::runtime_error(std::string("Chatterbox Japanese text normalization: ") + utf8proc_errmsg(size));
+    }
+    return std::string(reinterpret_cast<const char *>(normalized.get()), static_cast<size_t>(size));
+}
+
 bool has_kanji(const std::string & text) {
     for (const uint32_t cp : unicode_cpts_from_utf8(text)) {
         if (cp >= 0x4E00U && cp <= 0x9FFFU) {
@@ -562,9 +580,10 @@ std::vector<int32_t> encode_chatterbox_multilingual_text(
         japanese = lazy_resource(tokenizer.japanese, [](const std::filesystem::path & path) {
             return std::make_shared<const ChatterboxJapaneseReader>(path);
         });
-        // Before the normalization below: the dictionary's words are written with
-        // composed characters. The reference normalizes the readings too (NFKD at the
-        // end of its hiragana_normalize).
+        // NFKC before the lookup: the dictionary's words are written with composed,
+        // canonical characters. The reference normalizes the readings too (NFKD at
+        // the end of its hiragana_normalize), which the step below keeps.
+        prepared = normalize_nfkc(prepared);
         if (japanese) {
             prepared = japanese->to_kana(prepared);
         }
