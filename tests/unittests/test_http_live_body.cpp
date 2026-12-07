@@ -87,6 +87,42 @@ public:
             };
             return response;
         }
+        if (request.path == "/test/binary-response") {
+            minitts::server::HttpResponse response;
+            response.status = 200;
+            response.content_type = "application/octet-stream";
+            response.headers["X-Test-Header"] = "preserved";
+            response.body.resize(256 * 1024);
+            for (size_t i = 0; i < response.body.size(); ++i) {
+                response.body[i] = static_cast<char>((i * 31) & 0xff);
+            }
+            return response;
+        }
+        if (request.path == "/test/empty-response") {
+            minitts::server::HttpResponse response;
+            response.status = 204;
+            response.content_type = "text/plain";
+            return response;
+        }
+        if (request.path == "/test/chunked-binary") {
+            minitts::server::HttpResponse response;
+            response.status = 200;
+            response.content_type = "application/octet-stream";
+            response.stream_body = [](minitts::server::HttpStreamWriter & writer) {
+                writer.write("");
+                writer.write("hello");
+                std::string bin(1024, '\0');
+                for (size_t i = 0; i < bin.size(); ++i) {
+                    bin[i] = static_cast<char>((i * 7) & 0xff);
+                }
+                writer.write(bin);
+                writer.write("!");
+            };
+            return response;
+        }
+        if (request.path == "/test/throw") {
+            throw std::runtime_error("controlled handler error");
+        }
         if (request.body_stream == nullptr) {
             return minitts::server::json_response(
                 "{\"stream\":false,\"buffered\":" + std::to_string(request.body.size()) + "}");
@@ -361,6 +397,69 @@ int main(int argc, char ** argv) {
             "stream response lost an event: " + reply);
         require(reply.size() >= 5 && reply.substr(reply.size() - 5) == "0\r\n\r\n",
             "chunked stream did not terminate correctly");
+    }
+
+    // Large non-streaming binary response (with embedded NUL bytes) must arrive
+    // byte-identical with accurate Content-Length and custom headers preserved.
+    {
+        const auto handle = connect_to_server();
+        send_raw(handle, "GET /test/binary-response HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        const auto reply = read_reply(handle);
+        close_socket(handle);
+        const auto sep = reply.find("\r\n\r\n");
+        require(sep != std::string::npos, "binary response missing header terminator");
+        const std::string headers = reply.substr(0, sep);
+        const std::string body = reply.substr(sep + 4);
+        require(contains(headers, "HTTP/1.1 200 OK"), "binary response status wrong: " + headers);
+        require(contains(headers, "Content-Length: 262144"), "binary response Content-Length wrong: " + headers);
+        require(contains(headers, "X-Test-Header: preserved"), "binary response lost custom header");
+        require(body.size() == 256 * 1024, "binary response body size mismatch");
+        for (size_t i = 0; i < body.size(); ++i) {
+            require(body[i] == static_cast<char>((i * 31) & 0xff),
+                    "binary response byte mismatch at offset " + std::to_string(i));
+        }
+    }
+
+    // Empty non-streaming response (204 No Content).
+    {
+        const auto handle = connect_to_server();
+        send_raw(handle, "GET /test/empty-response HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        const auto reply = read_reply(handle);
+        close_socket(handle);
+        const auto sep = reply.find("\r\n\r\n");
+        require(sep != std::string::npos, "empty response missing header terminator");
+        require(contains(reply.substr(0, sep), "HTTP/1.1 204 No Content"), "empty response status wrong");
+        require(contains(reply.substr(0, sep), "Content-Length: 0"), "empty response Content-Length wrong");
+        require(reply.size() == sep + 4, "empty response unexpectedly had body bytes");
+    }
+
+    // Chunked streaming response with empty, ASCII, and 1024-byte (0x400) binary
+    // chunks must emit exact hex chunk framing and preserve embedded NUL bytes.
+    {
+        const auto handle = connect_to_server();
+        send_raw(handle, "GET /test/chunked-binary HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        const auto reply = read_reply(handle);
+        close_socket(handle);
+        const auto sep = reply.find("\r\n\r\n");
+        require(sep != std::string::npos, "chunked binary response missing header terminator");
+        require(contains(reply.substr(0, sep), "Transfer-Encoding: chunked"),
+                "chunked binary response missing Transfer-Encoding");
+        std::string expected = "5\r\nhello\r\n400\r\n";
+        for (size_t i = 0; i < 1024; ++i) {
+            expected.push_back(static_cast<char>((i * 7) & 0xff));
+        }
+        expected += "\r\n1\r\n!\r\n0\r\n\r\n";
+        require(reply.substr(sep + 4) == expected, "chunked binary framing mismatch");
+    }
+
+    // Handler exception must serialize a 500 error response cleanly.
+    {
+        const auto handle = connect_to_server();
+        send_raw(handle, "GET /test/throw HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        const auto reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "HTTP/1.1 500 Internal Server Error"), "throw response status wrong: " + reply);
+        require(contains(reply, "controlled handler error"), "throw response body missing error message: " + reply);
     }
 
     // A body split into several chunks must arrive byte-identical and complete.
