@@ -10034,6 +10034,15 @@ struct test_optimized_temporal_dw : test_conv_2d_dw {
     }
 };
 
+template<class Base> struct test_optimized_native_rounding : Base {
+    using Base::Base;
+    double max_nmse_err() override { return 0; }
+    double err(const float * a, const float * b, size_t n) override {
+        return std::memcmp(a, b, n * sizeof(float)) == 0 ? 0 : 1;
+    }
+    std::string vars() override { return Base::vars() + ",native_rounding=exact"; }
+};
+
 struct test_optimized_norm_range : test_group_norm {
     using test_group_norm::test_group_norm;
     std::string vars() override { return test_group_norm::vars() + ",input_range=near_constant"; }
@@ -10185,6 +10194,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_optimized_v1(bool
                              {512, 1, 128}, {512, 96, 128}, {132, 259, 264}, {64, 2048, 32}})
         cases.emplace_back(new test_optimized_probe<test_mul_mat>(true, GGML_TYPE_F32, GGML_TYPE_F32,
             shape[0], shape[1], shape[2], one, one));
+    for (const auto shape : {std::array<int64_t, 3>{3840, 352, 1280}, {512, 1, 128},
+                             {132, 259, 264}, {77, 77, 64}})
+        cases.emplace_back(new test_optimized_probe<test_optimized_native_rounding<test_mul_mat>>(true,
+            GGML_TYPE_F32, GGML_TYPE_F32, shape[0], shape[1], shape[2], one, one));
+    cases.emplace_back(new test_optimized_probe<test_optimized_native_rounding<test_mul_mat>>(true,
+        GGML_TYPE_F32, GGML_TYPE_F32, 132, 31, 128, one, one, dims{0, 1, 2, 3}, int64_t(144)));
+    cases.emplace_back(new test_optimized_probe<test_optimized_native_rounding<test_mul_mat>>(true,
+        GGML_TYPE_F32, GGML_TYPE_F32, 64, 13, 128, one, std::array<int64_t, 2>{2, 2}));
     // Whisper large FFN dimensions, at a short encoder/decoder sequence length.
     cases.emplace_back(new test_optimized_probe<test_mul_mat>(false, GGML_TYPE_F32, GGML_TYPE_F32,
         5120, 64, 1280, one, one));

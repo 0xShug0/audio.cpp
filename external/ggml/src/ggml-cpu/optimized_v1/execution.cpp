@@ -277,8 +277,7 @@ ggml_cpu_optimized_plan * ggml_cpu_optimized_plan_create(ggml_cpu_optimized * im
                 if (node->src[1]->type == GGML_TYPE_F32) k->fp16_inputs.resize(static_cast<size_t>(threads) * depth);
                 k->rounded_inputs = &plan->rounded_inputs;
                 plan->rounded_inputs.resize(std::max(plan->rounded_inputs.size(), static_cast<size_t>(ggml_nelements(node->src[1]))));
-            } else if (node->op == GGML_OP_MUL_MAT && node->src[1]->ne[1] != 1)
-                k->packing.resize(static_cast<size_t>(threads) * node->src[0]->ne[0] * (k->avx512 ? 16 : 8));
+            }
             if (node->op == GGML_OP_CONV_TRANSPOSE_1D) {
                 const auto * w = node->src[0];
                 const int64_t lanes = k->avx512 ? 16 : 8;

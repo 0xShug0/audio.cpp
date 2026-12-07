@@ -139,8 +139,7 @@ bool supports(const ggml_tensor * t, bool avx512) {
     }
     if (t->op == GGML_OP_MUL_MAT) {
         if (t->op_params[1] != GGML_HINT_NONE) return false;
-        // Large-weight small-N products already have a fast unpacked CPU kernel.
-        // A packing pass is not amortized over enough columns in this regime.
+        // Preserve the existing native dispatch for large-weight small-N products.
         if (t->src[1]->ne[1] > 1 && t->src[1]->ne[1] < 96 && ggml_nbytes(t->src[0]) > 1024 * 1024) return false;
         return t->src[1]->type == GGML_TYPE_F32 && t->src[0]->nb[0] == sizeof(float) &&
             t->src[1]->nb[0] == sizeof(float);
@@ -564,97 +563,75 @@ static void gemm_f16(ggml_tensor * dst, kernel & state, int ith, int nth) {
     }
 }
 
-// Transpose 4x4 register tiles while packing output-channel panels. This
-// preserves every input bit and avoids scalar strided stores for each element.
-template<int Rows>
-__attribute__((target("sse2")))
-static void pack_f32_tile(const char * source, size_t stride, int64_t active,
-                          int64_t offset, int64_t depth, float * panel) {
-    static_assert(Rows % 4 == 0, "packing tile must contain complete register groups");
-    for (int r = 0; r < Rows; r += 4) {
-        const float * input[4];
-        for (int j = 0; j < 4; ++j)
-            input[j] = reinterpret_cast<const float *>(source + std::min<int64_t>(r + j, active - 1) * stride) + offset;
-        int64_t p = 0;
-        for (; p + 4 <= depth; p += 4) {
-            auto a = r < active ? _mm_loadu_ps(input[0] + p) : _mm_setzero_ps();
-            auto b = r + 1 < active ? _mm_loadu_ps(input[1] + p) : _mm_setzero_ps();
-            auto c = r + 2 < active ? _mm_loadu_ps(input[2] + p) : _mm_setzero_ps();
-            auto d = r + 3 < active ? _mm_loadu_ps(input[3] + p) : _mm_setzero_ps();
-            _MM_TRANSPOSE4_PS(a, b, c, d);
-            _mm_storeu_ps(panel + (p + 0) * Rows + r, a);
-            _mm_storeu_ps(panel + (p + 1) * Rows + r, b);
-            _mm_storeu_ps(panel + (p + 2) * Rows + r, c);
-            _mm_storeu_ps(panel + (p + 3) * Rows + r, d);
-        }
-        for (; p < depth; ++p) for (int j = 0; j < 4; ++j)
-            panel[p * Rows + r + j] = r + j < active ? input[j][p] : 0.0f;
-    }
-}
+#if defined(GGML_USE_LLAMAFILE) && defined(__AVX512F__)
+static constexpr int native_f32_lanes = 16;
+#elif defined(GGML_USE_LLAMAFILE) && (defined(__AVX__) || defined(__AVX2__))
+static constexpr int native_f32_lanes = 8;
+#else
+static constexpr int native_f32_lanes = 0;
+#endif
 
-// The SIMD axis is output channels for GEMM, spatial samples for convolution.
-// Each worker owns its output tile and packing panel; there is no cross-worker
-// reduction or write sharing in these kernels. All arithmetic remains F32.
-#define GEMM(NAME, ATTR, V, W, ZERO, LOAD, SET, FMA, STORE) \
-ATTR static void NAME(ggml_tensor * dst, kernel & state, int ith, int nth) { \
+// Vectorize the reduction dimension, retaining independent F32 partial sums.
+// Output tiles reuse input vectors without changing the native reduction tree.
+// Two AVX2 halves preserve a native 16-lane reduction when AVX2 is selected.
+#define GEMM(NAME, ATTR, V, W, LOAD, FMA, ADD, REDUCE) \
+ATTR static void NAME(ggml_tensor * dst, kernel &, int ith, int nth) { \
     const auto * a = dst->src[0]; const auto * b = dst->src[1]; \
     const int64_t m = a->ne[1], n = b->ne[1], depth = a->ne[0]; \
-    const int64_t mb = (m + W - 1) / W, batches = dst->ne[2] * dst->ne[3]; \
-    const int64_t nb = std::min<int64_t>((n + 5) / 6, (nth + mb * batches - 1) / (mb * batches)); \
-    const int64_t span = (n + nb - 1) / nb; \
-    if (n == 1) { \
-        const int64_t blocks = (m + 3) / 4, total = blocks * dst->ne[2] * dst->ne[3]; \
-        for (int64_t job = total * ith / nth; job < total * (ith + 1) / nth; ++job) { \
-            const int64_t row = job % blocks * 4, i2 = job / blocks % dst->ne[2], i3 = job / blocks / dst->ne[2]; \
-            const auto * ap = reinterpret_cast<const char *>(a->data) + \
-                (i2 / (dst->ne[2] / a->ne[2])) * a->nb[2] + (i3 / (dst->ne[3] / a->ne[3])) * a->nb[3]; \
-            const auto * bp = reinterpret_cast<const float *>(reinterpret_cast<const char *>(b->data) + i2 * b->nb[2] + i3 * b->nb[3]); \
-            auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) + i2 * dst->nb[2] + i3 * dst->nb[3]); \
-            for (int64_t r = row; r < std::min(m, row + 4); ++r) { \
-                const auto * values = reinterpret_cast<const float *>(ap + r * a->nb[1]); \
-                V sum = ZERO(); int64_t k = 0; \
-                for (; k + W <= depth; k += W) sum = FMA(LOAD(values + k), LOAD(bp + k), sum); \
-                alignas(64) float partial[W]; STORE(partial, sum); \
-                double result = 0; for (float v : partial) result += v; \
-                for (; k < depth; ++k) result += double(values[k]) * bp[k]; \
-                out[r] = static_cast<float>(result); \
-            } \
-        } \
-        return; \
-    } \
-    auto * panel = state.packing.data() + static_cast<size_t>(ith) * depth * W; \
-    for (int64_t job = ith; job < mb * nb * batches; job += nth) { \
-        int64_t q = job; const int64_t im = q % mb * W; q /= mb; \
-        const int64_t in = q % nb * span; q /= nb; \
+    const int64_t mb = (m + 3) / 4, nb = (n + 5) / 6; \
+    constexpr int groups = native_f32_lanes > W ? native_f32_lanes / W : 1; \
+    const bool sgemm = native_f32_lanes != 0 && n >= 2 && m % 4 == 0 && \
+        depth % (W * groups) == 0 && ggml_is_contiguous(b); \
+    const int64_t total = mb * nb * dst->ne[2] * dst->ne[3]; \
+    for (int64_t job = total * ith / nth; job < total * (ith + 1) / nth; ++job) { \
+        int64_t q = job; const int64_t col = q % nb * 6; q /= nb; \
+        const int64_t im = q % mb * 4; q /= mb; \
         const int64_t i2 = q % dst->ne[2], i3 = q / dst->ne[2]; \
         const auto * ap = reinterpret_cast<const char *>(a->data) + \
-            (i2 / (dst->ne[2] / a->ne[2])) * a->nb[2] + (i3 / (dst->ne[3] / a->ne[3])) * a->nb[3]; \
+            i2 / (dst->ne[2] / a->ne[2]) * a->nb[2] + i3 / (dst->ne[3] / a->ne[3]) * a->nb[3]; \
         const auto * bp = reinterpret_cast<const char *>(b->data) + i2 * b->nb[2] + i3 * b->nb[3]; \
-        const int64_t rows = std::min<int64_t>(W, m - im); \
-        pack_f32_tile<W>(ap + im * a->nb[1], a->nb[1], rows, 0, depth, panel); \
-        for (int64_t col = in; col < std::min(n, in + span); col += 6) { \
-            const int64_t cols = std::min<int64_t>(6, std::min(n, in + span) - col); \
-            V r0 = ZERO(), r1 = ZERO(), r2 = ZERO(), r3 = ZERO(), r4 = ZERO(), r5 = ZERO(); \
-            const auto rhs = [&](int j) { return reinterpret_cast<const float *>(bp + (col + std::min<int64_t>(j, cols - 1)) * b->nb[1]); }; \
-            const float * b0 = rhs(0), * b1 = rhs(1), * b2 = rhs(2), * b3 = rhs(3), * b4 = rhs(4), * b5 = rhs(5); \
-            for (int64_t k = 0; k < depth; ++k) { \
-                const V weights = LOAD(panel + k * W); \
-                r0 = FMA(weights, SET(b0[k]), r0); r1 = FMA(weights, SET(b1[k]), r1); \
-                r2 = FMA(weights, SET(b2[k]), r2); r3 = FMA(weights, SET(b3[k]), r3); \
-                r4 = FMA(weights, SET(b4[k]), r4); r5 = FMA(weights, SET(b5[k]), r5); \
+        const int rows = std::min<int64_t>(4, m - im), cols = std::min<int64_t>(6, n - col); \
+        if (sgemm) { \
+            V sums[6][4][groups] = {}; \
+            for (int64_t k = 0; k < depth; k += W * groups) { \
+                _Pragma("GCC unroll 2") \
+                for (int g = 0; g < groups; ++g) { \
+                    V av[4]; \
+                    for (int r = 0; r < 4; ++r) av[r] = LOAD(reinterpret_cast<const float *>(ap + (im + r) * a->nb[1]) + k + g * W); \
+                    _Pragma("GCC unroll 6") \
+                    for (int j = 0; j < 6; ++j) { \
+                        const V bv = LOAD(reinterpret_cast<const float *>(bp + (col + std::min(j, cols - 1)) * b->nb[1]) + k + g * W); \
+                        _Pragma("GCC unroll 4") \
+                        for (int r = 0; r < 4; ++r) sums[j][r][g] = FMA(av[r], bv, sums[j][r][g]); \
+                    } \
+                } \
             } \
-            const V accum[6] = {r0, r1, r2, r3, r4, r5}; \
-            for (int64_t j = 0; j < cols; ++j) { \
-                auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) + \
-                    (col + j) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]) + im; \
-                if (rows == W) STORE(out, accum[j]); \
-                else { alignas(64) float tail[W]; STORE(tail, accum[j]); std::memcpy(out, tail, rows * sizeof(float)); } \
+            _Pragma("GCC unroll 6") \
+            for (int j = 0; j < 6; ++j) if (j < cols) { \
+                auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) + (col + j) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]); \
+                _Pragma("GCC unroll 4") \
+                for (int r = 0; r < 4; ++r) { \
+                    V sum = sums[j][r][0]; \
+                    if constexpr (groups == 2) sum = ADD(sums[j][r][1], sum); \
+                    out[im + r] = REDUCE(sum); \
+                } \
+            } \
+        } else { \
+            for (int j = 0; j < cols; ++j) { \
+                auto * out = reinterpret_cast<float *>(reinterpret_cast<char *>(dst->data) + (col + j) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]); \
+                const auto * rhs = reinterpret_cast<const float *>(bp + (col + j) * b->nb[1]); \
+                for (int r = 0; r < rows; ++r) ggml_vec_dot_f32(depth, out + im + r, 0, reinterpret_cast<const float *>(ap + (im + r) * a->nb[1]), 0, rhs, 0, 1); \
             } \
         } \
     } \
 }
-GEMM(gemm_avx2, AVX2, __m256, 8, _mm256_setzero_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_fmadd_ps, _mm256_storeu_ps)
-GEMM(gemm_avx512, AVX512, __m512, 16, _mm512_setzero_ps, _mm512_loadu_ps, _mm512_set1_ps, _mm512_fmadd_ps, _mm512_storeu_ps)
+AVX2 static float reduce_f32_avx2(__m256 x) {
+    __m128 v = _mm_add_ps(_mm256_extractf128_ps(x, 1), _mm256_castps256_ps128(x));
+    v = _mm_add_ps(v, _mm_movehl_ps(v, v));
+    return _mm_cvtss_f32(_mm_add_ss(v, _mm_movehdup_ps(v)));
+}
+GEMM(gemm_avx2, AVX2, __m256, 8, _mm256_loadu_ps, _mm256_fmadd_ps, _mm256_add_ps, reduce_f32_avx2)
+GEMM(gemm_avx512, AVX512, __m512, 16, _mm512_loadu_ps, _mm512_fmadd_ps, _mm512_add_ps, _mm512_reduce_add_ps)
 #undef GEMM
 
 #define CONV(NAME, ATTR, V, W, ZERO, LOAD, SET, FMA, STORE) \
@@ -1072,7 +1049,7 @@ void compute(ggml_tensor * dst, int ith, int nth, void * data) {
                 break;
             }
             if (dst->src[0]->type == GGML_TYPE_BF16) { gemm_bf16(dst, state, ith, nth); break; }
-            if (state.avx512) gemm_avx512(dst, state, ith, nth); else gemm_avx2(dst, state, ith, nth);
+            if (state.avx512 && native_f32_lanes != 8) gemm_avx512(dst, state, ith, nth); else gemm_avx2(dst, state, ith, nth);
             break;
         case GGML_OP_CONV_TRANSPOSE_1D:
             if (state.avx512) conv_transpose_avx512(dst, state, ith, nth); else conv_transpose_avx2(dst, state, ith, nth);
