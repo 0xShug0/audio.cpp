@@ -23,6 +23,7 @@
     "fr",
     "hi",
     "it",
+    "ja",
     "ko",
     "ms",
     "nl",
@@ -31,7 +32,8 @@
     "pt",
     "sv",
     "sw",
-    "tr"
+    "tr",
+    "zh"
   ],
   "options": {
     "request": [
@@ -309,6 +311,9 @@
         "cangjie_mapping": "model:Cangjie5_TC.json",
         "builtin_conditionals": "model:conds.pt"
       },
+      "optional_files": {
+        "japanese_dictionary": "model:chatterbox-ja.dict"
+      },
       "tensors": {
         "voice_encoder_weights": {
           "source": "weights:",
@@ -342,6 +347,9 @@
         "multilingual_tokenizer": "model:grapheme_mtl_merged_expanded_v1.json",
         "cangjie_mapping": "model:Cangjie5_TC.json",
         "builtin_conditionals": "model:conds.pt"
+      },
+      "optional_files": {
+        "japanese_dictionary": "model:chatterbox-ja.dict"
       },
       "tensors": {
         "voice_encoder_weights": "model:ve.safetensors",

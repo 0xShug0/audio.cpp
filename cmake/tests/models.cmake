@@ -166,6 +166,13 @@ endif()
 # causal_decoder_chunked_prefill
 add_engine_test(causal_decoder_chunked_prefill_test tests/unittests/test_causal_decoder_chunked_prefill.cpp)
 
+# chatterbox
+if (chatterbox IN_LIST AUDIOCPP_LINKED_MODELS)
+    # Manual parity probe: reference ids from tests/chatterbox/chatterbox_reference_ids.py.
+    add_executable(chatterbox_cjk_tokens tests/chatterbox/chatterbox_cjk_tokens_main.cpp)
+    target_link_libraries(chatterbox_cjk_tokens PRIVATE engine_runtime)
+endif()
+
 # confucius4_r2t2
 if (confucius4_r2t2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(test_confucius4_r2t2_graph_reuse tests/confucius4_r2t2/test_graph_reuse.cpp)
