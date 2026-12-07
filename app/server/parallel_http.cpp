@@ -168,7 +168,7 @@ bool retry_socket_error() {
 #endif
 }
 
-void send_all(SocketHandle socket, const std::string & data) {
+void send_all(SocketHandle socket, std::string_view data) {
     size_t offset = 0;
     auto progress = std::chrono::steady_clock::now();
     while (offset < data.size()) {
@@ -194,8 +194,13 @@ void send_all(SocketHandle socket, const std::string & data) {
             throw std::runtime_error("socket send poll failed");
         }
         check_connection_stopping();
+#if !defined(_WIN32) && defined(MSG_NOSIGNAL)
+        constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+        constexpr int kSendFlags = 0;
+#endif
         const int written = static_cast<int>(send(socket, data.data() + offset,
-            static_cast<int>(std::min<size_t>(data.size() - offset, std::numeric_limits<int>::max())), 0));
+            static_cast<int>(std::min<size_t>(data.size() - offset, std::numeric_limits<int>::max())), kSendFlags));
         if (written < 0 && retry_socket_error()) { continue; }
         if (written <= 0) { throw std::runtime_error("socket send failed"); }
         offset += static_cast<size_t>(written);
@@ -752,7 +757,7 @@ HttpRequest read_http_request(
     return request;
 }
 
-std::string serialize_response(const HttpResponse & response) {
+std::string serialize_response_headers(const HttpResponse & response) {
     std::ostringstream out;
     out << "HTTP/1.1 " << response.status << " " << status_text(response.status) << "\r\n"
         << "Content-Type: " << response.content_type << "\r\n"
@@ -762,9 +767,14 @@ std::string serialize_response(const HttpResponse & response) {
         out << key << ": " << value << "\r\n";
     }
     out << "\r\n";
-    std::string header = out.str();
-    header += response.body;
-    return header;
+    return out.str();
+}
+
+void send_response(SocketHandle socket, const HttpResponse & response) {
+    send_all(socket, serialize_response_headers(response));
+    if (!response.body.empty()) {
+        send_all(socket, response.body);
+    }
 }
 
 std::string serialize_stream_headers(const HttpResponse & response) {
@@ -790,10 +800,15 @@ public:
         if (data.empty()) {
             return;
         }
-        std::ostringstream header;
-        header << std::hex << data.size() << "\r\n";
-        send_all(socket_, header.str());
-        send_all(socket_, std::string(data));
+        char header[32];
+        const auto [ptr, ec] = std::to_chars(header, header + sizeof(header) - 2, data.size(), 16);
+        if (ec != std::errc{}) {
+            throw std::runtime_error("failed to format HTTP chunk header");
+        }
+        ptr[0] = '\r';
+        ptr[1] = '\n';
+        send_all(socket_, std::string_view(header, static_cast<size_t>((ptr + 2) - header)));
+        send_all(socket_, data);
         send_all(socket_, "\r\n");
     }
 
@@ -879,14 +894,14 @@ void handle_client(SocketHandle client, IHttpHandler & handler, uint64_t max_req
             }
             writer.finish();
         } else {
-            send_all(client, serialize_response(response));
+            send_response(client, response);
         }
     } catch (const std::exception & ex) {
         if (engine::debug::log_enabled()) {
             engine::debug::log_message(std::string("[SERVER_HTTP_DEBUG] http.error ") + ex.what());
         }
         try {
-            send_all(client, serialize_response(error_response(500, ex.what(), "server_error")));
+            send_response(client, error_response(500, ex.what(), "server_error"));
         } catch (const std::exception & send_error) {
             std::cerr << "audiocpp_server failed to send error response: " << send_error.what() << "\n";
         }
