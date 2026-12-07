@@ -1021,7 +1021,13 @@ GigaEdgeAcoustic::GigaEdgeAcoustic(std::shared_ptr<const GigaEdgeTtsAssets> asse
             tensor.name.rfind("th.", 0) == 0 || tensor.name.rfind("th2.", 0) == 0) {
             continue; // host-side or the text models
         }
-        s.weights.emplace(tensor.name, s.store->load_tensor(source, tensor.name, assets::TensorStorageType::Native,
+        // CUDA/HIP and Vulkan transpose convolution require F32 kernels, including for F16 packages.
+        const bool f32_upsample =
+            (core::uses_ggml_cuda_or_hip_backend(s.backend_type) || s.backend_type == core::BackendType::Vulkan) &&
+            tensor.name.rfind("dc.dec.ups.", 0) == 0 && tensor.shape.size() == 3;
+        s.weights.emplace(tensor.name, s.store->load_tensor(source, tensor.name,
+                                                            f32_upsample ? assets::TensorStorageType::F32
+                                                                         : assets::TensorStorageType::Native,
                                                             tensor.shape)
                                            .tensor);
     }
