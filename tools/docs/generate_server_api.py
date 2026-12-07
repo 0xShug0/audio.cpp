@@ -178,7 +178,12 @@ def generate(check=False):
         else:
             path.write_bytes(expected.encode("utf-8"))
     if stale:
-        raise ValueError("stale generated files: " + ", ".join(stale) + "; run python tools/docs/generate_server_api.py")
+        raise ValueError(
+            "stale generated files: " + ", ".join(stale) + ". "
+            "Do not edit app/server/api.md directly. "
+            "Make API documentation changes in app/server/server_contract.json, "
+            "then run python tools/docs/generate_server_api.py from the repository root "
+            "and include the regenerated app/server/api.md in your change.")
 
 
 if __name__ == "__main__":
