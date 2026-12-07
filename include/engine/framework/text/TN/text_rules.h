@@ -18,6 +18,7 @@ Rule ascii_transliteration_rule(std::string name, int priority, AsciiTranslitera
 // Replacement defaults to a word boundary rather than joining adjacent words.
 Rule pictograph_rule(std::string name, int priority, std::string replacement = " ");
 enum class LineTermination { EveryLine, BetweenLines };
+// Structural pass 1, after link cleanup and before Unicode/numeric reading.
 Rule sentence_lines_rule(std::string name, int priority, TerminalPunctuation ending,
     LineTermination termination = LineTermination::EveryLine, std::string separator = " ");
 struct LabelDelimiter { std::string opening; std::string closing; std::string ending; };
@@ -31,6 +32,7 @@ Rule outer_delimiters_rule(std::string name, int priority,
 
 enum class LinkReading { Label, LabelAndTarget, Target };
 // Balanced inline-link syntax. Unclosed labels/targets are not rewritten.
+// Structural pass 0; raw opaque annotations are preserved.
 Rule markdown_link_rule(std::string name, int priority, LinkReading reading = LinkReading::LabelAndTarget);
 
 // Spelling an all-uppercase token is a pronunciation heuristic. The alphabet

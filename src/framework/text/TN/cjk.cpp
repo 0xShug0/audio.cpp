@@ -129,6 +129,16 @@ Language make_cjk(std::string tag, std::function<std::string(const Number &)> re
                 return reader(number);
             }
             else if constexpr (std::is_same_v<T, AffixedNumber>) return v.prefix + reader(v.number) + v.suffix;
+            else if constexpr (std::is_same_v<T, Identifier>) {
+                std::string out;
+                for (const auto & part : v.parts) {
+                    if (!out.empty()) out += ' ';
+                    if (const auto * numeric = std::get_if<Number>(&part)) out += reader(*numeric);
+                    else if (const auto * word = std::get_if<IdentifierWord>(&part)) out += word->text;
+                    else throw std::invalid_argument("CJK identifier requires an explicit symbol reading");
+                }
+                return out;
+            }
             else if constexpr (std::is_same_v<T, Expansion> || std::is_same_v<T, Protected>) return v.text;
             else if constexpr (std::is_same_v<T, Fraction>) {
                 auto numerator = v.numerator;

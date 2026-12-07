@@ -104,6 +104,16 @@ std::string NumberWords::number(const Number & value) const {
 std::string NumberWords::operator()(const Value & value, const Context &) const {
     if (const auto * number_value = std::get_if<Number>(&value)) return number(*number_value);
     if (const auto * affixed = std::get_if<AffixedNumber>(&value)) return affixed->prefix + number(affixed->number) + affixed->suffix;
+    if (const auto * identifier = std::get_if<Identifier>(&value)) {
+        std::string out;
+        for (const auto & part : identifier->parts) {
+            if (!out.empty()) out += ' ';
+            if (const auto * numeric = std::get_if<Number>(&part)) out += number(*numeric);
+            else if (const auto * word = std::get_if<IdentifierWord>(&part)) out += word->text;
+            else throw std::invalid_argument("number grammar for " + grammar_.language + " requires an explicit identifier symbol reading");
+        }
+        return out;
+    }
     if (const auto * expansion = std::get_if<Expansion>(&value)) return expansion->text;
     throw std::invalid_argument("number grammar for " + grammar_.language + " has no renderer for the requested semantic class");
 }

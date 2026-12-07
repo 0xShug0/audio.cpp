@@ -2,6 +2,7 @@
 
 #include <array>
 #include <stdexcept>
+#include <set>
 
 namespace engine::text::normalization {
 namespace {
@@ -168,7 +169,7 @@ std::string decimal_cardinal(uint64_t whole, std::string_view fraction, const In
 
 
 struct CountedNoun {
-    std::array<const char *, 3> forms; // singular, genitive singular, genitive plural
+    std::array<std::string, 3> forms; // singular, genitive singular, genitive plural
     GrammaticalGender gender;
 };
 
@@ -196,8 +197,8 @@ std::string quantity(const Number & value, const CountedNoun & noun,
     return numbers.number(amount) + " " + noun.forms[form];
 }
 
-struct Unit { const char * symbol; CountedNoun noun; };
-constexpr Unit measurement_units[] = {
+struct Unit { std::string symbol; CountedNoun noun; };
+const Unit measurement_units[] = {
     {"км/ч", {{"километр в час", "километра в час", "километров в час"}, GrammaticalGender::Masculine}},
     {"м/с", {{"метр в секунду", "метра в секунду", "метров в секунду"}, GrammaticalGender::Masculine}},
     {"км", {{"километр", "километра", "километров"}, GrammaticalGender::Masculine}},
@@ -216,7 +217,7 @@ constexpr Unit measurement_units[] = {
 
 std::string money(const Money & value, const NumberWords & numbers, const Inflection & defaults) {
     struct Currency { const char * code; CountedNoun major; CountedNoun minor; };
-    static constexpr Currency currencies[] = {
+    static const Currency currencies[] = {
         {"RUB", {{"рубль", "рубля", "рублей"}, GrammaticalGender::Masculine},
             {{"копейка", "копейки", "копеек"}, GrammaticalGender::Feminine}},
         {"USD", {{"доллар", "доллара", "долларов"}, GrammaticalGender::Masculine},
@@ -243,6 +244,15 @@ std::string money(const Money & value, const NumberWords & numbers, const Inflec
 }
 
 Language russian(RussianOptions options) {
+    std::vector<Unit> units(std::begin(measurement_units), std::end(measurement_units));
+    std::set<std::string> symbols;
+    for (const auto & unit : units) symbols.insert(unit.symbol);
+    for (auto & unit : options.extra_units) {
+        if (unit.symbol.empty() || !symbols.insert(unit.symbol).second ||
+            unit.forms[0].empty() || unit.forms[1].empty() || unit.forms[2].empty())
+            throw std::invalid_argument("Russian extra units require unique symbols and three nonempty noun forms");
+        units.push_back({std::move(unit.symbol), {std::move(unit.forms), unit.gender}});
+    }
     NumericSyntax syntax;
     syntax.decimal = ",";
     syntax.date_order = DateOrder::DayMonthYear;
@@ -252,7 +262,7 @@ Language russian(RussianOptions options) {
     // integer followed by a generic decimal-separator word.
     syntax.currencies = {{"руб", "RUB"}, {"₽", "RUB"}, {"RUB", "RUB"},
         {"$", "USD"}, {"USD", "USD"}, {"€", "EUR"}, {"EUR", "EUR"}};
-    for (const auto & unit : measurement_units) syntax.units.emplace_back(unit.symbol, unit.symbol);
+    for (const auto & unit : units) syntax.units.emplace_back(unit.symbol, unit.symbol);
     syntax.duration_units = {{"ч", "ч"}, {"мин", "мин"}, {"сек", "сек"}, {"с", "сек"}};
     // Bare с is also a preposition, and г can mean year/city. Their expansion
     // requires context; neither is guessed as a unit in the explicit grammar.
@@ -286,7 +296,7 @@ Language russian(RussianOptions options) {
     for (size_t i = 0; i < grammar.digits.size(); ++i) grammar.digits[i] = cardinal(i, {});
     grammar.negative = "минус";
     grammar.decimal = "запятая";
-    return {"ru", std::move(rules), [numbers = NumberWords(std::move(grammar), options.large), defaults = options.inflection]
+    return {"ru", std::move(rules), [numbers = NumberWords(std::move(grammar), options.large), defaults = options.inflection, units = std::move(units)]
         (const Value & value, const Context & context) {
             if (const auto * date = std::get_if<Date>(&value)) {
                 if (!valid_date(date->year == 0 ? 2000 : date->year, date->month, date->day))
@@ -302,7 +312,7 @@ Language russian(RussianOptions options) {
             }
             if (const auto * currency = std::get_if<Money>(&value)) return money(*currency, numbers, defaults);
             const auto measurement_text = [&](const Measurement & measurement) {
-                for (const auto & unit : measurement_units) if (measurement.unit == unit.symbol)
+                for (const auto & unit : units) if (measurement.unit == unit.symbol)
                     return quantity(measurement.amount, unit.noun, numbers, defaults);
                 throw std::invalid_argument("Russian measurement grammar does not define " + measurement.unit);
             };

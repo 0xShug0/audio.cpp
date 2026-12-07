@@ -11,6 +11,21 @@
 #include <utility>
 
 namespace engine::text::normalization {
+
+std::string normalize_unicode(std::string_view text, UnicodeForm form) {
+    utf8proc_option_t flags = UTF8PROC_STABLE;
+    if (form == UnicodeForm::NFC) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_COMPOSE);
+    if (form == UnicodeForm::NFD) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_DECOMPOSE);
+    if (form == UnicodeForm::NFKC) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_COMPOSE | UTF8PROC_COMPAT);
+    if (form == UnicodeForm::NFKD) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_DECOMPOSE | UTF8PROC_COMPAT);
+    utf8proc_uint8_t * raw = nullptr;
+    const auto count = utf8proc_map(reinterpret_cast<const utf8proc_uint8_t *>(text.data()),
+        static_cast<utf8proc_ssize_t>(text.size()), &raw, flags);
+    const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> owner(raw, &std::free);
+    if (count < 0) throw std::invalid_argument("text normalization: " + std::string(utf8proc_errmsg(count)));
+    return std::string(reinterpret_cast<const char *>(raw), static_cast<size_t>(count));
+}
+
 namespace {
 
 size_t width(std::string_view text, size_t offset) {
@@ -26,21 +41,11 @@ bool boundary(std::string_view text, size_t offset) {
 }
 
 std::string prepare(std::string_view text, const Options & options) {
-    utf8proc_option_t flags = UTF8PROC_STABLE;
-    if (options.unicode == UnicodeForm::NFC) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_COMPOSE);
-    if (options.unicode == UnicodeForm::NFD) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_DECOMPOSE);
-    if (options.unicode == UnicodeForm::NFKC) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_COMPOSE | UTF8PROC_COMPAT);
-    if (options.unicode == UnicodeForm::NFKD) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_DECOMPOSE | UTF8PROC_COMPAT);
-    utf8proc_uint8_t * raw = nullptr;
-    const auto count = utf8proc_map(reinterpret_cast<const utf8proc_uint8_t *>(text.data()),
-        static_cast<utf8proc_ssize_t>(text.size()), &raw, flags);
-    const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> owner(raw, &std::free);
-    if (count < 0) throw std::invalid_argument("text normalization: " + std::string(utf8proc_errmsg(count)));
+    const auto mapped = normalize_unicode(text, options.unicode);
     std::string result;
-    const std::string_view mapped(reinterpret_cast<const char *>(raw), static_cast<size_t>(count));
     for (size_t i = 0; i < mapped.size();) {
         utf8proc_int32_t cp = 0;
-        const auto n = utf8proc_iterate(raw + i, static_cast<utf8proc_ssize_t>(mapped.size() - i), &cp);
+        const auto n = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(mapped.data() + i), static_cast<utf8proc_ssize_t>(mapped.size() - i), &cp);
         if (options.letter_case == LetterCase::Lower) cp = utf8proc_tolower(cp);
         if (options.letter_case == LetterCase::Upper) cp = utf8proc_toupper(cp);
         utf8proc_uint8_t bytes[4];
@@ -69,7 +74,7 @@ std::optional<Winner> choose(const Language & language, RulePhase phase, const C
         if (phase == RulePhase::Recognize && std::holds_alternative<Protected>(match->value)) {
             throw std::logic_error("text normalization rule '" + rule.name + "' must use the protection phase");
         }
-        if ((phase == RulePhase::Prepare || phase == RulePhase::Format) && !std::holds_alternative<Expansion>(match->value)) {
+        if ((phase == RulePhase::Structure || phase == RulePhase::Prepare || phase == RulePhase::Format) && !std::holds_alternative<Expansion>(match->value)) {
             throw std::logic_error("text normalization rewrite rule '" + rule.name + "' must return Expansion");
         }
         if (!winner || rule.priority > winner->rule->priority || match->length > winner->match.length) {
@@ -87,15 +92,22 @@ std::string rewrite(std::string_view text, const Language & language, RulePhase 
     std::string input(text);
     for (const auto pass : passes) {
         std::string out;
+        std::function<size_t(size_t)> protected_length;
+        if (phase == RulePhase::Structure) protected_length = [&](size_t pos) {
+            const auto match = choose(language, RulePhase::Protect, {input, pos, 0, selection}, selection);
+            return match ? match->match.length : size_t{0};
+        };
         for (size_t pos = 0; pos < input.size();) {
             const auto n = width(input, pos);
-            const auto match = choose(language, phase, {input, pos, 0, selection, scope}, selection, pass);
+            const auto match = choose(language, phase,
+                {input, pos, 0, selection, scope, phase == RulePhase::Structure ? &protected_length : nullptr}, selection, pass);
             if (match) {
                 out += std::get<Expansion>(match->match.value).text;
                 pos += match->match.length;
             } else {
-                out.append(input, pos, n);
-                pos += n;
+                const size_t length = phase == RulePhase::Structure ? protected_length(pos) : 0;
+                out.append(input, pos, length ? length : n);
+                pos += length ? length : n;
             }
         }
         for (size_t pos = 0; pos < out.size();) pos += width(out, pos);
@@ -123,7 +135,9 @@ Frontend::Frontend(Language language, Options options) : language_(std::move(lan
         }
     }
     std::set<std::string> names;
-    for (const auto & rule : language_.rules) {
+    for (auto & rule : language_.rules) {
+        if (rule.compile && (rule.phase == RulePhase::Recognize || rule.phase == RulePhase::Format ||
+            rule.phase == RulePhase::ProtectPrepared)) rule.recognize = rule.compile(options_.unicode);
         if ((rule.phase == RulePhase::Protect || rule.phase == RulePhase::ProtectPrepared || rule.phase == RulePhase::Recognize) && rule.pass != 0) {
             throw std::invalid_argument("text normalization protection and recognition cannot have multiple passes");
         }
@@ -141,6 +155,11 @@ Frontend::Frontend(Profile profile) : Frontend(std::move(profile.language), std:
 Result Frontend::analyze(std::string_view text) const {
     struct Segment { size_t begin; size_t end; std::string protection; RulePhase phase = RulePhase::Protect; };
     Result result;
+    std::string structured;
+    if (std::any_of(language_.rules.begin(), language_.rules.end(), [](const Rule & rule) { return rule.phase == RulePhase::Structure; })) {
+        structured = rewrite(text, language_, RulePhase::Structure, options_.rules);
+        text = structured;
+    }
     std::vector<Segment> segments;
     size_t plain_begin = 0;
     const auto add_plain = [&](size_t end) {

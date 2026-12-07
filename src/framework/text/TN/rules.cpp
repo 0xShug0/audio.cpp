@@ -107,12 +107,13 @@ size_t amount_end(std::string_view text, size_t start, const NumericSyntax & syn
     const size_t begin = pos;
     size_t digits = 0;
     while (const auto d = decimal_digit(text, pos)) { pos += d->width; ++digits; }
-    if (pos == begin) return start;
+    if (pos == begin && (text.substr(pos, syntax.decimal.size()) != syntax.decimal ||
+        !decimal_digit(text, pos + syntax.decimal.size()))) return start;
     const auto first_end = pos;
     size_t groups = 0;
     size_t previous_digits = digits;
     bool valid_groups = true;
-    while (pos < text.size()) {
+    while (digits && pos < text.size()) {
         const auto width = grouping_width(text, pos, syntax);
         if (!width) break;
         size_t end = pos + width;
@@ -153,6 +154,7 @@ Number number(std::string raw, const NumericSyntax & syntax, NumberReading readi
             pos += d->width;
         }
     }
+    if (result.integer.empty()) result.integer = "0";
     return result;
 }
 bool numeric_start(const Context & context) {
@@ -393,8 +395,9 @@ Rule number_agreement_rule(std::string name, int priority, NumericSyntax syntax,
         inflections.emplace(std::move(entry.first), std::move(entry.second));
     }
     auto context_word = lexicon_rule("agreement.context", 0, std::move(words), WordBoundary::Both, letter_case);
-    return {std::move(name), priority,
-        [syntax = std::move(syntax), recognize_word = std::move(context_word.recognize), inflections = std::move(inflections)]
+    auto compile = [syntax = std::move(syntax), context_word = std::move(context_word), inflections = std::move(inflections)]
+        (UnicodeForm form) -> Recognizer {
+        return [syntax, recognize_word = context_word.compile(form), inflections]
         (const Context & context) -> std::optional<Match> {
             if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
             auto matched = recognize_number(context, syntax);
@@ -407,7 +410,11 @@ Rule number_agreement_rule(std::string name, int priority, NumericSyntax syntax,
             auto & value = std::get<Number>(matched->value);
             value.inflection = inflections.at(std::get<Expansion>(next->value).text);
             return matched;
-        }, RulePhase::Recognize, RuleBasis::ContextHeuristic};
+        };
+    };
+    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve), RulePhase::Recognize, RuleBasis::ContextHeuristic};
+    rule.compile = std::move(compile);
+    return rule;
 }
 
 Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
@@ -418,19 +425,27 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
         if (month.second < 1 || month.second > 12) throw std::invalid_argument("named date month must be in 1..12");
         months.emplace_back(month.first, std::to_string(month.second));
     }
-    auto recognize_month = lexicon_rule("month", 0, std::move(months)).recognize;
-    Recognizer year_suffix;
+    auto month_rule = lexicon_rule("month", 0, std::move(months));
+    std::optional<Rule> year_rule;
     if (!syntax.year_suffixes.empty()) {
         Lexicon words;
         for (const auto & word : syntax.year_suffixes) words.emplace_back(word, "");
-        year_suffix = lexicon_rule("year", 0, std::move(words), WordBoundary::After).recognize;
+        year_rule = lexicon_rule("year", 0, std::move(words), WordBoundary::After);
     }
-    std::array<Recognizer, 31> suffixes;
-    if (syntax.ordinal_suffix) for (size_t i = 0; i < suffixes.size(); ++i) {
+    std::array<Rule, 31> suffix_rules;
+    if (syntax.ordinal_suffix) for (size_t i = 0; i < suffix_rules.size(); ++i) {
         const auto suffix = syntax.ordinal_suffix(static_cast<int>(i + 1));
-        if (!suffix.empty()) suffixes[i] = lexicon_rule("suffix", 0, {{suffix, ""}}, WordBoundary::After).recognize;
+        if (!suffix.empty()) suffix_rules[i] = lexicon_rule("suffix", 0, {{suffix, ""}}, WordBoundary::After);
     }
-    return {std::move(name), priority, [syntax = std::move(syntax), recognize_month = std::move(recognize_month), suffixes = std::move(suffixes), year_suffix = std::move(year_suffix)]
+    auto compile = [syntax = std::move(syntax), month_rule = std::move(month_rule),
+        suffix_rules = std::move(suffix_rules), year_rule = std::move(year_rule)](UnicodeForm form) -> Recognizer {
+        auto recognize_month = month_rule.compile(form);
+        Recognizer year_suffix;
+        if (year_rule) year_suffix = year_rule->compile(form);
+        std::array<Recognizer, 31> suffixes;
+        for (size_t i = 0; i < suffixes.size(); ++i)
+            if (suffix_rules[i].compile) suffixes[i] = suffix_rules[i].compile(form);
+        return [syntax, recognize_month = std::move(recognize_month), suffixes = std::move(suffixes), year_suffix = std::move(year_suffix)]
         (const Context & context) -> std::optional<Match> {
         if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
         const auto field = [&](size_t & pos, size_t minimum, size_t maximum) -> std::optional<int> {
@@ -491,7 +506,11 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
         // follows. The lexicon may inspect it without consuming it as text.
         if (!year && pos == month_end && context.text[pos - 1] == '.') --pos;
         return date_match(context, pos, Date{year.value_or(0), month_number, *day, DateNotation::MonthName}, year_suffix);
-    }};
+        };
+    };
+    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve)};
+    rule.compile = std::move(compile);
+    return rule;
 }
 
 Identifier identifier_parts(std::string_view text, NumberReading numbers) {
@@ -534,8 +553,9 @@ Rule filename_rule(std::string name, int priority, std::vector<std::string> exte
             throw std::invalid_argument("invalid filename extension");
         spellings.emplace_back(extension, extension);
     }
-    const auto recognize_extension = lexicon_rule("filename.extensions", 0, std::move(spellings), WordBoundary::After).recognize;
-    return {std::move(name), priority, [recognize_extension, numbers](const Context & c) -> std::optional<Match> {
+    auto extension_rule = lexicon_rule("filename.extensions", 0, std::move(spellings), WordBoundary::After);
+    auto compile = [extension_rule = std::move(extension_rule), numbers](UnicodeForm form) -> Recognizer {
+        return [recognize_extension = extension_rule.compile(form), numbers](const Context & c) -> std::optional<Match> {
         if (!word_boundary_before(c.text, c.offset) || c.offset == c.text.size() || c.text[c.offset] == '.') return std::nullopt;
         if (c.offset && std::string_view("._/@-\\").find(c.text[c.offset - 1]) != std::string_view::npos) return std::nullopt;
         size_t pos = c.offset;
@@ -566,12 +586,16 @@ Rule filename_rule(std::string name, int priority, std::vector<std::string> exte
                 return Match{end - c.offset, identifier_parts(c.text.substr(c.offset, end - c.offset), numbers)};
         }
         return std::nullopt;
-    }, RulePhase::Recognize, RuleBasis::ContextHeuristic};
+        };
+    };
+    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve), RulePhase::Recognize, RuleBasis::ContextHeuristic};
+    rule.compile = std::move(compile);
+    return rule;
 }
 
 Rule roman_number_rule(std::string name, int priority, Lexicon labels, NumberReading reading, Inflection inflection) {
     if (labels.empty()) throw std::invalid_argument("Roman numeral inference requires a context vocabulary");
-    const auto recognize_label = lexicon_rule("roman.labels", 0, std::move(labels)).recognize;
+    auto label_rule = lexicon_rule("roman.labels", 0, std::move(labels));
     const Recognizer recognize_roman = [reading, inflection](const Context & context) -> std::optional<Match> {
         size_t end = context.offset;
         while (end < context.text.size() && std::string_view("IVXLCDM").find(context.text[end]) != std::string_view::npos) ++end;
@@ -592,7 +616,8 @@ Rule roman_number_rule(std::string name, int priority, Lexicon labels, NumberRea
         number.inflection = inflection;
         return Match{end - context.offset, std::move(number)};
     };
-    return {std::move(name), priority, [recognize_label, recognize_roman](const Context & context) -> std::optional<Match> {
+    auto compile = [label_rule = std::move(label_rule), recognize_roman](UnicodeForm form) -> Recognizer {
+        return [recognize_label = label_rule.compile(form), recognize_roman](const Context & context) -> std::optional<Match> {
         const auto label = recognize_label(context);
         if (!label) return std::nullopt;
         const size_t label_end = context.offset + label->length;
@@ -602,21 +627,72 @@ Rule roman_number_rule(std::string name, int priority, Lexicon labels, NumberRea
         if (!numeral) return std::nullopt;
         return Match{numeral_begin + numeral->length - context.offset,
             AffixedNumber{std::get<Expansion>(label->value).text, std::get<Number>(std::move(numeral->value)), ""}};
-    }, RulePhase::Recognize, RuleBasis::ContextHeuristic};
+        };
+    };
+    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve), RulePhase::Recognize, RuleBasis::ContextHeuristic};
+    rule.compile = std::move(compile);
+    return rule;
 }
 
-Rule numeric_operator_rule(std::string name, int priority, Lexicon readings) {
-    for (const auto & entry : readings) if (entry.first.empty()) throw std::invalid_argument("empty numeric operator");
-    return {std::move(name), priority, [readings = std::move(readings)](const Context & context) -> std::optional<Match> {
-        auto op = spelling(context.text, context.offset, readings);
+Rule expression_rule(std::string name, int priority, Lexicon readings,
+    NumericSyntax syntax, ExpressionOperands operands) {
+    if (readings.empty()) throw std::invalid_argument("expression grammar requires operators");
+    for (const auto & entry : readings) if (entry.first.empty() || entry.second.empty())
+        throw std::invalid_argument("expression operators require spellings and readings");
+    return {std::move(name), priority,
+        [readings = std::move(readings), syntax = std::move(syntax), operands](const Context & context) -> std::optional<Match> {
+        if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
+        const auto operand = [&](size_t pos) -> std::optional<Match> {
+            if (pos == context.text.size()) return std::nullopt;
+            auto number = recognize_number({context.text, pos}, syntax);
+            if (number && word_boundary_after(context.text, pos + number->length)) return number;
+            const char ch = context.text[pos];
+            if (operands == ExpressionOperands::SingleLetterVariables &&
+                ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) &&
+                word_boundary_after(context.text, pos + 1))
+                return Match{1, Expansion{std::string(1, ch)}};
+            return std::nullopt;
+        };
+        auto first = operand(context.offset);
+        if (!first) return std::nullopt;
+        Identifier expression;
+        if (const auto * number = std::get_if<Number>(&first->value)) expression.parts.push_back(*number);
+        else expression.parts.push_back(IdentifierWord{std::get<Expansion>(first->value).text});
+        size_t end = context.offset + first->length;
+        bool matched_operator = false;
+        while (const auto op = spelling(context.text, skip_space(context.text, end), readings)) {
+            const size_t begin = skip_space(context.text, op->end);
+            auto next = operand(begin);
+            if (!next) return std::nullopt;
+            expression.parts.push_back(IdentifierWord{op->value});
+            if (const auto * number = std::get_if<Number>(&next->value)) expression.parts.push_back(*number);
+            else expression.parts.push_back(IdentifierWord{std::get<Expansion>(next->value).text});
+            end = begin + next->length;
+            matched_operator = true;
+        }
+        if (!matched_operator) return std::nullopt;
+        return Match{end - context.offset, std::move(expression)};
+    }};
+}
+
+Rule numeric_operator_rule(std::string name, int priority, Lexicon readings, NumericSyntax syntax) {
+    const auto expression = expression_rule(name + ".operands", priority, readings, std::move(syntax)).recognize;
+    return {std::move(name), priority, [readings = std::move(readings), expression](const Context & context) -> std::optional<Match> {
+        const auto op = spelling(context.text, context.offset, readings);
         if (!op) return std::nullopt;
         size_t left = context.offset;
         while (left > 0 && (context.text[left - 1] == ' ' || context.text[left - 1] == '\t')) --left;
-        const size_t right = skip_space(context.text, op->end);
-        if (left == 0 || right == context.text.size()) return std::nullopt;
-        size_t previous = left - 1;
-        while (previous > 0 && (static_cast<unsigned char>(context.text[previous]) & 0xc0U) == 0x80U) --previous;
-        if (!decimal_digit(context.text, previous) || !decimal_digit(context.text, right)) return std::nullopt;
+        const size_t operand_end = left;
+        while (left > 0) {
+            size_t previous = left - 1;
+            while (previous > 0 && (static_cast<unsigned char>(context.text[previous]) & 0xc0U) == 0x80U) --previous;
+            if (!decimal_digit(context.text, previous) && !spelling(context.text, previous, numeric_marks) &&
+                !spelling(context.text, previous, number_signs)) break;
+            left = previous;
+        }
+        if (left == operand_end) return std::nullopt;
+        const auto complete = expression({context.text, left});
+        if (!complete || left + complete->length <= op->end) return std::nullopt;
         return Match{op->end - context.offset, Expansion{" " + op->value + " "}};
     }};
 }
@@ -738,6 +814,24 @@ std::vector<Rule> electronic_rules(ElectronicReading reading) {
     email.priority = 130;
     url.priority = 130;
     return {std::move(email), std::move(url), std::move(bare)};
+}
+
+Rule telephone_rule(std::string name, int priority, std::string pattern) {
+    if (pattern.empty()) throw std::invalid_argument("telephone grammar must be nonempty");
+    auto rule = regex_rule(std::move(name), priority, std::move(pattern),
+        [](const std::cmatch & m, const Context & c) -> std::optional<Value> {
+        if (!numeric_start(c) || !numeric_end(c, static_cast<size_t>(m.length()))) return std::nullopt;
+        Telephone phone;
+        std::string group;
+        for (const char ch : m.str()) {
+            if (ch >= '0' && ch <= '9') group += ch;
+            else if (!group.empty()) { phone.groups.push_back(std::move(group)); group.clear(); }
+        }
+        if (!group.empty()) phone.groups.push_back(std::move(group));
+        return phone;
+    });
+    rule.basis = RuleBasis::ContextHeuristic;
+    return rule;
 }
 
 std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> classes) {
@@ -910,19 +1004,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
         if (version.components.size() < 3 || !numeric_end(c, end - c.offset)) return std::nullopt;
         return Match{end - c.offset, std::move(version)};
     }});
-    if (shared->telephone_pattern.empty()) throw std::invalid_argument("telephone grammar must be nonempty");
-    add(NumericClass::Telephone, regex_rule("telephone", 41, shared->telephone_pattern,
-        [](const std::cmatch & m, const Context & c) -> std::optional<Value> {
-        if (!numeric_start(c) || !numeric_end(c, static_cast<size_t>(m.length()))) return std::nullopt;
-        Telephone phone;
-        std::string group;
-        for (const char ch : m.str()) {
-            if (ch >= '0' && ch <= '9') group += ch;
-            else if (!group.empty()) { phone.groups.push_back(std::move(group)); group.clear(); }
-        }
-        if (!group.empty()) phone.groups.push_back(std::move(group));
-        return phone;
-    }));
+    add(NumericClass::Telephone, telephone_rule("telephone", 41, shared->telephone_pattern));
     add(NumericClass::Fraction, {"fraction", 20, [shared](const Context & c) -> std::optional<Match> {
         if (!numeric_start(c)) return std::nullopt;
         const size_t slash = amount_end(c.text, c.offset, *shared);
@@ -955,13 +1037,16 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
             return std::nullopt;
         }});
     }
-    Recognizer year_suffix;
+    std::optional<Rule> year_rule;
     if (std::find(classes.begin(), classes.end(), NumericClass::Date) != classes.end() && !shared->year_suffixes.empty()) {
         Lexicon words;
         for (const auto & word : shared->year_suffixes) words.emplace_back(word, "");
-        year_suffix = lexicon_rule("year", 0, std::move(words), WordBoundary::After).recognize;
+        year_rule = lexicon_rule("year", 0, std::move(words), WordBoundary::After);
     }
-    add(NumericClass::Date, {"date", 80, [shared, year_suffix = std::move(year_suffix)](const Context & c) -> std::optional<Match> {
+    auto compile_date = [shared, year_rule = std::move(year_rule)](UnicodeForm form) -> Recognizer {
+        Recognizer year_suffix;
+        if (year_rule) year_suffix = year_rule->compile(form);
+        return [shared, year_suffix = std::move(year_suffix)](const Context & c) -> std::optional<Match> {
         if (!numeric_start(c)) return std::nullopt;
         size_t pos = c.offset;
         int values[3] = {};
@@ -990,7 +1075,11 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
         else return std::nullopt;
         if (date.year == 0) return std::nullopt;
         return date_match(c, pos, std::move(date), year_suffix, shared->quantity_boundary);
-    }});
+        };
+    };
+    Rule date_rule{"date", 80, compile_date(UnicodeForm::Preserve)};
+    date_rule.compile = std::move(compile_date);
+    add(NumericClass::Date, std::move(date_rule));
     add(NumericClass::Time, {"time", 80, [shared](const Context & context) {
         return recognize_time(context, *shared, TimeNotation::Clock);
     }});

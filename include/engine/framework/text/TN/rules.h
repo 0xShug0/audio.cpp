@@ -103,6 +103,9 @@ bool valid_date(int year, int month, int day);
 // ContextHeuristic rule. No network access, decoding or punctuation guessing.
 std::vector<Rule> electronic_rules(ElectronicReading reading = ElectronicReading::Verbalize);
 enum class NumericClass { Number, Integer, Ordinal, Fraction, Date, Time, Duration, Money, Measurement, Telephone, Version, Range, MixedFraction };
+// A separately named telephone grammar; keeps the language's existing typed
+// rendering and always requires heuristic opt-in.
+Rule telephone_rule(std::string name, int priority, std::string pattern);
 std::vector<Rule> numeric_rules(NumericSyntax syntax = {}, std::vector<NumericClass> classes = {
     NumericClass::Number, NumericClass::Ordinal, NumericClass::Fraction, NumericClass::Date,
     NumericClass::Time, NumericClass::Duration, NumericClass::Money, NumericClass::Measurement, NumericClass::Telephone, NumericClass::Version});
@@ -123,7 +126,13 @@ Rule roman_number_rule(std::string name, int priority, Lexicon labels,
 // Caller-supplied spoken forms; recognition remains independent of language.
 // Operators require numeric operands on both sides; a unary sign is not an
 // operator match. Scale suffix inference is heuristic and must be opted into.
-Rule numeric_operator_rule(std::string name, int priority, Lexicon readings);
+enum class ExpressionOperands { Numbers, SingleLetterVariables };
+// Complete flat expressions; typed operands reuse the language renderer. The
+// operator lexicon supplies spoken forms. Variables are an explicit grammar
+// choice, not a rule that rewrites punctuation throughout ordinary prose.
+Rule expression_rule(std::string name, int priority, Lexicon readings,
+    NumericSyntax syntax = {}, ExpressionOperands operands = ExpressionOperands::Numbers);
+Rule numeric_operator_rule(std::string name, int priority, Lexicon readings, NumericSyntax syntax = {});
 Rule scaled_number_rule(std::string name, int priority, NumericSyntax syntax, Lexicon suffixes,
     CaseMatch letter_case = CaseMatch::Exact);
 

@@ -19,7 +19,10 @@ struct EnglishOptions {
     // Absent selects the full grammar; an explicit empty set preserves numbers.
     std::optional<std::vector<NumericClass>> numeric_classes;
     Lexicon abbreviations = {{"Dr.", "doctor"}, {"Mr.", "mister"}, {"Mrs.", "missus"},
-        {"Ms.", "miss"}, {"e.g.", "for example"}, {"i.e.", "that is"}};
+        {"Ms.", "miss"}, {"e.g.", "for example"}, {"i.e.", "that is"},
+        {"etc.", "et cetera"}, {"vs.", "versus"}, {"approx.", "approximately"},
+        {"dept.", "department"}, {"U.S.", "United States"}, {"U.S.A.", "United States of America"},
+        {"U.K.", "United Kingdom"}};
     Lexicon scale_suffixes;
     ElectronicReading electronic = ElectronicReading::Preserve;
     Lexicon address_words = {{"http", "h t t p"}, {"https", "h t t p s"}, {"www", "w w w"}, {"uk", "u k"}};
@@ -98,7 +101,16 @@ struct SpanishOptions { LargeNumberReading large = LargeNumberReading::Digits; }
 Language spanish(SpanishOptions options = {});
 struct KoreanOptions { LargeNumberReading large = LargeNumberReading::Digits; };
 Language korean(KoreanOptions options = {});
-struct RussianOptions { Inflection inflection; LargeNumberReading large = LargeNumberReading::Error; };
+struct RussianUnitReading {
+    std::string symbol;
+    std::array<std::string, 3> forms; // singular, genitive singular, genitive plural
+    GrammaticalGender gender;
+};
+struct RussianOptions {
+    Inflection inflection;
+    LargeNumberReading large = LargeNumberReading::Error;
+    std::vector<RussianUnitReading> extra_units;
+};
 Language russian(RussianOptions options = {});
 struct ItalianOptions { LargeNumberReading large = LargeNumberReading::Digits; };
 Language italian(ItalianOptions options = {});

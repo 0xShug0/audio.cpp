@@ -18,7 +18,7 @@ struct LexiconData {
     std::vector<Node> nodes{1};
     WordBoundary boundary;
     CaseMatch letter_case;
-    LexiconData(Lexicon entries, WordBoundary word_boundary, CaseMatch casing);
+    LexiconData(Lexicon entries, WordBoundary word_boundary, CaseMatch casing, UnicodeForm unicode);
 };
 
 std::pair<size_t, std::string> character(std::string_view text, size_t pos, CaseMatch letter_case) {
@@ -32,9 +32,10 @@ std::pair<size_t, std::string> character(std::string_view text, size_t pos, Case
     return {static_cast<size_t>(count), std::string(reinterpret_cast<const char *>(bytes), static_cast<size_t>(size))};
 }
 
-LexiconData::LexiconData(Lexicon entries, WordBoundary word_boundary, CaseMatch casing)
+LexiconData::LexiconData(Lexicon entries, WordBoundary word_boundary, CaseMatch casing, UnicodeForm unicode)
     : boundary(word_boundary), letter_case(casing) {
     for (auto & entry : entries) {
+        entry.first = normalize_unicode(entry.first, unicode);
         if (entry.first.empty()) throw std::invalid_argument("text normalization lexicon cannot contain an empty spelling");
         size_t node = 0;
         for (size_t pos = 0; pos < entry.first.size();) {
@@ -58,8 +59,9 @@ LexiconData::LexiconData(Lexicon entries, WordBoundary word_boundary, CaseMatch 
 }  // namespace
 
 Rule lexicon_rule(std::string name, int priority, Lexicon entries, WordBoundary boundary, CaseMatch letter_case) {
-    const auto immutable = std::make_shared<const LexiconData>(std::move(entries), boundary, letter_case);
-    return {std::move(name), priority, [immutable](const Context & context) -> std::optional<Match> {
+    auto compile = [entries = std::move(entries), boundary, letter_case](UnicodeForm unicode) -> Recognizer {
+        const auto immutable = std::make_shared<const LexiconData>(entries, boundary, letter_case, unicode);
+        return [immutable](const Context & context) -> std::optional<Match> {
         const auto & data = *immutable;
         if ((data.boundary == WordBoundary::Before || data.boundary == WordBoundary::Both) && !word_boundary_before(context.text, context.offset)) return std::nullopt;
         std::optional<Match> longest;
@@ -77,12 +79,17 @@ Rule lexicon_rule(std::string name, int priority, Lexicon entries, WordBoundary 
             }
         }
         return longest;
-    }};
+        };
+    };
+    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve)};
+    rule.compile = std::move(compile);
+    return rule;
 }
 
 Rule word_segmentation_rule(std::string name, int priority, Lexicon entries, CaseMatch letter_case, std::string separator) {
-    const auto data = std::make_shared<const LexiconData>(std::move(entries), WordBoundary::Both, letter_case);
-    return {std::move(name), priority, [data, separator = std::move(separator)](const Context & context) -> std::optional<Match> {
+    auto compile = [entries = std::move(entries), letter_case, separator = std::move(separator)](UnicodeForm unicode) -> Recognizer {
+        const auto data = std::make_shared<const LexiconData>(entries, WordBoundary::Both, letter_case, unicode);
+        return [data, separator](const Context & context) -> std::optional<Match> {
         if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
         size_t end = context.offset;
         std::vector<std::string> characters;
@@ -128,7 +135,11 @@ Rule word_segmentation_rule(std::string name, int priority, Lexicon entries, Cas
             out += *spoken[pos];
         }
         return Match{end - context.offset, Expansion{std::move(out)}};
-    }, RulePhase::Recognize, RuleBasis::ContextHeuristic};
+        };
+    };
+    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve), RulePhase::Recognize, RuleBasis::ContextHeuristic};
+    rule.compile = std::move(compile);
+    return rule;
 }
 
 }  // namespace engine::text::normalization

@@ -176,10 +176,11 @@ linguistic defaults. Speaker-prefix insertion and suppression remain caller
 framing; punctuation normalization does not infer or add a speaker.
 
 
-Numeric operator readings are caller data supplied to `numeric_operator_rule`.
+English defaults read complete numeric comparisons (`=`, `!=`, `<`, `>`, `<=`,
+`>=`). Other operator readings are caller data supplied to `numeric_operator_rule`.
 For example, a rule mapping `+`, `-`, `*`, `/` and `<=` to English readings
 normalizes `1 + 2 * 3 - 4 / 5` to “one plus two times three minus four over
-five”. Both neighboring operands must end/start in decimal digits. Thus
+five”. Complete numeric operands are validated through the shared expression grammar. Thus
 `2<=3` is read as a comparison while `x<=y` and `x*y` remain literal; unary
 `-5` remains the ordinary signed-number grammar. This is deliberately not a
 full mathematical-expression parser.
@@ -576,6 +577,21 @@ GigaEdge after removing its stress annotations and comparing case-insensitively.
 
 ### Numeric operator readings
 
+`expression_rule` recognizes complete flat expressions and returns typed number
+and word parts. It accepts the caller's `NumericSyntax` and operator-reading
+table. `ExpressionOperands::Numbers` is the default;
+`ExpressionOperands::SingleLetterVariables` also accepts individual ASCII-letter
+variables. Number rendering remains owned by the selected language. For example,
+French comma decimals and Hindi Unicode digits use the same parser.
+
+The English pack enables numeric comparisons by default. Variable expressions
+remain explicitly selected because angle brackets also occur in markup.
+`numeric_operator_rule` reuses complete-expression validation while retaining
+operator-level overrides, so existing higher-priority caller wording still wins.
+It does not rewrite numeric-looking fragments inside identifiers such as
+`x2<3y`. English also preserves the complete heart emoticon `<3`; a valid
+comparison such as `2 <3` is still read as a comparison.
+
 `numeric_operator_rule` uses the same Unicode decimal-digit scanner as number
 recognition. Its operator-to-word table is caller-supplied language data:
 English `٢*٣` can be read as `two times three`; the same rule with a Hindi
@@ -679,9 +695,10 @@ written form. Bare/shortened decades, apostrophized spellings, ages and contextu
 scope beyond this article pattern remain unimplemented.
 
 The article is evidence, not certainty: a prose phrase can still describe a
-number of seconds. Consequently no default interpretation changes. Bare
-`Wait 1990s`, separated `the 1990 s` and non-period `the 1991s` keep the declared
-seconds grammar even when heuristics are enabled. Disabling numeric classes also
+number of seconds. The default therefore preserves ambiguous four-digit
+period spellings such as `1990s` instead of asserting a seconds reading. Bare
+`Wait 1990s` stays unchanged even with heuristics enabled. Separated `the 1990 s`
+and non-period `the 1991s` retain the seconds grammar. Disabling numeric classes also
 disables period inference. Callers needing unambiguous units should retain
 explicit-only selection or write the unit separately. This is not an automatic
 context classifier for every number in prose.
@@ -690,7 +707,7 @@ Direct model-function comparisons cover Soprano's
 `The 1990s music and the 2020s` (local `nineteen ninety s` / `twenty twenty s`,
 new inferred `nineteen nineties` / `twenty twenties`), Tiny Voca's
 `The 1990s and the 21st century.` (the same period/ordinal readings), and
-`Wait 1990s.` (seconds in both new profiles). Original functions and their
+`Wait 1990s.` (preserved in both new profiles). Original functions and their
 expectations remain unchanged; the new frontend does not reproduce Soprano's
 separated suffix merely to claim compatibility.
 
@@ -1540,6 +1557,63 @@ compatibility setting is not a recommendation to reinterpret arbitrary model
 names as pronunciation annotations. Callers needing guaranteed literal
 identifiers can keep the default selection or protect their identifier syntax.
 
+### TTS cleanup composition
+
+`markdown_link_rule` runs in `RulePhase::Structure`, pass 0.
+`sentence_lines_rule` runs in the same phase, pass 1. Add either factory directly;
+callers do not need to repair its phase. Structural cleanup runs before raw URL
+protection and Unicode preparation, so numeric labels and line contents are still
+recognized normally. Markdown handling remains explicitly selected.
+
+```cpp
+auto language = n::english();
+language.rules.push_back(n::markdown_link_rule("links", 100, n::LinkReading::Label));
+language.rules.push_back(n::sentence_lines_rule("lines", 100, {".", {".", "!", "?"}}));
+n::Frontend frontend(std::move(language));
+// "Read [chapter 2](https://example.com/chapter2)\nTake 3 steps"
+// -> "Read chapter two. Take three steps."
+```
+
+The structural context supplies a borrowed protection query. Link cleanup skips
+opaque annotations. Line cleanup copies them unchanged and ignores their internal
+newlines. Standalone URLs retain the profile's original preserve/verbalize policy;
+they do not create artificial line boundaries. Semantic expansions remain
+nonrecursive.
+
+Lexicon and literal keys, including segmentation dictionaries, are compiled under
+the frontend's Unicode policy during construction. NFC/NFD/NFKC/NFKD inputs and
+keys therefore share one preparation contract. Matching consumes prepared source
+bytes, so trace offsets remain valid. Raw-stage rules keep exact source matching;
+`UnicodeForm::Preserve` also remains exact. No dictionary is compiled per request.
+
+Leading decimals such as `.5`, `-.5` and `+.5` use the ordinary exact numeric
+scanner. The typed integer is `0`; locale decimal separators, fractional digits
+and signs are retained. Ellipses and numeric-looking identifiers keep their
+existing boundaries.
+
+A separate telephone format can reuse the language renderer directly:
+
+```cpp
+language.rules.push_back(n::telephone_rule("phone.extra", 41, R"([0-9]{3}-[0-9]{4}-[0-9]{4})"));
+```
+
+It remains a heuristic requiring explicit selection. There is no need to filter
+internal names from `numeric_rules`, copy whole-token guards or increment priority.
+
+Russian technical units are data supplied through `RussianOptions::extra_units`:
+
+```cpp
+n::RussianOptions russian;
+russian.extra_units.push_back({"мс",
+    {"миллисекунда", "миллисекунды", "миллисекунд"},
+    n::GrammaticalGender::Feminine});
+auto language = n::russian(std::move(russian));
+```
+
+The existing numeral gender, noun-form and decimal agreement algorithms handle
+the added unit. Built-in units retain their readings. Duplicate symbols or missing
+noun forms fail during language construction.
+
 ## Configuration and backends
 
 This is backend-independent C++17 text processing using existing vendored
@@ -1891,15 +1965,20 @@ local substitutions are not shared defaults. Outer-bracket stripping,
 wave-dash reading and ellipsis formatting remain separate policy gaps; Unicode
 normalization alone is not full Irodori compatibility.
 
-The separate IndexTTS bilingual TSV corpus was also replayed in full (53
-rows). Existing helpers differ from its upstream golden in four rows; the
-current new compatibility configurations differ from existing helpers in six
-rows. This corpus is **not yet a passing compatibility gate**. Remaining
-identifier, telephone, clock and presentation choices are tracked separately
-from the unchanged helper test suites above. One confirmed new defect was
-corrected: explicit identifier splitting now keeps the hyphen in `GPT-5`
-rather than interpreting it as a unary minus; standalone `-5` still reads as
-a negative number.
+The IndexTTS bilingual corpus contains 53 inputs. The configured frontend has
+six textual differences from the existing helper. They have different meanings:
+
+| Input | Decision |
+| --- | --- |
+| `内存有32GB。` | Both unit expansion and retaining `GB` are valid presentation choices. A caller can override the typed `Measurement` renderer while reusing its number renderer. |
+| Quoted Chinese text | Quote style belongs in caller literal rules; it is not another Chinese grammar option. |
+| `3:00` | Keep the correct clock reading. Do not reproduce the local `three,oh zero`. |
+| `-5 degrees` | `negative` and `minus` are valid alternatives. Existing number templates select the wording without dropping decimal information. |
+| `wan2.2` | An identifier needs an explicit reading policy. Do not reproduce a decimal with a spoken integer but a literal decimal point. |
+| `https://example.com` | Preserve by default, or explicitly verbalize the URL. Do not reproduce the local colon-to-`comma` substitution. |
+
+No identifier, clock or URL defect becomes a compatibility requirement.
+Original model helpers and their assertions remain unchanged.
 
 ### Full text-corpus coverage boundary
 
@@ -1917,3 +1996,24 @@ policies remain incomplete; universal Roman conversion would misread ordinary
 These need semantic grammar rather than per-example substitutions. Existing
 rendering templates already express cents-only money output; it does not need
 another model-shaped option.
+
+
+### Tiny Voca reading choices
+
+The full 29-input corpus separates text normalization from model-specific G2P
+annotations. A normalized string is not expected to reproduce `{explicit-phones}`.
+
+| Difference | Shared handling |
+| --- | --- |
+| `pm`/`am` instead of `p m`/`a m` | Existing time-template fields expose the original meridiem. |
+| Telephone `oh` instead of `zero` | Override rendering of typed telephone groups and call `EnglishNumberWords::digits(group, "oh")`. Other numeric zeros remain unchanged. |
+| Address `uk` instead of `u k` | Supply the desired entry in `address_words`. |
+| `a=10` or `b>a` | Select the framework `expression_rule` with `ExpressionOperands::SingleLetterVariables`. No caller parser or global operator substitution is needed. |
+| `St.` and `U.S.` | Default English expands `U.S.` to `United States`, alongside `U.S.A.` and `U.K.`. Ambiguous `St.` still needs explicit context; do not turn `U.S.` into the English pronoun `us`. |
+| `gr8`, `k`, emoticons and elongated spelling | These are context-dependent shorthand or expressive text, not universal default replacements. |
+| Braced phonemes and pronunciation annotations | Protect them as opaque spans. G2P remains model-local. |
+| `2:03:45` as a duration | A caller that knows the value is a duration can supply typed `Duration` components. The default clock reading must not be globally replaced by a duration reading. |
+
+The numeric comparison rule requires two numeric operands. A separate symbolic
+expression grammar also requires complete operands and word boundaries; neither
+is a reason to interpret a standalone heart `<3` as “is less than three”.

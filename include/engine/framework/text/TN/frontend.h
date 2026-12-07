@@ -12,6 +12,8 @@
 namespace engine::text::normalization {
 
 enum class UnicodeForm { Preserve, NFC, NFD, NFKC, NFKD };
+std::string normalize_unicode(std::string_view text, UnicodeForm form);
+
 // CollapseBreaks preserves plain-space runs, including at document edges, but
 // replaces an entire whitespace run containing any non-space character by one space.
 enum class Whitespace { Preserve, Collapse, PreserveLines, CollapseBreaks };
@@ -97,6 +99,9 @@ struct Context {
     RuleSelection selection = RuleSelection::ExplicitOnly;
     // Rewrite phases may receive only the text between protected spans.
     TextScope scope = TextScope::Input;
+    // Borrowed only during structural rewrites; returns a raw protected span's
+    // length at the supplied offset, or zero. Never retained by a rule.
+    const std::function<size_t(size_t)> * protected_length = nullptr;
 };
 struct Match {
     size_t length;
@@ -105,16 +110,19 @@ struct Match {
 using Recognizer = std::function<std::optional<Match>(const Context &)>;
 using Verbalizer = std::function<std::string(const Value &, const Context &)>;
 
-enum class RulePhase { Protect, Prepare, ProtectPrepared, Recognize, Format };
+enum class RulePhase { Protect, Prepare, ProtectPrepared, Recognize, Format, Structure };
 struct Rule {
     std::string name;
     int priority = 0;
     Recognizer recognize;
     RulePhase phase = RulePhase::Recognize;
     RuleBasis basis = RuleBasis::ExplicitSyntax;
-    // Prepare/Format may have multiple explicitly ordered passes. Protection
+    // Structure/Prepare/Format may have explicitly ordered passes. Protection
     // and semantic recognition always run once and must use pass zero.
     size_t pass = 0;
+    // Optional constructor-time binding of lexical data to input preparation.
+    // Raw-stage rules deliberately retain the factory's exact-byte matcher.
+    std::function<Recognizer(UnicodeForm)> compile = {};
 };
 
 // All callbacks and captured resources belong to this definition. They must

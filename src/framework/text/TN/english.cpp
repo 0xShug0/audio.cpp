@@ -306,6 +306,37 @@ Language english(EnglishOptions options) {
             return base_version(context);
         }});
     }
+    // Preserve ambiguous plural calendar periods rather than asserting a
+    // seconds reading. A separated unit remains explicit; the opt-in calendar
+    // interpretation below has higher priority than this preservation rule.
+    if (enabled(NumericClass::Number)) language.rules.push_back({"number.calendar_period.preserve", 61,
+        [syntax = NumericSyntax{}](const Context & context) -> std::optional<Match> {
+            if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
+            const auto matched = recognize_number(context, syntax);
+            if (!matched) return std::nullopt;
+            const auto & number = std::get<Number>(matched->value);
+            const auto end = context.offset + matched->length;
+            if (number.integer.size() != 4 || number.integer.front() == '0' || number.integer.back() != '0' ||
+                number.negative || !number.fraction.empty() ||
+                context.text.substr(context.offset, matched->length).find_first_of("+-.,") != std::string_view::npos ||
+                end == context.text.size() || context.text[end] != 's' || !word_boundary_after(context.text, end + 1)) return std::nullopt;
+            return Match{matched->length + 1, Expansion{std::string(context.text.substr(context.offset, matched->length + 1))}};
+        }});
+    if (enabled(NumericClass::Number)) {
+        language.rules.push_back(numeric_operator_rule("expression.comparison", 70,
+            {{"<=", "is less than or equal to"}, {">=", "is greater than or equal to"},
+             {"!=", "does not equal"}, {"=", "equals"}, {"<", "is less than"}, {">", "is greater than"}}, syntax));
+        auto heart = regex_rule("emoticon.heart", 100, "<3", [comparison = language.rules.back().recognize](const std::cmatch & match, const Context & context) -> std::optional<Value> {
+            if (comparison(context)) return std::nullopt;
+            const auto end = context.offset + static_cast<size_t>(match.length());
+            if (!word_boundary_before(context.text, context.offset) || !word_boundary_after(context.text, end)) return std::nullopt;
+            const auto number = recognize_number({context.text, context.offset + 1});
+            if (!number || number->length != 1) return std::nullopt;
+            return Protected{match.str()};
+        });
+        heart.phase = RulePhase::Protect;
+        language.rules.push_back(std::move(heart));
+    }
     // An attached s can mean seconds or a plural calendar period. The article
     // is contextual evidence, not proof: keep this outside explicit-only mode.
     if (enabled(NumericClass::Number)) language.rules.push_back({"number.calendar_period", 75,

@@ -30,6 +30,116 @@ n::Language literal_language(std::vector<n::Rule> rules = {}) {
         return std::get<n::Expansion>(v).text;
     }};
 }
+void test_composite_unicode_compilation() {
+    n::Options options; options.unicode = n::UnicodeForm::NFKD;
+    const auto date = n::Frontend(n::french(), options).analyze("3 février 2026");
+    bool whole_date = false;
+    for (const auto & span : date.spans)
+        whole_date = whole_date || (span.rule == "date.month_name" && span.begin == 0 && span.end == date.prepared_text.size());
+    n::Inflection feminine; feminine.gender = n::GrammaticalGender::Feminine;
+    auto language = n::french();
+    language.rules.push_back(n::number_agreement_rule("agreement", 100, {}, {{"étudiante", feminine}}));
+    options.rules = n::RuleSelection::IncludeHeuristics;
+    const auto agreement = n::Frontend(std::move(language), options).normalize("1 étudiante");
+    std::cout << "composite.date.whole=" << whole_date << "\ncomposite.agreement=" << agreement << '\n';
+    require_eq(whole_date, true, "NFKD month dictionaries retain whole-date recognition");
+    require_eq(agreement, std::string("une e\u0301tudiante"), "NFKD agreement dictionaries retain feminine context");
+    auto roman = n::english();
+    roman.rules.push_back(n::roman_number_rule("episode", 100, {{"Épisode", "episode "}}, n::NumberReading::Cardinal));
+    require_eq(n::Frontend(std::move(roman), options).normalize("Épisode II"), std::string("episode two"),
+        "composite Roman labels compile their lexical context");
+    auto filenames = n::english();
+    filenames.rules.push_back(n::filename_rule("filename", 100, {"ｍｄ"}, n::NumberReading::Cardinal));
+    const auto file = n::Frontend(std::move(filenames), options).analyze("report2.md");
+    require_eq(file.spans.front().rule, std::string("filename"), "composite filename vocabularies compile under compatibility normalization");
+    auto named = n::english();
+    n::NamedDateSyntax syntax; syntax.order = n::DateOrder::DayMonthYear; syntax.months = {{"March", 3}};
+    syntax.year_separators = {n::DateYearSeparator::Whitespace}; syntax.year_suffixes = {"ᴬᴰ"};
+    syntax.ordinal_suffix = [](int day) { return day == 3 ? std::string("ʳᵈ") : std::string(); };
+    named.rules.push_back(n::named_date_rule("date.custom", 100, syntax));
+    const auto annotated = n::Frontend(std::move(named), options).analyze("3ʳᵈ March 2026 ᴬᴰ");
+    require_eq(annotated.spans.front().rule, std::string("date.custom"), "named-date ordinal suffix dictionaries compile with the month vocabulary");
+    require_eq(annotated.spans.front().end, annotated.prepared_text.size(), "named-date year suffix dictionaries compile and consume prepared bytes");
+    n::NumericSyntax numeric; numeric.date_order = n::DateOrder::DayMonthYear; numeric.year_suffixes = {"ᴬᴰ"};
+    n::Language numeric_dates{"en", n::numeric_rules(numeric, {n::NumericClass::Date}), n::english().verbalize};
+    const auto numeric_date = n::Frontend(std::move(numeric_dates), options).analyze("3/2/2026 ᴬᴰ");
+    require_eq(numeric_date.spans.front().rule, std::string("date"), "numeric dates retain their typed recognizer");
+    require_eq(numeric_date.spans.front().end, numeric_date.prepared_text.size(), "numeric-date suffix compilation consumes the prepared suffix");
+}
+
+void test_tts_audit_gaps() {
+    const n::Frontend en(n::english());
+    require_eq(en.normalize("Delay .5 seconds; change -.5 percent; add +.5."),
+        std::string("Delay zero point five seconds; change minus zero point five percent; add zero point five."),
+        "leading decimals share exact signed number rendering");
+    require_eq(en.normalize("... . report.pdf v.5 A.5"), std::string("... . report.pdf v.5 A.5"),
+        "leading-decimal coverage preserves punctuation and dot-based identifiers");
+    require_eq(n::Frontend(n::french()).normalize(",5 et -,5"), std::string("zéro virgule cinq et moins zéro virgule cinq"),
+        "leading decimals follow the selected locale");
+    for (const auto form : {n::UnicodeForm::NFC, n::UnicodeForm::NFD, n::UnicodeForm::NFKD}) {
+        for (const auto * key : {"Café", "Cafe\u0301"}) {
+            auto language = n::english();
+            language.rules.push_back(n::literal_rule("pronunciation", 100, key, "ka fay"));
+            n::Options options; options.unicode = form;
+            const n::Frontend frontend(language, options);
+            for (const auto * input : {"Visit Café today.", "Visit Cafe\u0301 today."})
+                require_eq(frontend.normalize(input), std::string("Visit ka fay today."),
+                    "dictionary compilation shares the profile's canonical preparation");
+            const auto result = frontend.analyze("Café");
+            require_eq(result.spans.front().end, result.prepared_text.size(),
+                "dictionary consumption uses prepared source byte lengths");
+        }
+    }
+    auto preserve_language = n::english();
+    preserve_language.rules.push_back(n::literal_rule("pronunciation", 100, "Cafe\u0301", "ka fay"));
+    n::Options preserve; preserve.unicode = n::UnicodeForm::Preserve;
+    require_eq(n::Frontend(std::move(preserve_language), preserve).normalize("Café Cafe\u0301"),
+        std::string("Café ka fay"), "Preserve keeps exact dictionary representations");
+    auto narration = n::english();
+    narration.rules.push_back(n::markdown_link_rule("links", 100, n::LinkReading::Label));
+    const n::Frontend labels(narration);
+    require_eq(labels.normalize("Read [chapter 2](https://example.com/chapter2) next."),
+        std::string("Read chapter two next."), "Markdown label extraction precedes raw URL protection");
+    require_eq(labels.normalize("Visit https://example.com/chapter2 next."),
+        std::string("Visit https://example.com/chapter2 next."), "standalone URLs retain the default preserve policy");
+    narration.rules.push_back(n::sentence_lines_rule("lines", 100, {".", {".", "!", "?"}}));
+    narration.rules.push_back(n::delimited_rule("phones", "{", "}"));
+    const n::Frontend script(narration);
+    require_eq(script.normalize("Take 2 steps\nThen wait 3 seconds"),
+        std::string("Take two steps. Then wait three seconds."), "line factories compose directly with numeric recognition");
+    require_eq(script.normalize("Read [chapter 2](https://example.com/chapter2)\nThen wait 3 seconds"),
+        std::string("Read chapter two. Then wait three seconds."), "structural factories compose in their declared pass order");
+    require_eq(script.normalize("Visit https://example.com/chapter2\nThen wait 3 seconds"),
+        std::string("Visit https://example.com/chapter2. Then wait three seconds."), "protected URLs do not create fake line boundaries");
+    require_eq(script.normalize("Read {HH 2\nAH 3} then 4\nNext 5"),
+        std::string("Read {HH 2\nAH 3} then four. Next five."), "line cleanup preserves opaque bytes and ignores their internal newlines");
+    require_eq(script.normalize("{[chapter 2](https://example.com/chapter2)}\nRead 3"),
+        std::string("{[chapter 2](https://example.com/chapter2)}. Read three."), "Markdown inside a protected annotation is not rewritten");
+    auto target_language = n::english();
+    target_language.rules.push_back(n::markdown_link_rule("links", 100, n::LinkReading::Target));
+    require_eq(n::Frontend(std::move(target_language)).normalize("Read [chapter 2](https://example.com/chapter2) next."),
+        std::string("Read https://example.com/chapter2 next."), "Markdown target policy still preserves electronic addresses");
+    n::Options compatibility; compatibility.unicode = n::UnicodeForm::NFKC;
+    require_eq(n::Frontend(narration, compatibility).normalize("Visit https://example.com/2\nRead {ＦＯＯ} 3"),
+        std::string("Visit https://example.com/2. Read {ＦＯＯ} three."),
+        "structural cleanup retains supported URL bytes and opaque Unicode annotations");
+    auto segmented = n::english();
+    segmented.rules.push_back(n::word_segmentation_rule("dictionary", 100, {{"Café", "coffee"}, {"x", "x"}}));
+    n::Options decomposition; decomposition.unicode = n::UnicodeForm::NFD;
+    decomposition.rules = n::RuleSelection::IncludeHeuristics;
+    require_eq(n::Frontend(std::move(segmented), decomposition).normalize("Caféx"), std::string("coffee x"),
+        "segmentation dictionaries share the same constructor-time normalization contract");
+    n::RussianOptions russian;
+    russian.extra_units.push_back({"мс", {"миллисекунда", "миллисекунды", "миллисекунд"}, n::GrammaticalGender::Feminine});
+    const n::Frontend technical(n::russian(russian));
+    require_eq(technical.normalize("1 мс, 2 мс, 5 мс, 11 мс, 21 мс"),
+        std::string("одна миллисекунда, две миллисекунды, пять миллисекунд, одиннадцать миллисекунд, двадцать одна миллисекунда"),
+        "extra Russian units reuse existing coefficient gender and noun agreement");
+    require_eq(technical.normalize("1,5 мс; 2 кг"),
+        std::string("одна целая пять десятых миллисекунды; два килограмма"),
+        "extra units reuse decimal agreement without changing existing units");
+}
+
 void test_selection() {
     n::Frontend longest(literal_language({n::literal_rule("short", 1, "ab", "short", n::WordBoundary::None),
         n::literal_rule("long", 1, "abc", "long", n::WordBoundary::None)}));
@@ -750,8 +860,11 @@ void test_turkish() {
 
 void test_calendar_period_inference() {
     const n::Frontend explicit_only(n::english());
-    require_eq(explicit_only.normalize("The 1990s music"), std::string("The one thousand nine hundred ninety seconds music"),
-        "calendar-period inference does not change explicit-only SI interpretation");
+    require_eq(explicit_only.normalize("The 1990s music"), std::string("The 1990s music"),
+        "ambiguous calendar periods are preserved without inference");
+    require_eq(explicit_only.normalize("1990s 2020s ١٩٩٠s 1990 s 90s 1991s A1990s"),
+        std::string("1990s 2020s ١٩٩٠s one thousand nine hundred ninety seconds ninety seconds one thousand nine hundred ninety one seconds A1990s"),
+        "period ambiguity preserves the source while unambiguous seconds and identifiers retain their paths");
     n::Options inferred;
     inferred.rules = n::RuleSelection::IncludeHeuristics;
     const n::Frontend prose(n::english(), inferred);
@@ -762,8 +875,8 @@ void test_calendar_period_inference() {
         "calendar-period spelling does not infer a decade versus century extent");
     require_eq(prose.normalize("the ١٩٩٠s"), std::string("the nineteen nineties"), "calendar periods use shared Unicode numeric recognition");
     require_eq(prose.normalize("Wait 1990s; the 1990 s; the 1991s"),
-        std::string("Wait one thousand nine hundred ninety seconds; the one thousand nine hundred ninety seconds; the one thousand nine hundred ninety one seconds"),
-        "bare durations, separated units and non-period years are not reclassified");
+        std::string("Wait 1990s; the one thousand nine hundred ninety seconds; the one thousand nine hundred ninety one seconds"),
+        "ambiguous bare periods are preserved; separated units and non-period quantities remain seconds");
     require_eq(prose.normalize("The A1990s the 1990style"), std::string("The A1990s the 1990style"),
         "period inference preserves identifier boundaries");
     n::EnglishOptions disabled;
@@ -1422,6 +1535,23 @@ void test_rendering_rules() {
     require_eq(n::Frontend(n::japanese(japanese_time)).normalize("3:00 3:05"),
         std::string("三時 三時五分"), "Japanese shares the same clock-template interface and semantic fields");
     require_eq(n::Frontend(n::chinese()).normalize("3:00"), std::string("三点零分"), "CJK conditional clock style does not change defaults");
+    auto phone_style = n::english();
+    const auto default_reader = phone_style.verbalize;
+    phone_style.verbalize = [default_reader, words = n::EnglishNumberWords{}](const n::Value & value, const n::Context & context) {
+        if (const auto * phone = std::get_if<n::Telephone>(&value)) {
+            std::string out;
+            for (const auto & group : phone->groups) {
+                if (!out.empty()) out += ", ";
+                out += words.digits(group, "oh");
+            }
+            return out;
+        }
+        return default_reader(value, context);
+    };
+    n::Options phone_options; phone_options.rules = n::RuleSelection::IncludeHeuristics;
+    require_eq(n::Frontend(std::move(phone_style), phone_options).normalize("Call 555-0142; 0.5 remains decimal."),
+        std::string("Call five five five, oh one four two; zero point five remains decimal."),
+        "caller telephone digit style reuses typed groups without changing decimal zeros");
     n::EnglishOptions signed_style;
     signed_style.number_patterns = {
         {{{"negative", "true"}, {"fraction", ""}, {"reading", "cardinal"}}, "negative {integer_words}"},
@@ -1442,6 +1572,17 @@ void test_rendering_rules() {
     quotes.rules.push_back(n::literal_rule("quotes", 50, "\"", "'", n::WordBoundary::None));
     require_eq(n::Frontend(std::move(quotes)).normalize("他把\"测试\"两个字读错了。"),
         std::string("他把'测试'两个字读错了."), "quote representation is explicit lexical data rather than another language flag");
+    auto unit_style = n::chinese();
+    const auto chinese_reader = unit_style.verbalize;
+    unit_style.verbalize = [chinese_reader](const n::Value & value, const n::Context & context) {
+        if (const auto * measurement = std::get_if<n::Measurement>(&value)) {
+            if (measurement->unit == "GB") return chinese_reader(measurement->amount, context) + measurement->unit;
+        }
+        return chinese_reader(value, context);
+    };
+    require_eq(n::Frontend(std::move(unit_style)).normalize("内存有32GB，重量2kg。"),
+        std::string("内存有三十二GB，重量二千克。"),
+        "caller unit spelling reuses typed numeric reading and leaves other units unchanged");
     n::EnglishOptions calendar;
     calendar.number_patterns = {
         {{{"integer", "[12][0-9]{3}"}, {"fraction", ""}, {"reading", "cardinal"}, {"negative", "false"}}, "{integer_year}", n::RuleBasis::ContextHeuristic},
@@ -1807,15 +1948,50 @@ void test_numeric_composition() {
         std::string("one plus two times three minus four over five"), "operator composition reads a complete arithmetic chain without global symbol replacement");
     require_eq(arithmetic_frontend.normalize("2<=3 x<=y x*y -5"),
         std::string("two less than or equal to three x<=y x*y minus five"), "numeric operators preserve symbolic variables and unary signs");
+    auto comparisons = n::english();
+    comparisons.rules.push_back(n::numeric_operator_rule("comparisons", 90,
+        {{"<", "is less than"}, {">", "is greater than"}, {"=", "equals"}}));
+    const n::Frontend comparison_frontend(std::move(comparisons));
+    require_eq(comparison_frontend.normalize("2<3 x<y"),
+        std::string("two is less than three x<y"), "numeric comparisons preserve symbolic expressions");
+    require_eq(comparison_frontend.normalize("I <3 music"),
+        std::string("I <3 music"), "a heart without a left numeric operand remains intact");
+    const n::Frontend default_math(n::english());
+    require_eq(default_math.normalize("2<3 ٢ <= ٣ 2 <3 1,200>=1,100 0.2!=0.3"),
+        std::string("two is less than three two is less than or equal to three two is less than three one thousand two hundred is greater than or equal to one thousand one hundred zero point two does not equal zero point three"),
+        "default comparisons consume complete numeric operands, locale grouping and Unicode digits");
+    require_eq(default_math.normalize("x2<3y x<y <3 <3.14 <tag> U.S. U.K. etc."),
+        std::string("x2<3y x<y <3 <three point one four <tag> United States United Kingdom et cetera"),
+        "defaults preserve identifiers, symbolic expressions, markup and hearts while expanding written abbreviations");
+    auto symbolic = n::english();
+    symbolic.rules.push_back(n::expression_rule("symbolic", 100,
+        {{"=", "equals"}, {">", "is greater than"}, {"<", "is less than"}}, {}, n::ExpressionOperands::SingleLetterVariables));
+    require_eq(n::Frontend(std::move(symbolic)).normalize("Let a=10, b=20, b>a. Keep <3 and x2<3y."),
+        std::string("Let a equals ten, b equals twenty, b is greater than a. Keep <3 and x2<3y."),
+        "shared expression grammar replaces caller regexes without global punctuation replacement");
+    auto french_math = n::french();
+    n::NumericSyntax french_syntax; french_syntax.decimal = ","; french_syntax.groupings = {" "};
+    french_math.rules.push_back(n::expression_rule("comparison", 90, {{"<", "est inférieur à"}}, french_syntax));
+    require_eq(n::Frontend(std::move(french_math)).normalize("1,5<2,5"),
+        std::string("un virgule cinq est inférieur à deux virgule cinq"),
+        "shared expressions use the selected language's decimal grammar and number rendering");
+    auto french_operators = n::french();
+    french_operators.rules.push_back(n::numeric_operator_rule("sum", 90, {{"+", "plus"}}, french_syntax));
+    require_eq(n::Frontend(std::move(french_operators)).normalize("1,5+2,5"),
+        std::string("un virgule cinq plus deux virgule cinq"),
+        "operator-level overrides validate operands with the caller's locale syntax");
+    auto hindi_math = n::hindi();
+    hindi_math.rules.push_back(n::expression_rule("sum", 90, {{"+", "जोड़"}}));
+    require_eq(n::Frontend(std::move(hindi_math)).normalize("२+३"), std::string("दो जोड़ तीन"),
+        "shared expressions accept Unicode operands without an English parser or verbalizer");
+    auto chinese_math = n::chinese();
+    chinese_math.rules.push_back(n::expression_rule("comparison", 90, {{"<", "小于"}}));
+    require_eq(n::Frontend(std::move(chinese_math)).normalize("２<３"), std::string("二 小于 三"),
+        "the shared expression grammar also composes with the native CJK renderer");
     n::NumericSyntax phone_syntax;
     phone_syntax.telephone_pattern = R"([0-9]{3}-[0-9]{4}-[0-9]{4})";
     auto phone_language = n::english();
-    for (auto rule : n::numeric_rules(phone_syntax, {n::NumericClass::Telephone})) {
-        if (rule.name != "telephone") continue;
-        rule.name = "telephone.alternate";
-        ++rule.priority;
-        phone_language.rules.push_back(std::move(rule));
-    }
+    phone_language.rules.push_back(n::telephone_rule("telephone.alternate", 41, phone_syntax.telephone_pattern));
     n::Options phone_selection; phone_selection.rules = n::RuleSelection::IncludeHeuristics;
     require_eq(n::Frontend(phone_language, phone_selection).normalize("135-4567-8900"),
         std::string("one three five, four five six seven, eight nine zero zero"), "language-supplied telephone syntax reuses shared typed telephone rendering");
@@ -1883,7 +2059,6 @@ void test_prose_controls() {
         require_eq(echo_punctuation.normalize(input), std::string(input), "punctuation configuration does not insert or infer speaker tags");
     }
     auto lines = n::sentence_lines_rule("lines", 0, {"。", {}}, n::LineTermination::BetweenLines, "");
-    lines.phase = n::RulePhase::Prepare;
     require_eq(n::Frontend(literal_language({lines})).normalize("first\n\nsecond\n"), std::string("first。second"), "between-lines termination excludes final and blank lines");
     auto labels = n::label_sequence_rule("labels", 0, {{"[", "]", "."}}, {"."});
     require_eq(n::Frontend(literal_language({labels})).normalize("[Alert]"), std::string("[Alert]"), "label interpretation is a heuristic");
@@ -1971,7 +2146,6 @@ void test_structural_rules() {
     catch (const std::invalid_argument &) { duplicate_wrapper = true; }
     require_eq(duplicate_wrapper, true, "ambiguous outer-delimiter openings fail explicitly");
     auto lines = n::sentence_lines_rule("lines", 0, {".", {".", "!", "?"}});
-    lines.phase = n::RulePhase::Prepare;
     require_eq(n::Frontend(literal_language({lines})).normalize("Hello\n\nWorld!"), std::string("Hello. World!"), "sentence lines retain existing endings");
     auto capitals = n::capital_words_rule("capitals", 0);
     require_eq(n::Frontend(literal_language({capitals})).normalize("HTMLParser CamelCase"), std::string("HTMLParser CamelCase"), "capital interpretation is opt in");
@@ -2056,7 +2230,7 @@ int main(int, char **) {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     try {
-        test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
+        test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "text_normalization_frontend_test passed\n";
         return 0;
