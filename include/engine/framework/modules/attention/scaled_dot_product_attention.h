@@ -28,9 +28,8 @@ struct ScaledDotProductAttentionConfig {
     AttentionCausality causality = AttentionCausality::NonCausal;
     // Override 1/sqrt(head_dim), e.g. when Q/K have zero-padded head widths.
     std::optional<float> scale = std::nullopt;
-    // Flash lowering only: align CUDA head channels to a power-of-two width
+    // Flash lowering only: align head channels to a power-of-two width
     // of at least 64, preserving the original scale and output width.
-    // Other backends retain their native head width.
     bool pad_head_dim = false;
 };
 
