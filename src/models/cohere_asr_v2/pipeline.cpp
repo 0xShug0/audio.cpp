@@ -33,13 +33,19 @@ TensorValue project_heads(ModuleBuildContext & ctx, const TensorValue & input,
     return x;
 }
 
-TensorValue attend(ModuleBuildContext & ctx, TensorValue q, TensorValue k, TensorValue v,
+TensorValue attend(ModuleBuildContext & ctx, ggml_backend_t backend, TensorValue q, TensorValue k, TensorValue v,
     const TensorValue & mask, const modules::LinearWeights & out, int64_t width) {
     q = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, q);
     k = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, k);
     v = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
     TensorValue x;
-    const bool flash = ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Metal;
+    bool flash = ctx.backend_type == core::BackendType::Cuda;
+    if (ctx.backend_type == core::BackendType::Metal) {
+        // Metal's supported head widths differ from CUDA's padded flash path.
+        auto * probe = ggml_flash_attn_ext(ctx.ggml, q.tensor, k.tensor, v.tensor,
+            mask.tensor, 1.0f / std::sqrt(static_cast<float>(q.shape.dims[3])), 0.0f, 0.0f);
+        flash = ggml_backend_supports_op(backend, probe);
+    }
     if (q.shape.dims[1] != k.shape.dims[1]) {
         modules::GroupedQueryAttentionConfig config;
         config.head_dim = q.shape.dims[3];
@@ -115,7 +121,7 @@ struct Pipeline::Graphs {
             auto q = project_heads(ctx, x, aw.q, c.encoder_heads, dim, &aw.q_norm, c.eps, &encoder_positions, c.encoder_theta);
             auto k = project_heads(ctx, x, aw.k, c.encoder_heads, dim, &aw.k_norm, c.eps, &encoder_positions, c.encoder_theta);
             auto v = project_heads(ctx, x, aw.v, c.encoder_heads, dim, nullptr, c.eps, nullptr, 0);
-            x = modules::AddModule().build(ctx, residual, attend(ctx, q, k, v, encoder_mask, aw.out, c.encoder_width));
+            x = modules::AddModule().build(ctx, residual, attend(ctx, execution.backend(), q, k, v, encoder_mask, aw.out, c.encoder_width));
             residual = x;
             x = modules::RMSNormModule({c.encoder_width, c.eps, true, false}).build(ctx, x, layer.conv_norm);
             x = modules::LinearModule({c.encoder_width, 2 * c.encoder_width}).build(ctx, x, layer.conv.pointwise_in);
@@ -164,11 +170,11 @@ struct Pipeline::Graphs {
                 k = update.build_block(ctx, keys[i], k, slot);
                 v = update.build_block(ctx, values[i], v, slot);
             }
-            x = modules::AddModule().build(ctx, residual, attend(ctx, q, k, v, causal_mask, aw.out, c.decoder_width));
+            x = modules::AddModule().build(ctx, residual, attend(ctx, execution.backend(), q, k, v, causal_mask, aw.out, c.decoder_width));
             residual = x;
             x = modules::RMSNormModule({c.decoder_width, c.eps, true, false}).build(ctx, x, layer.cross_norm);
             q = project_heads(ctx, x, layer.cross.q, c.decoder_heads, c.head_dim, &layer.cross.q_norm, c.eps, nullptr, 0);
-            x = modules::AddModule().build(ctx, residual, attend(ctx, q, cross_keys[i], cross_values[i], cross_mask, layer.cross.out, c.decoder_width));
+            x = modules::AddModule().build(ctx, residual, attend(ctx, execution.backend(), q, cross_keys[i], cross_values[i], cross_mask, layer.cross.out, c.decoder_width));
             residual = x;
             x = modules::RMSNormModule({c.decoder_width, c.eps, true, false}).build(ctx, x, layer.ffn_norm);
             x = modules::AddModule().build(ctx, residual, modules::GatedFeedForwardModule(ffn).build(ctx, x, layer.ffn));
