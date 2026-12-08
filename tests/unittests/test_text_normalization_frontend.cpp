@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -30,6 +31,80 @@ n::Language literal_language(std::vector<n::Rule> rules = {}) {
         return std::get<n::Expansion>(v).text;
     }};
 }
+void test_original_normalization_pairs() {
+    // The original inputs and expected strings are retained verbatim. Each
+    // frontend corresponds to the original helper/options, with no per-case rules.
+    enum class OriginalCase { Numbers, Style, Japanese };
+    struct Case { OriginalCase kind; const char * input; const char * expected; const char * label; };
+    const Case cases[] = {
+        {OriginalCase::Numbers, "On March 3rd, 2026, uptime was 99.5%.",
+         "On March third twenty twenty six, uptime was ninety nine point five percent.", "English dates and percentages"},
+        {OriginalCase::Numbers, "Use 1/2 now and 123456789012345678901 later.",
+         "Use one half now and one two three four five six seven eight nine zero one two three four five six seven eight nine zero one later.", "English fraction and overflow-safe long digit spelling"},
+        {OriginalCase::Numbers, "Use DS4, R2D2, and 4K video.",
+         "Use DS four, R two D two, and four K video.", "English letter-digit token verbalization"},
+        {OriginalCase::Numbers, "Born 2012-01-05, moved 2024.05.06 and left 2024/10/01.",
+         "Born the fifth of january twenty twelve, moved the sixth of may twenty twenty four and left the first of october twenty twenty four.", "English dates with dashes and dots"},
+        {OriginalCase::Numbers, "From 2024-5-6 to (2024.10.01).",
+         "From the sixth of may twenty twenty four to (the first of october twenty twenty four).", "English dashed and dotted dates with one-digit parts and brackets"},
+        {OriginalCase::Numbers, "About 1,500 people paid $2,000,000, or 1,500.25 each.",
+         "About one thousand five hundred people paid two million dollars, or one thousand five hundred point two five each.", "English thousands separators"},
+        {OriginalCase::Numbers, "The city has 1500000 people and 7000000000 neighbors.",
+         "The city has one million five hundred thousand people and seven billion neighbors.", "English cardinals of a million and more"},
+        {OriginalCase::Numbers, "Not grouped: 12,5 and 1,2,3 and 1,500,25 on May 5,2026.",
+         "Not grouped: twelve,five and one,two,three and one,five hundred,twenty five on May fifth twenty twenty six.", "English comma runs that are not thousands separators"},
+        {OriginalCase::Numbers, "The 100th, 1000th, 1100th, 2000th and 100000th visitors.",
+         "The one hundredth, one thousandth, one thousand one hundredth, two thousandth and one hundred thousandth visitors.", "English ordinals that end on a scale word"},
+        {OriginalCase::Numbers, "The 1001st, 1021st and 1999th visitors.",
+         "The one thousand first, one thousand twenty first and one thousand nine hundred ninety ninth visitors.", "English ordinals above a thousand"},
+        {OriginalCase::Numbers, "The 1,000th, 1,000,000th and 2500000th visitors.",
+         "The one thousandth, one millionth and two million five hundred thousandth visitors.", "English ordinals with thousands separators and of a million and more"},
+        {OriginalCase::Numbers, "Use 1/1000, 2/1000, 3/2000, 1/1100 and 7/1000000 of it.",
+         "Use one one thousandth, two one thousandths, three two thousandths, one one thousand one hundredth and seven one millionths of it.", "English fractions whose denominator ends on a scale word"},
+        {OriginalCase::Numbers, "May 5, 1905. June 1, 1850. July 4, 1776. March 3, 1900. April 2, 2005. August 9, 2100. 1219/1/1.",
+         "May fifth nineteen oh five. June first eighteen fifty. July fourth seventeen seventy six. "
+            "March third nineteen hundred. April second two thousand five. August ninth twenty one hundred. "
+            "the first of january twelve nineteen.", "English four-digit years in dates"},
+        {OriginalCase::Style, "What's DS4, R2D2, C++_x=y, and 4K？",
+         "WHAT IS DS FOUR, R TWO D TWO, C PLUS PLUS UNDERSCORE X EQUAL SIGN Y, AND FOUR K?", "IndexTTS-style English alphanumeric and symbol normalization"},
+        {OriginalCase::Japanese, "こんにちは　ﾊﾟﾋﾟﾌﾟﾍﾟﾎﾟ？！...",
+         "コンニチハ パピプペポ?!…", "Japanese hiragana, half-width katakana, punctuation, and ellipsis normalization"},
+        {OriginalCase::Japanese, "音声クローニング",
+         "音声クローニング", "Japanese kanji passthrough without dictionary dependency"},
+    };
+    n::EnglishOptions numbers;
+    numbers.abbreviations.clear();
+    numbers.money = n::EnglishMoneyReading::Decimal;
+    numbers.compounds = n::NumericCompounds::SplitPunctuation;
+    const n::Frontend english(n::english(numbers));
+    auto style = numbers;
+    style.contractions = n::ContractionReading::Expand;
+    style.punctuation = n::PunctuationStyle::Speech;
+    style.symbols = n::SymbolReading::Verbalize;
+    n::Options style_options;
+    style_options.letter_case = n::LetterCase::Upper;
+    style_options.rules = n::RuleSelection::IncludeHeuristics;
+    const n::Frontend styled(n::english(style), style_options);
+    n::JapaneseOptions japanese;
+    japanese.numeric_classes = std::vector<n::NumericClass>{};
+    japanese.script = n::JapaneseScript::Katakana;
+    japanese.punctuation = n::PunctuationStyle::Speech;
+    const n::Frontend ja(n::japanese(japanese));
+    size_t failures = 0;
+    for (const auto & entry : cases) {
+        try {
+            const auto & frontend = entry.kind == OriginalCase::Numbers ? english :
+                entry.kind == OriginalCase::Style ? styled : ja;
+            require_eq(frontend.normalize(entry.input), std::string(entry.expected), entry.label);
+        } catch (const std::exception & error) {
+            ++failures;
+            std::cerr << "original pair failed: " << entry.label << ": " << error.what() << '\n';
+        }
+    }
+    std::cout << "original_pairs.total=" << std::size(cases) << " original_pairs.failed=" << failures << '\n';
+    require_eq(failures, size_t{0}, "all original input/expected-output pairs through the new frontend");
+}
+
 void test_lexical_context_wrapper() {
     auto language = n::english();
     auto rule = n::literal_rule("contextual", 100, "Café", "coffee");
@@ -2252,7 +2327,7 @@ int main(int, char **) {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     try {
-        test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
+        test_original_normalization_pairs(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "text_normalization_frontend_test passed\n";
         return 0;

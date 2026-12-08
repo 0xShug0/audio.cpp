@@ -566,7 +566,7 @@ including nonbreaking spaces, while rejecting paragraph-crossing matches.
 Invalid named dates are not classified as `Date`; other independently selected
 number/ordinal rules may still read their separate numeric tokens.
 
-All five Debug suites pass after replacing the private English scanner, and all
+The Debug frontend suite passes after replacing the private English scanner, and all
 41 saved English calendar/time control outputs remain identical. Nine direct
 model comparisons cover the three packs. XTTS leaves the tested French named
 dates written; the new frontend reads them. Soprano drops the Arabic-Indic day
@@ -614,9 +614,7 @@ stem's case. Unicode word boundaries prevent suffix rewrites inside names:
 `Blythe's book.` stays literal. The previous new-frontend implementation and
 the unchanged old helper instead produced `Blythe is book.`. This defect is
 not reproduced as a compatibility mode. Addresses and protected spans retain
-their own protection semantics. The original helper's assertions still run
-unchanged through the new frontend adapter; that adapter explicitly selects
-heuristic rules when its old contraction option is enabled.
+their own protection semantics. The original helper tests remain unchanged and separate from the frontend tests.
 
 ### Arabic grammar
 
@@ -1196,7 +1194,7 @@ Four direct GigaEdge comparisons cover contiguous units, Unicode digits, teen
 agreement and neighboring prose. Three match in words after removing the old
 frontend's stress marks and terminal punctuation. On `٢ч ٢٢мин`, GigaEdge drops
 the digits and returns `ч мин.`; the new frontend renders
-`два часа двадцать две минуты`. All five normalization suites pass after this
+`два часа двадцать две минуты`. The frontend unit suite passes after this
 addition. These are text-normalization results, not inference-quality claims.
 
 ### Explicit French numeral gender
@@ -1219,7 +1217,7 @@ cardinal word sequences match. The native grammar retains its documented
 traditional hyphenation. ICU's `quatre-vingt-et-unième` is not copied: the
 [Académie entry](https://dictionnaire-academie.fr/article/A9U0079) gives
 `quatre-vingt-unième`. Other high-order ordinal differences are recorded rather
-than reported as parity passes. All five normalization suites pass after this
+than reported as parity passes. The frontend unit suite passes after this
 addition; the full French grammar remains incomplete.
 
 ### Case-sensitive technical measurements
@@ -1249,7 +1247,7 @@ at three point two gigahertz`. On the Arabic-digit control it preserves the
 English-unconfigured Arabic decimal form whole rather than guessing its value.
 Both identifier `ID2GBx` and `4K video` remain unchanged. Soprano's `2TBs` reading
 is not a default match; informal suffix aliases remain explicit caller data.
-All five normalization suites pass with the unit vocabulary and boundary fix.
+The frontend unit suite passes with the unit vocabulary and boundary fix.
 
 ### Shared-unit quantity ranges
 
@@ -1281,7 +1279,7 @@ units, scaled money, scale-word boundaries, locale-configured comma decimals,
 disabled class/heuristic controls and telephone precedence. Four direct
 Tiny Voca/Soprano comparisons reproduce Tiny Voca's original
 `It ended 5-10 € cheaper.` semantics and verify protected identifiers.
-All five normalization suites pass. Other language packs still need their own
+The frontend unit suite passes. Other language packs still need their own
 quantity-range verbalization before enabling this class.
 
 ### Shared identifiers and explicit filename grammar
@@ -1325,7 +1323,7 @@ flag. A declared code pattern can use `regex_rule` plus `identifier_parts`, the
 same vocabulary and punctuation formatting. The tested `#A7-4419` recipe is
 explicitly heuristic and is not a universal model-independent code detector.
 
-All five normalization suites pass after this composition. The saved
+The frontend unit suite passes after this composition. The saved
 650-case electronic corpus was replayed with all original data/segmentation
 profiles: all 3,900 compared outputs and recognition counts remain identical.
 This is regression against the pre-change frontend, not proof of parity with
@@ -1373,7 +1371,7 @@ Russian morphology. French cardinal `Louis XIV` follows the
 An independent ICU 78 `en@numbers=roman` numbering-system reference generated all
 3,999 canonical numerals in the supported interval; the final parser decoded
 every one to its original value exactly. ICU is a test reference, not a new C++
-runtime dependency. All five frontend suites pass after the final decoder change.
+runtime dependency. The frontend unit suite passes after the final decoder change.
 
 Actual model comparisons reproduce Tiny Voca's `Henry VIII / World War II`
 reading and additionally read `Henry XVII / World War XIX`, which its small
@@ -1421,7 +1419,7 @@ An independent ICU Unicode 17 property comparison covers 3,166 code points:
 including reserved/unassigned points and non-pictographic symbols. All match
 the declared assigned-character criterion. Native sequence controls additionally
 exercise ZWJ families, skin-tone sequences, flags, word boundaries and preserved
-Indic joiners. All five frontend suites pass.
+Indic joiners. The frontend unit suite passes.
 
 ### Explicit outer-wrapper cleanup
 
@@ -1551,10 +1549,9 @@ frontend keeps `wan22模型` intact rather than producing `wan2二模型`.
 it does not itself enable inference. A caller selecting `IncludeHeuristics`
 may opt into pinyin classification and its declared numeric-suffix behavior.
 
-The original Chinese helper assertions are still executed unchanged through a
-compatibility configuration that explicitly selects this inference. That
-compatibility setting is not a recommendation to reinterpret arbitrary model
-names as pronunciation annotations. Callers needing guaranteed literal
+The original Chinese helper tests remain separate. Their inference policy is
+not a recommendation to reinterpret arbitrary model names as pronunciation
+annotations. Callers needing guaranteed literal
 identifiers can keep the default selection or protect their identifier syntax.
 
 ### TTS cleanup composition
@@ -1902,17 +1899,12 @@ No production model has been migrated. The new tests exercise the extension:
 
 - [`text_normalization_frontend_test`](../../tests/unittests/test_text_normalization_frontend.cpp):
   precedence, non-cascading semantics, phases, protected spans, Unicode,
-  heuristic opt-in, reuse, dictionary matching and language cases.
-- [`text_normalization_frontend_legacy_test`](../../tests/unittests/test_text_normalization_frontend_legacy.cpp):
-  includes the original English/Japanese test source and redirects calls only.
-- [`text_normalization_frontend_chinese_legacy_test`](../../tests/unittests/test_text_normalization_frontend_chinese_legacy.cpp):
-  includes the original Chinese source with its assertions unchanged.
-- [`text_normalization_frontend_unicode_legacy_test`](../../tests/unittests/test_text_normalization_frontend_unicode_legacy.cpp):
-  includes the original Unicode/Supertonic source. Direct decomposition calls
-  use the new frontend. A test adapter routes cleanup through a language-neutral
-  NFKD/pictograph/punctuation profile, retaining tags and indexer lookup outside
-  the normalizer: 11 exact preprocessing vectors and 64 encoding/indexer cases.
-  Original assertions remain unchanged; production tokenizer code is not migrated.
+  heuristic opt-in, reuse, dictionary matching and language cases. It also
+  retains all 16 original `text_normalization_test` input/expected-output pairs
+  unchanged, using the corresponding built-in frontend options.
+
+Original helper tests remain separate. Model compatibility adapters are not
+permanent frontend test targets.
 
 Direct original-source comparisons also establish cases where both the local
 stage and existing helper are insufficient: English `1h 30m`, Japanese ISO-date
