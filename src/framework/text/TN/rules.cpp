@@ -308,10 +308,27 @@ bool word_boundary(std::string_view text, size_t offset) {
 Rule regex_rule(std::string name, int priority, std::string pattern, RegexParser parse, std::regex::flag_type flags) {
     if (!parse) throw std::invalid_argument("text normalization regex rule requires a parser");
     const auto expression = std::make_shared<const std::regex>(pattern, flags);
-    return {std::move(name), priority, [expression, parse = std::move(parse)](const Context & context) -> std::optional<Match> {
+#ifdef _LIBCPP_VERSION
+    const auto other_grammars = std::regex::basic | std::regex::extended | std::regex::awk |
+        std::regex::grep | std::regex::egrep;
+    const auto contextual = pattern.find('^') != std::string::npos && !(flags & other_grammars) &&
+        !(flags & std::regex::multiline)
+        ? std::make_shared<const std::regex>("[\\s\\S](?:" + pattern + ")", flags) : nullptr;
+#endif
+    return {std::move(name), priority, [expression,
+#ifdef _LIBCPP_VERSION
+        contextual,
+#endif
+        parse = std::move(parse)](const Context & context) -> std::optional<Match> {
         std::cmatch match;
         auto flags = std::regex_constants::match_continuous;
         if (context.offset != 0) flags |= std::regex_constants::match_prev_avail | std::regex_constants::match_not_bol;
+#ifdef _LIBCPP_VERSION
+        // libc++ ignores match_not_bol with match_prev_avail. For non-multiline
+        // ECMAScript anchors, consume a preceding byte to retain real word context.
+        if (contextual && context.offset != 0 && !std::regex_search(context.text.data() + context.offset - 1,
+                context.text.data() + context.text.size(), match, *contextual, flags)) return std::nullopt;
+#endif
         if (!std::regex_search(context.text.data() + context.offset, context.text.data() + context.text.size(), match,
                               *expression, flags)) return std::nullopt;
         auto value = parse(match, context);
