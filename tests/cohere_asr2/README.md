@@ -1,7 +1,7 @@
-# Cohere Transcribe 2 checks
+# Cohere Transcribe 2.0 checks
 
 Use the official BF16 checkpoint and its `tests/audio` examples from
-[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
+[Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
 or [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano).
 No checkpoint, generated reference tensor or audio copy is stored in this directory.
 
@@ -12,16 +12,16 @@ root, setting `MODEL` to the official checkpoint directory and `GGUF` to the mat
 audio.cpp BF16 or Q8 package. The same Python reference can validate both precisions.
 
 ```bash
-python tests/cohere_asr_v2/reference.py --model "$MODEL" \
+python tests/cohere_asr2/reference.py --model "$MODEL" \
   --audio "$MODEL/tests/audio/en_us-1671__row_000110.wav" \
   --output /tmp/cohere-reference.json --reference /tmp/cohere-reference.safetensors --log
 
 cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug \
-  -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=cohere_asr_v2 \
+  -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=cohere_asr2 \
   -DENGINE_BUILD_MODEL_TESTS=ON
-cmake --build build/debug --target cohere_asr_v2_reference_test --parallel 8
+cmake --build build/debug --target cohere_asr2_reference_test --parallel 8
 
-build/debug/bin/cohere_asr_v2_reference_test --model "$GGUF" \
+build/debug/bin/cohere_asr2_reference_test --model "$GGUF" \
   --audio "$MODEL/tests/audio/en_us-1671__row_000110.wav" \
   --other-audio "$MODEL/tests/audio/en_us-1852__row_000300.wav" \
   --reference /tmp/cohere-reference.safetensors --backend cuda --log

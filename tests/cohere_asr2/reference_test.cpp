@@ -1,5 +1,5 @@
 #include "app/cli/args.h"
-#include "engine/models/cohere_asr_v2/model.h"
+#include "engine/models/cohere_asr2/model.h"
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
@@ -12,7 +12,7 @@
 int main(int argc, char ** argv) {
     try {
         using namespace engine;
-        using namespace engine::models::cohere_asr_v2;
+        using namespace engine::models::cohere_asr2;
         const auto started = std::chrono::steady_clock::now();
         debug::configure_logging({true, std::nullopt});
         const auto model_path = minitts::cli::find_arg(argc, argv, "--model").value();

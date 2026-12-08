@@ -1,11 +1,11 @@
-#include "engine/models/cohere_asr_v2/model.h"
+#include "engine/models/cohere_asr2/model.h"
 #include "engine/framework/modules/weight_binding.h"
 
-namespace engine::models::cohere_asr_v2 {
+namespace engine::models::cohere_asr2 {
 std::unique_ptr<Weights> load_weights(const Assets & a, core::ExecutionContext & execution) {
     namespace binding = modules::binding;
     auto w = std::make_unique<Weights>();
-    w->store = std::make_unique<core::BackendWeightStore>(execution.backend(), execution.backend_type(), "cohere_asr_v2.weights", 8 * 1024 * 1024);
+    w->store = std::make_unique<core::BackendWeightStore>(execution.backend(), execution.backend_type(), "cohere_asr2.weights", 8 * 1024 * 1024);
     auto & store = *w->store;
     const auto & source = *a.source;
     const auto & c = a.config;
@@ -60,4 +60,4 @@ std::unique_ptr<Weights> load_weights(const Assets & a, core::ExecutionContext &
     store.upload();
     return w;
 }
-}  // namespace engine::models::cohere_asr_v2
+}  // namespace engine::models::cohere_asr2

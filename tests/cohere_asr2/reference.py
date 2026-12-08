@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the official Transformers Cohere Transcribe 2 inference path."""
+"""Run the official Transformers Cohere Transcribe 2.0 inference path."""
 import argparse
 import json
 import logging

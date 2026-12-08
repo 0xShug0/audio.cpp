@@ -1,12 +1,12 @@
-# Cohere Transcribe 2
+# Cohere Transcribe 2.0
 
-[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
+[Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
 and [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
 are multilingual speech recognition models released under Apache-2.0.
 
 | Field | Value |
 |---|---|
-| Family | `cohere_asr_v2` |
+| Family | `cohere_asr2` |
 | Task | `asr` |
 | Mode | `offline` |
 | Variants | 2B and Nano 450M |
@@ -22,7 +22,7 @@ Word timestamps and forced alignment are not currently exposed by this family.
 ## CLI
 
 ```bash
-audiocpp_cli --task asr --family cohere_asr_v2 \
+audiocpp_cli --task asr --family cohere_asr2 \
   --model models/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf \
   --backend cuda --threads 8 --audio speech.wav --language en --log
 ```
@@ -48,7 +48,7 @@ pointwise convolution weights offline. Each GGUF embeds its configuration and
 tokenizer; the original checkpoint directory is unnecessary at inference time.
 
 ```bash
-python tools/gguf/cohere_asr_v2_convert.py \
+python tools/gguf/cohere_asr2_convert.py \
   --source /path/to/cohere-transcribe-2.0-nano \
   --type q8_0 --output cohere-transcribe-2.0-nano-q8_0.gguf
 ```

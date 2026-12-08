@@ -1,4 +1,4 @@
-#include "engine/models/cohere_asr_v2/model.h"
+#include "engine/models/cohere_asr2/model.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/attention/grouped_query_attention.h"
@@ -15,7 +15,7 @@
 #include <numeric>
 #include <stdexcept>
 
-namespace engine::models::cohere_asr_v2 {
+namespace engine::models::cohere_asr2 {
 namespace {
 using core::TensorValue;
 using core::TensorShape;
@@ -39,25 +39,24 @@ TensorValue attend(ModuleBuildContext & ctx, ggml_backend_t backend, TensorValue
     k = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, k);
     v = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
     TensorValue x;
-    const bool flash = ctx.backend_type != core::BackendType::Cpu;
     if (q.shape.dims[1] != k.shape.dims[1]) {
         modules::GroupedQueryAttentionConfig config;
         config.head_dim = q.shape.dims[3];
-        config.lowering = flash ? modules::GroupedQueryAttentionLowering::FlashGrouped : modules::GroupedQueryAttentionLowering::ManualRepeat;
+        config.lowering = modules::GroupedQueryAttentionLowering::FlashGrouped;
         x = modules::GroupedQueryAttentionModule(config).build(ctx, q, k, v, mask);
-        if (flash && !ggml_backend_supports_op(backend, x.tensor)) {
+        if (!ggml_backend_supports_op(backend, x.tensor)) {
             config.lowering = modules::GroupedQueryAttentionLowering::ManualRepeat;
             x = modules::GroupedQueryAttentionModule(config).build(ctx, q, k, v, mask);
         }
     } else {
         modules::ScaledDotProductAttentionConfig config;
         config.head_dim = q.shape.dims[3];
-        config.lowering = flash ? modules::ScaledDotProductAttentionLowering::Flash : modules::ScaledDotProductAttentionLowering::Explicit;
-        config.pad_head_dim = true;
+        config.lowering = modules::ScaledDotProductAttentionLowering::Flash;
+        config.pad_head_dim = ctx.backend_type != core::BackendType::Cpu;
         x = modules::ScaledDotProductAttentionModule(config).build(ctx, q, k, v, mask);
         // Padding adds an output slice; check its underlying flash operation.
         auto * attention = x.tensor->view_src ? x.tensor->view_src : x.tensor;
-        if (flash && !ggml_backend_supports_op(backend, attention)) {
+        if (!ggml_backend_supports_op(backend, attention)) {
             config.lowering = modules::ScaledDotProductAttentionLowering::Explicit;
             x = modules::ScaledDotProductAttentionModule(config).build(ctx, q, k, v, mask);
         }
@@ -76,7 +75,7 @@ struct Pipeline::Graphs {
     int64_t frames, cache_steps;
 
     Graphs(const Assets & a, const Weights & w, core::ExecutionContext & execution, int64_t frames, int64_t decoder_steps)
-        : owner(execution, {"cohere_asr_v2", 32 * 1024 * 1024, 65536, 1024 * 1024}), frames(frames), cache_steps(a.config.context_length) {
+        : owner(execution, {"cohere_asr2", 32 * 1024 * 1024, 65536, 1024 * 1024}), frames(frames), cache_steps(a.config.context_length) {
         const auto & c = a.config;
         auto & state = owner.persistent_build_context();
         features = core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, frames * 8, 128}));
@@ -189,8 +188,8 @@ struct Pipeline::Graphs {
         for (auto input : {features, encoder_positions, encoder_mask, token, position, slot, causal_mask, cross_mask}) ggml_set_input(input.tensor);
         for (auto input : keep) ggml_set_input(input.tensor);
         owner.allocate();
-        debug::timing_log_scalar("cohere_asr_v2.graph.workspace_mb", owner.workspace_bytes() / 1048576.0);
-        debug::timing_log_scalar("cohere_asr_v2.graph.persistent_mb", owner.persistent_bytes() / 1048576.0);
+        debug::timing_log_scalar("cohere_asr2.graph.workspace_mb", owner.workspace_bytes() / 1048576.0);
+        debug::timing_log_scalar("cohere_asr2.graph.persistent_mb", owner.persistent_bytes() / 1048576.0);
     }
 };
 
@@ -200,7 +199,7 @@ Pipeline::~Pipeline() = default;
 
 Pipeline::Graphs & Pipeline::encode(const std::vector<float> & samples, int64_t decoder_steps) {
     if (samples.size() < 320 || samples.size() > 35 * 16000)
-        throw std::runtime_error("Cohere ASR v2 requires 20 ms to 35 s chunks");
+        throw std::runtime_error("Cohere Transcribe 2.0 requires 20 ms to 35 s chunks");
     const auto mel = assets_.frontend->extract_mono(samples, {true, audio::ValidFrameRule::FloorHops}, execution_.config().threads);
     const int64_t valid = static_cast<int64_t>(samples.size()) / 160;
     const int64_t frames = ((valid + 7) / 8 + 31) / 32 * 32;
@@ -238,7 +237,7 @@ Pipeline::Graphs & Pipeline::encode(const std::vector<float> & samples, int64_t 
 std::vector<float> Pipeline::evaluate(const std::vector<float> & samples, const std::vector<int32_t> & tokens) {
     const int64_t cache_steps = assets_.config.context_length;
     if (tokens.empty() || tokens.size() > static_cast<size_t>(cache_steps))
-        throw std::runtime_error("Cohere ASR v2 decoder sequence exceeds checkpoint context length");
+        throw std::runtime_error("Cohere Transcribe 2.0 decoder sequence exceeds checkpoint context length");
     auto & g = encode(samples, static_cast<int64_t>(tokens.size()));
     core::write_tensor_i32(g.token, tokens);
     std::vector<int32_t> positions(tokens.size());
@@ -258,7 +257,7 @@ std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, co
     const int64_t cache_steps = assets_.config.context_length;
     if (samples.size() < 320 || samples.size() > 35 * 16000 || prompt.empty() ||
         max_tokens < 1 || static_cast<int64_t>(prompt.size()) + max_tokens > cache_steps)
-        throw std::runtime_error("Cohere ASR v2 requires 20 ms to 35 s chunks and prompt plus generation within checkpoint context length");
+        throw std::runtime_error("Cohere Transcribe 2.0 requires 20 ms to 35 s chunks and prompt plus generation within checkpoint context length");
     auto & g = encode(samples, 1);
     const float neg_inf = -std::numeric_limits<float>::infinity();
     std::vector<float> causal(static_cast<size_t>(cache_steps), neg_inf), scores;
@@ -273,11 +272,11 @@ std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, co
         g.owner.compute(g.decode);
         if (step + 1 < static_cast<int64_t>(prompt.size())) continue;
         core::read_tensor_f32_into(g.logits.tensor, scores);
-        next = sampling::HfLogitsProcessor::argmax(scores.data(), assets_.config.vocab_size, "Cohere ASR v2");
+        next = sampling::HfLogitsProcessor::argmax(scores.data(), assets_.config.vocab_size, "Cohere Transcribe 2.0");
         if (next == assets_.config.eos) return result;
         result.push_back(next);
     }
-    debug::trace_log_scalar("cohere_asr_v2.token_limit", max_tokens);
+    debug::trace_log_scalar("cohere_asr2.token_limit", max_tokens);
     return result;
 }
-}  // namespace engine::models::cohere_asr_v2
+}  // namespace engine::models::cohere_asr2

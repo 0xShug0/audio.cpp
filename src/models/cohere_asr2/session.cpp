@@ -1,4 +1,4 @@
-#include "engine/models/cohere_asr_v2/model.h"
+#include "engine/models/cohere_asr2/model.h"
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
@@ -9,36 +9,36 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace engine::models::cohere_asr_v2 {
+namespace engine::models::cohere_asr2 {
 namespace {
 class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
 public:
     Session(const runtime::TaskSpec & task, const runtime::SessionOptions & options,
         std::shared_ptr<const Assets> assets, std::shared_ptr<const model_spec::ModelContract> contract)
         : RuntimeSessionBase(options), assets_(std::move(assets)), contract_(std::move(contract)) {
-        runtime::validate_spec_backed_session_options(options, *contract_, "cohere_asr_v2", "Cohere ASR v2");
+        runtime::validate_spec_backed_session_options(options, *contract_, "cohere_asr2", "Cohere Transcribe 2.0");
         if (task.task != runtime::VoiceTaskKind::Asr || task.mode != runtime::RunMode::Offline)
-            throw std::runtime_error("Cohere ASR v2 supports offline ASR");
+            throw std::runtime_error("Cohere Transcribe 2.0 supports offline ASR");
         weights_ = load_weights(*assets_, execution_context());
         pipeline_ = std::make_unique<Pipeline>(*assets_, *weights_, execution_context());
     }
-    std::string family() const override { return "cohere_asr_v2"; }
+    std::string family() const override { return "cohere_asr2"; }
     runtime::VoiceTaskKind task_kind() const override { return runtime::VoiceTaskKind::Asr; }
     runtime::RunMode run_mode() const override { return runtime::RunMode::Offline; }
     void prepare(const runtime::SessionPreparationRequest & request) override {
-        runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere ASR v2");
+        runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere Transcribe 2.0");
         mark_prepared();
     }
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         const auto start = std::chrono::steady_clock::now();
-        require_prepared("Cohere ASR v2 run");
-        runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere ASR v2");
-        if (!request.audio_input) throw std::runtime_error("Cohere ASR v2 requires audio input");
+        require_prepared("Cohere Transcribe 2.0 run");
+        runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere Transcribe 2.0");
+        if (!request.audio_input) throw std::runtime_error("Cohere Transcribe 2.0 requires audio input");
         const auto language = runtime::find_option(request.options, {"language"}).value_or("");
         const auto & supported_languages = contract_->capabilities.languages;
         if (!language.empty() && language != "auto" &&
             std::find(supported_languages.begin(), supported_languages.end(), language) == supported_languages.end())
-            throw std::runtime_error("Unsupported Cohere ASR v2 language: " + language);
+            throw std::runtime_error("Unsupported Cohere Transcribe 2.0 language: " + language);
         const auto mode = runtime::find_option(request.options, {"transcript_mode"}).value_or("verbatim");
         const auto prompt = assets_->prompt(language, mode);
         const auto & source = *request.audio_input;
@@ -53,13 +53,13 @@ public:
             const int64_t size = chunk_mode == audio::AudioChunkMode::None ? static_cast<int64_t>(mono.size()) : chunk_samples;
             for (const auto & c : audio::plan_audio_chunks(static_cast<int64_t>(mono.size()), {size, size}))
                 chunks.push_back({c.copy_start_sample, c.copy_start_sample + c.valid_samples});
-        } else throw std::runtime_error("Cohere ASR v2 supports auto, quiet_energy, fixed and none audio chunking");
+        } else throw std::runtime_error("Cohere Transcribe 2.0 supports auto, quiet_energy, fixed and none audio chunking");
         if (chunks.size() > 1 && chunks.back().end_sample - chunks.back().start_sample < 320) {
             auto & tail = chunks.back();
             auto & previous = chunks[chunks.size() - 2];
             const int64_t transfer = 320 - (tail.end_sample - tail.start_sample);
             if (previous.end_sample - previous.start_sample - transfer < 320)
-                throw std::runtime_error("Cohere ASR v2 chunks must contain at least 20 ms of audio");
+                throw std::runtime_error("Cohere Transcribe 2.0 chunks must contain at least 20 ms of audio");
             tail.start_sample -= transfer;
             previous.end_sample -= transfer;
         }
@@ -98,9 +98,9 @@ private:
     std::unique_ptr<Pipeline> pipeline_;
 };
 }  // namespace
-std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr_v2_loader() {
+std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr2_loader() {
     runtime::SpecBackedVoiceModelConfig<Assets> config;
-    config.family = "cohere_asr_v2";
+    config.family = "cohere_asr2";
     config.load_assets = load_assets;
     config.create_session = [](const runtime::TaskSpec & task, const runtime::SessionOptions & options,
         std::shared_ptr<const Assets> a, std::shared_ptr<const model_spec::ModelContract> contract) {
@@ -108,4 +108,4 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr_v2_loader() {
     };
     return runtime::make_spec_backed_voice_loader(std::move(config));
 }
-}  // namespace engine::models::cohere_asr_v2
+}  // namespace engine::models::cohere_asr2

@@ -1049,11 +1049,11 @@ if (mulacover IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(mulacover_waveform PRIVATE engine_runtime ggml)
 endif()
 
-# cohere_asr_v2
-if (cohere_asr_v2 IN_LIST AUDIOCPP_LINKED_MODELS)
-    add_engine_test_target(cohere_asr_v2_reference_test tests/cohere_asr_v2/reference_test.cpp)
-    target_include_directories(cohere_asr_v2_reference_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_sources(cohere_asr_v2_reference_test PRIVATE app/cli/args.cpp)
+# cohere_asr2
+if (cohere_asr2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(cohere_asr2_reference_test tests/cohere_asr2/reference_test.cpp)
+    target_include_directories(cohere_asr2_reference_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_sources(cohere_asr2_reference_test PRIVATE app/cli/args.cpp)
 endif()
 
 # nemo_mel_migration_probe

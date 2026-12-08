@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package Cohere Transcribe 2 or Nano as a self-contained BF16 or Q8 GGUF.
+"""Package Cohere Transcribe 2.0 or Nano as a self-contained BF16 or Q8 GGUF.
 
 Normalize published NeMo tensor names to the Transformers architecture names
 and remove singleton pointwise-convolution axes before packaging. Tensor values
@@ -51,9 +51,9 @@ def main():
     source = args.source.resolve()
     config = json.loads((source / "config.json").read_text())
     if config.get("model_type") != "cohere_asr_v2":
-        parser.error("source must be an official Cohere Transcribe 2 or Nano checkpoint")
+        parser.error("source must be an official Cohere Transcribe 2.0 or Nano checkpoint")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".cohere-asr-v2-", dir=source.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix=".cohere-asr2-", dir=source.parent) as temp:
         staging = Path(temp)
         tensors = {}
         with safe_open(source / "model.safetensors", framework="pt", device="cpu") as checkpoint:
@@ -74,7 +74,7 @@ def main():
         for filename in ("config.json", "tokenizer.json"):
             shutil.copyfile(source / filename, staging / filename)
         cmd = [str(args.converter.resolve()), "--input", str(staging / "model.safetensors"), "--root", str(staging),
-               "--family", "cohere_asr_v2", "--model-spec", str(repo / "model_specs/cohere_asr_v2.json"),
+               "--family", "cohere_asr2", "--model-spec", str(repo / "model_specs/cohere_asr2.json"),
                "--type", args.type, "--output", str(args.output.resolve()), "--log"]
         if args.overwrite:
             cmd.append("--overwrite")

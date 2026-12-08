@@ -2461,16 +2461,16 @@ audiocpp_add_model(owsm_ctc
         engine::models::owsm_ctc::make_owsm_ctc_loader
 )
 
-audiocpp_add_model(cohere_asr_v2
+audiocpp_add_model(cohere_asr2
     SOURCES
-        src/models/cohere_asr_v2/assets.cpp
-        src/models/cohere_asr_v2/weights.cpp
-        src/models/cohere_asr_v2/pipeline.cpp
-        src/models/cohere_asr_v2/session.cpp
+        src/models/cohere_asr2/assets.cpp
+        src/models/cohere_asr2/weights.cpp
+        src/models/cohere_asr2/pipeline.cpp
+        src/models/cohere_asr2/session.cpp
     INCLUDES
-        engine/models/cohere_asr_v2/model.h
+        engine/models/cohere_asr2/model.h
     LOADERS
-        engine::models::cohere_asr_v2::make_cohere_asr_v2_loader
+        engine::models::cohere_asr2::make_cohere_asr2_loader
 )
 
 audiocpp_add_model(cohere_asr

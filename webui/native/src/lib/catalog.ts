@@ -74,7 +74,7 @@ const exposeAllGgufPackageFamilies = new Set([
   'latentsync',
   'xtts_v2',
   'canary_asr',
-  'cohere_asr', 'cohere_asr_v2',
+  'cohere_asr', 'cohere_asr2',
   'moss_transcribe_diarize',
   'confucius4_r2t2',
   'audiosr',
@@ -181,7 +181,7 @@ function exposedPackageRank(entry: PackageEntry, selectedId?: string): number {
 }
 
 function packageLabel(entry: PackageEntry): string {
-  if (entry.family === 'zonos3' || entry.family === 'cohere_asr_v2') return entry.display_name || entry.id;
+  if (entry.family === 'zonos3' || entry.family === 'cohere_asr2') return entry.display_name || entry.id;
   if (entry.family === 'pocket_tts_small') {
     return (entry.display_name || entry.id).replace('PocketTTS Small English ', '').replace(' GGUF', '');
   }

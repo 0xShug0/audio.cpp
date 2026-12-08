@@ -1,8 +1,8 @@
 {
-  "family": "cohere_asr_v2",
+  "family": "cohere_asr2",
   "schema_version": 1,
-  "display_name": "Cohere Transcribe 2",
-  "description": "Cohere Transcribe 2 and Nano multilingual speech recognition.",
+  "display_name": "Cohere Transcribe 2.0",
+  "description": "Cohere Transcribe 2.0 and Nano multilingual speech recognition.",
   "category": "asr",
   "status": "supported",
   "tasks": [
@@ -98,7 +98,7 @@
       "GGUF"
     ],
     "docs": [
-      "docs/models/cohere_asr_v2.md"
+      "docs/models/cohere_asr2.md"
     ],
     "recommended_package": "cohere_transcribe_2_nano_q8_0"
   },

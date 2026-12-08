@@ -10,7 +10,7 @@
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/tokenizers/hf_tokenizer_json.h"
 
-namespace engine::models::cohere_asr_v2 {
+namespace engine::models::cohere_asr2 {
 
 struct Config {
     int64_t encoder_width = 0, encoder_layers = 0, encoder_heads = 0, encoder_ffn = 0;
@@ -74,6 +74,6 @@ private:
     runtime::CacheSlots<std::pair<int64_t, int64_t>, std::unique_ptr<Graphs>> graphs_;
 };
 
-std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr_v2_loader();
+std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr2_loader();
 
-}  // namespace engine::models::cohere_asr_v2
+}  // namespace engine::models::cohere_asr2
