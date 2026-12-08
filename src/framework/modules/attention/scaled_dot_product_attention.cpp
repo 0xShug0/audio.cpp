@@ -230,7 +230,7 @@ core::TensorValue build_flash(
     auto q = core::ensure_backend_addressable_layout(ctx, q_heads);
     auto k = core::ensure_backend_addressable_layout(ctx, k_heads);
     auto v = core::ensure_backend_addressable_layout(ctx, v_heads);
-    if (pad_head_dim && ctx.backend_type == core::BackendType::Cuda) {
+    if (pad_head_dim) {
         int64_t width = 64;
         while (width < q.shape.dims[3]) {
             width *= 2;

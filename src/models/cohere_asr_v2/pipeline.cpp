@@ -39,26 +39,28 @@ TensorValue attend(ModuleBuildContext & ctx, ggml_backend_t backend, TensorValue
     k = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, k);
     v = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
     TensorValue x;
-    bool flash = ctx.backend_type == core::BackendType::Cuda;
-    if (ctx.backend_type == core::BackendType::Metal ||
-        ctx.backend_type == core::BackendType::Vulkan ||
-        ctx.backend_type == core::BackendType::Hip) {
-        // Check native head-width support outside CUDA's padded flash path.
-        auto * probe = ggml_flash_attn_ext(ctx.ggml, q.tensor, k.tensor, v.tensor,
-            mask.tensor, 1.0f / std::sqrt(static_cast<float>(q.shape.dims[3])), 0.0f, 0.0f);
-        flash = ggml_backend_supports_op(backend, probe);
-    }
+    const bool flash = ctx.backend_type != core::BackendType::Cpu;
     if (q.shape.dims[1] != k.shape.dims[1]) {
         modules::GroupedQueryAttentionConfig config;
         config.head_dim = q.shape.dims[3];
         config.lowering = flash ? modules::GroupedQueryAttentionLowering::FlashGrouped : modules::GroupedQueryAttentionLowering::ManualRepeat;
         x = modules::GroupedQueryAttentionModule(config).build(ctx, q, k, v, mask);
+        if (flash && !ggml_backend_supports_op(backend, x.tensor)) {
+            config.lowering = modules::GroupedQueryAttentionLowering::ManualRepeat;
+            x = modules::GroupedQueryAttentionModule(config).build(ctx, q, k, v, mask);
+        }
     } else {
         modules::ScaledDotProductAttentionConfig config;
         config.head_dim = q.shape.dims[3];
         config.lowering = flash ? modules::ScaledDotProductAttentionLowering::Flash : modules::ScaledDotProductAttentionLowering::Explicit;
         config.pad_head_dim = true;
         x = modules::ScaledDotProductAttentionModule(config).build(ctx, q, k, v, mask);
+        // Padding adds an output slice; check its underlying flash operation.
+        auto * attention = x.tensor->view_src ? x.tensor->view_src : x.tensor;
+        if (flash && !ggml_backend_supports_op(backend, attention)) {
+            config.lowering = modules::ScaledDotProductAttentionLowering::Explicit;
+            x = modules::ScaledDotProductAttentionModule(config).build(ctx, q, k, v, mask);
+        }
     }
     x = core::ensure_backend_addressable_layout(ctx, x);
     x = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, q.shape.dims[2], width}));
