@@ -19,7 +19,8 @@ This family implements the v2 architecture. The original Cohere Transcribe
 03-2026 checkpoint continues to use `cohere_asr`.
 Word timestamps use the checkpoint's CTC and boundary heads, with 10 ms timing
 resolution. Chinese and Japanese return tokenizer-piece timestamps rather than
-space-delimited words. Beam search is not implemented.
+space-delimited words. Transcription uses greedy decoding by default; set
+`num_beams` above 1 for beam search.
 
 ## CLI
 
@@ -32,6 +33,13 @@ audiocpp_cli --task asr --family cohere_asr2 \
 Omit `--language` for automatic language detection. Use
 `--request-option transcript_mode=clean` to remove spoken fillers and repetitions.
 Both variants use the same interface; select their respective GGUF files.
+
+For beam search, add `--request-option num_beams=4`. The default
+`length_penalty=1` divides each hypothesis's accumulated log probability by its
+generated length. Set `length_penalty=0` to compare unnormalized scores. Beam
+search uses the checkpoint's existing weights and also supports word timestamps.
+Its KV capacity is bounded by the current prompt and `max_tokens`; beam count
+increases memory and decoding work. The default greedy path is unchanged.
 
 Add `--words-out words.json` to return word timestamps with transcription. This
 sets `return_timestamps=true`; ordinary transcription skips the alignment heads.
@@ -62,6 +70,8 @@ reports the reason in the same output. Punctuation without CTC labels is omitted
 | `language` | Automatic | A supported language code, such as `en`, `ja` or `zh`. |
 | `transcript_mode` | `verbatim` | `verbatim` retains spoken fillers; `clean` requests a cleaned transcript. |
 | `max_tokens` | `512` | Maximum generated tokens per chunk, up to 4090. |
+| `num_beams` | `1` | Beam count; 1 uses the existing greedy path. |
+| `length_penalty` | `1` | Generated-length exponent used to normalize beam scores. |
 | `return_timestamps` | `false` | Return word timestamps; always enabled for `align`. |
 | `audio_chunk_mode` | `auto` | `auto`/`quiet_energy`, `fixed`, or `none`. |
 | `audio_chunk_duration_sec` | `35` | Maximum chunk duration; `none` requires the input to fit in 35 seconds. |

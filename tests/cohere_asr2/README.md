@@ -65,3 +65,27 @@ Compare that with CLI `--task align --text "the supplied transcript" --words-out
 FP32 and BF16 upstream execution can produce different CTC anchors and word
 boundaries. Preserve these results and use `--dtype float32` for the FP32 control;
 do not change expected timestamps to hide a compute-precision difference.
+
+## Beam search
+
+```bash
+python tests/cohere_asr2/reference.py --model "$MODEL" --audio "$AUDIO" \
+  --num-beams 4 --repeats 1 --output /tmp/cohere-beam.json --log
+
+build/debug/bin/cohere_asr2_reference_test --model "$GGUF" --audio "$AUDIO" \
+  --other-audio "$OTHER_AUDIO" --beam-reference /tmp/cohere-beam.json \
+  --num-beams 4 --check-kv --check-reuse --backend cuda --log
+```
+
+The beam check compares the complete selected token sequence with Python.
+`--check-kv` teacher-forces four distinct sequences, selects duplicate/reordered
+parents at the last step, and compares final logits with complete-sequence
+teacher forcing for each selected history. `--check-reuse` changes same-bucket
+audio and valid-frame count, switches beam width, then checks that enabling
+alignment preserves the original beam result. Both flags are optional, so they
+need only run once for the changed beam path rather than for every package.
+
+For token-limit and scoring checks, pass the same `--max-tokens` and
+`--length-penalty` values to Python and C++. Free-running numerical differences
+can change a close beam ranking; report the exact differing text separately
+from teacher-forced KV correctness.

@@ -23,6 +23,9 @@ def main():
     parser.add_argument("--align-text", help="Force-align this transcript instead of generating text")
     parser.add_argument("--alignment-reference", type=Path, help="Write the official alignment head logits")
     parser.add_argument("--repeats", type=int, default=2)
+    parser.add_argument("--num-beams", type=int, default=1)
+    parser.add_argument("--length-penalty", type=float, default=1.0)
+    parser.add_argument("--max-tokens", type=int)
     parser.add_argument("--language", default="en")
     parser.add_argument("--transcript-mode", choices=("verbatim", "clean"), default="verbatim")
     parser.add_argument("--dtype", choices=("bfloat16", "float32"), default="bfloat16")
@@ -41,6 +44,9 @@ def main():
     if rate != 16000 or waveform.ndim != 1:
         raise ValueError("Reference input must be mono 16 kHz")
     records = []
+    generation_options = {"num_beams": args.num_beams, "length_penalty": args.length_penalty}
+    if args.max_tokens is not None:
+        generation_options["max_new_tokens"] = args.max_tokens
     with torch.inference_mode():
         for repeat in range(args.repeats):
             if args.backend == "cuda":
@@ -58,11 +64,11 @@ def main():
                 outputs = torch.empty((0, 0), dtype=torch.long)
                 text = [args.align_text]
             elif args.timestamps:
-                generated = model.generate(**inputs, return_alignment_logits=True)
+                generated = model.generate(**inputs, return_alignment_logits=True, **generation_options)
                 outputs, alignment_logits = generated.sequences, generated.alignment_logits
                 text = processor.decode(outputs, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])
             else:
-                outputs = model.generate(**inputs)
+                outputs = model.generate(**inputs, **generation_options)
                 text = processor.decode(outputs, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])
             aligned = None
             if alignment_logits is not None:
@@ -73,6 +79,7 @@ def main():
             elapsed = (time.perf_counter() - start) * 1000
             logging.info("session.wall_ms %.6f", elapsed)
             record = {"pid": os.getpid(), "transformers": importlib.metadata.version("transformers"), "torch": torch.__version__, "repeat": repeat, "session.wall_ms": elapsed, "text": text, "tokens": outputs.tolist(),
+                "num_beams": args.num_beams, "length_penalty": args.length_penalty, "max_tokens": args.max_tokens,
                 "alignment": aligned, "prompt": inputs["decoder_input_ids"].tolist(), "dtype": str(model.dtype),
                 "peak_allocated_bytes": torch.cuda.max_memory_allocated() if args.backend == "cuda" else None,
                 "retained_allocated_bytes": torch.cuda.memory_allocated() if args.backend == "cuda" else None}
