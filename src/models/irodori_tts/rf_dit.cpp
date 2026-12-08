@@ -1,4 +1,6 @@
 #include "engine/models/irodori_tts/rf_dit.h"
+#include "engine/models/irodori_tts/duration.h"
+#include "engine/models/irodori_tts/noise.h"
 #include "engine/framework/runtime/model_routing.h"
 #include "engine/models/irodori_tts/schedule.h"
 #include "mf_dit.h"
@@ -14,7 +16,6 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
-#include "engine/framework/sampling/torch_random.h"
 
 #include <ggml-alloc.h>
 #include <ggml.h>
@@ -1272,40 +1273,13 @@ public:
   SampleShape resolve_sample_shape(const IrodoriRfSampleRequest &request) const {
     const auto &config = assets_->config;
     const int64_t hop_length = assets_->codec.hop_length;
+    const IrodoriOutputLength length = resolve_irodori_output_length(
+        request.generation, config.use_duration_predictor,
+        std::expm1(request.conditions->predicted_log_frames),
+        assets_->codec.sample_rate, hop_length);
     SampleShape shape;
-    if (request.generation.duration_seconds_specified) {
-      const float seconds =
-          std::min(request.generation.max_seconds,
-                   std::max(request.generation.min_seconds,
-                            request.generation.duration_seconds));
-      shape.target_samples = std::max<int64_t>(
-          1, static_cast<int64_t>(seconds * assets_->codec.sample_rate));
-      shape.latent_steps = (shape.target_samples + hop_length - 1) / hop_length;
-    } else if (!config.use_duration_predictor) {
-      // As the Python runtime does for checkpoints without a duration
-      // predictor: generate 30 s and let trim_tail cut the trailing silence.
-      constexpr float kFallbackSeconds = 30.0F;
-      shape.target_samples = static_cast<int64_t>(
-          kFallbackSeconds * static_cast<float>(assets_->codec.sample_rate));
-      shape.latent_steps = (shape.target_samples + hop_length - 1) / hop_length;
-    } else {
-      const float pred_frames =
-          std::expm1(request.conditions->predicted_log_frames);
-      const float scaled_frames =
-          pred_frames * request.generation.duration_scale;
-      const int64_t min_frames =
-          std::max<int64_t>(1, static_cast<int64_t>(std::ceil(
-                                   request.generation.min_seconds *
-                                   assets_->codec.sample_rate / hop_length)));
-      const int64_t max_frames =
-          std::max<int64_t>(1, static_cast<int64_t>(std::floor(
-                                   request.generation.max_seconds *
-                                   assets_->codec.sample_rate / hop_length)));
-      shape.latent_steps = static_cast<int64_t>(std::llround(scaled_frames));
-      shape.latent_steps =
-          std::max(min_frames, std::min(max_frames, shape.latent_steps));
-      shape.target_samples = shape.latent_steps * hop_length;
-    }
+    shape.latent_steps = length.latent_steps;
+    shape.target_samples = length.target_samples;
     shape.patched_steps =
         (shape.latent_steps + config.latent_patch_size - 1) /
         config.latent_patch_size;
@@ -1534,10 +1508,9 @@ public:
     const auto &config = assets_->config;
     const int64_t hop_length = assets_->codec.hop_length;
     const SampleShape shape = resolve_sample_shape(request);
-    std::vector<float> x_t = sampling::generate_torch_cuda_randn(
+    std::vector<float> x_t = generate_irodori_initial_noise(
         static_cast<size_t>(shape.patched_steps * shape.patched_dim),
-        request.generation.seed,
-        sampling::TorchRandnPrecision::Float32);
+        request.generation.seed, backend_type_);
 
     // Without a caption every caption token is masked out, so the context
     // carries none: no caption K/V, no masked keys in attention.
@@ -1717,7 +1690,7 @@ public:
     }
     const auto latent = sample_irodori_meanflow(
         request.generation, shape.patched_steps, shape.patched_dim, mem_saver_,
-        std::move(denoiser_config));
+        backend_type_, std::move(denoiser_config));
 
     IrodoriRfSampleResult result;
     result.latent_steps = shape.latent_steps;

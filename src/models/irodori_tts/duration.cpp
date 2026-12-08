@@ -129,6 +129,39 @@ int count_annotation_emojis(const std::string & text) {
 
 }  // namespace
 
+IrodoriOutputLength resolve_irodori_output_length(
+    const IrodoriGenerationOptions & generation,
+    bool use_duration_predictor,
+    float predicted_frames,
+    int64_t sample_rate,
+    int64_t hop_length) {
+    // The Python runtime does this arithmetic in double precision; only the
+    // predicted frame count is float32.
+    IrodoriOutputLength length;
+    if (generation.duration_seconds_specified) {
+        const double seconds =
+            std::min(generation.max_seconds, std::max(generation.min_seconds, generation.duration_seconds));
+        length.target_samples = std::max<int64_t>(1, static_cast<int64_t>(seconds * sample_rate));
+        length.latent_steps = (length.target_samples + hop_length - 1) / hop_length;
+    } else if (!use_duration_predictor) {
+        // As the Python runtime does for checkpoints without a duration
+        // predictor: generate 30 s and let trim_tail cut the trailing silence.
+        length.target_samples = 30 * sample_rate;
+        length.latent_steps = (length.target_samples + hop_length - 1) / hop_length;
+    } else {
+        const double scaled_frames = static_cast<double>(predicted_frames) * generation.duration_scale;
+        const int64_t min_frames = std::max<int64_t>(
+            1, static_cast<int64_t>(std::ceil(generation.min_seconds * sample_rate / hop_length)));
+        const int64_t max_frames = std::max<int64_t>(
+            1, static_cast<int64_t>(std::floor(generation.max_seconds * sample_rate / hop_length)));
+        // Halves round to even, as Python's round() does.
+        length.latent_steps = static_cast<int64_t>(std::nearbyint(scaled_frames));
+        length.latent_steps = std::max(min_frames, std::min(max_frames, length.latent_steps));
+        length.target_samples = length.latent_steps * hop_length;
+    }
+    return length;
+}
+
 std::vector<float> build_irodori_duration_features(
     const std::string & text,
     int64_t token_count,

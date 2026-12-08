@@ -21,10 +21,10 @@ struct IrodoriGenerationOptions {
   float guidance_max_t = 1.0F;
   uint32_t seed = 0;
   bool seed_specified = false;
-  float duration_scale = 1.0F;
-  float min_seconds = 0.5F;
-  float max_seconds = 30.0F;
-  float duration_seconds = 0.0F;
+  double duration_scale = 1.0;
+  double min_seconds = 0.5;
+  double max_seconds = 30.0;
+  double duration_seconds = 0.0;
   bool duration_seconds_specified = false;
   bool context_kv_cache = true;
   bool trim_tail = true;
