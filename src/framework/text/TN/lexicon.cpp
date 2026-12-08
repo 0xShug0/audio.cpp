@@ -59,7 +59,7 @@ LexiconData::LexiconData(Lexicon entries, WordBoundary word_boundary, CaseMatch 
 }  // namespace
 
 Rule lexicon_rule(std::string name, int priority, Lexicon entries, WordBoundary boundary, CaseMatch letter_case) {
-    auto compile = [entries = std::move(entries), boundary, letter_case](UnicodeForm unicode) -> Recognizer {
+    auto bind = [entries = std::move(entries), boundary, letter_case](UnicodeForm unicode) -> Recognizer {
         const auto immutable = std::make_shared<const LexiconData>(entries, boundary, letter_case, unicode);
         return [immutable](const Context & context) -> std::optional<Match> {
         const auto & data = *immutable;
@@ -81,13 +81,11 @@ Rule lexicon_rule(std::string name, int priority, Lexicon entries, WordBoundary 
         return longest;
         };
     };
-    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve)};
-    rule.compile = std::move(compile);
-    return rule;
+    return {std::move(name), priority, std::move(bind)};
 }
 
 Rule word_segmentation_rule(std::string name, int priority, Lexicon entries, CaseMatch letter_case, std::string separator) {
-    auto compile = [entries = std::move(entries), letter_case, separator = std::move(separator)](UnicodeForm unicode) -> Recognizer {
+    auto bind = [entries = std::move(entries), letter_case, separator = std::move(separator)](UnicodeForm unicode) -> Recognizer {
         const auto data = std::make_shared<const LexiconData>(entries, WordBoundary::Both, letter_case, unicode);
         return [data, separator](const Context & context) -> std::optional<Match> {
         if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
@@ -137,9 +135,7 @@ Rule word_segmentation_rule(std::string name, int priority, Lexicon entries, Cas
         return Match{end - context.offset, Expansion{std::move(out)}};
         };
     };
-    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve), RulePhase::Recognize, RuleBasis::ContextHeuristic};
-    rule.compile = std::move(compile);
-    return rule;
+    return {std::move(name), priority, std::move(bind), RulePhase::Recognize, RuleBasis::ContextHeuristic};
 }
 
 }  // namespace engine::text::normalization

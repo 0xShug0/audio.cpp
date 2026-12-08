@@ -4,6 +4,8 @@
 #include "engine/framework/text/TN/number_words.h"
 #include "engine/framework/text/TN/rendering.h"
 
+#include <map>
+
 namespace engine::text::normalization {
 
 enum class PunctuationStyle { Preserve, Speech };
@@ -80,10 +82,21 @@ Language make_language(std::string_view tag);
 Language english(EnglishOptions options = {});
 Language japanese(JapaneseOptions options = {});
 enum class PinyinStyle { Preserve, CanonicalV };
+struct UnitAffixes { std::string prefix; std::string suffix; };
 struct ChineseOptions {
     NumericCompounds compounds = NumericCompounds::Preserve;
     PunctuationStyle punctuation = PunctuationStyle::Preserve;
     PinyinStyle pinyin = PinyinStyle::Preserve;
+    // Symbol-keyed readings: assign to replace, insert to extend, erase to
+    // remove. Replacing the whole map replaces the complete vocabulary.
+    std::map<std::string, UnitAffixes> units = {
+        {"%", {"百分之", ""}}, {"km/h", {"每小时", "公里"}},
+        {"°C", {"摄氏", "度"}}, {"°F", {"华氏", "度"}},
+        {"kg", {"", "千克"}}, {"g", {"", "克"}}, {"km", {"", "千米"}}, {"m", {"", "米"}},
+        {"cm", {"", "厘米"}}, {"mm", {"", "毫米"}}, {"L", {"", "升"}}, {"mL", {"", "毫升"}},
+        {"B", {"", "字节"}}, {"kB", {"", "千字节"}}, {"MB", {"", "兆字节"}},
+        {"GB", {"", "千兆字节"}}, {"TB", {"", "太字节"}}
+    };
     std::optional<std::vector<NumericClass>> numeric_classes;
     std::vector<RenderingAlternative> time_patterns = {};
 };

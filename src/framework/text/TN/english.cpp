@@ -293,7 +293,7 @@ Language english(EnglishOptions options) {
     if (enabled(NumericClass::Version)) {
         const auto base_version = std::find_if(language.rules.begin(), language.rules.end(), [](const Rule & rule) {
             return rule.name == "version";
-        })->recognize;
+        })->bind(UnicodeForm::Preserve);
         language.rules.push_back({"version.labeled", 50, [base_version](const Context & context) -> std::optional<Match> {
             size_t end = context.offset;
             while (end > 0 && (context.text[end - 1] == ' ' || context.text[end - 1] == '\t')) --end;
@@ -326,7 +326,7 @@ Language english(EnglishOptions options) {
         language.rules.push_back(numeric_operator_rule("expression.comparison", 70,
             {{"<=", "is less than or equal to"}, {">=", "is greater than or equal to"},
              {"!=", "does not equal"}, {"=", "equals"}, {"<", "is less than"}, {">", "is greater than"}}, syntax));
-        auto heart = regex_rule("emoticon.heart", 100, "<3", [comparison = language.rules.back().recognize](const std::cmatch & match, const Context & context) -> std::optional<Value> {
+        auto heart = regex_rule("emoticon.heart", 100, "<3", [comparison = language.rules.back().bind(UnicodeForm::Preserve)](const std::cmatch & match, const Context & context) -> std::optional<Value> {
             if (comparison(context)) return std::nullopt;
             const auto end = context.offset + static_cast<size_t>(match.length());
             if (!word_boundary_before(context.text, context.offset) || !word_boundary_after(context.text, end)) return std::nullopt;

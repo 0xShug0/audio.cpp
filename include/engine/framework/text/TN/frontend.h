@@ -114,15 +114,18 @@ enum class RulePhase { Protect, Prepare, ProtectPrepared, Recognize, Format, Str
 struct Rule {
     std::string name;
     int priority = 0;
-    Recognizer recognize;
+    // The sole binding operation. Frontend owns the resulting matcher.
+    std::function<Recognizer(UnicodeForm)> bind;
     RulePhase phase = RulePhase::Recognize;
     RuleBasis basis = RuleBasis::ExplicitSyntax;
     // Structure/Prepare/Format may have explicitly ordered passes. Protection
     // and semantic recognition always run once and must use pass zero.
     size_t pass = 0;
-    // Optional constructor-time binding of lexical data to input preparation.
-    // Raw-stage rules deliberately retain the factory's exact-byte matcher.
-    std::function<Recognizer(UnicodeForm)> compile = {};
+    Rule() = default;
+    Rule(std::string name, int priority, Recognizer matcher,
+        RulePhase phase = RulePhase::Recognize, RuleBasis basis = RuleBasis::ExplicitSyntax, size_t pass = 0);
+    Rule(std::string name, int priority, std::function<Recognizer(UnicodeForm)> binding,
+        RulePhase phase = RulePhase::Recognize, RuleBasis basis = RuleBasis::ExplicitSyntax, size_t pass = 0);
 };
 
 // All callbacks and captured resources belong to this definition. They must
@@ -171,6 +174,7 @@ public:
 private:
     Language language_;
     Options options_;
+    std::vector<Recognizer> matchers_;
 };
 
 }  // namespace engine::text::normalization

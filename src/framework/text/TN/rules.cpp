@@ -395,9 +395,9 @@ Rule number_agreement_rule(std::string name, int priority, NumericSyntax syntax,
         inflections.emplace(std::move(entry.first), std::move(entry.second));
     }
     auto context_word = lexicon_rule("agreement.context", 0, std::move(words), WordBoundary::Both, letter_case);
-    auto compile = [syntax = std::move(syntax), context_word = std::move(context_word), inflections = std::move(inflections)]
+    auto bind = [syntax = std::move(syntax), context_word = std::move(context_word), inflections = std::move(inflections)]
         (UnicodeForm form) -> Recognizer {
-        return [syntax, recognize_word = context_word.compile(form), inflections]
+        return [syntax, recognize_word = context_word.bind(form), inflections]
         (const Context & context) -> std::optional<Match> {
             if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
             auto matched = recognize_number(context, syntax);
@@ -412,9 +412,7 @@ Rule number_agreement_rule(std::string name, int priority, NumericSyntax syntax,
             return matched;
         };
     };
-    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve), RulePhase::Recognize, RuleBasis::ContextHeuristic};
-    rule.compile = std::move(compile);
-    return rule;
+    return {std::move(name), priority, std::move(bind), RulePhase::Recognize, RuleBasis::ContextHeuristic};
 }
 
 Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
@@ -437,14 +435,14 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
         const auto suffix = syntax.ordinal_suffix(static_cast<int>(i + 1));
         if (!suffix.empty()) suffix_rules[i] = lexicon_rule("suffix", 0, {{suffix, ""}}, WordBoundary::After);
     }
-    auto compile = [syntax = std::move(syntax), month_rule = std::move(month_rule),
+    auto bind = [syntax = std::move(syntax), month_rule = std::move(month_rule),
         suffix_rules = std::move(suffix_rules), year_rule = std::move(year_rule)](UnicodeForm form) -> Recognizer {
-        auto recognize_month = month_rule.compile(form);
+        auto recognize_month = month_rule.bind(form);
         Recognizer year_suffix;
-        if (year_rule) year_suffix = year_rule->compile(form);
+        if (year_rule) year_suffix = year_rule->bind(form);
         std::array<Recognizer, 31> suffixes;
         for (size_t i = 0; i < suffixes.size(); ++i)
-            if (suffix_rules[i].compile) suffixes[i] = suffix_rules[i].compile(form);
+            if (suffix_rules[i].bind) suffixes[i] = suffix_rules[i].bind(form);
         return [syntax, recognize_month = std::move(recognize_month), suffixes = std::move(suffixes), year_suffix = std::move(year_suffix)]
         (const Context & context) -> std::optional<Match> {
         if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
@@ -508,9 +506,7 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
         return date_match(context, pos, Date{year.value_or(0), month_number, *day, DateNotation::MonthName}, year_suffix);
         };
     };
-    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve)};
-    rule.compile = std::move(compile);
-    return rule;
+    return {std::move(name), priority, std::move(bind)};
 }
 
 Identifier identifier_parts(std::string_view text, NumberReading numbers) {
@@ -554,8 +550,8 @@ Rule filename_rule(std::string name, int priority, std::vector<std::string> exte
         spellings.emplace_back(extension, extension);
     }
     auto extension_rule = lexicon_rule("filename.extensions", 0, std::move(spellings), WordBoundary::After);
-    auto compile = [extension_rule = std::move(extension_rule), numbers](UnicodeForm form) -> Recognizer {
-        return [recognize_extension = extension_rule.compile(form), numbers](const Context & c) -> std::optional<Match> {
+    auto bind = [extension_rule = std::move(extension_rule), numbers](UnicodeForm form) -> Recognizer {
+        return [recognize_extension = extension_rule.bind(form), numbers](const Context & c) -> std::optional<Match> {
         if (!word_boundary_before(c.text, c.offset) || c.offset == c.text.size() || c.text[c.offset] == '.') return std::nullopt;
         if (c.offset && std::string_view("._/@-\\").find(c.text[c.offset - 1]) != std::string_view::npos) return std::nullopt;
         size_t pos = c.offset;
@@ -588,9 +584,7 @@ Rule filename_rule(std::string name, int priority, std::vector<std::string> exte
         return std::nullopt;
         };
     };
-    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve), RulePhase::Recognize, RuleBasis::ContextHeuristic};
-    rule.compile = std::move(compile);
-    return rule;
+    return {std::move(name), priority, std::move(bind), RulePhase::Recognize, RuleBasis::ContextHeuristic};
 }
 
 Rule roman_number_rule(std::string name, int priority, Lexicon labels, NumberReading reading, Inflection inflection) {
@@ -616,8 +610,8 @@ Rule roman_number_rule(std::string name, int priority, Lexicon labels, NumberRea
         number.inflection = inflection;
         return Match{end - context.offset, std::move(number)};
     };
-    auto compile = [label_rule = std::move(label_rule), recognize_roman](UnicodeForm form) -> Recognizer {
-        return [recognize_label = label_rule.compile(form), recognize_roman](const Context & context) -> std::optional<Match> {
+    auto bind = [label_rule = std::move(label_rule), recognize_roman](UnicodeForm form) -> Recognizer {
+        return [recognize_label = label_rule.bind(form), recognize_roman](const Context & context) -> std::optional<Match> {
         const auto label = recognize_label(context);
         if (!label) return std::nullopt;
         const size_t label_end = context.offset + label->length;
@@ -629,9 +623,7 @@ Rule roman_number_rule(std::string name, int priority, Lexicon labels, NumberRea
             AffixedNumber{std::get<Expansion>(label->value).text, std::get<Number>(std::move(numeral->value)), ""}};
         };
     };
-    Rule rule{std::move(name), priority, compile(UnicodeForm::Preserve), RulePhase::Recognize, RuleBasis::ContextHeuristic};
-    rule.compile = std::move(compile);
-    return rule;
+    return {std::move(name), priority, std::move(bind), RulePhase::Recognize, RuleBasis::ContextHeuristic};
 }
 
 Rule expression_rule(std::string name, int priority, Lexicon readings,
@@ -676,7 +668,7 @@ Rule expression_rule(std::string name, int priority, Lexicon readings,
 }
 
 Rule numeric_operator_rule(std::string name, int priority, Lexicon readings, NumericSyntax syntax) {
-    const auto expression = expression_rule(name + ".operands", priority, readings, std::move(syntax)).recognize;
+    const auto expression = expression_rule(name + ".operands", priority, readings, std::move(syntax)).bind(UnicodeForm::Preserve);
     return {std::move(name), priority, [readings = std::move(readings), expression](const Context & context) -> std::optional<Match> {
         const auto op = spelling(context.text, context.offset, readings);
         if (!op) return std::nullopt;
@@ -774,31 +766,28 @@ std::vector<Rule> electronic_rules(ElectronicReading reading) {
         return Match{pos - context.offset, Url{std::move(scheme), std::string(context.text.substr(host_begin, *host_end - host_begin)),
             std::string(context.text.substr(*host_end, pos - *host_end))}};
     };
-    Rule url{"electronic.url", 90, {}};
-    auto bare = url;
-    bare.name = "electronic.domain";
-    bare.priority = 85;
-    bare.basis = RuleBasis::ContextHeuristic;
-    bare.recognize = [recognize_url](const Context & context) -> std::optional<Match> {
+    Rule bare{"electronic.domain", 85, [recognize_url](const Context & context) -> std::optional<Match> {
         auto match = recognize_url(context);
         if (!match || !std::get<Url>(match->value).scheme.empty()) return std::nullopt;
         return match;
-    };
-    url.recognize = [recognize_url](const Context & context) -> std::optional<Match> {
+    }, RulePhase::Recognize, RuleBasis::ContextHeuristic};
+    Rule url{"electronic.url", 90, [recognize_url](const Context & context) -> std::optional<Match> {
         const auto prefix = engine::io::lowercase_ascii(context.text.substr(context.offset, 8));
         if (prefix.compare(0, 7, "http://") != 0 && prefix != "https://") return std::nullopt;
         auto match = recognize_url(context);
         if (!match || std::get<Url>(match->value).scheme.empty()) return std::nullopt;
         return match;
-    };
+    }};
     if (reading == ElectronicReading::Preserve) {
         std::vector<Rule> preserved;
         for (auto rule : {std::move(email), std::move(url)}) {
-            const auto recognize = std::move(rule.recognize);
-            rule.recognize = [recognize](const Context & context) -> std::optional<Match> {
-                auto match = recognize(context);
-                if (!match) return std::nullopt;
-                return Match{match->length, Protected{std::string(context.text.substr(context.offset, match->length))}};
+            auto bind = std::move(rule.bind);
+            rule.bind = [bind = std::move(bind)](UnicodeForm form) -> Recognizer {
+                return [recognize = bind(form)](const Context & context) -> std::optional<Match> {
+                    auto match = recognize(context);
+                    if (!match) return std::nullopt;
+                    return Match{match->length, Protected{std::string(context.text.substr(context.offset, match->length))}};
+                };
             };
             const auto name = rule.name;
             rule.name = name + ".raw";
@@ -854,7 +843,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
     std::vector<Recognizer> quantity_readers;
     const auto add = [&](NumericClass kind, Rule rule) {
         if (std::find(classes.begin(), classes.end(), kind) != classes.end()) {
-            if (kind == NumericClass::Money || kind == NumericClass::Measurement) quantity_readers.push_back(rule.recognize);
+            if (kind == NumericClass::Money || kind == NumericClass::Measurement) quantity_readers.push_back(rule.bind(UnicodeForm::Preserve));
             rules.push_back(std::move(rule));
         }
     };
@@ -1043,9 +1032,9 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
         for (const auto & word : shared->year_suffixes) words.emplace_back(word, "");
         year_rule = lexicon_rule("year", 0, std::move(words), WordBoundary::After);
     }
-    auto compile_date = [shared, year_rule = std::move(year_rule)](UnicodeForm form) -> Recognizer {
+    auto bind_date = [shared, year_rule = std::move(year_rule)](UnicodeForm form) -> Recognizer {
         Recognizer year_suffix;
-        if (year_rule) year_suffix = year_rule->compile(form);
+        if (year_rule) year_suffix = year_rule->bind(form);
         return [shared, year_suffix = std::move(year_suffix)](const Context & c) -> std::optional<Match> {
         if (!numeric_start(c)) return std::nullopt;
         size_t pos = c.offset;
@@ -1077,9 +1066,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
         return date_match(c, pos, std::move(date), year_suffix, shared->quantity_boundary);
         };
     };
-    Rule date_rule{"date", 80, compile_date(UnicodeForm::Preserve)};
-    date_rule.compile = std::move(compile_date);
-    add(NumericClass::Date, std::move(date_rule));
+    add(NumericClass::Date, {"date", 80, std::move(bind_date)});
     add(NumericClass::Time, {"time", 80, [shared](const Context & context) {
         return recognize_time(context, *shared, TimeNotation::Clock);
     }});

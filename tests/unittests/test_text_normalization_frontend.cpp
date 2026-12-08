@@ -30,6 +30,27 @@ n::Language literal_language(std::vector<n::Rule> rules = {}) {
         return std::get<n::Expansion>(v).text;
     }};
 }
+void test_lexical_context_wrapper() {
+    auto language = n::english();
+    auto rule = n::literal_rule("contextual", 100, "Café", "coffee");
+    auto bind = std::move(rule.bind);
+    int bindings = 0;
+    rule.bind = [bind = std::move(bind), &bindings](n::UnicodeForm form) -> n::Recognizer {
+        ++bindings;
+        return [recognize = bind(form)](const n::Context & context) -> std::optional<n::Match> {
+            if (context.offset == 0) return std::nullopt;
+            return recognize(context);
+        };
+    };
+    language.rules.push_back(std::move(rule));
+    n::Options options; options.unicode = n::UnicodeForm::NFKD;
+    const n::Frontend frontend(std::move(language), options);
+    for (int i = 0; i < 2; ++i)
+        require_eq(frontend.normalize("Café then Café"), std::string("Cafe\u0301 then coffee"),
+            "frontend binding retains contextual conditions and Unicode preparation");
+    require_eq(bindings, 1, "a rule binds once per frontend, never per request");
+}
+
 void test_composite_unicode_compilation() {
     n::Options options; options.unicode = n::UnicodeForm::NFKD;
     const auto date = n::Frontend(n::french(), options).analyze("3 février 2026");
@@ -244,15 +265,15 @@ void test_languages() {
     const auto duration_rules = n::numeric_rules(duration_syntax, {n::NumericClass::Duration});
     const auto duration_rule = std::find_if(duration_rules.begin(), duration_rules.end(), [](const n::Rule & rule) { return rule.name == "duration"; });
     require_eq(duration_rule != duration_rules.end(), true, "duration grammar is shared, not an English rule");
-    const auto duration_match = duration_rule->recognize({"١,٥ heure ٣٠ minutes", 0});
+    const auto duration_match = duration_rule->bind(n::UnicodeForm::Preserve)({"١,٥ heure ٣٠ minutes", 0});
     require_eq(duration_match.has_value(), true, "configured duration unit vocabulary and decimal syntax");
     const auto & components = std::get<n::Duration>(duration_match->value).components;
     require_eq(components.size(), size_t{2}, "typed duration preserves component structure");
     require_eq(components[0].amount.fraction, std::string("5"), "duration decimal amount remains exact");
     require_eq(components[1].unit, std::string("min"), "duration canonical unit comes from language data");
-    require_eq(duration_rule->recognize({"1 heure\n30 minutes", 0}).has_value(), false, "duration cannot cross paragraph boundaries");
-    require_eq(duration_rule->recognize({"1 heureusement 30 minutes", 0}).has_value(), false, "duration unit cannot consume a word prefix");
-    require_eq(duration_rule->recognize({"1 heure 2 heure", 0}).has_value(), false, "repeated canonical units do not establish a compound-duration context");
+    require_eq(duration_rule->bind(n::UnicodeForm::Preserve)({"1 heure\n30 minutes", 0}).has_value(), false, "duration cannot cross paragraph boundaries");
+    require_eq(duration_rule->bind(n::UnicodeForm::Preserve)({"1 heureusement 30 minutes", 0}).has_value(), false, "duration unit cannot consume a word prefix");
+    require_eq(duration_rule->bind(n::UnicodeForm::Preserve)({"1 heure 2 heure", 0}).has_value(), false, "repeated canonical units do not establish a compound-duration context");
     require_eq(en.normalize("Meet Dr. Smith at 8:05 pm."), std::string("Meet doctor Smith at eight oh five p m."), "abbreviation and time");
     require_eq(en.normalize("Call 555-0123."), std::string("Call 555-0123."), "bare telephone interpretation is not implicit");
     n::Options inferred; inferred.rules = n::RuleSelection::IncludeHeuristics;
@@ -440,7 +461,7 @@ void test_lexicons() {
     n::Language custom{"custom", {n::lexicon_rule("custom", 0, {{"A.", "short"}, {"A.B.", "long"}})}, {}};
     require_eq(n::Frontend(custom).normalize("A.B. A. XA."), std::string("long short XA."), "compiled lexicon longest match and boundaries");
     bool duplicate = false;
-    try { n::lexicon_rule("duplicate", 0, {{"Dr.", "one"}, {"dr.", "two"}}); }
+    try { n::Frontend(literal_language({n::lexicon_rule("duplicate", 0, {{"Dr.", "one"}, {"dr.", "two"}})})); }
     catch (const std::invalid_argument &) { duplicate = true; }
     require_eq(duplicate, true, "case-normalized dictionary conflicts rejected");
 
@@ -1572,17 +1593,18 @@ void test_rendering_rules() {
     quotes.rules.push_back(n::literal_rule("quotes", 50, "\"", "'", n::WordBoundary::None));
     require_eq(n::Frontend(std::move(quotes)).normalize("他把\"测试\"两个字读错了。"),
         std::string("他把'测试'两个字读错了."), "quote representation is explicit lexical data rather than another language flag");
-    auto unit_style = n::chinese();
-    const auto chinese_reader = unit_style.verbalize;
-    unit_style.verbalize = [chinese_reader](const n::Value & value, const n::Context & context) {
-        if (const auto * measurement = std::get_if<n::Measurement>(&value)) {
-            if (measurement->unit == "GB") return chinese_reader(measurement->amount, context) + measurement->unit;
-        }
-        return chinese_reader(value, context);
-    };
-    require_eq(n::Frontend(std::move(unit_style)).normalize("内存有32GB，重量2kg。"),
-        std::string("内存有三十二GB，重量二千克。"),
-        "caller unit spelling reuses typed numeric reading and leaves other units unchanged");
+    n::ChineseOptions unit_style;
+    unit_style.units["GB"] = {"", "GB"};
+    unit_style.units["ms"] = {"", "毫秒"};
+    require_eq(n::Frontend(n::chinese(unit_style)).normalize("内存有32GB，延迟5ms，重量2kg。"),
+        std::string("内存有三十二GB，延迟五毫秒，重量二千克。"),
+        "Chinese vocabulary data replaces and extends unit readings without a verbalizer wrapper");
+    unit_style.units.erase("GB");
+    require_eq(n::Frontend(n::chinese(unit_style)).normalize("32GB 5ms 2kg"),
+        std::string("32GB 五毫秒 二千克"), "erasing a Chinese unit removes only its recognition");
+    unit_style.units = {{"GB", {"", "GB"}}};
+    require_eq(n::Frontend(n::chinese(unit_style)).normalize("32GB 2kg"),
+        std::string("三十二GB 2kg"), "replacing the vocabulary removes omitted units");
     n::EnglishOptions calendar;
     calendar.number_patterns = {
         {{{"integer", "[12][0-9]{3}"}, {"fraction", ""}, {"reading", "cardinal"}, {"negative", "false"}}, "{integer_year}", n::RuleBasis::ContextHeuristic},
@@ -1726,9 +1748,9 @@ void test_electronic_readings() {
         year_language.rules.push_back(n::filename_rule("filename", 100, {"pdf"}, n::NumberReading::Cardinal));
         require_eq(n::Frontend(year_language, inferred).normalize("report_2026.pdf"), std::string("report underscore twenty twenty six dot pdf"), "nested identifier numbers use the existing selected rendering templates");
         bool duplicate = false;
-        try { (void)n::filename_rule("filename", 100, {"pdf", "PDF"}); }
+        try { n::Frontend(n::Language{"en", {n::filename_rule("filename", 100, {"pdf", "PDF"})}, n::english().verbalize}); }
         catch (const std::invalid_argument &) { duplicate = true; }
-        require_eq(duplicate, true, "conflicting filename vocabulary fails at construction");
+        require_eq(duplicate, true, "conflicting filename vocabulary fails during frontend binding");
         const auto parts = n::identifier_parts("é_٠٠٧");
         require_eq(std::get<n::Number>(parts.parts.back()).integer, std::string("007"), "identifier digits use the common Unicode digit scanner");
         files.address_symbols.emplace_back("→", "to");
@@ -1823,12 +1845,12 @@ void test_numeric_composition() {
     const auto compound = std::find_if(compound_rules.begin(), compound_rules.end(),
         [](const n::Rule & rule) { return rule.name == "fraction.mixed"; });
     const std::string large_fraction = "1 18446744073709551616/18446744073709551617";
-    const auto parsed_fraction = compound->recognize({large_fraction, 0});
+    const auto parsed_fraction = compound->bind(n::UnicodeForm::Preserve)({large_fraction, 0});
     require_eq(parsed_fraction.has_value(), true, "proper fraction comparison is not limited by uint64");
     const auto & fraction_value = std::get<n::MixedFraction>(parsed_fraction->value);
     require_eq(fraction_value.fraction.numerator.integer, std::string("18446744073709551616"), "exact large mixed numerator");
     require_eq(fraction_value.fraction.denominator.integer, std::string("18446744073709551617"), "exact adjacent large mixed denominator");
-    require_eq(compound->recognize({"1 18446744073709551617/18446744073709551616", 0}).has_value(), false,
+    require_eq(compound->bind(n::UnicodeForm::Preserve)({"1 18446744073709551617/18446744073709551616", 0}).has_value(), false,
         "reversing adjacent large values makes an improper fraction");
 
     for (const auto form : {n::UnicodeForm::NFC, n::UnicodeForm::NFKC}) {
@@ -1928,7 +1950,7 @@ void test_numeric_composition() {
     localized_ranges.units = {{"kg", "kg"}};
     const auto localized_rules = n::numeric_rules(localized_ranges, {n::NumericClass::Range, n::NumericClass::Measurement});
     const auto quantity_rule = std::find_if(localized_rules.begin(), localized_rules.end(), [](const n::Rule & rule) { return rule.name == "quantity.range"; });
-    const auto localized_match = quantity_rule->recognize({"١,٥–٢,٥kg", 0});
+    const auto localized_match = quantity_rule->bind(n::UnicodeForm::Preserve)({"١,٥–٢,٥kg", 0});
     require_eq(localized_match.has_value(), true, "range composition uses declared locale syntax and Unicode digits");
     const auto & quantity_range = std::get<n::QuantityRange>(localized_match->value);
     require_eq(quantity_range.first.fraction, std::string("5"), "first range bound retains exact fraction");
@@ -2230,7 +2252,7 @@ int main(int, char **) {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     try {
-        test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
+        test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "text_normalization_frontend_test passed\n";
         return 0;

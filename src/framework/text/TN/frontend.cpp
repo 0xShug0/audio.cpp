@@ -12,6 +12,15 @@
 
 namespace engine::text::normalization {
 
+Rule::Rule(std::string name, int priority, Recognizer matcher, RulePhase phase, RuleBasis basis, size_t pass)
+    : Rule(std::move(name), priority,
+        std::function<Recognizer(UnicodeForm)>{[matcher = std::move(matcher)](UnicodeForm) { return matcher; }},
+        phase, basis, pass) {}
+
+Rule::Rule(std::string name, int priority, std::function<Recognizer(UnicodeForm)> binding,
+    RulePhase phase, RuleBasis basis, size_t pass)
+    : name(std::move(name)), priority(priority), bind(std::move(binding)), phase(phase), basis(basis), pass(pass) {}
+
 std::string normalize_unicode(std::string_view text, UnicodeForm form) {
     utf8proc_option_t flags = UTF8PROC_STABLE;
     if (form == UnicodeForm::NFC) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_COMPOSE);
@@ -57,12 +66,13 @@ std::string prepare(std::string_view text, const Options & options) {
 }
 
 struct Winner { const Rule * rule; Match match; };
-std::optional<Winner> choose(const Language & language, RulePhase phase, const Context & context, RuleSelection selection, size_t pass = 0) {
+std::optional<Winner> choose(const Language & language, const std::vector<Recognizer> & matchers, RulePhase phase, const Context & context, RuleSelection selection, size_t pass = 0) {
     std::optional<Winner> winner;
-    for (const auto & rule : language.rules) {
+    for (size_t i = 0; i < language.rules.size(); ++i) {
+        const auto & rule = language.rules[i];
         if (rule.phase != phase || rule.pass != pass || (rule.basis == RuleBasis::ContextHeuristic && selection == RuleSelection::ExplicitOnly)) continue;
         if (winner && rule.priority < winner->rule->priority) break;
-        auto match = rule.recognize(context);
+        auto match = matchers[i](context);
         if (!match) continue;
         if (match->length == 0 || match->length > context.text.size() - context.offset ||
             !boundary(context.text, context.offset + match->length)) {
@@ -84,7 +94,7 @@ std::optional<Winner> choose(const Language & language, RulePhase phase, const C
     return winner;
 }
 
-std::string rewrite(std::string_view text, const Language & language, RulePhase phase, RuleSelection selection, TextScope scope = TextScope::Input) {
+std::string rewrite(std::string_view text, const Language & language, const std::vector<Recognizer> & matchers, RulePhase phase, RuleSelection selection, TextScope scope = TextScope::Input) {
     std::set<size_t> passes;
     for (const auto & rule : language.rules) {
         if (rule.phase == phase && (rule.basis != RuleBasis::ContextHeuristic || selection == RuleSelection::IncludeHeuristics)) passes.insert(rule.pass);
@@ -94,12 +104,12 @@ std::string rewrite(std::string_view text, const Language & language, RulePhase 
         std::string out;
         std::function<size_t(size_t)> protected_length;
         if (phase == RulePhase::Structure) protected_length = [&](size_t pos) {
-            const auto match = choose(language, RulePhase::Protect, {input, pos, 0, selection}, selection);
+            const auto match = choose(language, matchers, RulePhase::Protect, {input, pos, 0, selection}, selection);
             return match ? match->match.length : size_t{0};
         };
         for (size_t pos = 0; pos < input.size();) {
             const auto n = width(input, pos);
-            const auto match = choose(language, phase,
+            const auto match = choose(language, matchers, phase,
                 {input, pos, 0, selection, scope, phase == RulePhase::Structure ? &protected_length : nullptr}, selection, pass);
             if (match) {
                 out += std::get<Expansion>(match->match.value).text;
@@ -135,19 +145,25 @@ Frontend::Frontend(Language language, Options options) : language_(std::move(lan
         }
     }
     std::set<std::string> names;
-    for (auto & rule : language_.rules) {
-        if (rule.compile && (rule.phase == RulePhase::Recognize || rule.phase == RulePhase::Format ||
-            rule.phase == RulePhase::ProtectPrepared)) rule.recognize = rule.compile(options_.unicode);
+    for (const auto & rule : language_.rules) {
         if ((rule.phase == RulePhase::Protect || rule.phase == RulePhase::ProtectPrepared || rule.phase == RulePhase::Recognize) && rule.pass != 0) {
             throw std::invalid_argument("text normalization protection and recognition cannot have multiple passes");
         }
-        if (rule.name.empty() || !rule.recognize || !names.insert(rule.name).second) {
+        if (rule.name.empty() || !rule.bind || !names.insert(rule.name).second) {
             throw std::invalid_argument("text normalization requires uniquely named, callable rules");
         }
     }
     std::stable_sort(language_.rules.begin(), language_.rules.end(), [](const Rule & a, const Rule & b) {
         return a.priority > b.priority;
     });
+    matchers_.reserve(language_.rules.size());
+    for (const auto & rule : language_.rules) {
+        const auto form = rule.phase == RulePhase::Recognize || rule.phase == RulePhase::Format ||
+            rule.phase == RulePhase::ProtectPrepared ? options_.unicode : UnicodeForm::Preserve;
+        auto matcher = rule.bind(form);
+        if (!matcher) throw std::invalid_argument("text normalization rule binding returned an empty matcher: " + rule.name);
+        matchers_.push_back(std::move(matcher));
+    }
 }
 
 Frontend::Frontend(Profile profile) : Frontend(std::move(profile.language), std::move(profile.options)) {}
@@ -157,7 +173,7 @@ Result Frontend::analyze(std::string_view text) const {
     Result result;
     std::string structured;
     if (std::any_of(language_.rules.begin(), language_.rules.end(), [](const Rule & rule) { return rule.phase == RulePhase::Structure; })) {
-        structured = rewrite(text, language_, RulePhase::Structure, options_.rules);
+        structured = rewrite(text, language_, matchers_, RulePhase::Structure, options_.rules);
         text = structured;
     }
     std::vector<Segment> segments;
@@ -166,7 +182,7 @@ Result Frontend::analyze(std::string_view text) const {
         if (end == plain_begin) return;
         auto input_options = options_;
         input_options.letter_case = LetterCase::Preserve;
-        auto prepared = prepare(rewrite(text.substr(plain_begin, end - plain_begin), language_, RulePhase::Prepare, options_.rules,
+        auto prepared = prepare(rewrite(text.substr(plain_begin, end - plain_begin), language_, matchers_, RulePhase::Prepare, options_.rules,
             plain_begin == 0 && end == text.size() ? TextScope::Input : TextScope::Segment), input_options);
         const size_t begin = result.prepared_text.size();
         result.prepared_text += prepared;
@@ -175,7 +191,7 @@ Result Frontend::analyze(std::string_view text) const {
     for (size_t pos = 0; pos < text.size();) {
         // Validate even protected content; malformed text is never hidden by a rule.
         const size_t n = width(text, pos);
-        auto match = choose(language_, RulePhase::Protect, {text, pos, 0, options_.rules}, options_.rules);
+        auto match = choose(language_, matchers_, RulePhase::Protect, {text, pos, 0, options_.rules}, options_.rules);
         if (!match) { pos += n; continue; }
         add_plain(pos);
         const auto source = text.substr(pos, match->match.length);
@@ -198,7 +214,7 @@ Result Frontend::analyze(std::string_view text) const {
             const std::string_view input(result.prepared_text.data(), segment.end);
             size_t begin = segment.begin;
             for (size_t pos = segment.begin; pos < segment.end;) {
-                auto match = choose(language_, RulePhase::ProtectPrepared, {input, pos, 0, options_.rules}, options_.rules);
+                auto match = choose(language_, matchers_, RulePhase::ProtectPrepared, {input, pos, 0, options_.rules}, options_.rules);
                 if (!match) { pos += width(input, pos); continue; }
                 if (std::get<Protected>(match->match.value).text != input.substr(pos, match->match.length))
                     throw std::logic_error("prepared-text protection must preserve prepared bytes");
@@ -221,7 +237,7 @@ Result Frontend::analyze(std::string_view text) const {
         const std::string_view prepared(result.prepared_text.data(), segment.end);
         for (size_t pos = segment.begin; pos < segment.end;) {
             const Context context{prepared, pos, 0, options_.rules};
-            auto match = choose(language_, RulePhase::Recognize, context, options_.rules);
+            auto match = choose(language_, matchers_, RulePhase::Recognize, context, options_.rules);
             if (match) {
                 std::string spoken;
                 if (const auto * expansion = std::get_if<Expansion>(&match->match.value)) spoken = expansion->text;
@@ -255,7 +271,7 @@ Result Frontend::analyze(std::string_view text) const {
     size_t pending_end = 0;
     const auto flush = [&] {
         if (pending.empty()) return;
-        formatted.push_back({pending_begin, pending_end, {}, rewrite(pending, language_, RulePhase::Format, options_.rules,
+        formatted.push_back({pending_begin, pending_end, {}, rewrite(pending, language_, matchers_, RulePhase::Format, options_.rules,
             pending_begin == 0 && pending_end == result.prepared_text.size() ? TextScope::Input : TextScope::Segment)});
         pending.clear();
     };

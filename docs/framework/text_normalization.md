@@ -1586,6 +1586,26 @@ keys therefore share one preparation contract. Matching consumes prepared source
 bytes, so trace offsets remain valid. Raw-stage rules keep exact source matching;
 `UnicodeForm::Preserve` also remains exact. No dictionary is compiled per request.
 
+`Rule::bind(UnicodeForm)` is the sole binding operation. Frontend binds each rule
+once and keeps its resulting matcher private. Context-only factory callbacks
+are wrapped as fixed bindings; lexical factories return preparation-aware
+bindings directly. Wrapping a lexical rule means wrapping `bind`, so the context
+condition and its prepared dictionary stay together:
+
+```cpp
+auto rule = n::literal_rule("pronunciation", 100, "Café", "coffee");
+auto bind = std::move(rule.bind);
+rule.bind = [bind = std::move(bind)](n::UnicodeForm form) -> n::Recognizer {
+    return [match = bind(form)](const n::Context & context) -> std::optional<n::Match> {
+        if (context.offset == 0) return std::nullopt;
+        return match(context);
+    };
+};
+```
+
+Conflicting prepared dictionary keys fail during Frontend construction.
+There is no second public matcher field for construction to overwrite.
+
 Leading decimals such as `.5`, `-.5` and `+.5` use the ordinary exact numeric
 scanner. The typed integer is `0`; locale decimal separators, fractional digits
 and signs are retained. Ellipses and numeric-looking identifiers keep their
@@ -1599,6 +1619,22 @@ language.rules.push_back(n::telephone_rule("phone.extra", 41, R"([0-9]{3}-[0-9]{
 
 It remains a heuristic requiring explicit selection. There is no need to filter
 internal names from `numeric_rules`, copy whole-token guards or increment priority.
+
+Chinese unit readings are supplied through `ChineseOptions::units`. Each symbol
+maps to spoken prefix/suffix data around the amount:
+
+```cpp
+n::ChineseOptions chinese;
+chinese.units["GB"] = {"", "GB"};      // Replace an existing reading.
+chinese.units["ms"] = {"", "毫秒"};   // Add a unit.
+```
+
+`erase(symbol)` removes a unit. Assigning a new map replaces the complete
+vocabulary; `clear()` removes all units. Existing Celsius/Fahrenheit aliases
+follow their canonical units unless given their own reading. Number parsing
+and Chinese rendering remain shared. English's `units` table likewise controls
+recognition and reading; Russian's additive table retains its language-specific
+noun agreement.
 
 Russian technical units are data supplied through `RussianOptions::extra_units`:
 
@@ -1970,7 +2006,7 @@ six textual differences from the existing helper. They have different meanings:
 
 | Input | Decision |
 | --- | --- |
-| `内存有32GB。` | Both unit expansion and retaining `GB` are valid presentation choices. A caller can override the typed `Measurement` renderer while reusing its number renderer. |
+| `内存有32GB。` | Both readings are valid. Set `ChineseOptions::units["GB"] = {"", "GB"}` to retain the symbol without replacing the verbalizer. |
 | Quoted Chinese text | Quote style belongs in caller literal rules; it is not another Chinese grammar option. |
 | `3:00` | Keep the correct clock reading. Do not reproduce the local `three,oh zero`. |
 | `-5 degrees` | `negative` and `minus` are valid alternatives. Existing number templates select the wording without dropping decimal information. |

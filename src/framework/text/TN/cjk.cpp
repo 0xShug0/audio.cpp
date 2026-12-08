@@ -99,7 +99,7 @@ std::string zh_number(const Number & number) {
 struct CjkWords {
     std::string year, month, day, hour, minute, second, divide, point;
     NumberReading calendar_year = NumberReading::Cardinal;
-    std::map<std::string, std::pair<std::string, std::string>> units = {};
+    std::map<std::string, UnitAffixes> units = {};
     std::vector<std::string> classifiers = {};
     std::string counted_two = {};
     std::string minus = {};
@@ -159,7 +159,7 @@ Language make_cjk(std::string tag, std::function<std::string(const Number &)> re
             else if constexpr (std::is_same_v<T, Measurement>) {
                 const auto unit = words.units.find(v.unit);
                 if (unit == words.units.end()) throw std::invalid_argument("CJK normalization has no reading for unit " + v.unit);
-                return unit->second.first + reader(v.amount) + unit->second.second;
+                return unit->second.prefix + reader(v.amount) + unit->second.suffix;
             }
             else if constexpr (std::is_same_v<T, Date>) return reader({std::to_string(v.year), "", false, words.calendar_year}) + words.year +
                 reader({std::to_string(v.month), ""}) + words.month + reader({std::to_string(v.day), ""}) + words.day;
@@ -245,27 +245,23 @@ Language chinese(ChineseOptions options) {
     NumericSyntax syntax;
     syntax.compounds = options.compounds;
     syntax.quantity_boundary = QuantityBoundary::AsciiWord;
-    syntax.units = {{"%", "%"}, {"km/h", "km/h"}, {"°C", "°C"}, {"℃", "°C"}, {"°F", "°F"}, {"℉", "°F"}};
     syntax.currencies = {{"$", "USD"}};
     CjkWords words{"年", "月", "日", "点", "分", "秒", "分之", "点", NumberReading::Digits,
-        {{"%", {"百分之", ""}}, {"km/h", {"每小时", "公里"}}, {"°C", {"摄氏", "度"}}, {"°F", {"华氏", "度"}}},
+        std::move(options.units),
         {"个","位","只","条","张","本","件","次","台","辆","块","颗","杯","瓶","碗","套","把","支","根","座","间","群","双","对","种","类","项","层","栋","扇","面","盏","袋","箱","包","桶"}, "两", "负", {{"USD", {"", "美元"}}}};
     // Grouping is language data, not a separate telephone recognizer. As with
     // all telephone inference, these written groups require heuristic opt-in.
     syntax.telephone_pattern = "[0-9]{3}-[0-9]{4}-[0-9]{4}|" + syntax.telephone_pattern;
     words.telephone_separator.clear();
-    // Shared quantity syntax owns number parsing and boundaries. These entries
-    // supply only the Chinese readings, not another number/unit recognizer.
-    const std::pair<const char *, const char *> unit_readings[] = {
-        {"kg", "千克"}, {"g", "克"}, {"km", "千米"}, {"m", "米"},
-        {"cm", "厘米"}, {"mm", "毫米"}, {"L", "升"}, {"mL", "毫升"},
-        {"B", "字节"}, {"kB", "千字节"}, {"MB", "兆字节"},
-        {"GB", "千兆字节"}, {"TB", "太字节"}
-    };
-    for (const auto & unit : unit_readings) {
+    for (const auto & unit : words.units) {
+        if (unit.first.empty() || (unit.second.prefix.empty() && unit.second.suffix.empty()))
+            throw std::invalid_argument("Chinese unit readings require nonempty symbols and spoken affixes");
         syntax.units.emplace_back(unit.first, unit.first);
-        words.units.emplace(unit.first, std::pair<std::string, std::string>{"", unit.second});
     }
+    // Preserve existing canonical temperature aliases, unless the caller has
+    // supplied a separate reading for the alias itself.
+    for (const auto & alias : {std::pair<const char *, const char *>{"℃", "°C"}, {"℉", "°F"}})
+        if (!words.units.count(alias.first) && words.units.count(alias.second)) syntax.units.emplace_back(alias.first, alias.second);
     auto language = make_cjk("zh", zh_number, std::move(words), std::move(syntax), options.numeric_classes, std::move(options.time_patterns));
     // Pinyin is a grammar: a valid initial/final followed by one tone digit.
     // Numeric text after the tone is a separate semantic quantity, not part of

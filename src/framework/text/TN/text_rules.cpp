@@ -120,7 +120,7 @@ Rule outer_delimiters_rule(std::string name, int priority,
         for (const auto & existing : wrappers)
             if (existing.opening == pair.first) throw std::invalid_argument("outer delimiters require unique openings");
         auto parser = delimited_rule("outer.syntax", pair.first, pair.second);
-        wrappers.push_back({pair.first, pair.second, std::move(parser.recognize)});
+        wrappers.push_back({pair.first, pair.second, parser.bind(UnicodeForm::Preserve)});
     }
     return {std::move(name), priority, [wrappers = std::move(wrappers)](const Context & context) -> std::optional<Match> {
         if (context.offset != 0 || context.scope != TextScope::Input) return std::nullopt;
