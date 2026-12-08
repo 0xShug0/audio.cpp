@@ -651,6 +651,7 @@ add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
 
 # text_normalization
 add_engine_test(text_normalization_test tests/unittests/test_text_normalization.cpp)
+add_engine_test(text_normalization_frontend_test tests/unittests/test_text_normalization_frontend.cpp --log)
 
 # Text rules, source-filter math and graph-cache behavior (Tiny Voca)
 if (tiny_voca IN_LIST AUDIOCPP_LINKED_MODELS)

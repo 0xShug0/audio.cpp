@@ -606,6 +606,31 @@ add_library(engine_core OBJECT
     src/framework/text/subtitle.cpp
     src/framework/text/moss_tts_normalization.cpp
     src/framework/text/text_normalization.cpp
+    src/framework/text/TN/frontend.cpp
+    src/framework/text/TN/rules.cpp
+    src/framework/text/TN/lexicon.cpp
+    src/framework/text/TN/language_pack.cpp
+    src/framework/text/TN/languages.cpp
+    src/framework/text/TN/english.cpp
+    src/framework/text/TN/number_words.cpp
+    src/framework/text/TN/rendering.cpp
+    src/framework/text/TN/text_rules.cpp
+    src/framework/text/TN/layout.cpp
+    src/framework/text/TN/cjk.cpp
+    src/framework/text/TN/danish.cpp
+    src/framework/text/TN/french.cpp
+    src/framework/text/TN/german.cpp
+    src/framework/text/TN/spanish.cpp
+    src/framework/text/TN/italian.cpp
+    src/framework/text/TN/turkish.cpp
+    src/framework/text/TN/dutch.cpp
+    src/framework/text/TN/hungarian.cpp
+    src/framework/text/TN/czech.cpp
+    src/framework/text/TN/vietnamese.cpp
+    src/framework/text/TN/arabic.cpp
+    src/framework/text/TN/hindi.cpp
+    src/framework/text/TN/korean.cpp
+    src/framework/text/TN/russian.cpp
     src/framework/text/unicode_normalization.cpp
     src/framework/io/yaml.cpp
     src/framework/io/binary.cpp
@@ -2043,6 +2068,7 @@ add_library(utf8proc_vendor OBJECT external/utf8proc/utf8proc.c)
 set_target_properties(utf8proc_vendor PROPERTIES EXCLUDE_FROM_ALL TRUE POSITION_INDEPENDENT_CODE ON)
 target_include_directories(utf8proc_vendor PUBLIC external/utf8proc)
 target_compile_definitions(utf8proc_vendor PUBLIC UTF8PROC_STATIC)
+target_link_libraries(engine_core PRIVATE utf8proc_vendor)
 
 audiocpp_add_model(ming3_audio
     SOURCES
@@ -3439,7 +3465,8 @@ set(AUDIOCPP_RUNTIME_OBJECTS
 if (ENGINE_ENABLE_NEON)
     list(APPEND AUDIOCPP_RUNTIME_OBJECTS $<TARGET_OBJECTS:engine_neon>)
 endif()
-set(AUDIOCPP_MODEL_OBJECT_LIBRARIES "")
+# Unicode normalization is a framework dependency, independent of selected models.
+set(AUDIOCPP_MODEL_OBJECT_LIBRARIES utf8proc_vendor)
 foreach(model_name IN LISTS AUDIOCPP_LINKED_MODELS)
     list(APPEND AUDIOCPP_RUNTIME_OBJECTS $<TARGET_OBJECTS:engine_model_${model_name}>)
     list(APPEND AUDIOCPP_MODEL_OBJECT_LIBRARIES ${AUDIOCPP_MODEL_${model_name}_OBJECT_LIBRARIES})

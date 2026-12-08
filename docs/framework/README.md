@@ -12,6 +12,7 @@ these guides explain integration, ownership and numerical contracts.
 | Execute a DiT or iterative sampler | [DiT and sampling](dit_and_sampling.md) | DitRuntime, DeviceDenoiserRuntime, FlowSamplerRuntime |
 | Execute routed experts | [MoE engine](moe_engine.md) | MoeEngine, MoePreparedGraph, placement/eviction policies |
 | Assemble streaming audio | [Streaming audio](streaming_audio.md) | StreamingAudioController, session bases, chunkers |
+| Normalize written text with opt-in rule packs | [Text normalization extension](text_normalization.md) | Frontend, language grammars, protected spans |
 | Prepare waveform features | [Audio frontends](audio_frontends.md) | Mel frontends, resampling, reference preprocessing |
 | Process images/video or reuse portrait architecture | [Vision](vision.md) | Media helpers, graph modules, vision runtimes |
 | Select component execution implementations | [Execution plans](execution_plans.md) | ComponentExecSpec, parse_exec_plan |
