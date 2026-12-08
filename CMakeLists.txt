@@ -985,6 +985,28 @@ audiocpp_add_model(ast_audioset
         engine::models::ast_audioset::make_ast_audioset_loader
 )
 
+audiocpp_add_model(dbs
+    SOURCES
+        src/models/dbs/assets.cpp
+        src/models/dbs/graph.cpp
+        src/models/dbs/separator.cpp
+        src/models/dbs/runtime.cpp
+        src/models/dbs/session.cpp
+    INCLUDES
+        engine/models/dbs/session.h
+    LOADERS
+        engine::models::dbs::make_dbs_loader
+)
+
+# Reuse the build's existing cuDNN dependency; ordinary CUDA/CPU builds retain GGML LSTMs.
+if (TARGET engine_model_dbs AND ENGINE_ENABLE_CUDA AND GGML_CUDA_CUDNN_CONV2D)
+    find_package(CUDAToolkit REQUIRED)
+    target_sources(engine_model_dbs PRIVATE src/models/dbs/lstm_cudnn.cpp)
+    target_include_directories(engine_model_dbs PRIVATE ${CUDNN_INCLUDE_DIR})
+    target_compile_definitions(engine_model_dbs PRIVATE ENGINE_DBS_CUDNN=1)
+    target_link_libraries(engine_model_dbs PRIVATE CUDA::cudart ${CUDNN_LIBRARY})
+endif()
+
 audiocpp_add_model(roformer
     SOURCES
         src/models/roformer/assets.cpp

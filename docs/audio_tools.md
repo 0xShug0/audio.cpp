@@ -9,6 +9,7 @@
 | Chatterbox | `chatterbox` | `vc` (also TTS and cloning) | [Chatterbox](tts.md#chatterbox) |
 | ControlFoley | `controlfoley` | `gen` Foley/SFX generation | [ControlFoley](#controlfoley) |
 | CosyVoice3 | `cosyvoice3` | `vc` (also TTS and cloning) | [CosyVoice3](models/cosyvoice3.md#voice-conversion) |
+| DBS | `dbs` | `sep` dialogue/music/SFX | [DBS](models/dbs.md) |
 | Dettato (experimental) | `dettato` | `midi` multi-instrument audio transcription | [Dettato](models/dettato.md) |
 | GTCRN | `gtcrn`, `gtcrn_dns3`, `gtcrn_vctk`, `gtcrn_streaming` | framework denoise utility API | [GTCRN](#gtcrn) |
 | HTDemucs | `htdemucs` | `sep` | [HTDemucs](#htdemucs) |

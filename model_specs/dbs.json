@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "family": "dbs",
+  "display_name": "DBS",
+  "description": "Dynamic Band Splitting cinematic audio separation with DBS-BSRNN and DBS-TIGER backbones. Separates mono soundtracks into music, sound effects and speech.",
+  "category": "audio_tools",
+  "status": "supported",
+  "tasks": [
+    "sep"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "sep": [
+      "stems"
+    ]
+  },
+  "options": {
+    "request": [],
+    "session": [
+      {
+        "name": "exec_plan",
+        "type": "string",
+        "default": "{}",
+        "required": false,
+        "description": "JSON execution plan. lstm.impl is ggml or cudnn. CUDA defaults to cudnn when cuDNN support is compiled in, otherwise ggml. Explicit cudnn requires a CUDA session and compiled cuDNN support. The component uses the session backend and accepts no artifacts or params."
+      }
+    ],
+    "load": []
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "weights"
+        },
+        "frontend": {
+          "source": "weights:",
+          "prefix": "frontend"
+        }
+      }
+    }
+  ],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "dbs_tiger_f32",
+      "display_name": "DBS-TIGER DnR F32 GGUF",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "DBS-GGUF",
+      "files": [
+        "DBS-GGUF/dbs-tiger-dnr-f32.gguf"
+      ],
+      "strip_prefix": "DBS-GGUF",
+      "default": true
+    },
+    {
+      "id": "dbs_bsrnn_f32",
+      "display_name": "DBS-BSRNN DnR F32 GGUF",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "DBS-GGUF",
+      "files": [
+        "DBS-GGUF/dbs-bsrnn-dnr-f32.gguf"
+      ],
+      "strip_prefix": "DBS-GGUF"
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "dbs_tiger_f32",
+    "tags": [
+      "Sep",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/dbs.md"
+    ]
+  }
+}
