@@ -2314,6 +2314,34 @@ void test_contract_errors() {
     catch (const std::invalid_argument &) { rejected = true; }
     require_eq(rejected, true, "duplicate rule names rejected");
 }
+class VocabularyPack final : public n::LanguagePack {
+protected:
+    std::string_view tag() const override { return "vocabulary-test"; }
+    n::NumberGrammar number_grammar() const override {
+        n::NumberGrammar grammar;
+        grammar.digits = {"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"};
+        grammar.cardinal = [](uint64_t value) { return n::EnglishNumberWords{}.integer(std::to_string(value)); };
+        grammar.negative = "minus";
+        grammar.decimal = "point";
+        return grammar;
+    }
+    n::AbbreviationVocabulary abbreviations() const override { return {{{"qty.", "quantity"}}}; }
+    std::map<std::string, n::UnitAffixes> units() const override { return {{"kg", {"", " kilos"}}}; }
+    std::optional<n::DateVocabulary> dates() const override {
+        n::DateVocabulary vocabulary;
+        vocabulary.months = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+        return vocabulary;
+    }
+};
+void test_language_pack_vocabulary() {
+    auto language = n::LanguagePack::build(std::make_unique<VocabularyPack>());
+    n::Frontend frontend(language);
+    require_eq(frontend.normalize("qty. 2kg"), std::string("quantity two kilos"), "pack assembles abbreviation and unit vocabulary");
+    require_eq(frontend.normalize("3 February 2026"), std::string("three February two thousand twenty six"), "pack assembles named dates");
+    require_eq(frontend.normalize("qty. 2kg"), std::string("quantity two kilos"), "pack reused after date request");
+    n::Frontend copy(std::move(language));
+    require_eq(copy.normalize("qty. 2kg"), std::string("quantity two kilos"), "copied language retains pack ownership");
+}
 void test_reuse_and_custom_language() {
     n::Frontend frontend(literal_language({n::literal_rule("custom", 0, "dog", "cat")}));
     require_eq(frontend.normalize("dog"), std::string("cat"), "custom language rule");
@@ -2327,7 +2355,7 @@ int main(int, char **) {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     try {
-        test_original_normalization_pairs(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
+        test_language_pack_vocabulary(); test_original_normalization_pairs(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "text_normalization_frontend_test passed\n";
         return 0;

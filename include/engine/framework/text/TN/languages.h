@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/framework/text/TN/rules.h"
+#include "engine/framework/text/TN/language_pack.h"
 #include "engine/framework/text/TN/number_words.h"
 #include "engine/framework/text/TN/rendering.h"
 
@@ -82,7 +82,6 @@ Language make_language(std::string_view tag);
 Language english(EnglishOptions options = {});
 Language japanese(JapaneseOptions options = {});
 enum class PinyinStyle { Preserve, CanonicalV };
-struct UnitAffixes { std::string prefix; std::string suffix; };
 struct ChineseOptions {
     NumericCompounds compounds = NumericCompounds::Preserve;
     PunctuationStyle punctuation = PunctuationStyle::Preserve;

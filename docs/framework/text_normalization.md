@@ -1,5 +1,70 @@
 # Text normalization frontend extension
 
+## Adding a language pack
+
+Derive from `LanguagePack` in `framework/text/TN/language_pack.h`. Implement
+`tag()` and `number_grammar()`, then supply the vocabulary categories the language
+supports. Public factories return `LanguagePack::build(std::make_unique<Pack>())`.
+The returned language owns the pack; its readers and tables are constructed once.
+
+| Hook | What the language supplies | What the base handles |
+| --- | --- | --- |
+| `number_grammar()` | Digit words, native cardinal/ordinal functions, sign and decimal words | Exact digit parsing, overflow policy, decimal precision and inflection dispatch |
+| `dates()` | Month names, date order, day/year reading and output patterns | Named-date rules, Unicode dictionary binding and date formatting |
+| `abbreviations()` | Written forms and spoken expansions | Boundaries, case matching and Unicode dictionary binding |
+| `units()` / `currencies()` | Symbol-to-spoken-prefix/suffix tables | Quantity rule assembly and amount formatting |
+| `times()` / `fractions()` | Unit words, patterns, fraction order and separators | Shared semantic formatting |
+| `numeric_syntax()` | Separators, written aliases and native syntax | Shared recognizers |
+| `numeric_classes()` | Optional explicit category selection | Otherwise infers numbers and categories supplied through vocabulary |
+| `add_rules()` | Additional native grammar that shared recognizers cannot express | Integration with the same phase and priority system |
+
+A category is optional. Omit its hook when unsupported. An explicitly empty
+`numeric_classes()` disables numeric recognition. Providing a verbalizer alone
+does not enable a new recognizer. Native grammar overrides such as `read_number()`
+are available when vocabulary is insufficient; common semantic dispatch remains
+in the base. Use `read_scalar()` for native numeral composition without surrounding
+text inference, and `format_output()` for final spacing without affecting nested
+numbers.
+
+For example, this pack supplies a small explicit integer grammar and an
+abbreviation table:
+
+```cpp
+class CountPack final : public LanguagePack {
+protected:
+    std::string_view tag() const override { return "count"; }
+    NumberGrammar number_grammar() const override {
+        NumberGrammar grammar;
+        grammar.digits = {"zero", "one", "two", "three", "four",
+                          "five", "six", "seven", "eight", "nine"};
+        grammar.cardinal = [](uint64_t value) -> std::string {
+            if (value == 0) return "none";
+            if (value == 1) return "single";
+            throw std::out_of_range("count grammar supports only zero and one");
+        };
+        grammar.negative = "minus";
+        grammar.decimal = "point";
+        return grammar;
+    }
+    AbbreviationVocabulary abbreviations() const override {
+        return {{{"qty.", "quantity"}}};
+    }
+    std::optional<std::vector<NumericClass>> numeric_classes() const override {
+        return std::vector<NumericClass>{NumericClass::Integer};
+    }
+};
+
+Frontend frontend(LanguagePack::build(std::make_unique<CountPack>()));
+// "qty. 1" -> "quantity single"
+```
+
+When a pack overrides `read_date()`, clear `DateVocabulary::patterns` to
+retain shared date recognition without compiling an unused generic renderer.
+
+Keep morphology algorithms private to the pack. Add input/output cases to the
+existing frontend test, retaining its original test pairs. Models select the
+language and options; they do not need to assemble these shared rules again.
+
 ## Purpose and boundary
 
 `engine::text::normalization` separates input preparation, recognition of typed

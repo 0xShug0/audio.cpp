@@ -608,6 +608,7 @@ add_library(engine_core OBJECT
     src/framework/text/TN/frontend.cpp
     src/framework/text/TN/rules.cpp
     src/framework/text/TN/lexicon.cpp
+    src/framework/text/TN/language_pack.cpp
     src/framework/text/TN/languages.cpp
     src/framework/text/TN/english.cpp
     src/framework/text/TN/number_words.cpp
