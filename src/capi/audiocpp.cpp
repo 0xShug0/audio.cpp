@@ -157,6 +157,18 @@ void load_library_backends() {
 }
 #endif
 
+/* Attribute a failure: a run stopped by request reports AUDIOCPP_ERR_CANCELLED
+ * with the stage behind a "cancelled: " prefix. The flag is consumed here. */
+audiocpp_status classify_failure(const std::string & what, audiocpp_status runtime_status) noexcept {
+    if (engine::core::cancel_requested()) {
+        engine::core::clear_cancel();
+        g_last_error = "cancelled: " + what;
+        return AUDIOCPP_ERR_CANCELLED;
+    }
+    g_last_error = what;
+    return runtime_status;
+}
+
 /* Every entry point funnels through here: the framework throws, the ABI
  * returns codes. `runtime_status` lets a caller classify its own failures
  * (a load failure is not a generic runtime failure) without parsing the
@@ -177,11 +189,9 @@ audiocpp_status guard(Fn && fn, audiocpp_status runtime_status = AUDIOCPP_ERR_RU
         g_last_error = e.what();
         return AUDIOCPP_ERR_INVALID_ARGUMENT;
     } catch (const std::exception & e) {
-        g_last_error = e.what();
-        return runtime_status;
+        return classify_failure(e.what(), runtime_status);
     } catch (...) {
-        g_last_error = "unknown error";
-        return runtime_status;
+        return classify_failure("unknown error", runtime_status);
     }
 }
 
@@ -447,6 +457,7 @@ const char * audiocpp_status_string(audiocpp_status status) {
         case AUDIOCPP_ERR_OUT_OF_MEMORY: return "out of memory";
         case AUDIOCPP_ERR_OUT_OF_RANGE: return "index out of range";
         case AUDIOCPP_ERR_NOT_AVAILABLE: return "not available";
+        case AUDIOCPP_ERR_CANCELLED: return "cancelled";
     }
     return "unknown status";
 }
@@ -793,6 +804,8 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
     if (session->mode != rt::RunMode::Offline) {
         return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session was created in streaming mode");
     }
+    /* A new run starts with no pending cancel. */
+    engine::core::clear_cancel();
     return guard([&] {
         RequestSeedScope seed(*session, request);
         const rt::TaskRequest empty;
@@ -943,6 +956,15 @@ audiocpp_status audiocpp_session_run_batch_callback(audiocpp_session * session,
         }
         return AUDIOCPP_OK;
     });
+}
+
+/* ------------------------------------------------------------------ */
+/* Cancellation                                                        */
+/* ------------------------------------------------------------------ */
+
+audiocpp_status audiocpp_cancel(void) {
+    engine::core::request_cancel();
+    return AUDIOCPP_OK;
 }
 
 /* ------------------------------------------------------------------ */

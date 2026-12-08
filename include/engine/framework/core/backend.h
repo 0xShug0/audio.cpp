@@ -118,6 +118,15 @@ BackendType backend_type(ggml_backend_t backend);
 // Whether `buffer` lives on a device owned by the HIP (ROCm) registry.
 bool is_hip_buffer(ggml_backend_buffer_t buffer);
 bool is_host_backend(ggml_backend_t backend);
+
+// Cooperative cancellation: one process-wide flag set by the C API's
+// audiocpp_cancel and read by the abort hook in backend.cpp. cancel_requested is
+// what the C API checks to report AUDIOCPP_ERR_CANCELLED; clear_cancel consumes
+// the flag after a cancelled run reports itself, and at the start of every
+// session run.
+void request_cancel();
+bool cancel_requested();
+void clear_cancel();
 bool uses_host_graph_plan(BackendType type);
 bool uses_host_graph_plan(ggml_backend_t backend);
 bool requested_backend_uses_host_graph_plan(const BackendConfig & config);

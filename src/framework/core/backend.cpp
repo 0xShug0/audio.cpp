@@ -4,6 +4,8 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/text.h"
 
+#include "ggml-cpu.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -227,6 +229,25 @@ struct AbortCallbackScope {
     AbortCallbackScope(const AbortCallbackScope &) = delete;
     AbortCallbackScope & operator=(const AbortCallbackScope &) = delete;
 };
+
+namespace {
+
+// Returning true makes the compute return GGML_STATUS_ABORTED. ggml consults the
+// hook per node in ggml_graph_compute_thread on CPU.
+bool cancel_abort_callback(void *) {
+    return cancel_requested();
+}
+
+void install_cancel_abort_hook(ggml_backend_t backend) {
+    if (backend == nullptr) return;
+    // is_host_backend is the engine's predicate for a backend on a CPU device.
+    if (is_host_backend(backend)) {
+        ggml_backend_cpu_set_abort_callback(backend, cancel_abort_callback, nullptr);
+    }
+    // CUDA, HIP, Vulkan, WebGPU, SYCL: ggml has no cooperative hook for these at all.
+}
+
+} // namespace
 
 std::string describe_available_devices() {
     std::string description;
@@ -560,7 +581,7 @@ void print_backend_devices_json(std::ostream & out, const std::vector<BackendDev
     out << text;
 }
 
-ggml_backend_t init_backend(const BackendConfig & config) {
+static ggml_backend_t create_backend(const BackendConfig & config) {
     ensure_backends_loaded();
     switch (config.type) {
         case BackendType::Cpu: {
@@ -598,6 +619,12 @@ ggml_backend_t init_backend(const BackendConfig & config) {
         default:
             throw std::runtime_error("Unsupported backend type");
     }
+}
+
+ggml_backend_t init_backend(const BackendConfig & config) {
+    ggml_backend_t backend = create_backend(config);
+    install_cancel_abort_hook(backend);
+    return backend;
 }
 
 void set_backend_threads(ggml_backend_t backend, int threads) {
@@ -929,6 +956,9 @@ ggml_status compute_backend_graph(
     if (backend == nullptr || graph == nullptr) {
         return GGML_STATUS_FAILED;
     }
+    if (cancel_requested()) {
+        return GGML_STATUS_ABORTED;
+    }
 #ifndef NDEBUG
     if (plan == nullptr && backend_graph_validation_enabled()) {
         validate_backend_graph_supported(backend, graph, label);
@@ -965,6 +995,9 @@ ggml_status compute_graph(
     HostGraphPlan & plan,
     const char * label) {
     if (plan.active()) {
+        if (cancel_requested()) {
+            return GGML_STATUS_ABORTED;
+        }
         return ggml_backend_graph_plan_compute(plan.backend, plan.plan);
     }
     return compute_backend_graph(execution_context.backend(), graph, nullptr, label);

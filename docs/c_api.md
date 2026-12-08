@@ -134,6 +134,11 @@ if ((audiocpp_abi_version() & 0xffff) < 0x0600) {
 if ((audiocpp_abi_version() & 0xffff) < 0x0700) {
     /* audiocpp_session_supports_batch / run_batch / run_batch_callback are not available */
 }
+
+/* audiocpp_cancel arrived in 0.7. */
+if ((audiocpp_abi_version() & 0xffff) < 0x0700) {
+    /* no cancellation: the run in flight cannot be asked to stop */
+}
 ```
 
 A C caller can also just resolve the symbol and test for NULL, which is exact
@@ -336,6 +341,30 @@ names, so it is read through the result accessors: `partial_text` appears as
 the result's text, and any voice-activity event carrying a segment appears as a
 speech segment. `audiocpp_stream_next_event()` sets `*out_event` to NULL when
 the queue is empty — that is `AUDIOCPP_OK`, not an error.
+
+## Cancellation
+
+`audiocpp_cancel()` asks the run in flight to stop. The flag is process-wide:
+it touches no live handle, and it is safe to call from a UI thread while
+another thread is inside a run. It is idempotent, and a cancel before any run
+stops nothing: `audiocpp_session_run()` starts with no pending request.
+Several runs can be in flight at once; a cancel stops all of them, and only
+the first failure attributed to it reports `cancelled`.
+
+The cancelled run returns `AUDIOCPP_ERR_CANCELLED` (appended to the status
+enum in 0.7, never reordered), and `audiocpp_last_error()` names the stage that
+stopped. The flag is consumed when a failure is attributed to it: a failure
+while a cancel is pending reports `cancelled` whatever the underlying error
+was.
+
+How fast a cancel answers depends on the backend and the model's shape. On CPU
+the compute graph stops inside a node. Off CPU a cancel lands between graphs
+(one window on a windowed path), and a run that is a single graph has no next
+graph to refuse and cannot be stopped at all. What survives a cancel is a
+discarded session and kept weights.
+
+Resolving `audiocpp_cancel` and testing for NULL is exact; the version check
+above is for callers that cannot resolve symbols.
 
 ## Symbol surface
 

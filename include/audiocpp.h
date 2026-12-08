@@ -76,7 +76,8 @@ typedef enum audiocpp_status {
     AUDIOCPP_ERR_RUNTIME = 4,
     AUDIOCPP_ERR_OUT_OF_MEMORY = 5,
     AUDIOCPP_ERR_OUT_OF_RANGE = 6,
-    AUDIOCPP_ERR_NOT_AVAILABLE = 7
+    AUDIOCPP_ERR_NOT_AVAILABLE = 7,
+    AUDIOCPP_ERR_CANCELLED = 8
 } audiocpp_status;
 
 /* Detail for the most recent failure on this thread. Read it immediately after
@@ -357,6 +358,33 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run_batch_callback(
     size_t count,
     audiocpp_batch_result_callback callback,
     void * user_data);
+
+/* ------------------------------------------------------------------ */
+/* Cancellation                                                        */
+/* ------------------------------------------------------------------ */
+
+/* Ask the run in flight to stop. It sets one flag and reads no session state, so
+ * any thread can call it while a run is in flight. Calling it twice is the same
+ * as calling it once. The run comes back AUDIOCPP_ERR_CANCELLED, with
+ * audiocpp_last_error() naming the stage that stopped.
+ *
+ * Two mechanisms read the flag: the engine's shared compute path declines the next
+ * ggml graph dispatch, and ggml's CPU node hook stops the graph already running. A
+ * stop therefore lands between graphs on every backend and inside a graph on CPU;
+ * CUDA, HIP, Vulkan, WebGPU and SYCL have no in-graph hook, so there a cancel waits
+ * for the next dispatch. A run that is a single graph has no next graph to refuse
+ * and cannot be stopped.
+ *
+ * Process-wide, not per-session. Several runs can be in flight at once; a
+ * cancel stops all of them, and only the first failure attributed to it
+ * reports AUDIOCPP_ERR_CANCELLED. audiocpp_session_run() starts with no pending
+ * request, so a cancel before the run stops nothing; the flag is cleared when a
+ * cancelled run reports itself, and reading it never clears it. After a stop,
+ * discard the session and keep the model. An interrupted graph may have left
+ * the session's buffers partially written; a new session on the kept model
+ * starts with clean buffers and runs correctly. The per-backend shapes and the
+ * measured latencies are in docs/c_api.md's Cancellation section. */
+AUDIOCPP_API audiocpp_status audiocpp_cancel(void);
 
 /* ------------------------------------------------------------------ */
 /* Request                                                             */

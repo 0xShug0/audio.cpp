@@ -33,11 +33,8 @@ public:
         engine::core::ExecutionContext & execution,
         ggml_cgraph * graph)
         : execution_(execution) {
-        auto * cpu_device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (cpu_device == nullptr) {
-            throw std::runtime_error("LiveAvatar denoiser weight streaming requires the CPU backend");
-        }
-        cpu_backend_ = ggml_backend_dev_init(cpu_device, nullptr);
+        cpu_backend_ = engine::core::init_backend(engine::core::BackendConfig{
+            engine::core::BackendType::Cpu, 0, std::max(1, execution_.config().threads)});
         if (cpu_backend_ == nullptr) {
             throw std::runtime_error("LiveAvatar denoiser weight streaming could not initialize the CPU backend");
         }
