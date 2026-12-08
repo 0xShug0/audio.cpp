@@ -5520,6 +5520,11 @@ void ggml_backend_cuda_trim_pools(ggml_backend_t backend) {
         return;
     }
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    // Device-wide sync and pool frees are illegal while any stream on the device is
+    // capturing a graph and would invalidate another thread's capture. Wait for in-flight
+    // captures to finish and hold the lock so no new capture begins until trimming is done.
+    std::unique_lock<std::mutex> lock(ggml_cuda_lock);
+    ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
     CUDA_CHECK(cudaDeviceSynchronize());
     for (int device = 0; device < GGML_CUDA_MAX_DEVICES; ++device) {
         for (int stream = 0; stream < GGML_CUDA_MAX_STREAMS; ++stream) {
