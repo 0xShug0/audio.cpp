@@ -311,7 +311,7 @@ Rule regex_rule(std::string name, int priority, std::string pattern, RegexParser
     return {std::move(name), priority, [expression, parse = std::move(parse)](const Context & context) -> std::optional<Match> {
         std::cmatch match;
         auto flags = std::regex_constants::match_continuous;
-        if (context.offset != 0) flags |= std::regex_constants::match_prev_avail;
+        if (context.offset != 0) flags |= std::regex_constants::match_prev_avail | std::regex_constants::match_not_bol;
         if (!std::regex_search(context.text.data() + context.offset, context.text.data() + context.text.size(), match,
                               *expression, flags)) return std::nullopt;
         auto value = parse(match, context);
