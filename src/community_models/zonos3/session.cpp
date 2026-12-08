@@ -335,13 +335,6 @@ runtime::TaskResult Zonos3Session::synthesize(const runtime::TaskRequest & reque
     if (!effective.text_input || effective.text_input->text.empty()) {
         throw runtime::InvalidRequestError("zonos3 requires input text");
     }
-    if (normalize && !zonos3_textnorm_linked()) {
-        static const bool warned = [] {
-            std::cerr << "zonos3: text normalization not built (AUDIOCPP_ZONOS3_TEXTNORM=OFF); line breaks collapsed only\n";
-            return true;
-        }();
-        (void) warned;
-    }
     auto normalized = effective;
     normalized.text_input->text = zonos3_normalize_text(effective.text_input->text, language, normalize);
     const auto mode = engine::text::parse_text_chunk_mode_override(options).value_or(engine::text::TextChunkMode::Default);
