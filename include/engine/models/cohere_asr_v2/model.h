@@ -1,0 +1,79 @@
+#pragma once
+
+#include "engine/framework/assets/resource_bundle.h"
+#include "engine/framework/audio/nemo_mel_frontend.h"
+#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/modules/conformer_modules.h"
+#include "engine/framework/modules/feed_forward_modules.h"
+#include "engine/framework/runtime/cache_slots.h"
+#include "engine/framework/runtime/model.h"
+#include "engine/framework/tokenizers/hf_tokenizer_json.h"
+
+namespace engine::models::cohere_asr_v2 {
+
+struct Config {
+    int64_t encoder_width = 0, encoder_layers = 0, encoder_heads = 0, encoder_ffn = 0;
+    int64_t decoder_width = 0, decoder_layers = 0, decoder_heads = 0, decoder_kv_heads = 0, decoder_ffn = 0;
+    int64_t head_dim = 0, vocab_size = 0, conv_kernel = 0, context_length = 0;
+    float eps = 0, encoder_theta = 0, decoder_theta = 0;
+    int32_t eos = 0;
+};
+
+struct Assets {
+    assets::ResourceBundle resources;
+    std::shared_ptr<const assets::TensorSource> source;
+    Config config;
+    std::shared_ptr<tokenizers::HuggingFaceTokenizerJson> tokenizer;
+    std::shared_ptr<const audio::NemoMelFrontend> frontend;
+    std::vector<int32_t> prompt(const std::string & language, const std::string & transcript_mode) const;
+};
+
+struct AttentionWeights {
+    modules::LinearWeights q, k, v, out;
+    modules::NormWeights q_norm, k_norm;
+};
+struct EncoderLayer {
+    modules::NormWeights ffn1_norm, attention_norm, conv_norm, ffn2_norm;
+    modules::GatedFeedForwardWeights ffn1, ffn2;
+    AttentionWeights attention;
+    modules::ConformerConvModuleWeights conv;
+};
+struct DecoderLayer {
+    modules::NormWeights self_norm, cross_norm, ffn_norm;
+    AttentionWeights self, cross;
+    modules::GatedFeedForwardWeights ffn;
+};
+struct Weights {
+    std::unique_ptr<core::BackendWeightStore> store;
+    modules::DepthwiseConvSubsamplingWeights subsampling;
+    std::vector<EncoderLayer> encoder;
+    std::vector<DecoderLayer> decoder;
+    modules::NormWeights encoder_norm, decoder_norm;
+    modules::LinearWeights bridge;
+    core::TensorValue embedding;
+};
+
+std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path);
+std::unique_ptr<Weights> load_weights(const Assets & assets, core::ExecutionContext & execution);
+
+class Pipeline {
+public:
+    Pipeline(const Assets & assets, const Weights & weights, core::ExecutionContext & execution);
+    ~Pipeline();
+    std::vector<int32_t> transcribe(const std::vector<float> & samples,
+        const std::vector<int32_t> & prompt, int64_t max_tokens);
+    // Scores an explicit decoder sequence in one graph, without autoregressive sampling.
+    std::vector<float> evaluate(const std::vector<float> & samples, const std::vector<int32_t> & decoder_tokens);
+private:
+    struct Graphs;
+    Graphs & encode(const std::vector<float> & samples, int64_t decoder_steps);
+    const Assets & assets_;
+    const Weights & weights_;
+    core::ExecutionContext & execution_;
+    runtime::CacheSlots<std::pair<int64_t, int64_t>, std::unique_ptr<Graphs>> graphs_;
+};
+
+std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr_v2_loader();
+
+}  // namespace engine::models::cohere_asr_v2
