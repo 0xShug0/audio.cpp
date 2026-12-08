@@ -629,9 +629,10 @@ int main(int argc, char ** argv) {
                  "Content-Length: 4\r\nContent-Length: 10\r\n\r\nabcd");
         const std::string reply = read_reply(handle);
         close_socket(handle);
-        require(contains(reply, "500 Internal Server Error") &&
+        require(contains(reply, "400 Bad Request") &&
+                contains(reply, "invalid_request_error") &&
                 contains(reply, "conflicting Content-Length headers"),
-                "conflicting Content-Length headers must be rejected: " + reply);
+                "conflicting Content-Length headers must return 400 Bad Request: " + reply);
     }
     {
         const socket_t handle = connect_to_server();
