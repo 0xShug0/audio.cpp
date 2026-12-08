@@ -4,6 +4,7 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 
 | Model | Family | Task(s) | Quick Start |
 |---|---|---|---|
+| Audio8 TTS Realistic / Preview 0.6B | `audio8_tts` | `tts`, `clon` | [Audio8 TTS](models/audio8_tts.md) |
 | AuK (experimental) | `auk` | `tts`, `clon`, `gen` editing | [AuK](models/auk.md) |
 | BreezeTTS 2 | `breeze_tts` | `tts`, `clon` | [BreezeTTS 2](models/breeze_tts.md) |
 | Chatterbox | `chatterbox` | `tts`, `clon`, `vc` | [Chatterbox](#chatterbox) |
@@ -33,15 +34,18 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | LFM2.5-Audio | `lfm2_audio` | `asr`, `tts`, `s2s` | [LFM2.5-Audio](models/lfm2_audio.md) |
 | LFM3-Audio | `lfm3_audio` | `asr`, `tts`, `s2s` | [LFM3-Audio](models/lfm3_audio.md) |
 | Libra-TTS | `libra_tts` | `tts` | [Libra-TTS](community_models/libra_tts.md) |
+| M5-TTS 50M VoiceClone / CustomVoice | `m5_tts` | `tts`, `clon` | [M5-TTS](models/m5_tts.md) |
 | MagpieTTS | `magpie_tts` | `tts` | [MagpieTTS](#magpietts), [full guide](models/magpie_tts.md) |
 | Maya1 | `maya1` | `tts`, `vdes` | [Maya1](models/maya1.md) |
 | MiniMax-H3 | `minimax_h3` | `gen` dialogue audio | [MiniMax-H3](models/minimax_h3.md) |
 | Ming 3.0 Audio Tiny | `ming3_audio` | `tts`, `clon`, `s2s` | [Ming Audio](models/ming3_audio.md) |
 | Ming 3.0 TTS 0.5B | `ming3_tts` | `tts`, `clon`, `vdes` | [Ming TTS](models/ming3_tts.md) |
 | MioTTS | `miotts` | `tts`, `clon` | [MioTTS](models/miotts.md) |
+| MiraTTS | `mira_tts` | `tts`, `clon` | [MiraTTS](models/mira_tts.md) |
 | MOSS-TTS-Local | `moss_tts_local` | `tts`, `clon` | [MOSS-TTS-Local](#moss-tts-local) |
 | MOSS-TTS-Nano | `moss_tts_nano` | `tts`, `clon` | [MOSS-TTS-Nano](#moss-tts-nano) |
 | MOSS-TTS-v1.5 | `moss_tts_v15` | `tts`, `clon` | [MOSS-TTS-v1.5](models/moss_tts_v15.md) |
+| MOSS-TTSD | `moss_ttsd` | `tts`, `clon` | [MOSS-TTSD](models/moss_ttsd.md) |
 | MOSS-VoiceGenerator | `moss_voicegen` | `vdes` | [MOSS-VoiceGenerator](models/moss_voicegen.md) |
 | NeuTTS | `neutts` | `tts` | [NeuTTS](#neutts) |
 | OmniVoice | `omnivoice` | `tts`, `clon`, `vdes` | [OmniVoice](#omnivoice), [full guide](models/omnivoice.md) |
@@ -53,8 +57,11 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | Qwen3 TTS | `qwen3_tts` | `tts`, `clon`, `vdes` | [Qwen3 TTS](#qwen3-tts) |
 | Reverb-TTS | `reverb` | `tts`, `clon` | [Reverb-TTS](models/reverb.md) |
 | sanoTTS voice family | `sanotts` | `tts` | [sanoTTS](#sanotts) |
+| Soprano 1.1 80M | `soprano_tts` | `tts` | [Soprano](models/soprano_tts.md) |
+| Sopro TTS | `sopro_tts` | `tts`, `clon` | [Sopro TTS](models/sopro_tts.md) |
 | Supertonic | `supertonic` | `tts` | [Supertonic](#supertonic) |
 | tiny-voca | `tiny_voca` | `tts` | [tiny-voca](models/tiny_voca.md) |
+| VeVo2 | `vevo2` | `tts`, `svc`, `vc`, editing | [VeVo2](models/vevo2.md) |
 | VibeVoice | `vibevoice` | `tts` | [VibeVoice](#vibevoice) |
 | VieNeu-TTS v3 Turbo | `vieneu_v3_turbo` (alias `vietneu_tts`) | `tts`, `clon` | [VieNeu-TTS v3 Turbo](models/vieneu_v3_turbo.md) |
 | VoxCPM1 | `voxcpm1` | `tts`, `clon` | [VoxCPM1](#voxcpm1) |
@@ -62,6 +69,7 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | VoxMel | `voxmel_tts` | `tts`, `clon` | [VoxMel](models/voxmel_tts.md) |
 | Voxtral 4B TTS | `voxtral_tts` | `tts` | [Voxtral TTS](models/voxtral_tts.md) |
 | XTTS v2 | `xtts_v2` | `tts` | [XTTS v2](community_models/xtts_v2.md) |
+| ZipVoice-Distill | `zipvoice` | `tts`, `clon` | [ZipVoice](models/zipvoice.md) |
 | ZONOS2 | `zonos2` | `tts`, `clon` | [ZONOS2](models/zonos2.md) |
 | ZONOS3-Mini | `zonos3` | `tts`, `clon` | [ZONOS3-Mini](models/zonos3.md) |
 

@@ -117,9 +117,3 @@ python tools/gguf/m5_tts_convert.py \
 For CustomVoice, use its checkpoint directory and `--variant custom_voice`.
 `--type q8_0` creates a Q8 LM package. The converter always retains the codec and RoPE factors in F32.
 No Python environment is required for native inference after conversion.
-
-## Validation
-
-See the [validation report](../../ideas/m5_tts_validation.md) for ONNX comparisons,
-teacher-forced AR checks, streaming latency and known GPU reference-encoder
-differences.

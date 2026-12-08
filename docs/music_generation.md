@@ -3,17 +3,23 @@
 | Model | Family | Main Route(s) | Quick Start |
 |---|---|---|---|
 | ACE-Step | `ace_step` | text-to-music, edit, cover, repaint | [ACE-Step](#ace-step) |
+| ControlFoley | `controlfoley` | video/audio/text-conditioned Foley and sound effects | [ControlFoley](models/controlfoley.md) |
 | DITTO | `ditto` | speech-driven portrait animation | [DITTO](models/ditto.md) |
 | Foundation-1 (experimental) | `foundation_1` | text-to-music and instrument samples | [Foundation-1](models/foundation_1.md) |
 | HeartMuLa | `heartmula` | lyrics/tags to music | [HeartMuLa](#heartmula) |
+| LatentSync 1.6 | `latentsync` | audio-driven video lip sync | [LatentSync](models/latentsync.md) |
+| LiveAvatar | `liveavatar` | audio-driven avatar video | [LiveAvatar](models/liveavatar.md) |
 | Magenta RealTime 2 | `magenta_realtime_2` | text/audio style and note-conditioned music | [Magenta RealTime 2](models/magenta_realtime_2.md) |
 | MiDashengLM-Gen | `midashenglm_gen` | speech, music, SFX, ambience prompt generation | [MiDashengLM-Gen](#midashenglm-gen) |
 | MiniMax-H3 | `minimax_h3` | text-to-audio, dialogue, video | [MiniMax-H3](#minimax-h3) |
 | MiniMax Music 3 | `minimax_music3` | text-to-music, lyrics conditioning | [MiniMax Music 3](#minimax-music-3) |
 | MOSS-SoundEffect v2 | `moss_soundeffect` | English/Chinese text to sound effects | [MOSS-SoundEffect v2](models/moss_soundeffect.md) |
 | MuLaCover | `mulacover` | reference audio or melody/chord MIDI to a cover song | [MuLaCover](models/mulacover.md) |
+| SoulX-FlashHead Lite | `soulx_flashhead` | speech-driven portrait video | [SoulX-FlashHead](models/soulx_flashhead.md) |
+| SoulX-Singer | `soulx_singer` | singing synthesis and singing voice conversion | [SoulX-Singer](models/soulx_singer.md) |
 | Stable Audio | `stable_audio` | music, SFX, init-audio, inpaint | [Stable Audio](#stable-audio) |
 | TalkingHead | `talkinghead` | speech-driven portrait animation | [TalkingHead](models/talkinghead.md) |
+| VeVo2 | `vevo2` | singing, speech and audio editing | [VeVo2](models/vevo2.md) |
 | YuE2 | `yue2` | lyrics/style to music, optional ABC score conditioning | [YuE2](models/yue2.md) |
 | YingMusic-Singer-Plus | `yingmusic_singer_plus` | melody audio and new lyrics with a reference singing voice | [YingMusic-Singer-Plus](models/yingmusic_singer_plus.md) |
 

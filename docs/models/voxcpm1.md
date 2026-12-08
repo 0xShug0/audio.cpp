@@ -169,6 +169,5 @@ the same `voxcpm1.` prefix. Weight-context controls are separate and unchanged.
 
 - **Upstream model**: [OpenBMB/VoxCPM](https://github.com/OpenBMB/VoxCPM)
 - **Reference port**: [VoxCPM.cpp](https://github.com/bluryar/VoxCPM.cpp)
-- **audio.cpp porting doc**: [VOXCPM1_Porting.md](../VOXCPM1_Porting.md)
 - **Model spec**: [model_specs/voxcpm1.json](../../model_specs/voxcpm1.json)
 - **Main docs**: [docs/tts.md#voxcpm1](../../docs/tts.md#voxcpm1)

@@ -4,6 +4,7 @@ For Qwen3-ASR adapter loading and merged GGUF export, see the [LoRA guide](lora.
 
 | Model | Family | Mode(s) | Quick Start |
 |---|---|---|---|
+| Audio8-ASR-0.1B | `audio8_asr` | offline | [Audio8 ASR](models/audio8_asr.md) |
 | Audio Flamingo 3 / Next / Music Flamingo / SpotSound | `audio_flamingo` | offline | [Audio Flamingo](models/audio_flamingo.md) |
 | Canary 180M Flash | `canary_asr` | offline | [Canary 180M Flash](models/canary_asr.md) |
 | Citrinet ASR | `citrinet_asr` | offline | [Citrinet ASR](#citrinet-asr) |
@@ -14,28 +15,35 @@ For Qwen3-ASR adapter loading and merged GGUF export, see the [LoRA guide](lora.
 | Whisper large-v3-turbo, TheWhisper large-v3-turbo | `crisperwhisper` | offline, streaming | [Plain Whisper checkpoints](models/crisperwhisper.md#plain-whisper-checkpoints) |
 | Edda v0.2 Large (experimental) | `edda_asr` | offline, streaming | [Edda ASR](models/edda_asr.md) |
 | Fluid Speech Pro | `fluid_speech` | offline, streaming | [Fluid Speech Pro](models/fluid_speech.md) |
+| FireRedAudio | `firered_audio` | offline | [FireRedAudio](models/firered_audio.md) |
 | Fun-ASR-Nano | `fun_asr_nano` | offline | [Fun-ASR-Nano](#fun-asr-nano) |
 | GigaAM v3 / v4 / Multilingual / Multilingual-v2 | `gigaam_asr` | offline; streaming for v4 / Multilingual-v2 | [GigaAM ASR](models/gigaam_asr.md) |
-| Granite Speech 5.0 TurboCTC | `granite5asr` | offline | [Granite Speech 5.0 TurboCTC](models/granite5asr.md) |
+| Granite Speech 5.0 TurboCTC | `granite5asr` | offline, streaming | [Granite Speech 5.0 TurboCTC](models/granite5asr.md) |
 | Granite Speech 5.0 2B | `granite_speech5` | offline | [Granite Speech 5.0 2B](models/granite_speech5.md) |
 | Haas Japanese ASR | `haas_asr` | offline, streaming | [Haas-ja-v1.0](models/haas.md) |
 | Higgs Audio STT | `higgs_audio_stt` | offline, streaming | [Higgs Audio STT](models/higgs_audio_stt.md) |
 | Hviske ASR | `hviske_asr` | offline | [Hviske ASR](#hviske-asr) |
 | Hviske v6 | `hviske_asr_v6` | offline | [Hviske v6](models/hviske_asr_v6.md) |
+| Index-Echo-S2TT 2B / 9B | `index_echo` | offline | [Index-Echo](models/index_echo.md) |
 | Kroko Community ASR | `kroko_asr` | offline, streaming | [Kroko Community ASR](#kroko-community-asr) |
 | LFM2.5-Audio | `lfm2_audio` | offline | [LFM2.5-Audio](models/lfm2_audio.md) |
 | LFM3-Audio | `lfm3_audio` | offline | [LFM3-Audio](models/lfm3_audio.md) |
 | Ming 3.0 Audio Tiny | `ming3_audio` | offline | [Ming Audio](models/ming3_audio.md) |
 | Moonshine Streaming ASR | `moonshine_asr` | offline, streaming | [Moonshine Streaming ASR](models/moonshine_asr.md) |
 | MOSS-Transcribe-Diarize | `moss_transcribe_diarize` | offline, text-output streaming | [MOSS-Transcribe-Diarize](models/moss_transcribe_diarize.md) |
+| NeMo Conformer-CTC Small English | `nemo_conformer_ctc` | offline | [NeMo Conformer-CTC](models/nemo_conformer_ctc.md) |
 | Nemotron ASR | `nemotron_asr` | offline, streaming | [Nemotron ASR](#nemotron-asr) |
+| Nemotron 3.5 Transcribe 30B-A4B | `nemotron_transcribe` | offline | [Nemotron Transcribe](models/nemotron_transcribe.md) |
 | Niagara ASR | `niagara_asr` | offline | [Niagara ASR](#niagara-asr) |
+| OWSM v4 Base / Small / Medium | `owsm` | offline, streaming text output | [OWSM](models/owsm.md) |
+| OWSM-CTC v4 1B | `owsm_ctc` | offline, streaming text output | [OWSM-CTC](models/owsm_ctc.md) |
 | Parakeet-TDT | `parakeet_tdt` | offline, streaming | [Parakeet-TDT](#parakeet-tdt) |
 | Phonon-2 ASR | `phonon2_asr` | offline, streaming | [Phonon-2](models/phonon2_asr.md) |
 | Underdog Bark 3 | `underdog_bark3` | offline, streaming | [Underdog Bark 3](models/underdog_bark3.md) |
 | Qwen3 ASR | `qwen3_asr` | offline, streaming | [Qwen3 ASR](#qwen3-asr) |
 | SAMSONE | `samsone` | offline | [SAMSONE](models/samsone.md) |
 | SenseVoice-Small | `sense_asr` | offline, streaming | [SenseVoice-Small](#sensevoice-small) |
+| VibeASR | `vibeasr` | offline | [VibeASR](models/vibeasr.md) |
 | VibeVoice ASR | `vibevoice_asr` | offline | [VibeVoice ASR](models/vibevoice_asr.md#vibevoice-asr) |
 | VibeVoice ASR Streaming 7B/1.5B | `vibevoice_asr_streaming` | offline, streaming | [VibeVoice ASR Streaming](models/vibevoice_asr.md#vibevoice-asr-streaming-7b) |
 | Voxtral Realtime | `voxtral_realtime` | offline, streaming | [Voxtral Realtime](models/voxtral_realtime.md) |

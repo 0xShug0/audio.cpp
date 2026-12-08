@@ -10,10 +10,11 @@ audiocpp_cli --task <task> --family vevo2 --model models/Vevo2 --backend cuda --
 
 ## Install
 
-Two packages produce a runnable VeVo2, and either directory can be passed as `--model`:
+Three packages produce a runnable VeVo2; each installs a self-contained model directory that can be passed as `--model`:
 
 ```bash
 python3 tools/model_manager_v2.py install vevo2_q8_0   # models/Vevo2-GGUF, Q8_0, ~3.2 GB
+python3 tools/model_manager_v2.py install vevo2_f16    # models/Vevo2-GGUF, F16
 python3 tools/model_manager_v2.py install vevo2_orig   # models/Vevo2-GGUF, original dtype
 ```
 

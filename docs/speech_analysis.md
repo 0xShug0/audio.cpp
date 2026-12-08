@@ -5,6 +5,7 @@
 | AST AudioSet | `ast_audioset` | `cls` | [Model guide](models/ast_audioset.md) |
 | CED Audio Tagging | `ced` | `cls` | [Model guide](models/ced.md) |
 | Cohere Transcribe 2.0 / Nano | `cohere_asr2` | `align` | [Model guide](models/cohere_asr2.md) |
+| CrisperWhisper | `crisperwhisper` | `align` | [CrisperWhisper alignment](models/crisperwhisper.md) |
 | d1-Omni-2B | `lfm_d1_omni` | `cls` | [Model guide](models/lfm_d1_omni.md) |
 | Earshot 2 VAD | `earshot2_vad` | `vad` | [Model guide](models/earshot2_vad.md) |
 | Earshot VAD | `earshot_vad` | `vad` | [Model guide](models/earshot_vad.md) |
@@ -19,6 +20,7 @@
 | Qwen3 Forced Aligner | `qwen3_forced_aligner` | `align` | [Qwen3 Forced Aligner](models/qwen3_forced_aligner.md) |
 | sherpa-onnx Zipformer KWS | `sherpa_kws` | `wake` | [Model guide](models/sherpa_kws.md) |
 | Silero VAD | `silero_vad` | `vad` | [Silero VAD](#silero-vad) |
+| Smart Turn v3.2 | `smart_turn` | `turn` | [Smart Turn](models/smart_turn.md) |
 | Sortformer Diarization | `sortformer_diar` | `diar` | [Sortformer Diarization](#sortformer-diarization) |
 | Sortformer Diarization v2.1 | `sortformer_diar_v2` | `diar` | [Sortformer Diarization v2.1](#sortformer-diarization-v21) |
 

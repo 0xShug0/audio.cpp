@@ -17,8 +17,8 @@ license. See the checkpoint's license before using or redistributing them.
 | Long-form audio | Continuation windows up to 30 seconds; each starts where the previous one's last kept word ends |
 | Languages | Explicit Whisper language codes; English by default |
 
-The BF16 and Q8_0 GGUF packages contain the tokenizer and configuration. Use
-`crisperwhisper-2-large-q8_0.gguf` for the smaller package; no external tokenizer
+The BF16, Q8_0 and Q4_K GGUF packages contain the tokenizer and configuration. Use
+`crisperwhisper-2-large-q8_0.gguf` or `crisperwhisper-2-large-q4_k.gguf` for smaller packages; no external tokenizer
 files are required.
 
 ## Plain Whisper checkpoints
