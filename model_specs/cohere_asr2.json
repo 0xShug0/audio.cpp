@@ -6,7 +6,8 @@
   "category": "asr",
   "status": "supported",
   "tasks": [
-    "asr"
+    "asr",
+    "align"
   ],
   "modes": [
     "offline"
@@ -27,7 +28,14 @@
     "vi",
     "ko"
   ],
-  "capabilities": {},
+  "capabilities": {
+    "asr": [
+      "word_timestamps"
+    ],
+    "align": [
+      "word_timestamps"
+    ]
+  },
   "dependencies": [],
   "options": {
     "request": [
@@ -79,6 +87,13 @@
         "min": 0.04,
         "max": 35,
         "default": 35
+      },
+      {
+        "name": "return_timestamps",
+        "type": "bool",
+        "description": "Return word timestamps refined to 10 ms by the checkpoint boundary head.",
+        "required": false,
+        "default": false
       }
     ],
     "session": [],
@@ -165,7 +180,10 @@
       },
       "files": {
         "config": "model:config.json",
-        "tokenizer": "model:tokenizer.json"
+        "tokenizer": "model:tokenizer.json",
+        "alignment_tokenizer": "model:alignment_tokenizer.json",
+        "normalizer": "model:normalizer.bin",
+        "processor_config": "model:processor_config.json"
       },
       "tensors": {
         "weights": "model:model.safetensors"
@@ -179,7 +197,10 @@
       },
       "files": {
         "config": "model:config.json",
-        "tokenizer": "model:tokenizer.json"
+        "tokenizer": "model:tokenizer.json",
+        "alignment_tokenizer": "model:alignment_tokenizer.json",
+        "normalizer": "model:normalizer.bin",
+        "processor_config": "model:processor_config.json"
       },
       "tensors": {
         "weights": "weights:"

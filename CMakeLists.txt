@@ -2465,13 +2465,24 @@ audiocpp_add_model(cohere_asr2
     SOURCES
         src/models/cohere_asr2/assets.cpp
         src/models/cohere_asr2/weights.cpp
+        src/models/cohere_asr2/alignment_head.cpp
+        src/models/cohere_asr2/alignment.cpp
         src/models/cohere_asr2/pipeline.cpp
         src/models/cohere_asr2/session.cpp
     INCLUDES
         engine/models/cohere_asr2/model.h
     LOADERS
         engine::models::cohere_asr2::make_cohere_asr2_loader
+    OBJECT_LIBRARIES utf8proc_vendor
 )
+
+target_include_directories(engine_model_cohere_asr2 SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/sentencepiece/src
+    $<TARGET_PROPERTY:sentencepiece-static,INCLUDE_DIRECTORIES>)
+target_compile_definitions(engine_model_cohere_asr2 PRIVATE $<TARGET_PROPERTY:sentencepiece-static,COMPILE_DEFINITIONS>)
+if (MSVC)
+    target_compile_options(engine_model_cohere_asr2 PRIVATE /utf-8)
+endif()
 
 audiocpp_add_model(cohere_asr
     SOURCES

@@ -32,6 +32,13 @@ std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
     c.encoder_theta = io::json::require_f32(e.require("rope_parameters"), "rope_theta");
     c.decoder_theta = io::json::require_f32(d.require("rope_parameters"), "rope_theta");
     c.eos = static_cast<int32_t>(io::json::require_i64(json, "eos_token_id"));
+    const auto & alignment = json.require("alignment_head_config");
+    c.timestamp_layer = io::json::require_i64(alignment, "word_timestamp_layer");
+    c.alignment_vocab_size = io::json::require_i64(alignment, "vocab_size");
+    c.boundary_layer = io::json::require_i64(alignment, "word_boundary_layer");
+    c.boundary_width = io::json::require_i64(alignment, "hidden_size");
+    c.boundary_kernel = io::json::require_i64(alignment, "kernel_size");
+    c.boundary_dilations = io::json::require_i64_array(alignment, "word_boundary_dilations");
     if (io::json::require_i64(e, "subsampling_factor") != 8 ||
         io::json::require_i64(e, "subsampling_conv_channels") != 256 ||
         io::json::require_i64(e, "num_mel_bins") != 128)

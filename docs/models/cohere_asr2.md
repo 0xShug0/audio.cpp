@@ -7,17 +7,19 @@ are multilingual speech recognition models released under Apache-2.0.
 | Field | Value |
 |---|---|
 | Family | `cohere_asr2` |
-| Task | `asr` |
+| Tasks | `asr`, `align` |
 | Mode | `offline` |
 | Variants | 2B and Nano 450M |
 | Packages | BF16 and Q8_0; Nano Q8_0 is the default |
-| Output | Transcript text |
+| Output | Transcript text and opt-in word timestamps; forced alignment of supplied text |
 | Long-form audio | Automatic quiet-energy chunks, up to 35 seconds each |
 | Languages | Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese |
 
 This family implements the v2 architecture. The original Cohere Transcribe
 03-2026 checkpoint continues to use `cohere_asr`.
-Word timestamps and forced alignment are not currently exposed by this family.
+Word timestamps use the checkpoint's CTC and boundary heads, with 10 ms timing
+resolution. Chinese and Japanese return tokenizer-piece timestamps rather than
+space-delimited words. Beam search is not implemented.
 
 ## CLI
 
@@ -31,6 +33,28 @@ Omit `--language` for automatic language detection. Use
 `--request-option transcript_mode=clean` to remove spoken fillers and repetitions.
 Both variants use the same interface; select their respective GGUF files.
 
+Add `--words-out words.json` to return word timestamps with transcription. This
+sets `return_timestamps=true`; ordinary transcription skips the alignment heads.
+
+For forced alignment, supply the transcript with `--text`:
+
+```bash
+audiocpp_cli --task align --family cohere_asr2 \
+  --model models/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf \
+  --backend cuda --threads 8 --audio speech.wav --text "The words spoken in the recording." \
+  --language en --words-out words.json --log
+```
+
+Forced alignment runs the encoder and alignment heads without autoregressive
+decoding. For long recordings, it aligns the whole transcript across the audio
+chunks; callers do not need to divide the transcript. Output sample positions
+use the input audio's sample rate, including resampled inputs.
+
+If the supplied text runs past the audio, aligned words are returned and the
+custom output `cohere_asr2.alignment.v1` reports `alignment_error` and
+`unaligned_words`. Infeasible boundary refinement retains the CTC times and
+reports the reason in the same output. Punctuation without CTC labels is omitted.
+
 ## Request options
 
 | Option | Default | Meaning |
@@ -38,6 +62,7 @@ Both variants use the same interface; select their respective GGUF files.
 | `language` | Automatic | A supported language code, such as `en`, `ja` or `zh`. |
 | `transcript_mode` | `verbatim` | `verbatim` retains spoken fillers; `clean` requests a cleaned transcript. |
 | `max_tokens` | `512` | Maximum generated tokens per chunk, up to 4090. |
+| `return_timestamps` | `false` | Return word timestamps; always enabled for `align`. |
 | `audio_chunk_mode` | `auto` | `auto`/`quiet_energy`, `fixed`, or `none`. |
 | `audio_chunk_duration_sec` | `35` | Maximum chunk duration; `none` requires the input to fit in 35 seconds. |
 
@@ -45,7 +70,8 @@ Both variants use the same interface; select their respective GGUF files.
 
 The converter normalizes NeMo tensor names and removes singleton axes from
 pointwise convolution weights offline. Each GGUF embeds its configuration and
-tokenizer; the original checkpoint directory is unnecessary at inference time.
+tokenizers, normalization map and processor configuration; the original
+checkpoint directory is unnecessary at inference time.
 
 ```bash
 python tools/gguf/cohere_asr2_convert.py \
@@ -55,3 +81,5 @@ python tools/gguf/cohere_asr2_convert.py \
 
 Use `--type bf16` to preserve BF16 matrix weights. Convolution and normalization
 operations use the framework's supported compute types.
+Alignment-head weights remain F32 in both packages, matching official inference.
+Packages converted before timestamp support must be updated or reconverted.

@@ -6,6 +6,7 @@ and remove singleton pointwise-convolution axes before packaging. Tensor values
 and checkpoint precision are preserved until the requested GGUF conversion.
 """
 import argparse
+import base64
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,13 @@ from safetensors.torch import save_file
 
 
 RENAMES = (
+    (r"^aux_ctc\.heads\.\d+\.net\.1\.", "alignment_head.ctc."),
+    (r"^aux_ctc\.boundary_head\.enc_proj\.", "alignment_head.encoder_projection."),
+    (r"^aux_ctc\.boundary_head\.mel_proj\.", "alignment_head.mel_projection."),
+    (r"^aux_ctc\.boundary_head\.out\.", "alignment_head.classifier."),
+    (r"^aux_ctc\.boundary_head\.sub$", "alignment_head.subframes"),
+    (r"^aux_ctc\.boundary_head\.blocks\.(\d+)\.pw\.", r"alignment_head.blocks.\1.pointwise."),
+    (r"^aux_ctc\.boundary_head\.blocks\.", "alignment_head.blocks."),
     (r"^encoder\.pre_encode\.conv\.", "encoder.subsampler.layers."),
     (r"^encoder\.pre_encode\.out\.", "encoder.subsampler.linear."),
     (r"^encoder\.final_norm\.", "encoder.out_norm."),
@@ -68,14 +76,22 @@ def main():
                     if tensor.ndim != 3 or tensor.shape[-1] != 1:
                         raise ValueError(f"invalid pointwise convolution shape: {original} {tensor.shape}")
                     tensor = tensor.squeeze(-1)
+                if name == "alignment_head.ctc.weight":
+                    tensor = tensor.squeeze(-1)
+                if name.startswith("alignment_head."):
+                    tensor = tensor.float()
                 tensors[name] = tensor
         save_file(tensors, staging / "model.safetensors")
         del tensors
-        for filename in ("config.json", "tokenizer.json"):
+        for filename in ("config.json", "tokenizer.json", "processor_config.json"):
             shutil.copyfile(source / filename, staging / filename)
+        shutil.copyfile(source / "alignment_tokenizer/tokenizer.json", staging / "alignment_tokenizer.json")
+        normalizer = json.loads((source / "tokenizer.json").read_text())["normalizer"]["normalizers"][0]
+        (staging / "normalizer.bin").write_bytes(base64.b64decode(normalizer["precompiled_charsmap"]))
         cmd = [str(args.converter.resolve()), "--input", str(staging / "model.safetensors"), "--root", str(staging),
                "--family", "cohere_asr2", "--model-spec", str(repo / "model_specs/cohere_asr2.json"),
-               "--type", args.type, "--output", str(args.output.resolve()), "--log"]
+               "--sidecar", f"{staging / 'normalizer.bin'}=normalizer.bin",
+               "--type", args.type, "--keep-type", "alignment_head.*=f32", "--output", str(args.output.resolve()), "--log"]
         if args.overwrite:
             cmd.append("--overwrite")
         subprocess.run(cmd, check=True)

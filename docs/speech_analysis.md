@@ -4,6 +4,7 @@
 |---|---|---|---|
 | AST AudioSet | `ast_audioset` | `cls` | [Model guide](models/ast_audioset.md) |
 | CED Audio Tagging | `ced` | `cls` | [Model guide](models/ced.md) |
+| Cohere Transcribe 2.0 / Nano | `cohere_asr2` | `align` | [Model guide](models/cohere_asr2.md) |
 | d1-Omni-2B | `lfm_d1_omni` | `cls` | [Model guide](models/lfm_d1_omni.md) |
 | Earshot 2 VAD | `earshot2_vad` | `vad` | [Model guide](models/earshot2_vad.md) |
 | Earshot VAD | `earshot_vad` | `vad` | [Model guide](models/earshot_vad.md) |

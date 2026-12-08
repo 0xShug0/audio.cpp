@@ -38,3 +38,30 @@ against A's text. BF16 arithmetic and Q8 quantization need not produce identical
 Normal CLI/server transcription should also be checked against the official examples,
 including a recording longer than 35 seconds to exercise chunk joining. Model tests
 are gated by `ENGINE_BUILD_MODEL_TESTS`; they are not checkpoint-free unit tests.
+
+## Timestamps and forced alignment
+
+The same reference runner exercises the official alignment heads and processor:
+
+```bash
+python tests/cohere_asr2/reference.py --model "$MODEL" --audio "$AUDIO" \
+  --timestamps --repeats 1 --output /tmp/cohere-alignment.json \
+  --alignment-reference /tmp/cohere-alignment.safetensors --log
+
+build/debug/bin/cohere_asr2_reference_test --model "$GGUF" \
+  --audio "$AUDIO" --other-audio "$OTHER_AUDIO" --backend cuda \
+  --alignment-reference /tmp/cohere-alignment.safetensors \
+  --alignment-expected /tmp/cohere-alignment.json --log
+```
+
+The comparison checks both neural heads, exact word text and exact postprocessing
+on the official logits. It reports native timestamp differences separately and
+checks changed audio/valid-frame count followed by restoration in the same session.
+Pass `--language ja` or `--language zh` to both commands for tokenizer-piece timing.
+Use `--align-text "the supplied transcript"` instead of `--timestamps` in Python
+for encoder-only forced alignment, including a complete long-form transcript.
+Compare that with CLI `--task align --text "the supplied transcript" --words-out`.
+
+FP32 and BF16 upstream execution can produce different CTC anchors and word
+boundaries. Preserve these results and use `--dtype float32` for the FP32 control;
+do not change expected timestamps to hide a compute-precision difference.
