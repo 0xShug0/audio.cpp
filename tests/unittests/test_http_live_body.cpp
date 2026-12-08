@@ -620,6 +620,44 @@ int main(int argc, char ** argv) {
                 "incremental path: " + reply);
     }
 
+    // Conflicting Content-Length headers must be rejected (RFC 9112 §6.3), while
+    // identical duplicate Content-Length headers remain valid.
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle,
+                 "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\n"
+                 "Content-Length: 4\r\nContent-Length: 10\r\n\r\nabcd");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "400 Bad Request") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "conflicting Content-Length headers"),
+                "conflicting Content-Length headers must return 400 Bad Request: " + reply);
+    }
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle,
+                 "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\n"
+                 "Content-Length: 4\r\nContent-Length: 4\r\n\r\nabcd");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "200 OK") && contains(reply, "\"buffered\":4"),
+                "identical duplicate Content-Length headers should succeed: " + reply);
+    }
+
+    // A header terminator (\r\n\r\n) split across separate receives must still be
+    // found by the incremental header scan.
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle, "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n\r");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        send_raw(handle, "\nabcd");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "200 OK") && contains(reply, "\"buffered\":4"),
+                "split header terminator should parse cleanly: " + reply);
+    }
+
     // A chunk header line past the cap must be rejected, including when its
     // terminator arrives in the same receive as the bytes that exceed it.
     {

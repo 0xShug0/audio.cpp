@@ -539,6 +539,10 @@ private:
     bool finished_ = false;
 };
 
+struct HttpBadRequestError final : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 // `leftover` receives any body bytes that arrived alongside the headers, but only
 // for a chunked body — that case returns with the socket deliberately undrained
 // so the handler can consume the rest as it is sent.
@@ -552,14 +556,21 @@ HttpRequest read_http_request(
     while (header_end == std::string::npos) {
 #ifdef _WIN32
         const int received = recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
+        if (received < 0 && WSAGetLastError() == WSAEINTR) {
+            continue;
+        }
 #else
         const ssize_t received = recv(socket, buffer.data(), buffer.size(), 0);
+        if (received < 0 && errno == EINTR) {
+            continue;
+        }
 #endif
         if (received <= 0) {
             throw std::runtime_error("socket receive failed before HTTP headers");
         }
+        const size_t search_from = data.size() >= 3 ? data.size() - 3 : 0;
         data.append(buffer.data(), static_cast<size_t>(received));
-        header_end = data.find("\r\n\r\n");
+        header_end = data.find("\r\n\r\n", search_from);
         if (data.size() > 1024 * 1024 && header_end == std::string::npos) {
             throw std::runtime_error("HTTP headers exceed 1 MiB");
         }
@@ -610,6 +621,14 @@ HttpRequest read_http_request(
                 slot.append(", ");
             }
             slot.append(value);
+            continue;
+        }
+        if (name == "content-length") {
+            const auto existing = request.headers.find(name);
+            if (existing != request.headers.end() && existing->second != value) {
+                throw HttpBadRequestError("conflicting Content-Length headers");
+            }
+            request.headers[name] = value;
             continue;
         }
         request.headers[name] = value;
@@ -689,8 +708,14 @@ HttpRequest read_http_request(
     while (request.body.size() < content_length) {
 #ifdef _WIN32
         const int received = recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
+        if (received < 0 && WSAGetLastError() == WSAEINTR) {
+            continue;
+        }
 #else
         const ssize_t received = recv(socket, buffer.data(), buffer.size(), 0);
+        if (received < 0 && errno == EINTR) {
+            continue;
+        }
 #endif
         if (received <= 0) {
             throw std::runtime_error("socket receive failed while reading HTTP body");
@@ -846,6 +871,15 @@ void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t
             writer.finish();
         } else {
             send_response(socket.get(), response);
+        }
+    } catch (const HttpBadRequestError & ex) {
+        if (engine::debug::log_enabled()) {
+            engine::debug::log_message(std::string("[SERVER_HTTP_DEBUG] http.bad_request ") + ex.what());
+        }
+        try {
+            send_response(socket.get(), error_response(400, ex.what(), "invalid_request_error"));
+        } catch (const std::exception & send_error) {
+            std::cerr << "audiocpp_server failed to send error response: " << send_error.what() << "\n";
         }
     } catch (const std::exception & ex) {
         if (engine::debug::log_enabled()) {
