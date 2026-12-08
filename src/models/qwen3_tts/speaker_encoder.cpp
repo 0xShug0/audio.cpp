@@ -97,6 +97,8 @@ audio::AudioTensor compute_qwen3_speaker_mel(const runtime::AudioBuffer & audio,
     config.win_length = kWinLength;
     config.n_mels = kFeatureDim;
     config.mel_fmax = 12000.0f;
+    // The Python reference takes sqrt(re^2 + im^2 + 1e-9) as the magnitude.
+    config.magnitude_epsilon = 1.0e-9f;
     config.waveform_padding = engine::audio::MelWaveformPadding::ReflectOrRepeatSingleton;
     config.filterbank_projection = engine::audio::MelFilterbankProjection::DenseLongDouble;
     config.resample_mode = engine::audio::MelResampleMode::Linear;

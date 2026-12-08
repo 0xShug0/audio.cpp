@@ -701,16 +701,16 @@ PromptEmbeddingState build_prompt_state(
             weights,
             config, projection);
         append_row(text_embed, tts_eos);
-        append_rows(
+        // As Python generate_voice_clone does by default (non_streaming_mode=False): the prefill ends with
+        // the first text token and the remaining text is added to the generated frames one row per step.
+        append_row(
             state.prompt,
             add_rows(
-                text_embed,
-                lookup_rows(
-                    weights.codec_embedding,
-                    config.hidden_size,
-                    std::vector<int32_t>(text_ids.size() + 1, static_cast<int32_t>(config.codec_pad_id)))));
-        append_row(state.prompt, add_rows(tts_pad, row_at(codec_embed, codec_rows - 1, config.hidden_size)));
-        state.trailing_text = tts_pad;
+                row_at(text_embed, 0, config.hidden_size),
+                row_at(codec_embed, codec_rows - 1, config.hidden_size)));
+        state.trailing_text.assign(
+            text_embed.begin() + static_cast<std::ptrdiff_t>(config.hidden_size),
+            text_embed.end());
         return state;
     }
 

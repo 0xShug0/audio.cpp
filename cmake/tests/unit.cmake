@@ -449,6 +449,15 @@ target_include_directories(prepared_graph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 # quantize_chunking
 add_engine_test(quantize_chunking_test tests/unittests/test_quantize_chunking.cpp)
 
+# Voice-clone speaker mel and reference-audio resampling (Qwen3-TTS)
+if (qwen3_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(qwen3_tts_clone_frontend_test tests/qwen3_tts/test_clone_frontend.cpp mel)
+    target_include_directories(qwen3_tts_clone_frontend_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/models/qwen3_tts)
+    add_test(NAME qwen3_tts_reference_resample_test COMMAND qwen3_tts_clone_frontend_test resample)
+    set_tests_properties(qwen3_tts_reference_resample_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # recipe
 add_engine_test(recipe_test tests/unittests/test_recipe.cpp)
 target_sources(recipe_test PRIVATE ${AUDIOCPP_RECIPE_SOURCES})
