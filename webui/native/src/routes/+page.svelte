@@ -114,6 +114,7 @@
   const playback = new StreamPlayback();
   playback.onchange = () => { playbackActive = playback.playing; };
   $: canStreamOutput = !usesPanelRequest && streamingFamilies.has(selected?.family) &&
+    (selected?.family !== 'cohere_asr2' || selected?.task === 'asr') &&
     (!isConfiguredEntry(selected) || loadedModels.some(model => model.id === selectedId && model.mode === 'streaming'));
   $: useStreamOutput = streamOutput && canStreamOutput;
   let rewritingCaption = false;

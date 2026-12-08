@@ -8,6 +8,7 @@
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
+#include <utility>
 
 int main(int argc, char ** argv) {
     try {
@@ -17,8 +18,165 @@ int main(int argc, char ** argv) {
         debug::configure_logging({true, std::nullopt});
         const auto model_path = minitts::cli::find_arg(argc, argv, "--model").value();
         const auto wav = audio::read_wav_f32(std::filesystem::path(minitts::cli::find_arg(argc, argv, "--audio").value()));
+        if (minitts::cli::has_arg(argc, argv, "--check-vad-final-tail")) {
+            runtime::ModelLoadRequest load;
+            load.model_path = model_path;
+            load.family_hint = "cohere_asr2";
+            auto model = make_cohere_asr2_loader()->load(load);
+            runtime::SessionOptions options;
+            options.backend.type = minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda"));
+            options.backend.threads = 8;
+            runtime::TaskRequest request;
+            request.audio_input = runtime::AudioBuffer{wav.sample_rate, wav.channels, wav.samples};
+            request.options = {{"language", "en"}, {"audio_chunk_mode", "vad"}, {"return_timestamps", "true"}};
+            auto offline = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Offline}, options);
+            offline->prepare(runtime::build_preparation_request(request));
+            const auto control = dynamic_cast<runtime::IOfflineVoiceTaskSession &>(*offline).run(request);
+            auto session = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Streaming}, options);
+            session->prepare(runtime::build_preparation_request(request));
+            auto & stream = dynamic_cast<runtime::IStreamingVoiceTaskSession &>(*session);
+            stream.start_stream(request);
+            stream.process_audio_chunk({wav.sample_rate, wav.channels, 0, wav.samples});
+            const auto result = stream.finalize();
+            if (control.word_timestamps.empty() || result.word_timestamps.empty())
+                throw std::runtime_error("VAD final-tail test requires speech with aligned words");
+            for (const auto & word : result.word_timestamps)
+                if (word.span.start_sample < 0 || word.span.end_sample < word.span.start_sample ||
+                    word.span.end_sample > static_cast<int64_t>(wav.samples.size() / wav.channels))
+                    throw std::runtime_error("VAD final-tail timestamps exceed the source clock");
+            std::cout << "stream.vad_final_tail.sample_rate=" << wav.sample_rate
+                << " samples=" << wav.samples.size() / wav.channels
+                << " words=" << result.word_timestamps.size() << '\n';
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+            return 0;
+        }
         if (wav.channels != 1 || wav.sample_rate != 16000) throw std::runtime_error("Reference input must be mono 16 kHz");
         core::ExecutionContext execution({minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda")), 0, 8});
+        if (minitts::cli::has_arg(argc, argv, "--check-stream-tail")) {
+            runtime::ModelLoadRequest load;
+            load.model_path = model_path;
+            load.family_hint = "cohere_asr2";
+            auto model = make_cohere_asr2_loader()->load(load);
+            runtime::SessionOptions options;
+            options.backend.type = minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda"));
+            options.backend.threads = 8;
+            auto session = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Streaming}, options);
+            auto & stream = dynamic_cast<runtime::IStreamingVoiceTaskSession &>(*session);
+            runtime::TaskRequest request;
+            request.options = {{"language", "en"}, {"audio_chunk_mode", "auto"},
+                {"audio_chunk_duration_sec", "0.04"}, {"max_tokens", "1"}};
+            // 45 ms failed wholly at finalization; 75 ms failed after an earlier window.
+            // 40/50 ms bound that interval. Fixed mode is the unchanged control.
+            const std::pair<int, const char *> cases[] = {
+                {40, "auto"}, {45, "auto"}, {50, "auto"}, {75, "auto"}, {45, "fixed"}, {15, "fixed"}};
+            for (const auto & [ms, mode] : cases) {
+                request.options["audio_chunk_mode"] = mode;
+                session->prepare(runtime::build_preparation_request(request));
+                stream.start_stream(request);
+                bool rejected = false;
+                try {
+                    const size_t total = static_cast<size_t>(ms * 16);
+                    if (wav.samples.size() < total) throw std::runtime_error("Tail test requires at least 75 ms of input");
+                    for (size_t pos = 0; pos < total; pos += 320) {
+                        const auto end = std::min(total, pos + 320);
+                        stream.process_audio_chunk({16000, 1, static_cast<int64_t>(pos),
+                            std::vector<float>(wav.samples.begin() + pos, wav.samples.begin() + end)});
+                    }
+                    stream.finalize();
+                } catch (const std::runtime_error & error) {
+                    if (ms != 15 || std::string(error.what()) != "Cohere live ASR requires at least 20 ms of audio") throw;
+                    rejected = true;
+                }
+                if ((ms == 15) != rejected) throw std::runtime_error("Tail test accepted an undersized recording");
+                std::cout << "stream.tail_ms=" << ms << " mode=" << request.options["audio_chunk_mode"]
+                    << " rejected=" << rejected << '\n';
+            }
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+            return 0;
+        }
+        if (minitts::cli::has_arg(argc, argv, "--check-streaming")) {
+            runtime::ModelLoadRequest load;
+            load.model_path = model_path;
+            load.family_hint = "cohere_asr2";
+            auto model = make_cohere_asr2_loader()->load(load);
+            runtime::SessionOptions options;
+            options.backend.type = minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda"));
+            options.backend.threads = 8;
+            auto offline = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Offline}, options);
+            auto live = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Streaming}, options);
+            runtime::TaskRequest request;
+            request.options = {{"language", "en"}, {"audio_chunk_mode", "fixed"},
+                {"audio_chunk_duration_sec", "6"}, {"return_timestamps", "true"}};
+            request.audio_input = runtime::AudioBuffer{16000, 1, wav.samples};
+            offline->prepare(runtime::build_preparation_request(request));
+            auto reference = dynamic_cast<runtime::IOfflineVoiceTaskSession &>(*offline).run(request);
+            auto & stream = dynamic_cast<runtime::IStreamingVoiceTaskSession &>(*live);
+            const auto compare = [&](const runtime::TaskResult & actual) {
+                if (actual.text_output->text != reference.text_output->text || actual.word_timestamps.size() != reference.word_timestamps.size())
+                    throw std::runtime_error("Streaming text or word count differs from offline fixed windows");
+                for (size_t i = 0; i < actual.word_timestamps.size(); ++i) {
+                    const auto & a = actual.word_timestamps[i];
+                    const auto & b = reference.word_timestamps[i];
+                    if (a.word != b.word || a.span.start_sample != b.span.start_sample || a.span.end_sample != b.span.end_sample)
+                        throw std::runtime_error("Streaming word sequence or timestamp differs from offline");
+                }
+            };
+            const auto replay = [&](const std::vector<float> & samples, size_t packet, bool callback) {
+                live->prepare(runtime::build_preparation_request(request));
+                std::string deltas;
+                size_t events = 0, early = 0;
+                const auto receive = [&](const runtime::StreamEvent & event) {
+                    if (event.partial_text) { deltas += event.partial_text->text; ++events; }
+                };
+                stream.set_stream_event_sink(callback ? runtime::StreamEventCallback(receive) : runtime::StreamEventCallback{});
+                stream.start_stream(request);
+                for (size_t pos = 0; pos < samples.size(); pos += packet) {
+                    const auto end = std::min(samples.size(), pos + packet);
+                    auto event = stream.process_audio_chunk({16000, 1, static_cast<int64_t>(pos),
+                        std::vector<float>(samples.begin() + pos, samples.begin() + end)});
+                    if (!callback) receive(event);
+                    early = events;
+                }
+                const auto result = stream.finalize();
+                // Finalization delivers final-window events through the registered sink.
+                if (callback && deltas != result.text_output->text)
+                    throw std::runtime_error("Streaming deltas do not reconstruct the final transcript");
+                if (samples.size() > 6 * 16000 + 320 && early == 0) throw std::runtime_error("No transcript was emitted before end of input");
+                std::cout << "stream.events=" << events << " early=" << early << '\n';
+                return result;
+            };
+            compare(replay(wav.samples, 317, true));
+            auto other = wav.samples;
+            std::rotate(other.begin(), other.begin() + other.size() / 2, other.end());
+            if (replay(other, 16000, true).text_output->text == reference.text_output->text)
+                throw std::runtime_error("Same-shape changed audio reused stale transcription");
+            compare(replay(wav.samples, wav.samples.size(), false));
+            request.options["audio_chunk_mode"] = "auto";
+            request.options["num_beams"] = "2";
+            request.options["return_timestamps"] = "false";
+            const auto quiet = replay(wav.samples, 5003, true);
+            if (quiet.text_output->text.empty() || !quiet.word_timestamps.empty())
+                throw std::runtime_error("Quiet-window beam stream returned no text or unwanted timestamps");
+            request.options = {{"language", "en"}, {"audio_chunk_mode", "fixed"},
+                {"audio_chunk_duration_sec", "6"}, {"return_timestamps", "true"}};
+            auto tail = wav.samples;
+            tail.resize(6 * 16000 + 160);
+            request.audio_input->samples = tail;
+            reference = dynamic_cast<runtime::IOfflineVoiceTaskSession &>(*offline).run(request);
+            compare(replay(tail, 317, true));
+            // Stereo 48 kHz packets retain the source clock, not the model's 16 kHz clock.
+            request.audio_input = runtime::AudioBuffer{48000, 2, {}};
+            for (float value : tail) for (int i = 0; i < 6; ++i) request.audio_input->samples.push_back(value);
+            reference = dynamic_cast<runtime::IOfflineVoiceTaskSession &>(*offline).run(request);
+            live->prepare(runtime::build_preparation_request(request));
+            stream.set_stream_event_sink({});
+            stream.start_stream(request);
+            stream.process_audio_chunk({48000, 2, 0, request.audio_input->samples});
+            compare(stream.finalize());
+            std::cout << "stream.lifecycle_offline_parity_beam_quiet_tail_source_clock=pass\n";
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+            return 0;
+        }
         const auto a = load_assets(model_path);
         const auto w = load_weights(*a, execution);
         Pipeline pipeline(*a, *w, execution);

@@ -89,3 +89,33 @@ For token-limit and scoring checks, pass the same `--max-tokens` and
 `--length-penalty` values to Python and C++. Free-running numerical differences
 can change a close beam ranking; report the exact differing text separately
 from teacher-forced KV correctness.
+
+## Streaming lifecycle
+
+The model reference target also checks native streaming against offline fixed
+windows, including every word and timestamp. It covers packet segmentation,
+callback and returned events, changed audio followed by reuse, quiet-window beam
+search, a short final remainder, and stereo 48 kHz timestamp scaling.
+
+```bash
+conda run --no-capture-output -n qwen3-tts build/debug/bin/cohere_asr2_reference_test \
+  --model "$GGUF" --audio "$AUDIO" --backend cuda --check-streaming --log
+```
+
+Use an English recording longer than six seconds. Streaming emits committed
+window transcripts; the encoder does not support causal per-packet decoding.
+
+Use `--check-stream-tail` for 40 ms window boundaries: 40/45/50 ms inputs, a
+75 ms input with an earlier emitted window, a fixed-window control, and rejection
+of an entire recording shorter than 20 ms. This checks input sizing, not ASR quality.
+
+`--check-vad-final-tail` runs offline and streaming VAD with the supplied audio
+at its original sample rate, using the default 35-second window. Regression inputs:
+9.058 seconds of 16 kHz speech with a detected padded speech end at 9.048 seconds,
+and 220,501 samples of 44.1 kHz speech (5 seconds plus one sample). Both must
+finalize without creating a sub-20 ms remainder; timestamps must stay on the source clock.
+
+Also cover rounded VAD endpoints with 220,502 frames of 44.1 kHz mono speech
+and 240,002 frames of 48 kHz stereo speech. Their 80,001-frame model-rate
+representations project one frame beyond the source; neighboring lengths with
+zero or one extra frame cover exact and undershooting projections.
