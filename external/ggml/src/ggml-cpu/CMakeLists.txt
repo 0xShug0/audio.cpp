@@ -56,11 +56,40 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
         ggml-cpu/ops.cpp
         )
 
+    # Compile, but never execute, the ISA/compiler features used by optimized_v1.
+    include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    check_cxx_source_compiles("
+#if !(defined(__x86_64__) || defined(__i386__)) || !(defined(__GNUC__) || defined(__clang__))
+#error unsupported optimized_v1 compiler target
+#endif
+#include <immintrin.h>
+__attribute__((target(\"avx2,fma\")))
+__m256 check_avx2(__m256 x) { return _mm256_fmadd_ps(x, x, x); }
+__attribute__((target(\"avx512f,avx512bw,avx512vl,avx512vnni,avx512bf16,f16c,fma\")))
+__m512 check_avx512(__m512 x, __m512i q, void * out) {
+    q = _mm512_dpbusd_epi32(q, q, q);
+    _mm256_mask_storeu_epi16(out, 1, _mm512_cvtps_ph(x, _MM_FROUND_TO_NEAREST_INT));
+    _mm_storeu_si128(static_cast<__m128i *>(out), _mm256_cvtps_ph(_mm256_setzero_ps(), _MM_FROUND_TO_NEAREST_INT));
+    return _mm512_dpbf16_ps(x, (__m512bh)q, (__m512bh)q);
+}
+int main() {
+    __builtin_cpu_init();
+    return !(__builtin_cpu_supports(\"avx2\") && __builtin_cpu_supports(\"fma\") &&
+        __builtin_cpu_supports(\"avx512f\") && __builtin_cpu_supports(\"avx512bw\") &&
+        __builtin_cpu_supports(\"avx512vl\") && __builtin_cpu_supports(\"avx512vnni\") &&
+        __builtin_cpu_supports(\"avx512bf16\") && __builtin_cpu_supports(\"f16c\"));
+}
+" GGML_CPU_HAS_OPTIMIZED_V1)
+    cmake_pop_check_state()
+    if (GGML_CPU_HAS_OPTIMIZED_V1)
+        target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_CPU_OPTIMIZED_V1_SUPPORTED)
+    endif()
+
     # Optional system SIMD math; other toolchains retain native unary kernels.
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+    if (GGML_CPU_HAS_OPTIMIZED_V1 AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
             AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        include(CheckCXXSourceCompiles)
-        include(CMakePushCheckState)
         cmake_push_check_state(RESET)
         set(CMAKE_REQUIRED_LIBRARIES mvec)
         check_cxx_source_compiles("

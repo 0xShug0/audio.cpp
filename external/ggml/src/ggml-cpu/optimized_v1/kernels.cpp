@@ -8,7 +8,7 @@
 #include <cmath>
 #include <cstring>
 
-#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#if defined(GGML_CPU_OPTIMIZED_V1_SUPPORTED)
 #include <immintrin.h>
 #define OPTIMIZED_V1_X86
 #define AVX2 __attribute__((target("avx2,fma")))

@@ -262,7 +262,7 @@ ggml_cpu_optimized_plan * ggml_cpu_optimized_plan_create(ggml_cpu_optimized * im
                 if (node->src[1]->ne[1] != 1) {
                     const size_t packed = static_cast<size_t>(threads) * node->src[0]->ne[0] * 16;
                     plan->quantized_weights.resize(std::max(plan->quantized_weights.size(), packed));
-                    plan->quantized_scales.resize(std::max(plan->quantized_scales.size(), packed / ggml_blck_size(GGML_TYPE_Q8_0)));
+                    plan->quantized_scales.resize(std::max<size_t>(plan->quantized_scales.size(), packed / ggml_blck_size(GGML_TYPE_Q8_0)));
                 }
             } else if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_BF16) {
                 const int64_t depth = (node->src[0]->ne[0] + 1) / 2 * 2;

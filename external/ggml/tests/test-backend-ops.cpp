@@ -10839,7 +10839,7 @@ int main(int argc, char ** argv) {
             set_pool(backend, probe_pool);
         }
         bool bavx512_isa = false, vnni_isa = false, avx512_isa = false;
-#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#if defined(GGML_CPU_OPTIMIZED_V1_SUPPORTED)
         avx512_isa = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
             __builtin_cpu_supports("avx512vl") && (!backend_params || strcmp(backend_params, "isa=avx2") != 0);
         vnni_isa = __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512bw") &&
