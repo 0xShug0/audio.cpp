@@ -15,24 +15,28 @@ Lost in a sea of audio model names, papers, and codebases? Explore **100+ audio 
 
 > [!TIP]
 >
-> **v0.9.7 highlights**
+> **v0.9.8 highlights**
 >
-> **Talking portraits:** [TalkingHead](docs/models/talkinghead.md) and [DITTO](docs/models/ditto.md) animate portraits from speech, including streaming audio input. An experimental ANE engine accelerates TalkingHead: **6× faster than the vendored GGML path**, achieving **RTF below 1 (faster than real time) on M4 Pro**. We also extend TalkingHead to accept streaming audio input and generate video as audio arrives.
+> **New speech models:** Transcribe speech in 14 languages with [Cohere Transcribe 2.0 and Nano](docs/models/cohere_asr2.md), from the compact 450M Nano to the larger 2B model. Get word-level timestamps, align existing transcripts, or transcribe incoming audio in chunks, with beam search available for decoding. New ports include [GigaEdge TTS](docs/models/gigaedge_tts.md), [Libra-TTS](docs/community_models/libra_tts.md), [Reverb-TTS](docs/models/reverb.md) and [NeMo Conformer-CTC Small](docs/models/nemo_conformer_ctc.md). Existing families gain GigaAM Multilingual-v2 and plain Whisper large-v3-turbo checkpoints.
 >
-> **New models and variants:** [Fluid Speech Pro](docs/models/fluid_speech.md) and [GigaAM-v4](docs/models/gigaam_asr.md) expand ASR; [Kale-TTS Tiny/Nano](docs/models/kale_tts.md) and [KittenTTS 2 Mini](docs/models/kitten_tts.md) add compact TTS. Experimental [Dettato](docs/models/dettato.md) transcribes music to MIDI, and [Foundation-1](docs/models/foundation_1.md) generates instrument samples and loops. New packages include PocketTTS Greek, Gradium Phonon 40M French/Multilingual, and Qwen3-TTS 0.6B CustomVoice.
+> **Music and voice conversion:** [YingMusic-Singer-Plus](docs/models/yingmusic_singer_plus.md) generates singing with new lyrics from a melody recording and reference voice. [CosyVoice3](docs/models/cosyvoice3.md#voice-conversion) gains voice conversion with long-form chunking, and [BS-RoFormer](docs/audio_tools.md#bs-roformer) adds SW six-stem separation.
 >
-> **WebUI:** Streaming mode, independent auto play, and automatic output saving.
+> **Audio decision-making:** [Qwen-Audio-Jev Tiny](docs/models/qwen_audio_jev.md) answers questions about audio with probabilities, label choices or ratings, including streaming input.
 >
-> **Performance and reliability:** Faster Tiny Voca and sanoTTS inference, Stable Audio runtime reuse, opt-in Drama3 prompt/reference caches, and faster, lower-memory WAV reading, writing, and server responses. Shared-runtime lifecycle fixes and frontend, timestamp, and duration-control corrections improve existing models.
+> **Major improvements to Fish Audio:** Fish Audio now supports **native batching** and faster inference (**up to 1.32× faster**), with optimized CUDA/HIP KV caches and windowed codec decoding to reduce memory use. Reference codes can be cached on disk and reused across restarts.
 >
-> **Deployment and framework:** Server startup and configuration overrides from CLI, Unix-domain sockets, named-device selection, and global random seeds with `seed=-1`. New [framework documentation](docs/framework/README.md) covers reusable components and integration patterns.
+> **Performance and reliability:** Faster CosyVoice3 CPU vocoding and CrisperWhisper encoding. Request-reuse fixes, ASR timestamp corrections and long-form transcription improvements address existing models.
+>
+> **Server and WebUI:** Streaming transcription details expose word timestamps, while a machine-readable HTTP API contract supports integrations. Offline output gain and peak limiting, CORS origin allowlists, lower-copy HTTP handling and clearer request errors improve server use. The WebUI adds missing models and packages and improves package selection.
+>
+> **Shared text frontends:** An extensible [multilingual TN frontend](docs/framework/text_normalization.md) and reusable IPAdic kanji reader support model integration. Chatterbox gains Japanese and Chinese multilingual tokenization, and d1-Omni packages become self-contained GGUFs.
 >
 
 audio.cpp is built for real end-to-end execution rather than one-off model demos. Its optimized, reusable building blocks support speech generation and recognition, separation, alignment, and multi-model workflows. Shared components make new models easier to integrate and let improvements benefit multiple model families while keeping inference efficient, maintainable, and portable.
 
 ## Features
 
-⭐ **160 audio model families and 250+ variants.** Run TTS, ASR, music generation, voice cloning, conversion, separation, and more locally through a shared CLI and server API.
+⭐ **165 audio model families and 260+ variants.** Run TTS, ASR, music generation, voice cloning, conversion, separation, and more locally through a shared CLI and server API.
 
 ⭐ **Built-in WebUI.** Generate and clone voices in Studio, compare models in Arena, manage models and voice libraries, and assemble narration with reusable speakers and passage editing in the TTS app.
 
@@ -49,14 +53,16 @@ audio.cpp is built for real end-to-end execution rather than one-off model demos
 ## Contributing
 
 > [!TIP]
-> Contributions to the experimental HIP `gfx1151_v1` path, experimental ANE engine, and performance on Mac M5 are especially welcome! Focused contributions with clear boundaries and minimal impact on existing paths are especially valuable: improve backend support, optimize inference, or share reproducible correctness and performance results from your hardware.
+> Contributions to the experimental HIP `gfx1151_v1` path, experimental ANE engine, CPU performance, and performance on Mac M5 are especially welcome! Focused contributions with clear boundaries and minimal impact on existing paths are especially valuable: improve backend support, optimize inference, or share reproducible correctness and performance results from your hardware.
 
 audio.cpp would not be moving this quickly without generous contributors bringing in real fixes, new capabilities, and careful polish. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute and for a shout-out to the people already helping shape the project. Before starting a new model port, **check the supported model table because several families are already implemented or under testing**, and read the [New Model PRs section in CONTRIBUTING.md](CONTRIBUTING.md#new-model-prs). New ports should start under the community model source tree, where review is lighter than core models but still needs reproducible validation.
 
 ## News
 
 > [!IMPORTANT]
-> **2026-11-30 — Release v0.9.7:** TalkingHead and DITTO bring speech-driven portrait animation with streaming audio input. New models and variants expand compact TTS, multilingual ASR, music transcription, and instrument generation. The WebUI adds streaming mode, independent auto play, automatic output saving, and clearer model controls. Faster inference and WAV processing, runtime lifecycle fixes, simpler server startup, and expanded framework documentation round out the release. Thanks to everyone contributing models, optimizations, fixes, and validation!
+> **2026-12-08 — Release v0.9.8:** Cohere Transcribe 2.0 and Nano bring multilingual ASR, word timestamps, forced alignment, beam search and chunk-based streaming. YingMusic-Singer-Plus adds melody-conditioned singing with new lyrics, and Qwen-Audio-Jev Tiny adds audio decision-making. New TTS models include GigaEdge TTS, Libra-TTS and Reverb-TTS, while NeMo Conformer-CTC Small expands ASR. CosyVoice3 gains long-form voice conversion, and BS-RoFormer adds SW six-stem separation. Fish Audio receives major improvements, bringing **native batching**, faster inference (up to 1.32× faster) and lower memory use. Faster CosyVoice3 CPU vocoding and CrisperWhisper encoding join request-reuse and timestamp fixes. Streaming transcription details, a machine-readable HTTP API contract, offline output gain, shared multilingual text normalization and WebUI model updates round out the release. Thanks to everyone contributing models, optimizations, fixes and validation!
+
+**2026-11-30 — Release v0.9.7:** TalkingHead and DITTO bring speech-driven portrait animation with streaming audio input. New models and variants expand compact TTS, multilingual ASR, music transcription, and instrument generation. The WebUI adds streaming mode, independent auto play, automatic output saving, and clearer model controls. Faster inference and WAV processing, runtime lifecycle fixes, simpler server startup, and expanded framework documentation round out the release.
 
 **2026-11-21 — Release v0.9.6:** New SoulX-Singer, Tiny Voca, Inworld Voice Isolator, M5-TTS, VoxMel-TTS, ROSVOT, and Granite Speech 5.0 models. This release expands browser WebGPU coverage, improves CPU inference and streaming reuse, reduces metadata memory reservations, and introduces a standalone MoE engine with independent placement and cache policies. CLI YAML configuration and new conditioning and frontend controls round out the release.
 
