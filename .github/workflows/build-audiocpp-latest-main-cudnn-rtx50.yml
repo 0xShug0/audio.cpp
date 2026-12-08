@@ -1,0 +1,258 @@
+name: Build audio.cpp latest main (RTX 50 + cuDNN)
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Comma-separated audio.cpp model targets to compile. SoulX FlashHead Lite is the default."
+        type: string
+        required: true
+        default: soulx_flashhead
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-cuda-cudnn:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      MODELS: ${{ inputs.models }}
+
+    steps:
+      - name: Checkout newest upstream main
+        uses: actions/checkout@v4
+        with:
+          repository: 0xShug0/audio.cpp
+          ref: main
+          fetch-depth: 1
+
+      - name: Install CUDA 13.3 build toolkit on the temporary runner
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: "13.3.0"
+          method: local
+
+      - name: Install Python for the cuDNN wheel
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare cuDNN 9.29 for CUDA 13
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path $env:RUNNER_TEMP "audio-cpp-cudnn"
+          $include = Join-Path $stage "include"
+          $lib = Join-Path $stage "lib"
+          $bin = Join-Path $stage "bin"
+          New-Item -ItemType Directory -Force -Path $include, $lib, $bin | Out-Null
+
+          # NVIDIA publishes a Windows x64 pip wheel. Use it first because it is
+          # much smaller than the full cuDNN developer archive.
+          python -m pip install --disable-pip-version-check --no-cache-dir --no-deps "nvidia-cudnn-cu13==9.29.0.40"
+          if ($LASTEXITCODE -ne 0) { throw "Could not install NVIDIA cuDNN wheel." }
+
+          $sitePackages = python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])"
+          $headers = Get-ChildItem -Path $sitePackages -Filter "cudnn.h" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          $importLib = Get-ChildItem -Path $sitePackages -Filter "cudnn.lib" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          $dlls = @(Get-ChildItem -Path $sitePackages -Filter "cudnn*.dll" -File -Recurse -ErrorAction SilentlyContinue)
+
+          if ($headers -and $importLib -and $dlls.Count -gt 0) {
+            Write-Host "Using cuDNN development files from the NVIDIA wheel."
+            Copy-Item -Path (Join-Path $headers.DirectoryName "*") -Destination $include -Recurse -Force
+            Get-ChildItem -Path $importLib.DirectoryName -Filter "*.lib" -File | Copy-Item -Destination $lib -Force
+            $dlls | Copy-Item -Destination $bin -Force
+          } else {
+            # Fallback to NVIDIA's official developer archive if the wheel layout
+            # ever omits the CMake development files. This stays on the cloud runner.
+            Write-Warning "The cuDNN wheel did not expose cudnn.h, cudnn.lib and cudnn DLLs together; using NVIDIA's official archive."
+            $archive = Join-Path $env:RUNNER_TEMP "cudnn-windows-x86_64-9.29.0.40_cuda13-archive.zip"
+            $url = "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/windows-x86_64/cudnn-windows-x86_64-9.29.0.40_cuda13-archive.zip"
+            curl.exe --fail --location --retry 3 --retry-all-errors --retry-delay 10 --output $archive $url
+            if ($LASTEXITCODE -ne 0) { throw "Download of the official cuDNN archive failed." }
+
+            $expected = "45ef0ef560be027d3d3febacf6c1025a055766ff029f585bdd80481ec6078e3a"
+            $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "cuDNN archive SHA-256 did not match NVIDIA's redistributable manifest." }
+
+            $extract = Join-Path $env:RUNNER_TEMP "cudnn-extracted"
+            Expand-Archive -Path $archive -DestinationPath $extract -Force
+            $root = (Get-ChildItem -Path $extract -Directory | Select-Object -First 1).FullName
+            $headers = Get-ChildItem -Path $root -Filter "cudnn.h" -File -Recurse | Select-Object -First 1
+            $importLib = Get-ChildItem -Path $root -Filter "cudnn.lib" -File -Recurse | Select-Object -First 1
+            $dlls = @(Get-ChildItem -Path $root -Filter "cudnn*.dll" -File -Recurse)
+            if (-not $headers -or -not $importLib -or $dlls.Count -eq 0) {
+              throw "Official cuDNN archive is missing expected Windows development/runtime files."
+            }
+            Copy-Item -Path (Join-Path $headers.DirectoryName "*") -Destination $include -Recurse -Force
+            Get-ChildItem -Path $importLib.DirectoryName -Filter "*.lib" -File | Copy-Item -Destination $lib -Force
+            $dlls | Copy-Item -Destination $bin -Force
+            Remove-Item -Path $extract -Recurse -Force
+            Remove-Item -Path $archive -Force
+          }
+
+          if (-not (Test-Path (Join-Path $include "cudnn.h")) -or -not (Test-Path (Join-Path $lib "cudnn.lib"))) {
+            throw "cuDNN staging failed: cudnn.h or cudnn.lib is missing."
+          }
+          if (-not (Get-ChildItem -Path $bin -Filter "cudnn*.dll" -File)) {
+            throw "cuDNN staging failed: no cuDNN runtime DLLs were found."
+          }
+
+          "CUDNN_ROOT=$stage" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          Write-Host "Staged cuDNN at $stage"
+
+      - name: Configure and build latest source for RTX 50 with cuDNN Conv3D
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:MODELS -notmatch '^[A-Za-z0-9_,;.-]+$') {
+            throw "The models input contains unexpected characters. Use comma-separated model target names."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:MODELS)) {
+            throw "At least one model target is required."
+          }
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "MSVC x64 compiler was not found on the runner." }
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+          if (-not (Test-Path $vcvars)) { throw "vcvars64.bat was not found: $vcvars" }
+
+          # nvcc uses MSVC cl.exe as its Windows host compiler.
+          $envLines = & cmd.exe /d /s /c "call `"$vcvars`" >nul && set"
+          foreach ($line in $envLines) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], "Process")
+            }
+          }
+
+          $cmakeArgs = @(
+            "-S", ".",
+            "-B", "build",
+            "-G", "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DENGINE_ENABLE_CUDA=ON",
+            "-DENGINE_ENABLE_OPENMP=OFF",
+            "-DGGML_OPENMP=OFF",
+            "-DENGINE_ENABLE_CUDA_GRAPHS=ON",
+            "-DENGINE_ENABLE_VULKAN=OFF",
+            "-DENGINE_ENABLE_METAL=OFF",
+            "-DENGINE_ENABLE_LLAMAFILE=ON",
+            "-DENGINE_ENABLE_NATIVE_CPU=OFF",
+            "-DENGINE_BUILD_TESTS=OFF",
+            "-DENGINE_ENABLE_CPU_ALL_VARIANTS=ON",
+            "-DCMAKE_CUDA_ARCHITECTURES=120",
+            "-DGGML_CUDA_CUDNN_CONV3D=ON",
+            "-DCUDNN_ROOT=$env:CUDNN_ROOT",
+            "-DCUDNN_INCLUDE_DIR=$env:CUDNN_ROOT\include",
+            "-DCUDNN_LIBRARY=$env:CUDNN_ROOT\lib\cudnn.lib",
+            "-DAUDIOCPP_MODEL_SET=custom",
+            "-DAUDIOCPP_MODELS=$env:MODELS",
+            "-DAUDIOCPP_DEPLOYMENT_BUILD=ON",
+            "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF",
+            "-DAUDIOCPP_VERSION=main-$env:GITHUB_SHA"
+          )
+
+          & cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
+
+          $cache = Get-Content "build\CMakeCache.txt" -Raw
+          if ($cache -notmatch 'GGML_CUDA_CUDNN_CONV3D:BOOL=ON') {
+            throw "CMake did not enable GGML_CUDA_CUDNN_CONV3D."
+          }
+
+          # Keep parallelism conservative on the hosted Windows runner.
+          & cmake --build build --config Release --parallel 2 --target audiocpp_cli audiocpp_server
+          if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
+
+          $cudaBackend = Get-ChildItem -Path "build" -Filter "ggml-cuda.dll" -File -Recurse | Select-Object -First 1
+          if (-not $cudaBackend) { throw "The CUDA backend DLL was not produced." }
+          Write-Host "CUDA backend: $($cudaBackend.FullName)"
+
+      - name: Package executables and CUDA/cuDNN runtime DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path $env:GITHUB_WORKSPACE "dist\audio.cpp-rtx50-cudnn"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item -Path "build\bin\*" -Destination $stage -Recurse -Force
+          Copy-Item -Path "tools" -Destination (Join-Path $stage "tools") -Recurse -Force
+          Copy-Item -Path "model_specs" -Destination (Join-Path $stage "model_specs") -Recurse -Force
+          Copy-Item -Path "LICENSE" -Destination $stage -Force
+
+          # Bundle the CUDA runtime DLLs used by the Windows CUDA backend.
+          $cudaDllPattern = '^(cudart64|cublas64|cublasLt64|cufft64).*\.dll$'
+          $cudaDirs = @(
+            (Join-Path $env:CUDA_PATH "bin"),
+            (Join-Path $env:CUDA_PATH "bin\x64"),
+            (Join-Path $env:CUDA_PATH "lib\x64")
+          )
+          $cudaDlls = foreach ($dir in $cudaDirs) {
+            if (Test-Path $dir) {
+              Get-ChildItem -Path $dir -File | Where-Object { $_.Name -match $cudaDllPattern }
+            }
+          }
+          $cudaDlls = @($cudaDlls | Sort-Object Name -Unique)
+          if (-not ($cudaDlls | Where-Object { $_.Name -like 'cudart64_*.dll' })) {
+            throw "CUDA runtime DLLs were not found under CUDA_PATH=$env:CUDA_PATH"
+          }
+          $cudaDlls | Copy-Item -Destination $stage -Force
+
+          # cuDNN is dynamically linked. Include its runtime DLLs beside ggml-cuda.dll.
+          Get-ChildItem -Path (Join-Path $env:CUDNN_ROOT "bin") -Filter "cudnn*.dll" -File -Recurse |
+            Copy-Item -Destination $stage -Force
+
+          # Include MSVC CRT DLLs so the package does not need Build Tools installed.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $redistRoot = Join-Path $vs "VC\Redist\MSVC"
+          $redist = Get-ChildItem $redistRoot -Directory |
+            Sort-Object { try { [version]$_.Name } catch { [version]'0.0' } } -Descending |
+            Select-Object -First 1
+          $crtDir = Join-Path $redist.FullName "x64\Microsoft.VC143.CRT"
+          if (Test-Path $crtDir) {
+            Get-ChildItem $crtDir -File |
+              Where-Object { $_.Name -match '^(vcruntime140|msvcp140).*\.dll$' } |
+              Copy-Item -Destination $stage -Force
+          }
+
+          $sourceSha = (git rev-parse HEAD).Trim()
+          $sourceSha | Set-Content (Join-Path $stage "SOURCE_COMMIT.txt")
+          $env:MODELS | Set-Content (Join-Path $stage "BUILT_MODELS.txt")
+          @"
+          audio.cpp - latest upstream main, built for NVIDIA RTX 50 / Blackwell
+
+          Source commit: $sourceSha
+          Model targets: $env:MODELS
+          CUDA toolkit: 13.3
+          cuDNN: 9.29.0.40 (CUDA 13)
+          CUDA architecture: 120 (project CMake maps Blackwell to 120a)
+          GGML_CUDA_CUDNN_CONV3D: ON
+
+          SoulX-FlashHead Lite inference example:
+            .\audiocpp_cli.exe --family soulx_flashhead --task gen `
+              --model .\models\SoulX-FlashHead-Lite-Q8_0.gguf `
+              --backend cuda --audio .\speech.wav `
+              --request-option reference_image_file=.\portrait.png `
+              --session-option 'soulx_flashhead.exec_plan={"vae":{"impl":"cudnn"}}' `
+              --out-dir .\outputs\flashhead
+
+          The models folder is for model weights, which are downloaded separately.
+          CUDA/cuDNN and MSVC runtime DLLs are bundled beside the executables.
+          A compatible NVIDIA display driver is still required.
+          "@ | Set-Content (Join-Path $stage "README-runtime.txt")
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE "audio.cpp-rtx50-cudnn-latest-main.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+          Write-Host "Packaged: $zip"
+
+      - name: Upload portable cuDNN-enabled build
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio.cpp-rtx50-cudnn-latest-main
+          path: audio.cpp-rtx50-cudnn-latest-main.zip
+          if-no-files-found: error
+          retention-days: 7
