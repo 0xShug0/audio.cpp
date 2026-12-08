@@ -9,7 +9,8 @@ namespace engine::models::zonos3 {
 // aliases en, fr, pt, zh. Throws InvalidRequestError otherwise.
 std::string zonos3_language(std::string_view language);
 
-// Spoken-form normalization (zyphra-textnorm) when enabled and linked; line breaks are collapsed either way.
+// Shared TN by default; optional zyphra-textnorm when linked. Portuguese uses line-break cleanup
+// only with shared TN, which has no Portuguese pack.
 // enabled=false returns the text unchanged.
 std::string zonos3_normalize_text(const std::string & text, const std::string & language, bool enabled);
 

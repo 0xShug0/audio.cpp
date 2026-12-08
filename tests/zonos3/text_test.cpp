@@ -1,4 +1,4 @@
-// ZONOS3 text normalization fallback, language codes, .npy voice files and phoneme-marker rejection.
+// ZONOS3 text normalization, language codes, .npy voice files and phoneme-marker rejection.
 #include "engine/community_models/zonos3/npy.h"
 #include "engine/community_models/zonos3/textnorm.h"
 #include "engine/community_models/zonos3/tokenizer.h"
@@ -47,6 +47,23 @@ int main() {
         expect(zonos3::zonos3_collapse_line_breaks("a\n\nb  c\t d") == "a b  c d", "line-break collapse");
         expect(zonos3::zonos3_collapse_line_breaks("x \x1c y") == "x y", "U+001C is Python whitespace");
         expect(zonos3::zonos3_normalize_text("keep\nme", "en_us", false) == "keep\nme", "disabled normalization");
+
+        if (!zonos3::zonos3_textnorm_linked()) {
+            expect(zonos3::zonos3_normalize_text("I have 12 apples.", "en_us", true) == "I have twelve apples.",
+                   "shared TN English numbers");
+            expect(zonos3::zonos3_normalize_text("<laugh/>\n12  apples</shouting >", "en_gb", true) == "<laugh/> twelve  apples</shouting >",
+                   "nonverbal tags and whitespace");
+            for (const std::string language : {"fr_fr", "de", "es", "it", "ja", "cmn", "ko"}) {
+                const auto first = zonos3::zonos3_normalize_text("12", language, true);
+                expect(first != "12" && !first.empty(), "shared TN numbers: " + language);
+                expect(zonos3::zonos3_normalize_text("12", language, true) == first,
+                       "repeated shared TN: " + language);
+            }
+            expect(zonos3::zonos3_normalize_text("12\napples", "pt_br", true) == "12 apples",
+                   "Portuguese preserves numbers without a shared language pack");
+            expect(zonos3::zonos3_normalize_text("cafe\xCC\x81\n12", "pt_br", true) == "cafe\xCC\x81 12",
+                   "Portuguese preserves original Unicode bytes");
+        }
 
         expect(zonos3::zonos3_language("en") == "en_us" && zonos3::zonos3_language("zh") == "cmn" &&
                    zonos3::zonos3_language("pt") == "pt_br" && zonos3::zonos3_language("ko") == "ko",

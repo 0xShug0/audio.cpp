@@ -1,6 +1,9 @@
 #include "engine/community_models/zonos3/textnorm.h"
 
 #include "engine/framework/runtime/errors.h"
+#include "engine/framework/text/TN/frontend.h"
+#include "engine/framework/text/TN/languages.h"
+#include "engine/framework/text/TN/rules.h"
 
 #if defined(AUDIOCPP_ZONOS3_HAVE_TEXTNORM)
 #include "zyphra_textnorm.h"
@@ -8,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <utility>
 
@@ -134,7 +138,31 @@ std::string zonos3_normalize_text(const std::string & text, const std::string & 
     }
     return take(zyphra_textnorm_collapse_line_breaks(text.data(), text.size()));
 #else
-    (void) language;
+    namespace tn = engine::text::normalization;
+    // Preserve the existing Portuguese cleanup until shared TN has a Portuguese pack.
+    if (language == "pt_br") return zonos3_collapse_line_breaks(text);
+    // Built once and shared across requests.
+    static const std::map<std::string_view, tn::Frontend> frontends = [] {
+        std::map<std::string_view, tn::Frontend> out;
+        for (const auto & entry : kLanguages) {
+            if (entry.nemo == "pt" || out.find(entry.nemo) != out.end()) continue;
+            auto pack = tn::make_language(entry.nemo);
+            auto tags = tn::regex_rule("zonos3_nonverbal", 100,
+                R"(</?(?:laugh|breath|sigh|cough|panting|shouting|crying)\s*/?>)",
+                [](const std::cmatch & match, const tn::Context &) -> std::optional<tn::Value> {
+                    return tn::Protected{match.str()};
+                });
+            tags.phase = tn::RulePhase::Protect;
+            pack.rules.push_back(std::move(tags));
+            tn::Options options;
+            options.whitespace = tn::Whitespace::CollapseBreaks;
+            out.emplace(entry.nemo, tn::Frontend(std::move(pack), options));
+        }
+        return out;
+    }();
+    for (const auto & entry : kLanguages) {
+        if (entry.code == language) return frontends.at(entry.nemo).normalize(text);
+    }
     return zonos3_collapse_line_breaks(text);
 #endif
 }

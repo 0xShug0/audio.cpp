@@ -40,9 +40,12 @@ On macOS with Apple clang, add `-DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF`
 
 ### Text normalization
 
-Numbers, symbols and abbreviations are rewritten into spoken form by
-[zyphra-textnorm](https://github.com/Zyphra/zyphra-textnorm), a Rust library.
-It is only linked when you ask for it, because it needs `cargo`:
+Shared [TN](../framework/text_normalization.md) rewrites numbers and other supported
+expressions by default, preserving nonverbal tags. Portuguese currently receives
+line-break cleanup only because shared TN has no Portuguese language pack.
+
+The upstream [zyphra-textnorm](https://github.com/Zyphra/zyphra-textnorm)
+normalizer remains available as an explicit build option requiring `cargo`:
 
 ```bash
 git clone --branch v0.1.0 https://github.com/Zyphra/zyphra-textnorm ../zyphra-textnorm
@@ -50,9 +53,7 @@ cmake -S . -B build/zonos3 ... \
   -DAUDIOCPP_ZONOS3_TEXTNORM=ON -DAUDIOCPP_ZONOS3_TEXTNORM_DIR=$PWD/../zyphra-textnorm
 ```
 
-Without it, the runtime only collapses line breaks, and the first request
-prints a one-line warning. Write numbers as words in that case ("forty-two
-dollars", not "$42"); the model reads digits and symbols less reliably.
+For Portuguese with shared TN, write numbers and symbols as words.
 
 ## Download
 
@@ -173,7 +174,7 @@ Explicit speaker embeddings and reference codes remain the reference for every c
 | Option | Type / values | Default | Description |
 |---|---|---|---|
 | `language` | `en_us`, `en_gb`, `fr_fr`, `de`, `es`, `it`, `pt_br`, `ja`, `cmn`, `ko` (aliases `en`, `fr`, `pt`, `zh`) | `en_us` | Text-normalization grammar. |
-| `text_normalization` | `bool` | `true` | Rewrite numbers and symbols into spoken form (needs `AUDIOCPP_ZONOS3_TEXTNORM`). |
+| `text_normalization` | `bool` | `true` | Rewrite supported expressions using shared TN, or zyphra-textnorm when linked. |
 | `seed` | `int` | random | Sampler seed. Long-form chunk `i` uses `seed + i`. |
 | `max_tokens` | `int` | `2000` | Generated 15 Hz rows per chunk, including the 11-row end-of-speech drain. |
 | `temperature` | `float` | `0.75` | Sampling temperature; `0` decodes greedily. |
