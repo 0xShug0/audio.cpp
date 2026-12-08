@@ -74,7 +74,7 @@ const exposeAllGgufPackageFamilies = new Set([
   'latentsync',
   'xtts_v2',
   'canary_asr',
-  'cohere_asr',
+  'cohere_asr', 'cohere_asr_v2',
   'moss_transcribe_diarize',
   'confucius4_r2t2',
   'audiosr',

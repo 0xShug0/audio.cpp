@@ -1,0 +1,273 @@
+#include "engine/models/cohere_asr_v2/model.h"
+#include "engine/framework/debug/profiler.h"
+#include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/modules/attention/grouped_query_attention.h"
+#include "engine/framework/modules/attention/scaled_dot_product_attention.h"
+#include "engine/framework/modules/lookup_modules.h"
+#include "engine/framework/modules/optimizations/fast_kv_modules.h"
+#include "engine/framework/modules/positional_modules.h"
+#include "engine/framework/modules/primitive_modules.h"
+#include "engine/framework/modules/structural_modules.h"
+#include "engine/framework/sampling/hf_sampler.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+
+namespace engine::models::cohere_asr_v2 {
+namespace {
+using core::TensorValue;
+using core::TensorShape;
+using core::ModuleBuildContext;
+
+// Cohere's attention shares projection, per-head normalization and RoPE across
+// the encoder and decoder. Only the decoder self-attention uses grouped KV.
+TensorValue project_heads(ModuleBuildContext & ctx, const TensorValue & input,
+    const modules::LinearWeights & weights, int64_t heads, int64_t dim,
+    const modules::NormWeights * norm, float eps, const TensorValue * positions, float theta) {
+    auto x = modules::LinearModule({input.shape.dims[2], heads * dim, weights.bias.has_value()}).build(ctx, input, weights);
+    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, input.shape.dims[1], heads, dim}));
+    if (norm) x = modules::RMSNormModule({dim, eps, true, false}).build(ctx, x, *norm);
+    if (positions) x = modules::RoPEModule({dim, GGML_ROPE_TYPE_NEOX, theta}).build(ctx, x, *positions);
+    return x;
+}
+
+TensorValue attend(ModuleBuildContext & ctx, TensorValue q, TensorValue k, TensorValue v,
+    const TensorValue & mask, const modules::LinearWeights & out, int64_t width) {
+    q = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, q);
+    k = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, k);
+    v = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
+    TensorValue x;
+    const bool flash = ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Metal;
+    if (q.shape.dims[1] != k.shape.dims[1]) {
+        modules::GroupedQueryAttentionConfig config;
+        config.head_dim = q.shape.dims[3];
+        config.lowering = flash ? modules::GroupedQueryAttentionLowering::FlashGrouped : modules::GroupedQueryAttentionLowering::ManualRepeat;
+        x = modules::GroupedQueryAttentionModule(config).build(ctx, q, k, v, mask);
+    } else {
+        modules::ScaledDotProductAttentionConfig config;
+        config.head_dim = q.shape.dims[3];
+        config.lowering = flash ? modules::ScaledDotProductAttentionLowering::Flash : modules::ScaledDotProductAttentionLowering::Explicit;
+        config.pad_head_dim = true;
+        x = modules::ScaledDotProductAttentionModule(config).build(ctx, q, k, v, mask);
+    }
+    x = core::ensure_backend_addressable_layout(ctx, x);
+    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, q.shape.dims[2], width}));
+    return modules::LinearModule({width, width, out.bias.has_value()}).build(ctx, x, out);
+}
+}  // namespace
+
+struct Pipeline::Graphs {
+    core::PreparedGraph owner;
+    core::PreparedGraph::GraphId decode;
+    TensorValue features, encoder_positions, encoder_mask, encoded, token, position, slot, causal_mask, cross_mask, logits;
+    std::vector<TensorValue> keep, keys, values, cross_keys, cross_values;
+    int64_t frames, cache_steps;
+
+    Graphs(const Assets & a, const Weights & w, core::ExecutionContext & execution, int64_t frames, int64_t decoder_steps)
+        : owner(execution, {"cohere_asr_v2", 32 * 1024 * 1024, 65536, 1024 * 1024}), frames(frames), cache_steps(a.config.context_length) {
+        const auto & c = a.config;
+        auto & state = owner.persistent_build_context();
+        features = core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, frames * 8, 128}));
+        encoder_positions = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({frames}));
+        encoder_mask = core::make_tensor(state, GGML_TYPE_F16, TensorShape::from_dims({1, 1, frames, frames}));
+        for (const auto size : {frames * 4, frames * 2, frames})
+            keep.push_back(core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, size})));
+        token = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, decoder_steps}));
+        position = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({decoder_steps}));
+        slot = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({decoder_steps}));
+        causal_mask = core::make_tensor(state, GGML_TYPE_F16, TensorShape::from_dims({1, 1, decoder_steps, cache_steps}));
+        cross_mask = core::make_tensor(state, GGML_TYPE_F16, TensorShape::from_dims({1, 1, decoder_steps, frames}));
+        for (int64_t i = 0; i < c.decoder_layers; ++i) {
+            keys.push_back(core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, cache_steps, c.decoder_kv_heads, c.head_dim})));
+            values.push_back(core::make_tensor(state, GGML_TYPE_F32, keys.back().shape));
+            cross_keys.push_back(core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, frames, c.decoder_heads, c.head_dim})));
+            cross_values.push_back(core::make_tensor(state, GGML_TYPE_F32, cross_keys.back().shape));
+        }
+        owner.allocate_persistent();
+        auto & ctx = owner.build_context();
+        auto x = core::reshape_tensor(ctx, features, TensorShape::from_dims({1, 1, frames * 8, 128}));
+        x = modules::Conv2dModule({1, 256, 3, 3, 2, 2, 1, 1}).build(ctx, x, w.subsampling.input_conv);
+        x = modules::SiluModule().build(ctx, x);
+        x = modules::TimeMask4dModule().build(ctx, x, keep[0]);
+        for (size_t i = 0; i < 2; ++i) {
+            x = modules::DepthwiseConv2dModule({256, 3, 3, 2, 2, 1, 1}).build(ctx, x, w.subsampling.stages[i].depthwise);
+            x = modules::TimeMask4dModule().build(ctx, x, keep[i + 1]);
+            x = modules::Conv2dModule({256, 256, 1, 1}).build(ctx, x, w.subsampling.stages[i].pointwise);
+            x = modules::SiluModule().build(ctx, x);
+            x = modules::TimeMask4dModule().build(ctx, x, keep[i + 1]);
+        }
+        x = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, x);
+        x = core::ensure_backend_addressable_layout(ctx, x);
+        x = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, frames, 4096}));
+        x = modules::LinearModule({4096, c.encoder_width}).build(ctx, x, w.subsampling.projection);
+        modules::GatedFeedForwardConfig ffn{c.encoder_width, c.encoder_ffn, true, modules::GatedFeedForwardActivation::Silu};
+        const int64_t dim = c.encoder_width / c.encoder_heads;
+        for (const auto & layer : w.encoder) {
+            auto residual = x;
+            x = modules::RMSNormModule({c.encoder_width, c.eps, true, false}).build(ctx, x, layer.ffn1_norm);
+            x = modules::GatedFeedForwardModule(ffn).build(ctx, x, layer.ffn1);
+            x = modules::AddModule().build(ctx, residual, modules::ScaleBiasModule({0.5f}).build(ctx, x));
+            residual = x;
+            x = modules::RMSNormModule({c.encoder_width, c.eps, true, false}).build(ctx, x, layer.attention_norm);
+            const auto & aw = layer.attention;
+            auto q = project_heads(ctx, x, aw.q, c.encoder_heads, dim, &aw.q_norm, c.eps, &encoder_positions, c.encoder_theta);
+            auto k = project_heads(ctx, x, aw.k, c.encoder_heads, dim, &aw.k_norm, c.eps, &encoder_positions, c.encoder_theta);
+            auto v = project_heads(ctx, x, aw.v, c.encoder_heads, dim, nullptr, c.eps, nullptr, 0);
+            x = modules::AddModule().build(ctx, residual, attend(ctx, q, k, v, encoder_mask, aw.out, c.encoder_width));
+            residual = x;
+            x = modules::RMSNormModule({c.encoder_width, c.eps, true, false}).build(ctx, x, layer.conv_norm);
+            x = modules::LinearModule({c.encoder_width, 2 * c.encoder_width}).build(ctx, x, layer.conv.pointwise_in);
+            x = modules::GLUModule({true}).build(ctx, x);
+            x = modules::MaskingModule().build(ctx, x, keep.back());
+            x = modules::TransposeModule({{0, 2, 1}, 3}).build(ctx, x);
+            x = modules::DepthwiseConv1dModule({c.encoder_width, c.conv_kernel, 1, static_cast<int>(c.conv_kernel / 2)}).build(ctx, x, layer.conv.depthwise);
+            x = modules::TransposeModule({{0, 2, 1}, 3}).build(ctx, x);
+            x = core::ensure_backend_addressable_layout(ctx, x);
+            auto scale = core::reshape_tensor(ctx, layer.conv.depthwise_norm.scale, TensorShape::from_dims({1, 1, c.encoder_width}));
+            auto bias = core::reshape_tensor(ctx, layer.conv.depthwise_norm.bias, TensorShape::from_dims({1, 1, c.encoder_width}));
+            x = modules::AddModule().build(ctx, modules::MulModule().build(ctx, x, modules::RepeatModule({x.shape}).build(ctx, scale)), modules::RepeatModule({x.shape}).build(ctx, bias));
+            x = modules::SiluModule().build(ctx, x);
+            x = modules::LinearModule({c.encoder_width, c.encoder_width}).build(ctx, x, layer.conv.pointwise_out);
+            x = modules::AddModule().build(ctx, residual, x);
+            residual = x;
+            x = modules::RMSNormModule({c.encoder_width, c.eps, true, false}).build(ctx, x, layer.ffn2_norm);
+            x = modules::GatedFeedForwardModule(ffn).build(ctx, x, layer.ffn2);
+            x = modules::AddModule().build(ctx, residual, modules::ScaleBiasModule({0.5f}).build(ctx, x));
+        }
+        encoded = modules::RMSNormModule({c.encoder_width, c.eps, true, false}).build(ctx, x, w.encoder_norm);
+        x = modules::LinearModule({c.encoder_width, c.decoder_width, false}).build(ctx, encoded, w.bridge);
+        for (size_t i = 0; i < w.decoder.size(); ++i) {
+            const auto & aw = w.decoder[i].cross;
+            auto k = project_heads(ctx, x, aw.k, c.decoder_heads, c.head_dim, &aw.k_norm, c.eps, nullptr, 0);
+            auto v = project_heads(ctx, x, aw.v, c.decoder_heads, c.head_dim, nullptr, c.eps, nullptr, 0);
+            ggml_build_forward_expand(owner.graph(), ggml_cpy(ctx.ggml, k.tensor, cross_keys[i].tensor));
+            ggml_build_forward_expand(owner.graph(), ggml_cpy(ctx.ggml, v.tensor, cross_values[i].tensor));
+        }
+        decode = owner.add_graph("decode");
+        x = modules::EmbeddingModule({c.vocab_size, c.decoder_width}).build(ctx, token, w.embedding);
+        ffn = {c.decoder_width, c.decoder_ffn, false, modules::GatedFeedForwardActivation::Silu};
+        for (size_t i = 0; i < w.decoder.size(); ++i) {
+            const auto & layer = w.decoder[i];
+            auto residual = x;
+            x = modules::RMSNormModule({c.decoder_width, c.eps, true, false}).build(ctx, x, layer.self_norm);
+            const auto & aw = layer.self;
+            auto q = project_heads(ctx, x, aw.q, c.decoder_heads, c.head_dim, &aw.q_norm, c.eps, &position, c.decoder_theta);
+            auto k = project_heads(ctx, x, aw.k, c.decoder_kv_heads, c.head_dim, &aw.k_norm, c.eps, &position, c.decoder_theta);
+            auto v = project_heads(ctx, x, aw.v, c.decoder_kv_heads, c.head_dim, nullptr, c.eps, nullptr, 0);
+            const modules::FastKVSetRowsModule update({modules::FastKVSetRowsMode::BackendViewOptimized});
+            if (decoder_steps == 1) {
+                k = update.build(ctx, keys[i], k, slot);
+                v = update.build(ctx, values[i], v, slot);
+            } else {
+                k = update.build_block(ctx, keys[i], k, slot);
+                v = update.build_block(ctx, values[i], v, slot);
+            }
+            x = modules::AddModule().build(ctx, residual, attend(ctx, q, k, v, causal_mask, aw.out, c.decoder_width));
+            residual = x;
+            x = modules::RMSNormModule({c.decoder_width, c.eps, true, false}).build(ctx, x, layer.cross_norm);
+            q = project_heads(ctx, x, layer.cross.q, c.decoder_heads, c.head_dim, &layer.cross.q_norm, c.eps, nullptr, 0);
+            x = modules::AddModule().build(ctx, residual, attend(ctx, q, cross_keys[i], cross_values[i], cross_mask, layer.cross.out, c.decoder_width));
+            residual = x;
+            x = modules::RMSNormModule({c.decoder_width, c.eps, true, false}).build(ctx, x, layer.ffn_norm);
+            x = modules::AddModule().build(ctx, residual, modules::GatedFeedForwardModule(ffn).build(ctx, x, layer.ffn));
+        }
+        x = modules::RMSNormModule({c.decoder_width, c.eps, true, false}).build(ctx, x, w.decoder_norm);
+        logits = modules::LinearModule({c.decoder_width, c.vocab_size, false}).build(ctx, x, {w.embedding, std::nullopt});
+        ggml_build_forward_expand(owner.graph(decode), logits.tensor);
+        for (auto input : {features, encoder_positions, encoder_mask, token, position, slot, causal_mask, cross_mask}) ggml_set_input(input.tensor);
+        for (auto input : keep) ggml_set_input(input.tensor);
+        owner.allocate();
+        debug::timing_log_scalar("cohere_asr_v2.graph.workspace_mb", owner.workspace_bytes() / 1048576.0);
+        debug::timing_log_scalar("cohere_asr_v2.graph.persistent_mb", owner.persistent_bytes() / 1048576.0);
+    }
+};
+
+Pipeline::Pipeline(const Assets & a, const Weights & w, core::ExecutionContext & execution)
+    : assets_(a), weights_(w), execution_(execution), graphs_(2) {}
+Pipeline::~Pipeline() = default;
+
+Pipeline::Graphs & Pipeline::encode(const std::vector<float> & samples, int64_t decoder_steps) {
+    if (samples.size() < 320 || samples.size() > 35 * 16000)
+        throw std::runtime_error("Cohere ASR v2 requires 20 ms to 35 s chunks");
+    const auto mel = assets_.frontend->extract_mono(samples, {true, audio::ValidFrameRule::FloorHops}, execution_.config().threads);
+    const int64_t valid = static_cast<int64_t>(samples.size()) / 160;
+    const int64_t frames = ((valid + 7) / 8 + 31) / 32 * 32;
+    const auto key = std::make_pair(frames, decoder_steps);
+    auto * entry = graphs_.find(key);
+    if (!entry) { graphs_.put(key, std::make_unique<Graphs>(assets_, weights_, execution_, frames, decoder_steps)); entry = graphs_.find(key); }
+    auto & g = **entry;
+    std::vector<float> input(static_cast<size_t>(frames * 8 * 128), 0);
+    for (int64_t t = 0; t < valid; ++t) for (int64_t m = 0; m < 128; ++m)
+        input[static_cast<size_t>(t * 128 + m)] = mel.values[static_cast<size_t>(m * mel.frames + t)];
+    core::write_tensor_f32(g.features, input);
+    std::vector<int32_t> positions(static_cast<size_t>(frames));
+    std::iota(positions.begin(), positions.end(), 0);
+    core::write_tensor_i32(g.encoder_positions, positions);
+    for (size_t i = 0; i < 3; ++i) {
+        const int64_t stride = int64_t{1} << (i + 1);
+        std::vector<int32_t> mask(static_cast<size_t>(frames * 8 / stride), 0);
+        std::fill_n(mask.begin(), (valid + stride - 1) / stride, 1);
+        core::write_tensor_i32(g.keep[i], mask);
+    }
+    const float neg_inf = -std::numeric_limits<float>::infinity();
+    std::vector<float> mask(static_cast<size_t>(frames * frames), neg_inf);
+    std::vector<float> memory_mask(static_cast<size_t>(frames), neg_inf);
+    std::fill_n(memory_mask.begin(), (valid + 7) / 8, 0);
+    for (int64_t q = 0; q < frames; ++q) std::copy(memory_mask.begin(), memory_mask.end(), mask.begin() + q * frames);
+    core::write_tensor_f16(g.encoder_mask, mask);
+    std::vector<float> cross_mask(static_cast<size_t>(decoder_steps * frames));
+    for (int64_t i = 0; i < decoder_steps; ++i) std::copy(memory_mask.begin(), memory_mask.end(), cross_mask.begin() + i * frames);
+    core::write_tensor_f16(g.cross_mask, cross_mask);
+    g.owner.compute();
+    for (auto * list : {&g.keys, &g.values}) for (auto t : *list) ggml_backend_tensor_memset(t.tensor, 0, 0, ggml_nbytes(t.tensor));
+    return g;
+}
+
+std::vector<float> Pipeline::evaluate(const std::vector<float> & samples, const std::vector<int32_t> & tokens) {
+    const int64_t cache_steps = assets_.config.context_length;
+    if (tokens.empty() || tokens.size() > static_cast<size_t>(cache_steps))
+        throw std::runtime_error("Cohere ASR v2 decoder sequence exceeds checkpoint context length");
+    auto & g = encode(samples, static_cast<int64_t>(tokens.size()));
+    core::write_tensor_i32(g.token, tokens);
+    std::vector<int32_t> positions(tokens.size());
+    std::iota(positions.begin(), positions.end(), 0);
+    core::write_tensor_i32(g.position, positions);
+    core::write_tensor_i32(g.slot, positions);
+    std::vector<float> mask(tokens.size() * static_cast<size_t>(cache_steps), -std::numeric_limits<float>::infinity());
+    for (size_t i = 0; i < tokens.size(); ++i) std::fill_n(mask.begin() + i * cache_steps, i + 1, 0);
+    core::write_tensor_f16(g.causal_mask, mask);
+    g.owner.compute(g.decode);
+    std::vector<float> logits;
+    core::read_tensor_f32_into(g.logits.tensor, logits);
+    return logits;
+}
+
+std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens) {
+    const int64_t cache_steps = assets_.config.context_length;
+    if (samples.size() < 320 || samples.size() > 35 * 16000 || prompt.empty() ||
+        max_tokens < 1 || static_cast<int64_t>(prompt.size()) + max_tokens > cache_steps)
+        throw std::runtime_error("Cohere ASR v2 requires 20 ms to 35 s chunks and prompt plus generation within checkpoint context length");
+    auto & g = encode(samples, 1);
+    const float neg_inf = -std::numeric_limits<float>::infinity();
+    std::vector<float> causal(static_cast<size_t>(cache_steps), neg_inf), scores;
+    std::vector<int32_t> result;
+    int32_t next = 0;
+    for (int64_t step = 0; step < static_cast<int64_t>(prompt.size()) + max_tokens - 1; ++step) {
+        core::write_tensor_i32(g.token, {step < static_cast<int64_t>(prompt.size()) ? prompt[static_cast<size_t>(step)] : next});
+        core::write_tensor_i32(g.position, {static_cast<int32_t>(step)});
+        core::write_tensor_i32(g.slot, {static_cast<int32_t>(step)});
+        causal[static_cast<size_t>(step)] = 0;
+        core::write_tensor_f16(g.causal_mask, causal);
+        g.owner.compute(g.decode);
+        if (step + 1 < static_cast<int64_t>(prompt.size())) continue;
+        core::read_tensor_f32_into(g.logits.tensor, scores);
+        next = sampling::HfLogitsProcessor::argmax(scores.data(), assets_.config.vocab_size, "Cohere ASR v2");
+        if (next == assets_.config.eos) return result;
+        result.push_back(next);
+    }
+    debug::trace_log_scalar("cohere_asr_v2.token_limit", max_tokens);
+    return result;
+}
+}  // namespace engine::models::cohere_asr_v2

@@ -8,6 +8,7 @@ For Qwen3-ASR adapter loading and merged GGUF export, see the [LoRA guide](lora.
 | Canary 180M Flash | `canary_asr` | offline | [Canary 180M Flash](models/canary_asr.md) |
 | Citrinet ASR | `citrinet_asr` | offline | [Citrinet ASR](#citrinet-asr) |
 | Cohere Transcribe | `cohere_asr` | offline | [Cohere Transcribe](models/cohere_asr.md) |
+| Cohere Transcribe 2 / Nano | `cohere_asr_v2` | offline | [Cohere Transcribe 2](models/cohere_asr_v2.md) |
 | Confucius4-R2T2 | `confucius4_r2t2` | offline, streaming | [Confucius4-R2T2](models/r2t2.md) |
 | CrisperWhisper 2.0 Large | `crisperwhisper` | offline, streaming | [CrisperWhisper 2.0](models/crisperwhisper.md) |
 | Whisper large-v3-turbo, TheWhisper large-v3-turbo | `crisperwhisper` | offline, streaming | [Plain Whisper checkpoints](models/crisperwhisper.md#plain-whisper-checkpoints) |

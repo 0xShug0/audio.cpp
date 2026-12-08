@@ -1049,6 +1049,13 @@ if (mulacover IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(mulacover_waveform PRIVATE engine_runtime ggml)
 endif()
 
+# cohere_asr_v2
+if (cohere_asr_v2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(cohere_asr_v2_reference_test tests/cohere_asr_v2/reference_test.cpp)
+    target_include_directories(cohere_asr_v2_reference_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_sources(cohere_asr_v2_reference_test PRIVATE app/cli/args.cpp)
+endif()
+
 # nemo_mel_migration_probe
 if (cohere_asr IN_LIST AUDIOCPP_LINKED_MODELS AND canary_asr IN_LIST AUDIOCPP_LINKED_MODELS AND citrinet_asr IN_LIST AUDIOCPP_LINKED_MODELS AND parakeet_tdt IN_LIST AUDIOCPP_LINKED_MODELS AND sortformer_diar IN_LIST AUDIOCPP_LINKED_MODELS AND sortformer_diar_v2 IN_LIST AUDIOCPP_LINKED_MODELS AND hviske_asr IN_LIST AUDIOCPP_LINKED_MODELS AND nemotron_asr IN_LIST AUDIOCPP_LINKED_MODELS AND granite5asr IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(nemo_mel_migration_probe tests/nemo_mel_migration/probe.cpp)
