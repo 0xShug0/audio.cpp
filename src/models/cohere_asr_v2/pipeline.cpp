@@ -40,8 +40,10 @@ TensorValue attend(ModuleBuildContext & ctx, ggml_backend_t backend, TensorValue
     v = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
     TensorValue x;
     bool flash = ctx.backend_type == core::BackendType::Cuda;
-    if (ctx.backend_type == core::BackendType::Metal) {
-        // Metal's supported head widths differ from CUDA's padded flash path.
+    if (ctx.backend_type == core::BackendType::Metal ||
+        ctx.backend_type == core::BackendType::Vulkan ||
+        ctx.backend_type == core::BackendType::Hip) {
+        // Check native head-width support outside CUDA's padded flash path.
         auto * probe = ggml_flash_attn_ext(ctx.ggml, q.tensor, k.tensor, v.tensor,
             mask.tensor, 1.0f / std::sqrt(static_cast<float>(q.shape.dims[3])), 0.0f, 0.0f);
         flash = ggml_backend_supports_op(backend, probe);

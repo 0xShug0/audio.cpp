@@ -448,6 +448,11 @@
     {"name": "audio_chunk_mode", "type": "choice", "label": "Audio chunk mode", "default": "auto", "choices": ["auto", "quiet_energy", "fixed", "none"]},
     {"name": "audio_chunk_duration_sec", "type": "number", "label": "Audio chunk duration (s)", "default": 35, "minimum": 0.04, "maximum": 35, "step": 0.1}
   ],
+  "cohere_asr_v2": [
+    {"name": "transcript_mode", "type": "choice", "label": "Transcript mode", "default": "verbatim", "choices": ["verbatim", "clean"]},
+    {"name": "audio_chunk_mode", "type": "choice", "label": "Audio chunk mode", "default": "auto", "choices": ["auto", "quiet_energy", "fixed", "none"]},
+    {"name": "audio_chunk_duration_sec", "type": "number", "label": "Audio chunk duration (s)", "default": 35, "minimum": 0.04, "maximum": 35, "step": 0.1}
+  ],
   "moss_transcribe_diarize": [
     {"name": "instruct", "type": "text", "label": "Instruction", "default": "", "lines": 3}
   ],
