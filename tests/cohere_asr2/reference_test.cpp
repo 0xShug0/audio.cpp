@@ -18,6 +18,38 @@ int main(int argc, char ** argv) {
         debug::configure_logging({true, std::nullopt});
         const auto model_path = minitts::cli::find_arg(argc, argv, "--model").value();
         const auto wav = audio::read_wav_f32(std::filesystem::path(minitts::cli::find_arg(argc, argv, "--audio").value()));
+        if (minitts::cli::has_arg(argc, argv, "--check-vad-final-tail")) {
+            runtime::ModelLoadRequest load;
+            load.model_path = model_path;
+            load.family_hint = "cohere_asr2";
+            auto model = make_cohere_asr2_loader()->load(load);
+            runtime::SessionOptions options;
+            options.backend.type = minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda"));
+            options.backend.threads = 8;
+            runtime::TaskRequest request;
+            request.audio_input = runtime::AudioBuffer{wav.sample_rate, wav.channels, wav.samples};
+            request.options = {{"language", "en"}, {"audio_chunk_mode", "vad"}, {"return_timestamps", "true"}};
+            auto offline = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Offline}, options);
+            offline->prepare(runtime::build_preparation_request(request));
+            const auto control = dynamic_cast<runtime::IOfflineVoiceTaskSession &>(*offline).run(request);
+            auto session = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Streaming}, options);
+            session->prepare(runtime::build_preparation_request(request));
+            auto & stream = dynamic_cast<runtime::IStreamingVoiceTaskSession &>(*session);
+            stream.start_stream(request);
+            stream.process_audio_chunk({wav.sample_rate, wav.channels, 0, wav.samples});
+            const auto result = stream.finalize();
+            if (control.word_timestamps.empty() || result.word_timestamps.empty())
+                throw std::runtime_error("VAD final-tail test requires speech with aligned words");
+            for (const auto & word : result.word_timestamps)
+                if (word.span.start_sample < 0 || word.span.end_sample < word.span.start_sample ||
+                    word.span.end_sample > static_cast<int64_t>(wav.samples.size() / wav.channels))
+                    throw std::runtime_error("VAD final-tail timestamps exceed the source clock");
+            std::cout << "stream.vad_final_tail.sample_rate=" << wav.sample_rate
+                << " samples=" << wav.samples.size() / wav.channels
+                << " words=" << result.word_timestamps.size() << '\n';
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+            return 0;
+        }
         if (wav.channels != 1 || wav.sample_rate != 16000) throw std::runtime_error("Reference input must be mono 16 kHz");
         core::ExecutionContext execution({minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda")), 0, 8});
         if (minitts::cli::has_arg(argc, argv, "--check-stream-tail")) {

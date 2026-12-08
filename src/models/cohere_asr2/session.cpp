@@ -244,8 +244,6 @@ private:
                     {size, std::min<int64_t>(80000, size / 2), 1600});
                 count = std::llround(static_cast<double>(plan.front().end_sample) * rate / 16000);
             }
-            // Boundary selection must also leave a decodable final fragment.
-            if (frames > count && frames - count < minimum) count = frames - minimum;
             if (chunk_mode == audio::AudioChunkMode::Vad) {
                 const auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(
                     std::vector<float>(stream_audio_.samples.begin(), stream_audio_.samples.begin() + count * channels), rate, channels, 16000);
@@ -259,6 +257,11 @@ private:
                 // Preserve the prefix: this window may start halfway through speech.
                 count = std::llround(static_cast<double>(spans.front().end_sample) * rate / 16000);
             }
+            // Model/source sample-clock round trips can overshoot by one source frame.
+            // Bound the final cut before enforcing the minimum remainder.
+            count = std::min<int64_t>({count, frames, limit});
+            if (frames > count && frames - count < minimum)
+                count = frames <= limit ? frames : frames - minimum;
             auto request = stream_request_;
             request.options["audio_chunk_mode"] = "none";
             request.audio_input = audio::slice_audio_buffer(stream_audio_, {0, count});
