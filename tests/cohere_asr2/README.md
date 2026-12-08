@@ -89,3 +89,18 @@ For token-limit and scoring checks, pass the same `--max-tokens` and
 `--length-penalty` values to Python and C++. Free-running numerical differences
 can change a close beam ranking; report the exact differing text separately
 from teacher-forced KV correctness.
+
+## Streaming lifecycle
+
+The model reference target also checks native streaming against offline fixed
+windows, including every word and timestamp. It covers packet segmentation,
+callback and returned events, changed audio followed by reuse, quiet-window beam
+search, a short final remainder, and stereo 48 kHz timestamp scaling.
+
+```bash
+conda run --no-capture-output -n qwen3-tts build/debug/bin/cohere_asr2_reference_test \
+  --model "$GGUF" --audio "$AUDIO" --backend cuda --check-streaming --log
+```
+
+Use an English recording longer than six seconds. Streaming emits committed
+window transcripts; the encoder does not support causal per-packet decoding.

@@ -8,7 +8,7 @@ are multilingual speech recognition models released under Apache-2.0.
 |---|---|
 | Family | `cohere_asr2` |
 | Tasks | `asr`, `align` |
-| Mode | `offline` |
+| Mode | `offline`; `streaming` for ASR |
 | Variants | 2B and Nano 450M |
 | Packages | BF16 and Q8_0; Nano Q8_0 is the default |
 | Output | Transcript text and opt-in word timestamps; forced alignment of supplied text |
@@ -62,6 +62,24 @@ If the supplied text runs past the audio, aligned words are returned and the
 custom output `cohere_asr2.alignment.v1` reports `alignment_error` and
 `unaligned_words`. Infeasible boundary refinement retains the CTC times and
 reports the reason in the same output. Punctuation without CTC labels is omitted.
+
+## Streaming
+
+Use `--mode streaming` for chunk-based transcription. Both uploaded audio and
+live audio chunks use the same session-owned encoder/decoder graphs. Each completed
+window emits committed text and, when requested, word timestamps on the input
+sample clock. The final partial window is decoded when the stream ends.
+
+`audio_chunk_duration_sec` controls the maximum window duration (default 35 s).
+`auto` and `quiet_energy` use the framework's quiet-energy boundary selection;
+`fixed` uses fixed windows. Live input does not support `none`. A 20 ms tail is
+retained to avoid an undecodable final fragment. The encoder is not causal:
+output starts after a complete window, not after each incoming audio packet.
+Smaller windows reduce latency but can split speech and change recognition.
+Beam search is supported; forced alignment remains offline.
+
+The WebUI offers streaming output for uploaded audio. Native C++ streaming
+accepts continuous audio packets within one session.
 
 ## Request options
 
