@@ -113,6 +113,17 @@ runtime::SessionOptions require_supported_session_options(
   return options;
 }
 
+// Duration options keep double precision, as in the Python runtime.
+std::optional<double> parse_duration_option(
+    const std::unordered_map<std::string, std::string> &options,
+    std::string_view key) {
+  // The shared parser rejects malformed values.
+  if (!runtime::parse_float_option(options, {key})) {
+    return std::nullopt;
+  }
+  return std::stod(*runtime::find_option(options, {key}));
+}
+
 std::unordered_map<std::string, std::string> normalize_request_options(
     std::unordered_map<std::string, std::string> options) {
   return runtime::apply_option_v1_compatibility(
@@ -201,22 +212,22 @@ generation_options_from_request(const runtime::TaskRequest &request,
     options.guidance_max_t = *value;
   }
   if (const auto value =
-          runtime::parse_float_option(request.options, {"duration_scale"})) {
+          parse_duration_option(request.options, "duration_scale")) {
     options.duration_scale = *value;
   }
   if (const auto value =
-          runtime::parse_float_option(request.options, {"duration_sec"})) {
-    if (*value > 0.0F) {
+          parse_duration_option(request.options, "duration_sec")) {
+    if (*value > 0.0) {
       options.duration_seconds = *value;
       options.duration_seconds_specified = true;
     }
   }
   if (const auto value =
-          runtime::parse_float_option(request.options, {"min_duration_sec"})) {
+          parse_duration_option(request.options, "min_duration_sec")) {
     options.min_seconds = *value;
   }
   if (const auto value =
-          runtime::parse_float_option(request.options, {"max_duration_sec"})) {
+          parse_duration_option(request.options, "max_duration_sec")) {
     options.max_seconds = *value;
   }
   if (const auto value = runtime::parse_u32_option(request.options, {"seed"})) {

@@ -18,7 +18,7 @@ core::TensorValue build_irodori_meanflow_conditioning(
 
 std::vector<float> sample_irodori_meanflow(
     const IrodoriGenerationOptions &options, int64_t patched_steps,
-    int64_t patched_dim, bool mem_saver,
+    int64_t patched_dim, bool mem_saver, core::BackendType backend_type,
     modules::FlowSamplerSingleBranchDenoiserConfig denoiser);
 
 } // namespace engine::models::irodori_tts
