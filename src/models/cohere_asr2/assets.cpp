@@ -1,18 +1,18 @@
-#include "engine/models/cohere_asr_v2/model.h"
+#include "engine/models/cohere_asr2/model.h"
 #include "engine/framework/model_spec/package.h"
 #include <algorithm>
 #include <stdexcept>
 
-namespace engine::models::cohere_asr_v2 {
+namespace engine::models::cohere_asr2 {
 std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
     auto a = std::make_shared<Assets>();
-    a->resources = model_spec::load_resource_bundle(path, model_spec::default_spec_path("cohere_asr_v2"));
+    a->resources = model_spec::load_resource_bundle(path, model_spec::default_spec_path("cohere_asr2"));
     a->source = a->resources.open_tensor_source("weights");
     if (!a->source->has_tensor("encoder.subsampler.layers.0.weight"))
-        throw std::runtime_error("Cohere ASR v2 requires normalized audio.cpp weights; use tools/gguf/cohere_asr_v2_convert.py to convert the official checkpoint");
+        throw std::runtime_error("Cohere Transcribe 2.0 requires normalized audio.cpp weights; use tools/gguf/cohere_asr2_convert.py to convert the official checkpoint");
     const auto json = a->resources.parse_json("config");
     if (io::json::require_string(json, "model_type") != "cohere_asr_v2")
-        throw std::runtime_error("Cohere ASR v2 requires a cohere_asr_v2 checkpoint");
+        throw std::runtime_error("Expected an official Cohere Transcribe 2.0 checkpoint");
     const auto & e = json.require("encoder_config"), & d = json.require("decoder_config");
     auto & c = a->config;
     c.encoder_width = io::json::require_i64(e, "hidden_size");
@@ -32,10 +32,17 @@ std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
     c.encoder_theta = io::json::require_f32(e.require("rope_parameters"), "rope_theta");
     c.decoder_theta = io::json::require_f32(d.require("rope_parameters"), "rope_theta");
     c.eos = static_cast<int32_t>(io::json::require_i64(json, "eos_token_id"));
+    const auto & alignment = json.require("alignment_head_config");
+    c.timestamp_layer = io::json::require_i64(alignment, "word_timestamp_layer");
+    c.alignment_vocab_size = io::json::require_i64(alignment, "vocab_size");
+    c.boundary_layer = io::json::require_i64(alignment, "word_boundary_layer");
+    c.boundary_width = io::json::require_i64(alignment, "hidden_size");
+    c.boundary_kernel = io::json::require_i64(alignment, "kernel_size");
+    c.boundary_dilations = io::json::require_i64_array(alignment, "word_boundary_dilations");
     if (io::json::require_i64(e, "subsampling_factor") != 8 ||
         io::json::require_i64(e, "subsampling_conv_channels") != 256 ||
         io::json::require_i64(e, "num_mel_bins") != 128)
-        throw std::runtime_error("Cohere ASR v2 requires 128 mel bins and the published stride-8 subsampler");
+        throw std::runtime_error("Cohere Transcribe 2.0 requires 128 mel bins and the published stride-8 subsampler");
     a->tokenizer = tokenizers::load_huggingface_tokenizer_json(a->resources.require_file("tokenizer"));
     audio::NemoMelFrontendConfig f;
     f.sample_rate = 16000; f.n_mels = 128;
@@ -56,9 +63,9 @@ std::vector<int32_t> Assets::prompt(const std::string & language, const std::str
     for (const auto & text : {std::string("▁"), std::string("<|startofcontext|>"), std::string("<|startoftranscript|>"),
         std::string("<|pnc|>"), "<|" + mode + "|>", "<|" + ((language.empty() || language == "auto") ? std::string("unklang") : language) + "|>"}) {
         const auto it = std::find(vocab.begin(), vocab.end(), text);
-        if (it == vocab.end()) throw std::runtime_error("Cohere ASR v2 tokenizer is missing prompt token " + text);
+        if (it == vocab.end()) throw std::runtime_error("Cohere Transcribe 2.0 tokenizer is missing prompt token " + text);
         ids.push_back(static_cast<int32_t>(it - vocab.begin()));
     }
     return ids;
 }
-}  // namespace engine::models::cohere_asr_v2
+}  // namespace engine::models::cohere_asr2

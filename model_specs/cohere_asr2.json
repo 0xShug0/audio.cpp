@@ -1,12 +1,13 @@
 {
-  "family": "cohere_asr_v2",
+  "family": "cohere_asr2",
   "schema_version": 1,
-  "display_name": "Cohere Transcribe 2",
-  "description": "Cohere Transcribe 2 and Nano multilingual speech recognition.",
+  "display_name": "Cohere Transcribe 2.0",
+  "description": "Cohere Transcribe 2.0 and Nano multilingual speech recognition.",
   "category": "asr",
   "status": "supported",
   "tasks": [
-    "asr"
+    "asr",
+    "align"
   ],
   "modes": [
     "offline"
@@ -27,7 +28,14 @@
     "vi",
     "ko"
   ],
-  "capabilities": {},
+  "capabilities": {
+    "asr": [
+      "word_timestamps"
+    ],
+    "align": [
+      "word_timestamps"
+    ]
+  },
   "dependencies": [],
   "options": {
     "request": [
@@ -79,6 +87,13 @@
         "min": 0.04,
         "max": 35,
         "default": 35
+      },
+      {
+        "name": "return_timestamps",
+        "type": "bool",
+        "description": "Return word timestamps refined to 10 ms by the checkpoint boundary head.",
+        "required": false,
+        "default": false
       }
     ],
     "session": [],
@@ -98,7 +113,7 @@
       "GGUF"
     ],
     "docs": [
-      "docs/models/cohere_asr_v2.md"
+      "docs/models/cohere_asr2.md"
     ],
     "recommended_package": "cohere_transcribe_2_nano_q8_0"
   },
@@ -165,7 +180,10 @@
       },
       "files": {
         "config": "model:config.json",
-        "tokenizer": "model:tokenizer.json"
+        "tokenizer": "model:tokenizer.json",
+        "alignment_tokenizer": "model:alignment_tokenizer.json",
+        "normalizer": "model:normalizer.bin",
+        "processor_config": "model:processor_config.json"
       },
       "tensors": {
         "weights": "model:model.safetensors"
@@ -179,7 +197,10 @@
       },
       "files": {
         "config": "model:config.json",
-        "tokenizer": "model:tokenizer.json"
+        "tokenizer": "model:tokenizer.json",
+        "alignment_tokenizer": "model:alignment_tokenizer.json",
+        "normalizer": "model:normalizer.bin",
+        "processor_config": "model:processor_config.json"
       },
       "tensors": {
         "weights": "weights:"

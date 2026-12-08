@@ -1,11 +1,11 @@
-#include "engine/models/cohere_asr_v2/model.h"
+#include "engine/models/cohere_asr2/model.h"
 #include "engine/framework/modules/weight_binding.h"
 
-namespace engine::models::cohere_asr_v2 {
+namespace engine::models::cohere_asr2 {
 std::unique_ptr<Weights> load_weights(const Assets & a, core::ExecutionContext & execution) {
     namespace binding = modules::binding;
     auto w = std::make_unique<Weights>();
-    w->store = std::make_unique<core::BackendWeightStore>(execution.backend(), execution.backend_type(), "cohere_asr_v2.weights", 8 * 1024 * 1024);
+    w->store = std::make_unique<core::BackendWeightStore>(execution.backend(), execution.backend_type(), "cohere_asr2.weights", 8 * 1024 * 1024);
     auto & store = *w->store;
     const auto & source = *a.source;
     const auto & c = a.config;
@@ -60,4 +60,27 @@ std::unique_ptr<Weights> load_weights(const Assets & a, core::ExecutionContext &
     store.upload();
     return w;
 }
-}  // namespace engine::models::cohere_asr_v2
+
+std::unique_ptr<AlignmentWeights> load_alignment_weights(const Assets & a, core::ExecutionContext & execution) {
+    namespace binding = modules::binding;
+    auto w = std::make_unique<AlignmentWeights>();
+    w->store = std::make_unique<core::BackendWeightStore>(execution.backend(), execution.backend_type(), "cohere_asr2.alignment.weights", 1024 * 1024);
+    auto & store = *w->store;
+    const auto & source = *a.source;
+    const auto & c = a.config;
+    const std::string p = "alignment_head";
+    w->ctc = binding::linear_from_named_source(store, source, p + ".ctc.weight", p + ".ctc.bias", assets::TensorStorageType::F32);
+    w->encoder_projection = binding::linear_from_named_source(store, source, p + ".encoder_projection.weight", p + ".encoder_projection.bias", assets::TensorStorageType::F32);
+    w->subframes = store.load_f32_tensor(source, p + ".subframes", {8, c.boundary_width});
+    w->mel_projection = binding::conv1d_from_source(store, source, p + ".mel_projection", assets::TensorStorageType::F32, c.boundary_width, 128, 5, true);
+    w->classifier = binding::conv1d_from_source(store, source, p + ".classifier", assets::TensorStorageType::F32, 2, c.boundary_width, 1, true);
+    for (size_t i = 0; i < c.boundary_dilations.size(); ++i) {
+        const auto b = p + ".blocks." + std::to_string(i);
+        w->blocks.push_back({binding::norm_from_source(store, source, b + ".norm", c.boundary_width),
+            binding::conv1d_from_source(store, source, b + ".conv", assets::TensorStorageType::F32, c.boundary_width, c.boundary_width, c.boundary_kernel, true),
+            binding::conv1d_from_source(store, source, b + ".pointwise", assets::TensorStorageType::F32, c.boundary_width, c.boundary_width, 1, true)});
+    }
+    store.upload();
+    return w;
+}
+}  // namespace engine::models::cohere_asr2

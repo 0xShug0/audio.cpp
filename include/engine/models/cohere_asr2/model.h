@@ -9,8 +9,9 @@
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/tokenizers/hf_tokenizer_json.h"
+#include <tuple>
 
-namespace engine::models::cohere_asr_v2 {
+namespace engine::models::cohere_asr2 {
 
 struct Config {
     int64_t encoder_width = 0, encoder_layers = 0, encoder_heads = 0, encoder_ffn = 0;
@@ -18,6 +19,8 @@ struct Config {
     int64_t head_dim = 0, vocab_size = 0, conv_kernel = 0, context_length = 0;
     float eps = 0, encoder_theta = 0, decoder_theta = 0;
     int32_t eos = 0;
+    int64_t timestamp_layer = 0, alignment_vocab_size = 0, boundary_layer = 0, boundary_width = 0, boundary_kernel = 0;
+    std::vector<int64_t> boundary_dilations;
 };
 
 struct Assets {
@@ -54,6 +57,46 @@ struct Weights {
     core::TensorValue embedding;
 };
 
+struct AlignmentBlock {
+    modules::NormWeights norm;
+    modules::Conv1dWeights conv, pointwise;
+};
+struct AlignmentWeights {
+    std::unique_ptr<core::BackendWeightStore> store;
+    modules::LinearWeights ctc, encoder_projection;
+    core::TensorValue subframes;
+    modules::Conv1dWeights mel_projection, classifier;
+    std::vector<AlignmentBlock> blocks;
+};
+struct AlignmentLogits {
+    int64_t mel_frames = 0;
+    std::vector<float> ctc, boundaries;
+};
+
+struct AlignedWords {
+    // Spans are in 16 kHz samples; the session converts to the source clock.
+    std::vector<runtime::WordTimestamp> words;
+    std::vector<std::string> unaligned;
+    std::string error;
+};
+
+class AlignmentProcessor {
+public:
+    explicit AlignmentProcessor(const Assets & assets);
+    ~AlignmentProcessor();
+    AlignedWords align(const std::string & text, const std::string & language,
+        const std::vector<AlignmentLogits> & chunks);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+std::unique_ptr<AlignmentWeights> load_alignment_weights(const Assets & assets, core::ExecutionContext & execution);
+std::pair<core::TensorValue, core::TensorValue> build_alignment_head(core::ModuleBuildContext & ctx,
+    const Config & config, const AlignmentWeights & weights, const core::TensorValue & timestamp_states,
+    const core::TensorValue & boundary_states, const core::TensorValue & features,
+    const core::TensorValue & mask, const core::TensorValue & inverse_count);
+
 std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path);
 std::unique_ptr<Weights> load_weights(const Assets & assets, core::ExecutionContext & execution);
 
@@ -62,18 +105,20 @@ public:
     Pipeline(const Assets & assets, const Weights & weights, core::ExecutionContext & execution);
     ~Pipeline();
     std::vector<int32_t> transcribe(const std::vector<float> & samples,
-        const std::vector<int32_t> & prompt, int64_t max_tokens);
+        const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment = nullptr);
+    AlignmentLogits alignment_logits(const std::vector<float> & samples);
     // Scores an explicit decoder sequence in one graph, without autoregressive sampling.
     std::vector<float> evaluate(const std::vector<float> & samples, const std::vector<int32_t> & decoder_tokens);
 private:
     struct Graphs;
-    Graphs & encode(const std::vector<float> & samples, int64_t decoder_steps);
+    Graphs & encode(const std::vector<float> & samples, int64_t decoder_steps, bool alignment = false);
     const Assets & assets_;
     const Weights & weights_;
     core::ExecutionContext & execution_;
-    runtime::CacheSlots<std::pair<int64_t, int64_t>, std::unique_ptr<Graphs>> graphs_;
+    std::unique_ptr<AlignmentWeights> alignment_weights_;
+    runtime::CacheSlots<std::tuple<int64_t, int64_t, bool>, std::unique_ptr<Graphs>> graphs_;
 };
 
-std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr_v2_loader();
+std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr2_loader();
 
-}  // namespace engine::models::cohere_asr_v2
+}  // namespace engine::models::cohere_asr2
