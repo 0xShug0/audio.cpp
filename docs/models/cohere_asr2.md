@@ -72,7 +72,12 @@ sample clock. The final partial window is decoded when the stream ends.
 
 `audio_chunk_duration_sec` controls the maximum window duration (default 35 s).
 `auto` and `quiet_energy` use the framework's quiet-energy boundary selection;
-`fixed` uses fixed windows. Live input does not support `none`. A 20 ms tail is
+`fixed` uses fixed windows. `vad` uses the framework VAD chunker. Offline mode
+decodes detected speech regions. Streaming uses detected speech ends as cuts and
+skips silent windows, preserving the prefix when a window starts during speech.
+Both retain source-relative timestamps. VAD processes each buffered window;
+it does not add silence-triggered early flushing.
+Live input does not support `none`. A 20 ms tail is
 retained to avoid an undecodable final fragment. The encoder is not causal:
 output starts after a complete window, not after each incoming audio packet.
 Smaller windows reduce latency but can split speech and change recognition.
@@ -91,8 +96,12 @@ accepts continuous audio packets within one session.
 | `num_beams` | `1` | Beam count; 1 uses the existing greedy path. |
 | `length_penalty` | `1` | Generated-length exponent used to normalize beam scores. |
 | `return_timestamps` | `false` | Return word timestamps; always enabled for `align`. |
-| `audio_chunk_mode` | `auto` | `auto`/`quiet_energy`, `fixed`, or `none`. |
+| `audio_chunk_mode` | `auto` | `auto`/`quiet_energy`, `vad`, `fixed`, or `none`. |
 | `audio_chunk_duration_sec` | `35` | Maximum chunk duration; `none` requires the input to fit in 35 seconds. |
+
+For `audio_chunk_mode=vad`, the session lazily loads the bundled Silero VAD.
+Override it with `--session-option cohere_asr2.vad_model_path=/path/to/vad`.
+Missing or invalid VAD assets fail explicitly; other chunk modes do not load VAD.
 
 ## Conversion
 

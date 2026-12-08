@@ -74,6 +74,7 @@
         "values": [
           "auto",
           "quiet_energy",
+          "vad",
           "fixed",
           "none"
         ],
@@ -112,7 +113,15 @@
         "description": "Normalize beam scores by generated length raised to this power."
       }
     ],
-    "session": [],
+    "session": [
+      {
+        "name": "vad_model_path",
+        "type": "path",
+        "default": "assets/framework/models/silero_vad",
+        "required": false,
+        "description": "VAD model path for audio_chunk_mode=vad; defaults to the bundled Silero VAD. Loaded only when VAD chunking is requested."
+      }
+    ],
     "load": []
   },
   "runtime": {

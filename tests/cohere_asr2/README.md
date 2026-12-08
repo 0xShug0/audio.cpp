@@ -104,3 +104,7 @@ conda run --no-capture-output -n qwen3-tts build/debug/bin/cohere_asr2_reference
 
 Use an English recording longer than six seconds. Streaming emits committed
 window transcripts; the encoder does not support causal per-packet decoding.
+
+Use `--check-stream-tail` for 40 ms window boundaries: 40/45/50 ms inputs, a
+75 ms input with an earlier emitted window, a fixed-window control, and rejection
+of an entire recording shorter than 20 ms. This checks input sizing, not ASR quality.

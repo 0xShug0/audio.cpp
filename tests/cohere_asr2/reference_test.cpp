@@ -8,6 +8,7 @@
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
+#include <utility>
 
 int main(int argc, char ** argv) {
     try {
@@ -19,6 +20,48 @@ int main(int argc, char ** argv) {
         const auto wav = audio::read_wav_f32(std::filesystem::path(minitts::cli::find_arg(argc, argv, "--audio").value()));
         if (wav.channels != 1 || wav.sample_rate != 16000) throw std::runtime_error("Reference input must be mono 16 kHz");
         core::ExecutionContext execution({minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda")), 0, 8});
+        if (minitts::cli::has_arg(argc, argv, "--check-stream-tail")) {
+            runtime::ModelLoadRequest load;
+            load.model_path = model_path;
+            load.family_hint = "cohere_asr2";
+            auto model = make_cohere_asr2_loader()->load(load);
+            runtime::SessionOptions options;
+            options.backend.type = minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda"));
+            options.backend.threads = 8;
+            auto session = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Streaming}, options);
+            auto & stream = dynamic_cast<runtime::IStreamingVoiceTaskSession &>(*session);
+            runtime::TaskRequest request;
+            request.options = {{"language", "en"}, {"audio_chunk_mode", "auto"},
+                {"audio_chunk_duration_sec", "0.04"}, {"max_tokens", "1"}};
+            // 45 ms failed wholly at finalization; 75 ms failed after an earlier window.
+            // 40/50 ms bound that interval. Fixed mode is the unchanged control.
+            const std::pair<int, const char *> cases[] = {
+                {40, "auto"}, {45, "auto"}, {50, "auto"}, {75, "auto"}, {45, "fixed"}, {15, "fixed"}};
+            for (const auto & [ms, mode] : cases) {
+                request.options["audio_chunk_mode"] = mode;
+                session->prepare(runtime::build_preparation_request(request));
+                stream.start_stream(request);
+                bool rejected = false;
+                try {
+                    const size_t total = static_cast<size_t>(ms * 16);
+                    if (wav.samples.size() < total) throw std::runtime_error("Tail test requires at least 75 ms of input");
+                    for (size_t pos = 0; pos < total; pos += 320) {
+                        const auto end = std::min(total, pos + 320);
+                        stream.process_audio_chunk({16000, 1, static_cast<int64_t>(pos),
+                            std::vector<float>(wav.samples.begin() + pos, wav.samples.begin() + end)});
+                    }
+                    stream.finalize();
+                } catch (const std::runtime_error & error) {
+                    if (ms != 15 || std::string(error.what()) != "Cohere live ASR requires at least 20 ms of audio") throw;
+                    rejected = true;
+                }
+                if ((ms == 15) != rejected) throw std::runtime_error("Tail test accepted an undersized recording");
+                std::cout << "stream.tail_ms=" << ms << " mode=" << request.options["audio_chunk_mode"]
+                    << " rejected=" << rejected << '\n';
+            }
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+            return 0;
+        }
         if (minitts::cli::has_arg(argc, argv, "--check-streaming")) {
             runtime::ModelLoadRequest load;
             load.model_path = model_path;

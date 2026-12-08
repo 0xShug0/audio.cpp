@@ -1,9 +1,11 @@
 #include "engine/models/cohere_asr2/model.h"
 #include "engine/framework/audio/chunking.h"
+#include "engine/framework/assets/bundled_assets.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/registry.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/streaming_asr_session.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -66,11 +68,14 @@ public:
         std::vector<runtime::TimeSpan> chunks;
         if (chunk_mode == audio::AudioChunkMode::Auto || chunk_mode == audio::AudioChunkMode::QuietEnergy)
             chunks = audio::plan_quiet_energy_audio_chunks(mono, {chunk_samples, std::min<int64_t>(80000, chunk_samples / 2), 1600});
+        else if (chunk_mode == audio::AudioChunkMode::Vad)
+            chunks = audio::plan_vad_audio_chunks(runtime::AudioBuffer{16000, 1, mono}, vad_session(),
+                {chunk_samples, 8000, 4000});
         else if (chunk_mode == audio::AudioChunkMode::Fixed || chunk_mode == audio::AudioChunkMode::None) {
             const int64_t size = chunk_mode == audio::AudioChunkMode::None ? static_cast<int64_t>(mono.size()) : chunk_samples;
             for (const auto & c : audio::plan_audio_chunks(static_cast<int64_t>(mono.size()), {size, size}))
                 chunks.push_back({c.copy_start_sample, c.copy_start_sample + c.valid_samples});
-        } else throw std::runtime_error("Cohere Transcribe 2.0 supports auto, quiet_energy, fixed and none audio chunking");
+        } else throw std::runtime_error("Cohere Transcribe 2.0 supports auto, quiet_energy, vad, fixed and none audio chunking");
         if (chunks.size() > 1 && chunks.back().end_sample - chunks.back().start_sample < 320) {
             auto & tail = chunks.back();
             auto & previous = chunks[chunks.size() - 2];
@@ -164,13 +169,29 @@ public:
         return result;
     }
 private:
+    runtime::IOfflineVoiceTaskSession & vad_session() {
+        if (!vad_session_) {
+            runtime::ModelLoadRequest load;
+            const auto path = runtime::find_option(options().options, {"cohere_asr2.vad_model_path"});
+            load.model_path = path ? std::filesystem::path(*path) : assets::resolve_bundled_asset(
+                std::filesystem::path("assets") / "framework" / "models" / "silero_vad");
+            vad_model_ = runtime::load_vad_model(load);
+            auto session = vad_model_->create_task_session(
+                {runtime::VoiceTaskKind::Vad, runtime::RunMode::Offline}, {options().backend, {}});
+            auto * offline = dynamic_cast<runtime::IOfflineVoiceTaskSession *>(session.get());
+            if (!offline) throw std::runtime_error("Cohere VAD chunking requires an offline VAD session");
+            session.release();
+            vad_session_.reset(offline);
+        }
+        return *vad_session_;
+    }
     void begin_stream(const runtime::TaskRequest & request) override {
         require_prepared("Cohere Transcribe 2.0 start_stream");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere Transcribe 2.0");
         stream_request_.options = request.options;
         const auto chunk_mode = audio::parse_audio_chunk_mode(request.options);
         if (chunk_mode == audio::AudioChunkMode::None)
-            throw std::runtime_error("Cohere live ASR requires audio chunking; use auto, quiet_energy or fixed");
+            throw std::runtime_error("Cohere live ASR requires audio chunking; use auto, quiet_energy, vad or fixed");
         stream_seconds_ = audio::parse_audio_chunk_seconds_override(request.options).value_or(35.0f);
     }
     void reset_stream_state() override {
@@ -223,6 +244,21 @@ private:
                     {size, std::min<int64_t>(80000, size / 2), 1600});
                 count = std::llround(static_cast<double>(plan.front().end_sample) * rate / 16000);
             }
+            // Boundary selection must also leave a decodable final fragment.
+            if (frames > count && frames - count < minimum) count = frames - minimum;
+            if (chunk_mode == audio::AudioChunkMode::Vad) {
+                const auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(
+                    std::vector<float>(stream_audio_.samples.begin(), stream_audio_.samples.begin() + count * channels), rate, channels, 16000);
+                const auto spans = audio::plan_vad_audio_chunks(runtime::AudioBuffer{16000, 1, mono},
+                    vad_session(), {static_cast<int64_t>(mono.size()), 8000, 4000});
+                if (spans.empty()) {
+                    stream_offset_ += count;
+                    stream_audio_.samples.erase(stream_audio_.samples.begin(), stream_audio_.samples.begin() + count * channels);
+                    continue;
+                }
+                // Preserve the prefix: this window may start halfway through speech.
+                count = std::llround(static_cast<double>(spans.front().end_sample) * rate / 16000);
+            }
             auto request = stream_request_;
             request.options["audio_chunk_mode"] = "none";
             request.audio_input = audio::slice_audio_buffer(stream_audio_, {0, count});
@@ -262,6 +298,8 @@ private:
     float stream_seconds_ = 35;
     std::string stream_alignment_error_;
     io::json::Value::Array stream_unaligned_words_;
+    std::unique_ptr<runtime::ILoadedVoiceModel> vad_model_;
+    std::unique_ptr<runtime::IOfflineVoiceTaskSession> vad_session_;
     std::unique_ptr<AlignmentProcessor> alignment_;
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
