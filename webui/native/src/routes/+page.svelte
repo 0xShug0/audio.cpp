@@ -962,6 +962,7 @@
 
   function supportsMaxTokens(entry: CatalogEntry) {
     if (entry.family === 'ming3_audio' && ['tts', 'clon'].includes(entry.task)) return false;
+    if (entry.family === 'cohere_asr2' && entry.task === 'align') return false;
     if (entry.request_options !== undefined) return entry.request_options.includes('max_tokens');
     return ['tts', 'clon', 'gen', 's2s', 'vdes'].includes(entry.task);
   }
@@ -2535,7 +2536,7 @@
           text: context,
           options
         };
-        const detail = ['owsm', 'crisperwhisper', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'nemotron_transcribe'].includes(selected.family) &&
+        const detail = ['owsm', 'crisperwhisper', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'nemotron_transcribe', 'cohere_asr2'].includes(selected.family) &&
           (options.return_timestamps === true || options.diarization === true);
         const streamBody = { model: selected.id, request: { text: context, audio, language, options } };
         submittedRequests.push({

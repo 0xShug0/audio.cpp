@@ -450,6 +450,13 @@
   ],
   "cohere_asr2": [
     {"name": "transcript_mode", "type": "choice", "label": "Transcript mode", "default": "verbatim", "choices": ["verbatim", "clean"]},
+    {"name": "return_timestamps", "type": "bool", "label": "Word timestamps", "default": false, "info_en": "Return word timestamps in the response JSON; Chinese and Japanese use tokenizer-piece timestamps."},
+    {"name": "num_beams", "type": "number", "label": "Beam count", "default": 1, "minimum": 1, "step": 1, "info_en": "1 uses greedy decoding; larger values enable beam search and increase decoding work."},
+    {"name": "length_penalty", "type": "number", "label": "Length penalty", "default": 1, "step": 0.1, "info_en": "Beam-search score normalization: 0 compares unnormalized scores; higher values favor longer transcripts."},
+    {"name": "audio_chunk_mode", "type": "choice", "label": "Audio chunk mode", "default": "auto", "choices": ["auto", "quiet_energy", "fixed", "none"]},
+    {"name": "audio_chunk_duration_sec", "type": "number", "label": "Audio chunk duration (s)", "default": 35, "minimum": 0.04, "maximum": 35, "step": 0.1}
+  ],
+  "cohere-asr2-align": [
     {"name": "audio_chunk_mode", "type": "choice", "label": "Audio chunk mode", "default": "auto", "choices": ["auto", "quiet_energy", "fixed", "none"]},
     {"name": "audio_chunk_duration_sec", "type": "number", "label": "Audio chunk duration (s)", "default": 35, "minimum": 0.04, "maximum": 35, "step": 0.1}
   ],
