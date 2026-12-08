@@ -105,18 +105,24 @@ public:
     Pipeline(const Assets & assets, const Weights & weights, core::ExecutionContext & execution);
     ~Pipeline();
     std::vector<int32_t> transcribe(const std::vector<float> & samples,
-        const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment = nullptr);
+        const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment = nullptr,
+        int64_t num_beams = 1, float length_penalty = 1.0f);
     AlignmentLogits alignment_logits(const std::vector<float> & samples);
     // Scores an explicit decoder sequence in one graph, without autoregressive sampling.
     std::vector<float> evaluate(const std::vector<float> & samples, const std::vector<int32_t> & decoder_tokens);
+    std::vector<float> evaluate(const std::vector<float> & samples,
+        const std::vector<std::vector<int32_t>> & decoder_tokens, const std::vector<int32_t> & final_parents);
 private:
     struct Graphs;
-    Graphs & encode(const std::vector<float> & samples, int64_t decoder_steps, bool alignment = false);
+    Graphs & encode(const std::vector<float> & samples, int64_t decoder_steps, bool alignment = false,
+        int64_t num_beams = 1, int64_t cache_steps = 0);
+    std::vector<int32_t> beam_transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt,
+        int64_t max_tokens, int64_t num_beams, float length_penalty, AlignmentLogits * alignment);
     const Assets & assets_;
     const Weights & weights_;
     core::ExecutionContext & execution_;
     std::unique_ptr<AlignmentWeights> alignment_weights_;
-    runtime::CacheSlots<std::tuple<int64_t, int64_t, bool>, std::unique_ptr<Graphs>> graphs_;
+    runtime::CacheSlots<std::tuple<int64_t, int64_t, bool, int64_t, int64_t>, std::unique_ptr<Graphs>> graphs_;
 };
 
 std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr2_loader();

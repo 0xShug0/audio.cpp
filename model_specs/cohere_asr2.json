@@ -94,6 +94,21 @@
         "description": "Return word timestamps refined to 10 ms by the checkpoint boundary head.",
         "required": false,
         "default": false
+      },
+      {
+        "name": "num_beams",
+        "type": "int",
+        "default": 1,
+        "required": false,
+        "min": 1,
+        "description": "Beam count; 1 preserves greedy decoding."
+      },
+      {
+        "name": "length_penalty",
+        "type": "float",
+        "default": 1,
+        "required": false,
+        "description": "Normalize beam scores by generated length raised to this power."
       }
     ],
     "session": [],

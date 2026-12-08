@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <iterator>
 #include <numeric>
 #include <stdexcept>
 
@@ -27,7 +28,7 @@ TensorValue project_heads(ModuleBuildContext & ctx, const TensorValue & input,
     const modules::LinearWeights & weights, int64_t heads, int64_t dim,
     const modules::NormWeights * norm, float eps, const TensorValue * positions, float theta) {
     auto x = modules::LinearModule({input.shape.dims[2], heads * dim, weights.bias.has_value()}).build(ctx, input, weights);
-    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, input.shape.dims[1], heads, dim}));
+    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], heads, dim}));
     if (norm) x = modules::RMSNormModule({dim, eps, true, false}).build(ctx, x, *norm);
     if (positions) x = modules::RoPEModule({dim, GGML_ROPE_TYPE_NEOX, theta}).build(ctx, x, *positions);
     return x;
@@ -62,7 +63,7 @@ TensorValue attend(ModuleBuildContext & ctx, ggml_backend_t backend, TensorValue
         }
     }
     x = core::ensure_backend_addressable_layout(ctx, x);
-    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, q.shape.dims[2], width}));
+    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({q.shape.dims[0], q.shape.dims[2], width}));
     return modules::LinearModule({width, width, out.bias.has_value()}).build(ctx, x, out);
 }
 }  // namespace
@@ -72,11 +73,11 @@ struct Pipeline::Graphs {
     core::PreparedGraph::GraphId decode;
     TensorValue features, encoder_positions, encoder_mask, encoded, token, position, slot, causal_mask, cross_mask, logits;
     std::vector<TensorValue> keep, keys, values, cross_keys, cross_values;
-    TensorValue alignment_mask, inverse_count, ctc_logits, boundary_logits;
+    TensorValue alignment_mask, inverse_count, ctc_logits, boundary_logits, parents;
     int64_t frames, cache_steps;
 
-    Graphs(const Assets & a, const Weights & w, core::ExecutionContext & execution, int64_t frames, int64_t decoder_steps, const AlignmentWeights * alignment)
-        : owner(execution, {"cohere_asr2", 32 * 1024 * 1024, 65536, 1024 * 1024}), frames(frames), cache_steps(a.config.context_length) {
+    Graphs(const Assets & a, const Weights & w, core::ExecutionContext & execution, int64_t frames, int64_t decoder_steps, const AlignmentWeights * alignment, int64_t beams, int64_t capacity)
+        : owner(execution, {"cohere_asr2", 32 * 1024 * 1024, 65536, 1024 * 1024}), frames(frames), cache_steps(capacity ? capacity : a.config.context_length) {
         const auto & c = a.config;
         auto & state = owner.persistent_build_context();
         features = core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, frames * 8, 128}));
@@ -85,15 +86,16 @@ struct Pipeline::Graphs {
         for (const auto size : {frames * 4, frames * 2, frames})
             keep.push_back(core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, size})));
         if (decoder_steps > 0) {
-            token = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, decoder_steps}));
+            token = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({beams, decoder_steps}));
             position = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({decoder_steps}));
-            slot = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({decoder_steps}));
-            causal_mask = core::make_tensor(state, GGML_TYPE_F16, TensorShape::from_dims({1, 1, decoder_steps, cache_steps}));
-            cross_mask = core::make_tensor(state, GGML_TYPE_F16, TensorShape::from_dims({1, 1, decoder_steps, frames}));
+            slot = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({beams > 1 ? beams : decoder_steps}));
+            if (beams > 1) parents = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({beams}));
+            causal_mask = core::make_tensor(state, GGML_TYPE_F16, TensorShape::from_dims({beams, 1, decoder_steps, cache_steps}));
+            cross_mask = core::make_tensor(state, GGML_TYPE_F16, TensorShape::from_dims({beams, 1, decoder_steps, frames}));
             for (int64_t i = 0; i < c.decoder_layers; ++i) {
-                keys.push_back(core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, cache_steps, c.decoder_kv_heads, c.head_dim})));
+                keys.push_back(core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({beams, cache_steps, c.decoder_kv_heads, c.head_dim})));
                 values.push_back(core::make_tensor(state, GGML_TYPE_F32, keys.back().shape));
-                cross_keys.push_back(core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, frames, c.decoder_heads, c.head_dim})));
+                cross_keys.push_back(core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({beams, frames, c.decoder_heads, c.head_dim})));
                 cross_values.push_back(core::make_tensor(state, GGML_TYPE_F32, cross_keys.back().shape));
             }
         }
@@ -163,6 +165,10 @@ struct Pipeline::Graphs {
                 const auto & aw = w.decoder[i].cross;
                 auto k = project_heads(ctx, x, aw.k, c.decoder_heads, c.head_dim, &aw.k_norm, c.eps, nullptr, 0);
                 auto v = project_heads(ctx, x, aw.v, c.decoder_heads, c.head_dim, nullptr, c.eps, nullptr, 0);
+                if (beams > 1) {
+                    k = modules::RepeatModule({cross_keys[i].shape}).build(ctx, k);
+                    v = modules::RepeatModule({cross_values[i].shape}).build(ctx, v);
+                }
                 ggml_build_forward_expand(owner.graph(), ggml_cpy(ctx.ggml, k.tensor, cross_keys[i].tensor));
                 ggml_build_forward_expand(owner.graph(), ggml_cpy(ctx.ggml, v.tensor, cross_values[i].tensor));
             }
@@ -189,7 +195,22 @@ struct Pipeline::Graphs {
                 auto k = project_heads(ctx, x, aw.k, c.decoder_kv_heads, c.head_dim, &aw.k_norm, c.eps, &position, c.decoder_theta);
                 auto v = project_heads(ctx, x, aw.v, c.decoder_kv_heads, c.head_dim, nullptr, c.eps, nullptr, 0);
                 const modules::FastKVSetRowsModule update({modules::FastKVSetRowsMode::BackendViewOptimized});
-                if (decoder_steps == 1) {
+                if (beams > 1) {
+                    // Materialize the selected parents before updating any row.
+                    // Duplicate parents and cyclic row permutations are safe;
+                    // the cache snapshot and writeback remain on the backend.
+                    const int64_t elements = cache_steps * c.decoder_kv_heads * c.head_dim;
+                    const auto flat_keys = core::reshape_tensor(ctx, keys[i], TensorShape::from_dims({beams, elements}));
+                    const auto flat_values = core::reshape_tensor(ctx, values[i], TensorShape::from_dims({beams, elements}));
+                    auto selected_keys = modules::EmbeddingModule({beams, elements}).build(ctx, parents, flat_keys);
+                    auto selected_values = modules::EmbeddingModule({beams, elements}).build(ctx, parents, flat_values);
+                    selected_keys = core::reshape_tensor(ctx, selected_keys, keys[i].shape);
+                    selected_values = core::reshape_tensor(ctx, selected_values, values[i].shape);
+                    k = update.build(ctx, selected_keys, k, slot);
+                    v = update.build(ctx, selected_values, v, slot);
+                    ggml_build_forward_expand(owner.graph(decode), ggml_cpy(ctx.ggml, k.tensor, keys[i].tensor));
+                    ggml_build_forward_expand(owner.graph(decode), ggml_cpy(ctx.ggml, v.tensor, values[i].tensor));
+                } else if (decoder_steps == 1) {
                     k = update.build(ctx, keys[i], k, slot);
                     v = update.build(ctx, values[i], v, slot);
                 } else {
@@ -208,6 +229,7 @@ struct Pipeline::Graphs {
             x = modules::RMSNormModule({c.decoder_width, c.eps, true, false}).build(ctx, x, w.decoder_norm);
             logits = modules::LinearModule({c.decoder_width, c.vocab_size, false}).build(ctx, x, {w.embedding, std::nullopt});
             ggml_build_forward_expand(owner.graph(decode), logits.tensor);
+            if (beams > 1) ggml_set_input(parents.tensor);
             for (auto input : {token, position, slot, causal_mask, cross_mask}) ggml_set_input(input.tensor);
         }
         for (auto input : {features, encoder_positions, encoder_mask}) ggml_set_input(input.tensor);
@@ -222,16 +244,16 @@ Pipeline::Pipeline(const Assets & a, const Weights & w, core::ExecutionContext &
     : assets_(a), weights_(w), execution_(execution), graphs_(2) {}
 Pipeline::~Pipeline() = default;
 
-Pipeline::Graphs & Pipeline::encode(const std::vector<float> & samples, int64_t decoder_steps, bool alignment) {
+Pipeline::Graphs & Pipeline::encode(const std::vector<float> & samples, int64_t decoder_steps, bool alignment, int64_t num_beams, int64_t cache_steps) {
     if (samples.size() < 320 || samples.size() > 35 * 16000)
         throw std::runtime_error("Cohere Transcribe 2.0 requires 20 ms to 35 s chunks");
     const auto mel = assets_.frontend->extract_mono(samples, {true, audio::ValidFrameRule::FloorHops}, execution_.config().threads);
     const int64_t valid = static_cast<int64_t>(samples.size()) / 160;
     const int64_t frames = ((valid + 7) / 8 + 31) / 32 * 32;
     if (alignment && !alignment_weights_) alignment_weights_ = load_alignment_weights(assets_, execution_);
-    const auto key = std::make_tuple(frames, decoder_steps, alignment);
+    const auto key = std::make_tuple(frames, decoder_steps, alignment, num_beams, cache_steps);
     auto * entry = graphs_.find(key);
-    if (!entry) { graphs_.put(key, std::make_unique<Graphs>(assets_, weights_, execution_, frames, decoder_steps, alignment ? alignment_weights_.get() : nullptr)); entry = graphs_.find(key); }
+    if (!entry) { graphs_.put(key, std::make_unique<Graphs>(assets_, weights_, execution_, frames, decoder_steps, alignment ? alignment_weights_.get() : nullptr, num_beams, cache_steps)); entry = graphs_.find(key); }
     auto & g = **entry;
     std::vector<float> input(static_cast<size_t>(frames * 8 * 128), 0);
     for (int64_t t = 0; t < valid; ++t) for (int64_t m = 0; m < 128; ++m)
@@ -252,8 +274,8 @@ Pipeline::Graphs & Pipeline::encode(const std::vector<float> & samples, int64_t 
     std::fill_n(memory_mask.begin(), (valid + 7) / 8, 0);
     for (int64_t q = 0; q < frames; ++q) std::copy(memory_mask.begin(), memory_mask.end(), mask.begin() + q * frames);
     core::write_tensor_f16(g.encoder_mask, mask);
-    std::vector<float> cross_mask(static_cast<size_t>(decoder_steps * frames));
-    for (int64_t i = 0; i < decoder_steps; ++i) std::copy(memory_mask.begin(), memory_mask.end(), cross_mask.begin() + i * frames);
+    std::vector<float> cross_mask(static_cast<size_t>(num_beams * decoder_steps * frames));
+    for (int64_t i = 0; i < num_beams * decoder_steps; ++i) std::copy(memory_mask.begin(), memory_mask.end(), cross_mask.begin() + i * frames);
     if (decoder_steps > 0) core::write_tensor_f16(g.cross_mask, cross_mask);
     if (alignment) {
         std::vector<float> valid_mask(static_cast<size_t>(frames * 8), 0);
@@ -285,6 +307,39 @@ std::vector<float> Pipeline::evaluate(const std::vector<float> & samples, const 
     return logits;
 }
 
+std::vector<float> Pipeline::evaluate(const std::vector<float> & samples,
+    const std::vector<std::vector<int32_t>> & tokens, const std::vector<int32_t> & final_parents) {
+    const int64_t beams = static_cast<int64_t>(tokens.size());
+    if (beams < 2 || final_parents.size() != tokens.size() || tokens.front().empty())
+        throw std::runtime_error("Cohere beam evaluation requires equally sized sequences and parent rows");
+    const int64_t steps = static_cast<int64_t>(tokens.front().size());
+    for (size_t row = 0; row < tokens.size(); ++row)
+        if (tokens[row].size() != static_cast<size_t>(steps) || final_parents[row] < 0 || final_parents[row] >= beams)
+            throw std::runtime_error("Cohere beam evaluation input shape or parent row is invalid");
+    if (steps > assets_.config.context_length) throw std::runtime_error("Cohere beam evaluation exceeds checkpoint context length");
+    const auto capacity = std::min(assets_.config.context_length, (steps + 31) / 32 * 32);
+    auto & g = encode(samples, 1, false, beams, capacity);
+    std::vector<int32_t> rows(tokens.size()), ids(tokens.size()), slots(tokens.size());
+    std::iota(rows.begin(), rows.end(), 0);
+    std::vector<float> mask(static_cast<size_t>(beams * capacity), -std::numeric_limits<float>::infinity());
+    for (int64_t step = 0; step < steps; ++step) {
+        for (size_t row = 0; row < tokens.size(); ++row) {
+            ids[row] = tokens[row][static_cast<size_t>(step)];
+            slots[row] = static_cast<int32_t>(row * capacity + step);
+            mask[row * capacity + step] = 0;
+        }
+        core::write_tensor_i32(g.token, ids);
+        core::write_tensor_i32(g.position, {static_cast<int32_t>(step)});
+        core::write_tensor_i32(g.slot, slots);
+        core::write_tensor_i32(g.parents, step + 1 == steps ? final_parents : rows);
+        core::write_tensor_f16(g.causal_mask, mask);
+        g.owner.compute(g.decode);
+    }
+    std::vector<float> logits;
+    core::read_tensor_f32_into(g.logits.tensor, logits);
+    return logits;
+}
+
 AlignmentLogits Pipeline::alignment_logits(const std::vector<float> & samples) {
     auto & g = encode(samples, 0, true);
     AlignmentLogits result;
@@ -296,11 +351,128 @@ AlignmentLogits Pipeline::alignment_logits(const std::vector<float> & samples) {
     return result;
 }
 
-std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment) {
+std::vector<int32_t> Pipeline::beam_transcribe(const std::vector<float> & samples,
+    const std::vector<int32_t> & prompt, int64_t max_tokens, int64_t beams,
+    float length_penalty, AlignmentLogits * alignment) {
+    const int64_t capacity = std::min(assets_.config.context_length,
+        (static_cast<int64_t>(prompt.size()) + max_tokens + 31) / 32 * 32);
+    auto & g = encode(samples, 1, alignment != nullptr, beams, capacity);
+    if (alignment) {
+        alignment->mel_frames = static_cast<int64_t>(samples.size()) / 160;
+        core::read_tensor_f32_into(g.ctc_logits.tensor, alignment->ctc);
+        alignment->ctc.resize(static_cast<size_t>((alignment->mel_frames + 7) / 8 * assets_.config.alignment_vocab_size));
+        core::read_tensor_f32_into(g.boundary_logits.tensor, alignment->boundaries);
+        alignment->boundaries.resize(static_cast<size_t>(alignment->mel_frames * 2));
+    }
+    const size_t count = static_cast<size_t>(beams), vocab = static_cast<size_t>(assets_.config.vocab_size);
+    std::vector<int32_t> parent_rows(count), tokens(count), slots(count);
+    std::iota(parent_rows.begin(), parent_rows.end(), 0);
+    std::vector<float> mask(count * static_cast<size_t>(capacity), -std::numeric_limits<float>::infinity()), logits;
+    const auto run_step = [&](int64_t position) {
+        core::write_tensor_i32(g.token, tokens);
+        core::write_tensor_i32(g.position, {static_cast<int32_t>(position)});
+        for (size_t row = 0; row < count; ++row) {
+            slots[row] = static_cast<int32_t>(row * capacity + position);
+            std::fill_n(mask.begin() + row * capacity, position + 1, 0.0f);
+        }
+        core::write_tensor_i32(g.slot, slots);
+        core::write_tensor_i32(g.parents, parent_rows);
+        core::write_tensor_f16(g.causal_mask, mask);
+        g.owner.compute(g.decode);
+    };
+    for (size_t i = 0; i < prompt.size(); ++i) {
+        std::fill(tokens.begin(), tokens.end(), prompt[i]);
+        run_step(static_cast<int64_t>(i));
+    }
+    core::read_tensor_f32_into(g.logits.tensor, logits);
+    struct Beam {
+        std::vector<int32_t> tokens;
+        float score = 0.0f;
+        int64_t length = 0;
+    };
+    struct Candidate { size_t parent; int32_t token; float score; };
+    const auto normalized = [&](const Beam & beam) {
+        return static_cast<double>(beam.score) / std::pow(static_cast<double>(std::max<int64_t>(1, beam.length)), length_penalty);
+    };
+    const auto better = [&](const Beam & a, const Beam & b) { return normalized(a) > normalized(b); };
+    std::vector<Beam> active(1), finished;
+    std::vector<Candidate> candidates;
+    std::vector<float> scores(vocab);
+    sampling::HfSamplerScratch scratch;
+    scratch.reserve_vocab(vocab);
+    const int64_t top_k = std::min<int64_t>(2 * beams, static_cast<int64_t>(vocab));
+    candidates.reserve(count * static_cast<size_t>(top_k));
+    for (int64_t generated = 1; generated <= max_tokens && !active.empty(); ++generated) {
+        candidates.clear();
+        for (size_t row = 0; row < active.size(); ++row) {
+            std::copy_n(logits.begin() + row * vocab, vocab, scores.begin());
+            const float maximum = *std::max_element(scores.begin(), scores.end());
+            float sum = 0;
+            for (float score : scores) sum += std::exp(score - maximum);
+            const float log_sum = maximum + std::log(sum);
+            if (!std::isfinite(log_sum)) throw std::runtime_error("Cohere beam search received non-finite logits");
+            sampling::HfLogitsProcessor::apply_top_k(scores, top_k, 1, scratch);
+            for (size_t id = 0; id < vocab; ++id) if (std::isfinite(scores[id]))
+                candidates.push_back({row, static_cast<int32_t>(id), active[row].score + (scores[id] - log_sum)});
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const Candidate & a, const Candidate & b) {
+            if (a.score != b.score) return a.score > b.score;
+            if (a.token != b.token) return a.token < b.token;
+            return a.parent < b.parent;
+        });
+        std::vector<Beam> next;
+        next.reserve(count);
+        for (size_t rank = 0; rank < std::min(candidates.size(), static_cast<size_t>(top_k)); ++rank) {
+            const auto & candidate = candidates[rank];
+            auto beam = active[candidate.parent];
+            beam.score = candidate.score;
+            beam.length = generated;
+            if (candidate.token == assets_.config.eos) {
+                if (rank < count) finished.push_back(std::move(beam));
+            } else if (next.size() < count) {
+                const auto row = next.size();
+                parent_rows[row] = static_cast<int32_t>(candidate.parent);
+                tokens[row] = candidate.token;
+                beam.tokens.push_back(candidate.token);
+                next.push_back(std::move(beam));
+            }
+        }
+        std::stable_sort(finished.begin(), finished.end(), better);
+        if (finished.size() > count) finished.resize(count);
+        active = std::move(next);
+        if (generated == max_tokens) break;
+        if (finished.size() == count && !active.empty()) {
+            const float best_score = std::max_element(active.begin(), active.end(), [](const Beam & a, const Beam & b) {
+                return a.score < b.score;
+            })->score;
+            // Match the default Hugging Face early_stopping=false heuristic.
+            const double attainable = static_cast<double>(best_score) / std::pow(static_cast<double>(generated), length_penalty);
+            if (normalized(finished.back()) >= attainable) { active.clear(); break; }
+        }
+        if (active.empty()) break;
+        for (size_t row = active.size(); row < count; ++row) {
+            parent_rows[row] = parent_rows[0];
+            tokens[row] = tokens[0];
+        }
+        run_step(static_cast<int64_t>(prompt.size()) + generated - 1);
+        core::read_tensor_f32_into(g.logits.tensor, logits);
+    }
+    finished.insert(finished.end(), std::make_move_iterator(active.begin()), std::make_move_iterator(active.end()));
+    if (finished.empty()) throw std::runtime_error("Cohere beam search produced no hypothesis");
+    const auto best = std::max_element(finished.begin(), finished.end(), [&](const Beam & a, const Beam & b) { return better(b, a); });
+    debug::trace_log_scalar("cohere_asr2.num_beams", beams);
+    debug::trace_log_scalar("cohere_asr2.beam_score", normalized(*best));
+    return best->tokens;
+}
+
+std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment, int64_t num_beams, float length_penalty) {
     const int64_t cache_steps = assets_.config.context_length;
     if (samples.size() < 320 || samples.size() > 35 * 16000 || prompt.empty() ||
         max_tokens < 1 || static_cast<int64_t>(prompt.size()) + max_tokens > cache_steps)
         throw std::runtime_error("Cohere Transcribe 2.0 requires 20 ms to 35 s chunks and prompt plus generation within checkpoint context length");
+    if (num_beams < 1 || num_beams >= assets_.config.vocab_size || !std::isfinite(length_penalty))
+        throw std::runtime_error("Cohere beam count must be positive and smaller than the vocabulary; length_penalty must be finite");
+    if (num_beams > 1) return beam_transcribe(samples, prompt, max_tokens, num_beams, length_penalty, alignment);
     auto & g = encode(samples, 1, alignment != nullptr);
     if (alignment) {
         alignment->mel_frames = static_cast<int64_t>(samples.size()) / 160;

@@ -71,6 +71,8 @@ public:
             tail.start_sample -= transfer;
             previous.end_sample -= transfer;
         }
+        const auto num_beams = runtime::parse_i64_option(request.options, {"num_beams"}).value_or(1);
+        const auto length_penalty = runtime::parse_finite_float_option(request.options, {"length_penalty"}).value_or(1.0f);
         const auto max_tokens = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(512);
         runtime::TaskResult result;
         result.text_output = runtime::Transcript{"", language == "auto" ? "" : language};
@@ -115,7 +117,7 @@ public:
                 continue;
             }
             AlignmentLogits alignment_logits;
-            const auto ids = pipeline_->transcribe(samples, prompt, max_tokens, timestamps ? &alignment_logits : nullptr);
+            const auto ids = pipeline_->transcribe(samples, prompt, max_tokens, timestamps ? &alignment_logits : nullptr, num_beams, length_penalty);
             std::vector<int32_t> text_ids;
             const auto & vocab = assets_->tokenizer->id_to_token();
             std::string chunk_language = language;
