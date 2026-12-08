@@ -87,6 +87,43 @@ void test_byte_level_decoder_is_unchanged() {
             "ByteLevel Ġ still decodes as a space, got: [" + tokenizer->decode_ids({1, 2}) + "]");
 }
 
+void test_special_token_metadata_does_not_change_decoding() {
+    const auto path = write_tokenizer(R"({
+        "model": {"vocab": {"hello": 0, "<|nospeech|>": 1, "<pad>": 2, "<|literal|>": 3, "<tag>": 4}},
+        "added_tokens": [
+            {"id": 2, "content": "<pad>", "special": true},
+            {"id": 1, "content": "<|nospeech|>", "special": true},
+            {"id": 3, "content": "<|literal|>", "special": false}
+        ]
+    })");
+    const auto tokenizer = engine::tokenizers::load_huggingface_tokenizer_json(path);
+    std::filesystem::remove(path);
+    require(tokenizer->is_special_token_id(1), "declared nospeech is special");
+    require(tokenizer->is_special_token_id(2), "declared pad is special without angle-pipe syntax");
+    require(!tokenizer->is_special_token_id(0), "ordinary text is not special");
+    require(!tokenizer->is_special_token_id(3), "special=false is respected even for tag-shaped text");
+    require(!tokenizer->is_special_token_id(4), "undeclared markup is not special");
+    require(!tokenizer->is_special_token_id(-1) && !tokenizer->is_special_token_id(5),
+            "unknown ids are not special");
+    require(tokenizer->decode_ids({0, 1, 2, 3, 4}) == "hello<|nospeech|><pad><|literal|><tag>",
+            "decoding still retains every token unless the caller filters ids");
+    engine::tokenizers::HuggingFaceTokenizerJson plain({"<pad>"}, "", false);
+    require(!plain.is_special_token_id(0) && plain.decode_ids({0}) == "<pad>",
+            "the existing constructor has no implicit special-token policy");
+    for (const std::string id : {"-1", "4294967297"}) {
+        const auto invalid = write_tokenizer(
+            R"({"model":{"vocab":{"hello":0}},"added_tokens":[{"special":true,"id":)" + id + "}]}");
+        bool rejected = false;
+        try {
+            (void)engine::tokenizers::load_huggingface_tokenizer_json(invalid);
+        } catch (const std::runtime_error &) {
+            rejected = true;
+        }
+        std::filesystem::remove(invalid);
+        require(rejected, "invalid special ids cannot wrap into ordinary token ids");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -94,6 +131,7 @@ int main() {
         test_sequence_metaspace_and_byte_fallback();
         test_incomplete_byte_fallback_is_the_replacement_character();
         test_byte_level_decoder_is_unchanged();
+        test_special_token_metadata_does_not_change_decoding();
     } catch (const std::exception & error) {
         std::cerr << "hf tokenizer sequence decode test failed: " << error.what() << "\n";
         return 1;

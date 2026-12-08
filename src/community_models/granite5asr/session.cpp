@@ -307,6 +307,10 @@ TimedTranscript Granite5ASRSessionBase::transcribe_audio(
                 }
                 continue;
             }
+            // Filter before both transcript decoding and word timestamp assembly.
+            if (assets_->tokenizer->is_special_token_id(piece.id)) {
+                continue;
+            }
             spoken.push_back(piece);
         }
         if (spoken.empty()) {

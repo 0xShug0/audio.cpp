@@ -256,15 +256,23 @@ HuggingFaceTokenizerJson::HuggingFaceTokenizerJson(
     std::string metaspace_replacement,
     bool trim_leading_space,
     bool byte_level,
-    bool byte_fallback)
+    bool byte_fallback,
+    std::vector<int32_t> special_token_ids)
     : id_to_token_(std::move(id_to_token)),
       metaspace_replacement_(std::move(metaspace_replacement)),
       trim_leading_space_(trim_leading_space),
       byte_level_(byte_level),
-      byte_fallback_(byte_fallback) {}
+      byte_fallback_(byte_fallback),
+      special_token_ids_(std::move(special_token_ids)) {
+    std::sort(special_token_ids_.begin(), special_token_ids_.end());
+}
 
 const std::vector<std::string> & HuggingFaceTokenizerJson::id_to_token() const noexcept {
     return id_to_token_;
+}
+
+bool HuggingFaceTokenizerJson::is_special_token_id(int32_t id) const noexcept {
+    return id >= 0 && std::binary_search(special_token_ids_.begin(), special_token_ids_.end(), id);
 }
 
 std::string HuggingFaceTokenizerJson::decode_ids(const std::vector<int32_t> & ids) const {
@@ -310,6 +318,20 @@ std::shared_ptr<HuggingFaceTokenizerJson> load_huggingface_tokenizer_json(
             throw std::runtime_error("token id is out of bounds while loading huggingface tokenizer");
         }
         id_to_token[id] = token;
+    }
+
+    std::vector<int32_t> special_token_ids;
+    if (const auto * added = root.find("added_tokens")) {
+        for (const auto & token : added->as_array()) {
+            if (!engine::io::json::optional_bool(token, "special", false)) {
+                continue;
+            }
+            const int64_t id = token.require("id").as_i64();
+            if (id < 0 || id > kMaxTokenId) {
+                throw std::runtime_error("special token id out of range while loading huggingface tokenizer");
+            }
+            special_token_ids.push_back(static_cast<int32_t>(id));
+        }
     }
 
     struct DecoderFlags {
@@ -363,7 +385,8 @@ std::shared_ptr<HuggingFaceTokenizerJson> load_huggingface_tokenizer_json(
         std::move(flags.metaspace_replacement),
         flags.trim_leading_space,
         flags.byte_level,
-        flags.byte_fallback);
+        flags.byte_fallback,
+        std::move(special_token_ids));
 }
 
 }  // namespace engine::tokenizers
