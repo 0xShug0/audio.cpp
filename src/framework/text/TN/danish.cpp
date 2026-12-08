@@ -12,7 +12,7 @@ class DanishPack final : public LanguagePack {
 protected:
     std::string_view tag() const override { return "da"; }
     NumericSyntax numeric_syntax() const override {
-        NumericSyntax syntax; syntax.decimal = ","; syntax.groupings = {"."}; syntax.date_order = DateOrder::DayMonthYear;
+        NumericSyntax syntax; syntax.decimal = ","; syntax.groupings = {".", " ", "\u00a0", "\u202f"}; syntax.date_order = DateOrder::DayMonthYear;
         return syntax;
     }
     NumberGrammar number_grammar() const override {

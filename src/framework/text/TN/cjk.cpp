@@ -73,7 +73,7 @@ protected:
         return options_.numeric_classes.value_or(default_classes());
     }
     std::optional<TimeVocabulary> times() const override { return TimeVocabulary{"時", "分", "秒", options_.time_patterns}; }
-    std::optional<std::string> telephone_separator() const override { return " "; }
+    std::optional<TelephoneVocabulary> telephones() const override { return TelephoneVocabulary{" ", "プラス "}; }
     void add_rules(std::vector<Rule> & rules) const override {
         if (options_.script == JapaneseScript::Katakana) {
             rules.push_back({"script.katakana", 10, [](const Context & context) -> std::optional<Match> {
@@ -166,14 +166,13 @@ protected:
     }
     std::optional<std::vector<NumericClass>> numeric_classes() const override { return options_.numeric_classes.value_or(default_classes()); }
     std::optional<TimeVocabulary> times() const override { return TimeVocabulary{"点", "分", "秒", options_.time_patterns}; }
-    std::optional<std::string> telephone_separator() const override { return ""; }
+    std::optional<TelephoneVocabulary> telephones() const override { return TelephoneVocabulary{"", "加"}; }
     std::map<std::string, UnitAffixes> units() const override { return options_.units; }
-    std::map<std::string, UnitAffixes> currencies() const override { return {{"USD", {"", "美元"}}}; }
+    std::map<std::string, CurrencyVocabulary> currencies() const override { return {{"USD", {"", "美元", {"$", "US$"}}}}; }
     NumericSyntax numeric_syntax() const override {
         NumericSyntax syntax;
         syntax.compounds = options_.compounds;
         syntax.quantity_boundary = QuantityBoundary::AsciiWord;
-        syntax.currencies = {{"$", "USD"}};
         syntax.telephone_pattern = "[0-9]{3}-[0-9]{4}-[0-9]{4}|" + syntax.telephone_pattern;
         for (const auto & alias : {std::pair<const char *, const char *>{"℃", "°C"}, {"℉", "°F"}})
             if (!options_.units.count(alias.first) && options_.units.count(alias.second)) syntax.units.emplace_back(alias.first, alias.second);

@@ -162,6 +162,10 @@ bool numeric_start(const Context & context) {
     size_t previous_pos = context.offset - 1;
     while (previous_pos > 0 && (static_cast<unsigned char>(context.text[previous_pos]) & 0xc0U) == 0x80U) --previous_pos;
     const char previous = context.text[previous_pos];
+    // Three or more full stops form an ellipsis, not a decimal separator.
+    // A following numeral starts a new token even without intervening space.
+    if (context.offset >= 3 && context.text.substr(context.offset - 3, 3) == "..." &&
+        (decimal_digit(context.text, context.offset) || spelling(context.text, context.offset, number_signs))) return true;
     const auto sign = spelling(context.text, previous_pos, number_signs);
     return !decimal_digit(context.text, previous_pos) && !spelling(context.text, previous_pos, numeric_marks) && previous != '/' &&
         (!sign || sign->value != "-");
@@ -214,7 +218,30 @@ std::optional<Match> recognize_time(const Context & context, const NumericSyntax
     const auto hour = field(1, 2);
     if (!hour) return std::nullopt;
     Time time{*hour, 0, std::nullopt, "", notation};
-    if (notation == TimeNotation::Clock) {
+    if (notation == TimeNotation::Clock && !syntax.clock_units[0].empty() &&
+        context.text.substr(pos, syntax.clock_units[0].size()) == syntax.clock_units[0]) {
+        time.notation = TimeNotation::HourOnly;
+        pos += syntax.clock_units[0].size();
+        const auto next = skip_space(context.text, pos);
+        if (decimal_digit(context.text, next)) {
+            pos = next;
+            const auto minute = field(1, 2);
+            if (!minute || syntax.clock_units[1].empty() ||
+                context.text.substr(pos, syntax.clock_units[1].size()) != syntax.clock_units[1]) return std::nullopt;
+            time.minute = *minute;
+            time.notation = TimeNotation::Clock;
+            pos += syntax.clock_units[1].size();
+            const auto seconds = skip_space(context.text, pos);
+            if (decimal_digit(context.text, seconds)) {
+                pos = seconds;
+                time.second = field(1, 2);
+                if (!time.second || syntax.clock_units[2].empty() ||
+                    context.text.substr(pos, syntax.clock_units[2].size()) != syntax.clock_units[2]) return std::nullopt;
+                pos += syntax.clock_units[2].size();
+            }
+        }
+        if (time.notation == TimeNotation::HourOnly && !word_boundary_after(context.text, pos)) return std::nullopt;
+    } else if (notation == TimeNotation::Clock) {
         if (pos == context.text.size() || context.text[pos++] != ':') return std::nullopt;
         const auto minute = field(2, 2);
         if (!minute) return std::nullopt;
@@ -430,20 +457,35 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
         for (const auto & word : syntax.year_suffixes) words.emplace_back(word, "");
         year_rule = lexicon_rule("year", 0, std::move(words), WordBoundary::After);
     }
+    std::optional<Rule> day_month_rule, year_prefix_rule;
+    if (!syntax.day_month_words.empty()) {
+        Lexicon words;
+        for (const auto & word : syntax.day_month_words) words.emplace_back(word, "");
+        day_month_rule = lexicon_rule("day_month", 0, std::move(words));
+    }
+    if (!syntax.year_prefixes.empty()) {
+        Lexicon words;
+        for (const auto & word : syntax.year_prefixes) words.emplace_back(word, "");
+        year_prefix_rule = lexicon_rule("year_prefix", 0, std::move(words));
+    }
     std::array<Rule, 31> suffix_rules;
     if (syntax.ordinal_suffix) for (size_t i = 0; i < suffix_rules.size(); ++i) {
         const auto suffix = syntax.ordinal_suffix(static_cast<int>(i + 1));
         if (!suffix.empty()) suffix_rules[i] = lexicon_rule("suffix", 0, {{suffix, ""}}, WordBoundary::After);
     }
     auto bind = [syntax = std::move(syntax), month_rule = std::move(month_rule),
-        suffix_rules = std::move(suffix_rules), year_rule = std::move(year_rule)](UnicodeForm form) -> Recognizer {
+        suffix_rules = std::move(suffix_rules), year_rule = std::move(year_rule),
+        day_month_rule = std::move(day_month_rule), year_prefix_rule = std::move(year_prefix_rule)](UnicodeForm form) -> Recognizer {
         auto recognize_month = month_rule.bind(form);
-        Recognizer year_suffix;
+        Recognizer year_suffix, day_month_word, year_prefix;
+        if (day_month_rule) day_month_word = day_month_rule->bind(form);
+        if (year_prefix_rule) year_prefix = year_prefix_rule->bind(form);
         if (year_rule) year_suffix = year_rule->bind(form);
         std::array<Recognizer, 31> suffixes;
         for (size_t i = 0; i < suffixes.size(); ++i)
             if (suffix_rules[i].bind) suffixes[i] = suffix_rules[i].bind(form);
-        return [syntax, recognize_month = std::move(recognize_month), suffixes = std::move(suffixes), year_suffix = std::move(year_suffix)]
+        return [syntax, recognize_month = std::move(recognize_month), suffixes = std::move(suffixes), year_suffix = std::move(year_suffix),
+            day_month_word = std::move(day_month_word), year_prefix = std::move(year_prefix)]
         (const Context & context) -> std::optional<Match> {
         if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
         const auto field = [&](size_t & pos, size_t minimum, size_t maximum) -> std::optional<int> {
@@ -456,6 +498,18 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
             }
             return count >= minimum ? std::optional<int>(value) : std::nullopt;
         };
+        const auto next_field = [&](size_t pos) -> std::optional<size_t> {
+            auto next = skip_space(context.text, pos);
+            if (next == pos) return std::nullopt;
+            if (day_month_word) {
+                if (const auto link = day_month_word({context.text, next})) {
+                    const auto end = next + link->length;
+                    next = skip_space(context.text, end);
+                    if (next == end) return std::nullopt;
+                }
+            }
+            return next;
+        };
         size_t pos = context.offset;
         std::optional<Match> month;
         size_t month_end = pos;
@@ -464,19 +518,30 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
             if (!month) return std::nullopt;
             pos += month->length;
             month_end = pos;
-            const auto next = skip_space(context.text, pos);
-            if (next == pos) return std::nullopt;
-            pos = next;
+            const auto next = next_field(pos);
+            if (!next) return std::nullopt;
+            pos = *next;
         }
         const auto day = field(pos, 1, 2);
         if (!day || *day < 1 || *day > 31) return std::nullopt;
         if (suffixes[static_cast<size_t>(*day - 1)]) {
             if (const auto suffix = suffixes[static_cast<size_t>(*day - 1)]({context.text, pos})) pos += suffix->length;
         }
+        // A shared named month makes a slash-separated pair of days an
+        // explicit calendar compound, not an isolated arithmetic fraction.
+        std::optional<int> alternate_day;
+        if (pos < context.text.size() && context.text[pos] == '/') {
+            ++pos;
+            alternate_day = field(pos, 1, 2);
+            if (!alternate_day || *alternate_day < 1 || *alternate_day > 31) return std::nullopt;
+            if (suffixes[static_cast<size_t>(*alternate_day - 1)]) {
+                if (const auto suffix = suffixes[static_cast<size_t>(*alternate_day - 1)]({context.text, pos})) pos += suffix->length;
+            }
+        }
         if (syntax.order == DateOrder::DayMonthYear) {
-            const auto next = skip_space(context.text, pos);
-            if (next == pos) return std::nullopt;
-            pos = next;
+            const auto next = next_field(pos);
+            if (!next) return std::nullopt;
+            pos = *next;
             month = recognize_month({context.text, pos});
             if (!month) return std::nullopt;
             pos += month->length;
@@ -492,6 +557,13 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
                 candidate = skip_space(context.text, candidate);
                 if (candidate == pos) continue;
             }
+            if (year_prefix) {
+                if (const auto prefix = year_prefix({context.text, candidate})) {
+                    const auto end = candidate + prefix->length;
+                    candidate = skip_space(context.text, end);
+                    if (candidate == end) continue;
+                }
+            }
             if (!decimal_digit(context.text, candidate)) continue;
             year = field(candidate, 4, 4);
             if (!year) return std::nullopt;
@@ -503,7 +575,12 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
         // A final abbreviation dot remains source punctuation when no year
         // follows. The lexicon may inspect it without consuming it as text.
         if (!year && pos == month_end && context.text[pos - 1] == '.') --pos;
-        return date_match(context, pos, Date{year.value_or(0), month_number, *day, DateNotation::MonthName}, year_suffix);
+        auto matched = date_match(context, pos, Date{year.value_or(0), month_number, *day, DateNotation::MonthName}, year_suffix);
+        if (matched && alternate_day) {
+            if (!valid_date(year.value_or(2000), month_number, *alternate_day)) return std::nullopt;
+            matched->value = Expansion{std::string(context.text.substr(context.offset, matched->length))};
+        }
+        return matched;
         };
     };
     return {std::move(name), priority, std::move(bind)};
@@ -811,6 +888,7 @@ Rule telephone_rule(std::string name, int priority, std::string pattern) {
         [](const std::cmatch & m, const Context & c) -> std::optional<Value> {
         if (!numeric_start(c) || !numeric_end(c, static_cast<size_t>(m.length()))) return std::nullopt;
         Telephone phone;
+        phone.international = !m.str().empty() && m.str().front() == '+';
         std::string group;
         for (const char ch : m.str()) {
             if (ch >= '0' && ch <= '9') group += ch;
@@ -847,11 +925,15 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
             rules.push_back(std::move(rule));
         }
     };
-    add(NumericClass::Number, {"number", 0, [shared](const Context & c) -> std::optional<Match> {
-        return recognize_number(c, *shared);
-    }});
-    add(NumericClass::Integer, {"number.integer", 0, [shared](const Context & c) -> std::optional<Match> {
+    const Recognizer scalar = [shared](const Context & c) -> std::optional<Match> {
         auto matched = recognize_number(c, *shared);
+        if (matched && shared->compounds == NumericCompounds::Preserve &&
+            !quantity_end(c.text, c.offset + matched->length, shared->quantity_boundary)) return std::nullopt;
+        return matched;
+    };
+    add(NumericClass::Number, {"number", 0, scalar});
+    add(NumericClass::Integer, {"number.integer", 0, [scalar](const Context & c) -> std::optional<Match> {
+        auto matched = scalar(c);
         if (matched && !std::get<Number>(matched->value).fraction.empty()) return std::nullopt;
         return matched;
     }});
@@ -1017,7 +1099,9 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
             for (const auto & suffix : shared->ordinal_suffixes) {
                 if (engine::io::lowercase_ascii(c.text.substr(end, suffix.size())) == engine::io::lowercase_ascii(suffix) &&
                     word_boundary_after(c.text, end + suffix.size()) && numeric_end(c, end + suffix.size() - c.offset)) {
-                    if (!selected) return Match{end + suffix.size() - c.offset,
+                    if (!selected || (shared->ordinal_suffix &&
+                        engine::io::lowercase_ascii(suffix) != shared->ordinal_suffix(parsed.integer)))
+                        return Match{end + suffix.size() - c.offset,
                         Expansion{std::string(c.text.substr(c.offset, end + suffix.size() - c.offset))}};
                     return Match{end + suffix.size() - c.offset,
                         std::move(parsed)};
@@ -1067,8 +1151,12 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
         };
     };
     add(NumericClass::Date, {"date", 80, std::move(bind_date)});
-    add(NumericClass::Time, {"time", 80, [shared](const Context & context) {
-        return recognize_time(context, *shared, TimeNotation::Clock);
+    add(NumericClass::Time, {"time", 80, [shared](UnicodeForm form) -> Recognizer {
+        auto syntax = *shared;
+        for (auto & unit : syntax.clock_units) if (!unit.empty()) unit = normalize_unicode(unit, form);
+        return [syntax = std::move(syntax)](const Context & context) {
+            return recognize_time(context, syntax, TimeNotation::Clock);
+        };
     }});
     add(NumericClass::Time, {"time.hour_meridiem", 80, [shared](const Context & context) {
         return recognize_time(context, *shared, TimeNotation::HourOnly);
@@ -1101,15 +1189,41 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
     }
     if (!shared->currencies.empty()) {
         add(NumericClass::Money, {"money.prefix", 60, [shared](const Context & c) -> std::optional<Match> {
+            if (c.offset) {
+                size_t previous = c.offset - 1;
+                while (previous && (static_cast<unsigned char>(c.text[previous]) & 0xc0U) == 0x80U) --previous;
+                if (!quantity_end(c.text, previous, shared->quantity_boundary)) return std::nullopt;
+            }
             auto currency = spelling(c.text, c.offset, shared->currencies, true);
             if (!currency) return std::nullopt;
             const size_t begin = skip_space(c.text, currency->end);
             size_t end = amount_end(c.text, begin, *shared);
-            if (end == begin || !numeric_end(c, end - c.offset)) return std::nullopt;
+            if (end == begin) return std::nullopt;
             auto amount = number(std::string(c.text.substr(begin, end - begin)), *shared);
             auto scale = spelling(c.text, skip_space(c.text, end), shared->scales, true);
+            if (!scale) scale = spelling(c.text, skip_space(c.text, end), shared->money_scales);
             if (scale && !word_boundary_after(c.text, scale->end)) scale.reset();
             if (scale) end = scale->end;
+            if (!numeric_end(c, end - c.offset) || !quantity_end(c.text, end, shared->quantity_boundary)) {
+                // The currency owns this token. Do not let a lower-priority
+                // measurement reinterpret its unsupported attached suffix.
+                size_t finish = end;
+                while (finish < c.text.size()) {
+                    utf8proc_int32_t cp = 0;
+                    const auto width = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(c.text.data() + finish),
+                        static_cast<utf8proc_ssize_t>(c.text.size() - finish), &cp);
+                    if (width < 0) throw std::invalid_argument("invalid UTF-8 in money suffix");
+                    if (word(cp)) { finish += static_cast<size_t>(width); continue; }
+                    const auto next = finish + static_cast<size_t>(width);
+                    if ((cp == '/' && next < c.text.size() && !word_boundary_after(c.text, next)) ||
+                        ((cp == '.' || cp == ',' || cp == ':' || cp == '-' || cp == U'−') && decimal_digit(c.text, next))) {
+                        finish = next;
+                        continue;
+                    }
+                    break;
+                }
+                return Match{finish - c.offset, Expansion{std::string(c.text.substr(c.offset, finish - c.offset))}};
+            }
             return Match{end - c.offset, Money{std::move(amount), currency->value, scale ? scale->value : ""}};
         }});
         add(NumericClass::Money, {"money.suffix", 60, [shared](const Context & c) -> std::optional<Match> {
@@ -1118,6 +1232,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
             if (amount_finish == c.offset) return std::nullopt;
             size_t pos = skip_space(c.text, amount_finish);
             auto scale = spelling(c.text, pos, shared->scales, true);
+            if (!scale) scale = spelling(c.text, pos, shared->money_scales);
             if (scale && word_boundary_after(c.text, scale->end)) pos = skip_space(c.text, scale->end);
             else scale.reset();
             auto currency = spelling(c.text, pos, shared->currencies, true);
@@ -1133,6 +1248,10 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
             if (end == c.offset) return std::nullopt;
             const auto unit = spelling(c.text, skip_space(c.text, end), shared->units);
             if (!unit || !quantity_end(c.text, unit->end, shared->quantity_boundary)) return std::nullopt;
+            const std::array<std::pair<std::string_view, std::string_view>, 4> operators = {{{"/", ""}, {"*", ""}, {"·", ""}, {"⋅", ""}}};
+            if (const auto product = spelling(c.text, unit->end, operators))
+                if (product->end < c.text.size() && !decimal_digit(c.text, product->end) &&
+                    !word_boundary_after(c.text, product->end)) return std::nullopt;
             return Match{unit->end - c.offset, Measurement{number(std::string(c.text.substr(c.offset, end - c.offset)), *shared), unit->value}};
         }});
     }
@@ -1171,6 +1290,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
         Number last = number(std::string(c.text.substr(last_begin, end - last_begin)), *shared);
         if (prefix) {
             auto scale = spelling(c.text, skip_space(c.text, end), shared->scales, true);
+            if (!scale) scale = spelling(c.text, skip_space(c.text, end), shared->money_scales);
             if (scale && !word_boundary_after(c.text, scale->end)) scale.reset();
             if (scale) end = scale->end;
             if (!word_boundary_after(c.text, end)) return std::nullopt;

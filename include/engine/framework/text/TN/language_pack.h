@@ -13,6 +13,7 @@ struct UnitAffixes { std::string prefix; std::string suffix; };
 struct AbbreviationVocabulary {
     Lexicon entries;
     CaseMatch letter_case = CaseMatch::Insensitive;
+    Lexicon exact_entries = {};
 };
 struct DateVocabulary {
     std::array<std::string, 12> months;
@@ -30,15 +31,44 @@ struct DateVocabulary {
     };
 };
 
+struct TelephoneVocabulary {
+    std::string separator;
+    std::string international_prefix;
+};
+
+struct NumeralVocabulary {
+    NumberReading reading = NumberReading::Cardinal;
+    Inflection inflection = {};
+    Lexicon forms = {};
+};
+enum class ClockHourCycle { Written, TwentyFourHour };
 struct TimeVocabulary {
     std::string hour, minute, second;
     std::vector<RenderingAlternative> patterns;
+    ClockHourCycle hour_cycle = ClockHourCycle::Written;
+    NumeralVocabulary hours = {}, minutes = {}, seconds = {};
+    Lexicon periods = {};
+    std::vector<RenderingAlternative> minute_patterns = {}, second_patterns = {};
 };
 enum class FractionOrder { NumeratorFirst, DenominatorFirst };
 struct FractionVocabulary {
     std::string separator;
     std::string negative_prefix;
     FractionOrder order = FractionOrder::NumeratorFirst;
+    Inflection numerator_inflection = {};
+    // A native noun, or no noun when the analytical reading is appropriate.
+    std::function<std::optional<std::string>(uint64_t, const Number &)> denominator_noun = {};
+    std::vector<RenderingAlternative> mixed_patterns = {};
+};
+
+enum class CurrencyPart { Amount, Major, Minor };
+struct CurrencyVocabulary {
+    std::string prefix, suffix;
+    std::vector<std::string> aliases = {};
+    unsigned minor_digits = 2;
+    // Native number/noun agreement; component splitting stays shared.
+    std::function<std::string(const Number &, CurrencyPart, const NumberWords &)> read = {};
+    std::vector<RenderingAlternative> patterns = {};
 };
 
 // Implement the vocabulary/grammar hooks in a derived pack. build() owns the
@@ -63,10 +93,10 @@ protected:
     virtual std::optional<DateVocabulary> dates() const;
     virtual std::optional<TimeVocabulary> times() const;
     virtual std::optional<FractionVocabulary> fractions() const;
-    virtual std::optional<std::string> telephone_separator() const;
+    virtual std::optional<TelephoneVocabulary> telephones() const;
     virtual std::optional<std::string> version_separator() const;
     virtual std::map<std::string, UnitAffixes> units() const;
-    virtual std::map<std::string, UnitAffixes> currencies() const;
+    virtual std::map<std::string, CurrencyVocabulary> currencies() const;
     // Advanced native grammars only; common rules are already assembled.
     virtual void add_rules(std::vector<Rule> & rules) const;
 
@@ -99,10 +129,14 @@ private:
     std::optional<RenderingRules> date_patterns_;
     std::optional<TimeVocabulary> times_;
     std::optional<RenderingRules> time_patterns_;
+    std::optional<RenderingRules> minute_patterns_, second_patterns_;
     std::optional<FractionVocabulary> fractions_;
-    std::optional<std::string> telephone_separator_, version_separator_;
+    std::optional<RenderingRules> mixed_fraction_patterns_;
+    std::optional<TelephoneVocabulary> telephones_;
+    std::optional<std::string> version_separator_;
     std::map<std::string, UnitAffixes> units_;
-    std::map<std::string, UnitAffixes> currencies_;
+    std::map<std::string, CurrencyVocabulary> currencies_;
+    std::map<std::string, RenderingRules> money_patterns_;
 };
 
 }  // namespace engine::text::normalization

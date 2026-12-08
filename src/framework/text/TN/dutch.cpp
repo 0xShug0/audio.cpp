@@ -14,7 +14,7 @@ protected:
     NumericSyntax numeric_syntax() const override {
         NumericSyntax syntax;
         syntax.decimal = ",";
-        syntax.groupings = {"."};
+        syntax.groupings = {".", " ", "\u00a0", "\u202f"};
         return syntax;
     }
     NumberGrammar number_grammar() const override {

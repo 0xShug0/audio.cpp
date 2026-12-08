@@ -16,6 +16,20 @@ protected:
         syntax.groupings = {"."};
         return syntax;
     }
+    std::optional<std::vector<NumericClass>> numeric_classes() const override {
+        return options_.numeric_classes.value_or(std::vector<NumericClass>{NumericClass::Number, NumericClass::Time});
+    }
+    std::optional<TimeVocabulary> times() const override {
+        TimeVocabulary vocabulary;
+        vocabulary.hour_cycle = ClockHourCycle::TwentyFourHour;
+        vocabulary.hours.forms = {{"1", "una"}};
+        vocabulary.minutes.forms = {{"15", "un quarto"}, {"30", "mezza"}, {"45", "tre quarti"}};
+        vocabulary.patterns = {{{}, "{hour_words}{minute_part}{second_part}"}};
+        vocabulary.minute_patterns = {{{{"minute", "0"}}, ""}, {{}, " e {minute_words}"}};
+        vocabulary.second_patterns = {{{{"second", "|0"}}, ""},
+            {{{"second", "1"}}, " e un secondo"}, {{}, " e {second_words} secondi"}};
+        return vocabulary;
+    }
     NumberGrammar number_grammar() const override {
         NumberGrammar grammar;
         grammar.cardinal = cardinal;

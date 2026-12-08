@@ -12,8 +12,10 @@ The returned language owns the pack; its readers and tables are constructed once
 | `number_grammar()` | Digit words, native cardinal/ordinal functions, sign and decimal words | Exact digit parsing, overflow policy, decimal precision and inflection dispatch |
 | `dates()` | Month names, date order, day/year reading and output patterns | Named-date rules, Unicode dictionary binding and date formatting |
 | `abbreviations()` | Written forms and spoken expansions | Boundaries, case matching and Unicode dictionary binding |
-| `units()` / `currencies()` | Symbol-to-spoken-prefix/suffix tables | Quantity rule assembly and amount formatting |
-| `times()` / `fractions()` | Unit words, patterns, fraction order and separators | Shared semantic formatting |
+| `units()` | Symbol-to-spoken-prefix/suffix tables | Quantity rule assembly and amount formatting |
+| `currencies()` | Aliases, minor-unit precision, native agreement and output patterns | Currency recognition aliases, exact major/minor splitting and pattern assembly |
+| `times()` | Numeral forms, hour cycle, period words and component patterns | AM/PM conversion, numeral selection and clock assembly |
+| `fractions()` | Denominator morphology, numerator agreement and mixed-number patterns | Sign handling, zero-denominator validation and fraction/mixed-number assembly |
 | `numeric_syntax()` | Separators, written aliases and native syntax | Shared recognizers |
 | `numeric_classes()` | Optional explicit category selection | Otherwise infers numbers and categories supplied through vocabulary |
 | `add_rules()` | Additional native grammar that shared recognizers cannot express | Integration with the same phase and priority system |
@@ -64,6 +66,78 @@ retain shared date recognition without compiling an unused generic renderer.
 Keep morphology algorithms private to the pack. Add input/output cases to the
 existing frontend test, retaining its original test pairs. Models select the
 language and options; they do not need to assemble these shared rules again.
+
+### Reusing semantic composition
+
+Supply language data before overriding a complete semantic reader:
+
+- `TimeVocabulary` supplies `NumeralVocabulary` for hours, minutes and seconds.
+  Each numeral can select inflection and exact word forms. `hour_cycle` chooses
+  written hours or explicit AM/PM conversion to 24-hour values. `periods` supplies
+  native period words when a pattern requests them. Root and component patterns
+  use the same constructor-compiled `RenderingRules` as other frontend output.
+- `FractionVocabulary::denominator_noun` supplies native denominator morphology.
+  Returning no noun selects the declared analytical reading. The base validates
+  zero denominators and composes signs once. `mixed_patterns` joins whole and
+  fractional readings without requiring a `read_mixed_fraction()` override.
+- `currencies()` returns a map of `CurrencyVocabulary`. Each entry owns its aliases
+  and `minor_digits`. Its `read(number, part, words)` callback supplies native
+  number/noun agreement for `CurrencyPart::Amount`, `Major` or `Minor`. Shared
+  code passes exact components to the callback; native code must not split cents
+  or round the amount. Patterns choose component ordering and separators.
+  Entries without patterns retain simple `prefix + amount + suffix` formatting.
+
+For example, an Italian-style clock needs vocabulary and patterns, not another
+clock renderer:
+
+```cpp
+std::optional<TimeVocabulary> times() const override {
+    TimeVocabulary vocabulary;
+    vocabulary.hour_cycle = ClockHourCycle::TwentyFourHour;
+    vocabulary.hours.forms = {{"1", "una"}};
+    vocabulary.minutes.forms = {{"15", "un quarto"}, {"30", "mezza"}, {"45", "tre quarti"}};
+    vocabulary.patterns = {{{}, "{hour_words}{minute_part}{second_part}"}};
+    vocabulary.minute_patterns = {{{{"minute", "0"}}, ""}, {{}, " e {minute_words}"}};
+    vocabulary.second_patterns = {{{{"second", "|0"}}, ""},
+        {{{"second", "1"}}, " e un secondo"}, {{}, " e {second_words} secondi"}};
+    return vocabulary;
+}
+```
+
+Clock fields include `hour_words`, `minute_words`, `second_words`,
+`meridiem_words`, `minute_part` and `second_part`, alongside the existing raw
+fields. An absent second has an empty raw `second` field; a written zero has `0`.
+Numeral form keys are canonical integer strings. Existing default clock patterns
+retain their behavior unless a vocabulary explicitly selects another hour cycle.
+
+Currency fields include `amount_words`, `major_words`, `minor_words`, raw `major`
+and `minor`, and fractional `precision`. `amount_format` is `major_minor` when
+precision fits the declared minor unit, otherwise `decimal`. Patterns must handle
+excess precision explicitly; requesting a minor component with excess precision
+throws instead of truncating. A three-digit minor unit uses the same reader as a
+two-digit one. All patterns and native callbacks remain owned by the language.
+
+## Numeric token contracts
+
+Locale grouping aliases use the shared group-size validator. Space grouping
+accepts valid grouped amounts; ambiguous or malformed runs such as `12 34`
+remain written rather than being joined or partially verbalized.
+English money scale aliases (`k`, `M`, `bn`) are confined to money recognition;
+unsupported attached suffixes remain whole. They do not change `4K` identifiers.
+`NumericSyntax::ordinal_suffix` can validate native suffix agreement against the
+canonical integer string. Invalid suffixes remain written rather than being
+silently corrected.
+
+Abbreviation vocabularies can supply `exact_entries` alongside their ordinary
+case-matching table. English uses `case_sensitive_abbreviations` to separate
+case-sensitive titles from general abbreviations. This distinguishes `Ms.` from
+`ms`. English preserves ambiguous `Dr.` by default. To select a title reading,
+add `{"Dr.", "doctor"}` to `EnglishOptions::abbreviations`. Address-specific
+readings can use the same explicit vocabulary; no contextual guessing is applied.
+
+`Telephone::international` retains a written leading plus. `telephones()` supplies
+both group separators and the spoken international prefix for a language pack.
+Telephone interpretation still requires heuristic selection.
 
 ## Purpose and boundary
 
@@ -439,7 +513,7 @@ legal punctuation in that tail is read literally using the selected vocabulary.
 Markdown label extraction and spoken address reading remain separate operations.
 
 `NumericClass::MixedFraction` selects proper mixed quantities such as `1½`
-and `1 1/2`. English includes this deterministic syntax in its full default
+and `1 1/2`. English and French include this deterministic syntax in their full default
 grammar; explicit class selections can omit it. A preparation rule preserves the whole/fraction boundary before
 compatibility Unicode normalization, followed by typed `MixedFraction`
 recognition. The fixed symbol table covers halves, thirds, quarters, fifths, sixths, sevenths,
@@ -454,8 +528,8 @@ unchanged.
 
 English combines the whole and fractional readings (`one and a half`,
 `two and three quarters`); quarter terminology is selected through
-`FractionReading::CommonDenominator`. Other language packs need their own mixed
-fraction realization before opting in. Mixed-fraction recognition accepts Unicode
+`FractionReading::CommonDenominator`. Other language packs supply
+`FractionVocabulary::mixed_patterns` to use the shared mixed-number reader. Mixed-fraction recognition accepts Unicode
 decimal digits and requires a nonzero proper fractional part. It compares exact
 canonical digit strings after ignoring magnitude-irrelevant leading zeros;
 recognition is not limited by uint64. The renderer's explicit large-number policy
@@ -894,7 +968,17 @@ standard title readings. Native morphology handles accented compounds,
 `cien` versus `ciento`, irregular hundreds, `veintiún mil` and long-scale nouns.
 Spelling references are the [RAE numeral table](https://www.rae.es/diccionario-estudiante/docs/numerales.pdf)
 and [RAE-ASALE cardinal grammar](https://temporalweb.asale.org/dpd/cardinales).
-Dates, ordinals, currency and noun-gender agreement are not yet implemented.
+Numeric and named dates use day/month/year order and native month data. The
+shared named-date grammar accepts optional `de`/`del` linking words. The first
+calendar day uses the Spanish cardinal `uno`, an accepted variant described by
+[FundéuRAE](https://www.fundeu.es/recomendacion/como-se-escriben-las-fechas/).
+EUR, USD and GBP use native currency nouns, counted-noun agreement and exact
+minor-unit readings. Two-digit fractions use `con`; longer fractions retain a
+decimal reading. Exact million-scale amounts use `de` before the currency noun.
+Typed attributive inflection supports masculine and feminine forms, following
+[RAE-ASALE cardinal grammar](https://temporalweb.asale.org/dpd/cardinales).
+`SpanishOptions::numeric_classes` can select a smaller grammar. Ordinals and
+other currencies remain outside this pack's implemented classes.
 
 Danish, French, German, Spanish, Italian, Turkish, Dutch, Hungarian, Czech, Korean and Russian supply morphology and digit words to the same
 `NumberGrammar`/`NumberWords` contract. Sign handling, decimal precision and range
@@ -963,10 +1047,13 @@ and `0.04` → `영 점 영사`. The shared number grammar declares the separato
 between digit words, so joined Korean fractional digits do not require a second
 number-reading implementation.
 
-The pack does not yet implement native counter readings, age/hour selection,
-telephone zero readings, dates or currency/unit agreement. In particular,
-Sino-Korean expansion of a bare number must not be treated as validation of
-counter-dependent Korean prose. These remain part of the unfinished coverage.
+Clocks have a separate native reader: hours through twelve use native forms,
+higher hours use Sino-Korean forms, and minutes/seconds retain Sino-Korean
+readings. Explicit clock-unit and colon syntax use the same typed `Time` value.
+Other native counters, age selection, telephone zero readings, dates and
+currency/unit agreement remain outside this pack's implemented grammar.
+Sino-Korean expansion of a bare number is not validation of counter-dependent
+Korean prose.
 
 Russian recognizes whole cardinals, written comma decimals and numeric dates. `RussianOptions::inflection`
 selects grammatical case and gender for the pack; a typed `Number::inflection`
@@ -1094,8 +1181,12 @@ nouns. Examples include `28` → `ventotto`, `180` → `centottanta` and `23000`
 `ventitremila`. The spelling basis is the
 [Treccani numeral grammar](https://www.treccani.it/enciclopedia/numerali-prontuario_%28Enciclopedia-dell%27Italiano%29/)
 and its [compound-one guidance](https://www.treccani.it/enciclopedia/numerali-composti-con-prontuario-uno_%28Enciclopedia-dell%27Italiano%29/).
-Noun-dependent gender/apocope, dates, ordinals and currency readings remain
-unfinished. Model pronunciation spellings are not supplied as a framework registry.
+Clocks reuse shared time recognition with native hour/quarter/half readings,
+singular seconds and explicit conversion of AM/PM to the 24-hour reading.
+`ItalianOptions::numeric_classes` can retain a numeric-only grammar. The
+[optional agreement of mezzo](https://www.treccani.it/magazine/lingua_italiana/domande_e_risposte/grammatica/grammatica_599.html)
+is a language convention, not a change to numeric values. Noun-dependent
+gender/apocope, dates, ordinals and currency readings remain unfinished.
 
 Turkish uses the same cardinal/decimal recognition and rendering contract.
 It omits the multiplier one before hundred/thousand, retains it before million
@@ -1104,8 +1195,14 @@ and larger scales, and separates compound number words. Spelling follows the
 Dot grouping and comma decimals are declared numeric syntax. Fractional digits
 are read individually to retain precision; this is not a claim to infer idioms
 such as half-quantity readings. Digit-by-digit reading uses the same explicit
-`NumberReading::Digits` semantic value as other packs. Dates, ordinals, suffix
-agreement and noun-dependent readings remain unfinished.
+`NumberReading::Digits` semantic value as other packs. Apostrophe-attached
+numeral suffixes use vowel harmony, consonant assimilation and native ordinal
+morphology, following the [TDK apostrophe rules](https://tdk.gov.tr/icerik/yazim-kurallari/kesme-isareti/)
+and [vowel-harmony guidance](https://tdk.gov.tr/icerik/yazim-kurallari/buyuk-unlu-uyumu/).
+The pack handles dative, accusative, genitive, locative, ablative, instrumental,
+ordinal, plural and plural-locative forms. Malformed allomorphs remain literal;
+no input-specific correction is inferred. Dates and other suffix chains remain
+outside this grammar.
 
 Dutch supplies native cardinal morphology to the same number renderer. It
 handles inverted units/tens, the diaeresis in `tweeëntwintig` and `drieënveertig`,
@@ -1880,7 +1977,7 @@ Current coverage:
 | Chinese | Existing Index-style corpus, pinyin, temperature, units/currency; independent syntax-preservation controls | Full local/provider grammar union |
 | Japanese | Existing helper corpus, integer/date reading and script policy | Full Irodori cleanup and provider grammar union |
 | Danish | Native cardinals/comma decimals, optional dot-decimal composition, NFC/whitespace and CRLF controls | Broader local corpus and noun-dependent gender remain unverified |
-| French | Cardinal/decimal grammar, singular Arabic-digit ordinals, numeric/named calendar dates and title forms | Currency/units, plural ordinal agreement and full Roman context policies |
+| French | Cardinal/decimal grammar, singular Arabic-digit ordinals, numeric/named calendar dates, fractions and title forms | Currency/units, plural ordinal agreement and full Roman context policies |
 | German, Hungarian | Cardinal/decimal grammar and explicit nominative numeral-use profiles | Automatic grammatical context, other cases, dates, ordinals and broader local reading profiles |
 | Czech | Nominative whole cardinals, separated words, scale/gender agreement and explicit noun gender | Decimals, other cases, ordinals, dates, units/currency and automatic grammatical context |
 | Spanish, Italian, Turkish, Dutch | Native cardinal/decimal grammar and direct controls | Dates, ordinals and broader local reading profiles |
@@ -2110,3 +2207,72 @@ annotations. A normalized string is not expected to reproduce `{explicit-phones}
 The numeric comparison rule requires two numeric operands. A separate symbolic
 expression grammar also requires complete operands and word boundaries; neither
 is a reason to interpret a standalone heart `<3` as “is less than three”.
+
+### Native clock fields
+
+`NumericSyntax::clock_units` declares optional hour/minute/second spellings.
+These are bound once to the input Unicode form and share colon-clock parsing,
+field validation and `Time` values. An isolated hour unit requires a word boundary;
+elapsed units such as Korean `시간` are not treated as clock units.
+
+Korean clocks use native hour forms through twelve and Sino-Korean forms above
+twelve, with Sino-Korean minutes and seconds. This follows the
+[National Institute of Korean Language guidance](https://korean.go.kr/nkview/nklife/2006_1/2006_0115.pdf).
+Colon clocks and explicit `시/분/초` fields share that reader. Bare quantities
+retain their Sino-Korean number grammar. `KoreanOptions::numeric_classes` can
+select number-only behavior.
+
+Spanish colon clocks use the shared validated `Time` grammar and native
+feminine hour readings (`una`, `veintiuna`). Quarter and half hours read
+`y cuarto` and `y media`; other minutes are stated directly. Explicit AM/PM
+converts to a 24-hour reading without guessing a day-period phrase. Seconds
+use `un segundo` or the counted plural. Dotted numeric tokens are not inferred
+as clocks. `SpanishOptions::numeric_classes` can exclude `Time` explicitly.
+This distinguishes clock readings from duration quantities, following
+[RAE-ASALE's guidance on hours](https://temporalweb.asale.org/dpd/hora).
+
+### Quantity vocabulary
+
+English's unit table includes case-distinct SI spellings, electrical prefixes,
+area/volume units, mass per area and common rates. Dimensional spellings have
+explicit superscript and ASCII aliases, so compatibility preparation retains
+their readings. Russian resistance units reuse its existing counted-noun forms.
+No conversion of the numeric amount is performed. Unsupported attached unit
+products remain written rather than normalizing only a known unit prefix.
+
+Numeric and named-date syntax extensions are appended to their public data
+structures, preserving existing aggregate-initializer field positions.
+
+### French fraction readings
+
+French installs the shared `Fraction` and `MixedFraction` grammars. Its reader
+uses `demi`, invariant `tiers`, `quart`, and ordinary ordinal denominators,
+with numerator-dependent noun agreement. Mixed quantities use `et`.
+Decimal or out-of-range denominator spellings use the analytical `sur` reading
+through the existing scalar precision and range policy. A zero denominator is
+an explicit error for typed calls; malformed written fractions remain intact.
+Recognition is shared; no French fraction parser is added.
+These forms follow [OQLF's fraction guidance](https://vitrinelinguistique.oqlf.gouv.qc.ca/25138/la-typographie/nombres/ecriture-des-fractions).
+
+Named-calendar compounds with paired days, such as `17/18 juin` or
+`June 17/18, 2026`, stay whole. The existing named-date recognizer validates both
+days against the month and optional year before preserving the expression.
+A bare `17/18` remains a fraction when that grammar is selected. This avoids
+reading a calendar pair as an arithmetic fraction without choosing a spoken
+interpretation for the paired dates.
+
+### Spanish fraction readings
+
+Spanish installs the shared `Fraction` and `MixedFraction` grammars. It supplies
+conventional denominator nouns from `medio` through `décimo`, with masculine
+numerator agreement (`un medio`, `veintiún octavos`). Other denominators use the
+mathematical `sobre` reading, such as `uno sobre once`; this does not claim to
+implement every Spanish partitive noun. Mixed quantities use `y`, with the
+ordinary half form `dos y medio`. Explicit class selections can omit fractions.
+The readers follow [RAE-ASALE's partitive descriptions](https://temporalweb.asale.org/dpd/fraccionarios)
+and the [Spanish education ministry's mathematical reading](https://nuevaescuelamexicana.sep.gob.mx/contenido/coleccion/relaciones-entre-operaciones-y-numeros-racionales/).
+
+English's existing numeric-comparison grammar also accepts `≤`, `≥`, and `≠`.
+The not-equal spelling includes its canonical decomposed form for NFKD profiles.
+These aliases retain the same requirement for two numeric operands; standalone
+symbols and general symbolic algebra are not newly interpreted.

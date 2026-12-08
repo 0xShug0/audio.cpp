@@ -40,7 +40,16 @@ protected:
         return grammar;
     }
     ElectronicReading electronic_reading() const override { return options_.electronic; }
-    AbbreviationVocabulary abbreviations() const override { return {options_.abbreviations}; }
+    AbbreviationVocabulary abbreviations() const override {
+        AbbreviationVocabulary vocabulary;
+        for (const auto & entry : options_.abbreviations) {
+            auto & entries = std::find(options_.case_sensitive_abbreviations.begin(),
+                options_.case_sensitive_abbreviations.end(), entry.first) != options_.case_sensitive_abbreviations.end()
+                ? vocabulary.exact_entries : vocabulary.entries;
+            entries.push_back(entry);
+        }
+        return vocabulary;
+    }
     std::string read_affixed_number(const AffixedNumber & value, const Context & context) const override {
         return value.prefix + read_number(value.number, context) + value.suffix;
     }
@@ -162,6 +171,7 @@ private:
     std::string verbalize(const Telephone & value) const {
         std::string out;
         for (const auto & group : value.groups) { if (!out.empty()) out += ", "; out += words_.digits(group); }
+        if (value.international) out.insert(0, "plus ");
         return out;
     }
     std::string verbalize(const Date & value) const {
@@ -250,7 +260,7 @@ protected:
     NumericSyntax syntax;
     syntax.date_order = options.date_order;
     syntax.compounds = options.compounds;
-    syntax.currencies = {{"$", "USD"}, {"USD", "USD"}, {"€", "EUR"}, {"EUR", "EUR"}, {"£", "GBP"}, {"GBP", "GBP"}, {"¥", "JPY"}, {"JPY", "JPY"}, {"CNY", "CNY"}};
+    syntax.currencies = {{"$", "USD"}, {"US$", "USD"}, {"USD", "USD"}, {"€", "EUR"}, {"EUR", "EUR"}, {"£", "GBP"}, {"GBP", "GBP"}, {"¥", "JPY"}, {"JPY", "JPY"}, {"CNY", "CNY"}};
     std::set<std::string> symbols;
     for (const auto & unit : options.units) {
         if (unit.symbol.empty() || unit.singular.empty() || unit.plural.empty() || !symbols.insert(unit.symbol).second)
@@ -258,7 +268,14 @@ protected:
         syntax.units.emplace_back(unit.symbol, unit.symbol);
     }
     syntax.scales = {{"thousand","thousand"},{"million","million"},{"billion","billion"},{"trillion","trillion"}};
+    syntax.money_scales = {{"k", "thousand"}, {"K", "thousand"}, {"m", "million"},
+        {"M", "million"}, {"b", "billion"}, {"B", "billion"}, {"bn", "billion"}};
     syntax.ordinal_suffixes = {"st", "nd", "rd", "th"};
+    syntax.ordinal_suffix = [](std::string_view integer) -> std::string {
+        const auto last = integer.back();
+        const bool teen = integer.size() > 1 && integer[integer.size() - 2] == '1';
+        return teen ? "th" : last == '1' ? "st" : last == '2' ? "nd" : last == '3' ? "rd" : "th";
+    };
     syntax.duration_units = {{"h", "h"}, {"m", "min"}, {"min", "min"}, {"s", "s"}};
         return syntax;
     }
@@ -318,16 +335,40 @@ protected:
                 if (!matched) return std::nullopt;
                 const auto & number = std::get<Number>(matched->value);
                 const auto end = context.offset + matched->length;
-                if (number.integer.size() != 4 || number.integer.front() == '0' || number.integer.back() != '0' ||
+                const size_t apostrophe = context.text.substr(end, 1) == "'" ? 1 :
+                    (context.text.substr(end, 3) == "’" ? 3 : 0);
+                const size_t plural = end + apostrophe;
+                if ((number.integer.size() != 4 && !(apostrophe && number.integer.size() == 2)) ||
+                    number.integer.front() == '0' || number.integer.back() != '0' ||
                     number.negative || !number.fraction.empty() ||
                     context.text.substr(context.offset, matched->length).find_first_of("+-.,") != std::string_view::npos ||
-                    end == context.text.size() || context.text[end] != 's' || !word_boundary_after(context.text, end + 1)) return std::nullopt;
-                return Match{matched->length + 1, Expansion{std::string(context.text.substr(context.offset, matched->length + 1))}};
+                    context.text.substr(plural, 1) != "s" || !word_boundary_after(context.text, plural + 1)) return std::nullopt;
+                size_t finish = plural + 1;
+                size_t separator = finish;
+                while (separator < context.text.size() && (context.text[separator] == ' ' || context.text[separator] == '\t')) ++separator;
+                if (separator < context.text.size() && (context.text[separator] == '-' || context.text.substr(separator, 3) == "–")) {
+                    size_t begin = separator + (context.text[separator] == '-' ? 1 : 3);
+                    while (begin < context.text.size() && (context.text[begin] == ' ' || context.text[begin] == '\t')) ++begin;
+                    const auto last = recognize_number({context.text.substr(begin), 0}, syntax);
+                    if (last) {
+                        const auto & endpoint = std::get<Number>(last->value);
+                        size_t suffix = begin + last->length;
+                        if (context.text.substr(suffix, 1) == "'") ++suffix;
+                        else if (context.text.substr(suffix, 3) == "’") suffix += 3;
+                        if (!endpoint.negative && endpoint.fraction.empty() &&
+                            (endpoint.integer.size() == 2 || endpoint.integer.size() == 4) &&
+                            endpoint.integer.back() == '0' && context.text.substr(suffix, 1) == "s" &&
+                            word_boundary_after(context.text, suffix + 1)) finish = suffix + 1;
+                    }
+                }
+                return Match{finish - context.offset, Expansion{std::string(context.text.substr(context.offset, finish - context.offset))}};
             }});
         if (enabled(NumericClass::Number)) {
             rules.push_back(numeric_operator_rule("expression.comparison", 70,
                 {{"<=", "is less than or equal to"}, {">=", "is greater than or equal to"},
-                 {"!=", "does not equal"}, {"=", "equals"}, {"<", "is less than"}, {">", "is greater than"}}, syntax));
+                 {"!=", "does not equal"}, {"≤", "is less than or equal to"}, {"≥", "is greater than or equal to"},
+                 {"≠", "does not equal"}, {"≠", "does not equal"},
+                 {"=", "equals"}, {"<", "is less than"}, {">", "is greater than"}}, syntax));
             auto heart = regex_rule("emoticon.heart", 100, "<3", [comparison = rules.back().bind(UnicodeForm::Preserve)](const std::cmatch & match, const Context & context) -> std::optional<Value> {
                 if (comparison(context)) return std::nullopt;
                 const auto end = context.offset + static_cast<size_t>(match.length());
@@ -355,6 +396,9 @@ protected:
                     year.integer.front() == '0' || year.integer.back() != '0' ||
                     context.text.substr(context.offset, matched->length).find_first_of("+-.,") != std::string_view::npos ||
                     end == context.text.size() || context.text[end] != 's' || !word_boundary_after(context.text, end + 1)) return std::nullopt;
+                size_t next = end + 1;
+                while (next < context.text.size() && (context.text[next] == ' ' || context.text[next] == '\t')) ++next;
+                if (context.text.substr(next, 1) == "-" || context.text.substr(next, 3) == "–") return std::nullopt;
                 auto reading = words.year(std::stoi(year.integer));
                 if (reading.back() == 'y') reading.replace(reading.size() - 1, 1, "ies");
                 else reading += 's';

@@ -84,7 +84,7 @@ struct Date {
 };
 enum class TimeNotation { Clock, HourOnly };
 struct Time { int hour = 0; int minute = 0; std::optional<int> second; std::string meridiem; TimeNotation notation = TimeNotation::Clock; };
-struct Telephone { std::vector<std::string> groups; };
+struct Telephone { std::vector<std::string> groups; bool international = false; };
 struct Version { std::vector<std::string> components; };
 struct Expansion { std::string text; };
 struct Protected { std::string text; };

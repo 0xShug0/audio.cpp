@@ -30,8 +30,6 @@ protected:
         syntax.groupings = {" ", "\u00a0", "\u202f"};
         // Written decimal fractions use their own agreement, not a nominative
         // integer followed by a generic decimal-separator word.
-        syntax.currencies = {{"руб", "RUB"}, {"₽", "RUB"}, {"RUB", "RUB"},
-            {"$", "USD"}, {"USD", "USD"}, {"€", "EUR"}, {"EUR", "EUR"}};
         for (const auto & unit : units_) syntax.units.emplace_back(unit.symbol, unit.symbol);
         syntax.duration_units = {{"ч", "ч"}, {"мин", "мин"}, {"сек", "сек"}, {"с", "сек"}};
         // Bare с is also a preposition, and г can mean year/city. Their expansion
@@ -76,8 +74,29 @@ protected:
             {{}, "{day_words} {month_name} {year_words} года"}};
         return vocabulary;
     }
-    std::string read_money(const Money & value, const Context &) const override {
-        return money(value, numbers(), options_.inflection);
+    std::map<std::string, CurrencyVocabulary> currencies() const override {
+        struct Currency { const char * code; CountedNoun major; CountedNoun minor; std::vector<std::string> aliases; };
+        static const Currency currencies[] = {
+            {"RUB", {{"рубль", "рубля", "рублей"}, GrammaticalGender::Masculine},
+                {{"копейка", "копейки", "копеек"}, GrammaticalGender::Feminine}, {"руб", "₽", "RUB"}},
+            {"USD", {{"доллар", "доллара", "долларов"}, GrammaticalGender::Masculine},
+                {{"цент", "цента", "центов"}, GrammaticalGender::Masculine}, {"$", "US$", "USD"}},
+            {"EUR", {{"евро", "евро", "евро"}, GrammaticalGender::Masculine},
+                {{"цент", "цента", "центов"}, GrammaticalGender::Masculine}, {"€", "EUR"}}
+        };
+        std::map<std::string, CurrencyVocabulary> vocabulary;
+        for (const auto & currency : currencies) {
+            CurrencyVocabulary entry;
+            entry.aliases = currency.aliases;
+            entry.patterns = {{{{"amount_format", "decimal"}}, "{amount_words}"},
+                {{{"precision", "0"}}, "{major_words}"}, {{}, "{major_words}, {minor_words}"}};
+            entry.read = [currency, defaults = options_.inflection](const Number & value, CurrencyPart part, const NumberWords & words) {
+                return quantity(value, part == CurrencyPart::Minor ? currency.minor : currency.major,
+                    words, part == CurrencyPart::Minor ? Inflection{} : defaults);
+            };
+            vocabulary.emplace(currency.code, std::move(entry));
+        }
+        return vocabulary;
     }
     std::string read_measurement(const Measurement & value, const Context &) const override {
         for (const auto & unit : units_) if (value.unit == unit.symbol)
@@ -286,6 +305,12 @@ private:
 
     struct Unit { std::string symbol; CountedNoun noun; };
     inline static const Unit measurement_units[] = {
+        {"Ω", {{"ом", "ома", "омов"}, GrammaticalGender::Masculine}},
+        {"Ом", {{"ом", "ома", "омов"}, GrammaticalGender::Masculine}},
+        {"kΩ", {{"килоом", "килоома", "килоомов"}, GrammaticalGender::Masculine}},
+        {"кОм", {{"килоом", "килоома", "килоомов"}, GrammaticalGender::Masculine}},
+        {"MΩ", {{"мегаом", "мегаома", "мегаомов"}, GrammaticalGender::Masculine}},
+        {"МОм", {{"мегаом", "мегаома", "мегаомов"}, GrammaticalGender::Masculine}},
         {"км/ч", {{"километр в час", "километра в час", "километров в час"}, GrammaticalGender::Masculine}},
         {"м/с", {{"метр в секунду", "метра в секунду", "метров в секунду"}, GrammaticalGender::Masculine}},
         {"км", {{"километр", "километра", "километров"}, GrammaticalGender::Masculine}},
@@ -302,31 +327,6 @@ private:
         {"°F", {{"градус Фаренгейта", "градуса Фаренгейта", "градусов Фаренгейта"}, GrammaticalGender::Masculine}}
     };
 
-    static std::string money(const Money & value, const NumberWords & numbers, const Inflection & defaults) {
-        struct Currency { const char * code; CountedNoun major; CountedNoun minor; };
-        static const Currency currencies[] = {
-            {"RUB", {{"рубль", "рубля", "рублей"}, GrammaticalGender::Masculine},
-                {{"копейка", "копейки", "копеек"}, GrammaticalGender::Feminine}},
-            {"USD", {{"доллар", "доллара", "долларов"}, GrammaticalGender::Masculine},
-                {{"цент", "цента", "центов"}, GrammaticalGender::Masculine}},
-            {"EUR", {{"евро", "евро", "евро"}, GrammaticalGender::Masculine},
-                {{"цент", "цента", "центов"}, GrammaticalGender::Masculine}}
-        };
-        const Currency * currency = nullptr;
-        for (const auto & entry : currencies) if (value.currency == entry.code) currency = &entry;
-        if (!currency) throw std::invalid_argument("Russian currency grammar does not define " + value.currency);
-        if (!value.scale.empty()) throw std::invalid_argument("Russian currency grammar requires an unscaled amount");
-        Number amount = value.amount;
-        if (amount.fraction.size() > 2) return quantity(amount, currency->major, numbers, defaults);
-        const auto fraction = amount.fraction;
-        amount.fraction.clear();
-        auto out = quantity(amount, currency->major, numbers, defaults);
-        if (!fraction.empty()) {
-            Number minor{fraction.size() == 1 ? fraction + "0" : fraction, ""};
-            out += ", " + quantity(minor, currency->minor, numbers, {});
-        }
-        return out;
-    }
     RussianOptions options_;
     std::vector<Unit> units_;
 };

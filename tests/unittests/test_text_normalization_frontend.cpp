@@ -349,7 +349,7 @@ void test_languages() {
     require_eq(duration_rule->bind(n::UnicodeForm::Preserve)({"1 heure\n30 minutes", 0}).has_value(), false, "duration cannot cross paragraph boundaries");
     require_eq(duration_rule->bind(n::UnicodeForm::Preserve)({"1 heureusement 30 minutes", 0}).has_value(), false, "duration unit cannot consume a word prefix");
     require_eq(duration_rule->bind(n::UnicodeForm::Preserve)({"1 heure 2 heure", 0}).has_value(), false, "repeated canonical units do not establish a compound-duration context");
-    require_eq(en.normalize("Meet Dr. Smith at 8:05 pm."), std::string("Meet doctor Smith at eight oh five p m."), "abbreviation and time");
+    require_eq(en.normalize("Meet Dr. Smith at 8:05 pm."), std::string("Meet Dr. Smith at eight oh five p m."), "abbreviation and time");
     require_eq(en.normalize("Call 555-0123."), std::string("Call 555-0123."), "bare telephone interpretation is not implicit");
     n::Options inferred; inferred.rules = n::RuleSelection::IncludeHeuristics;
     require_eq(n::Frontend(n::english(), inferred).normalize("Call 111.111.1111."), std::string("Call one one one, one one one, one one one one."), "dotted telephone grammar");
@@ -373,7 +373,7 @@ void test_languages() {
     require_eq(en.normalize("I paid £20."), std::string("I paid twenty pounds."), "currency is recognized before transliteration");
     require_eq(en.normalize("I have 1990 memories."), std::string("I have one thousand nine hundred ninety memories."), "four digit quantity is not automatically a year");
     n::Options uppercase; uppercase.letter_case = n::LetterCase::Upper;
-    require_eq(n::Frontend(n::english(), uppercase).normalize("Dr. Smith has 3 cats."), std::string("DOCTOR SMITH HAS THREE CATS."), "case applies after verbalization");
+    require_eq(n::Frontend(n::english(), uppercase).normalize("Dr. Smith has 3 cats."), std::string("DR. SMITH HAS THREE CATS."), "case applies after verbalization");
     auto protected_en = n::english();
     protected_en.rules.push_back(n::delimited_rule("speaker", "[", "]"));
     protected_en.rules.push_back(n::delimited_rule("phones", "{", "}"));
@@ -523,7 +523,7 @@ void test_lexicons() {
     require_eq(protected_words.normalize("[enterpriseservices] enterpriseservices"), std::string("[enterpriseservices] enterprise services"), "segmentation respects protected spans");
     struct Case { const char * language; const char * input; const char * expected; };
     const Case cases[] = {
-        {"en", "Dr. Smith", "doctor Smith"}, {"fr", "Mme. Dupont", "madame Dupont"},
+        {"en", "Dr. Smith", "Dr. Smith"}, {"fr", "Mme. Dupont", "madame Dupont"},
         {"es", "Sra. García", "señora García"}, {"nl", "Dhr. Jansen", "de heer Jansen"},
         {"nl", "Mevr. Jansen", "mevrouw Jansen"}, {"nl", "Mw. Jansen", "mevrouw Jansen"},
         {"tr", "Prof. Dr. Ali", "profesör doktor Ali"}, {"tr", "Av. Ali", "avukat Ali"}
@@ -585,6 +585,7 @@ void test_number_words() {
 
 void test_inflect_normalization_cases() {
     n::EnglishOptions language;
+    language.abbreviations.push_back({"Dr.", "doctor"});
     language.date_order = n::DateOrder::MonthDayYear;
     language.years = n::EnglishYearReading::Cardinal;
     language.numbers.conjunction = n::CardinalConjunction::And;
@@ -667,7 +668,7 @@ void test_english_class_selection() {
     preserve.scale_suffixes = {{"K", "thousand"}};
     const n::Frontend written(n::english(preserve));
     require_eq(written.normalize("Dr. Smith: Version 2.10.3, March 3, 2026 at 8:05, $5 and 1h 30m; 4K."),
-        std::string("doctor Smith: Version 2.10.3, March 3, 2026 at 8:05, $5 and 1h 30m; 4K."), "empty numeric classes preserve numeric grammar while retaining lexical rules");
+        std::string("Dr. Smith: Version 2.10.3, March 3, 2026 at 8:05, $5 and 1h 30m; 4K."), "empty numeric classes preserve numeric grammar while retaining lexical rules");
     n::EnglishOptions money;
     money.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Money};
     require_eq(n::Frontend(n::english(money)).normalize("Pay $5 for 12 items at 8:05."), std::string("Pay five dollars for 12 items at 8:05."), "numeric semantic classes can be selected independently");
@@ -1786,7 +1787,7 @@ void test_shared_address_preservation() {
     n::EnglishOptions none;
     none.numeric_classes = std::vector<n::NumericClass>{};
     require_eq(n::Frontend(n::english(none)).normalize("Dr.Smith@example.com Dr. Smith"),
-        std::string("Dr.Smith@example.com doctor Smith"), "numeric selection does not disable address protection or corrupt addresses with title rules");
+        std::string("Dr.Smith@example.com Dr. Smith"), "numeric selection does not disable address protection or corrupt addresses with title rules");
     n::Options lower;
     lower.letter_case = n::LetterCase::Lower;
     require_eq(n::Frontend(n::english(), lower).normalize("https://example.com/Case123 HELLO"),
@@ -2314,6 +2315,267 @@ void test_contract_errors() {
     catch (const std::invalid_argument &) { rejected = true; }
     require_eq(rejected, true, "duplicate rule names rejected");
 }
+void test_syntax_aggregate_compatibility() {
+    n::NumericSyntax numeric{".", {","}, {3, 3}, n::DateOrder::ISO, {},
+        n::NumericCompounds::Preserve, n::QuantityBoundary::UnicodeWord,
+        {}, {}, {}, {}, {}, "[0-9]{3}-[0-9]{4}"};
+    require_eq(numeric.telephone_pattern, std::string("[0-9]{3}-[0-9]{4}"), "original numeric aggregate positions remain valid");
+    n::NamedDateSyntax named{{{"April", 4}}, n::DateOrder::MonthDayYear,
+        {n::DateYearSeparator::Comma}, {}, [](int day) { return day == 1 ? std::string("st") : std::string("th"); }};
+    require_eq(named.ordinal_suffix(1), std::string("st"), "original named-date aggregate callback position remains valid");
+}
+void test_quantity_vocabulary() {
+    const n::Frontend english(n::english());
+    const std::pair<const char *, const char *> cases[] = {
+        {"1V 2mV 3kV", "one volt two millivolts three kilovolts"},
+        {"1W 2kW 3MW", "one watt two kilowatts three megawatts"},
+        {"1A 2mA 3kA", "one ampere two milliamperes three kiloamperes"},
+        {"1Pa 2kPa 3MPa", "one pascal two kilopascals three megapascals"},
+        {"0.5V -2kPa", "zero point five volts minus two kilopascals"},
+        {"2mv 3KV 4pa", "2mv 3KV 4pa"},
+        {"2kPaX", "2kPaX"},
+        {"1mL 2ML", "one milliliter two megaliters"}, {"50mph", "fifty miles per hour"},
+        {"0.5dB", "zero point five decibels"}, {"50‰", "fifty per thousand"},
+        {"1tsp 2tbsp", "one teaspoon two tablespoons"},
+        {"2kg/m²", "two kilograms per square meter"}, {"7cm²/unknown", "7cm²/unknown"}, {"2kg*unknown", "2kg*unknown"}, {"3mg/cm2", "three milligrams per square centimeter"},
+        {"1cm² 2km³", "one square centimeter two cubic kilometers"},
+        {"9.8m/s²", "nine point eight meters per second squared"},
+        {"2kΩ 1MΩ", "two kiloohms one megaohm"}, {"1DB 2KΩ", "1DB 2KΩ"}
+    };
+    for (const auto & entry : cases) require_eq(english.normalize(entry.first), std::string(entry.second), std::string("quantity vocabulary: ") + entry.first);
+    n::Options compatibility; compatibility.unicode = n::UnicodeForm::NFKD;
+    require_eq(n::Frontend(n::english(), compatibility).normalize("2kg/m² 3cm³"), std::string("two kilograms per square meter three cubic centimeters"), "ASCII dimensional spellings retain readings after compatibility preparation");
+    const n::Frontend russian(n::russian());
+    require_eq(russian.normalize("1Ω 2kΩ 5MΩ 21кОм"), std::string("один ом два килоома пять мегаомов двадцать один килоом"), "resistance unit family uses existing Russian noun agreement");
+}
+void test_spanish_money() {
+    const n::Frontend frontend(n::spanish());
+    const std::pair<const char *, const char *> cases[] = {
+        {"Cuesta 5,32 € al día.", "Cuesta cinco euros con treinta y dos céntimos al día."},
+        {"$1", "un dólar"}, {"US$ 5", "cinco dólares"}, {"$25/3/1230", "$25/3/1230"}, {"€21", "veintiún euros"}, {"£200", "doscientas libras"},
+        {"£21,01", "veintiuna libras con un penique"}, {"£21.000", "veintiuna mil libras"},
+        {"$-1,50", "menos un dólar con cincuenta centavos"},
+        {"€0,01", "cero euros con un céntimo"}, {"€1,00", "un euro"},
+        {"2.000.000 EUR", "dos millones de euros"},
+        {"1.234,56€", "mil doscientos treinta y cuatro euros con cincuenta y seis céntimos"},
+        {"€12,345", "doce coma tres cuatro cinco euros"},
+        {"£1.200.000", "un millón doscientas mil libras"}, {"$20kg", "$20kg"}
+    };
+    for (const auto & entry : cases) require_eq(frontend.normalize(entry.first), std::string(entry.second), std::string("Spanish money: ") + entry.first);
+    auto feminine = n::Number{"221", ""};
+    feminine.inflection.gender = n::GrammaticalGender::Feminine;
+    feminine.inflection.use = n::NumeralUse::Attributive;
+    require_eq(n::spanish().verbalize(feminine, {"", 0}), std::string("doscientas veintiuna"), "Spanish counted-noun morphology is available through typed inflection");
+    require_eq(frontend.normalize("221"), std::string("doscientos veintiuno"), "counted money grammar does not change standalone numbers");
+}
+void test_spanish_fractions() {
+    const n::Frontend frontend(n::spanish());
+    const std::pair<const char *, const char *> cases[] = {
+        {"½", "un medio"}, {"⅔", "dos tercios"}, {"¾", "tres cuartos"},
+        {"2/5", "dos quintos"}, {"21/8", "veintiún octavos"},
+        {"-2/7", "menos dos séptimos"}, {"0/3", "cero tercios"},
+        {"1/11", "uno sobre once"}, {"3/100", "tres sobre cien"},
+        {"1½", "uno y medio"}, {"-2½", "menos dos y medio"},
+        {"2 3/4", "dos y tres cuartos"}, {"٢/٩", "dos novenos"},
+        {"los 17/18 de junio", "los 17/18 de junio"}, {"1/0", "1/0"},
+        {"12/03/2021", "doce de marzo de dos mil veintiuno"}
+    };
+    for (const auto & entry : cases) require_eq(frontend.normalize(entry.first), std::string(entry.second), std::string("Spanish fraction: ") + entry.first);
+    n::SpanishOptions counts; counts.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Number};
+    require_eq(n::Frontend(n::spanish(counts)).normalize("2/5"), std::string("2/5"), "Spanish fraction grammar can be excluded explicitly");
+    const auto language = n::spanish();
+    require_eq(language.verbalize(n::Fraction{{"2", "", true}, {"3", "", true}}, {"", 0}), std::string("dos tercios"), "Spanish fraction signs compose without double negatives");
+    bool zero_rejected = false;
+    try { language.verbalize(n::Fraction{{"1", ""}, {"0", ""}}, {"", 0}); }
+    catch (const std::invalid_argument &) { zero_rejected = true; }
+    require_eq(zero_rejected, true, "Spanish analytical reader rejects a zero denominator explicitly");
+}
+void test_french_fractions() {
+    const n::Frontend frontend(n::french());
+    const std::pair<const char *, const char *> cases[] = {
+        {"½", "un demi"}, {"⅔", "deux tiers"}, {"¾", "trois quarts"},
+        {"2/5", "deux cinquièmes"}, {"1/6", "un sixième"},
+        {"1½", "un et un demi"}, {"-1½", "moins un et un demi"},
+        {"2 3/4", "deux et trois quarts"},
+        {"3/100", "trois centièmes"}, {"0/2", "zéro demi"},
+        {"les 17/18 juin", "les 17/18 juin"}, {"1/2 février 2026", "1/2 février 2026"},
+        {"١٧/١٨ juin", "١٧/١٨ juin"}, {"3/4 du lait", "trois quarts du lait"},
+        {"3/1", "trois entiers"}, {"-2/3", "moins deux tiers"},
+        {"٢/٧", "deux septièmes"}, {"1/0", "1/0"},
+        {"23/07/2026", "vingt-trois juillet deux mille vingt-six"}
+    };
+    for (const auto & entry : cases) require_eq(frontend.normalize(entry.first), std::string(entry.second), std::string("French fraction: ") + entry.first);
+    require_eq(n::Frontend(n::english()).normalize("June 17/18, 2026"), std::string("June 17/18, 2026"), "month-first paired calendar days remain whole");
+    n::Options decomposed; decomposed.unicode = n::UnicodeForm::NFKD;
+    require_eq(n::Frontend(n::french(), decomposed).normalize("17/18 février"), std::string("17/18 février"), "paired dates use the compiled Unicode month vocabulary");
+    n::FrenchOptions counts;
+    counts.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Number};
+    require_eq(n::Frontend(n::french(counts)).normalize("2/5"), std::string("2/5"), "French fraction grammar can be excluded explicitly");
+    const auto language = n::french();
+    require_eq(language.verbalize(n::Fraction{{"2", "", true}, {"3", "", true}}, {"", 0}), std::string("deux tiers"), "fraction signs compose without double negatives");
+    require_eq(language.verbalize(n::Fraction{{"3", ""}, {"2", "5"}}, {"", 0}), std::string("trois sur deux virgule cinq"), "decimal denominator uses analytical French reading");
+    bool zero_rejected = false;
+    try { language.verbalize(n::Fraction{{"1", ""}, {"0", ""}}, {"", 0}); }
+    catch (const std::invalid_argument &) { zero_rejected = true; }
+    require_eq(zero_rejected, true, "typed zero denominator is an explicit error");
+}
+void test_native_clocks() {
+    const n::Frontend es(n::spanish());
+    const std::pair<const char *, const char *> spanish[] = {
+        {"a las 10:30.", "a las diez y media."}, {"01:15", "una y cuarto"},
+        {"21:45", "veintiuna y cuarenta y cinco"}, {"00:05", "cero y cinco"},
+        {"23:59:02", "veintitrés y cincuenta y nueve y dos segundos"},
+        {"1:01:01", "una y uno y un segundo"}, {"3 pm", "quince"},
+        {"12 AM", "cero"}, {"9:30 PM", "veintiuna y media"},
+        {"١٠:١٥", "diez y cuarto"}, {"24:30", "24:30"}, {"10:99", "10:99"},
+        {"13:00 pm", "13:00 pm"}
+    };
+    for (const auto & entry : spanish) require_eq(es.normalize(entry.first), std::string(entry.second), std::string("Spanish clock: ") + entry.first);
+    n::SpanishOptions cardinal_only;
+    cardinal_only.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Number};
+    require_eq(n::Frontend(n::spanish(cardinal_only)).normalize("10:30"), std::string("10:30"), "Spanish clock grammar can be excluded explicitly");
+    const std::pair<const char *, const char *> italian[] = {
+        {"alle 10:30.", "alle dieci e mezza."}, {"01:15", "una e un quarto"},
+        {"17:15:26", "diciassette e un quarto e ventisei secondi"},
+        {"08:45", "otto e tre quarti"}, {"05:08:01", "cinque e otto e un secondo"},
+        {"15:00:00", "quindici"}, {"3 pm", "quindici"}, {"12 AM", "zero"},
+        {"24:30", "24:30"}, {"10:99", "10:99"}
+    };
+    const n::Frontend it(n::italian());
+    for (const auto & entry : italian) require_eq(it.normalize(entry.first), std::string(entry.second), std::string("Italian clock: ") + entry.first);
+    const std::pair<const char *, const char *> korean[] = {
+        {"10시 30분", "열시 삼십분"}, {"3시", "세시"}, {"1:11", "한시 십일분"},
+        {"12:30", "열두시 삼십분"}, {"14:05", "십사시 오분"},
+        {"00:30:00", "영시 삼십분"}, {"11시55분5초", "열한시 오십오분 오초"},
+        {"5시4분", "다섯시 사분"}, {"3:30 pm", "오후 세시 삼십분"},
+        {"13:00", "십삼시"}, {"1 PM", "오후 한시"}, {"24:30", "24:30"}
+    };
+    const n::Frontend ko(n::korean());
+    for (const auto & entry : korean) require_eq(ko.normalize(entry.first), std::string(entry.second), std::string("Korean clock: ") + entry.first);
+    for (const auto * text : {"3시간", "3시90분", "3시30분99초"}) {
+        const auto result = ko.analyze(text);
+        for (const auto & span : result.spans) require_eq(span.rule == "time", false, "elapsed units and invalid fields are not clocks");
+    }
+    n::Options decomposed; decomposed.unicode = n::UnicodeForm::NFKD;
+    require_eq(n::Frontend(n::korean(), decomposed).normalize("3시5분"), std::string("세시 오분"), "clock unit vocabulary binds to decomposed Korean");
+    n::ItalianOptions numbers; numbers.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Number};
+    require_eq(n::Frontend(n::italian(numbers)).normalize("10:30"), std::string("10:30"), "Italian numeric-only grammar remains selectable");
+    n::KoreanOptions counts; counts.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Number};
+    require_eq(n::Frontend(n::korean(counts)).normalize("3시"), std::string("삼시"), "Korean numeric-only grammar retains Sino-Korean counts");
+}
+void test_spanish_dates() {
+    const n::Frontend frontend(n::spanish());
+    const std::pair<const char *, const char *> cases[] = {
+        {"12/03/2021.", "doce de marzo de dos mil veintiuno."},
+        {"El 18 de noviembre de 2027.", "El dieciocho de noviembre de dos mil veintisiete."},
+        {"5 febrero 2026", "cinco de febrero de dos mil veintiséis"},
+        {"9 DE AGOSTO DEL 2028", "nueve de agosto de dos mil veintiocho"},
+        {"1 enero", "uno de enero"}, {"2024-02-29", "veintinueve de febrero de dos mil veinticuatro"},
+        {"31/02/2026", "31/02/2026"}, {"ID12/03/2021", "ID12/03/2021"},
+        {"marzo 12", "marzo doce"}, {"3.14", "3.14"}
+    };
+    for (const auto & entry : cases) require_eq(frontend.normalize(entry.first), std::string(entry.second), std::string("Spanish date: ") + entry.first);
+    n::SpanishOptions numbers;
+    numbers.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Number};
+    require_eq(n::Frontend(n::spanish(numbers)).normalize("12/03/2021"), std::string("12/03/2021"), "Spanish explicit class selection retains numeric-only grammar");
+    n::Options decomposed; decomposed.unicode = n::UnicodeForm::NFKD;
+    n::NamedDateSyntax custom;
+    custom.months = {{"février", 2}};
+    custom.order = n::DateOrder::DayMonthYear;
+    custom.day_month_words = {"après"};
+    custom.year_prefixes = {"année"};
+    custom.year_separators = {n::DateYearSeparator::Whitespace};
+    auto french = n::french();
+    french.rules.push_back(n::named_date_rule("date.linked", 90, custom));
+    const auto result = n::Frontend(std::move(french), decomposed).analyze("3 après février année 2026");
+    require_eq(result.spans.front().rule, std::string("date.linked"), "date linking dictionaries compile to decomposed Unicode");
+    require_eq(result.spans.front().end, result.prepared_text.size(), "linked date consumes the complete year");
+}
+void test_turkish_numeral_suffixes() {
+    const n::Frontend frontend(n::turkish());
+    const auto detached = n::turkish().rules;
+    require_eq(n::Frontend(literal_language(detached)).normalize("4'e"), std::string("dörde"), "composed native rules retain their own reader after the originating language is destroyed");
+    const std::pair<const char *, const char *> cases[] = {
+        {"1995'te", "bin dokuz yüz doksan beşte"}, {"1990'da", "bin dokuz yüz doksanda"},
+        {"2000'de", "iki binde"}, {"5'ten", "beşten"}, {"10'dan", "ondan"}, {"1'den", "birden"},
+        {"2'ye", "ikiye"}, {"4'e", "dörde"}, {"80'ler", "seksenler"}, {"90'lar", "doksanlar"},
+        {"1990'lar", "bin dokuz yüz doksanlar"}, {"2020'ler", "iki bin yirmiler"},
+        {"1990'larda", "bin dokuz yüz doksanlarda"},
+        {"1'inci", "birinci"}, {"2'nci", "ikinci"}, {"3'üncü", "üçüncü"}, {"4'üncü", "dördüncü"},
+        {"5'inci", "beşinci"}, {"6'ncı", "altıncı"}, {"7'nci", "yedinci"}, {"8'inci", "sekizinci"},
+        {"9'uncu", "dokuzuncu"}, {"10'uncu", "onuncu"}, {"21'inci", "yirmi birinci"}, {"50'nci", "ellinci"},
+        {"24'e", "yirmi dörde"}, {"33'ü", "otuz üçü"}, {"42'nin", "kırk ikinin"},
+        {"64'ten", "altmış dörtten"}, {"70'le", "yetmişle"}, {"86'yla", "seksen altıyla"},
+        {"100'ün", "yüzün"}, {"2.004'üncü", "iki bin dördüncü"}, {"-4'e", "eksi dörde"},
+        {"4’ü", "dördü"}, {"٣’e", "üçe"},
+        {"4'ye", "4'ye"}, {"4'inci", "4'inci"}, {"2,5'te", "2,5'te"},
+        {"A4'e", "A4'e"}, {"4'example", "dört'example"}
+    };
+    for (const auto & entry : cases) require_eq(frontend.normalize(entry.first), std::string(entry.second), std::string("Turkish numeral suffix: ") + entry.first);
+    require_eq(n::turkish().verbalize(n::Number{"104", "", false, n::NumberReading::Ordinal}, {"", 0}),
+        std::string("yüz dördüncü"), "typed ordinal uses the same native morphology");
+    n::Options decomposed; decomposed.unicode = n::UnicodeForm::NFKD;
+    require_eq(n::Frontend(n::turkish(), decomposed).normalize("3'üncü"), std::string("üçüncü"), "suffix vocabulary binds to the selected Unicode form");
+}
+void test_corpus_parser_regressions() {
+    for (const auto * separator : {" ", "\u00a0", "\u202f"}) {
+        require_eq(n::Frontend(n::spanish()).normalize("1" + std::string(separator) + "000"), std::string("mil"), "Spanish space grouping retains magnitude");
+        require_eq(n::Frontend(n::dutch()).normalize("1" + std::string(separator) + "000" + separator + "000"), std::string("een miljoen"), "Dutch repeated grouping retains magnitude");
+        require_eq(n::Frontend(n::danish()).normalize("1" + std::string(separator) + "000"), std::string("et tusind"), "Danish grouping uses native cardinal grammar");
+        require_eq(n::Frontend(n::turkish()).normalize("1" + std::string(separator) + "000"), std::string("bin"), "Turkish space grouping retains magnitude");
+    }
+    require_eq(n::Frontend(n::spanish()).normalize("12 34"), std::string("12 34"), "ambiguous space grouping remains whole");
+    require_eq(n::Frontend(n::spanish()).normalize("1 2 3"), std::string("1 2 3"), "space grouping does not merge arbitrary lists");
+    require_eq(n::Frontend(n::spanish()).normalize("1 000 2"), std::string("1 000 2"), "a malformed grouping run is not partially verbalized");
+    require_eq(n::Frontend(n::spanish()).normalize("279 541mtl"), std::string("279 541mtl"), "grouped quantities with unknown suffixes remain whole");
+    n::FrenchOptions unselected_fractions;
+    unselected_fractions.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Number};
+    require_eq(n::Frontend(n::french(unselected_fractions)).normalize("2 1/2"), std::string("2 1/2"), "unselected mixed fractions remain whole");
+    require_eq(n::Frontend(n::russian()).normalize("+1 555 123 4567"), std::string("+1 555 123 4567"), "unselected telephone sequences remain whole");
+    n::Frontend english(n::english());
+    const std::pair<const char *, const char *> money[] = {
+        {"Save $20k.", "Save twenty thousand dollars."},
+        {"$1.5k", "one point five thousand dollars"},
+        {"$5M", "five million dollars"},
+        {"£2bn", "two billion pounds"},
+        {"20k USD", "twenty thousand dollars"},
+        {"$20xyz", "$20xyz"}, {"$25/3/1230", "$25/3/1230"}, {"CAD$5", "CAD$five"}, {"US$5", "five dollars"}, {"$20kg", "$20kg"}, {"$1.5unknown", "$1.5unknown"}, {"$5Millionaire", "$5Millionaire"},
+        {"4K video", "4K video"}, {"$12.50", "twelve dollars and fifty cents"},
+        {"25 ms.", "twenty five milliseconds."},
+        {"1 ms; Ms. Green", "one millisecond; miz Green"},
+        {"Dr. Smith", "Dr. Smith"}, {"U.S. u.s. ETC.", "United States United States et cetera"},
+        {"1960s-1980s", "1960s-1980s"}, {"1970s-90s", "1970s-90s"},
+        {"1980s–2000s", "1980s–2000s"}, {"-5s", "minus five seconds"},
+        {"1th 2st 3nd 11st", "1th 2st 3nd 11st"},
+        {"1st 2nd 3rd 11th 21st", "first second third eleventh twenty first"},
+        {"the 80's", "the 80's"}, {"the 90’s", "the 90’s"},
+        {"1980's-90's", "1980's-90's"}, {"1970’s–1980’s", "1970’s–1980’s"},
+        {"80s", "eighty seconds"},
+        {"2 ≤ 5", "two is less than or equal to five"},
+        {"7≥3", "seven is greater than or equal to three"},
+        {"4≠9", "four does not equal nine"},
+        {"4≠9", "four does not equal nine"},
+        {"≤ ≠ ≥", "≤ ≠ ≥"},
+        {"114...48", "one hundred fourteen...forty eight"},
+        {"1.25", "one point two five"}, {"1...-2", "one...minus two"},
+        {"24/7", "twenty four sevenths"}
+    };
+    for (const auto & entry : money) require_eq(english.normalize(entry.first), std::string(entry.second), std::string("corpus parser regression: ") + entry.first);
+    require_eq(english.normalize("Dr. Smith lives on Oak Dr."), std::string("Dr. Smith lives on Oak Dr."), "ambiguous titles and address suffixes remain written");
+    n::EnglishOptions titles;
+    titles.abbreviations.push_back({"Dr.", "doctor"});
+    require_eq(n::Frontend(n::english(titles)).normalize("Dr. Smith"), std::string("doctor Smith"), "explicit title vocabulary enables doctor reading");
+    n::Options decomposed_comparison; decomposed_comparison.unicode = n::UnicodeForm::NFKD;
+    require_eq(n::Frontend(n::english(), decomposed_comparison).normalize("4≠9"), std::string("four does not equal nine"), "comparison vocabulary includes the canonical decomposed operator spelling");
+    n::Options inferred; inferred.rules = n::RuleSelection::IncludeHeuristics;
+    for (const auto * input : {"1960s-1980s", "the 1960s-1980s", "the 1970s - 90s", "the 1980s – 2000s"}) {
+        require_eq(english.normalize(input), std::string(input), "complete calendar ranges remain preserved by default");
+        require_eq(n::Frontend(n::english(), inferred).normalize(input), std::string(input), "calendar inference does not consume only one range endpoint");
+    }
+    require_eq(n::Frontend(n::english(), inferred).normalize("+1 212-555-0123"), std::string("plus one, two one two, five five five, zero one two three"), "international telephone retains plus");
+    require_eq(n::Frontend(n::chinese(), inferred).normalize("+1 212-555-0123"), std::string("加一二一二五五五零一二三"), "Chinese international telephone prefix");
+    require_eq(n::Frontend(n::japanese(), inferred).normalize("+1 212-555-0123"), std::string("プラス 一 二一二 五五五 零一二三"), "Japanese international telephone prefix");
+}
 class VocabularyPack final : public n::LanguagePack {
 protected:
     std::string_view tag() const override { return "vocabulary-test"; }
@@ -2327,6 +2589,28 @@ protected:
     }
     n::AbbreviationVocabulary abbreviations() const override { return {{{"qty.", "quantity"}}}; }
     std::map<std::string, n::UnitAffixes> units() const override { return {{"kg", {"", " kilos"}}}; }
+    std::optional<n::TimeVocabulary> times() const override {
+        n::TimeVocabulary time;
+        time.hour = " hours";
+        time.hour_cycle = n::ClockHourCycle::TwentyFourHour;
+        return time;
+    }
+    std::optional<n::FractionVocabulary> fractions() const override {
+        n::FractionVocabulary fractions{" over ", "minus "};
+        fractions.mixed_patterns = {{{}, "{whole_words} plus {fraction_words}"}};
+        return fractions;
+    }
+    std::map<std::string, n::CurrencyVocabulary> currencies() const override {
+        n::CurrencyVocabulary currency;
+        currency.aliases = {"¤"};
+        currency.minor_digits = 3;
+        currency.patterns = {{{{"amount_format", "decimal"}}, "{amount_words}"},
+            {{}, "{major_words}|{minor_words}"}};
+        currency.read = [](const n::Number & value, n::CurrencyPart part, const n::NumberWords & words) {
+            return words.number(value) + (part == n::CurrencyPart::Minor ? " mills" : " credits");
+        };
+        return {{"TEST", std::move(currency)}};
+    }
     std::optional<n::DateVocabulary> dates() const override {
         n::DateVocabulary vocabulary;
         vocabulary.months = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
@@ -2337,6 +2621,11 @@ void test_language_pack_vocabulary() {
     auto language = n::LanguagePack::build(std::make_unique<VocabularyPack>());
     n::Frontend frontend(language);
     require_eq(frontend.normalize("qty. 2kg"), std::string("quantity two kilos"), "pack assembles abbreviation and unit vocabulary");
+    require_eq(frontend.normalize("3 PM"), std::string("fifteen hours"), "default clock assembly converts AM/PM once without retaining the marker");
+    require_eq(frontend.normalize("1½"), std::string("one plus one over two"), "mixed-fraction vocabulary installs the shared grammar without a custom reader");
+    require_eq(frontend.normalize("¤2.005"), std::string("two credits|five mills"), "currency vocabulary controls three-digit minor units");
+    require_eq(frontend.normalize("¤2.12"), std::string("two credits|one hundred twenty mills"), "minor units retain exact decimal padding");
+    require_eq(frontend.normalize("¤2.0051"), std::string("two point zero zero five one credits"), "excess precision remains a decimal rather than being truncated");
     require_eq(frontend.normalize("3 February 2026"), std::string("three February two thousand twenty six"), "pack assembles named dates");
     require_eq(frontend.normalize("qty. 2kg"), std::string("quantity two kilos"), "pack reused after date request");
     n::Frontend copy(std::move(language));
@@ -2355,7 +2644,7 @@ int main(int, char **) {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     try {
-        test_language_pack_vocabulary(); test_original_normalization_pairs(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
+        test_syntax_aggregate_compatibility(); test_quantity_vocabulary(); test_spanish_money(); test_spanish_fractions(); test_french_fractions(); test_native_clocks(); test_spanish_dates(); test_turkish_numeral_suffixes(); test_corpus_parser_regressions(); test_language_pack_vocabulary(); test_original_normalization_pairs(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "text_normalization_frontend_test passed\n";
         return 0;

@@ -2,6 +2,7 @@
 
 #include "engine/framework/text/TN/frontend.h"
 
+#include <array>
 #include <cstdint>
 #include <regex>
 #include <utility>
@@ -40,6 +41,13 @@ struct NumericSyntax {
     // Anchored regex grammar compiled once by numeric_rules. Languages may
     // replace the grouping syntax; parsing/rendering still use Telephone.
     std::string telephone_pattern = R"((?:\+?[0-9]{1,3}[- .])?(?:\([0-9]{3}\)[- .]?|[0-9]{3}[- .])[0-9]{3}[- .][0-9]{4}|[0-9]{3}-[0-9]{4})";
+    // Case-sensitive aliases confined to money quantities (e.g. M -> million).
+    std::vector<std::pair<std::string, std::string>> money_scales = {};
+    // Optional native validation; input is the canonical integer digit string.
+    std::function<std::string(std::string_view)> ordinal_suffix = {};
+    // Optional written hour/minute/second unit spellings for explicit clocks.
+    // Empty leaves the colon grammar unchanged. Bound to input Unicode form.
+    std::array<std::string, 3> clock_units = {};
 };
 
 // Rules own their compiled patterns/data. They are reusable and never compile
@@ -74,6 +82,10 @@ struct NamedDateSyntax {
     // Optional language-specific suffix for a day (e.g. st/nd/rd/th).
     // Compiled once for days 1..31; bare day digits remain accepted.
     std::function<std::string(int)> ordinal_suffix;
+    // Optional whole words between date fields, in addition to bare whitespace.
+    // Both tables are bound to the Frontend's Unicode form with the month data.
+    std::vector<std::string> day_month_words = {};
+    std::vector<std::string> year_prefixes = {};
 };
 // Horizontal-whitespace-separated month names and day fields. The same
 // Unicode digit scanner and Gregorian validator serve every language.

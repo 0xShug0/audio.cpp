@@ -22,7 +22,7 @@ protected:
     }
     std::optional<std::vector<NumericClass>> numeric_classes() const override {
         return options_.numeric_classes.value_or(
-            std::vector<NumericClass>{NumericClass::Number, NumericClass::Ordinal, NumericClass::Date});
+            std::vector<NumericClass>{NumericClass::Number, NumericClass::Ordinal, NumericClass::Date, NumericClass::Fraction, NumericClass::MixedFraction});
     }
     NumberGrammar number_grammar() const override {
         NumberGrammar grammar;
@@ -34,6 +34,25 @@ protected:
         grammar.negative = "moins";
         grammar.decimal = "virgule";
         return grammar;
+    }
+    std::optional<FractionVocabulary> fractions() const override {
+        FractionVocabulary vocabulary{" sur ", "moins "};
+        vocabulary.denominator_noun = [](uint64_t denominator, const Number & numerator) -> std::optional<std::string> {
+            const auto count = parse_integer_digits(numerator.integer);
+            const bool plural = !count || *count > 1;
+            std::string noun;
+            switch (denominator) {
+                case 1: noun = "entier"; break;
+                case 2: noun = "demi"; break;
+                case 3: noun = "tiers"; break;
+                case 4: noun = "quart"; break;
+                default: noun = ordinal(denominator); break;
+            }
+            if (plural && denominator != 3) noun += 's';
+            return noun;
+        };
+        vocabulary.mixed_patterns = {{{}, "{whole_words} et {fraction_words}"}};
+        return vocabulary;
     }
     LargeNumberReading large_numbers() const override { return options_.large; }
     AbbreviationVocabulary abbreviations() const override {
