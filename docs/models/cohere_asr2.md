@@ -120,3 +120,18 @@ Use `--type bf16` to preserve BF16 matrix weights. Convolution and normalization
 operations use the framework's supported compute types.
 Alignment-head weights remain F32 in both packages, matching official inference.
 Packages converted before timestamp support must be updated or reconverted.
+
+### Provisional low-latency updates
+
+Opt in with `streaming_partial_interval_sec=0.5` for provisional transcript
+snapshots every 500 ms of received audio. The existing chunk duration remains
+the retained decoding context and commit policy, not the partial-update interval.
+The interval accepts zero (off), or 0.02 to 5 seconds; intervals shorter than
+one source sample are rejected. Snapshots can revise unfinished words; committed
+text and the final result keep the existing chunk-based behavior. No future audio is used. The default zero
+disables partial decoding and retains existing behavior. More frequent snapshots
+require additional encoder/decoder execution on the buffered audio.
+
+For an older GGUF whose embedded spec predates this option, explicitly select
+`--model-spec-override model_specs/cohere_asr2.json` from the updated checkout.
+The default path continues to accept existing GGUFs without an override.
