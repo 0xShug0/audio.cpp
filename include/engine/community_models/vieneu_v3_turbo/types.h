@@ -13,6 +13,13 @@ enum class VieNeuTTSVariant {
     Base,
 };
 
+enum class VieNeuCodePredictorBackend {
+    Auto,
+    Cpu,
+};
+
+VieNeuCodePredictorBackend parse_code_predictor_backend(const std::string & value);
+
 // Defaults follow `Vieneu.infer()` in the Python package (v3 Turbo): one sampler
 // setting drives all 16 codebooks of the acoustic decoder, and the repetition
 // penalty only looks at the last `repetition_window` frames of each codebook.

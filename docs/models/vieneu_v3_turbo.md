@@ -174,7 +174,7 @@ Defaults follow `Vieneu.infer()` in the Python package. Use `--request-option na
 | `subtalker_temperature` / `subtalker_top_k` / `subtalker_top_p` | = main | Acoustic decoder overrides. |
 | `codes_dump_file` | — | Parity debugging: appends prompt ids, reference codes and generated codes as text. |
 
-Session options: `vieneu_v3_turbo.weight_type` (`native|f32|f16|bf16|q8_0`), `vieneu_v3_turbo.mem_saver`, `vieneu_v3_turbo.voice_prompt_cache_slots`. Options written with the old `vietneu_tts.` prefix are still accepted (mapped to the current prefix, with a deprecation note in the log); an unknown option is rejected rather than ignored.
+Session options: `vieneu_v3_turbo.weight_type` (`native|f32|f16|bf16|q8_0`), `vieneu_v3_turbo.code_predictor_backend` (`auto|cpu`, default `auto` — set `cpu` to run the 15-step per-frame acoustic decoder on CPU while keeping the talker backbone and speech decoder on GPU, avoiding per-step launch/sync overhead on Vulkan or Metal), `vieneu_v3_turbo.mem_saver`, `vieneu_v3_turbo.voice_prompt_cache_slots`, and arena/context size options (`talker_graph_arena_mb=32`, `talker_constant_context_mb=4`, `code_predictor_constant_context_mb=4`, `speech_decoder_constant_context_mb=4`). Options written with the old `vietneu_tts.` prefix are still accepted (mapped to the current prefix, with a deprecation note in the log); an unknown option is rejected rather than ignored.
 
 ## Parity and performance
 

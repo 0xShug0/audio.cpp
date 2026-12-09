@@ -1,10 +1,12 @@
 #include "engine/community_models/vieneu_v3_turbo/loader.h"
 #include "engine/community_models/vieneu_v3_turbo/orchestration.h"
+#include "engine/community_models/vieneu_v3_turbo/types.h"
 #include "test_assert.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 namespace vieneu = engine::models::vieneu_v3_turbo;
@@ -141,12 +143,36 @@ void test_loader_capabilities() {
     engine::test::require(found_tts_streaming, "advertised_capabilities includes Tts Streaming");
 }
 
+void test_code_predictor_backend_option() {
+    engine::test::require(
+        vieneu::parse_code_predictor_backend("auto") == vieneu::VieNeuCodePredictorBackend::Auto,
+        "parse_code_predictor_backend accepts auto");
+    engine::test::require(
+        vieneu::parse_code_predictor_backend("AUTO") == vieneu::VieNeuCodePredictorBackend::Auto,
+        "parse_code_predictor_backend is case-insensitive for auto");
+    engine::test::require(
+        vieneu::parse_code_predictor_backend("cpu") == vieneu::VieNeuCodePredictorBackend::Cpu,
+        "parse_code_predictor_backend accepts cpu");
+    engine::test::require(
+        vieneu::parse_code_predictor_backend("CPU") == vieneu::VieNeuCodePredictorBackend::Cpu,
+        "parse_code_predictor_backend is case-insensitive for cpu");
+
+    bool threw = false;
+    try {
+        (void) vieneu::parse_code_predictor_backend("vulkan");
+    } catch (const std::runtime_error &) {
+        threw = true;
+    }
+    engine::test::require(threw, "parse_code_predictor_backend rejects invalid values");
+}
+
 }  // namespace
 
 int main() {
     try {
         test_pause_tracker_parity();
         test_loader_capabilities();
+        test_code_predictor_backend_option();
         std::cout << "vieneu_v3_turbo_streaming_test: all assertions passed\n";
         return 0;
     } catch (const std::exception & e) {

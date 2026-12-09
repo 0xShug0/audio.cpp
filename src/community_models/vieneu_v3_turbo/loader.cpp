@@ -81,12 +81,13 @@ runtime::ModelCliInterface cli(const VieNeuTTSAssets &) {
         {"vieneu_v3_turbo.weight_type", "native|f32|f16|bf16|q8_0", "Shared talker matmul storage. Default: native.", false, "native"},
         {"vieneu_v3_turbo.conv_weight_type", "native|f32|f16", "Speaker encoder convolution weight storage. Default: f32.", false, "f32"},
         {"vieneu_v3_turbo.talker_weight_type", "native|f32|f16|bf16|q8_0", "Talker matmul storage; inherits weight_type when omitted."},
-        {"vieneu_v3_turbo.talker_graph_arena_mb", "int", "Talker graph metadata arena. Size in MiB; must be positive. Default: 256.", false, "256", "1"},
+        {"vieneu_v3_turbo.code_predictor_backend", "auto|cpu", "Backend for the talker acoustic code predictor (auto = session backend, cpu = run code predictor on CPU to avoid per-step GPU launch/sync overhead). Default: auto.", false, "auto"},
+        {"vieneu_v3_turbo.talker_graph_arena_mb", "int", "Talker graph metadata arena. Size in MiB; must be positive. Default: 32.", false, "32", "1"},
         {"vieneu_v3_turbo.speech_decoder_graph_arena_mb", "int", "Codec decoder graph metadata arena. Size in MiB; must be positive. Default: 32.", false, "32", "1"},
         {"vieneu_v3_turbo.speaker_encoder_graph_arena_mb", "int", "Speaker encoder graph metadata arena. Size in MiB; must be positive. Default: 32.", false, "32", "1"},
-        {"vieneu_v3_turbo.talker_constant_context_mb", "int", "Talker constant metadata context. Size in MiB; must be positive. Default: 4096.", false, "4096", "1"},
-        {"vieneu_v3_turbo.code_predictor_constant_context_mb", "int", "Code predictor constant metadata context. Size in MiB; must be positive. Default: 1536.", false, "1536", "1"},
-        {"vieneu_v3_turbo.speech_decoder_constant_context_mb", "int", "Codec decoder constant metadata context. Size in MiB; must be positive. Default: 1536.", false, "1536", "1"},
+        {"vieneu_v3_turbo.talker_constant_context_mb", "int", "Talker constant metadata context. Size in MiB; must be positive. Default: 4.", false, "4", "1"},
+        {"vieneu_v3_turbo.code_predictor_constant_context_mb", "int", "Code predictor constant metadata context. Size in MiB; must be positive. Default: 4.", false, "4", "1"},
+        {"vieneu_v3_turbo.speech_decoder_constant_context_mb", "int", "Codec decoder constant metadata context. Size in MiB; must be positive. Default: 4.", false, "4", "1"},
     };
     return out;
 }

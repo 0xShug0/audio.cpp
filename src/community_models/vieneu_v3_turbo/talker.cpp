@@ -17,6 +17,7 @@
 #include "engine/framework/core/constant_tensor_cache.h"
 #include "engine/framework/io/text.h"
 
+#include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
 
@@ -85,11 +86,13 @@ struct CodePredictorWeights {
     std::vector<TalkerLayerWeights> layers;
     assets::TensorDataF32 norm;
     std::vector<core::TensorValue> lm_heads;
+    core::TensorValue text_lm_head;
     std::optional<GraphLinearTensorWeights> small_to_mtp_projection;
 };
 
 struct VieNeuTalkerWeights {
     std::shared_ptr<core::BackendWeightStore> store;
+    std::shared_ptr<core::BackendWeightStore> code_predictor_store;
     assets::TensorData codec_embedding;
     std::vector<assets::TensorData> code_predictor_embeddings;
     CodePredictorWeights code_predictor;
@@ -739,6 +742,8 @@ VieNeuTalkerWeights load_talker_weights(
     const VieNeuTTSAssets & assets,
     ggml_backend_t backend,
     core::BackendType backend_type,
+    ggml_backend_t code_predictor_backend,
+    core::BackendType code_predictor_backend_type,
     size_t weight_context_bytes,
     engine::assets::TensorStorageType weight_storage_type) {
     const auto & source = *assets.model_weights;
@@ -749,6 +754,14 @@ VieNeuTalkerWeights load_talker_weights(
         backend_type,
         "vieneu_v3_turbo.talker.weights",
         weight_context_bytes);
+    const bool shared_code_predictor_store = (code_predictor_backend == backend);
+    weights.code_predictor_store = shared_code_predictor_store
+        ? weights.store
+        : std::make_shared<core::BackendWeightStore>(
+            code_predictor_backend,
+            code_predictor_backend_type,
+            "vieneu_v3_turbo.talker.code_predictor.weights",
+            weight_context_bytes);
 
     if (assets.config.is_vieneu) {
         // VieNeu-TTS v3 Turbo loading
@@ -829,12 +842,12 @@ VieNeuTalkerWeights load_talker_weights(
             TalkerLayerWeights w;
             w.input_norm = source.require_f32_tensor(prefix + ".norm1.weight", {predictor_config.hidden_size});
             // Combined QKV weight in VieNeu
-            w.q_proj = weights.store->load_tensor(
+            w.q_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".attn.qkv.weight",
                 weight_storage_type,
                 {3 * predictor_config.hidden_size, predictor_config.hidden_size});
-            w.o_proj = weights.store->load_tensor(
+            w.o_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".attn.o_proj.weight",
                 weight_storage_type,
@@ -842,17 +855,17 @@ VieNeuTalkerWeights load_talker_weights(
             w.q_norm = source.require_f32_tensor(prefix + ".attn.q_norm.weight", {predictor_dim});
             w.k_norm = source.require_f32_tensor(prefix + ".attn.k_norm.weight", {predictor_dim});
             w.post_norm = source.require_f32_tensor(prefix + ".norm2.weight", {predictor_config.hidden_size});
-            w.gate_proj = weights.store->load_tensor(
+            w.gate_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".ff_gate.weight",
                 weight_storage_type,
                 {predictor_config.intermediate_size, predictor_config.hidden_size});
-            w.up_proj = weights.store->load_tensor(
+            w.up_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".ff_up.weight",
                 weight_storage_type,
                 {predictor_config.intermediate_size, predictor_config.hidden_size});
-            w.down_proj = weights.store->load_tensor(
+            w.down_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".ff_down.weight",
                 weight_storage_type,
@@ -865,12 +878,19 @@ VieNeuTalkerWeights load_talker_weights(
 
         weights.code_predictor.lm_heads.reserve(static_cast<size_t>(config.num_code_groups));
         for (int64_t group = 0; group < config.num_code_groups; ++group) {
-            weights.code_predictor.lm_heads.push_back(weights.store->load_tensor(
+            weights.code_predictor.lm_heads.push_back(weights.code_predictor_store->load_tensor(
                 source,
                 "audio_embeddings." + std::to_string(group) + ".weight",
                 weight_storage_type,
                 {config.vocab_size, config.hidden_size}));
         }
+        weights.code_predictor.text_lm_head = shared_code_predictor_store
+            ? weights.codec_head
+            : weights.code_predictor_store->load_tensor(
+                source,
+                "text_embeddings.weight",
+                weight_storage_type,
+                {config.text_vocab_size, config.hidden_size});
 
         weights.slot_pos_emb = source.require_tensor(
             "acoustic_decoder.slot_pos_emb.weight",
@@ -988,22 +1008,22 @@ VieNeuTalkerWeights load_talker_weights(
             const std::string prefix = "talker.code_predictor.model.layers." + std::to_string(layer);
             TalkerLayerWeights w;
             w.input_norm = source.require_f32_tensor(prefix + ".input_layernorm.weight", {predictor_config.hidden_size});
-            w.q_proj = weights.store->load_tensor(
+            w.q_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".self_attn.q_proj.weight",
                 weight_storage_type,
                 {predictor_config.num_attention_heads * predictor_dim, predictor_config.hidden_size});
-            w.k_proj = weights.store->load_tensor(
+            w.k_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".self_attn.k_proj.weight",
                 weight_storage_type,
                 {predictor_config.num_key_value_heads * predictor_dim, predictor_config.hidden_size});
-            w.v_proj = weights.store->load_tensor(
+            w.v_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".self_attn.v_proj.weight",
                 weight_storage_type,
                 {predictor_config.num_key_value_heads * predictor_dim, predictor_config.hidden_size});
-            w.o_proj = weights.store->load_tensor(
+            w.o_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".self_attn.o_proj.weight",
                 weight_storage_type,
@@ -1011,17 +1031,17 @@ VieNeuTalkerWeights load_talker_weights(
             w.q_norm = source.require_f32_tensor(prefix + ".self_attn.q_norm.weight", {predictor_dim});
             w.k_norm = source.require_f32_tensor(prefix + ".self_attn.k_norm.weight", {predictor_dim});
             w.post_norm = source.require_f32_tensor(prefix + ".post_attention_layernorm.weight", {predictor_config.hidden_size});
-            w.gate_proj = weights.store->load_tensor(
+            w.gate_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".mlp.gate_proj.weight",
                 weight_storage_type,
                 {predictor_config.intermediate_size, predictor_config.hidden_size});
-            w.up_proj = weights.store->load_tensor(
+            w.up_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".mlp.up_proj.weight",
                 weight_storage_type,
                 {predictor_config.intermediate_size, predictor_config.hidden_size});
-            w.down_proj = weights.store->load_tensor(
+            w.down_proj = weights.code_predictor_store->load_tensor(
                 source,
                 prefix + ".mlp.down_proj.weight",
                 weight_storage_type,
@@ -1033,12 +1053,12 @@ VieNeuTalkerWeights load_talker_weights(
             {predictor_config.hidden_size});
         if (predictor_config.hidden_size != config.hidden_size) {
             weights.code_predictor.small_to_mtp_projection = GraphLinearTensorWeights{
-                weights.store->load_tensor(
+                weights.code_predictor_store->load_tensor(
                     source,
                     "talker.code_predictor.small_to_mtp_projection.weight",
                     weight_storage_type,
                     {predictor_config.hidden_size, config.hidden_size}),
-                weights.store->load_tensor(
+                weights.code_predictor_store->load_tensor(
                     source,
                     "talker.code_predictor.small_to_mtp_projection.bias",
                     assets::TensorStorageType::F32,
@@ -1047,7 +1067,7 @@ VieNeuTalkerWeights load_talker_weights(
         }
         weights.code_predictor.lm_heads.reserve(static_cast<size_t>(config.num_code_groups - 1));
         for (int64_t group = 0; group < config.num_code_groups - 1; ++group) {
-            weights.code_predictor.lm_heads.push_back(weights.store->load_tensor(
+            weights.code_predictor.lm_heads.push_back(weights.code_predictor_store->load_tensor(
                 source,
                 "talker.code_predictor.lm_head." + std::to_string(group) + ".weight",
                 weight_storage_type,
@@ -1056,6 +1076,9 @@ VieNeuTalkerWeights load_talker_weights(
     }
 
     weights.store->upload();
+    if (!shared_code_predictor_store) {
+        weights.code_predictor_store->upload();
+    }
     return weights;
 }
 
@@ -1071,7 +1094,8 @@ public:
         size_t graph_arena_bytes,
         size_t talker_constant_context_bytes,
         size_t code_predictor_constant_context_bytes,
-        engine::assets::TensorStorageType weight_storage_type)
+        engine::assets::TensorStorageType weight_storage_type,
+        VieNeuCodePredictorBackend code_predictor_backend_pref = VieNeuCodePredictorBackend::Auto)
         : assets_(std::move(assets)),
           threads_(threads),
           graph_arena_bytes_(graph_arena_bytes) {
@@ -1091,15 +1115,36 @@ public:
                   engine::sampling::TorchCudaSamplingPolicyFailureMode::StrictCuda)
             : engine::sampling::TorchCudaSamplingPolicy{};
         backend_ = core::init_backend({backend_type_, device, threads_});
+        core::set_backend_threads(backend_, threads_);
+        if (code_predictor_backend_pref == VieNeuCodePredictorBackend::Cpu &&
+            backend_type_ != core::BackendType::Cpu) {
+            code_predictor_backend_type_ = core::BackendType::Cpu;
+            code_predictor_backend_ = core::init_backend({core::BackendType::Cpu, 0, threads_});
+            core::set_backend_threads(code_predictor_backend_, threads_);
+            owns_code_predictor_backend_ = true;
+            code_predictor_sampling_policy_ = engine::sampling::TorchCudaSamplingPolicy{};
+        } else {
+            code_predictor_backend_type_ = backend_type_;
+            code_predictor_backend_ = backend_;
+            owns_code_predictor_backend_ = false;
+            code_predictor_sampling_policy_ = sampling_policy_;
+        }
         weights_ = std::make_shared<VieNeuTalkerWeights>(
-            load_talker_weights(*assets_, backend_, backend_type_, kTalkerWeightContextBytes, weight_storage_type));
+            load_talker_weights(
+                *assets_,
+                backend_,
+                backend_type_,
+                code_predictor_backend_,
+                code_predictor_backend_type_,
+                kTalkerWeightContextBytes,
+                weight_storage_type));
         talker_constants_ = std::make_unique<core::ConstantTensorCache>(
             backend_,
             threads_,
             "vieneu_v3_turbo.talker.constants",
             talker_constant_context_bytes);
         code_predictor_constants_ = std::make_unique<core::ConstantTensorCache>(
-            backend_,
+            code_predictor_backend_,
             threads_,
             "vieneu_v3_turbo.talker.code_predictor.constants",
             code_predictor_constant_context_bytes);
@@ -1109,6 +1154,9 @@ public:
         code_predictor_constants_.reset();
         talker_constants_.reset();
         weights_.reset();
+        if (owns_code_predictor_backend_ && code_predictor_backend_ != nullptr) {
+            ggml_backend_free(code_predictor_backend_);
+        }
         if (backend_ != nullptr) {
             ggml_backend_free(backend_);
         }
@@ -1130,6 +1178,10 @@ public:
         return backend_;
     }
 
+    ggml_backend_t code_predictor_backend() const noexcept {
+        return code_predictor_backend_;
+    }
+
     core::ConstantTensorCache & talker_constants() const noexcept {
         return *talker_constants_;
     }
@@ -1146,6 +1198,10 @@ public:
         return sampling_policy_;
     }
 
+    const engine::sampling::TorchCudaSamplingPolicy & code_predictor_sampling_policy() const noexcept {
+        return code_predictor_sampling_policy_;
+    }
+
 private:
     std::shared_ptr<const VieNeuTTSAssets> assets_;
     std::shared_ptr<const VieNeuTalkerWeights> weights_;
@@ -1153,7 +1209,11 @@ private:
     size_t graph_arena_bytes_ = 0;
     ggml_backend_t backend_ = nullptr;
     core::BackendType backend_type_ = core::BackendType::Cpu;
+    ggml_backend_t code_predictor_backend_ = nullptr;
+    core::BackendType code_predictor_backend_type_ = core::BackendType::Cpu;
+    bool owns_code_predictor_backend_ = false;
     engine::sampling::TorchCudaSamplingPolicy sampling_policy_;
+    engine::sampling::TorchCudaSamplingPolicy code_predictor_sampling_policy_;
     std::unique_ptr<core::ConstantTensorCache> talker_constants_;
     std::unique_ptr<core::ConstantTensorCache> code_predictor_constants_;
 };
@@ -1199,13 +1259,31 @@ public:
         }
         hidden_output_ = decoder_out.hidden.tensor;
         logits_output_ = decoder_out.logits.tensor;
+        ggml_set_input(input_);
+        ggml_set_input(positions_);
+        ggml_set_output(positions_);
+        ggml_set_output(hidden_output_);
+        if (hidden_output_->view_src != nullptr) {
+            ggml_set_output(hidden_output_->view_src);
+        }
         ggml_set_output(logits_output_);
         graph_ = ggml_new_graph_custom(ctx_.get(), 65536, false);
         ggml_build_forward_expand(graph_, logits_output_);
+        // Retain every layer's K/V after execution for the cached-step graph import.
+        for (size_t layer = 0; layer < keys_.size(); ++layer) {
+            for (auto * output : {keys_[layer], values_[layer]}) {
+                ggml_set_output(output);
+                if (output->view_src != nullptr) {
+                    ggml_set_output(output->view_src);
+                }
+                ggml_build_forward_expand(graph_, output);
+            }
+        }
         constants.finish_graph();
         constants.ensure_uploaded();
-        buffer_ = ggml_backend_alloc_ctx_tensors(ctx_.get(), weights_->backend());
-        if (buffer_ == nullptr) {
+        graph_allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(weights_->backend())));
+        if (!graph_allocator_ || !ggml_gallocr_reserve(graph_allocator_.get(), graph_) ||
+            !ggml_gallocr_alloc_graph(graph_allocator_.get(), graph_)) {
             throw std::runtime_error("failed to allocate VieNeu-TTS talker prefill graph");
         }
         std::vector<int32_t> positions(static_cast<size_t>(prompt_capacity_), 0);
@@ -1217,9 +1295,7 @@ public:
 
     ~TalkerPrefillGraph() {
         engine::core::release_backend_graph_resources(weights_->backend(), graph_);
-        if (buffer_ != nullptr) {
-            ggml_backend_buffer_free(buffer_);
-        }
+        graph_allocator_.reset();
     }
 
     bool matches(const VieNeuTalkerWeightsRuntime & weights, int64_t prompt_capacity) const {
@@ -1237,9 +1313,9 @@ public:
             throw std::runtime_error("VieNeu-TTS talker prefill embedding size mismatch");
         }
         ggml_backend_tensor_set(input_, embeddings.data(), 0, embeddings.size() * sizeof(float));
-        core::set_backend_threads(weights_->backend(), weights_->threads());
+        // compute_backend_graph is synchronous; an additional backend-wide wait
+        // before the blocking output reads only duplicates that synchronization.
         const ggml_status status = engine::core::compute_backend_graph(weights_->backend(), graph_);
-        ggml_backend_synchronize(weights_->backend());
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("VieNeu-TTS talker prefill graph compute failed");
         }
@@ -1278,7 +1354,7 @@ private:
     std::vector<ggml_tensor *> keys_;
     std::vector<ggml_tensor *> values_;
     ggml_cgraph * graph_ = nullptr;
-    ggml_backend_buffer_t buffer_ = nullptr;
+    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> graph_allocator_{nullptr, ggml_gallocr_free};
 };
 
 class TalkerCachedStepGraph {
@@ -1328,12 +1404,27 @@ public:
         step_cache_ = std::move(decoder_out.cache);
         hidden_output_ = decoder_out.hidden.tensor;
         logits_output_ = decoder_out.logits.tensor;
+        for (auto * input : {input_, positions_, cache_slot_, attention_mask_}) {
+            ggml_set_input(input);
+        }
+        ggml_set_output(hidden_output_);
+        if (hidden_output_->view_src != nullptr) {
+            ggml_set_output(hidden_output_->view_src);
+        }
+        // Persistent state must not be recycled between autoregressive steps.
+        for (int64_t layer = 0; layer < config.num_hidden_layers; ++layer) {
+            for (const auto & state : {step_cache_.key_tensor(layer), step_cache_.value_tensor(layer)}) {
+                ggml_set_input(state.tensor);
+                ggml_set_output(state.tensor);
+            }
+        }
         ggml_set_output(logits_output_);
         ggml_build_forward_expand(graph_, logits_output_);
         constants.finish_graph();
         constants.ensure_uploaded();
-        buffer_ = ggml_backend_alloc_ctx_tensors(ctx_.get(), weights_->backend());
-        if (buffer_ == nullptr) {
+        graph_allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(weights_->backend())));
+        if (!graph_allocator_ || !ggml_gallocr_reserve(graph_allocator_.get(), graph_) ||
+            !ggml_gallocr_alloc_graph(graph_allocator_.get(), graph_)) {
             throw std::runtime_error("failed to allocate VieNeu-TTS talker cached step graph");
         }
         attention_mask_buffer_.assign(static_cast<size_t>(cache_steps_), ggml_fp32_to_fp16(-INFINITY));
@@ -1341,9 +1432,7 @@ public:
 
     ~TalkerCachedStepGraph() {
         engine::core::release_backend_graph_resources(weights_->backend(), graph_);
-        if (buffer_ != nullptr) {
-            ggml_backend_buffer_free(buffer_);
-        }
+        graph_allocator_.reset();
     }
 
     bool can_run(const VieNeuTalkerWeightsRuntime & weights, int64_t required_capacity) const {
@@ -1391,10 +1480,8 @@ public:
             0,
             attention_mask_buffer_.size() * sizeof(ggml_fp16_t));
         last_timing_.mask_upload_ms = engine::debug::elapsed_ms(timing_start, Clock::now());
-        core::set_backend_threads(weights_->backend(), weights_->threads());
         timing_start = Clock::now();
         const ggml_status status = engine::core::compute_backend_graph(weights_->backend(), graph_);
-        ggml_backend_synchronize(weights_->backend());
         last_timing_.graph_compute_ms = engine::debug::elapsed_ms(timing_start, Clock::now());
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("VieNeu-TTS talker cached step graph compute failed");
@@ -1432,7 +1519,7 @@ private:
     std::vector<ggml_fp16_t> attention_mask_buffer_;
     runtime::TransformerKVCache step_cache_;
     ggml_cgraph * graph_ = nullptr;
-    ggml_backend_buffer_t buffer_ = nullptr;
+    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> graph_allocator_{nullptr, ggml_gallocr_free};
     CachedStepTiming last_timing_;
 };
 
@@ -1674,20 +1761,34 @@ public:
         }
         constants.finish_graph();
         constants.ensure_uploaded();
-        buffer_ = ggml_backend_alloc_ctx_tensors(ctx_.get(), weights_->backend());
+        buffer_ = ggml_backend_alloc_ctx_tensors(ctx_.get(), weights_->code_predictor_backend());
         if (buffer_ == nullptr) {
             throw std::runtime_error("failed to allocate VieNeu-TTS code predictor graph");
         }
 
-        step_attention_mask_buffer_.assign(static_cast<size_t>(code_groups_ + 1), ggml_fp32_to_fp16(-INFINITY));
         int32_t prefill_positions[2] = {0, 1};
         ggml_backend_tensor_set(prefill_positions_, prefill_positions, 0, sizeof(prefill_positions));
+        // Each step graph represents one codebook position; these inputs never change.
+        std::vector<ggml_fp16_t> step_mask(static_cast<size_t>(code_groups_ + 1), ggml_fp32_to_fp16(-INFINITY));
+        for (size_t idx = 0; idx < step_graphs_.size(); ++idx) {
+            auto & step = step_graphs_[idx];
+            const int32_t position = static_cast<int32_t>(idx + 2);
+            ggml_backend_tensor_set(step.position, &position, 0, sizeof(position));
+            ggml_backend_tensor_set(step.cache_slot, &position, 0, sizeof(position));
+            std::fill(step_mask.begin(), step_mask.end(), ggml_fp32_to_fp16(-INFINITY));
+            std::fill_n(step_mask.begin(), position + 1, ggml_fp32_to_fp16(0.0F));
+            ggml_backend_tensor_set(
+                step.attention_mask,
+                step_mask.data(),
+                0,
+                step_mask.size() * sizeof(ggml_fp16_t));
+        }
     }
 
     ~CodePredictorGraph() {
-        engine::core::release_backend_graph_resources(weights_->backend(), prefill_graph_);
+        engine::core::release_backend_graph_resources(weights_->code_predictor_backend(), prefill_graph_);
         for (auto & step_graph : step_graphs_) {
-            engine::core::release_backend_graph_resources(weights_->backend(), step_graph.graph);
+            engine::core::release_backend_graph_resources(weights_->code_predictor_backend(), step_graph.graph);
         }
         if (buffer_ != nullptr) {
             ggml_backend_buffer_free(buffer_);
@@ -1714,7 +1815,7 @@ public:
                     options.subtalker_top_p,
                     options.subtalker_temperature,
                     rng,
-                    weights_->sampling_policy(),
+                    weights_->code_predictor_sampling_policy(),
                     options.seed,
                     sample_call_index++)
                 : argmax_index(values);
@@ -1869,7 +1970,7 @@ private:
             auto text_logits = lm_head_module.build(
                 ctx,
                 norm_out,
-                binding::linear_data(constants, tensor_weights.codec_head));
+                binding::linear_data(constants, tensor_weights.code_predictor.text_lm_head));
             prefill_text_logits_ = text_logits.tensor;
             ggml_set_output(prefill_text_logits_);
             ggml_build_forward_expand(prefill_graph_, prefill_text_logits_);
@@ -1937,10 +2038,8 @@ private:
         auto timing_start = Clock::now();
         ggml_backend_tensor_set(prefill_input_, embeddings.data(), 0, embeddings.size() * sizeof(float));
         timing_.input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
-        core::set_backend_threads(weights_->backend(), weights_->threads());
         timing_start = Clock::now();
-        const ggml_status status = engine::core::compute_backend_graph(weights_->backend(), prefill_graph_);
-        ggml_backend_synchronize(weights_->backend());
+        const ggml_status status = engine::core::compute_backend_graph(weights_->code_predictor_backend(), prefill_graph_);
         timing_.graph_compute_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("VieNeu-TTS code predictor prefill graph compute failed");
@@ -1965,25 +2064,9 @@ private:
         auto & step_graph = step_graphs_.at(static_cast<size_t>(group - 1));
         auto timing_start = Clock::now();
         ggml_backend_tensor_set(step_graph.input, embedding.data(), 0, embedding.size() * sizeof(float));
-        const int32_t position = static_cast<int32_t>(current_end_);
-        ggml_backend_tensor_set(step_graph.position, &position, 0, sizeof(position));
-        const int32_t cache_slot = static_cast<int32_t>(valid_steps_);
-        ggml_backend_tensor_set(step_graph.cache_slot, &cache_slot, 0, sizeof(cache_slot));
-        std::fill(step_attention_mask_buffer_.begin(), step_attention_mask_buffer_.end(), ggml_fp32_to_fp16(-INFINITY));
-        for (int64_t i = 0; i < valid_steps_; ++i) {
-            step_attention_mask_buffer_[static_cast<size_t>(i)] = ggml_fp32_to_fp16(0.0F);
-        }
-        step_attention_mask_buffer_[static_cast<size_t>(cache_slot)] = ggml_fp32_to_fp16(0.0F);
-        ggml_backend_tensor_set(
-            step_graph.attention_mask,
-            step_attention_mask_buffer_.data(),
-            0,
-            step_attention_mask_buffer_.size() * sizeof(ggml_fp16_t));
         timing_.input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
-        core::set_backend_threads(weights_->backend(), weights_->threads());
         timing_start = Clock::now();
-        const ggml_status status = engine::core::compute_backend_graph(weights_->backend(), step_graph.graph);
-        ggml_backend_synchronize(weights_->backend());
+        const ggml_status status = engine::core::compute_backend_graph(weights_->code_predictor_backend(), step_graph.graph);
         timing_.graph_compute_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("VieNeu-TTS code predictor step graph compute failed");
@@ -2018,7 +2101,6 @@ private:
     ggml_tensor * prefill_text_logits_ = nullptr;
     ggml_cgraph * prefill_graph_ = nullptr;
     std::vector<StepGraph> step_graphs_;
-    std::vector<ggml_fp16_t> step_attention_mask_buffer_;
     int64_t valid_steps_ = 0;
     int64_t current_end_ = 0;
     ggml_backend_buffer_t buffer_ = nullptr;
@@ -2295,6 +2377,18 @@ int64_t VieNeuTalkerStepRuntime::release_cached_step_graph() {
 
 VieNeuTalker::VieNeuTalker(VieNeuTTSTalkerConfig config) : config_(std::move(config)) {}
 
+VieNeuCodePredictorBackend parse_code_predictor_backend(const std::string & value) {
+    const std::string lower = engine::io::lowercase_ascii(value);
+    if (lower == "auto") {
+        return VieNeuCodePredictorBackend::Auto;
+    }
+    if (lower == "cpu") {
+        return VieNeuCodePredictorBackend::Cpu;
+    }
+    throw std::runtime_error(
+        "vieneu_v3_turbo.code_predictor_backend must be 'auto' or 'cpu', got: " + value);
+}
+
 const VieNeuTTSTalkerConfig & VieNeuTalker::config() const noexcept {
     return config_;
 }
@@ -2307,7 +2401,8 @@ std::shared_ptr<const VieNeuTalkerWeightsRuntime> VieNeuTalker::create_weights_r
     size_t graph_arena_bytes,
     size_t talker_constant_context_bytes,
     size_t code_predictor_constant_context_bytes,
-    engine::assets::TensorStorageType weight_storage_type) const {
+    engine::assets::TensorStorageType weight_storage_type,
+    VieNeuCodePredictorBackend code_predictor_backend) const {
     return std::make_shared<VieNeuTalkerWeightsRuntime>(
         std::move(assets),
         backend_type,
@@ -2316,7 +2411,8 @@ std::shared_ptr<const VieNeuTalkerWeightsRuntime> VieNeuTalker::create_weights_r
         graph_arena_bytes,
         talker_constant_context_bytes,
         code_predictor_constant_context_bytes,
-        weight_storage_type);
+        weight_storage_type,
+        code_predictor_backend);
 }
 
 std::shared_ptr<VieNeuTalkerStepRuntime> VieNeuTalker::create_step_runtime(

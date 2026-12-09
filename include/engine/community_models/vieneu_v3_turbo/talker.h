@@ -72,7 +72,8 @@ public:
         size_t graph_arena_bytes,
         size_t talker_constant_context_bytes,
         size_t code_predictor_constant_context_bytes,
-        engine::assets::TensorStorageType weight_storage_type) const;
+        engine::assets::TensorStorageType weight_storage_type,
+        VieNeuCodePredictorBackend code_predictor_backend = VieNeuCodePredictorBackend::Auto) const;
 
     std::shared_ptr<VieNeuTalkerStepRuntime> create_step_runtime(
         std::shared_ptr<const VieNeuTalkerWeightsRuntime> weights,

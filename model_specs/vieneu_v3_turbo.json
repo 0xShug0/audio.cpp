@@ -234,12 +234,23 @@
         "preset": "weight_type_full"
       },
       {
+        "name": "code_predictor_backend",
+        "type": "enum",
+        "description": "Backend for the talker acoustic code predictor (auto = session backend, cpu = run code predictor on CPU to avoid per-step GPU launch/sync overhead).",
+        "required": false,
+        "values": [
+          "auto",
+          "cpu"
+        ],
+        "default": "auto"
+      },
+      {
         "name": "talker_graph_arena_mb",
         "type": "int",
         "description": "Talker graph metadata arena. Size in MiB; must be positive.",
         "required": false,
         "min": 1,
-        "default": 256
+        "default": 32
       },
       {
         "name": "speech_decoder_graph_arena_mb",
@@ -263,7 +274,7 @@
         "description": "Talker constant metadata context. Size in MiB; must be positive.",
         "required": false,
         "min": 1,
-        "default": 4096
+        "default": 4
       },
       {
         "name": "code_predictor_constant_context_mb",
@@ -271,7 +282,7 @@
         "description": "Code predictor constant metadata context. Size in MiB; must be positive.",
         "required": false,
         "min": 1,
-        "default": 1536
+        "default": 4
       },
       {
         "name": "speech_decoder_constant_context_mb",
@@ -279,7 +290,7 @@
         "description": "Codec decoder constant metadata context. Size in MiB; must be positive.",
         "required": false,
         "min": 1,
-        "default": 1536
+        "default": 4
       }
     ],
     "load": []
