@@ -1,6 +1,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/audio/probability_segmenter.h"
 #include "engine/framework/audio/resampling.h"
+#include "engine/framework/debug/profiler.h"
 
 #include <algorithm>
 #include <chrono>
@@ -8,6 +9,7 @@
 #include <complex>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -244,6 +246,46 @@ void test_log_mel_matches_reference_pipeline() {
 
     require_shape_equal(candidate.shape, reference.shape, "log_mel");
     require_close(candidate.values, reference.values, 2.0e-5f, 2.0e-6, "log_mel");
+}
+
+void test_dense_mel_projection() {
+    using namespace engine::audio;
+    const MelFilterbankConfig config{16000, 512, 80, 0.0f, 8000.0f, true};
+    const auto filterbank = MelFilterbank().build(config);
+    constexpr int64_t batch = 2, bins = 257, frames = 128;
+    std::vector<float> power(static_cast<size_t>(batch * bins * frames));
+    for (size_t i = 0; i < power.size(); ++i) {
+        power[i] = std::ldexp(static_cast<float>(i % 97 + 1) / 97.0f,
+                             static_cast<int>(i % 17) - 8);
+    }
+    std::vector<float> expected(static_cast<size_t>(batch * config.n_mels * frames));
+    for (int64_t b = 0; b < batch; ++b) {
+        for (int64_t m = 0; m < config.n_mels; ++m) {
+            for (int64_t t = 0; t < frames; ++t) {
+                long double sum = 0.0L;
+                for (int64_t f = 0; f < bins; ++f) {
+                    sum += static_cast<long double>(filterbank.values[static_cast<size_t>(m * bins + f)]) *
+                           static_cast<long double>(power[static_cast<size_t>((b * bins + f) * frames + t)]);
+                }
+                expected[static_cast<size_t>((b * config.n_mels + m) * frames + t)] = static_cast<float>(sum);
+            }
+        }
+    }
+    for (const bool custom : {false, true}) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto actual = custom
+            ? MelFilterbank().compute_custom(power, batch, bins, frames, filterbank)
+            : MelFilterbank().compute(power, batch, bins, frames, config);
+        engine::debug::timing_log_scalar(custom ? "audio.mel_custom_ms" : "audio.mel_ms",
+            engine::debug::elapsed_ms(start));
+        require_shape_equal(actual.shape, {batch, config.n_mels, frames}, "dense_mel");
+        for (size_t i = 0; i < expected.size(); ++i) {
+            if (std::abs(actual.values[i] - expected[i]) >
+                2.0f * std::numeric_limits<float>::epsilon() * expected[i]) {
+                throw std::runtime_error("dense mel projection differs from high-precision reference");
+            }
+        }
+    }
 }
 
 void test_stft_istft_round_trip_matches_waveform() {
@@ -503,14 +545,23 @@ void test_probability_segments() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char ** argv) {
     try {
+        engine::debug::configure_logging({true, std::nullopt});
+        const auto start = std::chrono::steady_clock::now();
+        test_dense_mel_projection();
+        if (argc > 1 && std::string(argv[1]) == "--mel-projection") {
+            engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(start));
+            std::cout << "audio_dsp_test: dense mel projection ok\n";
+            return 0;
+        }
         test_probability_segments();
         test_log_mel_matches_reference_pipeline();
         test_hann_window_modes_and_cache();
         test_resample_kernel_cache_eviction();
         test_stft_istft_round_trip_matches_waveform();
         test_istft_matches_reference_across_configs_and_variants();
+        engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(start));
         std::cout << "audio_dsp_test: ok\n";
         return 0;
     } catch (const std::exception & ex) {
