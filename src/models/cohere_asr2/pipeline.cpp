@@ -473,7 +473,9 @@ std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, co
     if (num_beams < 1 || num_beams >= assets_.config.vocab_size || !std::isfinite(length_penalty))
         throw std::runtime_error("Cohere beam count must be positive and smaller than the vocabulary; length_penalty must be finite");
     if (num_beams > 1) return beam_transcribe(samples, prompt, max_tokens, num_beams, length_penalty, alignment);
-    auto & g = encode(samples, 1, alignment != nullptr);
+    const int64_t capacity = (std::min)(cache_steps,
+        (static_cast<int64_t>(prompt.size()) + max_tokens + 31) / 32 * 32);
+    auto & g = encode(samples, 1, alignment != nullptr, 1, capacity);
     if (alignment) {
         alignment->mel_frames = static_cast<int64_t>(samples.size()) / 160;
         core::read_tensor_f32_into(g.ctc_logits.tensor, alignment->ctc);
@@ -482,7 +484,7 @@ std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, co
         alignment->boundaries.resize(static_cast<size_t>(alignment->mel_frames * 2));
     }
     const float neg_inf = -std::numeric_limits<float>::infinity();
-    std::vector<float> causal(static_cast<size_t>(cache_steps), neg_inf), scores;
+    std::vector<float> causal(static_cast<size_t>(capacity), neg_inf), scores;
     std::vector<int32_t> result;
     int32_t next = 0;
     for (int64_t step = 0; step < static_cast<int64_t>(prompt.size()) + max_tokens - 1; ++step) {
