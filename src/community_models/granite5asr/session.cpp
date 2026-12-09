@@ -352,9 +352,11 @@ TimedTranscript Granite5ASRSessionBase::transcribe_audio(
         }
     };
 
+    const int64_t frames = static_cast<int64_t>(audio.samples.size() / std::max(1, audio.channels));
     const auto mode = engine::audio::parse_audio_chunk_mode(options);
     if (mode == engine::audio::AudioChunkMode::None) {
         auto clip = take_clip(transcribe_clip(audio, 0));
+        engine::debug::log_asr_chunk_progress("granite5asr", 0, 1, 0, frames, frames, audio.sample_rate);
         label_language(clip);
         return clip;
     }
@@ -364,6 +366,7 @@ TimedTranscript Granite5ASRSessionBase::transcribe_audio(
 
     if (duration_sec <= chunk_duration_sec) {
         auto clip = take_clip(transcribe_clip(audio, 0));
+        engine::debug::log_asr_chunk_progress("granite5asr", 0, 1, 0, frames, frames, audio.sample_rate);
         label_language(clip);
         return clip;
     }
@@ -378,9 +381,12 @@ TimedTranscript Granite5ASRSessionBase::transcribe_audio(
                 static_cast<int64_t>(std::llround(0.25 * static_cast<double>(audio.sample_rate))),
             };
             const auto spans = engine::audio::plan_vad_audio_chunks(audio, vad_session(), vad_options);
-            for (const auto & span : spans) {
+            for (size_t i = 0; i < spans.size(); ++i) {
+                const auto & span = spans[i];
                 const auto chunk_buf = engine::audio::slice_audio_buffer(audio, span);
                 append_clip(merged, transcribe_clip(chunk_buf, span.start_sample));
+                engine::debug::log_asr_chunk_progress(
+                    "granite5asr", i, spans.size(), span.start_sample, span.end_sample, frames, audio.sample_rate);
             }
             merged.transcript.text = engine::io::trim_ascii_whitespace(std::move(merged.transcript.text));
             label_language(merged);
@@ -392,14 +398,16 @@ TimedTranscript Granite5ASRSessionBase::transcribe_audio(
     }
 
     const int64_t samples = static_cast<int64_t>(std::llround(static_cast<double>(chunk_duration_sec) * static_cast<double>(audio.sample_rate)));
-    const int64_t frames = static_cast<int64_t>(audio.samples.size() / std::max(1, audio.channels));
     const auto chunks = engine::audio::plan_audio_chunks(
         frames,
         {samples, samples, engine::audio::AudioChunkPadMode::Zero, engine::audio::AudioChunkTailAlignment::Start, 0});
-    for (const auto & chunk : chunks) {
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        const auto & chunk = chunks[i];
         runtime::TimeSpan span{chunk.output_start_sample, chunk.output_start_sample + chunk.valid_samples};
         const auto chunk_buf = engine::audio::slice_audio_buffer(audio, span);
         append_clip(merged, transcribe_clip(chunk_buf, span.start_sample));
+        engine::debug::log_asr_chunk_progress(
+            "granite5asr", i, chunks.size(), span.start_sample, span.end_sample, frames, audio.sample_rate);
     }
     merged.transcript.text = engine::io::trim_ascii_whitespace(std::move(merged.transcript.text));
     label_language(merged);

@@ -405,4 +405,26 @@ void timing_log_scalar(const std::string & name, bool value) {
     timing_log_scalar(name, std::string_view(value ? "1" : "0"));
 }
 
+void log_asr_chunk_progress(
+    std::string_view family,
+    size_t chunk_index,
+    size_t chunk_count,
+    int64_t source_start,
+    int64_t source_end,
+    int64_t source_samples,
+    int source_sample_rate) {
+    if (!log_enabled()) {
+        return;
+    }
+    std::ostringstream out;
+    out << family << ".words_chunk"
+        << " index=" << chunk_index
+        << " count=" << chunk_count
+        << " source_start=" << source_start
+        << " source_end=" << source_end
+        << " source_samples=" << source_samples
+        << " source_sample_rate=" << source_sample_rate;
+    log_message(LogLevel::Info, family, out.str());
+}
+
 }  // namespace engine::debug

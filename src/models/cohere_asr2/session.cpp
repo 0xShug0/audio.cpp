@@ -97,13 +97,18 @@ public:
             mel_chunk_starts.push_back(mel_samples);
             mel_samples += (chunk.end_sample - chunk.start_sample) / 160 * 160;
         }
+        const int64_t source_frames = static_cast<int64_t>(source.samples.size() / source.channels);
+        const auto to_source_sample = [&](int64_t sample_16k) {
+            return std::min<int64_t>(
+                source_frames,
+                std::llround(static_cast<double>(sample_16k) * source.sample_rate / 16000.0));
+        };
         const auto source_position = [&](int64_t sample) {
             if (forced) {
                 const size_t index = static_cast<size_t>(std::upper_bound(mel_chunk_starts.begin(), mel_chunk_starts.end(), sample) - mel_chunk_starts.begin() - 1);
                 sample += chunks[index].start_sample - mel_chunk_starts[index];
             }
-            return std::min<int64_t>(source.samples.size() / source.channels,
-                std::llround(static_cast<double>(sample) * source.sample_rate / 16000));
+            return to_source_sample(sample);
         };
         std::string alignment_error;
         io::json::Value::Array unaligned_words;
@@ -124,10 +129,19 @@ public:
                 result.word_timestamps.push_back(std::move(word));
             }
         };
-        for (const auto & chunk : chunks) {
+        for (size_t chunk_index = 0; chunk_index < chunks.size(); ++chunk_index) {
+            const auto & chunk = chunks[chunk_index];
             const std::vector<float> samples(mono.begin() + chunk.start_sample, mono.begin() + chunk.end_sample);
             if (forced) {
                 alignment_chunks.push_back(pipeline_->alignment_logits(samples));
+                debug::log_asr_chunk_progress(
+                    "cohere_asr2",
+                    chunk_index,
+                    chunks.size(),
+                    to_source_sample(chunk.start_sample),
+                    to_source_sample(chunk.end_sample),
+                    source_frames,
+                    source.sample_rate);
                 continue;
             }
             AlignmentLogits alignment_logits;
@@ -155,6 +169,14 @@ public:
                 alignment_chunks.push_back(std::move(alignment_logits));
                 append_words(alignment_->align(text, chunk_language, alignment_chunks), chunk.start_sample);
             }
+            debug::log_asr_chunk_progress(
+                "cohere_asr2",
+                chunk_index,
+                chunks.size(),
+                to_source_sample(chunk.start_sample),
+                to_source_sample(chunk.end_sample),
+                source_frames,
+                source.sample_rate);
         }
         if (forced) {
             result.text_output = runtime::Transcript{request.text_input->text, language};
