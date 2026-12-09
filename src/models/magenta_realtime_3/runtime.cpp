@@ -185,7 +185,7 @@ public:
         ggml_set_output(output_);
         cache_.set_outputs();
         ggml_build_forward_expand(graph_.graph(), output_);
-        cache_.build_forward_expand(graph_.graph());
+        cache_.build_commit_forward_expand(ctx.ggml, graph_.graph());
         graph_.allocate_persistent();
         graph_.allocate();
         debug::timing_log_scalar("magenta_realtime_3.frame.state.buffer_mb", graph_.persistent_bytes() / (1024.0 * 1024.0));
@@ -234,7 +234,7 @@ public:
             for (auto & value : uniforms) value = std::generate_canonical<float, 24>(rng);
             ggml_backend_tensor_set(uniforms_, uniforms.data(), 0, sizeof(uniforms));
         }
-        graph_.compute(); cache_.commit_outputs(execution_.backend());
+        graph_.compute();
         std::array<int32_t, 12> result;
         ggml_backend_tensor_get(output_, result.data(), 0, sizeof(result));
         for (size_t i = 0; i < result.size(); ++i) codes_[i] = 6 + static_cast<int32_t>(i) * 1024 + result[i];

@@ -134,6 +134,15 @@ void StreamingFrameAttentionCache::build_forward_expand(ggml_cgraph * graph) con
     }
 }
 
+void StreamingFrameAttentionCache::build_commit_forward_expand(ggml_context * ctx, ggml_cgraph * graph) const {
+    // Append after the model output roots, before overwriting any old cache.
+    build_forward_expand(graph);
+    for (const auto & layer : layers_) {
+        ggml_build_forward_expand(graph, ggml_cpy(ctx, layer.next_key_cache, layer.key_cache));
+        ggml_build_forward_expand(graph, ggml_cpy(ctx, layer.next_value_cache, layer.value_cache));
+    }
+}
+
 size_t StreamingFrameAttentionCache::layer_count() const noexcept {
     return layers_.size();
 }
