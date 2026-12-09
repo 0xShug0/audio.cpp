@@ -3903,6 +3903,9 @@ static void ggml_backend_webgpu_synchronize(ggml_backend_t backend) {
     ggml_backend_webgpu_wait_queue(backend_ctx->webgpu_ctx->global_ctx);
 }
 
+static bool ggml_backend_webgpu_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst,
+                                                const ggml_tensor * src, ggml_tensor * dst);
+
 static ggml_backend_i ggml_backend_webgpu_i = {
     /* .get_name                = */ ggml_backend_webgpu_name,
     /* .free                    = */ ggml_backend_webgpu_free,
@@ -3910,7 +3913,7 @@ static ggml_backend_i ggml_backend_webgpu_i = {
     /* .get_tensor_async        = */ NULL,
     /* .set_tensor_2d_async     = */ NULL,
     /* .get_tensor_2d_async     = */ NULL,
-    /* .cpy_tensor_async        = */ NULL,
+    /* .cpy_tensor_async        = */ ggml_backend_webgpu_cpy_tensor_async,
     /* .synchronize             = */ ggml_backend_webgpu_synchronize,
     /* .graph_plan_create       = */ NULL,
     /* .graph_plan_free         = */ NULL,
@@ -4080,6 +4083,45 @@ static void ggml_backend_webgpu_buffer_get_tensor(ggml_backend_buffer_t buffer,
     WEBGPU_CPU_PROFILE_TOTAL_END(get_tensor, buf_ctx->global_ctx);
 }
 
+static bool ggml_backend_webgpu_buffer_cpy_tensor(ggml_backend_buffer_t buffer,
+                                                 const ggml_tensor * src,
+                                                 ggml_tensor * dst) {
+    ggml_backend_buffer_t src_buffer = src->view_src ? src->view_src->buffer : src->buffer;
+    if (src_buffer->iface.get_tensor != ggml_backend_webgpu_buffer_get_tensor) {
+        return false;
+    }
+    auto * src_ctx = static_cast<ggml_backend_webgpu_buffer_context *>(src_buffer->context);
+    auto * dst_ctx = static_cast<ggml_backend_webgpu_buffer_context *>(buffer->context);
+    const size_t src_offset = ggml_webgpu_tensor_offset(src);
+    const size_t dst_offset = ggml_webgpu_tensor_offset(dst);
+    const size_t size = ggml_nbytes(src);
+    if (src_ctx->global_ctx != dst_ctx->global_ctx) {
+        return false;
+    }
+    if (size == 0 || (src_ctx->buffer.Get() == dst_ctx->buffer.Get() && src_offset == dst_offset)) {
+        return true;
+    }
+    // WebGPU buffer copies require distinct buffers and four-byte alignment.
+    if (src_ctx->buffer.Get() == dst_ctx->buffer.Get() || (src_offset | dst_offset | size) % 4 != 0) {
+        return false;
+    }
+    std::lock_guard<std::recursive_mutex> lock(dst_ctx->global_ctx->mutex);
+    wgpu::CommandEncoder encoder = dst_ctx->global_ctx->device.CreateCommandEncoder();
+    encoder.CopyBufferToBuffer(src_ctx->buffer, src_offset, dst_ctx->buffer, dst_offset, size);
+    wgpu::CommandBuffer commands = encoder.Finish();
+    dst_ctx->global_ctx->queue.Submit(1, &commands);
+    return true;
+}
+
+static bool ggml_backend_webgpu_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst,
+                                                const ggml_tensor * src, ggml_tensor * dst) {
+    // A single WebGPU queue orders graph execution and copies without a host wait.
+    if (ggml_backend_get_device(backend_src) != ggml_backend_get_device(backend_dst)) {
+        return false;
+    }
+    return ggml_backend_buffer_copy_tensor(src, dst);
+}
+
 static void ggml_backend_webgpu_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
     WEBGPU_LOG_DEBUG("ggml_backend_webgpu_buffer_clear(" << buffer << ", " << (uint32_t) value << ")");
     WEBGPU_CPU_PROFILE_TOTAL_START(clear);
@@ -4097,7 +4139,7 @@ static ggml_backend_buffer_i ggml_backend_webgpu_buffer_interface = {
     /* .get_tensor      = */ ggml_backend_webgpu_buffer_get_tensor,
     /* .set_tensor_2d   = */ NULL,
     /* .get_tensor_2d   = */ NULL,
-    /* .cpy_tensor      = */ NULL,  // TODO: optional, implement this
+    /* .cpy_tensor      = */ ggml_backend_webgpu_buffer_cpy_tensor,
     /* .clear           = */ ggml_backend_webgpu_buffer_clear,
     /* .reset           = */ NULL,  // TODO: optional, think it coordinates with
                                     // .init_tensor
