@@ -162,6 +162,17 @@
         "default": false
       },
       {
+        "name": "text_conditioning_mode",
+        "type": "enum",
+        "description": "Base voice cloning with x_vector_only_mode=true: prefill places the whole text in the prompt; incremental feeds it one token per generated frame. Default prefill.",
+        "values": [
+          "prefill",
+          "incremental"
+        ],
+        "required": false,
+        "default": "prefill"
+      },
+      {
         "name": "instruct",
         "type": "string",
         "description": "Optional natural-language voice or style instruction for VoiceDesign and CustomVoice variants; empty instructions are accepted.",

@@ -160,6 +160,7 @@ These sampling controls are shared by the Qwen3 TTS Base, VoiceDesign, and Custo
 | `subtalker_top_k` | integer | `50` | Subtalker top-k. |
 | `subtalker_top_p` | float | `1.0` | Subtalker top-p. |
 | `x_vector_only_mode` | bool | `false` | Base voice cloning using only the reference speaker embedding, without ICL reference codec prompting. |
+| `text_conditioning_mode` | `prefill` or `incremental` | `prefill` | With `x_vector_only_mode=true`: `prefill` places the whole text in the prompt; `incremental` places its first token there and feeds the rest one token per generated frame, which is the layout Python `generate_voice_clone` uses by default (`non_streaming_mode=False`). ICL prompts always interleave the text with the reference codes, and VoiceDesign and CustomVoice always prefill it; the option is rejected for them. |
 | `stream_frames_per_event` | positive integer | `12` | Codec frames per fixed event, or the maximum for growing events. Smaller values reduce chunk latency but increase decoding overhead. Ignored offline. |
 | `stream_chunk_policy` | `grow` or `fixed` | `grow` | Grow from one frame to the configured maximum, or emit fixed-size chunks. Ignored offline. |
 

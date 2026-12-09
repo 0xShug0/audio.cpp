@@ -36,6 +36,14 @@ struct Qwen3TTSGenerationOptions {
     uint32_t seed = 1234;
 };
 
+// Where the target text enters the talker for prompts without reference codes: Prefill places the whole
+// text in the prompt; Incremental places its first token there and adds one text row to each generated
+// frame until the text runs out.
+enum class Qwen3TextConditioningMode {
+    Prefill,
+    Incremental,
+};
+
 enum class Qwen3VoiceCloneMode {
     Icl,
     SpeakerEmbeddingOnly,
@@ -62,6 +70,7 @@ struct Qwen3TTSRequest {
     std::optional<Qwen3VoiceCloneInput> voice_clone = std::nullopt;
     std::optional<Qwen3VoiceDesignInput> voice_design = std::nullopt;
     std::optional<Qwen3CustomVoiceInput> custom_voice = std::nullopt;
+    Qwen3TextConditioningMode text_conditioning_mode = Qwen3TextConditioningMode::Prefill;
     Qwen3TTSGenerationOptions generation;
 };
 
