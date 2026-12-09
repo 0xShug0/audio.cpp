@@ -215,11 +215,15 @@ private:
         if (chunk_mode == audio::AudioChunkMode::None)
             throw std::runtime_error("Cohere live ASR requires audio chunking; use auto, quiet_energy, vad or fixed");
         stream_seconds_ = audio::parse_audio_chunk_seconds_override(request.options).value_or(35.0f);
+        partial_seconds_ = runtime::parse_finite_float_option(request.options, {"streaming_partial_interval_sec"}).value_or(0.0f);
+        if (partial_seconds_ < 0 || partial_seconds_ > 5 || (partial_seconds_ > 0 && partial_seconds_ < 0.02f))
+            throw runtime::InvalidRequestError("Cohere streaming partial interval must be zero or 0.02 to 5 seconds");
     }
     void reset_stream_state() override {
         stream_request_ = {};
         stream_audio_ = {};
         stream_offset_ = 0;
+        received_samples_ = 0;
         committed_word_count_ = 0;
         stream_alignment_error_.clear();
         stream_unaligned_words_.clear();
@@ -235,6 +239,27 @@ private:
         }
         stream_audio_.samples.insert(stream_audio_.samples.end(), chunk.samples.begin(), chunk.samples.end());
         drain_stream(false);
+        if (partial_seconds_ > 0) {
+            const int64_t period = std::llround(partial_seconds_ * chunk.sample_rate);
+            if (period == 0)
+                throw runtime::InvalidRequestError("Cohere streaming partial interval is shorter than one source sample");
+            const auto previous_samples = received_samples_;
+            received_samples_ += static_cast<int64_t>(chunk.samples.size() / chunk.channels);
+            if (received_samples_ / period != previous_samples / period) {
+                if (stream_audio_.samples.size() / chunk.channels >= static_cast<size_t>((chunk.sample_rate + 49) / 50)) {
+                    auto request = stream_request_;
+                    request.options["audio_chunk_mode"] = "none";
+                    request.options["return_timestamps"] = "false";
+                    request.audio_input = stream_audio_;
+                    auto provisional = std::move(*run(request).text_output);
+                    const auto & committed = committed_transcript();
+                    if (!committed.text.empty() && !provisional.text.empty() && provisional.language != "zh" && provisional.language != "ja")
+                        provisional.text.insert(provisional.text.begin(), ' ');
+                    provisional.text.insert(0, committed.text);
+                    publish_hypothesis(std::move(provisional));
+                }
+            }
+        }
     }
     void complete_stream(runtime::TaskResult & result) override {
         drain_stream(true);
@@ -321,6 +346,8 @@ private:
     int64_t stream_offset_ = 0;
     size_t committed_word_count_ = 0;
     float stream_seconds_ = 35;
+    float partial_seconds_ = 0;
+    int64_t received_samples_ = 0;
     std::string stream_alignment_error_;
     io::json::Value::Array stream_unaligned_words_;
     std::unique_ptr<runtime::ILoadedVoiceModel> vad_model_;

@@ -31,7 +31,8 @@
   ],
   "capabilities": {
     "asr": [
-      "word_timestamps"
+      "word_timestamps",
+      "partial_results"
     ],
     "align": [
       "word_timestamps"
@@ -111,6 +112,15 @@
         "default": 1,
         "required": false,
         "description": "Normalize beam scores by generated length raised to this power."
+      },
+      {
+        "name": "streaming_partial_interval_sec",
+        "type": "float",
+        "description": "Opt-in provisional transcript snapshots from received audio at this interval. Retains the existing chunk context and committed text; zero disables snapshots, otherwise 0.02 to 5 seconds.",
+        "required": false,
+        "min": 0,
+        "max": 5,
+        "default": 0
       }
     ],
     "session": [

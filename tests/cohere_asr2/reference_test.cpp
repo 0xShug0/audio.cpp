@@ -3,6 +3,7 @@
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -91,6 +92,123 @@ int main(int argc, char ** argv) {
                 std::cout << "stream.tail_ms=" << ms << " mode=" << request.options["audio_chunk_mode"]
                     << " rejected=" << rejected << '\n';
             }
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+            return 0;
+        }
+        if (minitts::cli::has_arg(argc, argv, "--check-provisional-streaming")) {
+            runtime::ModelLoadRequest load;
+            load.model_path = model_path;
+            auto model = make_cohere_asr2_loader()->load(load);
+            runtime::SessionOptions options;
+            options.backend.type = minitts::cli::parse_backend(minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda"));
+            options.backend.threads = 8;
+            auto session = model->create_task_session({runtime::VoiceTaskKind::Asr, runtime::RunMode::Streaming}, options);
+            auto & stream = dynamic_cast<runtime::IStreamingVoiceTaskSession &>(*session);
+            runtime::TaskRequest request;
+            request.options = {{"language", "en"}, {"audio_chunk_mode", "fixed"},
+                {"audio_chunk_duration_sec", "4"}, {"return_timestamps", "true"}};
+            std::vector<float> a(wav.samples.begin(), wav.samples.begin() + std::min<size_t>(wav.samples.size(), 201920));
+            if (a.size() < 144000) throw std::runtime_error("Provisional checks require at least nine seconds of speech");
+            int rate = 16000, channels = 1;
+            size_t snapshots = 0, snapshot_nonempty = 0;
+            std::vector<int64_t> snapshot_ends;
+            std::string committed;
+            const auto replay = [&](const std::vector<float> & samples, const std::string & interval, bool callback, size_t packet) {
+                request.audio_input = runtime::AudioBuffer{rate, channels, {}};
+                request.options.erase("streaming_partial_interval_sec");
+                if (!interval.empty()) request.options["streaming_partial_interval_sec"] = interval;
+                session->prepare(runtime::build_preparation_request(request));
+                snapshots = snapshot_nonempty = 0; snapshot_ends.clear(); committed.clear();
+                size_t supplied = 0;
+                const auto receive = [&](const runtime::StreamEvent & event) {
+                    if (event.partial_text) committed += event.partial_text->text;
+                    if (event.partial_text_snapshot) {
+                        ++snapshots;
+                        snapshot_nonempty += !event.partial_text_snapshot->text.empty();
+                        snapshot_ends.push_back(static_cast<int64_t>(supplied / channels));
+                        if (event.partial_text_snapshot->text.rfind(committed, 0) != 0)
+                            throw std::runtime_error("Hypothesis revised committed text");
+                        if (!event.word_timestamps.empty() && !event.partial_text)
+                            throw std::runtime_error("Provisional-only event exposed word timestamps");
+                    }
+                };
+                stream.set_stream_event_sink(callback ? runtime::StreamEventCallback(receive) : runtime::StreamEventCallback{});
+                stream.start_stream(request);
+                for (size_t pos = 0; pos < samples.size(); pos += packet) {
+                    supplied = std::min(samples.size(), pos + packet);
+                    auto event = stream.process_audio_chunk({rate, channels, static_cast<int64_t>(pos / channels),
+                        std::vector<float>(samples.begin() + pos, samples.begin() + supplied)});
+                    if (!callback) receive(event);
+                }
+                const auto result = stream.finalize();
+                if (callback && committed != result.text_output->text)
+                    throw std::runtime_error("Committed events differ from final output");
+                return result;
+            };
+            const auto compare = [&](const runtime::TaskResult & x, const runtime::TaskResult & y) {
+                if (x.text_output->text != y.text_output->text || x.word_timestamps.size() != y.word_timestamps.size())
+                    throw std::runtime_error("Provisional decoding changed final text or word count");
+                for (size_t i = 0; i < x.word_timestamps.size(); ++i) {
+                    const auto & p = x.word_timestamps[i]; const auto & q = y.word_timestamps[i];
+                    if (p.word != q.word || p.span.start_sample != q.span.start_sample || p.span.end_sample != q.span.end_sample)
+                        throw std::runtime_error("Provisional decoding changed final word timestamps");
+                }
+            };
+            const auto original = replay(a, "", true, 317);
+            if (snapshots) throw std::runtime_error("Default path emitted a provisional snapshot");
+            compare(original, replay(a, "0", true, 317));
+            if (snapshots) throw std::runtime_error("Explicit zero emitted a provisional snapshot");
+            compare(original, replay(a, "0.5", true, 317));
+            if (snapshots < 10 || snapshot_ends.front() < 8000 || snapshot_ends.front() >= 8317)
+                throw std::runtime_error("Provisional cadence is absent or uses future source samples");
+            for (size_t i = 0; i < snapshot_ends.size(); ++i)
+                if (snapshot_ends[i] < static_cast<int64_t>(i + 1) * 8000 || snapshot_ends[i] >= static_cast<int64_t>(i + 1) * 8000 + 317)
+                    throw std::runtime_error("Irregular packet cadence drifted");
+            auto b = a; std::rotate(b.begin(), b.begin() + b.size() / 3, b.end());
+            if (replay(b, "0.5", true, 320).text_output->text == original.text_output->text)
+                throw std::runtime_error("Changed audio reused stale text");
+            compare(original, replay(a, "0", true, 317));
+            compare(original, replay(a, "0.5", false, 59200));
+            if (!snapshots) throw std::runtime_error("Returned-event path lost provisional snapshots");
+            request.options["num_beams"] = "2";
+            const auto beam = replay(a, "0", true, 5003);
+            compare(beam, replay(a, "0.5", true, 5003));
+            request.options.erase("num_beams");
+            rate = 48000; channels = 2;
+            std::vector<float> stereo; stereo.reserve(a.size() * 6);
+            for (float value : a) for (int i = 0; i < 6; ++i) stereo.push_back(value);
+            const auto source_clock = replay(stereo, "0", true, 1894);
+            compare(source_clock, replay(stereo, "0.5", true, 1894));
+            if (snapshot_ends.empty() || snapshot_ends.front() < 24000 || snapshot_ends.front() >= 24947)
+                throw std::runtime_error("Stereo partial cadence used the wrong sample clock");
+            rate = 16000; channels = 1;
+            request.options["return_timestamps"] = "false";
+            request.options["audio_chunk_duration_sec"] = "7";
+            auto long_audio = wav.samples;
+            while (long_audio.size() < 40 * 16000)
+                long_audio.insert(long_audio.end(), wav.samples.begin(), wav.samples.end());
+            const auto long_reference = replay(long_audio, "0", true, 1600);
+            compare(long_reference, replay(long_audio, "2", true, 1600));
+            if (snapshots < 20) throw std::runtime_error("Long stream stopped publishing snapshots");
+            for (const auto * interval : {"-1", "0.001", "6", "nan"}) {
+                bool rejected = false;
+                try { replay(a, interval, true, 317); }
+                catch (const runtime::InvalidRequestError &) { rejected = true; }
+                if (!rejected) throw std::runtime_error("Invalid provisional interval was not a request error");
+            }
+            request.audio_input = runtime::AudioBuffer{1, 1, {}};
+            request.options["streaming_partial_interval_sec"] = "0.02";
+            session->prepare(runtime::build_preparation_request(request));
+            stream.start_stream(request);
+            bool sub_sample_rejected = false;
+            try { stream.process_audio_chunk({1, 1, 0, {0.0f}}); }
+            catch (const runtime::InvalidRequestError &) { sub_sample_rejected = true; }
+            if (!sub_sample_rejected) throw std::runtime_error("Sub-sample provisional interval was accepted");
+            request.options["audio_chunk_duration_sec"] = "4";
+            request.options["return_timestamps"] = "true";
+            compare(original, replay(a, "0", true, 317));
+            if (snapshots) throw std::runtime_error("Rejected request leaked provisional state");
+            std::cout << "provisional.cadence_reuse_beam_timestamps_returned_stereo_long=pass\n";
             debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
             return 0;
         }
