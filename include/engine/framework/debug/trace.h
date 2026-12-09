@@ -34,6 +34,16 @@ bool log_enabled();
 void log_message(std::string_view line);
 void log_message(LogLevel level, std::string_view line);
 void log_message(LogLevel level, std::string_view category, std::string_view message);
+// Emits a per-chunk offline ASR progress line when logging is enabled:
+//   <family>.words_chunk index=<i> count=<n> source_start=<s> source_end=<e> source_samples=<t> source_sample_rate=<sr>
+void log_asr_chunk_progress(
+    std::string_view family,
+    size_t chunk_index,
+    size_t chunk_count,
+    int64_t source_start,
+    int64_t source_end,
+    int64_t source_samples,
+    int source_sample_rate);
 bool trace_log_enabled();
 bool timing_log_enabled();
 std::string format_dims(const std::vector<int64_t> & dims);

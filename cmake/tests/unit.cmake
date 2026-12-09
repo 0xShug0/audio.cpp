@@ -4,6 +4,9 @@
 # Put those tests in models.cmake under ENGINE_BUILD_MODEL_TESTS.
 # Included only when ENGINE_BUILD_TESTS is enabled.
 
+# asr_chunk_progress_log
+add_engine_test(asr_chunk_progress_log_test tests/unittests/test_asr_chunk_progress_log.cpp)
+
 # asr_graph_capacity
 add_engine_test(asr_graph_capacity_test tests/unittests/test_asr_graph_capacity.cpp)
 
