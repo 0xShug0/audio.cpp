@@ -29,6 +29,11 @@ namespace {
 using engine::core::TensorShape;
 using engine::core::TensorValue;
 
+// Node capacity of the estimator graph. Its no_alloc metadata context is sized for exactly this many tensor and
+// graph headers (102 MiB): a fixed 1 GiB was 10 times that, and Windows commits a malloc in full, so ggml_init() failed
+// (GGML_ASSERT(ctx->mem_buffer != NULL)) on machines with less free commit than that.
+constexpr size_t kEstimatorGraphNodes = 262144;
+
 TensorValue require_tensor(
     engine::core::BackendWeightStore & store,
     const engine::assets::TensorSource & source,
@@ -668,7 +673,10 @@ private:
             return;
         }
         release_graph();
-        ggml_init_params params{1024ull * 1024ull * 1024ull, nullptr, true};
+        ggml_init_params params{
+            kEstimatorGraphNodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(kEstimatorGraphNodes, false),
+            nullptr,
+            true};
         ctx_ = ggml_init(params);
         if (ctx_ == nullptr) {
             throw std::runtime_error("failed to initialize Seed-VC V1 CFM estimator graph context");
@@ -703,7 +711,7 @@ private:
             style_dim_);
         output_ = output.tensor;
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_, 262144, false);
+        graph_ = ggml_new_graph_custom(ctx_, kEstimatorGraphNodes, false);
         ggml_build_forward_expand(graph_, output_);
         gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_context_.backend()));
         if (gallocr_ == nullptr ||
