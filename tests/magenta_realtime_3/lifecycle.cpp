@@ -175,14 +175,16 @@ public:
         const auto result = session_.finish_stream();
         finishing_ = false;
         require(finals_ == 1, "finish_stream must deliver exactly one final callback");
-        require(!result.audio_output && result.named_audio_outputs.empty(),
-                "Live final result retained/replayed audio instead of delivering it through events");
+        require(result.audio_output.has_value() && result.named_audio_outputs.empty(),
+                "Streaming final result must contain the complete waveform");
+        check_audio(*result.audio_output);
+        exact(result.audio_output->samples, samples, "Streaming final result differs from emitted audio");
         require(!session_.next_stream_event(), "Finished stream still has pending output events");
     }
 
     size_t final_audio_samples() const { return final_audio_samples_; }
     size_t final_events() const { return finals_; }
-    std::vector<float> samples;  // Caller-owned recording; never stored in the session.
+    std::vector<float> samples;
     size_t events = 0;
 
 private:

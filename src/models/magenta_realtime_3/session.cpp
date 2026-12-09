@@ -115,7 +115,10 @@ public:
         runtime::StreamEvent event;
         try {
             auto audio = ingest(chunk.sample_rate, chunk.channels, chunk.samples);
-            if (!audio.samples.empty()) event.audio_output = std::move(audio);
+            if (!audio.samples.empty()) {
+                runtime::append_audio_buffer(streaming_output_, audio);
+                event.audio_output = std::move(audio);
+            }
         } catch (...) { reset(); throw; }
         // Returned events are dispatched by the framework; do not also invoke the sink.
         return event;
@@ -127,6 +130,7 @@ public:
         masked.fill(-1);
         runtime::StreamEvent event;
         event.audio_output = render(masked);
+        runtime::append_audio_buffer(streaming_output_, *event.audio_output);
         --masked_frames_;
         return event;
     }
@@ -138,15 +142,15 @@ public:
         runtime::TaskResult result;
         try {
             auto tail = flush_input();
+            if (!tail.samples.empty()) runtime::append_audio_buffer(streaming_output_, tail);
             runtime::StreamEvent event;
             if (!tail.samples.empty()) event.audio_output = std::move(tail);
             event.is_final = true;
             if (sink_) sink_(event);
-            else if (event.audio_output) result.audio_output = std::move(event.audio_output);
+            result.audio_output = std::move(streaming_output_);
             log_finished();
             reset();
         } catch (...) { reset(); throw; }
-        // Live output belongs to events, not a growing session-wide final waveform.
         return result;
     }
 
@@ -158,6 +162,7 @@ public:
         source_rate_ = source_channels_ = 0;
         masked_frames_ = 0;
         generated_frames_ = 0;
+        streaming_output_ = {};
         left_resampler_.reset();
         right_resampler_.reset();
         if (codec_) codec_->reset();
@@ -331,6 +336,7 @@ private:
     std::array<int32_t, 12> style_{};
     std::array<int32_t, 4> controls_{};
     runtime::StreamEventCallback sink_;
+    runtime::AudioBuffer streaming_output_;
     std::chrono::steady_clock::time_point wall_start_;
     int source_rate_ = 0, source_channels_ = 0;
     int64_t masked_frames_ = 0, generated_frames_ = 0;

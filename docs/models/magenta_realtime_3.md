@@ -103,12 +103,12 @@ frame is priming and is discarded, so N complete input frames normally produce
 max(N-1, 0) output frames at 48 kHz. The session does not pad the end to recover
 this encoder delay.
 
-Returned live events own their output audio; the session does not accumulate
-input or generated waveform history. `finish_stream` signals the final event
-through the installed sink, including any resampler tail audio. Without a sink,
-its result contains only tail audio, if any. Offline `run` collects the same
-incremental output into its final waveform. Session output state stays bounded;
-callers that want a full live recording collect events themselves.
+Returned live events own their output audio. The session retains the generated
+waveform and returns it from `finish_stream`, following the streaming session
+convention used by CLI `--out`. Retained output uses host RAM proportional to the
+generated duration. Input PCM and codec state remain bounded. `finish_stream`
+also signals the final event through the installed sink, including any resampler
+tail audio. The tail is included exactly once in the complete final waveform.
 Install a sink with `set_stream_event_sink` to receive the final event. Consume
 ordinary returned events once; the session does not also send them to the sink.
 
