@@ -3,6 +3,7 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/unicode_normalization.h"
 #include "unicode.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -182,13 +183,6 @@ std::string replace_spaces_with_marker(const std::string & text) {
         }
     }
     return out;
-}
-
-std::string lower_ascii(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return text;
 }
 
 std::string lower_and_normalize_nfkd(const std::string & text) {
@@ -412,7 +406,7 @@ std::vector<std::string> supported_chatterbox_language_codes() {
 }
 
 std::string normalize_chatterbox_language_code(const std::string & language) {
-    std::string normalized = lower_ascii(trim_spaces(language.empty() ? "en" : language));
+    std::string normalized = engine::io::lowercase_ascii(trim_spaces(language.empty() ? "en" : language));
     const auto dash = normalized.find('-');
     if (dash != std::string::npos) {
         normalized = normalized.substr(0, dash);

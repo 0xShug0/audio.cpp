@@ -184,11 +184,17 @@ void offline_test() {
         engine::test::require(invalid, "invalid VAD duration is a client error");
         session->run(request);
     }
-    auto stereo = request; stereo.audio_input = rt::AudioBuffer{8000, 2, std::vector<float>(4000, .2f)};
-    session->run(stereo);
-    engine::test::require_eq(raw->input.sample_rate, 16000, "resample before padding");
-    engine::test::require_eq(raw->input.channels, 1, "downmix before padding");
-    engine::test::require_eq(raw->input.samples.size(), size_t(8000), "prefix is 4000 target samples");
+    for (const int rate : {8000, 48000}) {
+        auto stereo = request;
+        stereo.audio_input = rt::AudioBuffer{rate, 2, std::vector<float>(rate / 2, .2f)};
+        const auto resampled = session->run(stereo);
+        engine::test::require_eq(raw->input.sample_rate, 16000, "resample before padding");
+        engine::test::require_eq(raw->input.channels, 1, "downmix before padding");
+        engine::test::require_eq(raw->input.samples.size(), size_t(8000), "prefix is 4000 target samples");
+        engine::test::require_eq(resampled.word_timestamps[0].span.start_sample, int64_t(0), "prefix clamped before rate conversion");
+        engine::test::require_eq(resampled.word_timestamps[0].span.end_sample, int64_t(rate / 16), "word end uses original input rate");
+        engine::test::require_eq(resampled.word_timestamps[1].span.end_sample, int64_t(rate / 4), "end clamp uses original input frames");
+    }
     preparation.audio->max_input_samples = std::numeric_limits<int64_t>::max();
     rejects([&] { session->prepare(preparation); }); rejects([&] { session->run(request); });
 }

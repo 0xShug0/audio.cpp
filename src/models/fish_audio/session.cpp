@@ -13,6 +13,7 @@
 #include "engine/models/fish_audio/generator.h"
 #include "engine/framework/io/cache_key.h"
 #include "reference_disk_cache.h"
+#include "engine/framework/io/text.h"
 
 #include <ggml-backend.h>
 
@@ -217,15 +218,6 @@ FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRe
 
 namespace {
 
-std::string lower_ascii(std::string value) {
-    std::transform(
-        value.begin(),
-        value.end(),
-        value.begin(),
-        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    return value;
-}
-
 bool valid_reference_id_char(unsigned char ch) {
     return std::isalnum(ch) != 0 || ch == '-' || ch == '_' || ch == ' ';
 }
@@ -244,7 +236,7 @@ void validate_reference_id(const std::string & id) {
 }
 
 bool is_supported_saved_reference_audio(const fs::path & path) {
-    return lower_ascii(path.extension().string()) == ".wav";
+    return engine::io::lowercase_ascii(path.extension().string()) == ".wav";
 }
 
 std::vector<fs::path> collect_saved_reference_audio_files(const fs::path & directory) {
@@ -407,6 +399,11 @@ FishAudioSession::FishAudioSession(
     codec_options.conv_weight_storage_type = codec_weight_type;
     if (const auto value = runtime::find_option(options.options, {"fish_audio.codec_encoder_bf16_compute"})) {
         codec_options.encoder_bf16_compute = runtime::parse_bool_option(*value, "fish_audio.codec_encoder_bf16_compute");
+    }
+    // The fused snake kernel is validated on CUDA; other backends keep the division-based snake.
+    codec_options.fused_snake = options.backend.type == core::BackendType::Cuda;
+    if (const auto value = runtime::find_option(options.options, {"fish_audio.codec_fused_snake"})) {
+        codec_options.fused_snake = runtime::parse_bool_option(*value, "fish_audio.codec_fused_snake");
     }
     core::ExecutionContext codec_execution(options.backend);
     auto codec_component = engine::codecs::FishDacCodecComponent::load_from_tensor_source(

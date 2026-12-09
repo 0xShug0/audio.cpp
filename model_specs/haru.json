@@ -23,7 +23,7 @@
       {"name": "seed", "type": "int", "required": false, "description": "Seed for token and audio sampling. Omit to choose a fresh seed.", "min": 0, "max": 4294967295}
     ],
     "session": [
-      {"name": "weight_type", "type": "enum", "required": false, "description": "Backbone execution precision. 4B defaults to f32. 122B IQ requires native.", "values": ["f32", "f16", "native"]}
+      {"name": "weight_type", "type": "enum", "required": false, "description": "Backbone execution precision. 4B defaults to f32, with experimental f16 and native modes. 122B IQ requires native.", "values": ["f32", "f16", "native"]}
     ],
     "load": []
   },
@@ -42,7 +42,7 @@
         "haru_license": "model:LICENSE",
         "codec_license": "model:LICENSE-MIT"
       },
-      "optional_files": {"backbone_config": "model:backbone-gguf.json", "notices": "model:THIRD_PARTY_NOTICES.md"},
+      "optional_files": {"notices": "model:THIRD_PARTY_NOTICES.md"},
       "tensors": {"weights": "weights:"},
       "optional_tensors": {
         "iq_backbone": {"source": "weights:", "prefix": "backbone"}

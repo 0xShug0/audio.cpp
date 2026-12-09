@@ -125,8 +125,7 @@ PackageAssets parse_package(std::shared_ptr<const assets::TensorSource> weights,
     auto profile = json::require_string(layout, "profile");
     auto backbone = json::require_string(layout, "backbone_layout");
     if (!((backbone == "hf-haru" && (profile == "q8_0" || profile == "q4_k")) ||
-          (backbone == "llama.cpp-qwen35moe" && profile == "qat-iq") ||
-          (backbone == "hf-haru-moe" && profile == "modelopt-nvfp4"))) {
+          (backbone == "llama.cpp-qwen35moe" && profile == "qat-iq"))) {
         throw std::invalid_argument("unsupported Haru package profile");
     }
     const auto & head = config.require("head");
@@ -144,8 +143,7 @@ PackageAssets parse_package(std::shared_ptr<const assets::TensorSource> weights,
     const auto scale = weights->require_f32("latent_scale", {});
     const auto bias = weights->require_f32("latent_bias", {});
     if (scale.size() != 1 || bias.size() != 1) throw std::invalid_argument("Haru latent normalization needs scalars");
-    std::optional<BackboneConfig> decoder;
-    if (backbone == "hf-haru" || profile == "qat-iq") decoder = backbone_config(config, layout, *weights, h, profile == "qat-iq");
+    auto decoder = backbone_config(config, layout, *weights, h, profile == "qat-iq");
     return {std::move(weights),
         {h, d, static_cast<int64_t>(ffn), json::require_i64(head, "num_layers"),
          json::require_f32(head, "norm_eps"), json::require_f32(head, "interval_embed"),

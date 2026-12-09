@@ -11,6 +11,7 @@
 #include "engine/models/irodori_tts/schedule.h"
 #include "engine/models/irodori_tts/condition_encoder.h"
 #include "engine/models/irodori_tts/rf_dit.h"
+#include "engine/framework/io/text.h"
 
 #include <ggml.h>
 #include <utf8proc.h>
@@ -617,14 +618,6 @@ std::string trim_ascii(std::string text) {
   return text;
 }
 
-std::string lower_ascii(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(),
-                 [](unsigned char ch) {
-                   return static_cast<char>(std::tolower(ch));
-                 });
-  return text;
-}
-
 std::string escape_log_text(std::string_view text) {
   std::string out;
   out.reserve(text.size());
@@ -1118,7 +1111,7 @@ IrodoriTTSSession::make_request(const runtime::TaskRequest &request) const {
     throw std::runtime_error("Irodori-TTS invalid duration bounds");
   }
   out.generation.guidance_mode =
-      lower_ascii(trim_ascii(out.generation.guidance_mode));
+      engine::io::lowercase_ascii(trim_ascii(out.generation.guidance_mode));
   const std::string mode = out.generation.guidance_mode;
   if (assets_->config.impl->validate_rf_guidance &&
       mode != "independent" && mode != "joint" && mode != "alternating") {

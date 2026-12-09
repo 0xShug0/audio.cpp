@@ -566,7 +566,6 @@ add_library(engine_core OBJECT
     src/framework/chat/history.cpp
     src/framework/chat/reply.cpp
     src/framework/chat/session.cpp
-    src/framework/chat/pcm_duplex.cpp
     src/framework/runtime/artifacts.cpp
     src/framework/runtime/cache.cpp
     src/framework/runtime/graph_executor.cpp

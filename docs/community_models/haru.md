@@ -12,12 +12,19 @@ converter for both quantization and model-spec v1 packaging.
 
 | Checkpoint | Converter profile | Runtime weights |
 |---|---|---|
-| [Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) | `q8_0` or `q4_k` | FP32 by default |
+| [Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) | `q8_0` | FP32 by default |
 | [Haru-122B-A10B-Preview IQ](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) | `qat-iq` | Native IQ2_S/IQ4_XS expert banks on a single backend |
 
 The 122B IQ package retains the authors' expert quantization. The runtime
 loads one resident set of weights per prepared model instance. Budget
 additional device memory for the codec, graphs and per-conversation caches.
+Haru does not support splitting expert layers between CPU and GPU or
+staging experts from disk. Use the default expert placement. The 122B IQ
+profile has been exercised on CUDA. CPU-only operation is unverified.
+
+Start with `q8_0` for 4B. The converter's `q4_k` profile is experimental.
+Both profiles expand the backbone to FP32 by default. The optional
+`f16` and `native` execution modes for 4B are experimental.
 
 For 4B, use checkpoint revision
 `8d6e83bcd3701a76fc27a764965665da1df7da78`. Pass the
@@ -48,11 +55,17 @@ For live input, choose `--mode streaming --audio - --input-format s16le
 generation emits a prompt-generated frame before reading audio. Each full
 input frame then produces the following output frame. Offline mode produces
 audio aligned to the input duration rounded up to a whole model frame.
-Use `max_frames` to cap the response, including the prompt-generated frame.
-If loading from a slow drive takes longer than the live ingest deadline,
-send a warmup request with `max_frames=1` before opening the live capture.
-Read the terminal event before starting the next request.
+Use `--request-option max_frames=N` in the CLI, or set `max_frames` in
+the server model's `default_request_options`. The opening frame counts
+toward the cap. The live response completes when the client ends the
+upload, even if Haru reaches the cap first.
+The `speak_first` and `eop_bias` settings are CLI request options.
+Seeded runs are repeatable with the same runtime and backend. Other builds
+and runtimes can sample different audio.
+For a warmup request, end the upload and read the terminal event before
+opening the live capture.
 
 Haru is a conversational base model. Treat factual claims and instruction
 following as unverified. The model weights are Apache-2.0. The VibeVoice
-acoustic codec uses the MIT license. Both notices are included in the GGUF.
+acoustic codec uses the MIT license. The GGUF contains both license texts
+and includes third-party notices when supplied.

@@ -68,6 +68,9 @@ add_engine_test(chinese_normalization_test tests/unittests/test_chinese_normaliz
 # chinese_variant
 add_engine_test(chinese_variant_test tests/unittests/test_chinese_variant.cpp)
 
+# io_text
+add_engine_test(io_text_test tests/unittests/test_io_text.cpp)
+
 # citrinet_tokenizer_decode
 add_engine_test(citrinet_tokenizer_decode_test tests/unittests/test_citrinet_tokenizer_decode.cpp)
 target_compile_definitions(citrinet_tokenizer_decode_test PRIVATE

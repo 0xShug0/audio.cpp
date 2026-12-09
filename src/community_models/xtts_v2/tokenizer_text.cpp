@@ -12,6 +12,7 @@
 #include <cstdio>
 
 #include "gguf.h"
+#include "engine/framework/io/text.h"
 
 namespace engine::models::xtts_v2 {
 namespace {
@@ -173,13 +174,6 @@ static std::string expand_symbols(const std::string& text, int lang_idx) {
 }
 
 // ---------- helpers ----------
-static std::string lowercase(const std::string& text) {
-    std::string result = text;
-    std::transform(result.begin(), result.end(), result.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-    return result;
-}
-
 // ---------- GGUF metadata reader (minimal, no external dep) ----------
 static std::vector<std::string> gguf_kv_str_array(gguf_context* gctx, const char* key) {
     int ki = gguf_find_key(gctx, key);
@@ -525,7 +519,7 @@ std::string normalize_xtts_v2_text(const std::string& text, const char* language
     if (lang_idx < 0) lang_idx = 0;
 
     std::string result = text;
-    result = lowercase(result);
+    result = engine::io::lowercase_ascii(result);
     if (lang_idx == 0 || lang_idx == -1) result = expand_numbers_en(result);
     result = expand_abbreviations(result, lang_idx);
     result = expand_symbols(result, lang_idx);

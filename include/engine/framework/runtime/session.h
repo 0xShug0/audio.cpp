@@ -263,7 +263,6 @@ struct StreamingPolicy {
     StreamingOutputKind output = StreamingOutputKind::FinalResult;
     int64_t preferred_audio_chunk_samples = 0;
     double preferred_audio_chunk_seconds = 0.0;
-    bool stop_audio_on_final_event = false;
 };
 
 using StreamEventCallback = std::function<void(const StreamEvent &)>;

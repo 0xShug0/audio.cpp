@@ -7,6 +7,7 @@
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/safetensors.h"
+#include "engine/framework/io/text.h"
 
 #include <gguf.h>
 
@@ -117,16 +118,8 @@ void validate_expected_shape(
     }
 }
 
-std::string lower_ascii(std::string_view value) {
-    std::string out(value);
-    for (char & ch : out) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-    return out;
-}
-
 bool raw_dtype_matches_ggml_type(std::string_view dtype, ggml_type type) {
-    const std::string normalized = lower_ascii(dtype);
+    const std::string normalized = engine::io::lowercase_ascii(dtype);
     return (normalized == "f32" && type == GGML_TYPE_F32) ||
            (normalized == "f16" && type == GGML_TYPE_F16) ||
            (normalized == "bf16" && type == GGML_TYPE_BF16) ||
@@ -153,7 +146,7 @@ bool raw_dtype_matches_ggml_type(std::string_view dtype, ggml_type type) {
 }
 
 ggml_type parse_ggml_type_for_tensor_dtype(std::string_view dtype) {
-    const std::string normalized = lower_ascii(dtype);
+    const std::string normalized = engine::io::lowercase_ascii(dtype);
     if (normalized == "f32" || normalized == "float32") return GGML_TYPE_F32;
     if (normalized == "f16" || normalized == "float16" || normalized == "fp16") return GGML_TYPE_F16;
     if (normalized == "bf16" || normalized == "bfloat16") return GGML_TYPE_BF16;
@@ -189,7 +182,7 @@ std::string dtype_for_ggml_type(ggml_type type) {
     if (name == nullptr) {
         throw std::runtime_error("GGUF tensor has an unknown ggml type");
     }
-    return lower_ascii(name);
+    return engine::io::lowercase_ascii(name);
 }
 
 void validate_raw_tensor_byte_size(std::string_view name, const core::TensorShape & shape, ggml_type type, size_t bytes) {
@@ -469,7 +462,7 @@ std::vector<std::byte> encode_f32_tensor_data(
 }
 
 bool dtype_equals(std::string_view actual, std::string_view expected) {
-    return lower_ascii(actual) == lower_ascii(expected);
+    return engine::io::lowercase_ascii(actual) == engine::io::lowercase_ascii(expected);
 }
 
 int64_t checked_element_count(std::string_view name, const std::vector<int64_t> & shape) {
@@ -1498,7 +1491,7 @@ std::string TensorSource::require_tensor_name(
 }
 
 TensorStorageType parse_tensor_storage_type(std::string_view value) {
-    const std::string normalized = lower_ascii(value);
+    const std::string normalized = engine::io::lowercase_ascii(value);
     if (normalized == "native" || normalized == "source" || normalized == "auto" || normalized == "orig" ||
         normalized == "original") {
         return TensorStorageType::Native;
@@ -1627,7 +1620,7 @@ ggml_type ggml_type_for_tensor_storage(TensorStorageType storage_type) {
 }
 
 TensorStorageType tensor_storage_type_for_dtype(std::string_view dtype) {
-    const std::string normalized = lower_ascii(dtype);
+    const std::string normalized = engine::io::lowercase_ascii(dtype);
     if (normalized == "f32" || normalized == "float32") {
         return TensorStorageType::F32;
     }
@@ -1729,7 +1722,7 @@ std::optional<std::filesystem::path> find_tensor_file(
 
 std::shared_ptr<const TensorSource> open_tensor_source(
     const std::filesystem::path & path, TensorSourceOptions options) {
-    const std::string file_name = lower_ascii(path.filename().string());
+    const std::string file_name = engine::io::lowercase_ascii(path.filename().string());
     static constexpr std::string_view kIndexSuffix = ".safetensors.index.json";
     if (file_name.size() >= kIndexSuffix.size() &&
         file_name.compare(file_name.size() - kIndexSuffix.size(), kIndexSuffix.size(), kIndexSuffix) == 0) {
@@ -1738,7 +1731,7 @@ std::shared_ptr<const TensorSource> open_tensor_source(
     // The extension is authoritative when it is recognised. Otherwise (for example a content-addressed
     // blob such as a Hugging Face cache entry, or any symlink target after canonicalisation) fall back
     // to the file's leading bytes.
-    const std::string extension = lower_ascii(path.extension().string());
+    const std::string extension = engine::io::lowercase_ascii(path.extension().string());
     std::optional<TensorContainer> container;
     for (const auto & entry : kTensorContainers) {
         if (extension == entry.first) {
@@ -1964,7 +1957,7 @@ std::vector<std::filesystem::path> directory_gguf_files(const std::filesystem::p
     }
     for (const auto & entry : std::filesystem::directory_iterator(directory)) {
         const auto & candidate = entry.path();
-        if (engine::io::is_existing_file(candidate) && lower_ascii(candidate.extension().string()) == ".gguf") {
+        if (engine::io::is_existing_file(candidate) && engine::io::lowercase_ascii(candidate.extension().string()) == ".gguf") {
             files.push_back(candidate);
         }
     }
@@ -1997,7 +1990,7 @@ PreparedModelDirectory prepare_model_directory(const std::filesystem::path & mod
     } else {
         throw std::runtime_error("model path does not exist: " + model_path.string());
     }
-    if (engine::io::is_existing_file(gguf_path) && lower_ascii(gguf_path.extension().string()) == ".gguf") {
+    if (engine::io::is_existing_file(gguf_path) && engine::io::lowercase_ascii(gguf_path.extension().string()) == ".gguf") {
         const auto canonical_gguf = std::filesystem::weakly_canonical(gguf_path);
         if (gguf_has_embedded_sidecars(gguf_path)) {
             return {materialize_gguf_sidecars(gguf_path), canonical_gguf};
@@ -2158,9 +2151,9 @@ void convert_tensor_sources_to_gguf(const std::vector<TensorSourceInput> & input
         gguf_set_val_str(gguf, "general.name", sidecar_root.filename().string().c_str());
         gguf_set_val_str(gguf, "audiocpp.tensor_name_format", "native");
         gguf_set_val_str(gguf, "audiocpp.source_format",
-                         inputs.size() == 1 ? lower_ascii(inputs.front().path.extension().string()).c_str() : "packed");
+                         inputs.size() == 1 ? engine::io::lowercase_ascii(inputs.front().path.extension().string()).c_str() : "packed");
         const std::string output_weight_type =
-            preserve_source_dtype ? "orig" : lower_ascii(ggml_type_name(requested_type));
+            preserve_source_dtype ? "orig" : engine::io::lowercase_ascii(ggml_type_name(requested_type));
         gguf_set_val_str(gguf, "audiocpp.weight_type", output_weight_type.c_str());
         if (convert_bnb_nf4) {
             gguf_set_val_str(gguf, "audiocpp.bnb_nf4_type", ggml_type_name(requested_bnb_nf4_type));
@@ -2221,7 +2214,7 @@ void convert_tensor_sources_to_gguf(const std::vector<TensorSourceInput> & input
                 }
                 if (!it->is_regular_file()) continue;
                 const auto & path = it->path();
-                const std::string extension = lower_ascii(path.extension().string());
+                const std::string extension = engine::io::lowercase_ascii(path.extension().string());
                 if (extension == ".safetensors" || extension == ".gguf" || extension == ".bin" ||
                     extension == ".pt" || extension == ".pth" || path == output_path ||
                     it->file_size() > kMaxEmbeddedSidecarBytes) {
@@ -2278,7 +2271,7 @@ void convert_tensor_sources_to_gguf(const std::vector<TensorSourceInput> & input
                 : ggml_type_for_tensor_dtype(item.dtype);
             const bool source_is_float = source_type == GGML_TYPE_F32 || source_type == GGML_TYPE_F16 ||
                 source_type == GGML_TYPE_BF16 || ggml_is_quantized(source_type);
-            const std::string normalized_name = lower_ascii(item.name);
+            const std::string normalized_name = engine::io::lowercase_ascii(item.name);
             const bool name_is_weight = item.name.size() >= 7 &&
                 item.name.compare(item.name.size() - 7, 7, ".weight") == 0;
             const bool is_lookup_table = normalized_name.find("embed") != std::string::npos ||

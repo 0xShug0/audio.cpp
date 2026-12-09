@@ -17,24 +17,14 @@ struct DuplexSource {
     std::function<runtime::AudioBuffer(const std::vector<int32_t> &, int64_t)> decode_stream;
 };
 
-struct PcmDuplexSource {
-    int sample_rate = 0;
-    int64_t frame_samples = 0;
-    std::function<runtime::StreamEvent()> start;
-    std::function<runtime::StreamEvent(const std::vector<float> &)> step;
-};
-
-class PcmDuplex;
-
 // One conversation execution; reuse Session to create a fresh execution while
 // retaining the model's graph caches. Owns input progression, pending
 // codes and decoded output; the model supplies exactly one causal frame step.
 class Duplex final {
 public:
     explicit Duplex(DuplexSource source);
-    explicit Duplex(PcmDuplexSource source);
     ~Duplex();
-    runtime::StreamEvent begin(const std::optional<runtime::AudioBuffer> & complete_input);
+    void begin(const std::optional<runtime::AudioBuffer> & complete_input);
     runtime::StreamEvent push(const runtime::AudioChunk & chunk);
     runtime::StreamEvent end_input();
     runtime::TaskResult finalize();
@@ -42,14 +32,12 @@ public:
     // Stop publishing audio while continuing codec/AR progression and listening.
     // played_frames is the cumulative audible output retained by the caller,
     // in output sample frames. This does not rewind the model's causal state.
-    void interrupt_output(int64_t played_frames, std::optional<size_t> published_text_bytes = std::nullopt);
+    void interrupt_output(int64_t played_frames);
     void resume_output();
     runtime::TaskResult run(const runtime::AudioBuffer & input);
-    bool is_pcm() const noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
-    std::unique_ptr<PcmDuplex> pcm_;
 };
 
 struct Exchange {
@@ -107,7 +95,6 @@ public:
     void clear_history();
     const std::vector<Exchange> & history() const;
     bool reply_limited() const;
-    bool is_pcm_duplex() const noexcept;
 
 private:
     struct Impl;
@@ -152,7 +139,6 @@ protected:
 private:
     std::unique_ptr<Session> chat_;
     runtime::StreamingPolicy policy_;
-    runtime::StreamEventCallback event_sink_;
     std::chrono::steady_clock::time_point stream_start_;
 };
 

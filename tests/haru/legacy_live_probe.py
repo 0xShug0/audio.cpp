@@ -27,10 +27,10 @@ def next_event(response):
 
 
 @contextmanager
-def connect(port, limit, timeout):
+def connect(port, timeout, sample_rate=24000):
     query = urlencode({
-        "model": "haru-live-test", "sample_rate": "24000", "channels": "1", "sample_format": "s16le",
-        "return_text": "true", "temperature": "0", "seed": "19", "max_frames": str(limit),
+        "model": "haru-live-test", "sample_rate": str(sample_rate), "channels": "1", "sample_format": "s16le",
+        "return_text": "true", "temperature": "0", "seed": "19",
         "input": "You are Haru, a friendly conversational partner.",
     })
     with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
@@ -106,7 +106,6 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("--backend", default="cpu")
     parser.add_argument("--model-spec", default="embedded")
-    parser.add_argument("--parallel-jobs", action="store_true")
     parser.add_argument("--response-timeout", type=float, default=300)
     args = parser.parse_args()
     with socket.socket() as probe:
@@ -115,50 +114,58 @@ def main():
     command = [str(args.server.resolve()), "--host", "127.0.0.1", "--port", str(port), "--backend", args.backend,
                "--threads", "8", "--model", str(args.model), "--family", "haru", "--model-id", "haru-live-test",
                "--task", "s2s", "--mode", "streaming", "--model-spec-override", args.model_spec,
-               "--load-progress", "1"]
-    if args.parallel_jobs:
-        command.append("--parallel-jobs")
+               "--request-option", "max_frames=2", "--load-progress", "1"]
     with args.log.open("xb") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             wait_ready(process, port)
             print(f"server ready, pid {process.pid}, port {port}", flush=True)
-            # A cold lazy load can exceed the live request body deadline.
-            # Finish a frame-zero-only request before testing upload behavior.
-            with connect(port, 1, args.response_timeout) as (_, response):
+            with connect(port, args.response_timeout) as (sock, response):
                 text = []
+                sock.sendall(b"0\r\n\r\n")
                 audio_frame(response, text)
                 cold_timing = finish(response, text)
             print("cold frame-zero request completed", flush=True)
-            with connect(port, 2, args.response_timeout) as (sock, response):
+            with connect(port, args.response_timeout) as (sock, response):
                 text = []
                 audio_frame(response, text)
                 print("frame zero arrived before upload", flush=True)
                 upload(sock, 3199)
                 upload(sock, 1)
                 audio_frame(response, text)
-                timing = finish(response, text)
-                print("frame cap completed before upload EOF", flush=True)
-            with connect(port, 10, args.response_timeout) as (sock, response):
+                upload(sock, 3200)  # Surplus PCM must generate no additional audio.
+                sock.sendall(b"0\r\n\r\n")
+                cap_timing = finish(response, text)
+            with connect(port, args.response_timeout) as (sock, response):
                 text = []
                 audio_frame(response, text)
-                upload(sock, 3200)
-                audio_frame(response, text)
+                upload(sock, 100)
                 sock.sendall(b"0\r\n\r\n")
                 eof_timing = finish(response, text)
-            if "input_end_ms" not in eof_timing or "input_end_ms" in timing:
-                raise RuntimeError("live timing must distinguish upload EOF from a pre-EOF cap")
-            with connect(port, 10, args.response_timeout) as (_, response):
+            for timing in (cap_timing, eof_timing):
+                if not timing.get("first_audio_before_input_end") or "input_end_ms" not in timing:
+                    raise RuntimeError("live response must complete with upload EOF timing")
+            with connect(port, args.response_timeout, sample_rate=16000) as (sock, response):
+                text = []
+                audio_frame(response, text)
+                # EOF flushes the last resampled sample of one 3,200-sample frame.
+                upload(sock, 2133)
+                sock.sendall(b"0\r\n\r\n")
+                audio_frame(response, text)
+                finish(response, text)
+            with connect(port, args.response_timeout) as (_, response):
                 audio_frame(response, [])
                 # Disconnect with no upload EOF after frame zero.
-            with connect(port, 1, args.response_timeout) as (_, response):
+            with connect(port, args.response_timeout) as (sock, response):
                 text = []
+                sock.sendall(b"0\r\n\r\n")
                 audio_frame(response, text)
                 reused = finish(response, text)
             print(json.dumps({"frame0_before_upload": True, "fragmented_input_samples": [3199, 1],
-                              "terminal_before_upload_eof": True, "reused_after_disconnect": True,
-                              "cold_timing": cold_timing, "timing": timing,
+                              "cap_with_surplus_input": True, "resampler_tail_at_eof": True,
+                              "reused_after_disconnect": True,
+                              "cold_timing": cold_timing, "cap_timing": cap_timing,
                               "eof_timing": eof_timing, "reused_timing": reused}, indent=2))
         finally:
             if process.poll() is None:

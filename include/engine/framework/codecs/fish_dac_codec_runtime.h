@@ -48,6 +48,10 @@ struct FishDacCodecRuntimeOptions {
     assets::TensorStorageType conv_weight_storage_type = assets::TensorStorageType::Native;
     bool encoder_bf16_compute = false;
     bool decoder_prepack_weights = false;
+    // Load the decoder's snakes with 1/alpha, so each one builds the mul -> sin -> sqr -> mul -> add chain the CUDA
+    // backend fuses into one kernel. Off, they divide by alpha as before. Multiplying by 1/alpha differs from that
+    // division by rounding, so a model turns this on only for backends where the fusion has been validated.
+    bool fused_snake = false;
 };
 
 class FishDacCodecComponent {

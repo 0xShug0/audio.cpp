@@ -9,6 +9,7 @@
 
 #include "ggml.h"
 #include "ggml-backend.h"
+#include "engine/framework/io/text.h"
 
 // ggml-hip publicly defines GGML_USE_CUDA for its consumers (hipified CUDA
 // sources), so GGML_USE_CUDA alone does not imply a real CUDA toolchain with
@@ -30,15 +31,8 @@ kCcProbeCuResult cuDeviceGetAttribute(int * value, int attrib, kCcProbeCuDevice 
 namespace engine::core {
 namespace {
 
-std::string to_lower(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return value;
-}
-
 AttentionPreference parse_preference_value(const std::string & value, const char * option_name) {
-    const std::string lowered = to_lower(value);
+    const std::string lowered = engine::io::lowercase_ascii(value);
     if (lowered == "auto") {
         return AttentionPreference::Auto;
     }
@@ -144,7 +138,7 @@ bool vulkan_device_is_intel(ggml_backend_t backend) {
     if (description == nullptr) {
         return false;
     }
-    return to_lower(description).find("intel") != std::string::npos;
+    return engine::io::lowercase_ascii(description).find("intel") != std::string::npos;
 }
 
 }  // namespace engine::core

@@ -107,8 +107,16 @@ void attribute_word(SpeakerSegmentBuilder & builder, const SpeakerProbabilities 
         static_cast<double>(word.last_frame + 1) * kSpeakerFrameSeconds);
 }
 
-void attach_speaker_outputs(runtime::TaskResult & result, const std::vector<SpeakerSegment> & segments, bool masked) {
+void attach_speaker_outputs(runtime::TaskResult & result, const std::vector<SpeakerSegment> & segments, bool masked,
+                            int output_sample_rate = 16000) {
     result.speaker_turns = segments_to_turns(segments);
+    if (output_sample_rate != 16000) {
+        const double scale = static_cast<double>(output_sample_rate) / 16000;
+        for (auto & turn : result.speaker_turns) {
+            turn.span.start_sample = std::llround(turn.span.start_sample * scale);
+            turn.span.end_sample = std::llround(turn.span.end_sample * scale);
+        }
+    }
     result.output_artifacts.push_back(runtime::make_text_artifact(
         runtime::ArtifactKind::TranscriptAlignment, "seglst", seglst_json(segments, "session_0"),
         // SegLST is JSON (RFC 6839 +json suffix); the CLI writes it as seglst.json.
@@ -378,7 +386,7 @@ runtime::TaskResult NemotronASROfflineSession::run(const runtime::TaskRequest & 
             streams.process(true);
             runtime::TaskResult result;
             result.text_output = runtime::Transcript{"", request.text_input.has_value() ? request.text_input->language : ""};
-            attach_speaker_outputs(result, streams.segments().segments(), true);
+            attach_speaker_outputs(result, streams.segments().segments(), true, request.audio_input->sample_rate);
             debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
             return result;
         }
@@ -408,7 +416,15 @@ runtime::TaskResult NemotronASROfflineSession::run(const runtime::TaskRequest & 
         for (const auto & word : group_words(result.word_timestamps)) {
             attribute_word(builder, *speaker_probabilities, word);
         }
-        attach_speaker_outputs(result, builder.segments(), false);
+        attach_speaker_outputs(result, builder.segments(), false, request.audio_input->sample_rate);
+    }
+    if (request.audio_input->sample_rate != assets_->config.frontend.sample_rate) {
+        const double scale = static_cast<double>(request.audio_input->sample_rate) /
+            assets_->config.frontend.sample_rate;
+        for (auto & word : result.word_timestamps) {
+            word.span.start_sample = std::llround(word.span.start_sample * scale);
+            word.span.end_sample = std::llround(word.span.end_sample * scale);
+        }
     }
     debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
     return result;

@@ -156,6 +156,12 @@
         "default": false
       },
       {
+        "name": "codec_fused_snake",
+        "type": "bool",
+        "description": "Load the codec decoder's snakes with 1/alpha, so CUDA fuses each snake into one kernel; the audio differs from the division by rounding only. Default true on CUDA, false on other backends.",
+        "required": false
+      },
+      {
         "name": "ar_graph_arena_mb",
         "type": "int",
         "description": "AR runtime graph arena size in MiB; default 512.",

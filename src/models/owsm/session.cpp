@@ -254,6 +254,13 @@ private:
                 " samples=" + std::to_string(chunk.valid_samples) +
                 " tokens=" + std::to_string(decoded.tokens.size()));
         }
+        if (input.sample_rate != 16000) {
+            const double scale = static_cast<double>(input.sample_rate) / 16000;
+            for (auto & segment : result.speech_segments) {
+                segment.span.start_sample = std::llround(segment.span.start_sample * scale);
+                segment.span.end_sample = std::llround(segment.span.end_sample * scale);
+            }
+        }
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
         return result;
     }

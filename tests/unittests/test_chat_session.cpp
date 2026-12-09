@@ -537,124 +537,6 @@ void test_duplex_clock_and_bounded_reuse() {
     require_eq(suspended_tail_failures, size_t{0}, "suspended final padding must not trim the played prefix");
 
 }
-void test_pcm_duplex_frame_zero_and_chunk_boundaries() {
-    constexpr int rate = 24000;
-    constexpr size_t hop = 3200;
-    auto frame = [](float value, std::string text) {
-        runtime::StreamEvent event;
-        event.audio_output = runtime::AudioBuffer{rate, 1, std::vector<float>(hop, value)};
-        event.partial_text = runtime::Transcript{std::move(text), "en"};
-        return event;
-    };
-    const auto open = [frame](const runtime::TaskRequest &, chat::HistoryMode) {
-        chat::UserTurn turn;
-        turn.output_sample_rate = rate;
-        turn.duplex = [frame] {
-            return std::make_unique<chat::Duplex>(chat::PcmDuplexSource{rate, static_cast<int64_t>(hop),
-                [frame] { return frame(0.1F, "one"); },
-                [frame](const std::vector<float> & samples) {
-                    require_eq(samples.size(), hop, "PCM frame shape");
-                    return frame(samples.front(), " two");
-                }});
-        };
-        return turn;
-    };
-    chat::Session chat("PCM duplex", open);
-    for (const size_t length : {hop - 1, hop, hop + 1}) {
-        runtime::TaskRequest request;
-        request.audio_input = runtime::AudioBuffer{rate, 1, std::vector<float>(length, 0.3F)};
-        const auto result = chat.run(request, chat::HistoryMode::Request);
-        require_eq(result.audio_output->samples.size(), length > hop ? 2 * hop : hop, "offline PCM clock");
-        require(result.text_output->text == (length > hop ? "one two" : "one"), "offline PCM transcript");
-    }
-    chat.begin({}, chat::HistoryMode::Request);
-    auto initial = chat.poll();
-    require(initial && initial->audio_output->samples.size() == hop &&
-        initial->partial_text->text == "one", "PCM responds before input");
-    chat.push_audio({rate, 1, 0, std::vector<float>(hop - 1, 0.3F)});
-    require(!chat.poll(), "incomplete PCM input stays buffered");
-    chat.push_audio({rate, 1, static_cast<int64_t>(hop - 1), {0.3F, 0.9F}});
-    auto live = chat.poll();
-    require(live && live->audio_output->samples == std::vector<float>(hop, 0.3F) &&
-        live->partial_text->text == " two", "fragmented PCM input yields one frame");
-    chat.end_input();
-    require(!chat.poll(), "partial live input does not generate a padded frame");
-    const auto result = chat.finalize();
-    require_eq(result.audio_output->samples.size(), 2 * hop, "live PCM final audio count");
-    require(result.text_output->text == "one two", "live PCM final transcript");
-
-    chat.begin({});
-    require(chat.poll()->partial_text->text == "one", "initial PCM text is available");
-    chat.push_audio({rate, 1, 0, std::vector<float>(hop, 0.3F)});
-    chat.interrupt();
-    require(chat.history().back().assistant.text_output->text == "one", "interrupt keeps only published PCM text");
-    require_eq(chat.history().back().assistant.audio_output->samples.size(), hop, "interrupt keeps published PCM audio");
-
-    chat::Session capped("Capped PCM duplex", [frame](const runtime::TaskRequest &, chat::HistoryMode) {
-        chat::UserTurn turn;
-        turn.output_sample_rate = rate;
-        turn.duplex = [frame] {
-            return std::make_unique<chat::Duplex>(chat::PcmDuplexSource{rate, static_cast<int64_t>(hop),
-                [frame] { return frame(0.1F, "one"); },
-                [](const std::vector<float> &) {
-                    runtime::StreamEvent event;
-                    event.audio_output = runtime::AudioBuffer{rate, 1, std::vector<float>(hop, 0.F)};
-                    event.is_final = true;
-                    return event;
-                }});
-        };
-        return turn;
-    });
-    capped.begin({});
-    require(capped.poll().has_value(), "capped PCM startup event");
-    capped.interrupt_output(hop);
-    capped.push_audio({rate, 1, 0, std::vector<float>(hop, 0.F)});
-    const auto terminal = capped.poll();
-    require(terminal && terminal->is_final && !terminal->audio_output && !terminal->partial_text,
-        "muted PCM preserves a terminal event without audio or text");
-
-    class Task final : public chat::TaskSession {
-    public:
-        explicit Task(chat::OpenTurn create) {
-            bind_chat("PCM duplex", std::move(create),
-                {runtime::StreamingInputKind::AudioChunks, runtime::StreamingOutputKind::FinalResult, 3200, 0.133});
-        }
-        std::string family() const override { return "test_pcm_duplex"; }
-        runtime::VoiceTaskKind task_kind() const override { return runtime::VoiceTaskKind::SpeechToSpeech; }
-        runtime::RunMode run_mode() const override { return runtime::RunMode::Streaming; }
-        void prepare(const runtime::SessionPreparationRequest &) override {}
-    };
-    Task task(open);
-    size_t startup_events = 0;
-    task.set_stream_event_sink([&](const runtime::StreamEvent & event) {
-        require(event.partial_text && event.partial_text->text == "one", "only the PCM startup event uses the sink");
-        ++startup_events;
-    });
-    task.start_stream({});
-    require_eq(startup_events, size_t{1}, "PCM startup event delivered synchronously");
-    const auto response = task.process_audio_chunk({rate, 1, 0, std::vector<float>(hop, 0.3F)});
-    require(response.partial_text && response.partial_text->text == " two", "PCM chunk output returned once");
-    require_eq(task.finish_stream().audio_output->samples.size(), 2 * hop, "PCM task final output");
-    require_eq(startup_events, size_t{1}, "PCM startup event is not replayed");
-
-    task.set_stream_event_sink(nullptr);
-    task.start_stream({});
-    const auto joined = task.process_audio_chunk({rate, 1, 0, std::vector<float>(hop, 0.3F)});
-    require(joined.partial_text && joined.partial_text->text == "one two", "unpolled startup precedes chunk output");
-    require_eq(joined.audio_output->samples.size(), 2 * hop, "pull-only PCM keeps every frame");
-    require(!task.next_stream_event(), "pull-only PCM chunk drains its events");
-    task.finish_stream();
-
-    std::string sent;
-    task.set_stream_event_sink([&](const runtime::StreamEvent & event) { sent += event.partial_text->text; });
-    task.start_stream({});
-    const auto short_chunk = task.process_audio_chunk({16000, 1, 0, std::vector<float>(2133, 0.3F)});
-    require(!short_chunk.audio_output && sent == "one", "resampler retains a final sample before EOF");
-    const auto resampled = task.finish_stream();
-    require(sent == "one two" && resampled.text_output->text == sent, "resampler tail reaches the sink once");
-    require_eq(resampled.audio_output->samples.size(), 2 * hop, "EOF can complete a resampled PCM input frame");
-}
-
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -667,7 +549,6 @@ int main(int argc, char ** argv) {
         test_conversation_lifecycle_and_endpoint();
         test_native_history_needs_no_wire_format();
         test_imported_history_continuation();
-        test_pcm_duplex_frame_zero_and_chunk_boundaries();
         test_text_stage_is_shared_and_released_before_speech();
         test_task_adapter_preserves_native_history();
         test_duplex_clock_and_bounded_reuse();

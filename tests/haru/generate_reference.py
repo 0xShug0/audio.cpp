@@ -5,20 +5,9 @@ import math
 from pathlib import Path
 import sys
 
-import numpy as np
 from safetensors import safe_open
 from safetensors.torch import save_file
 import torch
-
-
-def speech_head_name(name):
-    name = name.removesuffix(".weight")
-    if name.startswith("head.layers."):
-        name = name.replace("head.layers.", "head.blk.", 1)
-        name = name.replace(".ffn.gate_proj", ".ffn_gate")
-        name = name.replace(".ffn.up_proj", ".ffn_up")
-        name = name.replace(".ffn.down_proj", ".ffn_down")
-    return name
 
 
 def load_checkpoint_tensors(checkpoint, expected, tensor_files=()):
@@ -47,45 +36,19 @@ def load_checkpoint_tensors(checkpoint, expected, tensor_files=()):
     return weights
 
 
-def read_gguf_tensors(reader, names):
-    tensors = {tensor.name: tensor for tensor in reader.tensors if tensor.name in names.values()}
-    weights = {}
-    for key, name in names.items():
-        tensor = tensors[name]
-        if tensor.data.dtype not in (np.dtype("float16"), np.dtype("float32")):
-            raise ValueError(f"unsupported GGUF storage for {tensor.name}: {tensor.data.dtype}")
-        weights[key] = torch.from_numpy(np.array(tensor.data, dtype=np.float32, copy=True))
-    return weights
-
-
-def write_projections(checkpoint, output, config, gguf_path, tensor_files):
+def write_projections(checkpoint, output, config, tensor_files):
     from haru.models.haru import AudioProjector
 
     models = {name: AudioProjector(config.latent_dim, config.hidden_size).eval()
               for name in ("model_audio_proj", "user_audio_proj")}
     epsilon = models["model_audio_proj"].norm.eps
-    if gguf_path:
-        from gguf import GGUFReader
-
-        reader = GGUFReader(gguf_path)
-        names = {}
-        for name, model in models.items():
-            stream = name.removesuffix("_audio_proj")
-            for key in model.state_dict():
-                suffix = "norm" if key == "norm.weight" else key
-                names[f"{name}.{key}"] = f"audio_in.{stream}.{suffix}"
-        weights = read_gguf_tensors(reader, names)
-        scale = float(reader.get_field("haru.latent_scale").contents())
-        bias = float(reader.get_field("haru.latent_bias").contents())
-        epsilon = float(reader.get_field("haru.audio_in.norm_eps").contents())
-    else:
-        expected = {"latent_scale", "latent_bias"}
-        for name, model in models.items():
-            expected.update(f"{name}.{key}" for key in model.state_dict())
-        weights = load_checkpoint_tensors(checkpoint, expected, tensor_files)
-        scale = weights.pop("latent_scale").item()
-        bias = weights.pop("latent_bias").item()
-        save_file(weights, output / "projections.safetensors")
+    expected = {"latent_scale", "latent_bias"}
+    for name, model in models.items():
+        expected.update(f"{name}.{key}" for key in model.state_dict())
+    weights = load_checkpoint_tensors(checkpoint, expected, tensor_files)
+    scale = weights.pop("latent_scale").item()
+    bias = weights.pop("latent_bias").item()
+    save_file(weights, output / "projections.safetensors")
     generator = torch.Generator().manual_seed(113)
     rows = torch.cat((torch.zeros(1, config.latent_dim),
                       torch.randn(3, config.latent_dim, generator=generator) * 0.2))
@@ -137,20 +100,14 @@ def main():
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--haru-source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--gguf", type=Path, help="Generate the oracle from this speech.cpp GGUF head")
     parser.add_argument("--tensor-file", type=Path, action="append", default=[],
                         help="Explicit original audio or codec Safetensors input")
-    parser.add_argument("--storage", choices=("f32", "bf16"), default="f32")
     component = parser.add_mutually_exclusive_group()
     component.add_argument("--projections", action="store_true", help="generate audio projectors only")
     component.add_argument("--codec", action="store_true", help="generate acoustic codec fixtures from Safetensors")
     args = parser.parse_args()
-    if args.projections and args.storage != "f32":
-        parser.error("projection references use float32 arithmetic")
-    if args.codec and (args.storage != "f32" or args.gguf or args.tensor_file):
-        parser.error("codec references use float32 arithmetic with the original checkpoint")
-    if args.gguf and args.tensor_file:
-        parser.error("choose GGUF or original Safetensors for the oracle")
+    if args.codec and args.tensor_file:
+        parser.error("--codec reads Safetensors from --checkpoint")
     sys.path.insert(0, str(args.haru_source))
     from haru.config import CodecConfig, HeadConfig
     from haru.models.meanflow_head import MeanFlowHead
@@ -164,28 +121,17 @@ def main():
     config = HeadConfig(**descriptor["head"])
     if args.projections:
         args.output.mkdir(parents=True, exist_ok=False)
-        write_projections(args.checkpoint, args.output, config, args.gguf, args.tensor_file)
+        write_projections(args.checkpoint, args.output, config, args.tensor_file)
         return
     if config.num_steps != 1:
         raise ValueError("the native probe supports one MeanFlow step")
     model = MeanFlowHead(config).eval()
     expected = {f"head.{key}" for key in model.state_dict()}
-    weights = {}
-    if args.gguf:
-        from gguf import GGUFReader
-
-        weights = read_gguf_tensors(GGUFReader(args.gguf), {key: speech_head_name(key) for key in expected})
-    else:
-        weights = load_checkpoint_tensors(args.checkpoint, expected, args.tensor_file)
-    if args.storage == "bf16":
-        if args.gguf:
-            raise ValueError("--storage bf16 cannot be combined with --gguf")
-        weights = {key: val.bfloat16() for key, val in weights.items()}
+    weights = load_checkpoint_tensors(args.checkpoint, expected, args.tensor_file)
     model.load_state_dict({key.removeprefix("head."): val for key, val in weights.items()}, strict=True)
 
     args.output.mkdir(parents=True, exist_ok=False)
-    if not args.gguf:
-        save_file(weights, args.output / "head.safetensors")
+    save_file(weights, args.output / "head.safetensors")
     generator = torch.Generator().manual_seed(112)
     inputs = [(torch.randn((1, config.hidden_size), generator=generator) * 0.2,
                torch.randn((1, config.latent_dim), generator=generator)) for _ in range(3)]

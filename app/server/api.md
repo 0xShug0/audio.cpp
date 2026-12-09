@@ -273,7 +273,7 @@ Each frame is `data: <JSON>` followed by a blank line. See the operation descrip
 
 ## `POST /v1/audio/speech/live`
 
-`POST /v1/audio/speech/live` is the live-ingest variant for speech-to-speech models: the request body is raw PCM sent with `Transfer-Encoding: chunked`, and the response can emit audio while the input stream is still open. `input` is the text a text-to-speech model speaks and is required for it. A speech-to-speech or voice-conversion entry (task `s2s`, `vc` or `svc`) takes it as an optional prompt, such as PersonaPlex's persona prompt or the system prompt of LFM2.5-Audio or LFM3-Audio, and without it the model uses its default. The route's `speech.audio.done` timing reports `ttft_ms` only when first output audio occurs after the input stream ends. If output audio starts before the input stream closes, `ttft_ms` is `null`, `first_audio_before_input_end=true`, and `overlap_ms` reports how much earlier the first output arrived. `request_start_to_first_audio_ms` is also included for transport diagnostics. When the model reaches its limit before input EOF, timing includes a null `ttft_ms` and the request-to-first-audio duration.
+`POST /v1/audio/speech/live` is the live-ingest variant for speech-to-speech models: the request body is raw PCM sent with `Transfer-Encoding: chunked`, and the response can emit audio while the input stream is still open. `input` is the text a text-to-speech model speaks and is required for it. A speech-to-speech or voice-conversion entry (task `s2s`, `vc` or `svc`) takes it as an optional prompt, such as PersonaPlex's persona prompt or the system prompt of LFM2.5-Audio or LFM3-Audio, and without it the model uses its default. The route's `speech.audio.done` timing reports `ttft_ms` only when first output audio occurs after the input stream ends. If output audio starts before the input stream closes, `ttft_ms` is `null`, `first_audio_before_input_end=true`, and `overlap_ms` reports how much earlier the first output arrived. `request_start_to_first_audio_ms` is also included for transport diagnostics.
 
 With `return_text=true` (or `1`), the stream also carries the text the model writes as it speaks, such as a spoken reply's words. `speech.text.delta` events carry the text written since the previous event, in order with the audio deltas (an event's text comes before its audio), and `speech.text.done` carries the whole text before `speech.audio.done`:
 
@@ -313,7 +313,6 @@ See [live transcription](#post-v1audiotranscriptionslive) for live_ingest config
 | `top_p` | query | No | string | Forwarded to the model option of this name. |
 | `max_tokens` | query | No | string | Forwarded to the model option of this name. |
 | `max_steps` | query | No | string | Forwarded to the model option of this name. |
-| `max_frames` | query | No | string | Forwarded to the model option of this name. |
 | `repetition_penalty` | query | No | string | Forwarded to the model option of this name. |
 | `guidance_scale` | query | No | string | Forwarded to the model option of this name. |
 | `num_inference_steps` | query | No | string | Forwarded to the model option of this name. |

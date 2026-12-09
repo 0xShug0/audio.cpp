@@ -71,7 +71,7 @@ def dense_plan(source, config, sidecars, profile):
                                              "silent_logit_token_ids": ids}
 
 
-def iq_plan(source, config, sidecars):
+def iq_plan(source, config):
     from gguf import GGUFReader
 
     if config["lm"]["model_type"] != "qwen3_5_moe_text":
@@ -98,13 +98,7 @@ def iq_plan(source, config, sidecars):
     if (len(names) != count or len(names) != len(set(names)) or
             not any(name.endswith(".exp_probs_b.bias") for name in names)):
         raise ValueError("duplicate backbone tensors or missing expert selection biases")
-    fields = readers[0].fields
-    metadata = {key: field.contents() for key, field in fields.items() if key.startswith("qwen35moe.")}
-    (sidecars / "backbone-gguf.json").write_text(
-        json.dumps(metadata, indent=2, default=lambda value: value.tolist()), encoding="utf-8")
-    # An external GGUF can declare trailing GGML dimensions of one. The
-    # native reader collapses those axes, so retain the declared shape for
-    # the adapter that binds the original backbone.
+    # Preserve declared singleton axes for independent package verification.
     source_shapes = {
         tensor.name: [int(dim) for dim in reversed(tensor.shape)]
         for tensor in tensors if len(tensor.shape) > 1 and int(tensor.shape[-1]) == 1
@@ -162,7 +156,7 @@ def main():
         if dense:
             inputs, overrides, layout = dense_plan(source, config, sidecars, options.profile)
         else:
-            inputs, overrides, layout = iq_plan(source, config, sidecars)
+            inputs, overrides, layout = iq_plan(source, config)
         layout.update(layout_version=1, model_family="haru", profile=options.profile, source_revision=revision)
         (sidecars / "haru-package.json").write_text(json.dumps(layout, indent=2), encoding="utf-8")
         # The component files can share a namespace. Assemble them first,

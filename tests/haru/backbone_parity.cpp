@@ -118,34 +118,20 @@ struct Case {
 int main(int argc, char ** argv) {
     try {
         using engine::assets::TensorStorageType;
-        auto backbone_storage = TensorStorageType::Native;
-        auto projection_storage = TensorStorageType::Native;
         auto backend = engine::core::BackendType::Cpu;
-        bool precision_set = false;
+        bool full_precision = false;
         if (argc < 3 || argc > 5) {
-            std::cerr << "Usage: haru_backbone_parity PACKAGE ORACLE "
-                         "[--f32|--f32-projectors|--f32-backbone|--f16-backbone] [--cuda]\n";
+            std::cerr << "Usage: haru_backbone_parity PACKAGE ORACLE [--f32] [--cuda]\n";
             return 2;
         }
         for (int i = 3; i < argc; ++i) {
             const std::string_view mode(argv[i]);
             if (mode == "--cuda" && backend == engine::core::BackendType::Cpu) {
                 backend = engine::core::BackendType::Cuda;
-                continue;
-            }
-            if (precision_set) throw std::invalid_argument("repeated Haru probe precision option");
-            precision_set = true;
-            if (mode == "--f32") {
-                backbone_storage = projection_storage = TensorStorageType::F32;
-            } else if (mode == "--f32-projectors") {
-                projection_storage = TensorStorageType::F32;
-            } else if (mode == "--f32-backbone") {
-                backbone_storage = TensorStorageType::F32;
-            } else if (mode == "--f16-backbone") {
-                backbone_storage = TensorStorageType::F16;
-                projection_storage = TensorStorageType::F32;
+            } else if (mode == "--f32" && !full_precision) {
+                full_precision = true;
             } else {
-                throw std::invalid_argument("unsupported Haru probe precision option");
+                throw std::invalid_argument("unknown or repeated Haru probe option");
             }
         }
         const auto package = haru::load_package(std::filesystem::u8path(argv[1]));
@@ -154,9 +140,10 @@ int main(int argc, char ** argv) {
         const auto oracle = json::parse_file(std::filesystem::u8path(argv[2]));
         if (oracle.as_array().size() != 2) throw std::runtime_error("two Haru oracle sessions expected");
         engine::core::ExecutionContext execution({backend, 0, 8});
-        haru::Backbone backbone(package, execution, backbone_storage);
-        haru::AudioProjection model(*package.weights, haru::AudioStream::Model, package.projections, execution, projection_storage);
-        haru::AudioProjection user(*package.weights, haru::AudioStream::User, package.projections, execution, projection_storage);
+        const auto storage = full_precision ? TensorStorageType::F32 : TensorStorageType::Native;
+        haru::Backbone backbone(package, execution, storage);
+        haru::AudioProjection model(*package.weights, haru::AudioStream::Model, package.projections, execution, storage);
+        haru::AudioProjection user(*package.weights, haru::AudioStream::User, package.projections, execution, storage);
         Case first(oracle.as_array()[0], backbone, width, model, user);
         Case second(oracle.as_array()[1], backbone, width, model, user);
         std::array<Case *, 2> cases{&first, &second};
@@ -193,15 +180,8 @@ int main(int argc, char ** argv) {
             }
         }
 
-        double hidden_limit = 0.08;
-        double logit_limit = 2.0;
-        if (backbone_storage == TensorStorageType::F32 && projection_storage == TensorStorageType::F32) {
-            hidden_limit = 5.0e-5;
-            logit_limit = 0.005;
-        } else if (backbone_storage != TensorStorageType::Native) {
-            hidden_limit = 0.01;
-            logit_limit = 0.2;
-        }
+        const double hidden_limit = full_precision ? 5.0e-5 : 0.08;
+        const double logit_limit = full_precision ? 0.005 : 2.0;
         bool passed = reset_error.max_abs == 0;
         for (const auto * test : cases) {
             auto full_logits = backbone.logits(test->last_hidden);

@@ -102,7 +102,8 @@ int main(int argc, char ** argv) {
                 std::chrono::steady_clock::now() - started).count());
             return 0;
         }
-        if ((argc == 8 || (argc == 9 && (std::string(argv[8]) == "--prepack" || std::string(argv[8]) == "--f32"))) &&
+        if ((argc == 8 || (argc == 9 && (std::string(argv[8]) == "--prepack" || std::string(argv[8]) == "--f32" ||
+                std::string(argv[8]) == "--fused-snake"))) &&
             std::string(argv[1]) == "--stream-decode" && std::string(argv[7]) == "--log") {
             engine::debug::configure_logging({true, std::nullopt});
             const auto started = std::chrono::steady_clock::now();
@@ -132,6 +133,7 @@ int main(int argc, char ** argv) {
             options.graph_arena_bytes = 8 * 1024 * 1024;
             options.weight_context_bytes = 16 * 1024 * 1024;
             options.decoder_prepack_weights = argc == 9 && std::string(argv[8]) == "--prepack";
+            options.fused_snake = argc == 9 && std::string(argv[8]) == "--fused-snake";
             if (argc == 9 && std::string(argv[8]) == "--f32") {
                 options.matmul_weight_storage_type = assets::TensorStorageType::F32;
                 options.conv_weight_storage_type = assets::TensorStorageType::F32;
@@ -239,6 +241,20 @@ int main(int argc, char ** argv) {
             }
             if (overlapped.finish().samples != windowed.samples)
                 throw std::runtime_error("overlapped decode differs from the windowed decode");
+            if (options.fused_snake) {
+                // The fused snake multiplies by 1/alpha where the default graph divides by alpha, so the two
+                // decodes differ by rounding only: close to each other, but not the same samples.
+                auto divided_options = options;
+                divided_options.fused_snake = false;
+                const auto divided_component = engine::codecs::FishDacCodecComponent::load_from_tensor_source(
+                    source, config, {}, execution.backend(), execution.backend_type(), divided_options);
+                engine::codecs::FishDacCodecRuntime divided(divided_component, backend, backend.threads, 512ull * 1024ull * 1024ull);
+                engine::codecs::FishDacCodecRuntime fused(component, backend, backend.threads, 512ull * 1024ull * 1024ull);
+                const auto divided_audio = divided.decode_codes(all);
+                check("divided_snake", divided_audio);
+                if (fused.decode_codes(all).samples == divided_audio.samples)
+                    throw std::runtime_error("fused_snake left the decoder's snakes unchanged");
+            }
             engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started).count());
             return 0;
