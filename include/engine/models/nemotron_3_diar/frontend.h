@@ -19,11 +19,17 @@ struct FeatureBatch {
     std::vector<float> stacked;
 };
 
-audio::NemoMelFrontend make_frontend(const Assets & assets);
+audio::NemoMelFrontend make_frontend(const Assets & assets, bool preemphasis = true);
 
-FeatureBatch compute_features(
-    const std::vector<runtime::AudioBuffer> & audio,
+FeatureBatch offline_feature_layout(
+    const std::vector<const std::vector<float> *> & mono,
+    const Assets & assets);
+
+std::vector<float> compute_feature_block(
+    const std::vector<float> & mono,
     const Assets & assets,
+    int64_t first_frame,
+    int64_t frame_count,
     int64_t threads);
 
 FeatureBatch compute_stream_features(

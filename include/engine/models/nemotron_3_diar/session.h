@@ -60,6 +60,9 @@ private:
         const DecodeConfig & config,
         bool include_open_turns) const;
     std::vector<float> pre_encode(const FeatureBatch & features);
+    std::vector<float> pre_encode_offline(
+        const std::vector<const std::vector<float> *> & mono,
+        const FeatureBatch & layout);
     std::vector<float> encode(
         const std::vector<float> & embeddings,
         int64_t batch,
