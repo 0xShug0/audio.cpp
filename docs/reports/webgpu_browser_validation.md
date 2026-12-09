@@ -2,13 +2,13 @@
 
 ## Test configuration
 
-Measured in Chrome 150 on an NVIDIA RTX 5090 with driver 595.84, using Emscripten 6.0.13, Debug builds with `-O3 -g`, WASM SIMD, `--backend webgpu`, one model thread and logging enabled. Requests run sequentially.
+Measured in Chrome 150 on an NVIDIA RTX 5090 with driver 595.84, using Emscripten 6.0.13, Debug builds with `-O3 -g`, WASM SIMD, `--backend webgpu`, one model thread (eight for MR3) and logging enabled. Requests run sequentially.
 
 **Warmed** rows report the mean of three requests in the same model session after one excluded warmup request. Other rows report a single first request. Timing excludes model loading and WASM initialization. First-request timings include graph/shader setup performed during inference.
 
 RTF is request time divided by generated audio duration for synthesis, or input duration for ASR, alignment, separation, enhancement, restoration and note transcription, using canonical `session.wall_ms`. **RTF below 1 means faster than real time.** Audio seconds and request seconds are per request, including for warmed rows.
 
-Peak VRAM is the observed NVML graphics-memory peak of a dedicated Chrome GPU process, sampled every 20 ms across loading, warmup and inference. It includes the browser baseline and may miss short peaks.
+Peak VRAM is the observed NVML graphics-memory peak of a dedicated Chrome GPU process, sampled every 20 ms across loading, warmup and inference. It includes the browser baseline and may miss short peaks. MR3 reports whole-GPU usage sampled every 100 ms, including browser and desktop memory.
 
 ## Results
 
@@ -54,6 +54,8 @@ Peak VRAM is the observed NVML graphics-memory peak of a dedicated Chrome GPU pr
 | Inworld Voice Isolator | S2S enhancement | F32 | 10.77 s speech; offline, warmed | 10.770 | 1.738 | 0.1614 | 905.4 | 64 |
 | Inworld Voice Isolator Realtime | S2S enhancement | F32 | 10.77 s speech; streaming | 10.770 | 4.820 | 0.4475 | 835.5 | 64 |
 | MOSS-SoundEffect v2 | Sound effects | Q8_0 | Dog barks, 10 steps; warmed | 10.000 | 16.289 | 1.6289 | 5160.5 | 64 |
+| Magenta RealTime 3 | GEN | Q8_0 | Text prompt; offline | 20.000 | 29.826 | 1.4913 | 4080 | 64 |
+| Magenta RealTime 3 | GEN | F16 | 20 s music + audio style; streaming | 19.960 | 36.653 | 1.8363 | 5884 | 64 |
 | YuE2 | GEN | Q4_0 + F16 VAE | Instrumental; 1,500-token cap | 59.999 | 37.021 | 0.6170 | 3014.4 | 64 |
 | SoulX-Singer SVC | Singing voice conversion | Q8_0 | 8.29 s vocal + reference; warmed | 8.294 | 6.037 | 0.7279 | 2086.7 | 64 |
 | SoulX-Singer SVS | Singing synthesis | Q8_0 | English score + reference; warmed | 6.900 | 5.231 | 0.7581 | 1396.9 | 64 |

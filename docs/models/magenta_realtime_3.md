@@ -119,6 +119,16 @@ active is an error. Finish can be called once; reset permits explicit cancellati
 Runtime logging includes `session.ttfa_ms`, `audio.duration_sec` and
 `session.wall_ms`.
 
+## Browser WebGPU
+
+Use the [WASM64 browser build](../build/webgpu.md#wasm64-for-larger-models)
+with `magenta_realtime_3` selected in `AUDIOCPP_MODELS`. Both F16 and Q8_0
+packages exceed 2 GiB and use the browser example's read-only WORKERFS mount.
+Select the GGUF in the example and use `--model /model.gguf --backend webgpu`.
+For accompaniment, select an input WAV and pass `--audio /input.wav`; add
+`--mode streaming` for chunk-based processing. For text-guided generation,
+omit `--audio` and pass `--text` and `--request-option duration_sec=20`.
+
 ## Timing and upstream references
 
 The official waveform path in
