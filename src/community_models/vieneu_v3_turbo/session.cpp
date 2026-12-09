@@ -452,6 +452,9 @@ VieNeuTTSSession::VieNeuTTSSession(
         speech_decoder_weight_storage_type_ = engine::assets::parse_tensor_storage_type(it->second);
         validate_matmul_weight_storage(speech_decoder_weight_storage_type_, "vieneu_v3_turbo.speech_decoder_weight_type");
     }
+    if (const auto it = options.options.find("vieneu_v3_turbo.code_predictor_backend"); it != options.options.end()) {
+        code_predictor_backend_ = parse_code_predictor_backend(it->second);
+    }
     for (const auto & [key, _] : options.options) {
         if (key.rfind("vieneu_v3_turbo.", 0) == 0 &&
             key != "vieneu_v3_turbo.g2p_dict" &&
@@ -469,6 +472,7 @@ VieNeuTTSSession::VieNeuTTSSession(
             key != "vieneu_v3_turbo.talker_weight_type" &&
             key != "vieneu_v3_turbo.speech_encoder_weight_type" &&
             key != "vieneu_v3_turbo.speech_decoder_weight_type" &&
+            key != "vieneu_v3_turbo.code_predictor_backend" &&
             key != "vieneu_v3_turbo.voice_prompt_cache_slots" &&
             key != "vieneu_v3_turbo.mem_saver") {
             throw std::runtime_error("unknown VieNeu-TTS TTS session option: " + key);
@@ -482,7 +486,8 @@ VieNeuTTSSession::VieNeuTTSSession(
         talker_graph_arena_bytes_,
         talker_constant_context_bytes_,
         code_predictor_constant_context_bytes_,
-        talker_weight_storage_type_);
+        talker_weight_storage_type_,
+        code_predictor_backend_);
     // Two different ceilings: `max_new_tokens` is what a request gets by default
     // (300 frames, the Python engine's `max_new_frames`), while the session can
     // serve anything the backbone has positions for — the KV cache grows on
