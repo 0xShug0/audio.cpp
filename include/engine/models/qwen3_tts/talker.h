@@ -32,6 +32,7 @@ struct Qwen3TalkerPrefill {
     std::string language = "Auto";
     bool icl_mode = false;
     bool x_vector_only_mode = false;
+    Qwen3TextConditioningMode text_conditioning_mode = Qwen3TextConditioningMode::Prefill;
 };
 
 struct Qwen3TalkerCodes {

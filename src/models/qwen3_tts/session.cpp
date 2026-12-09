@@ -958,6 +958,20 @@ Qwen3TTSRequest Qwen3TTSSession::make_request(const runtime::TaskRequest & reque
         }
         out.custom_voice = std::move(custom_voice);
     }
+    if (const auto value = runtime::find_option(request.options, {"text_conditioning_mode"})) {
+        if (*value == "prefill") {
+            out.text_conditioning_mode = Qwen3TextConditioningMode::Prefill;
+        } else if (*value == "incremental") {
+            out.text_conditioning_mode = Qwen3TextConditioningMode::Incremental;
+        } else {
+            throw std::runtime_error("text_conditioning_mode must be prefill or incremental");
+        }
+        // The ICL prompt always interleaves text with the reference codes, and the VoiceDesign and
+        // CustomVoice prompts always prefill the text.
+        if (!out.voice_clone.has_value() || out.voice_clone->mode != Qwen3VoiceCloneMode::SpeakerEmbeddingOnly) {
+            throw std::runtime_error("text_conditioning_mode applies only to Base voice cloning with x_vector_only_mode=true");
+        }
+    }
     return out;
 }
 

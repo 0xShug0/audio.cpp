@@ -74,6 +74,7 @@ Qwen3TalkerPrefill Qwen3TTSVoiceClonePromptBuilder::build_prefill(
     prefill.language = request.language;
     prefill.icl_mode = prompt.icl_mode;
     prefill.x_vector_only_mode = !prompt.icl_mode;
+    prefill.text_conditioning_mode = request.text_conditioning_mode;
     return prefill;
 }
 
