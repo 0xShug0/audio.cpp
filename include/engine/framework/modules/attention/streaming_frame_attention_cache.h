@@ -50,6 +50,7 @@ public:
     void commit_outputs(ggml_backend_t backend);
     void set_outputs() const;
     void build_forward_expand(ggml_cgraph * graph) const;
+    void build_commit_forward_expand(ggml_context * ctx, ggml_cgraph * graph) const;
 
     size_t layer_count() const noexcept;
 
