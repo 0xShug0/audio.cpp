@@ -1,6 +1,7 @@
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/assets/gguf_metadata.h"
+#include "engine/framework/assets/gguf_metadata_cache.h"
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/io/filesystem.h"
@@ -11,6 +12,7 @@
 #include "gguf.h"
 #include "test_assert.h"
 
+#include <chrono>
 #include <cstring>
 #include <algorithm>
 #include <atomic>
@@ -665,6 +667,67 @@ void test_malformed_embedded_sidecars_are_rejected_by_the_name_reader() {
     std::filesystem::remove_all(root);
 }
 
+void test_scoped_gguf_metadata_cache() {
+    const auto root = std::filesystem::temp_directory_path() / "audiocpp_gguf_metadata_cache_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const auto safetensors = root / "model.safetensors";
+    engine::io::write_safetensors_file(safetensors, {
+                                                        {"weight", "F32", {1}, bytes_for(std::vector<float>{1.0F})},
+                                                    });
+    {
+        std::ofstream output(root / "config.json", std::ios::binary);
+        output << "{}";
+    }
+    const auto write_package = [&](const std::filesystem::path & path, const std::string & family) {
+        const std::string spec_json = R"({"family":")" + family + R"(","sources":[]})";
+        engine::assets::convert_tensor_sources_to_gguf({{safetensors, ""}}, path,
+                                                       engine::assets::TensorStorageType::F16, false, true, root,
+                                                       {{root / "config.json", "config.json"}},
+                                                       engine::assets::GgufEmbeddedModelSpec{family, spec_json});
+    };
+    const auto gguf = root / "model.gguf";
+    const auto package_a = root / "a.gguf";
+    const auto package_b = root / "b.gguf";
+    write_package(package_a, "cache_a");
+    write_package(package_b, "cache_b");
+    engine::test::require_eq(std::filesystem::file_size(package_a), std::filesystem::file_size(package_b),
+                             "fixture packages differ in size");
+    const auto swap_in = [&](const std::filesystem::path & package, std::filesystem::file_time_type modified) {
+        std::filesystem::copy_file(package, gguf, std::filesystem::copy_options::overwrite_existing);
+        std::filesystem::last_write_time(gguf, modified);
+    };
+    const auto family = [&] {
+        const auto spec = engine::assets::read_gguf_embedded_model_spec(gguf);
+        engine::test::require(spec.has_value(), "fixture lost its embedded model spec");
+        return spec->family;
+    };
+
+    std::filesystem::copy_file(package_a, gguf);
+    const auto modified = std::filesystem::last_write_time(gguf);
+    {
+        engine::assets::ScopedGgufMetadataCache outer;
+        {
+            engine::assets::ScopedGgufMetadataCache inner;
+            engine::test::require_eq(family(), std::string("cache_a"), "first read in scope");
+            engine::test::require_eq(engine::assets::gguf_embedded_sidecar_names(gguf).size(), size_t{1},
+                                     "first sidecar read in scope");
+        }
+        swap_in(package_b, modified);
+        engine::test::require_eq(family(), std::string("cache_a"),
+                                 "an inner scope ending dropped the cache the outer scope still holds");
+        engine::test::require(engine::assets::gguf_has_embedded_sidecars(gguf), "cached sidecar presence");
+
+        swap_in(package_b, modified + std::chrono::seconds(10));
+        engine::test::require_eq(family(), std::string("cache_b"),
+                                 "a file with a new modification time was served from the cache");
+    }
+    swap_in(package_a, modified + std::chrono::seconds(10));
+    engine::test::require_eq(family(), std::string("cache_a"), "a read after the scope ended was served from the cache");
+
+    std::filesystem::remove_all(root);
+}
+
 void test_weight_adapter_conversion() {
     using namespace engine;
     const auto root = std::filesystem::temp_directory_path() / "audiocpp_gguf_adapter_test";
@@ -878,6 +941,7 @@ int main() {
         test_release_named_gguf_directory_selects_the_gguf_source();
         test_package_spec_errors_name_selected_spec();
         test_malformed_embedded_sidecars_are_rejected_by_the_name_reader();
+        test_scoped_gguf_metadata_cache();
         test_weight_adapter_conversion();
         test_deferred_packed_weights();
         test_weight_norm_folded_source_uses_direct_backend_upload();

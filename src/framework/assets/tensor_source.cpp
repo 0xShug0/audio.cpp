@@ -1,4 +1,5 @@
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/assets/gguf_metadata_cache.h"
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/assets/torch_bin.h"
 #include "engine/framework/core/backend.h"
@@ -1862,21 +1863,71 @@ std::vector<std::pair<std::string, std::string>> read_gguf_embedded_sidecars(
     return result;
 }
 
-}  // namespace
+struct GgufMetadataCacheEntry {
+    std::uintmax_t size = 0;
+    std::filesystem::file_time_type modified{};
+    std::optional<std::optional<GgufEmbeddedModelSpec>> model_spec;
+    std::optional<std::vector<std::string>> sidecar_names;
+    std::optional<std::filesystem::path> materialized_root;
+};
 
-bool gguf_has_embedded_sidecars(const std::filesystem::path & path) {
-    return !read_gguf_embedded_sidecars(path, false).empty();
+struct GgufMetadataCache {
+    int depth = 0;
+    std::unordered_map<std::string, GgufMetadataCacheEntry> entries;
+};
+
+thread_local GgufMetadataCache gguf_metadata_cache;
+
+GgufMetadataCacheEntry * gguf_metadata_cache_entry(const std::filesystem::path & path) {
+    if (gguf_metadata_cache.depth == 0) return nullptr;
+    std::error_code error;
+    const auto canonical = std::filesystem::weakly_canonical(path, error);
+    if (error) return nullptr;
+    const auto size = std::filesystem::file_size(canonical, error);
+    if (error) return nullptr;
+    const auto modified = std::filesystem::last_write_time(canonical, error);
+    if (error) return nullptr;
+    auto & entry = gguf_metadata_cache.entries[canonical.string()];
+    if (entry.size != size || entry.modified != modified) {
+        entry = GgufMetadataCacheEntry{};
+        entry.size = size;
+        entry.modified = modified;
+    }
+    return &entry;
 }
 
-std::vector<std::string> gguf_embedded_sidecar_names(const std::filesystem::path & path) {
+std::vector<std::string> read_gguf_embedded_sidecar_names(const std::filesystem::path & path) {
+    auto * cached = gguf_metadata_cache_entry(path);
+    if (cached != nullptr && cached->sidecar_names.has_value()) return *cached->sidecar_names;
     const auto sidecars = read_gguf_embedded_sidecars(path, false);
     std::vector<std::string> names;
     names.reserve(sidecars.size());
     for (const auto & sidecar : sidecars) names.push_back(sidecar.first);
+    if (cached != nullptr) cached->sidecar_names = names;
     return names;
 }
 
-std::optional<GgufEmbeddedModelSpec> read_gguf_embedded_model_spec(const std::filesystem::path & path) {
+}  // namespace
+
+ScopedGgufMetadataCache::ScopedGgufMetadataCache() {
+    ++gguf_metadata_cache.depth;
+}
+
+ScopedGgufMetadataCache::~ScopedGgufMetadataCache() {
+    if (--gguf_metadata_cache.depth == 0) gguf_metadata_cache.entries.clear();
+}
+
+bool gguf_has_embedded_sidecars(const std::filesystem::path & path) {
+    return !read_gguf_embedded_sidecar_names(path).empty();
+}
+
+std::vector<std::string> gguf_embedded_sidecar_names(const std::filesystem::path & path) {
+    return read_gguf_embedded_sidecar_names(path);
+}
+
+namespace {
+
+std::optional<GgufEmbeddedModelSpec> read_gguf_embedded_model_spec_from_file(const std::filesystem::path & path) {
     ggml_context * tensor_context = nullptr;
     gguf_context * gguf = gguf_init_from_file(path.string().c_str(), gguf_init_params{true, &tensor_context});
     if (gguf == nullptr) {
@@ -1921,7 +1972,19 @@ std::optional<GgufEmbeddedModelSpec> read_gguf_embedded_model_spec(const std::fi
     return result;
 }
 
+}  // namespace
+
+std::optional<GgufEmbeddedModelSpec> read_gguf_embedded_model_spec(const std::filesystem::path & path) {
+    auto * cached = gguf_metadata_cache_entry(path);
+    if (cached != nullptr && cached->model_spec.has_value()) return *cached->model_spec;
+    auto spec = read_gguf_embedded_model_spec_from_file(path);
+    if (cached != nullptr) cached->model_spec = spec;
+    return spec;
+}
+
 std::filesystem::path materialize_gguf_sidecars(const std::filesystem::path & path) {
+    auto * cached = gguf_metadata_cache_entry(path);
+    if (cached != nullptr && cached->materialized_root.has_value()) return *cached->materialized_root;
     const auto canonical = std::filesystem::weakly_canonical(path);
     const auto sidecars = read_gguf_embedded_sidecars(canonical, true);
     if (sidecars.empty()) {
@@ -1947,6 +2010,7 @@ std::filesystem::path materialize_gguf_sidecars(const std::filesystem::path & pa
         if (!output)
             throw std::runtime_error("failed to write GGUF sidecar: " + output_path.string());
     }
+    if (cached != nullptr) cached->materialized_root = root;
     return root;
 }
 

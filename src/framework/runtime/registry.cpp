@@ -1,5 +1,6 @@
 #include "engine/framework/runtime/registry.h"
 
+#include "engine/framework/assets/gguf_metadata_cache.h"
 #include "engine/framework/core/load_progress.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/audio/utilities/utility_api.h"
@@ -137,6 +138,7 @@ std::vector<LoaderAdvertisement> ModelRegistry::advertise_loaders() const {
 }
 
 ModelInspection ModelRegistry::inspect(const ModelLoadRequest & request) const {
+    engine::assets::ScopedGgufMetadataCache gguf_metadata_cache;
     engine::model_spec::ScopedSpecOverride spec_override(request.model_spec_override, request.model_path);
     validate_request(request);
     const auto * loader = find_loader(request);
@@ -153,6 +155,7 @@ ModelInspection ModelRegistry::inspect(const std::filesystem::path & model_path)
 }
 
 std::unique_ptr<ILoadedVoiceModel> ModelRegistry::load(const ModelLoadRequest & request) const {
+    engine::assets::ScopedGgufMetadataCache gguf_metadata_cache;
     engine::model_spec::ScopedSpecOverride spec_override(request.model_spec_override, request.model_path);
     validate_request(request);
     const auto * loader = find_loader(request);
@@ -357,6 +360,7 @@ bool claims_exact_file(const IVoiceModelLoader & loader, const ModelLoadRequest 
 }  // namespace
 
 std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request) {
+    engine::assets::ScopedGgufMetadataCache gguf_metadata_cache;
     engine::model_spec::ScopedSpecOverride spec_override(request.model_spec_override, request.model_path);
     // Internal load for a host session (e.g. ASR chunking): call the loader directly so the
     // host's load trace and progress bracket are left alone. Only VAD loaders are considered,
