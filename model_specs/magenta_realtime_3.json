@@ -1,0 +1,211 @@
+{
+  "schema_version": 1,
+  "family": "magenta_realtime_3",
+  "display_name": "Magenta RealTime 3",
+  "description": "Streaming audio-to-audio musical accompaniment with text or audio style, target roles, and masked-input generation.",
+  "category": "audio_generation",
+  "status": "supported",
+  "tasks": [
+    "music"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "auto"
+  ],
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "capabilities": {
+    "music": [
+      "instrumental",
+      "style_control"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "duration_sec",
+        "type": "float",
+        "description": "Duration in seconds for masked-input generation only; cannot accompany audio_input.",
+        "min": 0.04,
+        "default": 10,
+        "required": false
+      },
+      {
+        "name": "temperature",
+        "type": "float",
+        "description": "Sampling temperature; zero selects greedy decoding.",
+        "min": 0,
+        "default": 1,
+        "required": false
+      },
+      {
+        "name": "top_k",
+        "type": "int",
+        "description": "Sampling candidate limit; zero keeps all 1024 valid codes.",
+        "min": 0,
+        "max": 1024,
+        "default": 30,
+        "required": false
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Generation seed.",
+        "min": 0,
+        "max": 4294967295,
+        "default": 0,
+        "required": false
+      },
+      {
+        "name": "guidance_scale",
+        "type": "float",
+        "description": "MusicCoCa style guidance, discretized in steps of 0.2.",
+        "min": -1,
+        "max": 4,
+        "default": 1.4,
+        "required": false
+      },
+      {
+        "name": "use_mapper",
+        "type": "bool",
+        "description": "Map text style embeddings into the audio embedding space.",
+        "default": true,
+        "required": false
+      },
+      {
+        "name": "audio_guidance_scale",
+        "type": "float",
+        "description": "Input audio guidance, discretized in steps of 0.1.",
+        "min": 0,
+        "max": 2,
+        "default": 0.6,
+        "required": false
+      },
+      {
+        "name": "role_guidance_scale",
+        "type": "float",
+        "description": "Target role guidance, discretized in steps of 0.2.",
+        "min": -1,
+        "max": 4,
+        "default": 3.6,
+        "required": false
+      },
+      {
+        "name": "target_role",
+        "type": "enum",
+        "values": [
+          "masked",
+          "bass",
+          "drums",
+          "other",
+          "bass+drums",
+          "bass+other",
+          "drums+other",
+          "bass+drums+other"
+        ],
+        "default": "masked",
+        "description": "Accompaniment instrument role; masked leaves the role unspecified.",
+        "required": false
+      },
+      {
+        "name": "style_rvq_levels",
+        "type": "int",
+        "min": 0,
+        "max": 12,
+        "default": 6,
+        "description": "Number of MusicCoCa style RVQ levels retained; later levels are masked.",
+        "required": false
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Transformer weight storage type.",
+        "default": "native",
+        "required": false,
+        "values": [
+          "native",
+          "f32",
+          "f16",
+          "bf16",
+          "q8_0",
+          "q4_k"
+        ]
+      }
+    ],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/Magenta-RealTime-3-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "magenta_realtime_3_base_f16",
+      "display_name": "Magenta RealTime 3 Base F16",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Magenta-RealTime-3-GGUF",
+      "files": [
+        "magenta-rt3-base-f16.gguf"
+      ],
+      "default": true
+    },
+    {
+      "id": "magenta_realtime_3_base_q8_0",
+      "display_name": "Magenta RealTime 3 Base Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Magenta-RealTime-3-GGUF",
+      "files": [
+        "magenta-rt3-base-q8_0.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "magenta_realtime_3_base_f16",
+    "tags": [
+      "Music",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/magenta_realtime_3.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "musiccoca_config": "model:musiccoca.json",
+        "musiccoca_tokenizer": "model:spm.model"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "generator"
+        },
+        "musiccoca": {
+          "source": "weights:",
+          "prefix": "musiccoca"
+        }
+      }
+    }
+  ]
+}

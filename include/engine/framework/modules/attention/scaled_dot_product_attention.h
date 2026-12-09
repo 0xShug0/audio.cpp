@@ -50,6 +50,16 @@ public:
         // of the default 1/sqrt(head_dim) scale, preserving tensor arithmetic.
         const std::optional<core::TensorValue> & score_scale = std::nullopt) const;
 
+    core::TensorValue build(
+        core::ModuleBuildContext & ctx,
+        const core::TensorValue & q_heads,
+        const core::TensorValue & k_heads,
+        const core::TensorValue & v_heads,
+        const std::optional<core::TensorValue> & attention_mask,
+        const std::optional<core::TensorValue> & score_scale,
+        // One learned softmax denominator term per head, without a value row.
+        const std::optional<core::TensorValue> & sinks) const;
+
     static const core::ModuleSchema & static_schema() noexcept;
 
 private:

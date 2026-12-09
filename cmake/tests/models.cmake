@@ -848,16 +848,26 @@ if (m5_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(m5_tts_components PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
-# magenta_realtime_2
-if (magenta_realtime_2 IN_LIST AUDIOCPP_LINKED_MODELS)
+# magenta_realtime_3
+if (magenta_realtime_3 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_executable(magenta_realtime_3_lifecycle tests/magenta_realtime_3/lifecycle.cpp)
+    target_link_libraries(magenta_realtime_3_lifecycle PRIVATE engine_runtime ggml)
+endif()
+
+# magenta_realtime_2 / magenta_realtime_3 shared codec and session checks
+if (magenta_realtime_2 IN_LIST AUDIOCPP_LINKED_MODELS OR magenta_realtime_3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(magenta_codec_parity tests/magenta_realtime_2/codec_parity.cpp)
     target_link_libraries(magenta_codec_parity PRIVATE engine_runtime ggml)
+    add_executable(magenta_validation tests/magenta_realtime_2/validation.cpp)
+    target_link_libraries(magenta_validation PRIVATE engine_runtime ggml)
+endif()
+
+# magenta_realtime_2
+if (magenta_realtime_2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(magenta_greedy_parity tests/magenta_realtime_2/greedy_parity.cpp)
     target_link_libraries(magenta_greedy_parity PRIVATE engine_runtime ggml)
     add_executable(magenta_musiccoca_parity tests/magenta_realtime_2/musiccoca_parity.cpp)
     target_link_libraries(magenta_musiccoca_parity PRIVATE engine_runtime ggml)
-    add_executable(magenta_validation tests/magenta_realtime_2/validation.cpp)
-    target_link_libraries(magenta_validation PRIVATE engine_runtime ggml)
 endif()
 
 # mimi_latent_decoder_lifecycle
