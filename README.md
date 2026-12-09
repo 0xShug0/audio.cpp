@@ -1005,6 +1005,7 @@ Have a project using audio.cpp? Submit a PR or let me know, and I’ll be happy 
 - [LocalText2Voice](https://github.com/estebanstifli/LocalText2Voice) is a free, open-source desktop app for long-form audiobooks, podcasts and narrated videos. Features include multi-voice scripts, voice cloning and design, emotion controls, segment editing and regeneration, optional Whisper verification, M4B/MP3 export, subtitles, music mixing, a Video Storyboard beta and MCP automation.
 - [Woogles-TV](https://github.com/jgbrwn/woogles-tv) is an open-source (AGPL) crossword board game for the living room: the board shows on a TV (Android TV, Chromecast or any browser) while each player's tiles stay private on their phone. It runs audio.cpp's server with Pocket TTS in Docker as an optional announcer voice, streaming moves, scores and word definitions to the TV with a choice of 15 voices.
 - [TTS Audio Suite](https://github.com/diodiogod/TTS-Audio-Suite) brings audio.cpp models to ComfyUI for text-to-speech, SRT-to-speech, transcription, and voice conversion.
+- [Knovum](https://github.com/madebyzan/knovum) is a local-first desktop knowledge base for macOS and Windows (MIT) that links audio.cpp through a vendored C ABI for Qwen3-ASR transcription, forced alignment, voice cloning and stem separation, so a cited answer can jump back to the exact second of a recording.
 
 For supported precisions, memory-saving options and performance presets, see each model’s usage guide and the [GGUF guide](docs/gguf.md).
 
