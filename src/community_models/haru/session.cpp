@@ -27,22 +27,27 @@ struct LoadedAssets {
     PackageAssets package;
 };
 
-void validate_expert_placement(const runtime::SessionOptions & options, size_t layers) {
+std::vector<size_t> resolve_cpu_expert_layers(const runtime::SessionOptions & options, const BackboneConfig & backbone) {
     const moe::EngineConfig defaults;
-    const auto config = runtime::resolve_moe_options(options.options, family_name, defaults, layers);
+    auto config = runtime::resolve_moe_options(options.options, family_name, defaults,
+        static_cast<size_t>(backbone.decoder.layers));
     const auto & placement = config.policies.placement;
     const auto & eviction = config.policies.eviction;
     const bool zero_cpu_share = options.options.count("moe_cpu_share") &&
         runtime::parse_finite_float_option(options.options, {"moe_cpu_share"}).value() == 0.0F;
     const bool default_placement = placement.name == defaults.policies.placement.name && placement.parameters.empty();
-    if (config.residency != defaults.residency || !config.cpu_layers.empty() ||
+    if (config.residency != defaults.residency ||
         config.map_cpu_experts || config.pin_host_weights ||
         config.cache_slots != defaults.cache_slots || config.read_threads != defaults.read_threads ||
         (!default_placement && !zero_cpu_share) ||
         eviction.name != defaults.policies.eviction.name || !eviction.parameters.empty()) {
         throw runtime::InvalidRequestError(
-            "Haru keeps its experts on one backend; CPU expert offload, disk staging and custom MoE policies are unsupported");
+            "Haru supports resident expert layers; disk staging and custom MoE policies are unsupported");
     }
+    if (!backbone.iq_moe && !config.cpu_layers.empty()) {
+        throw runtime::InvalidRequestError("Haru CPU expert placement requires an IQ 122B package");
+    }
+    return std::move(config.cpu_layers);
 }
 
 ConversationOptions generation_options(const runtime::TaskRequest & request) {
@@ -114,7 +119,7 @@ public:
             throw runtime::InvalidRequestError("Haru requires a speech-to-speech task");
         }
         runtime::validate_spec_backed_session_options(options, *contract_, family_name, "Haru");
-        validate_expert_placement(options, static_cast<size_t>(assets_->package.backbone->decoder.layers));
+        cpu_expert_layers_ = resolve_cpu_expert_layers(options, *assets_->package.backbone);
         using assets::TensorStorageType;
         const auto storage = assets_->package.backbone->iq_moe ? TensorStorageType::Native : TensorStorageType::F32;
         storage_ = runtime::parse_tensor_storage_option(options.options, "haru.weight_type", storage,
@@ -128,7 +133,7 @@ public:
     void prepare(const runtime::SessionPreparationRequest &) override {
         if (!model_) {
             model_ = std::make_unique<ConversationRuntime>(assets_->package, execution_context(), storage_,
-                assets::TensorStorageType::F32);
+                assets::TensorStorageType::F32, cpu_expert_layers_);
         }
         mark_prepared();
     }
@@ -251,6 +256,7 @@ private:
     std::shared_ptr<const LoadedAssets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     assets::TensorStorageType storage_;
+    std::vector<size_t> cpu_expert_layers_;
     std::unique_ptr<ConversationRuntime> model_;
     std::unique_ptr<Conversation> conversation_;
     runtime::StreamEventCallback sink_;

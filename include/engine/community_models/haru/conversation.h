@@ -30,7 +30,8 @@ struct Frame {
 class ConversationRuntime {
 public:
     ConversationRuntime(const PackageAssets & package, core::ExecutionContext & execution,
-        assets::TensorStorageType backbone_storage, assets::TensorStorageType audio_storage);
+        assets::TensorStorageType backbone_storage, assets::TensorStorageType audio_storage,
+        std::vector<size_t> cpu_expert_layers = {});
 
 private:
     friend class Conversation;

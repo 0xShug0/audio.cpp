@@ -8,6 +8,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 
 namespace engine::community_models::haru {
 namespace {
@@ -67,9 +68,11 @@ void prepare_reference(std::vector<float> & pcm) {
 }  // namespace
 
 ConversationRuntime::ConversationRuntime(const PackageAssets & package, core::ExecutionContext & execution,
-    assets::TensorStorageType backbone_storage, assets::TensorStorageType audio_storage)
+    assets::TensorStorageType backbone_storage, assets::TensorStorageType audio_storage,
+    std::vector<size_t> cpu_expert_layers)
     : backbone_config_(require_backbone(package)), codec_config_(package.codec), projection_config_(package.projections),
-      head_config_(package.head), backbone_(package, execution, backbone_storage), codec_(package, execution, audio_storage),
+      head_config_(package.head), backbone_(package, execution, backbone_storage, std::move(cpu_expert_layers)),
+      codec_(package, execution, audio_storage),
       model_projection_(*package.weights, AudioStream::Model, package.projections, execution, audio_storage),
       user_projection_(*package.weights, AudioStream::User, package.projections, execution, audio_storage),
       head_(*package.weights, package.head, execution, audio_storage), tokenizer_(load_tokenizer(package)) {}

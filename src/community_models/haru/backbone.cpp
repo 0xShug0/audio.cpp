@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <numeric>
 #include <stdexcept>
+#include <utility>
 
 namespace engine::community_models::haru {
 namespace {
@@ -21,9 +22,13 @@ const BackboneConfig & require_backbone_config(const PackageAssets & package, as
 }
 
 modules::Qwen35DecoderConfig decoder_config(const PackageAssets & package, const BackboneConfig & config,
-    core::ExecutionContext & execution) {
+    core::ExecutionContext & execution, std::vector<size_t> cpu_expert_layers) {
     auto decoder = config.decoder;
-    if (config.iq_moe) bind_iq_experts(package, *config.iq_moe, decoder, execution);
+    if (config.iq_moe) {
+        bind_iq_experts(package, *config.iq_moe, decoder, execution, std::move(cpu_expert_layers));
+    } else if (!cpu_expert_layers.empty()) {
+        throw std::invalid_argument("Haru CPU expert placement requires an IQ 122B package");
+    }
     return decoder;
 }
 
@@ -32,12 +37,13 @@ constexpr size_t mib = 1024 * 1024;
 }  // namespace
 
 Backbone::Backbone(const PackageAssets & package, core::ExecutionContext & execution,
-    assets::TensorStorageType storage)
+    assets::TensorStorageType storage, std::vector<size_t> cpu_expert_layers)
     : config_(require_backbone_config(package, storage)),
       silence_rows_(config_.iq_moe ? iq_silence_rows(package, config_) :
           package.weights->require_f32("output_silent", {2, config_.decoder.hidden_size})),
       runtime_(config_.iq_moe ? iq_attention_source(package.weights, config_.decoder) : package.weights,
-          decoder_config(package, config_, execution), execution, 512 * mib, 128 * mib, storage) {}
+          decoder_config(package, config_, execution, std::move(cpu_expert_layers)), execution,
+          512 * mib, 128 * mib, storage) {}
 
 std::vector<float> Backbone::token_embeddings(const std::vector<int32_t> & tokens) {
     if (std::any_of(tokens.begin(), tokens.end(), [this](int32_t token) {

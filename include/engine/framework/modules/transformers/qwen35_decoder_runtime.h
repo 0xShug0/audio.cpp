@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+namespace engine::moe { class MoePreparedGraph; }
+
 namespace engine::modules {
 
 struct Qwen35DecoderConfig {
@@ -46,6 +48,8 @@ struct Qwen35DecoderConfig {
     // Optional layer-specific feed-forward graph, e.g. resident routed experts.
     // The input has already passed the decoder's post-attention norm.
     std::function<core::TensorValue(core::ModuleBuildContext &, size_t, const core::TensorValue &)> feed_forward_override;
+    // Selects a prepared decoder graph for callers with cross-backend experts.
+    std::function<core::TensorValue(moe::MoePreparedGraph &, size_t, const core::TensorValue &)> scheduled_feed_forward;
 };
 
 struct Qwen35DecoderForwardResult {

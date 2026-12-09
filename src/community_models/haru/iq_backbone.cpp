@@ -2,6 +2,7 @@
 
 #include "engine/community_models/haru/assets.h"
 #include "engine/framework/moe_engine/moe_engine.h"
+#include "engine/framework/moe_engine/moe_prepared_graph.h"
 #include "engine/framework/modules/feed_forward_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
@@ -13,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <utility>
 
 namespace engine::community_models::haru {
 namespace {
@@ -145,10 +147,10 @@ private:
 class IqExperts {
 public:
     IqExperts(std::shared_ptr<const assets::TensorSource> source, const IqMoeConfig & config,
-        int64_t hidden, int64_t layers, core::ExecutionContext & execution)
+        int64_t hidden, int64_t layers, core::ExecutionContext & execution, moe::EngineConfig placement)
         : source_(std::move(source)),
           weights_(execution.backend(), execution.backend_type(), "haru.iq.experts", 16ull * 1024ull * 1024ull),
-          experts_(execution, weights_, *source_, {}),
+          experts_(execution, weights_, *source_, std::move(placement)),
           shared_({hidden, config.shared_width, false, modules::GatedFeedForwardActivation::Silu}) {
         namespace binding = modules::binding;
         using assets::TensorStorageType;
@@ -189,12 +191,13 @@ public:
         experts_.finalize_weights();
     }
 
-    core::TensorValue build(core::ModuleBuildContext & ctx, size_t index, const core::TensorValue & input) const {
+    core::TensorValue build(core::ModuleBuildContext & ctx, size_t index, const core::TensorValue & input,
+        moe::MoePreparedGraph * graph) {
         const auto & layer = layers_.at(index);
         const auto hidden = input.shape.dims[2];
         const auto steps = input.shape.dims[1];
         auto * flat = ggml_reshape_2d(ctx.ggml, ggml_cont(ctx.ggml, input.tensor), hidden, steps);
-        auto * routed = experts_.build_resident(ctx, layer.id, flat);
+        auto * routed = graph ? experts_.build(*graph, layer.id, flat) : experts_.build_resident(ctx, layer.id, flat);
         auto * weight = ggml_reshape_2d(ctx.ggml, layer.gate.tensor, hidden, 1);
         auto * logits = ggml_mul_mat(ctx.ggml, weight, flat);
         ggml_mul_mat_set_prec(logits, GGML_PREC_F32);
@@ -225,12 +228,24 @@ std::shared_ptr<const assets::TensorSource> iq_attention_source(
     return std::make_shared<IqAttentionSource>(std::move(package), config);
 }
 
-void bind_iq_experts(const PackageAssets & package, const IqMoeConfig & moe,
-    modules::Qwen35DecoderConfig & config, core::ExecutionContext & execution) {
-    auto experts = std::make_shared<IqExperts>(package.weights, moe, config.hidden_size, config.layers, execution);
-    config.feed_forward_override = [experts](core::ModuleBuildContext & ctx, size_t layer, const core::TensorValue & input) {
-        return experts->build(ctx, layer, input);
-    };
+void bind_iq_experts(const PackageAssets & package, const IqMoeConfig & iq,
+    modules::Qwen35DecoderConfig & config, core::ExecutionContext & execution, std::vector<size_t> cpu_expert_layers) {
+    moe::EngineConfig placement;
+    placement.cpu_layers = std::move(cpu_expert_layers);
+    const bool use_scheduler = !placement.cpu_layers.empty();
+    auto experts = std::make_shared<IqExperts>(package.weights, iq, config.hidden_size, config.layers, execution,
+        std::move(placement));
+    if (use_scheduler) {
+        config.scheduled_feed_forward = [experts](moe::MoePreparedGraph & graph, size_t layer,
+            const core::TensorValue & input) {
+            return experts->build(graph.build_context(), layer, input, &graph);
+        };
+    } else {
+        config.feed_forward_override = [experts](core::ModuleBuildContext & ctx, size_t layer,
+            const core::TensorValue & input) {
+            return experts->build(ctx, layer, input, nullptr);
+        };
+    }
 }
 
 std::vector<float> iq_silence_rows(const PackageAssets & package, const BackboneConfig & config) {

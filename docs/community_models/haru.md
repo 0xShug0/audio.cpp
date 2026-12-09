@@ -13,14 +13,16 @@ converter for both quantization and model-spec v1 packaging.
 | Checkpoint | Converter profile | Runtime weights |
 |---|---|---|
 | [Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) | `q8_0` | FP32 by default |
-| [Haru-122B-A10B-Preview IQ](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) | `qat-iq` | Native IQ2_S/IQ4_XS expert banks on a single backend |
+| [Haru-122B-A10B-Preview IQ](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) | `qat-iq` | Native IQ2_S/IQ4_XS expert banks |
 
 The 122B IQ package retains the authors' expert quantization. The runtime
 loads one resident set of weights per prepared model instance. Budget
 additional device memory for the codec, graphs and per-conversation caches.
-Haru does not support splitting expert layers between CPU and GPU or
-staging experts from disk. Use the default expert placement. The 122B IQ
-profile has been exercised on CUDA. CPU-only operation is unverified.
+On a GPU, use `--moe-cpu-expert-layers N` to execute the first `N` routed
+expert layers on the CPU. The default is `0`. The router, shared expert,
+attention, and audio pipeline stay on the primary backend. For a server model,
+set `moe_cpu_expert_layers` under `session_options`. Each CPU layer trades
+device memory for host RAM and CPU time. The 4B model has no routed experts.
 
 Start with `q8_0` for 4B. The converter's `q4_k` profile is experimental.
 Both profiles expand the backbone to FP32 by default. The optional

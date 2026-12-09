@@ -3,7 +3,9 @@
 #include "engine/framework/modules/transformers/qwen35_decoder_runtime.h"
 
 #include <array>
+#include <cstddef>
 #include <optional>
+#include <vector>
 
 namespace engine::community_models::haru {
 
@@ -27,7 +29,7 @@ struct BackboneConfig {
 class Backbone {
 public:
     Backbone(const PackageAssets & package, core::ExecutionContext & execution,
-        assets::TensorStorageType storage);
+        assets::TensorStorageType storage, std::vector<size_t> cpu_expert_layers = {});
 
     std::vector<float> token_embeddings(const std::vector<int32_t> & tokens);
     std::unique_ptr<modules::Qwen35DecoderRuntime::DecodeSession> create_session(int64_t capacity);
