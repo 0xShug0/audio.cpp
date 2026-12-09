@@ -1,4 +1,5 @@
 #include "engine/framework/audio/wav_writer.h"
+#include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/core/host_memory.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
@@ -13,15 +14,16 @@
 
 int main(int argc, char ** argv) {
     try {
-        if (argc != 8 || std::string(argv[6]) != "--log") throw std::runtime_error(
-            "Usage: magenta_validation MODEL.gguf cpu|cuda|vulkan offline|streaming CASES.json OUTPUT_DIR --log FILE");
+        if ((argc != 8 && argc != 10) || std::string(argv[6]) != "--log" ||
+            (argc == 10 && std::string(argv[8]) != "--family")) throw std::runtime_error(
+            "Usage: magenta_validation MODEL.gguf cpu|cuda|vulkan offline|streaming CASES.json OUTPUT_DIR --log FILE [--family FAMILY]");
         engine::debug::configure_logging({true, argv[7]});
         namespace rt = engine::runtime;
         namespace json = engine::io::json;
         auto registry = rt::make_default_registry();
         rt::ModelLoadRequest load;
         load.model_path = argv[1];
-        load.family_hint = "magenta_realtime_2";
+        load.family_hint = argc == 10 ? argv[9] : "magenta_realtime_2";
         const auto model = registry.load(load);
         rt::SessionOptions options;
         const std::string backend = argv[2], mode = argv[3];
@@ -44,8 +46,13 @@ int main(int argc, char ** argv) {
             const auto id = json::require_string(item, "id"), text = json::require_string(item, "text");
             rt::TaskRequest request;
             request.text_input = rt::Transcript{text, "auto"};
-            request.options = {{"duration_sec", json::stringify(item.require("duration_sec"))},
-                               {"seed", json::stringify(item.require("seed"))}};
+            request.options = {{"seed", json::stringify(item.require("seed"))}};
+            if (const auto * input = item.find("audio")) {
+                const auto wav = engine::audio::read_wav_f32(std::filesystem::path(input->as_string()));
+                request.audio_input = rt::AudioBuffer{wav.sample_rate, wav.channels, wav.samples};
+            } else {
+                request.options["duration_sec"] = json::stringify(item.require("duration_sec"));
+            }
             if (const auto * additions = item.find("options")) {
                 for (const auto & [key, value] : additions->as_object()) request.options[key] = value.is_string() ? value.as_string() : json::stringify(value);
             }

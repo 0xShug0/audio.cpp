@@ -61,7 +61,8 @@ core::TensorValue build_explicit(
     float scale,
     ggml_prec precision,
     AttentionCausality causality,
-    const std::optional<core::TensorValue> & score_scale) {
+    const std::optional<core::TensorValue> & score_scale,
+    const std::optional<core::TensorValue> & sinks) {
     const MatMulModule matmul;
     auto scores = matmul.build(ctx, q_heads, TransposeModule({{0, 1, 3, 2}, k_heads.shape.rank}).build(ctx, k_heads));
     ggml_mul_mat_set_prec(scores.tensor, precision);
@@ -88,6 +89,7 @@ core::TensorValue build_explicit(
         scores = core::ensure_backend_addressable_layout(ctx, scores);
         attn = core::wrap_tensor(ggml_soft_max(ctx.ggml, scores.tensor), scores.shape, GGML_TYPE_F32);
     }
+    if (sinks) ggml_soft_max_add_sinks(attn.tensor, sinks->tensor);
     auto context = matmul.build(ctx, attn, v_heads);
     ggml_mul_mat_set_prec(context.tensor, precision);
     return TransposeModule({{0, 2, 1, 3}, context.shape.rank}).build(ctx, context);
@@ -223,7 +225,8 @@ core::TensorValue build_flash(
     float scale,
     ggml_prec precision,
     AttentionCausality causality,
-    bool pad_head_dim) {
+    bool pad_head_dim,
+    const std::optional<core::TensorValue> & sinks) {
     if (!attention_mask.has_value() && causality == AttentionCausality::Causal) {
         throw std::runtime_error("ScaledDotProductAttention flash lowering requires an explicit causal mask");
     }
@@ -245,6 +248,7 @@ core::TensorValue build_flash(
     ggml_tensor * mask = attention_mask.has_value() ? attention_mask->tensor : nullptr;
     auto * flash = ggml_flash_attn_ext(ctx.ggml, q.tensor, k.tensor, v.tensor, mask, scale, 0.0F, 0.0F);
     ggml_flash_attn_ext_set_prec(flash, precision);
+    if (sinks) ggml_flash_attn_ext_add_sinks(flash, sinks->tensor);
     auto context = core::wrap_tensor(
         flash,
         core::TensorShape::from_dims({q.shape.dims[0], q.shape.dims[2], q.shape.dims[1], q.shape.dims[3]}),
@@ -263,13 +267,15 @@ core::TensorValue build_flash_preserve_views(
     const std::optional<core::TensorValue> & attention_mask,
     float scale,
     ggml_prec precision,
-    AttentionCausality causality) {
+    AttentionCausality causality,
+    const std::optional<core::TensorValue> & sinks) {
     if (!attention_mask.has_value() && causality == AttentionCausality::Causal) {
         throw std::runtime_error("ScaledDotProductAttention view-preserving flash lowering requires an explicit causal mask");
     }
     ggml_tensor * mask = attention_mask.has_value() ? attention_mask->tensor : nullptr;
     auto * flash = ggml_flash_attn_ext(ctx.ggml, q_heads.tensor, k_heads.tensor, v_heads.tensor, mask, scale, 0.0F, 0.0F);
     ggml_flash_attn_ext_set_prec(flash, precision);
+    if (sinks) ggml_flash_attn_ext_add_sinks(flash, sinks->tensor);
     return core::wrap_tensor(
         flash,
         core::TensorShape::from_dims({q_heads.shape.dims[0], q_heads.shape.dims[2], q_heads.shape.dims[1], q_heads.shape.dims[3]}),
@@ -320,7 +326,26 @@ core::TensorValue ScaledDotProductAttentionModule::build(
     const core::TensorValue & v_heads,
     const std::optional<core::TensorValue> & attention_mask,
     const std::optional<core::TensorValue> & score_scale) const {
+    return build(ctx, q_heads, k_heads, v_heads, attention_mask, score_scale, std::nullopt);
+}
+
+core::TensorValue ScaledDotProductAttentionModule::build(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & q_heads,
+    const core::TensorValue & k_heads,
+    const core::TensorValue & v_heads,
+    const std::optional<core::TensorValue> & attention_mask,
+    const std::optional<core::TensorValue> & score_scale,
+    const std::optional<core::TensorValue> & sinks) const {
     validate_heads(q_heads, k_heads, v_heads, config_.head_dim);
+    if (sinks) {
+        core::validate_shape(*sinks, core::TensorShape::from_dims({q_heads.shape.dims[1]}), "attention sinks");
+        if (sinks->type != GGML_TYPE_F32 ||
+            config_.lowering == ScaledDotProductAttentionLowering::ExplicitCpuPerHead ||
+            config_.lowering == ScaledDotProductAttentionLowering::CudaFlashF16Head40) {
+            throw std::runtime_error("Attention sinks require F32 values and explicit or standard flash lowering");
+        }
+    }
     if (score_scale && (config_.lowering != ScaledDotProductAttentionLowering::Explicit ||
                        score_scale->shape.num_elements() != 1)) {
         throw std::runtime_error("ScaledDotProductAttention tensor score scale requires explicit lowering and one element");
@@ -333,13 +358,13 @@ core::TensorValue ScaledDotProductAttentionModule::build(
     const float scale = config_.scale.value_or(1.0F / std::sqrt(static_cast<float>(config_.head_dim)));
     switch (config_.lowering) {
         case ScaledDotProductAttentionLowering::Explicit:
-            return build_explicit(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality, score_scale);
+            return build_explicit(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality, score_scale, sinks);
         case ScaledDotProductAttentionLowering::ExplicitCpuPerHead:
             return build_explicit_cpu_per_head(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality);
         case ScaledDotProductAttentionLowering::Flash:
-            return build_flash(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality, config_.pad_head_dim);
+            return build_flash(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality, config_.pad_head_dim, sinks);
         case ScaledDotProductAttentionLowering::FlashPreserveViews:
-            return build_flash_preserve_views(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality);
+            return build_flash_preserve_views(ctx, q_heads, k_heads, v_heads, attention_mask, scale, config_.precision, config_.causality, sinks);
         case ScaledDotProductAttentionLowering::CudaFlashF16Head40:
             if (config_.causality != AttentionCausality::NonCausal) {
                 throw std::runtime_error("CUDA FP16 head-40 attention does not support causal attention");

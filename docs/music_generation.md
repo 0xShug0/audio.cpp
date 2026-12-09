@@ -10,6 +10,7 @@
 | LatentSync 1.6 | `latentsync` | audio-driven video lip sync | [LatentSync](models/latentsync.md) |
 | LiveAvatar | `liveavatar` | audio-driven avatar video | [LiveAvatar](models/liveavatar.md) |
 | Magenta RealTime 2 | `magenta_realtime_2` | text/audio style and note-conditioned music | [Magenta RealTime 2](models/magenta_realtime_2.md) |
+| Magenta RealTime 3 | `magenta_realtime_3` | audio-to-audio accompaniment, live audio input, and masked-input music generation | [Magenta RealTime 3](models/magenta_realtime_3.md) |
 | MiDashengLM-Gen | `midashenglm_gen` | speech, music, SFX, ambience prompt generation | [MiDashengLM-Gen](#midashenglm-gen) |
 | MiniMax-H3 | `minimax_h3` | text-to-audio, dialogue, video | [MiniMax-H3](#minimax-h3) |
 | MiniMax Music 3 | `minimax_music3` | text-to-music, lyrics conditioning | [MiniMax Music 3](#minimax-music-3) |
