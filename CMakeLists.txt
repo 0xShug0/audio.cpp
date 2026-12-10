@@ -600,6 +600,7 @@ add_library(engine_core OBJECT
     src/framework/io/text.cpp
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
+    src/framework/text/korean_hangul.cpp
     src/framework/text/japanese_kanji_reader.cpp
     src/framework/text/mandarin_pinyin_reader.cpp
     src/framework/text/chunking.cpp
