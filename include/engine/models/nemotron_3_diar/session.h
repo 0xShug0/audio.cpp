@@ -104,6 +104,7 @@ private:
     size_t graph_arena_bytes_ = 1024ull * 1024ull * 1024ull;
     size_t weight_context_bytes_ = 1024ull * 1024ull * 1024ull;
     bool use_flash_attention_ = true;
+    int64_t pre_encode_block_frames_ = 0;
 };
 
 }  // namespace engine::models::nemotron_3_diar

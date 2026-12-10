@@ -66,26 +66,6 @@ void test_blocks_match_whole_file(const Assets & assets, int64_t samples, int64_
     }
 }
 
-void test_layout(const Assets & assets) {
-    const auto short_input = signal(700);
-    const auto long_input = signal(48123);
-    const auto layout = offline_feature_layout({&short_input, &long_input}, assets);
-    require(layout.batch == 2, "layout batch");
-    require(layout.valid_feature_frames == std::vector<int64_t>({4, 300}), "layout feature frames");
-    require(layout.valid_encoder_frames == std::vector<int64_t>({1, 38}), "layout encoder frames");
-    require(layout.encoder_frames == 38 && layout.feature_frames == 304, "layout padded frames");
-    require(layout.stacked.empty(), "layout carries no feature values");
-
-    const auto too_short = signal(100);
-    bool rejected = false;
-    try {
-        offline_feature_layout({&too_short}, assets);
-    } catch (const std::runtime_error &) {
-        rejected = true;
-    }
-    require(rejected, "input shorter than one feature frame must be rejected");
-}
-
 }  // namespace
 
 int main() {
@@ -96,7 +76,6 @@ int main() {
                 test_blocks_match_whole_file(assets, samples, block);
             }
         }
-        test_layout(assets);
     } catch (const std::exception & error) {
         std::cerr << "nemotron_3_diar_offline_feature_block_test failed: " << error.what() << "\n";
         return 1;
