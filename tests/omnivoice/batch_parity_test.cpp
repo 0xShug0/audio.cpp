@@ -28,6 +28,7 @@
 //     [--backend cuda|vulkan|cpu] [--device 0] [--num-step 8]
 
 #include "engine/framework/audio/wav_reader.h"
+#include "engine/framework/debug/trace.h"
 #include "engine/framework/runtime/registry.h"
 #include "engine/framework/runtime/session.h"
 
@@ -238,6 +239,7 @@ void check_identical(
 
 int main(int argc, char ** argv) {
     try {
+        if (const auto log = find_arg(argc, argv, "--log")) engine::debug::configure_logging({true, *log});
         Runner runner(argc, argv);
         const auto requests = runner.requests();
         const auto sampled = runner.sampled();
@@ -272,6 +274,21 @@ int main(int argc, char ** argv) {
             for (size_t i = 0; i < requests.size(); ++i) {
                 check_identical("batched_repeat", i, samples_of(second[i]), samples_of(first[i]));
             }
+
+            auto explicit_duration = requests.front();
+            explicit_duration.options["duration_sec"] = "1";
+            offline.prepare(rt::build_preparation_request(explicit_duration));
+            const auto explicit_result = offline.run(explicit_duration);
+            const auto mixed = run_batch(batched, {explicit_duration, requests.front()});
+            check_identical("batch_explicit_duration", 0, samples_of(mixed[0]), samples_of(explicit_result), runner.exact_batching());
+            check_identical("batch_omitted_duration", 1, samples_of(mixed[1]), expected.front(), runner.exact_batching());
+
+            offline.prepare(rt::build_preparation_request(requests.front()));
+            explicit_duration.options.erase("duration_sec");
+            explicit_duration.options["duration"] = "1";
+            const auto reversed = run_batch(batched, {requests.front(), explicit_duration});
+            check_identical("batch_duration_order", 0, samples_of(reversed[0]), samples_of(mixed[1]));
+            check_identical("batch_duration_alias", 1, samples_of(reversed[1]), samples_of(mixed[0]));
         });
 
         struct Switch {
