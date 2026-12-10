@@ -5,7 +5,8 @@
 
 namespace engine::modules {
 core::TensorValue build_convnext1d(core::ModuleBuildContext & ctx,
-    const core::TensorValue & input, const ConvNeXt1dWeights & weights, bool bf16_autocast) {
+    const core::TensorValue & input, const ConvNeXt1dWeights & weights, bool bf16_autocast,
+    ConvNeXtActivation activation) {
     core::validate_rank_between(input, 3, 3, "ConvNeXt1d input");
     const int64_t channels = input.shape.last_dim();
     const int64_t kernel = weights.depthwise.weight.shape.last_dim();
@@ -19,7 +20,8 @@ core::TensorValue build_convnext1d(core::ModuleBuildContext & ctx,
     x = TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, round(x));
     x = LayerNormModule({channels, 1e-6f, true, true}).build(ctx, x, weights.norm);
     x = round(LinearModule({channels, hidden, true}).build(ctx, round(x), weights.expansion));
-    x = round(GeluModule({GeluApproximation::ExactErf}).build(ctx, x));
+    x = round(activation == ConvNeXtActivation::Silu ? SiluModule().build(ctx, x)
+        : GeluModule({GeluApproximation::ExactErf}).build(ctx, x));
     if (weights.response_gamma.valid()) {
         const auto energy = MulModule().build(ctx, x, x);
         const auto response = SqrtModule().build(ctx, ReduceSumModule({1}).build(ctx, energy));

@@ -12,7 +12,7 @@
 
 using namespace engine;
 
-void check(bool grn) {
+void check(bool grn, modules::ConvNeXtActivation activation = modules::ConvNeXtActivation::Gelu) {
     constexpr int batches = 2, frames = 5, channels = 2, hidden = 3;
     const std::vector<float> dw{.1f, .4f, -.1f, -.2f, .5f, .3f}, db{.05f, -.02f};
     const std::vector<float> nw{1.1f, .8f}, nb{.01f, -.03f};
@@ -49,7 +49,7 @@ void check(bool grn) {
     } else {
         weights.gamma = tensor(core::TensorShape::from_dims({channels}), scale);
     }
-    const auto output = modules::build_convnext1d(ctx, input, weights);
+    const auto output = modules::build_convnext1d(ctx, input, weights, false, activation);
     ggml_set_output(output.tensor);
     ggml_build_forward_expand(graph.graph(), output.tensor);
     graph.allocate();
@@ -80,7 +80,8 @@ void check(bool grn) {
                 for (int h = 0; h < hidden; ++h) {
                     double value = ub[h];
                     for (int c = 0; c < channels; ++c) value += row[c] * up[h * channels + c];
-                    expanded[t][h] = .5 * value * (1 + std::erf(value / std::sqrt(2.)));
+                    expanded[t][h] = activation == modules::ConvNeXtActivation::Silu
+                        ? value / (1 + std::exp(-value)) : .5 * value * (1 + std::erf(value / std::sqrt(2.)));
                 }
             }
             double response[hidden]{}, mean_response = 0;
@@ -114,6 +115,7 @@ int main(int argc, char **argv) {
     try {
         check(false);
         check(true);
+        check(true, modules::ConvNeXtActivation::Silu);
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
         std::cout << "convnext_modules: PASS\n";
         return 0;

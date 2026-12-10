@@ -3,6 +3,7 @@
 #include "engine/framework/io/safetensors.h"
 #include "engine/framework/sampling/flow_sampler_runtime.h"
 #include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/core/backend_weight_store.h"
 #include "test_assert.h"
 
 #include <cmath>
@@ -420,6 +421,307 @@ void check_adaptive_prefix(core::ExecutionContext &execution, const assets::Tens
     compare(runtime.predict(latent, .2f));
 }
 
+void check_cross_normalization_binding(core::ExecutionContext & execution, const assets::TensorSource & source) {
+    for (const auto projection : {modules::DitProjectionType::Bf16Autocast, modules::DitProjectionType::Native}) {
+        for (const auto normalization : {std::optional<modules::DitNormalization>{},
+                 std::optional<modules::DitNormalization>{modules::DitNormalization::Layer},
+                 std::optional<modules::DitNormalization>{modules::DitNormalization::Rms},
+                 std::optional<modules::DitNormalization>{modules::DitNormalization::None}}) {
+            modules::DitConfig config;
+            config.input_channels = config.output_channels = config.hidden_size = config.intermediate_size = 4;
+            config.layers = 1; config.context_dim = 4;
+            config.input_embedding = modules::DitInputEmbedding::None;
+            config.self_attention = {1, 1, 4, modules::DitQKNorm::None, 1e-6f, {}, modules::ScaledDotProductAttentionLowering::Explicit};
+            config.cross_attention = config.self_attention;
+            config.projection_type = projection;
+            config.cross_normalization = normalization;
+            modules::DitWeightNames names;
+            names.output.weight = "input";
+            names.layer.self_attention = {{"self.q", ""}, {"self.k", ""}, {"self.k", ""}, {"input", ""}, {}, {}, {}, {}};
+            names.layer.feed_forward_in.weight = "up"; names.layer.feed_forward_out.weight = "down";
+            names.layer.cross_attention.query = {"cross_bf16", "cross_bias"};
+            names.layer.cross_attention.key.weight = names.layer.cross_attention.value.weight =
+                names.layer.cross_attention.output.weight = "input";
+            names.layer.cross_norm = {"cross_scale", "cross_shift"};
+            core::BackendWeightStore store(execution.backend(), execution.backend_type(), "test.cross_norm", 1024 * 1024);
+            const auto weights = modules::load_dit_weights(store, source, config, names,
+                assets::TensorStorageType::Native, execution.backend_type());
+            store.upload();
+            const auto & layer = weights.layers.front();
+            const bool disabled = normalization == modules::DitNormalization::None;
+            const bool folded = projection == modules::DitProjectionType::Bf16Autocast && !disabled;
+            const auto matrix = core::read_tensor_bf16(layer.cross_attention.query.weight.tensor);
+            for (size_t i = 0; i < matrix.size(); ++i)
+                test::require_close(matrix[i], i / 4 == i % 4 ? (folded ? 2.f : 1.f) : 0.f, 0.f,
+                    "query matrix must include affine scale only when cross normalization is enabled");
+            const auto bias = core::read_tensor_f32(layer.cross_attention.query.bias->tensor);
+            for (const auto value : bias)
+                test::require_close(value, folded ? .75f : .5f, 0.f,
+                    "disabled cross normalization must not be folded into query bias");
+            require(layer.cross_norm.weight.has_value() == (!disabled && !folded),
+                "load cross normalization weights only when normalization is enabled and not folded");
+            require(layer.cross_norm.bias.has_value() == (!disabled && !folded),
+                "load cross normalization bias only when normalization is enabled and not folded");
+            if (disabled) {
+                core::PreparedGraph graph(execution, {"test.cross_norm.forward", 2 * 1024 * 1024, 2048});
+                auto & ctx = graph.build_context();
+                modules::DitForwardInputs in;
+                in.latent = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 2, 4}));
+                in.context = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 2, 4}));
+                in.time = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 4}));
+                ggml_set_input(in.latent.tensor); ggml_set_input(in.context.tensor);
+                const auto output = modules::DitModule(config).build(ctx, in, weights);
+                ggml_set_output(output.tensor); ggml_build_forward_expand(graph.graph(), output.tensor);
+                graph.allocate();
+                const std::vector<float> tokens{0, .5f, 1, 1.5f, 1, 0, -.5f, .5f};
+                core::write_tensor_f32(in.latent, tokens);
+                core::write_tensor_f32(in.context, {1, 0, 0, 0, 0, 1, 0, 0});
+                graph.compute();
+                // Zero self-attention/FFN contributions; identity cross K/V/output.
+                // Q = raw tokens + .5, with no normalization or affine scale/shift.
+                std::vector<float> expected(tokens.size(), 0.f);
+                for (size_t row = 0; row < 2; ++row) {
+                    const double a = std::exp((tokens[row * 4] + .5) / 2);
+                    const double b = std::exp((tokens[row * 4 + 1] + .5) / 2);
+                    expected[row * 4] = static_cast<float>(a / (a + b));
+                    expected[row * 4 + 1] = static_cast<float>(b / (a + b));
+                }
+                if (projection == modules::DitProjectionType::Bf16Autocast)
+                    core::round_f32_to_bf16_in_place(expected); // Cross output projection input.
+                for (size_t i = 0; i < expected.size(); ++i) expected[i] += tokens[i];
+                if (projection == modules::DitProjectionType::Bf16Autocast)
+                    core::round_f32_to_bf16_in_place(expected); // Final output projection input.
+                const auto actual = core::read_tensor_f32(output.tensor);
+                for (size_t i = 0; i < expected.size(); ++i)
+                    test::require_close(actual[i], expected[i], 2e-6f,
+                        "disabled cross normalization full forward against scalar attention reference");
+            }
+        }
+    }
+}
+
+void check_cross_sequence(core::ExecutionContext & execution, const assets::TensorSource & source) {
+    modules::DitRuntimeConfig config;
+    config.label = "test.cross_sequence";
+    config.graph_metadata_bytes = 2 * 1024 * 1024;
+    config.graph_nodes = 2048;
+    auto & c = config.model;
+    c.input_channels = c.output_channels = c.hidden_size = c.intermediate_size = 4;
+    c.layers = 1; c.time_features = 4; c.context_dim = 4;
+    c.input_embedding = modules::DitInputEmbedding::None;
+    c.cross_normalization = modules::DitNormalization::None;
+    c.residual_layers = {1};
+    c.self_attention = {1, 1, 4, modules::DitQKNorm::None, 1e-6f, {}, modules::ScaledDotProductAttentionLowering::Explicit};
+    c.cross_attention = c.self_attention;
+    c.cross_attention.rotary = {4, GGML_ROPE_TYPE_NEOX, 100.f};
+    modules::DitWeightNames names;
+    names.output.weight = "input";
+    names.final_modulation.weight = "final_zero";
+    names.time_embedding = {{"input", "time_zero"}, {"input", "time_zero"}};
+    names.layer.self_attention = {{"self.q", ""}, {"self.k", ""}, {"self.v", ""}, {"self.q", ""}, {}, {}, {}, {}};
+    names.layer.cross_attention = {{"input", ""}, {"input", ""}, {"input", ""}, {"input", ""}, {}, {}, {}, {}};
+    names.layer.feed_forward_in.weight = "up"; names.layer.feed_forward_out.weight = "down";
+    const std::vector<float> tokens{.4f, -.3f, .8f, 1.1f, -.5f, .9f, .2f, .6f};
+    const std::vector<float> first{.2f, .5f, -.1f, .7f, .6f, -.2f, .4f, 1.f, -.3f, .8f, .1f, .2f};
+    auto changed = first;
+    for (auto & value : changed) value = value * -1.7f + .15f;
+    auto longer = changed; longer.insert(longer.end(), {.3f, -.7f, .6f, .9f});
+    const auto rotate = [](std::vector<double> row, int64_t position) {
+        const auto original = row;
+        for (int i = 0; i < 2; ++i) {
+            const double angle = position * std::pow(100., -double(i) / 2.);
+            row[i] = original[i] * std::cos(angle) - original[i + 2] * std::sin(angle);
+            row[i + 2] = original[i + 2] * std::cos(angle) + original[i] * std::sin(angle);
+        }
+        return row;
+    };
+    const std::vector<float> times{.2f};
+    std::vector<float> sequence_reference;
+    for (const bool rotary : {false, true}) {
+        c.cross_rotary = rotary ? std::optional<modules::RoPEConfig>{c.cross_attention.rotary} : std::nullopt;
+        modules::DitRuntime runtime(execution, source, config, names);
+        // Changed values at the same shape, a longer context, then the original context.
+        for (const auto & context : {first, changed, longer, first}) {
+            const int64_t keys = static_cast<int64_t>(context.size() / 4);
+            modules::DitConditioning condition;
+            condition.frames = 2; condition.context_tokens = keys; condition.context = context;
+            runtime.prepare_sequence_conditioning(std::move(condition));
+            modules::DitSequenceRequest request{tokens}; request.frames = 2; request.timesteps = &times;
+            const auto actual = runtime.predict_conditioned_sequence(request);
+            for (int64_t q = 0; q < 2; ++q) {
+                const auto query = rotate(std::vector<double>(tokens.begin() + q * 4, tokens.begin() + (q + 1) * 4), rotary ? q : 0);
+                std::vector<double> probability(static_cast<size_t>(keys));
+                double total = 0;
+                for (int64_t k = 0; k < keys; ++k) {
+                    const auto key = rotate(std::vector<double>(context.begin() + k * 4, context.begin() + (k + 1) * 4), rotary ? k : 0);
+                    double score = 0; for (int j = 0; j < 4; ++j) score += query[j] * key[j] / 2.;
+                    probability[static_cast<size_t>(k)] = std::exp(score); total += std::exp(score);
+                }
+                double row[4]{}, mean = 0, variance = 0;
+                for (int j = 0; j < 4; ++j) {
+                    row[j] = 2 * tokens[static_cast<size_t>(q * 4 + j)];
+                    for (int64_t k = 0; k < keys; ++k)
+                        row[j] += probability[static_cast<size_t>(k)] / total * context[static_cast<size_t>(k * 4 + j)];
+                    mean += row[j] / 4.;
+                }
+                for (const auto value : row) variance += (value - mean) * (value - mean) / 4.;
+                for (int j = 0; j < 4; ++j)
+                    test::require_close(actual[static_cast<size_t>(q * 4 + j)],
+                        static_cast<float>((row[j] - mean) / std::sqrt(variance + c.norm_eps)), 2e-5f,
+                        "raw cross query, independent RoPE, stack residual and context lifecycle");
+            }
+            sequence_reference = actual;
+        }
+        modules::DitSequenceRequest request{tokens}; request.frames = 2; request.timesteps = &times;
+        const auto repeat = runtime.predict_conditioned_sequence(request);
+        require(repeat == sequence_reference, "same-shape sequence graph reuse");
+        if (rotary) {
+            // Two queries and three keys; query positions are offset and nonmonotonic.
+            const std::vector<int32_t> positions{7, 2};
+            request.positions = &positions;
+            const auto cached = runtime.predict_conditioned_sequence(request);
+            core::BackendWeightStore store(execution.backend(), execution.backend_type(), "test.cross_rope", 1024 * 1024);
+            const auto weights = modules::load_dit_weights(store, source, c, names,
+                assets::TensorStorageType::Native, execution.backend_type());
+            store.upload();
+            core::PreparedGraph graph(execution, {"test.cross_rope.uncached", 2 * 1024 * 1024, 2048});
+            auto & ctx = graph.build_context();
+            modules::DitForwardInputs in;
+            in.latent = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 2, 4}));
+            in.context = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 3, 4}));
+            in.time = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 4}));
+            in.positions = core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({2}));
+            for (auto * tensor : {in.latent.tensor, in.context.tensor, in.time.tensor, in.positions.tensor})
+                ggml_set_input(tensor);
+            const auto output = modules::DitModule(c).build(ctx, in, weights);
+            ggml_set_output(output.tensor); ggml_build_forward_expand(graph.graph(), output.tensor);
+            graph.allocate();
+            core::write_tensor_f32(in.latent, tokens); core::write_tensor_f32(in.context, first);
+            core::write_tensor_f32(in.time, {0, 0, 0, 0}); core::write_tensor_i32(in.positions, positions);
+            graph.compute();
+            const auto uncached = core::read_tensor_f32(output.tensor);
+            for (int64_t q = 0; q < 2; ++q) {
+                const auto query = rotate(std::vector<double>(tokens.begin() + q * 4, tokens.begin() + (q + 1) * 4), positions[q]);
+                double probability[3]{}, total = 0;
+                for (int64_t k = 0; k < 3; ++k) {
+                    const auto key = rotate(std::vector<double>(first.begin() + k * 4, first.begin() + (k + 1) * 4), k);
+                    double score = 0;
+                    for (int j = 0; j < 4; ++j) score += query[j] * key[j] / 2.;
+                    probability[k] = std::exp(score); total += probability[k];
+                }
+                double row[4]{}, mean = 0, variance = 0;
+                for (int j = 0; j < 4; ++j) {
+                    row[j] = 2 * tokens[q * 4 + j];
+                    for (int k = 0; k < 3; ++k) row[j] += probability[k] / total * first[k * 4 + j];
+                    mean += row[j] / 4.;
+                }
+                for (const auto value : row) variance += (value - mean) * (value - mean) / 4.;
+                for (int j = 0; j < 4; ++j) {
+                    const auto i = static_cast<size_t>(q * 4 + j);
+                    test::require_close(cached[i], uncached[i], 2e-5f,
+                        "cached/uncached cross RoPE with unequal lengths and custom query positions");
+                    test::require_close(uncached[i], static_cast<float>((row[j] - mean) / std::sqrt(variance + c.norm_eps)),
+                        2e-5f, "custom query positions and independent key positions against scalar reference");
+                }
+            }
+            request.positions = nullptr;
+            require(runtime.predict_conditioned_sequence(request) == repeat,
+                "default query positions restored after custom positions on the reused graph");
+        }
+        bool wrong_method = false;
+        try { runtime.predict_sequence(request); }
+        catch (const std::logic_error &) { wrong_method = true; }
+        require(wrong_method, "plain sequence must not consume explicitly prepared sequence conditioning");
+        modules::DitConditioning condition;
+        condition.frames = 2; condition.context_tokens = 3; condition.context = first;
+        runtime.prepare_conditioning(condition);
+        std::vector<float> latent(tokens.size());
+        for (size_t t = 0; t < 2; ++t)
+            for (size_t j = 0; j < 4; ++j) latent[j * 2 + t] = tokens[t * 4 + j];
+        const auto latent_prediction = runtime.predict(latent, .2f);
+        for (size_t t = 0; t < 2; ++t)
+            for (size_t j = 0; j < 4; ++j)
+                test::require_close(latent_prediction[j * 2 + t], sequence_reference[t * 4 + j], 2e-5f,
+                    "switch from conditioned sequence to latent input");
+        wrong_method = false;
+        try { runtime.predict_conditioned_sequence(request); }
+        catch (const std::invalid_argument &) { wrong_method = true; }
+        require(wrong_method, "latent preparation must not satisfy the sequence contract");
+        runtime.prepare_sequence_conditioning(std::move(condition));
+        const auto restored = runtime.predict_conditioned_sequence(request);
+        require(restored == sequence_reference, "sequence context must survive an input-contract round trip");
+    }
+    {
+        auto sequence_config = config;
+        sequence_config.model.output_channels = 2;
+        auto sequence_names = names; sequence_names.output.weight = "output_two";
+        modules::DitRuntime separate_widths(execution, source, sequence_config, sequence_names);
+        modules::DitConditioning condition;
+        condition.frames = 2; condition.context_tokens = 3; condition.context = first;
+        bool rejected = false;
+        try { separate_widths.prepare_conditioning(condition); }
+        catch (const std::invalid_argument &) { rejected = true; }
+        require(rejected, "legacy latent preparation must retain its original channel validation");
+        separate_widths.prepare_sequence_conditioning(std::move(condition));
+        modules::DitSequenceRequest request{tokens}; request.frames = 2; request.timesteps = &times;
+        const auto actual = separate_widths.predict_conditioned_sequence(request);
+        require(actual.size() == 4, "sequence input and output widths may differ");
+        for (size_t t = 0; t < 2; ++t)
+            for (size_t j = 0; j < 2; ++j)
+                test::require_close(actual[t * 2 + j], sequence_reference[t * 4 + j], 2e-5f,
+                    "separate sequence width against scalar-verified projection");
+    }
+    config.conditioning_cache = modules::DitConditioningCache::Unprojected;
+    modules::DitRuntime unprojected(execution, source, config, names);
+    modules::DitConditioning condition;
+    condition.frames = 2; condition.context_tokens = 3; condition.context = first;
+    unprojected.prepare_sequence_conditioning(std::move(condition));
+    modules::DitSequenceRequest request{tokens}; request.frames = 2; request.timesteps = &times;
+    bool rejected = false;
+    try { unprojected.predict_conditioned_sequence(request); }
+    catch (const std::invalid_argument & error) {
+        rejected = std::string(error.what()).find("requires projected K/V caching") != std::string::npos;
+    }
+    require(rejected, "sequence cross-attention must reject unsupported unprojected conditioning");
+    c.cross_attention.differential = true;
+    rejected = false;
+    try { modules::DitModule unsupported(c); }
+    catch (const std::invalid_argument & error) {
+        rejected = std::string(error.what()).find("does not support differential attention") != std::string::npos;
+    }
+    require(rejected, "explicit cross RoPE must reject unsupported differential attention");
+    c.cross_attention.differential = false;
+
+    // Existing SinCos does not change graph embeddings without the new explicit option.
+    config.conditioning_cache = modules::DitConditioningCache::ProjectedKV;
+    c.context_dim = 0;
+    config.time_features = modules::DitTimeFeatures::SinCos;
+    names.final_modulation.weight = "final";
+    require(config.timestep_embedding_order == modules::TimestepEmbeddingOrder::CosSin,
+        "graph timestep order defaults to the original cosine-first behavior");
+    for (const auto order : {modules::TimestepEmbeddingOrder::CosSin, modules::TimestepEmbeddingOrder::SinCos}) {
+        config.timestep_embedding_order = order;
+        modules::DitRuntime graph_time(execution, source, config, names);
+        modules::DitConditioning time_condition; time_condition.frames = request.frames;
+        graph_time.prepare_sequence_conditioning(std::move(time_condition));
+        const auto actual = graph_time.predict_conditioned_sequence(request);
+        const double features[]{std::cos(.2), std::cos(.002), std::sin(.2), std::sin(.002)};
+        for (size_t t = 0; t < 2; ++t) {
+            double mean = 0, variance = 0;
+            for (size_t j = 0; j < 4; ++j) mean += 2 * tokens[t * 4 + j] / 4.;
+            for (size_t j = 0; j < 4; ++j) variance += std::pow(2 * tokens[t * 4 + j] - mean, 2) / 4.;
+            for (size_t j = 0; j < 4; ++j) {
+                auto feature = features[order == modules::TimestepEmbeddingOrder::SinCos ? (j + 2) % 4 : j];
+                feature /= 1 + std::exp(-feature); // timestep MLP activation
+                feature /= 1 + std::exp(-feature); // final modulation activation
+                const double expected = (2 * tokens[t * 4 + j] - mean) / std::sqrt(variance + c.norm_eps) + .03 * feature;
+                test::require_close(actual[t * 4 + j], static_cast<float>(expected), 2e-5f,
+                    "explicit graph timestep order against scalar reference");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -451,17 +753,32 @@ int main(int argc, char **argv) {
         // Bias is a vector in the checkpoint, unlike the matrix helper above.
         tensors.back().shape = {24};
         add("final", 8, 4, final);
+        add("final_zero", 8, 4, std::vector<float>(32, 0));
+        add("time_zero", 1, 4, std::vector<float>(4, 0));
+        tensors.back().shape = {4};
         add("final_table", 2, 4, {.1f,.2f,.3f,.4f, .03f,.02f,.01f,.04f});
         tensors.back().shape = {1,2,4};
         add("input_two",4,2,{1,0,0,1,0,0,0,0});
+        add("output_two",2,4,{1,0,0,0,0,1,0,0});
         add("learned_frequencies",2,1,{0,1});
         add("rotary_inv_frequencies",1,2,{.75f,.09375f});
         tensors.back().shape = {2};
         add("frame_two",4,2,{0,0,0,0,1,0,0,1});
+        add("cross_bf16", 4, 4, eye);
+        tensors.back().dtype = "BF16";
+        tensors.back().data.resize(eye.size() * sizeof(ggml_bf16_t));
+        std::vector<ggml_bf16_t> bf16_eye(eye.size());
+        ggml_fp32_to_bf16_row(eye.data(), bf16_eye.data(), static_cast<int64_t>(eye.size()));
+        std::memcpy(tensors.back().data.data(), bf16_eye.data(), tensors.back().data.size());
+        add("cross_bias", 1, 4, std::vector<float>(4, .5f)); tensors.back().shape = {4};
+        add("cross_scale", 1, 4, std::vector<float>(4, 2.f)); tensors.back().shape = {4};
+        add("cross_shift", 1, 4, std::vector<float>(4, .25f)); tensors.back().shape = {4};
         io::write_safetensors_file(path, tensors);
         {
             const auto source = assets::open_tensor_source(path);
             core::ExecutionContext execution({core::BackendType::Cpu, 0, 8});
+            check_cross_normalization_binding(execution, *source);
+            check_cross_sequence(execution, *source);
             check_condition_prefix(execution, *source);
             check_checkpoint_rope(execution, *source);
             check_apg(execution);

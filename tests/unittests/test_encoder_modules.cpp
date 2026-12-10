@@ -1260,6 +1260,8 @@ void test_timestep_embedding_norm_opt_in() {
     auto rms = modules::TimestepEmbeddingModule(config).build(runner.ctx, timestep, weights);
     config.norm = modules::TimestepEmbeddingNorm::None;
     auto plain = modules::TimestepEmbeddingModule(config).build(runner.ctx, timestep, weights);
+    config.order = modules::TimestepEmbeddingOrder::SinCos;
+    auto sine_first = modules::TimestepEmbeddingModule(config).build(runner.ctx, timestep, weights);
     runner.allocate_tensors();
     const float t = 0.7f;
     const std::vector<float> freq_values{1.0f, 0.25f};
@@ -1286,6 +1288,8 @@ void test_timestep_embedding_norm_opt_in() {
         expected_rms.push_back(x[i] * alpha_values[i] / std::sqrt(mean_square + 1e-5f));
     }
     require_allclose(runner.run_f32(plain), x, 1e-6f, "unnormalized time embedding");
+    require_allclose(runner.run_f32(sine_first), {x[2], x[3], x[0], x[1]}, 1e-6f,
+        "opt-in sine-first time embedding");
     require_allclose(runner.run_f32(legacy), expected_legacy, 1e-4f, "legacy variance RMS time embedding");
     require_allclose(runner.run_f32(rms), expected_rms, 1e-5f, "opt-in plain RMS time embedding");
 }

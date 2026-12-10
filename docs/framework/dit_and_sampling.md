@@ -14,6 +14,12 @@
 
 Inspect each header's tensor contracts before selecting a runtime; do not layer two independent sampling loops around one request.
 
+Latent inputs use `prepare_conditioning` with `predict`/`predict_cfg` or sampling.
+Sequence inputs with prepared cross-attention use `prepare_sequence_conditioning`
+with `predict_conditioned_sequence`. The existing `predict_sequence` entry point
+retains its independent sequence contract; it does not automatically consume
+prepared cross-attention. All paths share runtime-owned weights and graph builders.
+
 ## Integration example
 
 Prediction uses conditioning prepared on the same runtime. Here `latent` already has the batch/channel/frame layout required by that conditioning.
@@ -45,7 +51,9 @@ Retain the runtime in the session. Prepare new request conditioning before predi
 | `time_features`, `time_period`, `time_frequency_denominator`, `time_scale` | Time embedding equation and scale |
 | `modulation_storage_type` | Cached modulation precision boundary |
 | `conditioning_cache` | Unprojected conditions or projected KV reuse |
-| `prepare_conditioning`, `predict`, `predict_cfg` | Request setup and single-step prediction |
+| `prepare_conditioning`, `predict`, `predict_cfg` | Latent conditioning and single-step prediction |
+| `prepare_sequence_conditioning`, `predict_conditioned_sequence` | Explicit sequence conditioning with projected cross-attention K/V |
+| `timestep_embedding_order` | Cosine-first or sine-first graph timestep embeddings; sampling keeps its own time-feature selection |
 | `DitSamplingRequest::noise`, `schedule`, `steps` | Sampling initial state and flow intervals, including terminal schedule point |
 | `sampler`, `guidance`, `apg_scale`, `rng_policy` | Solver/guidance/noise semantics |
 | `FlowSamplerRuntimeConfig::update_rule`, `step_size`, `state_precision` | Euler/custom/midpoint/RK4 integration and state rounding |
@@ -57,6 +65,12 @@ For device sampling, `FlowSamplerGraphSequence` carries per-step native byte bin
 `DitRuntimeConfig` selects time features, guidance, conditioning cache and denoiser optimizations. Sampling requests carry schedule/noise/seed and RNG policy. Host and device RNG algorithms are not interchangeable merely because seeds match. Backend optimization changes must preserve the chosen numerical contract or be documented separately.
 
 ## Errors and limitations
+
+Sequence conditioning accepts context/global data and sequence dimensions, rather
+than latent frame/vector composition or masks. Per-step timesteps, globals and
+attention masks belong to `DitSequenceRequest`. Conditioned sequence execution
+requires projected K/V caching when cross-attention is configured. Calling a
+prediction method with the wrong prepared input contract fails explicitly.
 
 Unsupported conditioning structures should remain local or receive a narrowly defined extension; do not reshape an unrelated model into a supported DiT configuration. Prefix caching requires mathematically invariant cached states. A cache is invalid if changing target tokens can affect the prefix states through its attention mask.
 
