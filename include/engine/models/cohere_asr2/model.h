@@ -10,6 +10,7 @@
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/tokenizers/hf_tokenizer_json.h"
 #include <tuple>
+#include <functional>
 
 namespace engine::models::cohere_asr2 {
 
@@ -107,6 +108,17 @@ public:
     std::vector<int32_t> transcribe(const std::vector<float> & samples,
         const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment = nullptr,
         int64_t num_beams = 1, float length_penalty = 1.0f);
+    struct BatchItem {
+        std::vector<float> samples;
+        std::vector<int32_t> prompt;
+        int64_t max_tokens = 512;
+        float length_penalty = 1.0f;
+        bool timestamps = false; // Transcription only; explicit alignment always returns logits.
+    };
+    // All rows share a beam count; prompts, valid audio lengths and token limits are independent.
+    void transcribe_batch(const std::vector<BatchItem> & items, int64_t num_beams,
+        const std::function<void(size_t, std::vector<int32_t>, AlignmentLogits)> & on_result);
+    std::vector<AlignmentLogits> alignment_batch(const std::vector<BatchItem> & items);
     AlignmentLogits alignment_logits(const std::vector<float> & samples);
     // Scores an explicit decoder sequence in one graph, without autoregressive sampling.
     std::vector<float> evaluate(const std::vector<float> & samples, const std::vector<int32_t> & decoder_tokens);
@@ -116,6 +128,8 @@ private:
     struct Graphs;
     Graphs & encode(const std::vector<float> & samples, int64_t decoder_steps, bool alignment = false,
         int64_t num_beams = 1, int64_t cache_steps = 0);
+    Graphs & encode_batch(const std::vector<BatchItem> & items, int64_t num_beams, int64_t capacity, bool decode);
+    std::vector<AlignmentLogits> read_batch_alignment(Graphs & graph, const std::vector<BatchItem> & items, bool decode);
     std::vector<int32_t> beam_transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt,
         int64_t max_tokens, int64_t num_beams, float length_penalty, AlignmentLogits * alignment);
     const Assets & assets_;
@@ -123,6 +137,7 @@ private:
     core::ExecutionContext & execution_;
     std::unique_ptr<AlignmentWeights> alignment_weights_;
     runtime::CacheSlots<std::tuple<int64_t, int64_t, bool, int64_t, int64_t>, std::unique_ptr<Graphs>> graphs_;
+    runtime::CacheSlots<std::tuple<int64_t, int64_t, int64_t, bool, bool, int64_t>, std::unique_ptr<Graphs>> batch_graphs_;
 };
 
 std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr2_loader();

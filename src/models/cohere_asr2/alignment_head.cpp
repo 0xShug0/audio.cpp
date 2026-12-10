@@ -10,14 +10,15 @@ std::pair<core::TensorValue, core::TensorValue> build_alignment_head(core::Modul
     const core::TensorValue & boundary_states, const core::TensorValue & features,
     const core::TensorValue & mask, const core::TensorValue & inverse_count) {
     using core::TensorShape;
+    const int64_t batch = features.shape.dims[0];
     const int64_t frames = features.shape.dims[1];
     auto ctc = modules::LinearModule({c.encoder_width, c.alignment_vocab_size, true}).build(ctx, timestamp_states, w.ctc);
     auto x = modules::LinearModule({c.encoder_width, c.boundary_width, true}).build(ctx, boundary_states, w.encoder_projection);
-    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, frames / 8, 1, c.boundary_width}));
-    x = modules::RepeatModule({TensorShape::from_dims({1, frames / 8, 8, c.boundary_width})}).build(ctx, x);
+    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({batch, frames / 8, 1, c.boundary_width}));
+    x = modules::RepeatModule({TensorShape::from_dims({batch, frames / 8, 8, c.boundary_width})}).build(ctx, x);
     const auto subframes = core::reshape_tensor(ctx, w.subframes, TensorShape::from_dims({1, 1, 8, c.boundary_width}));
     x = modules::AddModule(false, true).build(ctx, x, subframes);
-    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({1, frames, c.boundary_width}));
+    x = core::reshape_tensor(ctx, x, TensorShape::from_dims({batch, frames, c.boundary_width}));
     x = modules::TransposeModule({{0, 2, 1}, 3}).build(ctx, x);
     const auto mel = modules::TransposeModule({{0, 2, 1}, 3}).build(ctx, features);
     x = modules::AddModule().build(ctx, x,

@@ -119,3 +119,30 @@ Also cover rounded VAD endpoints with 220,502 frames of 44.1 kHz mono speech
 and 240,002 frames of 48 kHz stereo speech. Their 80,001-frame model-rate
 representations project one frame beyond the source; neighboring lengths with
 zero or one extra frame cover exact and undershooting projections.
+
+## Native offline batching
+
+Build `cohere_asr2_batch_test` with `ENGINE_BUILD_MODEL_TESTS=ON` and run:
+
+```bash
+build/debug/bin/cohere_asr2_batch_test --model "$GGUF" --backend cuda \
+  --audio "$MODEL/tests/audio/en_us-1671__row_000110.wav" \
+  --other-audio "$MODEL/tests/audio/en_us-1852__row_000300.wav" \
+  --third-audio "$MODEL/tests/audio/cmn_hans_cn-1759__row_000709.wav" --log
+```
+
+The test covers independently batched recordings, greedy and beam decoding,
+different prompts and lengths, optional timestamps, chunk rounds, source-clock
+bounds, early callbacks, singleton equivalence, same-shape content changes,
+lane swaps, repeated batches, single/batch transitions, invalid-request recovery
+and native forced alignment. Single-request controls are warmed before timing;
+complete transcripts and word sequences must match the single-request controls. Batch lifecycle
+comparisons require exact transcripts and word timestamps.
+
+Use `--controls-only --record-controls controls.json` on the unchanged baseline,
+then `--compare-controls controls.json` on the candidate to check that existing
+single-request results remain identical. `--smoke` restricts the workload to the
+two English recordings and their lifecycle/alignment checks for slower backends.
+
+Add `--check-alignment-defaults` to verify that an explicit pipeline alignment
+batch returns identical logits with or without transcription timestamp flags.

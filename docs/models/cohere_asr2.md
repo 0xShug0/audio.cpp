@@ -63,6 +63,28 @@ custom output `cohere_asr2.alignment.v1` reports `alignment_error` and
 `unaligned_words`. Infeasible boundary refinement retains the CTC times and
 reports the reason in the same output. Punctuation without CTC labels is omitted.
 
+## Native offline batching
+
+Both variants implement `IBatchedOfflineVoiceTaskSession::run_batch()`. The
+encoder processes recordings together; decoder steps process independent
+recordings, with separate KV state, valid lengths, prompts and completion.
+Beam hypotheses stay within their own recording. The result callback publishes
+each recording when its final chunk finishes.
+
+Requests may use different languages, transcript modes, timestamp settings,
+token limits and chunking. Requests with different beam counts are grouped by
+decoder shape; long recordings advance through chunk rounds. Forced alignment
+also supports native batching. Batch-of-one uses the existing single-request path.
+This is fixed offline batching, not continuous admission of new requests.
+Graphs are session-owned and reused through a bounded two-entry batch cache,
+separate from the single-request graph cache. Batch memory grows with the number
+of recordings, padded audio length, beam count and requested KV capacity.
+
+The existing server `POST /v1/batches/transcriptions` endpoint accepts repeated
+multipart `file` fields and returns indexed results as SSE. Its request options
+apply to all uploaded files. Native C++ callers can supply different options for
+each request. Streaming sessions continue to process one stream at a time.
+
 ## Streaming
 
 Use `--mode streaming` for chunk-based transcription. Both uploaded audio and
