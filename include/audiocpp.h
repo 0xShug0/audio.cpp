@@ -51,7 +51,7 @@ extern "C" {
 /* ------------------------------------------------------------------ */
 
 #define AUDIOCPP_ABI_VERSION_MAJOR 0
-#define AUDIOCPP_ABI_VERSION_MINOR 6
+#define AUDIOCPP_ABI_VERSION_MINOR 7
 #define AUDIOCPP_ABI_VERSION_PATCH 0
 
 /* Packed as (major << 16) | (minor << 8) | patch. A caller built against a
@@ -312,6 +312,51 @@ AUDIOCPP_API audiocpp_status audiocpp_session_prepare(audiocpp_session * session
 AUDIOCPP_API audiocpp_status audiocpp_session_run(audiocpp_session * session,
                                                   const audiocpp_request * request,
                                                   audiocpp_result ** out_result);
+
+/* Added in ABI 0.7. Returns 1 when `session` is an offline session that
+ * supports native batching (IBatchedOfflineVoiceTaskSession), and 0 otherwise
+ * (including when `session` is NULL or created in streaming mode). */
+AUDIOCPP_API int audiocpp_session_supports_batch(const audiocpp_session * session);
+
+/* Added in ABI 0.7. Executes `count` requests as a single native offline batch.
+ * `out_results` must have space for `count` result handles; on entry any
+ * non-NULL `out_results` entries are zeroed to NULL. On AUDIOCPP_OK, each
+ * `out_results[i]` holds an owned result for `requests[i]` that the caller
+ * must free with audiocpp_result_free(). On failure, no handles are leaked and
+ * `out_results[0..count-1]` remain NULL.
+ *
+ * Returns AUDIOCPP_ERR_NOT_AVAILABLE when `session` is in streaming mode or
+ * does not implement native offline batching. When `count` is 0 on a batch-
+ * capable offline session, returns AUDIOCPP_OK without executing. */
+AUDIOCPP_API audiocpp_status audiocpp_session_run_batch(
+    audiocpp_session * session,
+    const audiocpp_request * const * requests,
+    size_t count,
+    audiocpp_result ** out_results);
+
+/* Added in ABI 0.7. Synchronous callback invoked once per completed item in
+ * audiocpp_session_run_batch_callback(). `index` is the item's 0-based position
+ * in `requests` (items may complete out of order depending on the model).
+ *
+ * The `result` pointer is BORROWED and valid only for the duration of that
+ * callback invocation; do not call audiocpp_result_free() on it. Copy any audio,
+ * text, or metadata you intend to keep. */
+typedef void (*audiocpp_batch_result_callback)(size_t index,
+                                               const audiocpp_result * result,
+                                               void * user_data);
+
+/* Added in ABI 0.7. Executes `count` requests as a single native offline batch
+ * and delivers each completed item to `callback` as soon as the session
+ * produces it. Returns AUDIOCPP_ERR_INVALID_ARGUMENT if `session` or `callback`
+ * is NULL (or if `count` > 0 and `requests` or any `requests[i]` is NULL), and
+ * AUDIOCPP_ERR_NOT_AVAILABLE if `session` is in streaming mode or does not
+ * implement native offline batching. */
+AUDIOCPP_API audiocpp_status audiocpp_session_run_batch_callback(
+    audiocpp_session * session,
+    const audiocpp_request * const * requests,
+    size_t count,
+    audiocpp_batch_result_callback callback,
+    void * user_data);
 
 /* ------------------------------------------------------------------ */
 /* Request                                                             */

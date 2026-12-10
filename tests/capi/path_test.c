@@ -553,6 +553,12 @@ int main(int argc, char ** argv) {
             /* A streaming session must refuse the offline entry point. */
             CHECK(audiocpp_session_run(stream, NULL, &stream_result) == AUDIOCPP_ERR_NOT_AVAILABLE,
                   "streaming session accepted an offline run");
+            CHECK(audiocpp_session_supports_batch(NULL) == 0,
+                  "NULL session claimed batch support");
+            CHECK(audiocpp_session_supports_batch(stream) == 0,
+                  "streaming session claimed batch support");
+            CHECK(audiocpp_session_run_batch(stream, NULL, 0, NULL) == AUDIOCPP_ERR_NOT_AVAILABLE,
+                  "streaming session accepted batch run");
             /* Stream event callback registration and clearing. */
             {
                 int cb_count = 0;

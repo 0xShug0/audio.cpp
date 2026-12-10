@@ -129,6 +129,11 @@ if ((audiocpp_abi_version() & 0xffff) < 0x0400) {
 if ((audiocpp_abi_version() & 0xffff) < 0x0600) {
     /* resolved session backend inspection is not available */
 }
+
+/* Native offline batching arrived in 0.7. */
+if ((audiocpp_abi_version() & 0xffff) < 0x0700) {
+    /* audiocpp_session_supports_batch / run_batch / run_batch_callback are not available */
+}
 ```
 
 A C caller can also just resolve the symbol and test for NULL, which is exact
@@ -267,6 +272,39 @@ values. See [option metadata](maintainers/model_specs.md#metadata-vs-runtime-loa
 This is what keeps the ABI independent of the model surface: the option maps are
 `string -> string` in the framework already, so **adding a model family never
 changes this header**.
+
+## Native offline batching
+
+Added in ABI 0.7. Offline sessions that implement `IBatchedOfflineVoiceTaskSession`
+can execute multiple requests in a single native batch:
+
+```c
+if (audiocpp_session_supports_batch(session)) {
+    const audiocpp_request * requests[2] = { req0, req1 };
+    audiocpp_result * results[2] = { NULL, NULL };
+
+    if (audiocpp_session_run_batch(session, requests, 2, results) == AUDIOCPP_OK) {
+        /* read results[0], results[1] with the normal result accessors */
+        audiocpp_result_free(results[0]);
+        audiocpp_result_free(results[1]);
+    }
+}
+```
+
+To receive each item as soon as it finishes without waiting for the entire batch,
+use `audiocpp_session_run_batch_callback()`:
+
+```c
+static void on_batch_item(size_t index, const audiocpp_result * result, void * user_data) {
+    /* result is BORROWED for this invocation only; do not free it. */
+}
+
+audiocpp_session_run_batch_callback(session, requests, 2, on_batch_item, ctx);
+```
+
+Sessions created in streaming mode or for families without native batching return
+`0` from `audiocpp_session_supports_batch()` and `AUDIOCPP_ERR_NOT_AVAILABLE`
+from both batch execution functions.
 
 ## Streaming
 
