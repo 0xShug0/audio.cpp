@@ -661,6 +661,9 @@ std::vector<runtime::TaskResult> OmniVoiceSession::run_batch(const std::vector<r
     for (size_t index = 0; index < requests.size(); ++index) {
         auto & item = items[index];
         item.request = make_request(requests[index]);
+        // An omitted batch-item duration must not inherit the preparation request's duration.
+        item.request.generation.duration_seconds = runtime::parse_float_option(
+            normalize_request_options(requests[index].options), {"duration_sec"});
         item.rng = generator_.make_request_rng(item.request.generation.seed);
         if (item.request.reference_audio.has_value()) {
             auto reference_tokens = resolve_reference_audio_tokens(
