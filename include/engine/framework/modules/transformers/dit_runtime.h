@@ -26,6 +26,8 @@ struct DitRuntimeConfig {
     size_t graph_metadata_bytes = 64 * 1024 * 1024;
     size_t graph_nodes = 65536;
     DitTimeFeatures time_features = DitTimeFeatures::CosSin;
+    // Graph-built timestep embeddings. Sampling keeps the existing time_features behavior.
+    TimestepEmbeddingOrder timestep_embedding_order = TimestepEmbeddingOrder::CosSin;
     // Sinusoidal frequencies are period^(-i / denominator). Zero uses half-width.
     double time_frequency_denominator = 0;
     double time_period = 10000;
@@ -119,6 +121,9 @@ public:
     DitRuntime & operator=(const DitRuntime &) = delete;
 
     void prepare_conditioning(DitConditioning conditioning);
+    // Context/global conditioning for sequence inputs. Frame/vector features and
+    // latent masks belong to prepare_conditioning, not this input contract.
+    void prepare_sequence_conditioning(DitConditioning conditioning);
     void prepare_conditioning(DitConditioning conditioning, DitFixedPrefixConditioning prefix);
     std::vector<float> predict(const std::vector<float> & latent, float timestep, int64_t branch = 0);
     std::vector<float> predict_cfg(const std::vector<float> & latent, float timestep);
@@ -130,6 +135,10 @@ public:
         const std::vector<float> & durations, const std::vector<float> & global,
         DitOperationStats * stats = nullptr);
     std::vector<float> predict_sequence(const DitSequenceRequest & request,
+        DitOperationStats * stats = nullptr);
+    // Uses K/V prepared by prepare_sequence_conditioning. Graphs and projected
+    // context remain owned by this runtime; ordinary predict_sequence is unchanged.
+    std::vector<float> predict_conditioned_sequence(const DitSequenceRequest & request,
         DitOperationStats * stats = nullptr);
     void reserve_prefix_cache(DitPrefixCacheConfig config);
     void reset_prefix_cache();

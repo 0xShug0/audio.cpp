@@ -101,11 +101,14 @@ struct TimestepEmbeddingWeights {
     std::optional<core::TensorValue> rms_weight;
 };
 
+enum class TimestepEmbeddingOrder { CosSin, SinCos };
+
 struct TimestepEmbeddingConfig {
     int64_t frequency_embedding_size = 0;
     int64_t hidden_size = 0;
     float rms_eps = 1e-5f;
     TimestepEmbeddingNorm norm = TimestepEmbeddingNorm::VarianceRms;
+    TimestepEmbeddingOrder order = TimestepEmbeddingOrder::CosSin;
 };
 
 class TimestepEmbeddingModule {

@@ -253,7 +253,8 @@ core::TensorValue TimestepEmbeddingModule::build(
     auto args = mul(ctx, timestep_expanded, freqs);
     auto cos_part = core::wrap_tensor(ggml_cos(ctx.ggml, args.tensor), args.shape, GGML_TYPE_F32);
     auto sin_part = core::wrap_tensor(ggml_sin(ctx.ggml, args.tensor), args.shape, GGML_TYPE_F32);
-    auto embedding = concat_last_dim(ctx, cos_part, sin_part);
+    auto embedding = config_.order == TimestepEmbeddingOrder::SinCos
+        ? concat_last_dim(ctx, sin_part, cos_part) : concat_last_dim(ctx, cos_part, sin_part);
     auto hidden = LinearModule({config_.frequency_embedding_size, config_.hidden_size, true}).build(ctx, embedding, weights.fc1);
     hidden = SiluModule().build(ctx, hidden);
     hidden = LinearModule({config_.hidden_size, config_.hidden_size, true}).build(ctx, hidden, weights.fc2);

@@ -148,9 +148,12 @@ TensorValue build_condition(core::ModuleBuildContext & ctx, const DitForwardInpu
 }
 
 TensorValue norm(core::ModuleBuildContext & ctx, const TensorValue & input,
-    const NormWeights & weights, const DitConfig & config) {
+    const NormWeights & weights, const DitConfig & config,
+    std::optional<DitNormalization> override_kind = std::nullopt) {
+    const auto kind = override_kind.value_or(config.normalization);
+    if (kind == DitNormalization::None) return input;
     NormConfig c{config.hidden_size, config.norm_eps, weights.weight.has_value(), weights.bias.has_value()};
-    return config.normalization == DitNormalization::Rms
+    return kind == DitNormalization::Rms
         ? RMSNormModule(c).build(ctx, input, weights) : LayerNormModule(c).build(ctx, input, weights);
 }
 
@@ -174,6 +177,7 @@ TensorValue attention(core::ModuleBuildContext & ctx, const TensorValue & input,
     // The ordinary flash and explicit paths retain canonical projected heads.
     const bool preserve_views = c.lowering == ScaledDotProductAttentionLowering::FlashPreserveViews;
     const bool self = !context.valid() && cache == nullptr;
+    const bool rotary = c.rotary.dimensions > 0;
     const auto * rope_factors = weights.rope_frequency_factors.valid() ? &weights.rope_frequency_factors : nullptr;
     if (self && !prefix && !current && !attention_mask.valid() && !rope_factors && !c.differential && c.lowering != ScaledDotProductAttentionLowering::Explicit && weights.query.weight.valid() && c.qk_norm == DitQKNorm::None && c.rotary.dimensions == c.head_dim) {
         ProjectedGroupedSelfAttentionConfig a;
@@ -225,14 +229,20 @@ TensorValue attention(core::ModuleBuildContext & ctx, const TensorValue & input,
     };
     q = normalize(q, weights.query_norm, c.heads);
     q = heads(ctx, q, c.heads, c.head_dim, preserve_views);
-    if (self && c.rotary.dimensions > 0) q = RoPEModule(c.rotary).build(ctx, q, positions, rope_factors);
+    if (rotary) q = RoPEModule(c.rotary).build(ctx, q, positions, rope_factors);
     q = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, q);
     if (cache) { k = cache->key; v = cache->value; k_diff = cache->differential_key; }
     else {
         k = normalize(k, weights.key_norm, c.kv_heads);
         k = heads(ctx, k, c.kv_heads, c.head_dim, preserve_views);
         v = heads(ctx, v, c.kv_heads, c.head_dim, preserve_views);
-        if (self && c.rotary.dimensions > 0) k = RoPEModule(c.rotary).build(ctx, k, positions, rope_factors);
+        if (rotary) {
+            auto key_positions = positions;
+            if (!self) key_positions = core::wrap_tensor(ggml_cast(ctx.ggml,
+                ggml_arange(ctx.ggml, 0, static_cast<float>(k.shape.dims[1]), 1), GGML_TYPE_I32),
+                TensorShape::from_dims({k.shape.dims[1]}), GGML_TYPE_I32);
+            k = RoPEModule(c.rotary).build(ctx, k, key_positions, rope_factors);
+        }
         k = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, k);
         v = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
     }
@@ -421,11 +431,22 @@ DitModule::DitModule(DitConfig config) : config_(std::move(config)) {
     }
     if (config_.position_kernel && (config_.position_groups <= 0 || config_.hidden_size % config_.position_groups))
         throw std::invalid_argument("DiT positional convolution groups must divide hidden size");
+    for (const auto layer : config_.residual_layers)
+        if (layer <= 0 || layer > config_.layers)
+            throw std::invalid_argument("DiT residual layer must be inside the transformer stack");
+    if (config_.cross_rotary && config_.cross_attention.differential)
+        throw std::invalid_argument("DiT cross-attention RoPE does not support differential attention");
 }
 
 std::vector<DitContextKV> DitModule::build_context(core::ModuleBuildContext & ctx,
     const TensorValue & context, const DitWeights & weights) const {
     const auto embedded = mlp(ctx, context, weights.context_embedding, config_, true, config_.context_activation);
+    TensorValue positions;
+    const bool rotary = config_.cross_rotary && config_.cross_rotary->dimensions > 0;
+    if (rotary)
+        positions = core::wrap_tensor(ggml_cast(ctx.ggml,
+            ggml_arange(ctx.ggml, 0, static_cast<float>(context.shape.dims[1]), 1), GGML_TYPE_I32),
+            TensorShape::from_dims({context.shape.dims[1]}), GGML_TYPE_I32);
     std::vector<DitContextKV> out;
     for (const auto & layer : weights.layers) {
         const auto & w = layer.cross_attention;
@@ -444,7 +465,9 @@ std::vector<DitContextKV> DitModule::build_context(core::ModuleBuildContext & ct
             if (c.qk_norm == DitQKNorm::Heads) key = heads(ctx, key, c.kv_heads, c.head_dim);
             key = RMSNormModule({key.shape.last_dim(), c.norm_eps, w.key_norm.weight.has_value(), false}).build(ctx, key, w.key_norm);
         }
-        key = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, heads(ctx, key, c.kv_heads, c.head_dim));
+        key = heads(ctx, key, c.kv_heads, c.head_dim);
+        if (rotary) key = RoPEModule(*config_.cross_rotary).build(ctx, key, positions);
+        key = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, key);
         value = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, heads(ctx, value, c.kv_heads, c.head_dim));
         if (c.differential) {
             if (c.qk_norm == DitQKNorm::Heads) differential_key = heads(ctx, differential_key, c.kv_heads, c.head_dim);
@@ -505,6 +528,7 @@ TensorValue DitModule::build(core::ModuleBuildContext & ctx, const DitForwardInp
         shared = core::reshape_tensor(ctx, shared, TensorShape::from_dims({shared.shape.dims[0], 6, c.hidden_size}));
     }
     const auto context = in.context.valid() ? mlp(ctx, in.context, weights.context_embedding, c, true, c.context_activation) : TensorValue{};
+    const auto input_residual = x;
     for (size_t i = 0; i < weights.layers.size(); ++i) {
         const auto & w = weights.layers[i];
         TensorValue modulation;
@@ -547,8 +571,10 @@ TensorValue DitModule::build(core::ModuleBuildContext & ctx, const DitForwardInp
         if (modulation.valid()) y = MulModule(true).build(ctx, y, gate(2));
         x = AddModule().build(ctx, x, y);
         if (c.context_dim) {
-            auto query = norm(ctx, x, w.cross_norm, c);
-            y = attention(ctx, query, context, {}, {}, w.cross_attention, c.cross_attention, c,
+            auto query = norm(ctx, x, w.cross_norm, c, c.cross_normalization);
+            auto cross_attention = c.cross_attention;
+            cross_attention.rotary = c.cross_rotary.value_or(RoPEConfig{});
+            y = attention(ctx, query, context, in.positions, {}, w.cross_attention, cross_attention, c,
                 in.context_kv.empty() ? nullptr : &in.context_kv.at(i));
             x = AddModule().build(ctx, x, y);
         }
@@ -595,6 +621,8 @@ TensorValue DitModule::build(core::ModuleBuildContext & ctx, const DitForwardInp
                 ggml_build_forward_expand(graph, updated.tensor);
             }
         }
+        if (std::find(c.residual_layers.begin(), c.residual_layers.end(), static_cast<int64_t>(i + 1)) != c.residual_layers.end())
+            x = AddModule().build(ctx, x, input_residual);
     }
     if (c.memory_tokens) x = SliceModule({1, c.memory_tokens, in.latent.shape.dims[1] + int64_t{c.prepend_condition_token}}).build(ctx, x);
     if (c.prepend_condition_token) x = SliceModule({1, 1, in.latent.shape.dims[1]}).build(ctx, x);
