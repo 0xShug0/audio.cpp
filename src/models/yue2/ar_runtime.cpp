@@ -847,8 +847,12 @@ struct Yue2ARRuntime::Impl {
         const Yue2ARSamplingWindow & window,
         float guidance_scale,
         uint64_t seed,
-        const std::vector<int32_t> & forced) {
-        if (guidance_scale == 1.0F) {
+        const std::vector<int32_t> & forced,
+        const std::vector<int32_t> & style_prefix,
+        float lyrics_guidance_scale) {
+        const bool separate_guidance = !style_prefix.empty() && lyrics_guidance_scale >= 0.0F &&
+            lyrics_guidance_scale != guidance_scale;
+        if (guidance_scale == 1.0F && !separate_guidance) {
             return generate(positive_prefix, window, seed, forced);
         }
         if (static_cast<int64_t>(forced.size()) > window.max_tokens) {
@@ -868,23 +872,30 @@ struct Yue2ARRuntime::Impl {
         };
         const auto positive_tokens = append_forced(positive_prefix);
         const auto negative_tokens = append_forced(negative_prefix);
+        const auto style_tokens = separate_guidance ? append_forced(style_prefix) : std::vector<int32_t>{};
         engine::debug::timing_log_scalar("yue2.ar.cfg.positive_prefix_tokens", positive_tokens.size());
         engine::debug::timing_log_scalar("yue2.ar.cfg.negative_prefix_tokens", negative_tokens.size());
         if (!forced.empty()) {
             engine::debug::timing_log_scalar("yue2.ar.cfg.forced_tokens", forced.size());
         }
         const auto prefill_start = Clock::now();
-        const int64_t required_cache_steps =
+        int64_t required_cache_steps =
             std::max<int64_t>(
                 static_cast<int64_t>(positive_tokens.size()),
                 static_cast<int64_t>(negative_tokens.size())) +
             window.max_tokens - static_cast<int64_t>(forced.size());
+        if (separate_guidance) {
+            required_cache_steps = std::max(required_cache_steps,
+                static_cast<int64_t>(style_tokens.size()) + window.max_tokens - static_cast<int64_t>(forced.size()));
+            engine::debug::timing_log_scalar("yue2.ar.cfg.style_prefix_tokens", style_tokens.size());
+        }
         const int64_t cache_steps =
             ((required_cache_steps + decode_cache_alignment - 1) / decode_cache_alignment) * decode_cache_alignment;
         engine::debug::trace_log_scalar("yue2.ar.cfg.cache_steps", cache_steps);
         engine::modules::CausalDecoderStepResult positive;
         engine::modules::CausalDecoderStepResult negative;
-        if (execution.backend_type() == core::BackendType::Metal) {
+        engine::modules::CausalDecoderStepResult style;
+        if (execution.backend_type() == core::BackendType::Metal && !separate_guidance) {
             // Preserve host BF16 readback rounding on Metal.
             auto positive_prefill = positive_runtime->prefill_tokens(positive_tokens);
             auto negative_prefill = positive_runtime->prefill_tokens(negative_tokens);
@@ -893,10 +904,12 @@ struct Yue2ARRuntime::Impl {
             positive.logits = std::move(positive_prefill.logits);
             negative.logits = std::move(negative_prefill.logits);
         } else {
-            auto prefills = positive_runtime->prefill_tokens_into_batched_decode_cache(
-                {positive_tokens, negative_tokens}, cache_steps);
+            std::vector<std::vector<int32_t>> prefixes{positive_tokens, negative_tokens};
+            if (separate_guidance) prefixes.push_back(style_tokens);
+            auto prefills = positive_runtime->prefill_tokens_into_batched_decode_cache(prefixes, cache_steps);
             positive = std::move(prefills[0]);
             negative = std::move(prefills[1]);
+            if (separate_guidance) style = std::move(prefills[2]);
         }
         engine::debug::timing_log_scalar("yue2.ar.cfg.prefill_into_cache_ms", engine::debug::elapsed_ms(prefill_start));
         std::vector<int32_t> emitted;
@@ -908,11 +921,15 @@ struct Yue2ARRuntime::Impl {
         double sample_ms = 0.0;
         double decode_batched_ms = 0.0;
         for (int64_t step = static_cast<int64_t>(emitted.size()); step < window.max_tokens; ++step) {
-            if (positive.logits.size() != negative.logits.size()) {
+            if (positive.logits.size() != negative.logits.size() ||
+                (separate_guidance && style.logits.size() != positive.logits.size())) {
                 throw std::runtime_error("Yue2 CFG logits size mismatch");
             }
             for (size_t i = 0; i < logits.size(); ++i) {
-                logits[i] = negative.logits[i] + (positive.logits[i] - negative.logits[i]) * guidance_scale;
+                logits[i] = separate_guidance ?
+                    negative.logits[i] + guidance_scale * (style.logits[i] - negative.logits[i]) +
+                        lyrics_guidance_scale * (positive.logits[i] - style.logits[i]) :
+                    negative.logits[i] + (positive.logits[i] - negative.logits[i]) * guidance_scale;
             }
             const auto sample_start = Clock::now();
             const int32_t token = compact_semantic ?
@@ -931,14 +948,18 @@ struct Yue2ARRuntime::Impl {
                 break;
             }
             const auto decode_start = Clock::now();
-            auto batched = positive_runtime->decode_tokens_batched({token, token});
+            auto batched = positive_runtime->decode_tokens_batched(
+                separate_guidance ? std::vector<int32_t>{token, token, token} : std::vector<int32_t>{token, token});
             decode_batched_ms += engine::debug::elapsed_ms(decode_start);
-            if (batched.logits.size() % 2 != 0) {
+            if (batched.logits.size() % (separate_guidance ? 3 : 2) != 0) {
                 throw std::runtime_error("Yue2 CFG batched logits shape mismatch");
             }
-            const size_t row = batched.logits.size() / 2;
+            const size_t row = batched.logits.size() / (separate_guidance ? 3 : 2);
             positive.logits.assign(batched.logits.begin(), batched.logits.begin() + static_cast<std::ptrdiff_t>(row));
-            negative.logits.assign(batched.logits.begin() + static_cast<std::ptrdiff_t>(row), batched.logits.end());
+            negative.logits.assign(batched.logits.begin() + static_cast<std::ptrdiff_t>(row),
+                batched.logits.begin() + static_cast<std::ptrdiff_t>(2 * row));
+            if (separate_guidance) style.logits.assign(
+                batched.logits.begin() + static_cast<std::ptrdiff_t>(2 * row), batched.logits.end());
         }
         engine::debug::timing_log_scalar("yue2.ar.cfg.sample_ms", sample_ms);
         engine::debug::timing_log_scalar("yue2.ar.cfg.decode_batched_ms", decode_batched_ms);
@@ -1132,8 +1153,10 @@ std::vector<int32_t> Yue2ARRuntime::generate_cfg(
     const Yue2ARSamplingWindow & window,
     float guidance_scale,
     uint64_t seed,
-    const std::vector<int32_t> & forced) {
-    return impl_->generate_cfg(positive_prefix, negative_prefix, window, guidance_scale, seed, forced);
+    const std::vector<int32_t> & forced,
+    const std::vector<int32_t> & style_prefix,
+    float lyrics_guidance_scale) {
+    return impl_->generate_cfg(positive_prefix, negative_prefix, window, guidance_scale, seed, forced, style_prefix, lyrics_guidance_scale);
 }
 
 runtime::TransformerKVState Yue2ARRuntime::prefill_state(const std::vector<int32_t> & tokens) {

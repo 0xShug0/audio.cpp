@@ -88,6 +88,7 @@ struct Yue2Request {
     bool export_semantic = false;
     uint64_t seed = 1234;
     float cfg_scale = -1.0F;
+    float lyrics_guidance_scale = -1.0F;
     Yue2GenerationConfig generation;
 };
 
