@@ -6,7 +6,7 @@ Coqui XTTS v2 provides offline multilingual text-to-speech with a speaker refere
 | --- | --- |
 | Family | `xtts_v2` |
 | Task / mode | `tts` / `offline` |
-| Languages | en, es, fr, de, it, pt, pl, tr, ru, nl, cs, ar, zh-cn, hu, ko, ja, hi |
+| Languages | en, es, fr, de, it, pt, pl, tr, ru, nl, cs, ar, hu, hi; pre-romanized input for zh-cn, ja, ko |
 | Voice input | Required reference WAV; 6–30 seconds recommended |
 | Output | Mono 24 kHz audio |
 
