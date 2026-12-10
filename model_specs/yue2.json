@@ -122,6 +122,14 @@
         "max": 20
       },
       {
+        "name": "lyrics_guidance_scale",
+        "type": "float",
+        "description": "Separate lyrics guidance for semantic generation. Omitted or equal to guidance_scale uses the existing single-guidance path. A different value adds a style-only decoder stream.",
+        "required": false,
+        "min": 0,
+        "max": 20
+      },
+      {
         "name": "seed",
         "type": "int",
         "description": "Generation seed. Must be nonnegative and less than 2^63.",
@@ -483,6 +491,28 @@
       ]
     },
     {
+      "id": "yue2_rs_ftw_4_6b_q8_0",
+      "display_name": "YuE2 RS-FTW 4.6B Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Yue2-3B-GGUF/rs-ftw-4.6b",
+      "files": [
+        "rs-ftw-4.6b/yue2-rs-ftw-4.6b-q8_0.gguf"
+      ],
+      "strip_prefix": "rs-ftw-4.6b"
+    },
+    {
+      "id": "yue2_rs_ftw_4_6b_bf16",
+      "display_name": "YuE2 RS-FTW 4.6B BF16",
+      "format": "gguf",
+      "precision": "bf16",
+      "target_directory": "Yue2-3B-GGUF/rs-ftw-4.6b",
+      "files": [
+        "rs-ftw-4.6b/yue2-rs-ftw-4.6b-bf16.gguf"
+      ],
+      "strip_prefix": "rs-ftw-4.6b"
+    },
+    {
       "id": "yue2_vae_f16",
       "display_name": "Yue2 VAE F16",
       "format": "gguf",
@@ -512,6 +542,29 @@
     }
   ],
   "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "model_config": "model:sidecars/yue2-model-config.json",
+        "generation_config": "model:sidecars/yue2-generation-config.json",
+        "tiktoken": "model:sidecars/yue2-qwen.tiktoken",
+        "vae_config": "model:sidecars/yue2-vae-config.json"
+      },
+      "tensors": {
+        "model_weights": {
+          "source": "weights:",
+          "prefix": "model_weights"
+        },
+        "vae_weights": {
+          "source": "weights:",
+          "prefix": "vae_weights"
+        }
+      }
+    },
     {
       "format": "gguf",
       "roots": {

@@ -43,6 +43,50 @@ The default session loads `yue2-3b-q8_0.gguf` for the main AR/NAR model and
 | Lyrics input | `--lyrics`; `--text` is accepted as a fallback |
 | Style input | `--request-option style=<prompt>` |
 
+## RS-FTW 4.6B
+
+[YuE2-RS-FTW-4.6B](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B)
+uses the same architecture with 38 layers instead of 28. It uses the `yue2`
+family and the existing VAE. Each RS-FTW GGUF contains the backbone, F16 VAE,
+tokenizer and configuration. No separate VAE or sidecar files are required.
+
+```bash
+./build/debug/bin/audiocpp_cli \
+  --task gen --family yue2 \
+  --model models/Yue2-3B-GGUF/rs-ftw-4.6b/yue2-rs-ftw-4.6b-q8_0.gguf \
+  --backend cuda --threads 8 --log \
+  --lyrics "[Verse]\nMorning sunlight fills the room." \
+  --request-option style="English, acoustic pop, warm lead vocal" \
+  --request-option cot=off \
+  --request-option guidance_scale=2.4 \
+  --request-option lyrics_guidance_scale=1.6 \
+  --out song.wav
+```
+
+`guidance_scale` controls music/style guidance. Optional
+`lyrics_guidance_scale` controls the additional influence of lyrics. Separate
+guidance uses three decoder streams: unconditional, style-only and full lyrics.
+It requires more KV memory and compute than single guidance. Omit the lyrics
+scale, or set both scales equal, to retain the existing single-guidance path.
+The same option is available for the original 3B checkpoint.
+
+Convert the upstream snapshot and reuse the existing audio.cpp VAE:
+
+```bash
+python tools/gguf/yue2_convert.py \
+  --backbone /path/to/YuE2-RS-FTW-4.6B \
+  --model-name yue2-rs-ftw-4.6b \
+  --vae-gguf /path/to/Yue2-3B-GGUF/yue2-vae-f16.gguf \
+  --output /path/to/Yue2-3B-GGUF/rs-ftw-4.6b \
+  --model-type q8_0 --single-file
+```
+
+The reused VAE's sibling `sidecars/yue2-vae-config.json` supplies its configuration.
+Use `--model-type bf16 --overwrite` to add the original-precision backbone.
+
+The RS-FTW weights use CC BY-NC-SA 4.0. Original YuE2-3B adapters need layer-index
+remapping before use with the expanded checkpoint.
+
 ## Component Selection
 
 Select the BF16 main model:

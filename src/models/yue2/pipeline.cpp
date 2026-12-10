@@ -206,13 +206,24 @@ public:
         }
         ensure_ar();
         const auto neg = negative_prefix(request, tokenizer, out.plan.abc_ids);
+        std::vector<int32_t> style_prefix;
+        if (request.lyrics_guidance_scale >= 0.0F &&
+            request.lyrics_guidance_scale != request_guidance_scale(request)) {
+            auto style_request = request;
+            style_request.lyrics.clear();
+            style_prefix = token_prefixes(style_request, tokenizer, out.plan.abc_ids);
+            if (style_request.cot != Yue2CotMode::Off && style_request.abc.empty()) {
+                style_prefix.push_back(kAbcEndToken);
+                style_prefix.push_back(kMusicStartToken);
+            }
+        }
         out.tokens = ar->generate_cfg(
             out.plan.prefix,
             neg,
             semantic_window(request.generation),
             request_guidance_scale(request),
             request.seed,
-            forced);
+            forced, style_prefix, request.lyrics_guidance_scale);
         out.truncated = static_cast<int64_t>(out.tokens.size()) >= request.generation.semantic.max_tokens;
         engine::debug::timing_log_scalar("yue2.semantic.tokens", out.tokens.size());
         engine::debug::timing_log_scalar("yue2.semantic.truncated", out.truncated);

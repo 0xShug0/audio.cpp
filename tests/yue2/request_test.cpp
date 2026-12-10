@@ -12,6 +12,21 @@
 int main() {
     namespace runtime = engine::runtime;
     runtime::TaskRequest request;
+    request.options["style"] = "English acoustic pop";
+    auto parsed = engine::models::yue2::parse_yue2_request(request, {});
+    if (parsed.lyrics_guidance_scale != -1.0F) return 1;
+    request.options["guidance_scale"] = "2.4";
+    request.options["lyrics_guidance_scale"] = "1.6";
+    parsed = engine::models::yue2::parse_yue2_request(request, {});
+    if (parsed.cfg_scale != 2.4F || parsed.lyrics_guidance_scale != 1.6F) return 1;
+    for (const auto * invalid : {"-1", "20.1", "nan", "inf"}) {
+        request.options["lyrics_guidance_scale"] = invalid;
+        bool rejected = false;
+        try { (void) engine::models::yue2::parse_yue2_request(request, {}); }
+        catch (const std::exception &) { rejected = true; }
+        if (!rejected) return 1;
+    }
+    request.options.erase("lyrics_guidance_scale");
     request.input_artifacts.push_back(runtime::make_text_artifact(runtime::ArtifactKind::Custom, "example.state", "x"));
     try {
         (void) engine::models::yue2::parse_yue2_request(request, {});

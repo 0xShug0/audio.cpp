@@ -135,6 +135,12 @@ void apply_options(
         }
         out.cfg_scale = *value;
     }
+    if (const auto value = runtime::parse_finite_float_option(options, {"lyrics_guidance_scale"})) {
+        if (*value < 0.0F || *value > 20.0F) {
+            throw std::runtime_error("Yue2 lyrics_guidance_scale must be in [0,20]");
+        }
+        out.lyrics_guidance_scale = *value;
+    }
     out.generation.ode_steps =
         runtime::parse_positive_i64_option(options, {"num_inference_steps"}, Yue2GenerationConfig{}.ode_steps);
     if (out.generation.ode_steps <= 0) {

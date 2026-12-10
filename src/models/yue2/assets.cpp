@@ -6,6 +6,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace engine::models::yue2 {
 namespace json = engine::io::json;
@@ -101,7 +102,16 @@ Yue2GenerationConfig parse_generation_config(const std::filesystem::path & path)
 
 std::shared_ptr<const Yue2Assets> load_yue2_assets(const std::filesystem::path & model_path) {
     auto assets = std::make_shared<Yue2Assets>();
-    assets->model_root = assets::prepare_model_directory(model_path).model_root;
+    const auto prepared = assets::prepare_model_directory(model_path);
+    assets->model_root = prepared.model_root;
+    if (prepared.standalone_gguf) {
+        auto source = assets::open_tensor_source(*prepared.standalone_gguf);
+        if (source->has_tensor("model_weights/model.embed_tokens.weight") &&
+            source->has_tensor("vae_weights/decoder.layers.0.weight")) {
+            assets->model_weights = assets::make_prefixed_tensor_source(source, "model_weights");
+            assets->vae_weights = assets::make_prefixed_tensor_source(std::move(source), "vae_weights");
+        }
+    }
     const auto sidecars = assets->model_root / "sidecars";
     assets->tiktoken_path = sidecars / "yue2-qwen.tiktoken";
     const auto model_config = sidecars / "yue2-model-config.json";

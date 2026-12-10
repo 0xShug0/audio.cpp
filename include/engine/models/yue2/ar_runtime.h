@@ -58,7 +58,9 @@ public:
         const Yue2ARSamplingWindow & window,
         float guidance_scale,
         uint64_t seed,
-        const std::vector<int32_t> & forced = {});
+        const std::vector<int32_t> & forced = {},
+        const std::vector<int32_t> & style_prefix = {},
+        float lyrics_guidance_scale = -1.0F);
 
     runtime::TransformerKVState prefill_state(const std::vector<int32_t> & tokens);
     // shared_prefix is how many leading tokens later calls will repeat; with
