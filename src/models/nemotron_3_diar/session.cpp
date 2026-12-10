@@ -64,9 +64,11 @@ void validate_session_options(
     const runtime::SessionOptions & options,
     const model_spec::ModelContract & contract) {
     auto validation_options = options;
-    // The same published contract predates the model-local attention selector.
-    if (contract.session_option_keys.find("nemotron_3_diar.attention") == contract.session_option_keys.end()) {
-        validation_options.options.erase("nemotron_3_diar.attention");
+    // The same published contract predates the model-local attention selector and pre_encode_block_frames.
+    for (const char * key : {"nemotron_3_diar.attention", "nemotron_3_diar.pre_encode_block_frames"}) {
+        if (contract.session_option_keys.find(key) == contract.session_option_keys.end()) {
+            validation_options.options.erase(key);
+        }
     }
     runtime::validate_spec_backed_session_options(
         validation_options, contract, kFamily, "Nemotron 3 diarization");
@@ -153,7 +155,9 @@ Session::Session(
       graph_arena_bytes_(runtime::parse_size_mb_option(
           options.options, {"nemotron_3_diar.graph_arena_mb"}, kDefaultGraphArenaBytes)),
       weight_context_bytes_(runtime::parse_size_mb_option(
-          options.options, {"nemotron_3_diar.weight_context_mb"}, kDefaultWeightContextBytes)) {
+          options.options, {"nemotron_3_diar.weight_context_mb"}, kDefaultWeightContextBytes)),
+      pre_encode_block_frames_(runtime::parse_u32_option(
+          options.options, {"nemotron_3_diar.pre_encode_block_frames"}).value_or(0)) {
     if (task_.task != runtime::VoiceTaskKind::Diarization) {
         throw std::runtime_error("Nemotron 3 Diarization only supports diarization");
     }
@@ -218,6 +222,43 @@ std::vector<float> Session::pre_encode(const FeatureBatch & features) {
     }
     std::vector<float> embeddings;
     core::read_tensor_f32_into(pre_encode_graph_->output.tensor, embeddings);
+    return embeddings;
+}
+
+std::vector<float> Session::pre_encode_offline(
+    const std::vector<const std::vector<float> *> & mono,
+    const FeatureBatch & layout) {
+    const int64_t hidden = assets_->model_config.encoder.hidden_size;
+    const int64_t factor = assets_->model_config.encoder.subsampling_factor;
+    const int64_t mel_bins = assets_->feature_config.num_mel_bins;
+    const int64_t threads = execution_context().config().threads;
+    std::vector<float> embeddings(mono.size() * static_cast<size_t>(layout.encoder_frames * hidden), 0.0F);
+    FeatureBatch block;
+    block.batch = layout.batch;
+    block.encoder_frames = std::min(pre_encode_block_frames_, layout.encoder_frames);
+    block.feature_frames = block.encoder_frames * factor;
+    const size_t block_row_values = static_cast<size_t>(block.feature_frames * mel_bins);
+    for (int64_t start = 0; start < layout.encoder_frames; start += block.encoder_frames) {
+        const int64_t frames = std::min(block.encoder_frames, layout.encoder_frames - start);
+        block.stacked.assign(mono.size() * block_row_values, 0.0F);
+        for (size_t row = 0; row < mono.size(); ++row) {
+            const int64_t count = std::min(
+                block.feature_frames, layout.valid_feature_frames[row] - start * factor);
+            if (count <= 0) continue;
+            const auto values = compute_feature_block(*mono[row], *assets_, start * factor, count, threads);
+            std::copy(values.begin(), values.end(),
+                block.stacked.begin() + static_cast<std::ptrdiff_t>(row * block_row_values));
+        }
+        const auto block_embeddings = pre_encode(block);
+        for (size_t row = 0; row < mono.size(); ++row) {
+            std::copy_n(
+                block_embeddings.begin() + static_cast<std::ptrdiff_t>(
+                    row * static_cast<size_t>(block.encoder_frames * hidden)),
+                frames * hidden,
+                embeddings.begin() + static_cast<std::ptrdiff_t>(
+                    (row * static_cast<size_t>(layout.encoder_frames) + static_cast<size_t>(start)) * hidden));
+        }
+    }
     return embeddings;
 }
 
@@ -442,8 +483,6 @@ void Session::run_batch(
     std::vector<std::unique_ptr<AoscState>> states;
     std::vector<std::vector<float>> probabilities(requests.size());
     states.reserve(requests.size());
-    std::vector<runtime::AudioBuffer> audio;
-    audio.reserve(requests.size());
     for (const auto & request : requests) {
         validate_request_options(request.options, *contract_);
         if (!request.audio_input.has_value() || request.audio_input->sample_rate != kSampleRate ||
@@ -451,14 +490,32 @@ void Session::run_batch(
             throw std::runtime_error("Nemotron 3 diarization requires 16 kHz audio input");
         }
         decoding.push_back(decode_config(request.options));
-        audio.push_back(*request.audio_input);
         states.push_back(std::make_unique<AoscState>(
             streaming_config_, static_cast<int>(assets_->model_config.num_speakers),
             static_cast<int>(assets_->model_config.encoder.hidden_size), assets_->silence_embedding));
     }
 
-    const auto features = compute_features(audio, *assets_, execution_context().config().threads);
-    const auto full_embeddings = pre_encode(features);
+    FeatureBatch features;
+    std::vector<float> full_embeddings;
+    if (pre_encode_block_frames_ == 0) {
+        std::vector<runtime::AudioBuffer> audio;
+        audio.reserve(requests.size());
+        for (const auto & request : requests) audio.push_back(*request.audio_input);
+        features = compute_features(audio, *assets_, execution_context().config().threads);
+        full_embeddings = pre_encode(features);
+    } else {
+        std::vector<std::vector<float>> downmixed(requests.size());
+        std::vector<const std::vector<float> *> mono(requests.size());
+        for (size_t row = 0; row < requests.size(); ++row) {
+            const auto & input = *requests[row].audio_input;
+            if (input.channels != 1) {
+                downmixed[row] = assets_->frontend->prepare_audio(input.samples, input.sample_rate, input.channels);
+            }
+            mono[row] = input.channels == 1 ? &input.samples : &downmixed[row];
+        }
+        features = offline_feature_layout(mono, *assets_);
+        full_embeddings = pre_encode_offline(mono, features);
+    }
     const int64_t hidden = assets_->model_config.encoder.hidden_size;
     const int64_t chunk_len = streaming_config_.chunk_len;
     const int64_t speakers = assets_->model_config.num_speakers;

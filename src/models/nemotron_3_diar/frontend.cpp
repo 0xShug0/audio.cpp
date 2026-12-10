@@ -6,7 +6,7 @@
 
 namespace engine::models::nemotron_3_diar {
 
-audio::NemoMelFrontend make_frontend(const Assets & assets) {
+audio::NemoMelFrontend make_frontend(const Assets & assets, bool preemphasis) {
     const auto & source = assets.feature_config;
     audio::NemoMelFrontendConfig config;
     config.sample_rate = source.sample_rate;
@@ -15,7 +15,7 @@ audio::NemoMelFrontend make_frontend(const Assets & assets) {
                    true, audio::STFTPadMode::Constant, audio::STFTFamily::Default};
     config.window = audio::MelWindow::SymmetricPrecise;
     config.input_rate = audio::MelInputRate::RequireMatch;
-    config.preemphasis = source.preemphasis;
+    config.preemphasis = preemphasis ? source.preemphasis : 0.0F;
     config.mel_path = audio::MelPath::LogMelSpectrogram;
     config.frame_multiple = 1;
     config.pad_basis = audio::PadBasis::ValidFrames;
@@ -68,6 +68,49 @@ FeatureBatch compute_features(
         std::copy_n(row.values.begin(), count, result.stacked.begin() + static_cast<std::ptrdiff_t>(destination));
     }
     return result;
+}
+
+FeatureBatch offline_feature_layout(
+    const std::vector<const std::vector<float> *> & mono,
+    const Assets & assets) {
+    const int64_t factor = assets.model_config.encoder.subsampling_factor;
+    FeatureBatch layout;
+    layout.batch = static_cast<int64_t>(mono.size());
+    for (const auto * samples : mono) {
+        // NeMo FilterbankFeatures.get_seq_len: floor(samples / hop) valid frames.
+        const int64_t frames = static_cast<int64_t>(samples->size()) / assets.feature_config.hop_length;
+        layout.valid_feature_frames.push_back(frames);
+        layout.valid_encoder_frames.push_back((frames + factor - 1) / factor);
+        layout.encoder_frames = std::max(layout.encoder_frames, layout.valid_encoder_frames.back());
+    }
+    if (layout.encoder_frames == 0) {
+        throw std::runtime_error("Nemotron 3 diarization input is shorter than one feature frame");
+    }
+    layout.feature_frames = layout.encoder_frames * factor;
+    return layout;
+}
+
+std::vector<float> compute_feature_block(
+    const std::vector<float> & mono,
+    const Assets & assets,
+    int64_t first_frame,
+    int64_t frame_count,
+    int64_t threads) {
+    const auto & config = assets.feature_config;
+    const int64_t sample_count = static_cast<int64_t>(mono.size());
+    const int64_t first_sample = first_frame * config.hop_length - config.n_fft / 2;
+    std::vector<float> block_samples(
+        static_cast<size_t>((frame_count - 1) * config.hop_length + config.n_fft), 0.0F);
+    for (size_t i = 0; i < block_samples.size(); ++i) {
+        const int64_t index = first_sample + static_cast<int64_t>(i);
+        if (index < 0 || index >= sample_count) continue;
+        block_samples[i] = mono[static_cast<size_t>(index)];
+        if (index > 0) block_samples[i] -= config.preemphasis * mono[static_cast<size_t>(index - 1)];
+    }
+    auto features = make_frontend(assets, false).extract_mono(
+        std::move(block_samples), {false, audio::ValidFrameRule::StftFrames, frame_count},
+        static_cast<size_t>(std::max<int64_t>(1, threads)));
+    return std::move(features.values);
 }
 
 FeatureBatch compute_stream_features(

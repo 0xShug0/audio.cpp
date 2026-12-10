@@ -126,6 +126,14 @@
         "default": "auto"
       },
       {
+        "name": "pre_encode_block_frames",
+        "type": "int",
+        "description": "Offline feature and pre-encode block size in 80 ms encoder frames; 0 processes the whole input at once.",
+        "required": false,
+        "min": 0,
+        "default": 0
+      },
+      {
         "name": "graph_arena_mb",
         "type": "int",
         "description": "Inference graph arena size in MiB.",
