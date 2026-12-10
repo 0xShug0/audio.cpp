@@ -308,6 +308,13 @@ struct audiocpp_session {
         return *offline;
     }
 
+    rt::IBatchedOfflineVoiceTaskSession * batched() const noexcept {
+        if (mode != rt::RunMode::Offline) {
+            return nullptr;
+        }
+        return dynamic_cast<rt::IBatchedOfflineVoiceTaskSession *>(session.get());
+    }
+
     rt::IStreamingVoiceTaskSession & streaming() const {
         auto * streaming = dynamic_cast<rt::IStreamingVoiceTaskSession *>(session.get());
         if (streaming == nullptr) {
@@ -799,6 +806,141 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
         auto handle = std::make_unique<audiocpp_result>();
         handle->result = session->offline().run(task_request);
         *out_result = handle.release();
+        return AUDIOCPP_OK;
+    });
+}
+
+namespace {
+
+std::vector<rt::TaskRequest> build_batch_task_requests(
+    audiocpp_session & session,
+    const audiocpp_request * const * requests,
+    size_t count) {
+    auto pending_seed = std::move(session.prepared_seed);
+    session.prepared_seed.reset();
+
+    std::vector<rt::TaskRequest> task_requests;
+    task_requests.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        if (requests[i] == nullptr) {
+            throw std::invalid_argument("batch request entry must be non-null");
+        }
+        rt::TaskRequest copy = requests[i]->request;
+        const auto seed = copy.options.find("seed");
+        if (seed != copy.options.end() && seed->second == "-1") {
+            if (i == 0 && pending_seed &&
+                requests[0]->seed_revision &&
+                pending_seed->revision.lock() == requests[0]->seed_revision) {
+                seed->second = std::move(pending_seed->value);
+            } else {
+                rt::resolve_random_seed(copy.options);
+            }
+        }
+        task_requests.push_back(std::move(copy));
+    }
+    return task_requests;
+}
+
+}  // namespace
+
+int audiocpp_session_supports_batch(const audiocpp_session * session) {
+    if (session == nullptr) return 0;
+    return session->batched() != nullptr ? 1 : 0;
+}
+
+audiocpp_status audiocpp_session_run_batch(audiocpp_session * session,
+                                           const audiocpp_request * const * requests,
+                                           size_t count,
+                                           audiocpp_result ** out_results) {
+    if (out_results != nullptr) {
+        for (size_t i = 0; i < count; ++i) {
+            out_results[i] = nullptr;
+        }
+    }
+    if (session == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+    }
+    if (count > 0 && (requests == nullptr || out_results == nullptr)) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "requests and out_results must be non-null when count > 0");
+    }
+    if (session->mode != rt::RunMode::Offline) {
+        return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session was created in streaming mode");
+    }
+    auto * batched = session->batched();
+    if (batched == nullptr) {
+        return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session does not support native offline batching");
+    }
+    if (count == 0) {
+        g_last_error.clear();
+        session->prepared_seed.reset();
+        return AUDIOCPP_OK;
+    }
+    return guard([&] {
+        auto task_requests = build_batch_task_requests(*session, requests, count);
+        session->session->prepare(rt::build_preparation_request(task_requests.front()));
+
+        auto results = batched->run_batch(task_requests);
+        if (results.size() != count) {
+            throw std::runtime_error("batched session returned an unexpected result count");
+        }
+
+        std::vector<std::unique_ptr<audiocpp_result>> handles;
+        handles.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            auto handle = std::make_unique<audiocpp_result>();
+            handle->result = std::move(results[i]);
+            handles.push_back(std::move(handle));
+        }
+        for (size_t i = 0; i < count; ++i) {
+            out_results[i] = handles[i].release();
+        }
+        return AUDIOCPP_OK;
+    });
+}
+
+audiocpp_status audiocpp_session_run_batch_callback(audiocpp_session * session,
+                                                    const audiocpp_request * const * requests,
+                                                    size_t count,
+                                                    audiocpp_batch_result_callback callback,
+                                                    void * user_data) {
+    if (session == nullptr || callback == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session and callback must be non-null");
+    }
+    if (count > 0 && requests == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "requests must be non-null when count > 0");
+    }
+    if (session->mode != rt::RunMode::Offline) {
+        return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session was created in streaming mode");
+    }
+    auto * batched = session->batched();
+    if (batched == nullptr) {
+        return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session does not support native offline batching");
+    }
+    if (count == 0) {
+        g_last_error.clear();
+        session->prepared_seed.reset();
+        return AUDIOCPP_OK;
+    }
+    return guard([&] {
+        auto task_requests = build_batch_task_requests(*session, requests, count);
+        session->session->prepare(rt::build_preparation_request(task_requests.front()));
+
+        std::vector<bool> completed(count, false);
+        size_t completed_count = 0;
+        batched->run_batch(task_requests, [&](size_t index, rt::TaskResult result) {
+            if (index >= count || completed[index]) {
+                throw std::runtime_error("batched session returned an invalid result index");
+            }
+            audiocpp_result view;
+            view.result = std::move(result);
+            view.owned = false;
+            completed[index] = true;
+            ++completed_count;
+            callback(index, &view, user_data);
+        });
+        if (completed_count != count) {
+            throw std::runtime_error("batched session returned an unexpected result count");
+        }
         return AUDIOCPP_OK;
     });
 }
