@@ -13,7 +13,6 @@ these guides explain integration, ownership and numerical contracts.
 | Execute routed experts | [MoE engine](moe_engine.md) | MoeEngine, MoePreparedGraph, placement/eviction policies |
 | Assemble streaming audio | [Streaming audio](streaming_audio.md) | StreamingAudioController, session bases, chunkers |
 | Normalize written text with opt-in rule packs | [Text normalization extension](text_normalization.md) | Frontend, language grammars, protected spans |
-| Resolve Mandarin character and phrase pronunciations | [Mandarin pinyin](mandarin_pinyin.md) | MandarinPinyinReader, MandarinPinyinSyllable |
 | Decompose and transliterate Korean Hangul | [Korean Hangul](korean_hangul.md) | hangul_to_jamo, hangul_to_latin |
 | Prepare waveform features | [Audio frontends](audio_frontends.md) | Mel frontends, resampling, reference preprocessing |
 | Process images/video or reuse portrait architecture | [Vision](vision.md) | Media helpers, graph modules, vision runtimes |

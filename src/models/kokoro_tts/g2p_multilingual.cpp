@@ -1,8 +1,6 @@
 #include "engine/models/kokoro_tts/g2p_multilingual.h"
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/io/json.h"
-#include "engine/framework/text/mandarin_pinyin_reader.h"
-#include <optional>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -259,7 +257,6 @@ struct MultilingualG2P::Impl {
     mutable std::unordered_map<U, U> kana;
     mutable std::set<std::string> ja_words;
     mutable Value zh;
-    mutable std::optional<engine::text::MandarinPinyinReader> pinyin_reader;
     explicit Impl(std::filesystem::path path) : root(std::move(path)) {}
     void load_ja() const {
         std::call_once(ja_once, [&] {
@@ -384,20 +381,10 @@ struct MultilingualG2P::Impl {
                     "re-export the model with --embed-multilingual-resources to use Chinese voices");
             }
             zh = engine::io::json::parse_file(g2p_path);
-            std::map<std::string, std::vector<std::string>> readings;
-            for (const auto & item : zh.require("chars").as_object())
-                readings[item.first] = {item.second.as_string()};
-            for (const auto & item : zh.require("phrases").as_object()) {
-                std::vector<std::string> syllables;
-                for (const auto & syllable : item.second.as_array()) syllables.push_back(syllable.as_string());
-                readings[item.first] = std::move(syllables);
-            }
-            std::vector<engine::text::MandarinPinyinDictionaryEntry> entries;
-            entries.reserve(readings.size());
-            for (auto & item : readings) entries.push_back({item.first, std::move(item.second)});
-            pinyin_reader.emplace(std::move(entries));
         });
         const auto & frequencies = zh.require("frequency").as_object();
+        const auto & characters = zh.require("chars").as_object();
+        const auto & phrases = zh.require("phrases").as_object();
         const auto & ipa = zh.require("ipa").as_object();
         const double log_total = std::log(static_cast<double>(zh.require("total").as_i64()));
         U text32 = decode(normalize_numbers(text, false));
@@ -480,11 +467,15 @@ struct MultilingualG2P::Impl {
             flush_singletons(buffer);
             for (size_t i = 0; i < words.size(); ++i) {
                 const U & word = words[i];
-                for (const auto & reading : pinyin_reader->resolve_readings(
-                         encode(word), engine::text::MandarinPinyinMatch::WholeWord)) {
-                    if (!reading.syllable)
-                        throw std::runtime_error("Missing Chinese pronunciation: " + reading.text);
-                    const auto syllable = reading.syllable->numbered();
+                const auto phrase = phrases.find(encode(word));
+                for (size_t k = 0; k < word.size(); ++k) {
+                    std::string syllable;
+                    if (phrase != phrases.end()) syllable = phrase->second.as_array().at(k).as_string();
+                    else {
+                        auto ch = characters.find(encode(U(1, word[k])));
+                        if (ch == characters.end()) throw std::runtime_error("Missing Chinese pronunciation: " + encode(U(1, word[k])));
+                        syllable = ch->second.as_string();
+                    }
                     auto found = ipa.find(syllable);
                     if (found == ipa.end()) throw std::runtime_error("Missing Chinese pinyin mapping: " + syllable);
                     out += found->second.as_string();
