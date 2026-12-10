@@ -220,7 +220,7 @@ public:
             in.frame_features.size() != in.frame_channels.size() || in.vector_features.size() != in.vector_channels.size())
             throw std::invalid_argument(config.label + " invalid conditioning dimensions");
         const auto rows = in.batch * in.branches;
-        int64_t channels = c.output_channels;
+        int64_t channels = c.input_embedding == DitInputEmbedding::None ? c.input_channels : c.output_channels;
         for (size_t i = 0; i < in.frame_channels.size(); ++i) {
             if (in.frame_channels[i] <= 0 || in.frame_features[i].size() != static_cast<size_t>(rows * in.frames * in.frame_channels[i]))
                 throw std::invalid_argument(config.label + " frame conditioning shape mismatch");
@@ -256,7 +256,10 @@ public:
             changed |= static_cast<bool>(fixed_input);
         }
         prepared = false;
-        if (changed) { state.reset(); context_graph.reset(); context_kv.clear(); context_store.reset(); }
+        if (changed) {
+            if (config.model.context_dim) sequence.reset();
+            state.reset(); context_graph.reset(); context_kv.clear(); context_store.reset();
+        }
         if constexpr (FixedPrefix) {
             if (!fixed_input) fixed_input = std::make_unique<FixedPrefixInputs>();
             fixed_input->conditioning = std::move(*fixed);
@@ -458,6 +461,7 @@ TensorValue DitRuntime::Impl::embed_time(core::ModuleBuildContext & ctx, const T
     if (config.time_scale != 1) scaled = ScaleBiasModule({config.time_scale, 0}).build(ctx, input);
     TimestepEmbeddingConfig time_config{config.model.time_features, config.model.hidden_size,
         config.model.norm_eps, TimestepEmbeddingNorm::None};
+    time_config.order = config.timestep_embedding_order;
     return TimestepEmbeddingModule(time_config).build(ctx, scaled, {graph_frequencies, embedding[0], embedding[1], std::nullopt});
 }
 
@@ -535,6 +539,10 @@ std::vector<float> DitRuntime::Impl::predict_sequence(const DitSequenceRequest &
     const bool has_duration = request.durations && !request.durations->empty();
     const bool has_mask = request.attention_mask && !request.attention_mask->empty();
     const auto rows = request.batch, frames = request.frames;
+    if (c.context_dim && config.conditioning_cache != DitConditioningCache::ProjectedKV)
+        throw std::invalid_argument(config.label + " sequence cross-attention requires projected K/V caching");
+    if (c.context_dim && (!prepared || rows != conditions.batch * conditions.branches))
+        throw std::invalid_argument(config.label + " sequence execution requires matching prepared cross-attention conditioning");
     if (rows <= 0 || frames <= 0 || request.tokens.size() != static_cast<size_t>(rows * frames * c.input_channels) ||
         request.output_start < 0 || request.output_tokens < 0 || request.output_start + request.output_tokens > frames)
         throw std::invalid_argument(config.label + " sequence shape/range mismatch");
@@ -565,9 +573,12 @@ std::vector<float> DitRuntime::Impl::predict_sequence(const DitSequenceRequest &
             auto value = core::make_tensor(ctx, type, shape); ggml_set_input(value.tensor); return value;
         };
         s.tokens = input(GGML_TYPE_F32, TensorShape::from_dims({rows, frames, c.input_channels}));
-        s.positions = input(GGML_TYPE_I32, TensorShape::from_dims({frames}));
+        if (c.self_attention.rotary.dimensions > 0 ||
+            (c.context_dim && c.cross_rotary && c.cross_rotary->dimensions > 0))
+            s.positions = input(GGML_TYPE_I32, TensorShape::from_dims({frames}));
         DitForwardInputs in;
         in.latent = s.tokens; in.positions = s.positions; in.output_start = request.output_start; in.output_tokens = request.output_tokens;
+        if (c.context_dim) in.context_kv = context_kv;
         if (precomputed) {
             s.indices = input(GGML_TYPE_I32, TensorShape::from_dims({rows}));
             in.modulations = EmbeddingModule({modulation->rows, modulation->output.shape.last_dim()}).build(ctx, s.indices, modulation->output);
@@ -606,10 +617,12 @@ std::vector<float> DitRuntime::Impl::predict_sequence(const DitSequenceRequest &
         if (s.duration.valid()) core::write_tensor_f32(s.duration, *request.durations);
         if (s.global.valid()) core::write_tensor_f32(s.global, *request.global);
     }
-    std::vector<int32_t> positions(static_cast<size_t>(frames));
-    if (request.positions && !request.positions->empty()) positions = *request.positions;
-    else for (int64_t i = 0; i < frames; ++i) positions[static_cast<size_t>(i)] = static_cast<int32_t>(i);
-    core::write_tensor_i32(s.positions, positions);
+    if (s.positions.valid()) {
+        std::vector<int32_t> positions(static_cast<size_t>(frames));
+        if (request.positions && !request.positions->empty()) positions = *request.positions;
+        else for (int64_t i = 0; i < frames; ++i) positions[static_cast<size_t>(i)] = static_cast<int32_t>(i);
+        core::write_tensor_i32(s.positions, positions);
+    }
     if (has_mask) {
         std::vector<ggml_fp16_t> mask(request.attention_mask->size());
         for (size_t i = 0; i < mask.size(); ++i) mask[i] = ggml_fp32_to_fp16((*request.attention_mask)[i] ? 0.f : -std::numeric_limits<float>::infinity());

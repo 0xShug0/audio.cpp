@@ -26,6 +26,8 @@ struct DitRuntimeConfig {
     size_t graph_metadata_bytes = 64 * 1024 * 1024;
     size_t graph_nodes = 65536;
     DitTimeFeatures time_features = DitTimeFeatures::CosSin;
+    // Graph-built timestep embeddings. Sampling keeps the existing time_features behavior.
+    TimestepEmbeddingOrder timestep_embedding_order = TimestepEmbeddingOrder::CosSin;
     // Sinusoidal frequencies are period^(-i / denominator). Zero uses half-width.
     double time_frequency_denominator = 0;
     double time_period = 10000;
