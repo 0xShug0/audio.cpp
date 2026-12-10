@@ -1,10 +1,13 @@
 #include "japanese_readings.h"
 
 #include "engine/framework/io/dynamic_library.h"
+#include "engine/framework/debug/trace.h"
+#include "engine/framework/text/japanese_kanji_reader.h"
 #include "unicode.h"
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
@@ -35,17 +38,30 @@ struct JapaneseReadings::Impl {
     Library library{nullptr, io::close_dynamic_library};
     std::unique_ptr<void, Destroy> tagger{nullptr, nullptr};
     Parse parse = nullptr;
+    std::unique_ptr<text::IpadicKanjiReader> native;
 };
 
 JapaneseReadings::JapaneseReadings() {
     const auto * dictionary = std::getenv("AUDIOCPP_LIBRA_TTS_MECAB_DICDIR");
-    if (!dictionary || !*dictionary) return;
+    const auto * native_dictionary = std::getenv("AUDIOCPP_LIBRA_TTS_IPADIC_PATH");
+    if ((!dictionary || !*dictionary) && (!native_dictionary || !*native_dictionary)) return;
 
     auto frontend = std::make_unique<Impl>();
     const auto * override_library = std::getenv("AUDIOCPP_MECAB_LIBRARY");
-    frontend->library.reset(override_library && *override_library ? io::open_dynamic_library(std::string(override_library))
-        : io::open_dynamic_library({"libmecab.so.2", "libmecab.dylib", "libmecab.dll"}));
-    if (!frontend->library) throw std::runtime_error("Libra-TTS Japanese readings require libmecab");
+    if (dictionary && *dictionary) {
+        frontend->library.reset(override_library && *override_library ? io::open_dynamic_library(std::string(override_library))
+            : io::open_dynamic_library({"libmecab.so.2", "libmecab.dylib", "libmecab.dll"}));
+    }
+    if (!frontend->library) {
+        if (!native_dictionary || !*native_dictionary)
+            throw std::runtime_error("Libra-TTS Japanese readings require libmecab or a prepared IPAdic dictionary in AUDIOCPP_LIBRA_TTS_IPADIC_PATH");
+        frontend->native = std::make_unique<text::IpadicKanjiReader>(std::filesystem::u8path(native_dictionary));
+        const char * warning = "MeCab/IPAdic unavailable; using the native IPAdic reader. Readings may differ.";
+        if (debug::log_enabled()) debug::log_message(debug::LogLevel::Warning, "libra_tts.japanese", warning);
+        else std::fprintf(stderr, "[warning][libra_tts.japanese] %s\n", warning);
+        impl_ = std::move(frontend);
+        return;
+    }
     const auto symbol = [&](const char * name) {
         return io::dynamic_library_symbol(frontend->library.get(), name);
     };
@@ -72,8 +88,16 @@ std::string JapaneseReadings::apply(std::string_view input) const {
     const auto convert = [&](std::string_view segment) {
         const auto cps = unicode_cpts_from_utf8(std::string(segment));
         if (std::none_of(cps.begin(), cps.end(), kanji)) return std::string(segment);
+        if (impl_->native) {
+            std::string result;
+            for (const auto & reading : impl_->native->resolve_readings(std::string(segment))) {
+                const auto word = unicode_cpts_from_utf8(reading.text);
+                result += std::any_of(word.begin(), word.end(), kanji) ? reading.reading : reading.text;
+            }
+            return result;
+        }
         const auto * parsed = impl_->parse(impl_->tagger.get(), segment.data(), segment.size());
-        if (!parsed) return std::string(segment);
+        if (!parsed) throw std::runtime_error("Libra-TTS MeCab Japanese reading lookup failed");
         std::string result;
         size_t pos = 0;
         std::istringstream lines(parsed);
@@ -82,7 +106,7 @@ std::string JapaneseReadings::apply(std::string_view input) const {
             const auto word = line.substr(0, tab);
             if (word.empty()) continue;
             const auto at = segment.find(word, pos);
-            if (at == std::string_view::npos) return std::string(segment);
+            if (at == std::string_view::npos) throw std::runtime_error("Libra-TTS MeCab returned a word outside the input text");
             result += segment.substr(pos, at - pos);
             const auto reading = tab == std::string::npos ? std::string{} : line.substr(tab + 1);
             const auto word_cps = unicode_cpts_from_utf8(word);
