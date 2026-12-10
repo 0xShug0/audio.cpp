@@ -1,0 +1,14 @@
+[
+  {
+    "id": "english",
+    "text": "The morning light filled the room as we prepared for a walk through the park. We stopped beside the river and watched the birds settle quietly along the bank.",
+    "seed": 1024
+  },
+  {
+    "id": "chinese_clone",
+    "text": "雨停以后，我们沿着河边散步。微风吹过树梢，远处传来孩子们的笑声，我们决定明天再来这里。",
+    "reference_audio": "reference/LongCat-AudioDiT2/assets/prompt.wav",
+    "reference_text": "小偷却一点也不气馁，继续在抽屉里翻找。",
+    "seed": 1024
+  }
+]

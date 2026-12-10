@@ -34,6 +34,7 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | LFM2.5-Audio | `lfm2_audio` | `asr`, `tts`, `s2s` | [LFM2.5-Audio](models/lfm2_audio.md) |
 | LFM3-Audio | `lfm3_audio` | `asr`, `tts`, `s2s` | [LFM3-Audio](models/lfm3_audio.md) |
 | Libra-TTS | `libra_tts` | `tts` | [Libra-TTS](community_models/libra_tts.md) |
+| LongCat-AudioDiT2 NAR 3.5B DMDR | `longcat_audiodit2` | `tts`, `clon` | [LongCat-AudioDiT2](models/longcat_audiodit2.md) |
 | M5-TTS 50M VoiceClone / CustomVoice | `m5_tts` | `tts`, `clon` | [M5-TTS](models/m5_tts.md) |
 | MagpieTTS | `magpie_tts` | `tts` | [MagpieTTS](#magpietts), [full guide](models/magpie_tts.md) |
 | Maya1 | `maya1` | `tts`, `vdes` | [Maya1](models/maya1.md) |
