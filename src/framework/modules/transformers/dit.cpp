@@ -356,12 +356,13 @@ DitWeights load_dit_weights(core::BackendWeightStore & store, const assets::Tens
         w.feed_forward_scale = load_projection(store, source, names.layer.feed_forward_scale, scalar_storage, layer, false, backend);
         w.self_norm = load_norm(store, source, names.layer.self_norm, layer);
         auto cross_names = names.layer.cross_attention;
-        const bool fold_query = autocast && storage == assets::TensorStorageType::Native &&
+        const bool cross_normalization = config.cross_normalization.value_or(config.normalization) != DitNormalization::None;
+        const bool fold_query = cross_normalization && autocast && storage == assets::TensorStorageType::Native &&
             !cross_names.query.weight.empty() && !cross_names.query.bias.empty() &&
             !names.layer.cross_norm.weight.empty() && !names.layer.cross_norm.bias.empty() &&
             assets::resolve_tensor_storage_type(source, expand_layer(cross_names.query.weight, layer), storage) == assets::TensorStorageType::BF16;
         if (fold_query) cross_names.query = {};
-        else w.cross_norm = load_norm(store, source, names.layer.cross_norm, layer);
+        else if (cross_normalization) w.cross_norm = load_norm(store, source, names.layer.cross_norm, layer);
         w.feed_forward_norm = load_norm(store, source, names.layer.feed_forward_norm, layer);
         w.self_attention = load_attention(store, source, names.layer.self_attention, storage, layer, autocast, backend, true);
         w.self_attention.rope_frequency_factors = rope_factors;
