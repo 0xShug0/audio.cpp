@@ -1,6 +1,8 @@
 #include "engine/models/magpie_tts/tokenizer_text.h"
 
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/mandarin_pinyin_reader.h"
+#include "unicode.h"
 
 #include <algorithm>
 #include <array>
@@ -543,9 +545,7 @@ public:
 private:
     fs::path root_;
     fs::path data_dir_;
-    std::unordered_map<uint32_t, std::string> character_pinyin_;
-    std::unordered_map<std::string, std::vector<std::string>> phrase_pinyin_;
-    size_t max_phrase_chars_ = 0;
+    std::optional<engine::text::MandarinPinyinReader> pinyin_reader_;
     std::unordered_map<std::string, std::vector<std::string>> phonemes_;
     std::unordered_map<std::string, int32_t> token_to_id_;
 
@@ -558,8 +558,13 @@ private:
         if (phoneme_path.empty()) {
             throw std::runtime_error("MagpieTTS Mandarin pinyin dictionary is missing");
         }
-        load_chars(data_dir_ / "pinyin_chars.tsv");
-        load_phrases(data_dir_ / "pinyin_phrases.tsv");
+        std::map<std::string, std::vector<std::string>> readings;
+        load_chars(data_dir_ / "pinyin_chars.tsv", readings);
+        load_phrases(data_dir_ / "pinyin_phrases.tsv", readings);
+        std::vector<engine::text::MandarinPinyinDictionaryEntry> entries;
+        entries.reserve(readings.size());
+        for (auto & item : readings) entries.push_back({item.first, std::move(item.second)});
+        pinyin_reader_.emplace(std::move(entries));
         load_phonemes(phoneme_path);
         const auto tokens = exact_mandarin_tokens();
         for (size_t index = 0; index < tokens.size(); ++index) {
@@ -567,7 +572,7 @@ private:
         }
     }
 
-    void load_chars(const fs::path & path) {
+    void load_chars(const fs::path & path, std::map<std::string, std::vector<std::string>> & readings) {
         std::ifstream input(path);
         if (!input) {
             throw std::runtime_error("failed to read " + path.string());
@@ -579,11 +584,11 @@ private:
                 continue;
             }
             const auto codepoint = static_cast<uint32_t>(std::stoul(line.substr(0, tab), nullptr, 16));
-            character_pinyin_[codepoint] = line.substr(tab + 1);
+            readings[unicode_cpt_to_utf8(codepoint)] = {line.substr(tab + 1)};
         }
     }
 
-    void load_phrases(const fs::path & path) {
+    void load_phrases(const fs::path & path, std::map<std::string, std::vector<std::string>> & readings) {
         std::ifstream input(path);
         if (!input) {
             throw std::runtime_error("failed to read " + path.string());
@@ -595,8 +600,7 @@ private:
                 continue;
             }
             const std::string phrase = line.substr(0, tab);
-            phrase_pinyin_[phrase] = split_ascii_words(line.substr(tab + 1));
-            max_phrase_chars_ = std::max(max_phrase_chars_, decode_utf8_chars(phrase).size());
+            readings[phrase] = split_ascii_words(line.substr(tab + 1));
         }
     }
 
@@ -631,27 +635,10 @@ private:
         size_t begin,
         size_t end,
         std::vector<std::string> & output) const {
-        for (size_t position = begin; position < end;) {
-            size_t matched_length = 0;
-            const std::vector<std::string> * matched = nullptr;
-            std::string candidate;
-            const size_t limit = std::min(end, position + max_phrase_chars_);
-            for (size_t cursor = position; cursor < limit; ++cursor) {
-                candidate += chars[cursor].text;
-                const auto found = phrase_pinyin_.find(candidate);
-                if (found != phrase_pinyin_.end()) {
-                    matched_length = cursor - position + 1;
-                    matched = &found->second;
-                }
-            }
-            if (matched != nullptr) {
-                output.insert(output.end(), matched->begin(), matched->end());
-                position += matched_length;
-                continue;
-            }
-            const auto found = character_pinyin_.find(chars[position].codepoint);
-            output.push_back(found == character_pinyin_.end() ? chars[position].text : found->second);
-            ++position;
+        std::string span;
+        for (size_t index = begin; index < end; ++index) span += chars[index].text;
+        for (const auto & reading : pinyin_reader_->resolve_readings(span)) {
+            output.push_back(reading.syllable ? reading.syllable->numbered() : reading.text);
         }
     }
 };
