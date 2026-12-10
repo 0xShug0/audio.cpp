@@ -782,3 +782,11 @@ endif()
 
 # hift_vocoder: the vocoder's conv1d_direct path against its ggml_conv_1d graphs (generated weights)
 add_engine_test(hift_vocoder_direct_test tests/unittests/test_hift_vocoder_direct.cpp)
+
+# Stateless Korean Unicode decomposition and academic transliteration
+add_engine_test(korean_hangul_test tests/unittests/test_korean_hangul.cpp --log)
+target_include_directories(korean_hangul_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/utf8proc)
+target_compile_definitions(korean_hangul_test PRIVATE UTF8PROC_STATIC)
+if(MSVC)
+    target_compile_options(korean_hangul_test PRIVATE /utf-8)
+endif()
