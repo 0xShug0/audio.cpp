@@ -1,6 +1,7 @@
 #include "engine/models/kokoro_tts/g2p_multilingual.h"
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/text/mandarin_pinyin_reader.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -467,15 +468,8 @@ struct MultilingualG2P::Impl {
             flush_singletons(buffer);
             for (size_t i = 0; i < words.size(); ++i) {
                 const U & word = words[i];
-                const auto phrase = phrases.find(encode(word));
-                for (size_t k = 0; k < word.size(); ++k) {
-                    std::string syllable;
-                    if (phrase != phrases.end()) syllable = phrase->second.as_array().at(k).as_string();
-                    else {
-                        auto ch = characters.find(encode(U(1, word[k])));
-                        if (ch == characters.end()) throw std::runtime_error("Missing Chinese pronunciation: " + encode(U(1, word[k])));
-                        syllable = ch->second.as_string();
-                    }
+                for (const auto & syllable : engine::text::MandarinPinyinReader::read_word(
+                         phrases, characters, encode(word))) {
                     auto found = ipa.find(syllable);
                     if (found == ipa.end()) throw std::runtime_error("Missing Chinese pinyin mapping: " + syllable);
                     out += found->second.as_string();

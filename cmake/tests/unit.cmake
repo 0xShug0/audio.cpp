@@ -69,12 +69,10 @@ endif()
 # chinese_normalization
 add_engine_test(chinese_normalization_test tests/unittests/test_chinese_normalization.cpp)
 
-# Dictionary-driven Mandarin pronunciation, independent of model packages.
+# Dictionary lookup and phrase matching, without model packages.
 add_engine_test(mandarin_pinyin_test tests/unittests/test_mandarin_pinyin.cpp --log)
+audiocpp_use_utf8_codepage(mandarin_pinyin_test)
 target_link_libraries(mandarin_pinyin_test PRIVATE Threads::Threads)
-if (MSVC)
-    target_compile_options(mandarin_pinyin_test PRIVATE /utf-8)
-endif()
 
 # chinese_variant
 add_engine_test(chinese_variant_test tests/unittests/test_chinese_variant.cpp)

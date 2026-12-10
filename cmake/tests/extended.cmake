@@ -1,10 +1,6 @@
 # Optional backend and extended integration tests.
 # Included only when ENGINE_BUILD_EXTENDED_TESTS is enabled.
 
-# Manual pronunciation parity against an externally prepared pypinyin dictionary.
-add_engine_test_target(mandarin_pinyin_reference tests/text/mandarin_pinyin_reference.cpp)
-audiocpp_use_utf8_codepage(mandarin_pinyin_reference)
-
 if (ENGINE_ENABLE_ANE)
     add_engine_test(ane_engine_test tests/unittests/test_ane_engine.cpp)
     set_tests_properties(ane_engine_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)

@@ -1,188 +1,157 @@
 #include "engine/framework/text/mandarin_pinyin_reader.h"
 
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/utf8.h"
 
 #include <utf8proc.h>
 
-#include <map>
+#include <algorithm>
+#include <charconv>
+#include <fstream>
 #include <sstream>
 #include <stdexcept>
-#include <utility>
 
 namespace engine::text {
 namespace {
 
-struct Character {
-    uint32_t codepoint;
-    size_t offset;
-    size_t bytes;
-};
-
-std::vector<Character> characters(std::string_view text) {
-    std::vector<Character> result;
-    for (size_t pos = 0; pos < text.size();) {
-        utf8proc_int32_t cp = 0;
-        const auto width = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + pos),
-            static_cast<utf8proc_ssize_t>(text.size() - pos), &cp);
-        if (width < 0) throw std::invalid_argument("pinyin: invalid UTF-8 at byte " + std::to_string(pos));
-        result.push_back({static_cast<uint32_t>(cp), pos, static_cast<size_t>(width)});
-        pos += static_cast<size_t>(width);
+void append_pronunciation(const io::json::Value & pronunciation,
+    const std::string & word, std::vector<std::string> & result) {
+    const auto before = result.size();
+    if (pronunciation.is_string()) {
+        const auto & value = pronunciation.as_string();
+        if (!value.empty() && value.find_first_of(" \t\r\n\f\v") == std::string::npos) {
+            result.push_back(value);
+        } else {
+            std::istringstream input(value);
+            std::string syllable;
+            while (input >> syllable) result.push_back(std::move(syllable));
+        }
+    } else {
+        const auto & syllables = pronunciation.as_array();
+        result.reserve(result.size() + syllables.size());
+        for (const auto & syllable : syllables) result.push_back(syllable.as_string());
     }
-    return result;
-}
-
-bool is_han(uint32_t cp) {
-    return cp == 0x3007U || (cp >= 0x3400U && cp <= 0x4dbfU) ||
-        (cp >= 0x4e00U && cp <= 0x9fffU) || (cp >= 0xf900U && cp <= 0xfaffU) ||
-        (cp >= 0x20000U && cp <= 0x2fa1fU) || (cp >= 0x30000U && cp <= 0x3347fU);
+    if (result.size() == before) throw std::runtime_error("Mandarin pinyin: empty pronunciation for " + word);
 }
 
 }  // namespace
 
-MandarinPinyinSyllable::MandarinPinyinSyllable(std::string_view pronunciation) {
-    std::vector<uint32_t> codepoints;
-    for (const auto & ch : characters(pronunciation)) {
-        codepoints.push_back(static_cast<uint32_t>(utf8proc_tolower(static_cast<utf8proc_int32_t>(ch.codepoint))));
-    }
-    const auto decomposed = normalize_nfkd_codepoints(codepoints);
-    bool marked = false;
-    for (size_t i = 0; i < decomposed.size(); ++i) {
-        const auto cp = decomposed[i];
-        if (cp >= 'a' && cp <= 'z') {
-            spelling_ += static_cast<char>(cp);
-        } else if ((cp == ':' || cp == 0x308U) && !spelling_.empty() && spelling_.back() == 'u') {
-            spelling_.back() = 'v';
-        } else if (cp == 0x302U && !spelling_.empty() && spelling_.back() == 'e') {
-            spelling_.pop_back();
-            spelling_ += "\xc3\xaa";  // ê is a distinct pinyin vowel.
-        } else if (cp == 0x304U || cp == 0x301U || cp == 0x30cU || cp == 0x300U) {
-            if (marked || spelling_.empty()) throw std::invalid_argument("pinyin: misplaced tone mark");
-            marked = true;
-            tone_ = cp == 0x304U ? 1U : cp == 0x301U ? 2U : cp == 0x30cU ? 3U : 4U;
-        } else if (cp >= '0' && cp <= '5' && i + 1 == decomposed.size() && !spelling_.empty()) {
-            const unsigned digit = cp == '0' ? 5U : cp - '0';
-            if (marked && tone_ != digit) throw std::invalid_argument("pinyin: conflicting numbered and marked tones");
-            tone_ = digit;
-        } else {
-            throw std::invalid_argument("pinyin: invalid syllable: " + std::string(pronunciation));
-        }
-    }
-    if (spelling_.empty()) throw std::invalid_argument("pinyin: empty syllable");
+std::vector<std::string> MandarinPinyinReader::lookup_word(
+    const io::json::Value::Object & dictionary, const std::string & word) {
+    const auto found = dictionary.find(word);
+    if (found == dictionary.end()) return {};
+    std::vector<std::string> result;
+    append_pronunciation(found->second, word, result);
+    return result;
 }
 
-std::string MandarinPinyinSyllable::numbered() const {
-    return spelling_ + static_cast<char>('0' + tone_);
+std::vector<std::string> MandarinPinyinReader::read_word(const io::json::Value::Object & phrases,
+    const io::json::Value::Object & characters, const std::string & word) {
+    std::vector<std::string> result;
+    const auto length = utf8_codepoint_count(word, "Mandarin word");
+    result.reserve(length);
+    if (const auto phrase = phrases.find(word); phrase != phrases.end()) {
+        append_pronunciation(phrase->second, word, result);
+        if (result.size() != length)
+            throw std::runtime_error("Mandarin pinyin: one pronunciation per character required for " + word);
+        return result;
+    }
+    for (size_t offset = 0; offset < word.size();) {
+        utf8proc_int32_t codepoint;
+        const auto bytes = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(word.data() + offset),
+            static_cast<utf8proc_ssize_t>(word.size() - offset), &codepoint);
+        if (bytes < 0) throw std::runtime_error("Mandarin pinyin: malformed UTF-8");
+        const auto character = word.substr(offset, static_cast<size_t>(bytes));
+        const auto reading = characters.find(character);
+        if (reading == characters.end()) throw std::runtime_error("Mandarin pinyin: missing pronunciation for " + character);
+        const auto before = result.size();
+        append_pronunciation(reading->second, character, result);
+        if (result.size() != before + 1) throw std::runtime_error("Mandarin pinyin: single-character pronunciation required for " + character);
+        offset += static_cast<size_t>(bytes);
+    }
+    return result;
 }
 
-struct MandarinPinyinReader::Data {
-    struct Node {
-        std::map<uint32_t, size_t> edges;
-        std::vector<MandarinPinyinSyllable> pronunciation;
-    };
-    std::vector<Node> nodes{1};
-
-    explicit Data(std::vector<MandarinPinyinDictionaryEntry> entries) {
-        if (entries.empty()) throw std::invalid_argument("pinyin: dictionary is empty");
-        for (auto & entry : entries) {
-            const auto chars = characters(entry.text);
-            if (chars.empty() || chars.size() != entry.pronunciations.size()) {
-                throw std::invalid_argument("pinyin: dictionary needs one syllable per character: " + entry.text);
-            }
-            size_t node = 0;
-            for (const auto & ch : chars) {
-                const auto edge = nodes[node].edges.find(ch.codepoint);
-                if (edge == nodes[node].edges.end()) {
-                    const size_t next = nodes.size();
-                    nodes[node].edges.emplace(ch.codepoint, next);
-                    nodes.emplace_back();
-                    node = next;
-                } else {
-                    node = edge->second;
-                }
-            }
-            if (!nodes[node].pronunciation.empty()) {
-                throw std::invalid_argument("pinyin: duplicate dictionary entry: " + entry.text);
-            }
-            for (const auto & syllable : entry.pronunciations) nodes[node].pronunciation.emplace_back(syllable);
-        }
-    }
-
-    const std::vector<MandarinPinyinSyllable> * exact(const std::vector<Character> & chars, size_t begin, size_t end) const {
-        size_t node = 0;
-        for (size_t i = begin; i < end; ++i) {
-            const auto edge = nodes[node].edges.find(chars[i].codepoint);
-            if (edge == nodes[node].edges.end()) return nullptr;
-            node = edge->second;
-        }
-        return nodes[node].pronunciation.empty() ? nullptr : &nodes[node].pronunciation;
-    }
-};
-
-MandarinPinyinReader::MandarinPinyinReader(std::vector<MandarinPinyinDictionaryEntry> entries)
-    : data_(std::make_shared<const Data>(std::move(entries))) {}
-
-MandarinPinyinReader MandarinPinyinReader::from_tsv(std::string_view dictionary) {
-    std::vector<MandarinPinyinDictionaryEntry> entries;
-    std::istringstream stream{std::string(dictionary)};
+MandarinPinyinReader::MandarinPinyinReader(const std::filesystem::path & character_path,
+    const std::filesystem::path & phrase_path) {
+    std::ifstream characters(character_path);
+    if (!characters) throw std::runtime_error("Mandarin pinyin: failed to read " + character_path.string());
     std::string line;
-    size_t line_number = 0;
-    while (std::getline(stream, line)) {
-        ++line_number;
+    while (std::getline(characters, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line.front() == '#') continue;
         const auto tab = line.find('\t');
-        if (tab == std::string::npos || line.find('\t', tab + 1) != std::string::npos) {
-            throw std::invalid_argument("pinyin: invalid dictionary TSV at line " + std::to_string(line_number));
-        }
-        MandarinPinyinDictionaryEntry entry{line.substr(0, tab), {}};
-        std::istringstream reading(line.substr(tab + 1));
+        if (tab == std::string::npos) throw std::runtime_error("Mandarin pinyin: missing TSV separator in " + character_path.string());
+        const char * first = line.data();
+        const char * last = first + tab;
+        if (tab > 2 && line[0] == '0' && (line[1] == 'x' || line[1] == 'X')) first += 2;
+        uint32_t codepoint = 0;
+        const auto parsed = std::from_chars(first, last, codepoint, 16);
+        if (parsed.ec != std::errc{} || parsed.ptr != last || codepoint > 0x10ffffU ||
+            !utf8proc_codepoint_valid(static_cast<utf8proc_int32_t>(codepoint)))
+            throw std::runtime_error("Mandarin pinyin: invalid codepoint in " + character_path.string() + ": " + line.substr(0, tab));
+        characters_[codepoint] = line.substr(tab + 1);
+    }
+    if (characters.bad()) throw std::runtime_error("Mandarin pinyin: failed to read " + character_path.string());
+
+    std::ifstream phrases(phrase_path);
+    if (!phrases) throw std::runtime_error("Mandarin pinyin: failed to read " + phrase_path.string());
+    while (std::getline(phrases, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line.front() == '#') continue;
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos) throw std::runtime_error("Mandarin pinyin: missing TSV separator in " + phrase_path.string());
+        const auto phrase = line.substr(0, tab);
+        std::vector<std::string> syllables;
+        std::istringstream input(line.substr(tab + 1));
         std::string syllable;
-        while (reading >> syllable) entry.pronunciations.push_back(std::move(syllable));
-        entries.push_back(std::move(entry));
+        while (input >> syllable) syllables.push_back(std::move(syllable));
+        const auto length = utf8_codepoint_count(phrase, "Mandarin phrase");
+        if (length == 0 || length != syllables.size())
+            throw std::runtime_error("Mandarin pinyin: one pronunciation per character required for " + phrase);
+        max_phrase_chars_ = (std::max)(max_phrase_chars_, length);
+        phrases_[phrase] = std::move(syllables);
     }
-    return MandarinPinyinReader(std::move(entries));
+    if (phrases.bad()) throw std::runtime_error("Mandarin pinyin: failed to read " + phrase_path.string());
 }
 
-const std::vector<MandarinPinyinSyllable> * MandarinPinyinReader::lookup(std::string_view text) const {
-    const auto chars = characters(text);
-    return data_->exact(chars, 0, chars.size());
-}
-
-std::vector<MandarinPinyinReading> MandarinPinyinReader::resolve_readings(std::string_view text, MandarinPinyinMatch matching) const {
-    const auto chars = characters(text);
-    std::vector<MandarinPinyinReading> result;
-    result.reserve(chars.size());
-    const auto emit = [&](size_t begin, const std::vector<MandarinPinyinSyllable> & pronunciation) {
-        for (size_t i = 0; i < pronunciation.size(); ++i) {
-            const auto & ch = chars[begin + i];
-            result.push_back({std::string(text.substr(ch.offset, ch.bytes)), ch.offset,
-                MandarinPinyinReadingKind::Pronunciation, pronunciation[i]});
-        }
-    };
-    if (matching == MandarinPinyinMatch::WholeWord) {
-        if (const auto * whole = data_->exact(chars, 0, chars.size())) {
-            emit(0, *whole);
-            return result;
-        }
+std::vector<std::string> MandarinPinyinReader::read_text(const std::string & text) const {
+    struct Character { size_t offset; uint32_t codepoint; };
+    std::vector<Character> characters;
+    for (size_t offset = 0; offset < text.size();) {
+        utf8proc_int32_t codepoint;
+        const auto bytes = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + offset),
+            static_cast<utf8proc_ssize_t>(text.size() - offset), &codepoint);
+        if (bytes < 0) throw std::runtime_error("Mandarin pinyin: malformed UTF-8");
+        characters.push_back({offset, static_cast<uint32_t>(codepoint)});
+        offset += static_cast<size_t>(bytes);
     }
-    for (size_t begin = 0; begin < chars.size();) {
-        const std::vector<MandarinPinyinSyllable> * best = nullptr;
-        size_t node = 0;
-        for (size_t end = begin; end < chars.size(); ++end) {
-            const auto edge = data_->nodes[node].edges.find(chars[end].codepoint);
-            if (edge == data_->nodes[node].edges.end()) break;
-            node = edge->second;
-            const auto & pronunciation = data_->nodes[node].pronunciation;
-            if (!pronunciation.empty()) best = &pronunciation;
-            if (matching == MandarinPinyinMatch::WholeWord) break;
+    characters.push_back({text.size(), 0});
+    std::vector<std::string> result;
+    result.reserve(characters.size() - 1);
+    for (size_t position = 0; position + 1 < characters.size();) {
+        size_t matched_length = 0;
+        const std::vector<std::string> * matched = nullptr;
+        std::string candidate;
+        const size_t limit = position + (std::min)(max_phrase_chars_, characters.size() - 1 - position);
+        for (size_t cursor = position; cursor < limit; ++cursor) {
+            candidate.append(text, characters[cursor].offset,
+                characters[cursor + 1].offset - characters[cursor].offset);
+            const auto found = phrases_.find(candidate);
+            if (found != phrases_.end()) {
+                matched_length = cursor - position + 1;
+                matched = &found->second;
+            }
         }
-        if (best != nullptr) {
-            emit(begin, *best);
-            begin += best->size();
+        if (matched) {
+            result.insert(result.end(), matched->begin(), matched->end());
+            position += matched_length;
         } else {
-            const auto & ch = chars[begin++];
-            result.push_back({std::string(text.substr(ch.offset, ch.bytes)), ch.offset,
-                is_han(ch.codepoint) ? MandarinPinyinReadingKind::UnresolvedHan : MandarinPinyinReadingKind::Literal, std::nullopt});
+            const auto found = characters_.find(characters[position].codepoint);
+            if (found != characters_.end() && found->second.empty())
+                throw std::runtime_error("Mandarin pinyin: empty character pronunciation");
+            result.push_back(found == characters_.end() ?
+                text.substr(characters[position].offset, characters[position + 1].offset - characters[position].offset) : found->second);
+            ++position;
         }
     }
     return result;

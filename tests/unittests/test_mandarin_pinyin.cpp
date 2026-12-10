@@ -2,124 +2,77 @@
 #include "engine/framework/debug/profiler.h"
 #include "test_assert.h"
 
+#include <fstream>
 #include <future>
 #include <iostream>
-#include <stdexcept>
-#include <string>
-#include <utility>
-#include <vector>
+#include <sstream>
 
 namespace {
-using namespace engine::text;
+using engine::text::MandarinPinyinReader;
 using engine::test::require;
-using engine::test::require_eq;
 
 template<class F>
 void rejects(F operation, const std::string & label) {
-    bool rejected = false;
+    bool failed = false;
     try { operation(); }
-    catch (const std::invalid_argument &) { rejected = true; }
-    require(rejected, label);
+    catch (const std::exception &) { failed = true; }
+    require(failed, label);
 }
-
-std::string numbered(const std::vector<MandarinPinyinReading> & readings) {
-    std::string result;
-    for (const auto & reading : readings) {
-        require(reading.kind != MandarinPinyinReadingKind::UnresolvedHan, "Unexpected unresolved Han character");
-        result += reading.syllable ? reading.syllable->numbered() : reading.text;
-    }
-    return result;
-}
-
-MandarinPinyinReader dictionary() {
-    return MandarinPinyinReader({
-        {"清", {"qing1"}}, {"晨", {"chen2"}}, {"你", {"ni3"}}, {"好", {"hao3"}},
-        {"什", {"shen2"}}, {"么", {"me5"}}, {"什么", {"shen2", "me5"}},
-        {"银", {"yin2"}}, {"行", {"xing2"}}, {"家", {"jia1"}}, {"银行", {"yin2", "hang2"}},
-        {"重", {"zhong4"}}, {"庆", {"qing4"}}, {"重庆", {"chong2", "qing4"}},
-        {"长", {"chang2"}}, {"大", {"da4"}}, {"衣", {"yi1"}},
-        {"长大", {"zhang3", "da4"}}, {"长大衣", {"chang2", "da4", "yi1"}},
-        {"女", {"nǚ"}}, {"绿", {"lǜ"}}, {"〇", {"ling2"}}, {"𠀀", {"he1"}},
-    });
-}
-
 }  // namespace
 
-int main(int argc, char ** argv) try {
-    for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--log") engine::debug::configure_logging({true, std::nullopt});
-    }
+int main() try {
+    engine::debug::configure_logging({true, std::nullopt});
     const auto started = std::chrono::steady_clock::now();
-    const std::vector<std::pair<std::string, std::string>> spellings = {
-        {"qing1", "qing1"}, {"QĪNG", "qing1"}, {"qīng1", "qing1"}, {"qíng", "qing2"},
-        {"qǐng", "qing3"}, {"qìng", "qing4"}, {"me", "me5"}, {"me0", "me5"}, {"me5", "me5"},
-        {"nǚ", "nv3"}, {"nu:3", "nv3"}, {"nü3", "nv3"}, {"NV3", "nv3"},
-        {"lǜ", "lv4"}, {"lu:4", "lv4"}, {"ＬǛ４", "lv4"},
-        {"jué", "jue2"},
-        {"e\xcc\x82\xcc\x8c", "ê3"}, {"ḿ", "m2"}, {"ň", "n3"},
-        {"u\xcc\x88\xcc\x80", "v4"},
-    };
-    for (const auto & item : spellings) {
-        require_eq(MandarinPinyinSyllable(item.first).numbered(), item.second, "Canonical pinyin: " + item.first);
-    }
-    for (const std::string value : {"", "3", "ni6", "ni33", "ni3hao3", "ni 3", "nǐ2", "nǐ\xcc\x81", "!", "你", "n\xcc\x88"}) {
-        rejects([&] { MandarinPinyinSyllable parsed(value); }, "Reject malformed syllable: " + value);
-    }
-    auto reader = dictionary();
-    require_eq(numbered(reader.resolve_readings("清晨")), std::string("qing1chen2"), "XTTS-style joined syllables");
-    require_eq(numbered(reader.resolve_readings("你好什么")), std::string("ni3hao3shen2me5"), "Lexical tones, neutral tone five, no implicit sandhi");
-    require_eq(numbered(reader.resolve_readings("重庆")), std::string("chong2qing4"), "Phrase disambiguates character reading");
-    require_eq(numbered(reader.resolve_readings("重")), std::string("zhong4"), "Single-character default");
-    require_eq(numbered(reader.resolve_readings("长大衣")), std::string("chang2da4yi1"), "Longest phrase wins");
-    require_eq(numbered(reader.resolve_readings("银行家")), std::string("yin2hang2jia1"), "Longest matching phrase prefix");
-    require_eq(numbered(reader.resolve_readings("银行家", MandarinPinyinMatch::WholeWord)),
-        std::string("yin2xing2jia1"), "Unknown caller-segmented word uses characters, not a different phrase boundary");
-    require_eq(numbered(reader.resolve_readings("银行", MandarinPinyinMatch::WholeWord)),
-        std::string("yin2hang2"), "Exact caller-segmented word");
-    const auto * bank = reader.lookup("银行");
-    require(bank && bank->size() == 2 && bank->back().numbered() == "hang2", "Exact dictionary access for caller predictors");
-    require(reader.lookup("银行家") == nullptr, "Exact lookup does not invent a phrase reading");
-    require(reader.lookup("") == nullptr, "Empty exact lookup");
-    require_eq(numbered(reader.resolve_readings("女绿〇𠀀")), std::string("nv3lv4ling2he1"), "Umlaut, ideographic zero and supplementary Han");
-    require(reader.resolve_readings("").empty(), "Empty text produces no readings");
-    const std::string mixed = "AI 你\t好，42% 😊\nni3 hao3";
-    const auto readings = reader.resolve_readings(mixed);
-    std::string original;
-    size_t offset = 0;
-    for (const auto & reading : readings) {
-        require_eq(reading.byte_offset, offset, "UTF-8 byte offset");
-        original += reading.text;
-        offset += reading.text.size();
-    }
-    require_eq(original, mixed, "Source text preserved byte-for-byte");
-    require_eq(numbered(readings), std::string("AI ni3\thao3，42% 😊\nni3 hao3"), "Literal text is not normalized");
-    const auto unknown = reader.resolve_readings("龘a");
-    require(unknown[0].kind == MandarinPinyinReadingKind::UnresolvedHan && !unknown[0].syllable && unknown[0].text == "龘",
-        "Missing Han reading is explicit, not dropped or romanized by guessing");
-    require(unknown[1].kind == MandarinPinyinReadingKind::Literal, "Latin remains literal");
-    auto tsv = MandarinPinyinReader::from_tsv("# pronunciation data\r\n\n清\tqīng\r\n晨\tchen2\r\n清晨\tqing1 chen2\r\n");
-    require_eq(numbered(tsv.resolve_readings("清晨!")), std::string("qing1chen2!"), "Neutral TSV dictionary loading");
-    rejects([] { MandarinPinyinReader value(std::vector<MandarinPinyinDictionaryEntry>{}); }, "Empty dictionary is an error");
-    rejects([] { MandarinPinyinReader value({{"你好", {"ni3"}}}); }, "One syllable per source character");
-    rejects([] { MandarinPinyinReader value({{"你", {"ni3"}}, {"你", {"ni2"}}}); }, "Duplicate entries are not order-dependent overrides");
-    rejects([] { MandarinPinyinReader::from_tsv("你 ni3"); }, "Missing TSV field separator");
-    rejects([] { MandarinPinyinReader::from_tsv("你\tni3\textra"); }, "Unexpected TSV columns");
-    rejects([] { MandarinPinyinReader::from_tsv("你\tni9"); }, "Malformed dictionary pronunciation");
-    rejects([&] { reader.resolve_readings(std::string("\xe4\xbd", 2)); }, "Truncated UTF-8");
-    rejects([&] { reader.resolve_readings(std::string("\xc0\xaf", 2)); }, "Overlong UTF-8");
-    rejects([&] { reader.lookup(std::string("\xed\xa0\x80", 3)); }, "UTF-8 surrogate");
+    const auto dictionary = engine::io::json::parse(R"({
+        "characters":{"银":"yin2","行":"xing2","家":"jia1","女":"nǚ","𠀀":"he1"},
+        "phrases":{"银行":["yin2","hang2"],"坏词":["huai4"]},
+        "words":{"银行":"yin2 hang2","女":"nǚ","空":"","坏":42,"吗":"ma0","空白":"yin2\u000bhang2"}
+    })");
+    const auto & words = dictionary.require("words").as_object();
+    const auto & phrases = dictionary.require("phrases").as_object();
+    const auto & characters = dictionary.require("characters").as_object();
+    require(MandarinPinyinReader::lookup_word(words, "银行") == std::vector<std::string>{"yin2", "hang2"}, "String-valued exact lookup");
+    require(MandarinPinyinReader::lookup_word(words, "空白") == std::vector<std::string>{"yin2", "hang2"}, "ASCII whitespace follows stream tokenization");
+    require(MandarinPinyinReader::lookup_word(phrases, "银行") == std::vector<std::string>{"yin2", "hang2"}, "Array-valued exact lookup");
+    require(MandarinPinyinReader::lookup_word(words, "银行家").empty(), "Exact lookup does not consume a prefix");
+    require(MandarinPinyinReader::lookup_word(words, "女") == std::vector<std::string>{"nǚ"}, "Dictionary spelling is preserved");
+    require(MandarinPinyinReader::lookup_word(words, "吗") == std::vector<std::string>{"ma0"}, "Tone zero is not rewritten");
+    require(MandarinPinyinReader::read_word(phrases, characters, "银行") == std::vector<std::string>{"yin2", "hang2"}, "Exact phrase takes precedence");
+    require(MandarinPinyinReader::read_word(phrases, characters, "银行家") == std::vector<std::string>{"yin2", "xing2", "jia1"}, "Unmatched word uses characters, not a phrase prefix");
+    require(MandarinPinyinReader::read_word(phrases, characters, "女𠀀") == std::vector<std::string>{"nǚ", "he1"}, "Supplementary UTF-8 character fallback");
+    require(MandarinPinyinReader::read_word(phrases, characters, "").empty(), "Empty word");
+    rejects([&] { MandarinPinyinReader::lookup_word(words, "空"); }, "Empty pronunciation fails explicitly");
+    rejects([&] { MandarinPinyinReader::lookup_word(words, "坏"); }, "Wrong JSON type fails on access, not unrelated lookup");
+    rejects([&] { MandarinPinyinReader::read_word(phrases, characters, "龘"); }, "Missing character fails explicitly");
+    rejects([&] { MandarinPinyinReader::read_word(phrases, characters, "坏词"); }, "Short phrase reading cannot silently drop a character");
+    for (const std::string invalid : {std::string("\xe4\xbd", 2), std::string("\xc0\xaf", 2), std::string("\xed\xa0\x80", 3)})
+        rejects([&] { MandarinPinyinReader::read_word(phrases, characters, invalid); }, "Malformed UTF-8 word");
 
-    // Copies retain immutable dictionary ownership; queries keep no request state.
-    const auto copy = reader;
-    for (const std::string text : {"清晨", "银行家", "清晨"}) {
-        require_eq(numbered(copy.resolve_readings(text)), numbered(reader.resolve_readings(text)), "Reader reuse");
+    const auto root = std::filesystem::temp_directory_path() /
+        ("mandarin-pinyin-test-" + std::to_string(started.time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+    const auto character_path = root / "characters.tsv", phrase_path = root / "phrases.tsv";
+    std::ofstream(character_path) << "# codepoints\n94F6\tyin2\r\n884C\txing2\n5BB6\tjia1\n957F\tchang2\n5927\tda4\n8863\tyi1\n0x20000\the1\n4E00\t\n";
+    std::ofstream(phrase_path) << "银行\tyin2 hang2\r\n长大\tzhang3 da4\n长大衣\tchang2 da4 yi1\n";
+    const MandarinPinyinReader reader(character_path, phrase_path);
+    for (const std::string invalid : {"missing separator\n", "4E00oops\tyi1\n", "110000\tyi1\n", "D800\tyi1\n", "FFFFFFFFF\tyi1\n"}) {
+        std::ofstream(character_path) << invalid;
+        rejects([&] { MandarinPinyinReader malformed(character_path, phrase_path); }, "Malformed codepoint data fails explicitly");
     }
-    std::vector<std::future<std::string>> queries;
-    for (size_t i = 0; i < 4; ++i) {
-        queries.push_back(std::async(std::launch::async, [copy] { return numbered(copy.resolve_readings("重庆银行")); }));
-    }
-    for (auto & query : queries) require_eq(query.get(), std::string("chong2qing4yin2hang2"), "Concurrent immutable lookup");
-
+    std::filesystem::remove_all(root);
+    require(reader.read_text("银行家") == std::vector<std::string>{"yin2", "hang2", "jia1"}, "Longest phrase followed by character lookup");
+    require(reader.read_text("长大衣") == std::vector<std::string>{"chang2", "da4", "yi1"}, "Longest of overlapping phrases wins");
+    require(reader.read_text("A 银行，𠀀龘\t") == std::vector<std::string>{"A", " ", "yin2", "hang2", "，", "he1", "龘", "\t"}, "Literal bytes and unknown characters survive");
+    require(reader.read_text("").empty(), "Empty text");
+    rejects([&] { reader.read_text("一"); }, "Empty matched character pronunciation fails explicitly");
+    rejects([&] { reader.read_text(std::string("\xe4\xbd", 2)); }, "Malformed UTF-8 text");
+    rejects([&] { MandarinPinyinReader missing(character_path, phrase_path); }, "Missing dictionary is an error");
+    require(reader.read_text("银行家") == std::vector<std::string>{"yin2", "hang2", "jia1"}, "Earlier lookups do not change the result");
+    std::vector<std::future<std::vector<std::string>>> queries;
+    for (int i = 0; i < 4; ++i)
+        queries.push_back(std::async(std::launch::async, [&] { return reader.read_text("长大衣银行家"); }));
+    for (auto & query : queries)
+        require(query.get() == std::vector<std::string>{"chang2", "da4", "yi1", "yin2", "hang2", "jia1"}, "Concurrent immutable reads");
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(started));
     std::cout << "mandarin_pinyin_test passed\n";
     return 0;

@@ -1,12 +1,14 @@
 #include "engine/models/magpie_tts/tokenizer_text.h"
 
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/mandarin_pinyin_reader.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <regex>
@@ -488,7 +490,10 @@ public:
                 ++end;
             }
             if (han) {
-                append_han_pinyin(chars, begin, end, pinyin);
+                std::string span;
+                for (size_t index = begin; index < end; ++index) span += chars[index].text;
+                auto readings = pinyin_reader_->read_text(span);
+                pinyin.insert(pinyin.end(), std::make_move_iterator(readings.begin()), std::make_move_iterator(readings.end()));
             } else {
                 for (size_t index = begin; index < end; ++index) {
                     pinyin.push_back(chars[index].text);
@@ -543,9 +548,7 @@ public:
 private:
     fs::path root_;
     fs::path data_dir_;
-    std::unordered_map<uint32_t, std::string> character_pinyin_;
-    std::unordered_map<std::string, std::vector<std::string>> phrase_pinyin_;
-    size_t max_phrase_chars_ = 0;
+    std::optional<engine::text::MandarinPinyinReader> pinyin_reader_;
     std::unordered_map<std::string, std::vector<std::string>> phonemes_;
     std::unordered_map<std::string, int32_t> token_to_id_;
 
@@ -558,45 +561,11 @@ private:
         if (phoneme_path.empty()) {
             throw std::runtime_error("MagpieTTS Mandarin pinyin dictionary is missing");
         }
-        load_chars(data_dir_ / "pinyin_chars.tsv");
-        load_phrases(data_dir_ / "pinyin_phrases.tsv");
+        pinyin_reader_.emplace(data_dir_ / "pinyin_chars.tsv", data_dir_ / "pinyin_phrases.tsv");
         load_phonemes(phoneme_path);
         const auto tokens = exact_mandarin_tokens();
         for (size_t index = 0; index < tokens.size(); ++index) {
             token_to_id_[tokens[index]] = 733 + static_cast<int32_t>(index);
-        }
-    }
-
-    void load_chars(const fs::path & path) {
-        std::ifstream input(path);
-        if (!input) {
-            throw std::runtime_error("failed to read " + path.string());
-        }
-        std::string line;
-        while (std::getline(input, line)) {
-            const auto tab = line.find('\t');
-            if (tab == std::string::npos) {
-                continue;
-            }
-            const auto codepoint = static_cast<uint32_t>(std::stoul(line.substr(0, tab), nullptr, 16));
-            character_pinyin_[codepoint] = line.substr(tab + 1);
-        }
-    }
-
-    void load_phrases(const fs::path & path) {
-        std::ifstream input(path);
-        if (!input) {
-            throw std::runtime_error("failed to read " + path.string());
-        }
-        std::string line;
-        while (std::getline(input, line)) {
-            const auto tab = line.find('\t');
-            if (tab == std::string::npos) {
-                continue;
-            }
-            const std::string phrase = line.substr(0, tab);
-            phrase_pinyin_[phrase] = split_ascii_words(line.substr(tab + 1));
-            max_phrase_chars_ = std::max(max_phrase_chars_, decode_utf8_chars(phrase).size());
         }
     }
 
@@ -626,34 +595,7 @@ private:
         }
     }
 
-    void append_han_pinyin(
-        const std::vector<Utf8Char> & chars,
-        size_t begin,
-        size_t end,
-        std::vector<std::string> & output) const {
-        for (size_t position = begin; position < end;) {
-            size_t matched_length = 0;
-            const std::vector<std::string> * matched = nullptr;
-            std::string candidate;
-            const size_t limit = std::min(end, position + max_phrase_chars_);
-            for (size_t cursor = position; cursor < limit; ++cursor) {
-                candidate += chars[cursor].text;
-                const auto found = phrase_pinyin_.find(candidate);
-                if (found != phrase_pinyin_.end()) {
-                    matched_length = cursor - position + 1;
-                    matched = &found->second;
-                }
-            }
-            if (matched != nullptr) {
-                output.insert(output.end(), matched->begin(), matched->end());
-                position += matched_length;
-                continue;
-            }
-            const auto found = character_pinyin_.find(chars[position].codepoint);
-            output.push_back(found == character_pinyin_.end() ? chars[position].text : found->second);
-            ++position;
-        }
-    }
+
 };
 
 fs::path find_file_containing(const fs::path & root, const std::string & needle) {

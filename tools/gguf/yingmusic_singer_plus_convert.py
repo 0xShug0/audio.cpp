@@ -34,15 +34,20 @@ def prepare_mandarin(upstream, staging):
         os.chdir(upstream)
         mandarin = importlib.import_module('src.YingMusicSinger.utils.f5_tts.g2p.g2p.mandarin')
         jieba.initialize()
+        word_pinyin = dict(mandarin.word_pinyin_dict)
+        # Correct two upstream dictionary typos before packaging Mandarin tones.
+        for word in ('第六空', '第六个空'):
+            word_pinyin[word] = ' '.join('liu4' if p == 'liu6' else p
+                                       for p in word_pinyin[word].split())
         fallback = {}
-        for word, pronunciations in mandarin.word_pinyin_dict.items():
+        for word, pronunciations in word_pinyin.items():
             if any(p[:-1] not in mandarin.pinyin_2_bopomofo_dict or p[-1] not in mandarin.tone_dict
                    for p in pronunciations.split()):
                 fallback[word] = lazy_pinyin(word, BOPOMOFO)
         with (root / 'sources/g2p_chinese_model/vocab.txt').open(encoding='utf-8') as vocabulary_file:
             bert_vocabulary = [line.rstrip('\n') for line in vocabulary_file]
         resources = {
-            'word_pinyin': mandarin.word_pinyin_dict,
+            'word_pinyin': word_pinyin,
             'pinyin_bopomofo': mandarin.pinyin_2_bopomofo_dict,
             'poly_chars': sorted(mandarin.poly_dict),
             'fallback_bopomofo': fallback,

@@ -1,6 +1,7 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
 
 #include "engine/framework/text/japanese_kanji_reader.h"
+#include "engine/framework/text/korean_hangul.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/unicode_normalization.h"
 #include "unicode.h"
@@ -51,32 +52,6 @@ struct ChatterboxEnglishTokenizerModel {
 };
 
 namespace {
-
-void append_utf8_codepoint(std::string & out, uint32_t codepoint) {
-    if (codepoint <= 0x7FU) {
-        out.push_back(static_cast<char>(codepoint));
-        return;
-    }
-    if (codepoint <= 0x7FFU) {
-        out.push_back(static_cast<char>(0xC0U | (codepoint >> 6U)));
-        out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
-        return;
-    }
-    if (codepoint <= 0xFFFFU) {
-        out.push_back(static_cast<char>(0xE0U | (codepoint >> 12U)));
-        out.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
-        return;
-    }
-    if (codepoint <= 0x10FFFFU) {
-        out.push_back(static_cast<char>(0xF0U | (codepoint >> 18U)));
-        out.push_back(static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
-        return;
-    }
-    throw std::runtime_error("invalid unicode codepoint in chatterbox tokenizer");
-}
 
 std::vector<std::string> split_utf8_codepoints(const std::string & text) {
     std::vector<std::string> parts;
@@ -230,28 +205,6 @@ std::string trim_spaces(std::string value) {
     value.erase(value.begin(), std::find_if(value.begin(), value.end(), [&](char ch) { return !is_space(static_cast<unsigned char>(ch)); }));
     value.erase(std::find_if(value.rbegin(), value.rend(), [&](char ch) { return !is_space(static_cast<unsigned char>(ch)); }).base(), value.end());
     return value;
-}
-
-std::string decompose_korean_hangul(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    const std::string input(text);
-    for (size_t pos = 0; pos < input.size();) {
-        const auto [codepoint, width] = read_utf8_codepoint_at(input, pos);
-        if (codepoint >= 0xAC00U && codepoint <= 0xD7AFU) {
-            const uint32_t base = codepoint - 0xAC00U;
-            append_utf8_codepoint(out, 0x1100U + base / (21U * 28U));
-            append_utf8_codepoint(out, 0x1161U + (base % (21U * 28U)) / 28U);
-            const uint32_t final = base % 28U;
-            if (final > 0) {
-                append_utf8_codepoint(out, 0x11A7U + final);
-            }
-        } else {
-            out.append(input, pos, width);
-        }
-        pos += width;
-    }
-    return trim_spaces(std::move(out));
 }
 
 template <typename T, typename Load>
@@ -601,7 +554,7 @@ std::vector<int32_t> encode_chatterbox_multilingual_text(
     }
     prepared = lower_and_normalize_nfkd(prepared);
     if (normalized_language == "ko") {
-        prepared = decompose_korean_hangul(prepared);
+        prepared = trim_spaces(engine::text::hangul_to_jamo(prepared));
     } else if (normalized_language == "zh") {
         const auto cangjie = lazy_resource(tokenizer.cangjie, load_cangjie_table);
         if (!cangjie) {

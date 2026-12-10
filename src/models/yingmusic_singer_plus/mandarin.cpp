@@ -2,6 +2,7 @@
 // using its exported pronunciation rules and Jieba dictionary/HMM data (MIT).
 #include "engine/models/yingmusic_singer_plus/mandarin.h"
 #include "engine/models/yingmusic_singer_plus/mandarin_encoder.h"
+#include "engine/framework/text/mandarin_pinyin_reader.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/chinese_normalization.h"
 #include "engine/framework/text/text_normalization.h"
@@ -11,7 +12,6 @@
 #include <codecvt>
 #include <limits>
 #include <locale>
-#include <sstream>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -30,8 +30,6 @@ public:
             frequencies_.emplace(std::move(word), item.second.as_number());
         }
         log_total_ = std::log(resources_.require("jieba_total").as_number());
-        for (const auto & item : resources_.require("word_pinyin").as_object())
-            lexicon_.emplace(utf8_.from_bytes(item.first), item.second.as_string());
         for (const auto & item : resources_.require("poly_chars").as_array())
             polyphones_.insert(utf8_.from_bytes(item.as_string()).at(0));
         const auto & vocabulary = resources_.require("bert_vocabulary").as_array();
@@ -185,11 +183,12 @@ public:
             }
             logits = encoder_.encode(tokens);
         }
+        const auto & dictionary = resources_.require("word_pinyin").as_object();
         U bopomofo;
         size_t character = 0;
         for (const auto & word : words) {
             std::vector<U> syllables;
-            const auto word_entry = lexicon_.find(word);
+            const auto word_entry = engine::text::MandarinPinyinReader::lookup_word(dictionary, utf8_.to_bytes(word));
             const auto append_pinyin = [&](const std::string & pinyin) {
                 const auto & base = resources_.require("pinyin_bopomofo").require(pinyin.substr(0, pinyin.size() - 1)).as_string();
                 auto syllable = utf8_.from_bytes(base);
@@ -198,9 +197,8 @@ public:
                 if (tone) syllable += tone;
                 syllables.push_back(std::move(syllable));
             };
-            if (word_entry != lexicon_.end() && !(word.size() == 1 && polyphones_.count(word[0]))) {
-                std::istringstream stream(word_entry->second); std::string pinyin;
-                while (stream >> pinyin) {
+            if (!word_entry.empty() && !(word.size() == 1 && polyphones_.count(word[0]))) {
+                for (const auto & pinyin : word_entry) {
                     if (resources_.require("pinyin_bopomofo").find(pinyin.substr(0, pinyin.size() - 1))) append_pinyin(pinyin);
                     else for (const auto & fallback : resources_.require("fallback_bopomofo").require(utf8_.to_bytes(word)).as_array()) syllables.push_back(utf8_.from_bytes(fallback.as_string()));
                 }
@@ -212,8 +210,8 @@ public:
                     const auto open = label.find('{');
                     append_pinyin(label.substr(open + 1, label.size() - open - 2));
                 } else {
-                    const auto entry = lexicon_.find(U(1, word[i]));
-                    if (entry != lexicon_.end()) append_pinyin(entry->second);
+                    const auto entry = engine::text::MandarinPinyinReader::lookup_word(dictionary, utf8_.to_bytes(word[i]));
+                    if (!entry.empty()) append_pinyin(entry.front());
                     else syllables.push_back(U(1, word[i]));
                 }
             }
@@ -271,7 +269,6 @@ private:
     io::json::Value resources_;
     std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> utf8_;
     std::unordered_map<U, double> frequencies_;
-    std::unordered_map<U, std::string> lexicon_;
     std::unordered_map<std::string, int32_t> vocabulary_;
     std::unordered_set<char32_t> polyphones_;
     U numeric_chars_;
