@@ -43,6 +43,11 @@ struct CodepointSplitOptions {
 // with the offending byte offset on malformed UTF-8. Empty input does not match.
 // SingleRange requires every character to lie in the same configured range.
 bool process_codepoints(std::string_view input, const CodepointMatchOptions & options);
+// Split into complete UTF-8 characters without changing their bytes. With a
+// nonempty range set, return no pieces unless every character is in its union.
+// Validate the entire input even when it does not match the requested ranges.
+std::vector<std::string> split_codepoints(
+    std::string_view input, const std::vector<CodepointRange> & ranges = {});
 std::string process_codepoints(std::string_view input, const CodepointSpacingOptions & options);
 std::vector<std::string> process_codepoints(std::string_view input, const CodepointSplitOptions & options);
 

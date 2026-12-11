@@ -51,6 +51,22 @@ bool process_codepoints(std::string_view input, const CodepointMatchOptions & op
         std::any_of(uniform.begin(), uniform.end(), [](bool matched) { return matched; });
 }
 
+std::vector<std::string> split_codepoints(std::string_view input, const std::vector<CodepointRange> & ranges) {
+    std::vector<std::string> pieces;
+    bool selected = true;
+    for (size_t offset = 0; offset < input.size();) {
+        const auto cp = read(input, offset);
+        if (!ranges.empty()) {
+            selected = selected && std::any_of(ranges.begin(), ranges.end(),
+                [&](const CodepointRange & range) { return contains(cp.value, range); });
+        }
+        if (selected) pieces.emplace_back(input.substr(offset, cp.width));
+        offset += cp.width;
+    }
+    if (!selected) pieces.clear();
+    return pieces;
+}
+
 std::string process_codepoints(std::string_view input, const CodepointSpacingOptions & options) {
     std::string result;
     result.reserve(input.size());

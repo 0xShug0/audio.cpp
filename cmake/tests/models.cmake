@@ -1441,6 +1441,11 @@ if (voice_isolator IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(voice_isolator_domain_test tests/voice_isolator/test_domain.cpp)
 endif()
 
+# Shared VoxCPM tokenizer/codepoint parity probe.
+if (voxcpm1 IN_LIST AUDIOCPP_LINKED_MODELS AND voxcpm2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(voxcpm_tokenizer_codepoints_test tests/voxcpm/tokenizer_codepoints.cpp)
+endif()
+
 # voxcpm2
 if (voxcpm2 IN_LIST AUDIOCPP_LINKED_MODELS)
     set(AUDIOCPP_VOXCPM2_TEST_MODEL "" CACHE FILEPATH "Local VoxCPM2 GGUF for the step-input test")
