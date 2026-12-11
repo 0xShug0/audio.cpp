@@ -23,11 +23,37 @@
       {"name": "seed", "type": "int", "required": false, "description": "Seed for token and audio sampling. Omit to choose a fresh seed.", "min": 0, "max": 4294967295}
     ],
     "session": [
-      {"name": "weight_type", "type": "enum", "required": false, "description": "Backbone execution precision. 4B defaults to f32, with experimental f16 and native modes. 122B IQ requires native.", "values": ["f32", "f16", "native"]}
+      {"name": "weight_type", "type": "enum", "required": false, "default": "native", "description": "Backbone weight storage. Native preserves the GGUF weight types. Haru-4B can also use f32 or f16. Haru-122B IQ requires native.", "values": ["native", "f32", "f16"]}
     ],
     "load": []
   },
-  "packages": [],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "Jmica/Haru-GGUF-audiocpp",
+      "revision": "579922bb7e8135b6343edf9c66fc33747d59e7da",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "haru_4b_q8_0",
+      "display_name": "Haru-4B Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": true,
+      "target_directory": "Haru-4B-GGUF",
+      "files": ["Haru-4B-Q8_0.gguf"]
+    },
+    {
+      "id": "haru_122b_iq2_s",
+      "display_name": "Haru-122B Preview IQ2_S/IQ4_XS",
+      "format": "gguf",
+      "precision": "iq2_s",
+      "target_directory": "Haru-122B-A10B-Preview-GGUF",
+      "files": ["Haru-122B-A10B-Preview-IQ2_S-IQ4_XS.gguf"]
+    }
+  ],
   "dependencies": [],
   "ui": {"tags": ["TTS", "Stream", "GGUF"], "docs": ["docs/community_models/haru.md"]},
   "sources": [

@@ -296,17 +296,6 @@ ggml_tensor * MoeEngine::build_result(CallId id, MoePreparedGraph & graph) {
     graph.bind_call(*this, id);
     return detail::combine(graph.build_context(), call.program->execution->output(), call.program->execution->routing_weights());
 }
-ggml_tensor * MoeEngine::build_resident(core::ModuleBuildContext & ctx, LayerId id, ggml_tensor * input) const {
-    const auto & layer = impl_->layer(id);
-    if (!impl_->finalized || impl_->storage || layer.backend != impl_->execution.backend()) {
-        throw std::logic_error("MoE resident graph requires finalized same-backend expert weights");
-    }
-    const auto routing = route(ctx, id, input);
-    auto * rows = ggml_reshape_3d(ctx.ggml, input, input->ne[0], 1, input->ne[1]);
-    auto * outputs = detail::build_experts(ctx, rows, routing.ids, layer.weights, layer.math.experts, nullptr);
-    return detail::combine(ctx, outputs, routing.weights);
-}
-
 Routing MoeEngine::route(core::ModuleBuildContext & ctx, LayerId id, ggml_tensor * input) const {
     const auto & layer = impl_->layer(id);
     return detail::build_routing(ctx, input, layer.bindings.router.tensor, layer.bindings.selection_bias.tensor, layer.math.routing);

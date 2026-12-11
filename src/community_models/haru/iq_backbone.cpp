@@ -191,13 +191,13 @@ public:
         experts_.finalize_weights();
     }
 
-    core::TensorValue build(core::ModuleBuildContext & ctx, size_t index, const core::TensorValue & input,
-        moe::MoePreparedGraph * graph) {
+    core::TensorValue build(moe::MoePreparedGraph & graph, size_t index, const core::TensorValue & input) {
+        auto & ctx = graph.build_context();
         const auto & layer = layers_.at(index);
         const auto hidden = input.shape.dims[2];
         const auto steps = input.shape.dims[1];
         auto * flat = ggml_reshape_2d(ctx.ggml, ggml_cont(ctx.ggml, input.tensor), hidden, steps);
-        auto * routed = graph ? experts_.build(*graph, layer.id, flat) : experts_.build_resident(ctx, layer.id, flat);
+        auto * routed = experts_.build(graph, layer.id, flat);
         auto * weight = ggml_reshape_2d(ctx.ggml, layer.gate.tensor, hidden, 1);
         auto * logits = ggml_mul_mat(ctx.ggml, weight, flat);
         ggml_mul_mat_set_prec(logits, GGML_PREC_F32);
@@ -232,20 +232,13 @@ void bind_iq_experts(const PackageAssets & package, const IqMoeConfig & iq,
     modules::Qwen35DecoderConfig & config, core::ExecutionContext & execution, std::vector<size_t> cpu_expert_layers) {
     moe::EngineConfig placement;
     placement.cpu_layers = std::move(cpu_expert_layers);
-    const bool use_scheduler = !placement.cpu_layers.empty();
+    config.mixed_expert_backends = !placement.cpu_layers.empty() && execution.backend_type() != core::BackendType::Cpu;
     auto experts = std::make_shared<IqExperts>(package.weights, iq, config.hidden_size, config.layers, execution,
         std::move(placement));
-    if (use_scheduler) {
-        config.scheduled_feed_forward = [experts](moe::MoePreparedGraph & graph, size_t layer,
-            const core::TensorValue & input) {
-            return experts->build(graph.build_context(), layer, input, &graph);
-        };
-    } else {
-        config.feed_forward_override = [experts](core::ModuleBuildContext & ctx, size_t layer,
-            const core::TensorValue & input) {
-            return experts->build(ctx, layer, input, nullptr);
-        };
-    }
+    config.prepared_feed_forward = [experts](moe::MoePreparedGraph & graph, size_t layer,
+        const core::TensorValue & input) {
+        return experts->build(graph, layer, input);
+    };
 }
 
 std::vector<float> iq_silence_rows(const PackageAssets & package, const BackboneConfig & config) {

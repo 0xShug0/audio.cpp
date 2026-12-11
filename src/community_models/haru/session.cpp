@@ -121,8 +121,7 @@ public:
         runtime::validate_spec_backed_session_options(options, *contract_, family_name, "Haru");
         cpu_expert_layers_ = resolve_cpu_expert_layers(options, *assets_->package.backbone);
         using assets::TensorStorageType;
-        const auto storage = assets_->package.backbone->iq_moe ? TensorStorageType::Native : TensorStorageType::F32;
-        storage_ = runtime::parse_tensor_storage_option(options.options, "haru.weight_type", storage,
+        storage_ = runtime::parse_tensor_storage_option(options.options, "haru.weight_type", TensorStorageType::Native,
             {TensorStorageType::F32, TensorStorageType::F16, TensorStorageType::Native});
     }
 

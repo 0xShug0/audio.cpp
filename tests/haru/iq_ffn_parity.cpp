@@ -1,7 +1,7 @@
 #include "engine/community_models/haru/assets.h"
 #include "engine/framework/core/backend_weight_store.h"
-#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/moe_engine/moe_prepared_graph.h"
 #include "iq_backbone.h"
 
 #include <cmath>
@@ -48,9 +48,8 @@ int main(int argc, char ** argv) {
         const auto steps = static_cast<int64_t>(oracle.as_array().size());
         const auto X = input_store.make_f32(core::TensorShape::from_dims({1, steps, config.hidden_size}), inputs);
         input_store.upload();
-        core::PreparedGraph graph(execution, {"haru.iq.ffn", 2 << 20, 256});
-        auto & ctx = graph.build_context();
-        const auto result = config.feed_forward_override(ctx, 0, X);
+        engine::moe::MoePreparedGraph graph(execution, {"haru.iq.ffn", 2 << 20, 256});
+        const auto result = config.prepared_feed_forward(graph, 0, X);
         ggml_set_output(result.tensor);
         ggml_build_forward_expand(graph.graph(), result.tensor);
         graph.allocate();

@@ -6,14 +6,14 @@ user's audio. The acoustic codec runs at 24 kHz with 3,200 samples per
 frame, about 133 ms.
 
 Build audio.cpp with `-DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=haru`.
-Use a standalone GGUF produced by `tools/gguf/haru/haru_convert.py`. The
-converter reads a pinned Haru checkpoint and uses audio.cpp's native GGUF
-converter for both quantization and model-spec v1 packaging.
+Install a standalone Haru GGUF through the model manager or download it
+from Hugging Face. To build a package yourself, use
+`tools/gguf/haru/haru_convert.py` with the pinned upstream checkpoint below.
 
-| Checkpoint | Converter profile | Runtime weights |
+| Checkpoint | Converter profile | Package |
 |---|---|---|
-| [Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) | `q8_0` | FP32 by default |
-| [Haru-122B-A10B-Preview IQ](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) | `qat-iq` | Native IQ2_S/IQ4_XS expert banks |
+| [Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) | `q8_0` | [Q8_0 GGUF](https://huggingface.co/Jmica/Haru-GGUF-audiocpp/resolve/579922bb7e8135b6343edf9c66fc33747d59e7da/Haru-4B-Q8_0.gguf) |
+| [Haru-122B-A10B-Preview IQ](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) | `qat-iq` | [IQ2_S/IQ4_XS GGUF](https://huggingface.co/Jmica/Haru-GGUF-audiocpp/resolve/579922bb7e8135b6343edf9c66fc33747d59e7da/Haru-122B-A10B-Preview-IQ2_S-IQ4_XS.gguf) |
 
 The 122B IQ package retains the authors' expert quantization. The runtime
 loads one resident set of weights per prepared model instance. Budget
@@ -25,8 +25,9 @@ set `moe_cpu_expert_layers` under `session_options`. Each CPU layer trades
 device memory for host RAM and CPU time. The 4B model has no routed experts.
 
 Start with `q8_0` for 4B. The converter's `q4_k` profile is experimental.
-Both profiles expand the backbone to FP32 by default. The optional
-`f16` and `native` execution modes for 4B are experimental.
+By default, Haru keeps the backbone weights in their GGUF storage types.
+Use `--session-option haru.weight_type=f32` for the 4B FP32 reference mode.
+The 4B model also accepts `f16` as an explicit override.
 
 For 4B, use checkpoint revision
 `8d6e83bcd3701a76fc27a764965665da1df7da78`. Pass the

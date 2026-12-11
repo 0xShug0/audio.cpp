@@ -45,11 +45,10 @@ struct Qwen35DecoderConfig {
     ggml_prec projection_precision = GGML_PREC_DEFAULT;
     GatedDeltaNetQkNorm linear_qk_norm = GatedDeltaNetQkNorm::L2;
     GatedDeltaNetValueHeadOrder linear_value_head_order = GatedDeltaNetValueHeadOrder::Grouped;
-    // Optional layer-specific feed-forward graph, e.g. resident routed experts.
-    // The input has already passed the decoder's post-attention norm.
-    std::function<core::TensorValue(core::ModuleBuildContext &, size_t, const core::TensorValue &)> feed_forward_override;
-    // Selects a prepared decoder graph for callers with cross-backend experts.
-    std::function<core::TensorValue(moe::MoePreparedGraph &, size_t, const core::TensorValue &)> scheduled_feed_forward;
+    // Optional feed-forward override for prepared MoE graphs. The input has
+    // already passed the decoder's post-attention norm.
+    std::function<core::TensorValue(moe::MoePreparedGraph &, size_t, const core::TensorValue &)> prepared_feed_forward;
+    bool mixed_expert_backends = false;
 };
 
 struct Qwen35DecoderForwardResult {
