@@ -23,6 +23,7 @@ Licenses change. If a row is wrong or out of date, please open a PR.
 
 | Family | Original weights | License | Commercial use | Notes | Checked |
 |---|---|---|---|---|---|
+| `ace_music` | [ACE-Music/ACE-Music-V1-Flash](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash) | [ACE Music v1 Flash Community License Agreement](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE) | Conditional | Visible ACE Music attribution required. Revenue and music-generation-service conditions apply. Packaged py3langid classifier is BSD-3-Clause. | 2026-12-11 |
 | `ace_step` | [ACE-Step/Ace-Step1.5](https://huggingface.co/ACE-Step/Ace-Step1.5) | MIT | Yes | | 2026-09-21 |
 | `apollo` | [JusperLee/Apollo](https://huggingface.co/JusperLee/Apollo) | CC-BY-SA-4.0 | Yes | | 2026-09-21 |
 | `ast_audioset` | [MIT/ast-finetuned-audioset-10-10-0.4593](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593) | BSD-3-Clause | Yes | | 2026-09-26 |

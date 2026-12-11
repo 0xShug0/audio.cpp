@@ -2,6 +2,7 @@
 
 | Model | Family | Main Route(s) | Quick Start |
 |---|---|---|---|
+| ACE Music V1 Flash | `ace_music` | description and lyrics to songs or instrumental music | [ACE Music V1 Flash](models/ace_music.md) |
 | ACE-Step | `ace_step` | text-to-music, edit, cover, repaint | [ACE-Step](#ace-step) |
 | ControlFoley | `controlfoley` | video/audio/text-conditioned Foley and sound effects | [ControlFoley](models/controlfoley.md) |
 | DITTO | `ditto` | speech-driven portrait animation | [DITTO](models/ditto.md) |
