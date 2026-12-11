@@ -161,6 +161,15 @@ if (AUDIOCPP_BUILD_C_API)
             COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:audiocpp_c_api_path_test>"
             "${AUDIOCPP_C_API_LAYOUT_DIR}/$<TARGET_FILE_NAME:audiocpp_c_api_path_test>")
     endif()
+    find_package(Threads REQUIRED)
+    add_executable(audiocpp_c_api_cancel_test tests/capi/cancel_test.c)
+    target_link_libraries(audiocpp_c_api_cancel_test PRIVATE audiocpp Threads::Threads)
+    set_target_properties(audiocpp_c_api_cancel_test PROPERTIES C_STANDARD 99)
+    add_test(NAME audiocpp_c_api_cancel
+        COMMAND audiocpp_c_api_cancel_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/framework/models/marblenet_vad"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/sample_16k.wav"
+        "cpu" "1" "150" "100")
 endif()
 
 # causal_decoder_chunked_prefill

@@ -302,7 +302,8 @@ private:
 
     const std::vector<float> & run_row_graph(Row & row) {
         core::set_backend_threads(backend_, compute_threads_);
-        const ggml_status status = ggml_backend_graph_compute(backend_, row.graph);
+        const ggml_status status = core::cancel_dispatch_check(backend_) ? GGML_STATUS_ABORTED
+            : ggml_backend_graph_compute(backend_, row.graph);
         ggml_backend_synchronize(backend_);
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("MOSS local frame graph compute failed");

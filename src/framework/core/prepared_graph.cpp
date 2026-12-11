@@ -494,16 +494,32 @@ void PreparedGraph::prepare_shared_allocation() {
 void PreparedGraph::compute(GraphId id) {
     if (!allocated_) throw std::runtime_error(config_.label + " graphs are not allocated");
     auto & entry = *graphs_.at(id);
+    // Refuse before any segment or scheduled compute; the region loop below
+    // re-checks so a press also stops between segments.
+    if (cancel_dispatch_check(execution_.backend()))
+        throw std::runtime_error(entry.label + " graph execution failed");
+    ggml_status status;
     if (!scheduler_ && !entry.regions.empty()) {
         for (auto & segment : entry.segments) {
-            const auto status = segment->region ? segment->region->executor->compute()
-                : compute_graph(execution_, segment->graph, segment->plan, entry.label.c_str());
+            if (segment->region) {
+                status = cancel_dispatch_check(execution_.backend()) ? GGML_STATUS_ABORTED
+                    : segment->region->executor->compute();
+            } else {
+                status = compute_graph(execution_, segment->graph, segment->plan, entry.label.c_str());
+            }
             if (status != GGML_STATUS_SUCCESS) throw std::runtime_error(entry.label + " graph region execution failed");
         }
         return;
     }
-    const auto status = scheduler_ ? ggml_backend_sched_graph_compute(scheduler_.get(), entry.graph)
-        : compute_graph(execution_, entry.graph, entry.plan, entry.label.c_str());
+    if (scheduler_) {
+        // The scheduler runs CPU splits on its host backends; observing them
+        // raises their states on a press.
+        for (auto * backend : scheduler_backends_)
+            if (is_host_backend(backend)) cancel_dispatch_check(backend);
+        status = ggml_backend_sched_graph_compute(scheduler_.get(), entry.graph);
+    } else {
+        status = compute_graph(execution_, entry.graph, entry.plan, entry.label.c_str());
+    }
     if (status != GGML_STATUS_SUCCESS)
         throw std::runtime_error(entry.label + " graph execution failed");
 }

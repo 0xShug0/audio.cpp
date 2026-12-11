@@ -671,7 +671,10 @@ public:
 
 private:
     void compute_graph(ggml_cgraph * graph, ggml_backend_graph_plan_t plan) {
-        engine::core::compute_backend_graph(backend_, graph, plan);
+        const ggml_status status = engine::core::compute_backend_graph(backend_, graph, plan);
+        if (status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error(std::string("PocketTTS Small flow graph compute failed: ") + ggml_status_to_string(status));
+        }
     }
 
     FlowLMConfig config_;

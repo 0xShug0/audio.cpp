@@ -134,6 +134,11 @@ if ((audiocpp_abi_version() & 0xffff) < 0x0600) {
 if ((audiocpp_abi_version() & 0xffff) < 0x0700) {
     /* audiocpp_session_supports_batch / run_batch / run_batch_callback are not available */
 }
+
+/* audiocpp_cancel_session and AUDIOCPP_ERR_CANCELLED arrived in 0.8. */
+if ((audiocpp_abi_version() & 0xffff) < 0x0800) {
+    /* no cancellation: the run in flight cannot be asked to stop */
+}
 ```
 
 A C caller can also just resolve the symbol and test for NULL, which is exact
@@ -336,6 +341,37 @@ names, so it is read through the result accessors: `partial_text` appears as
 the result's text, and any voice-activity event carrying a segment appears as a
 speech segment. `audiocpp_stream_next_event()` sets `*out_event` to NULL when
 the queue is empty — that is `AUDIOCPP_OK`, not an error.
+
+## Cancellation
+
+`audiocpp_cancel_session(session)` cancels one session's run. For a non-NULL
+`session` it never fails; a NULL session returns `AUDIOCPP_ERR_INVALID_ARGUMENT`.
+It is safe to call from a UI thread while a run is in flight, and calling it
+twice is the same as calling it once. A cancel before a session's run starts
+stops nothing, and the session is otherwise untouched. The press reaches only
+that session: other sessions' runs continue.
+
+A cancelled run returns `AUDIOCPP_ERR_CANCELLED` (appended to the status enum
+in 0.8, never reordered), and `audiocpp_last_error()` names the stage that
+stopped. Cancellation is owned per run: a cancel stops only the session it
+names, and only while that session's run is active, and a failure outside a
+run never consumes a cancel.
+A run that fails at runtime while a cancel for it is pending reports
+`cancelled` whatever the underlying error was; an argument or allocation
+failure reports its own status.
+
+How fast a cancel answers depends on the backend and the model's shape. On CPU
+the compute graph stops inside a node. Off CPU a cancel lands between graphs
+(one window on a windowed path), and a run that is a single graph has no next
+graph to refuse and cannot be stopped at all.
+
+Streaming sessions and native batch runs are not covered: a cancel is a no-op
+returning `AUDIOCPP_OK`.
+
+What survives a cancel is a discarded session and a kept model.
+
+Resolving `audiocpp_cancel_session` and testing for NULL is exact; the version
+check above is for callers that cannot resolve symbols.
 
 ## Symbol surface
 

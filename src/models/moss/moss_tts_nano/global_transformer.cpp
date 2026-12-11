@@ -414,7 +414,8 @@ public:
             cache_.valid_steps());
 
         core::set_backend_threads(backend_, compute_threads_);
-        const ggml_status status = ggml_backend_graph_compute(backend_, graph_);
+        const ggml_status status = core::cancel_dispatch_check(backend_) ? GGML_STATUS_ABORTED
+            : ggml_backend_graph_compute(backend_, graph_);
         ggml_backend_synchronize(backend_);
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("MOSS global decode graph compute failed");
@@ -713,7 +714,8 @@ std::vector<float> MossTTSNanoGlobalTransformerRuntime::prefill(
     }
 
     core::set_backend_threads(execution_context_.backend(), std::max(1, execution_context_.config().threads));
-    const ggml_status status = ggml_backend_graph_compute(execution_context_.backend(), graph);
+    const ggml_status status = core::cancel_dispatch_check(execution_context_.backend()) ? GGML_STATUS_ABORTED
+        : ggml_backend_graph_compute(execution_context_.backend(), graph);
     ggml_backend_synchronize(execution_context_.backend());
     if (status != GGML_STATUS_SUCCESS) {
         ggml_gallocr_free(gallocr);

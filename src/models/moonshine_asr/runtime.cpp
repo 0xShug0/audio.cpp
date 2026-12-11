@@ -86,6 +86,7 @@ struct GgmlGallocrDeleter {
 struct GgmlBackendDeleter {
     void operator()(ggml_backend * backend) const noexcept {
         if (backend != nullptr) {
+            engine::core::cancel_unregister_backend(backend);
             ggml_backend_free(backend);
         }
     }
@@ -111,8 +112,11 @@ ggml_backend_t init_blas_backend_if_available(int threads) {
         }
         ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, 0);
         ggml_backend_t backend = ggml_backend_dev_init(dev, nullptr);
-        if (backend != nullptr && threads > 0) {
-            engine::core::set_backend_threads(backend, threads);
+        if (backend != nullptr) {
+            engine::core::cancel_register_backend(backend);
+            if (threads > 0) {
+                engine::core::set_backend_threads(backend, threads);
+            }
         }
         return backend;
     }
@@ -570,7 +574,8 @@ public:
         const auto compute_start = Clock::now();
         engine::core::write_tensor_f32(input_, frames);
         const ggml_status status = use_scheduler_
-            ? ggml_backend_sched_graph_compute(sched_.get(), graph_)
+            ? engine::core::cancel_dispatch_check(backend_) ? GGML_STATUS_ABORTED
+                : ggml_backend_sched_graph_compute(sched_.get(), graph_)
             : engine::core::compute_graph(execution_context, graph_, plan_, "moonshine_asr.encoder");
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("Moonshine encoder graph compute failed");
