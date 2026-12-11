@@ -173,6 +173,8 @@ struct Result {
 // Existing normalization helpers and callers are unaffected by this API.
 class Frontend {
 public:
+    // Rule-free text preparation: Unicode, case and whitespace only.
+    explicit Frontend(Options options = {});
     explicit Frontend(Language language, Options options = {});
     explicit Frontend(Profile profile);
     Result analyze(std::string_view text) const;
@@ -186,5 +188,9 @@ private:
     std::vector<Recognizer> matchers_;
     std::array<std::vector<size_t>, static_cast<size_t>(RulePhase::Recognize) + 1> phase_rules_;
 };
+
+// Shared NFC/whitespace preparation, with no language rules. Frontends are
+// immutable, framework-owned and reused across callers.
+std::string prepare_text(std::string_view text, LetterCase letter_case = LetterCase::Preserve);
 
 }  // namespace engine::text::normalization

@@ -174,7 +174,6 @@ protected:
         NumericSyntax syntax;
         syntax.compounds = options_.compounds;
         syntax.quantity_boundary = QuantityBoundary::AsciiWord;
-        syntax.telephone_pattern = "[0-9]{3}-[0-9]{4}-[0-9]{4}|" + syntax.telephone_pattern;
         for (const auto & alias : {std::pair<const char *, const char *>{"℃", "°C"}, {"℉", "°F"}})
             if (!options_.units.count(alias.first) && options_.units.count(alias.second)) syntax.units.emplace_back(alias.first, alias.second);
         return syntax;

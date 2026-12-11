@@ -136,6 +136,40 @@ void test_original_normalization_pairs() {
     require_eq(failures, size_t{0}, "all original input/expected-output pairs through the new frontend");
 }
 
+void test_telephone_grouping() {
+    n::Options options;
+    options.rules = n::RuleSelection::IncludeHeuristics;
+    require_eq(n::Frontend(n::english(), options).normalize("Call 135-4567-8900."),
+        std::string("Call one three five, four five six seven, eight nine zero zero."),
+        "shared telephone grammar accepts three-four-four grouping");
+    require_eq(n::Frontend(n::chinese(), options).normalize("电话135-4567-8900。"),
+        std::string("电话一三五四五六七八九零零。"),
+        "Chinese telephone grouping remains unchanged after grammar promotion");
+}
+
+void test_minimal_preparation() {
+    n::Options options;
+    options.letter_case = n::LetterCase::Upper;
+    const n::Frontend frontend(options);
+    const std::string text = "  Café 12 \"quoted\" C++\n next.  ";
+    const auto prepared = frontend.normalize(text);
+    require_eq(prepared, std::string("CAFÉ 12 \"QUOTED\" C++ NEXT."),
+               "rule-free preparation changes only configured Unicode, case and whitespace");
+    require_eq(frontend.normalize(prepared), prepared, "minimal preparation is idempotent");
+    require_eq(n::prepare_text(text, n::LetterCase::Upper), prepared,
+               "shared preparation uses the same configured framework behavior");
+    require_eq(n::prepare_text(prepared, n::LetterCase::Upper), prepared,
+               "shared preparation is safe on already-prepared text");
+    n::Options preserve;
+    preserve.unicode = n::UnicodeForm::Preserve;
+    preserve.whitespace = n::Whitespace::Preserve;
+    require_eq(n::Frontend(preserve).normalize(text), text, "minimal preparation can preserve input exactly");
+    bool rejected = false;
+    try { frontend.normalize(std::string(1, static_cast<char>(0xff))); }
+    catch (const std::invalid_argument &) { rejected = true; }
+    require_eq(rejected, true, "minimal preparation explicitly rejects malformed UTF-8");
+}
+
 void test_lexical_context_wrapper() {
     auto language = n::english();
     auto rule = n::internal::literal_rule("contextual", 100, "Café", "coffee");
@@ -2618,7 +2652,7 @@ int main(int, char **) {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     try {
-        test_flat_rule_batches(); test_syntax_aggregate_compatibility(); test_quantity_vocabulary(); test_spanish_money(); test_spanish_fractions(); test_french_fractions(); test_native_clocks(); test_spanish_dates(); test_turkish_numeral_suffixes(); test_corpus_parser_regressions(); test_language_pack_vocabulary(); test_original_normalization_pairs(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
+        test_flat_rule_batches(); test_syntax_aggregate_compatibility(); test_quantity_vocabulary(); test_spanish_money(); test_spanish_fractions(); test_french_fractions(); test_native_clocks(); test_spanish_dates(); test_turkish_numeral_suffixes(); test_corpus_parser_regressions(); test_language_pack_vocabulary(); test_original_normalization_pairs(); test_telephone_grouping(); test_minimal_preparation(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "text_normalization_frontend_test passed\n";
         return 0;
