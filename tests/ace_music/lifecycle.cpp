@@ -16,12 +16,16 @@ int main(int argc, char ** argv) {
         const auto cases_path = minitts::cli::find_arg(argc, argv, "--cases").value();
         const auto log = minitts::cli::find_arg(argc, argv, "--log-file").value();
         const auto backend = minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda");
+        const auto decoder = minitts::cli::find_arg(argc, argv, "--decoder-impl");
         if (!minitts::cli::has_arg(argc, argv, "--log"))
             throw std::invalid_argument("--log required");
         minitts::cli::require_known_args(argc, argv);
         debug::configure_logging({true, log});
         rt::SessionOptions options;
         options.backend = {minitts::cli::parse_backend(backend), 0, 8};
+        if (decoder)
+            options.options["exec_plan"] = json::stringify(json::Value::make_object({
+                {"decoder", json::Value::make_object({{"impl", json::Value::make_string(*decoder)}})}}));
         auto registry = rt::make_default_registry();
         rt::ModelLoadRequest load;
         load.model_path = path;

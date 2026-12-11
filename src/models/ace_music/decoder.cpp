@@ -5,6 +5,7 @@
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
+#include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
 #include <algorithm>
@@ -111,6 +112,33 @@ public:
         if (ctx.backend_type == core::BackendType::Vulkan)
             config.impl = modules::Conv2dImpl::Direct;
         config.implicit_gemm = ctx.backend_type == core::BackendType::Metal;
+        if (ctx.backend_type == core::BackendType::Cuda && !config.cuda_cudnn) {
+            // Bound im2col storage without changing the decoder's audio windows.
+            constexpr int64_t column_budget = 256 * 1024 * 1024;
+            const auto row_bytes = x.shape.dims[3] * config.in_channels *
+                config.kernel_height * config.kernel_width * ggml_type_size(weights.weight.type);
+            const auto rows = std::max<int64_t>(1, column_budget / row_bytes);
+            if (rows < x.shape.dims[2]) {
+                config.padding_height = 0;
+                TensorValue result;
+                for (int64_t start = 0; start < x.shape.dims[2]; start += rows) {
+                    const auto end = std::min(start + rows, x.shape.dims[2]);
+                    const auto first = std::max<int64_t>(0, start - padding);
+                    const auto last = std::min(end + padding, x.shape.dims[2]);
+                    auto tile = modules::SliceModule({2, first, last - first}).build(ctx, x);
+                    const auto before = std::max<int64_t>(0, padding - start);
+                    const auto after = std::max<int64_t>(0, end + padding - x.shape.dims[2]);
+                    if (before || after) {
+                        tile.shape.dims[2] += before + after;
+                        tile = core::wrap_tensor(ggml_pad_ext(ctx.ggml, tile.tensor, 0, 0,
+                            before, after, 0, 0, 0, 0), tile.shape, tile.type);
+                    }
+                    tile = modules::Conv2dModule(config).build(ctx, tile, weights);
+                    result = result.valid() ? modules::ConcatModule({2}).build(ctx, result, tile) : tile;
+                }
+                return result;
+            }
+        }
         return modules::Conv2dModule(config).build(ctx, x, weights);
     }
 
