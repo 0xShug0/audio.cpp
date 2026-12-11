@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -90,18 +92,13 @@ struct Expansion { std::string text; };
 struct Protected { std::string text; };
 using Value = std::variant<Number, AffixedNumber, NumberRange, Fraction, MixedFraction, Email, Url, Identifier, Money, Measurement, QuantityRange, Duration, Date, Time, Telephone, Version, Expansion, Protected>;
 
-enum class TextScope { Input, Segment };
 struct Context {
     std::string_view text;
     size_t offset;
     // Set during verbalization; recognizers receive zero.
     size_t length = 0;
     RuleSelection selection = RuleSelection::ExplicitOnly;
-    // Rewrite phases may receive only the text between protected spans.
-    TextScope scope = TextScope::Input;
-    // Borrowed only during structural rewrites; returns a raw protected span's
-    // length at the supplied offset, or zero. Never retained by a rule.
-    const std::function<size_t(size_t)> * protected_length = nullptr;
+
 };
 struct Match {
     size_t length;
@@ -110,7 +107,10 @@ struct Match {
 using Recognizer = std::function<std::optional<Match>(const Context &)>;
 using Verbalizer = std::function<std::string(const Value &, const Context &)>;
 
-enum class RulePhase { Protect, Prepare, ProtectPrepared, Recognize, Format, Structure };
+using RegexParser = std::function<std::optional<Value>(const std::cmatch &, const Context &)>;
+// Flat entries use one representation for substitutions, callbacks and protection.
+enum RuleType { Literal, Regex, Protect };
+enum class RulePhase { Protect, ProtectPrepared, Recognize };
 struct Rule {
     std::string name;
     int priority = 0;
@@ -118,24 +118,32 @@ struct Rule {
     std::function<Recognizer(UnicodeForm)> bind;
     RulePhase phase = RulePhase::Recognize;
     RuleBasis basis = RuleBasis::ExplicitSyntax;
-    // Structure/Prepare/Format may have explicitly ordered passes. Protection
-    // and semantic recognition always run once and must use pass zero.
-    size_t pass = 0;
     Rule() = default;
+    Rule(RuleType type, int priority, std::string pattern, std::string replacement = {});
+    Rule(RuleType type, int priority, std::string pattern, RegexParser parse);
     Rule(std::string name, int priority, Recognizer matcher,
-        RulePhase phase = RulePhase::Recognize, RuleBasis basis = RuleBasis::ExplicitSyntax, size_t pass = 0);
+        RulePhase phase = RulePhase::Recognize, RuleBasis basis = RuleBasis::ExplicitSyntax);
     Rule(std::string name, int priority, std::function<Recognizer(UnicodeForm)> binding,
-        RulePhase phase = RulePhase::Recognize, RuleBasis basis = RuleBasis::ExplicitSyntax, size_t pass = 0);
+        RulePhase phase = RulePhase::Recognize, RuleBasis basis = RuleBasis::ExplicitSyntax);
 };
 
 // All callbacks and captured resources belong to this definition. They must
 // support const concurrent calls if the frontend is shared across threads.
 struct Language {
     std::string tag;
-    std::vector<Rule> rules;
     // Required for typed semantic values, optional for lexical-only rule packs.
     // Expansion and Protected are handled by the engine itself.
     Verbalizer verbalize;
+
+    Language() = default;
+    Language(std::string tag, std::vector<Rule> rules = {}, Verbalizer verbalize = {});
+    void add_rules(std::vector<Rule> rules);
+    const std::vector<Rule> & rules() const & noexcept { return rules_; }
+    std::vector<Rule> rules() && noexcept;
+
+private:
+    friend class Frontend;
+    std::vector<Rule> rules_;
 };
 
 struct Profile {
@@ -172,9 +180,11 @@ public:
     const std::string & language() const noexcept;
 
 private:
+    std::string process(std::string_view text, Result * analysis) const;
     Language language_;
     Options options_;
     std::vector<Recognizer> matchers_;
+    std::array<std::vector<size_t>, static_cast<size_t>(RulePhase::Recognize) + 1> phase_rules_;
 };
 
 }  // namespace engine::text::normalization

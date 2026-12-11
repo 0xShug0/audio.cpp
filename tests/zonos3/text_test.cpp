@@ -53,6 +53,12 @@ int main() {
                    "shared TN English numbers");
             expect(zonos3::zonos3_normalize_text("<laugh/>\n12  apples</shouting >", "en_gb", true) == "<laugh/> twelve  apples</shouting >",
                    "nonverbal tags and whitespace");
+            for (const auto & pair : std::vector<std::pair<std::string, std::string>>{
+                {"2 ½", "two and a half"}, {"-½", "minus one half"},
+                {"1,000½", "one thousand and a half"}}) {
+                expect(zonos3::zonos3_normalize_text(pair.first, "en_us", true) == pair.second,
+                       "shared TN fractions: " + pair.first);
+            }
             for (const std::string language : {"fr_fr", "de", "es", "it", "ja", "cmn", "ko"}) {
                 const auto first = zonos3::zonos3_normalize_text("12", language, true);
                 expect(first != "12" && !first.empty(), "shared TN numbers: " + language);

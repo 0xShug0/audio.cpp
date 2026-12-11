@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/rules.h"
 
 #include <utf8proc.h>
@@ -22,6 +23,11 @@ struct LexiconData {
 };
 
 std::pair<size_t, std::string> character(std::string_view text, size_t pos, CaseMatch letter_case) {
+    auto byte = static_cast<unsigned char>(text[pos]);
+    if (byte < 0x80) {
+        if (letter_case == CaseMatch::Insensitive && byte >= 'A' && byte <= 'Z') byte += 'a' - 'A';
+        return {1, std::string(1, static_cast<char>(byte))};
+    }
     utf8proc_int32_t cp = 0;
     const auto count = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + pos),
         static_cast<utf8proc_ssize_t>(text.size() - pos), &cp);
@@ -58,24 +64,42 @@ LexiconData::LexiconData(Lexicon entries, WordBoundary word_boundary, CaseMatch 
 
 }  // namespace
 
-Rule lexicon_rule(std::string name, int priority, Lexicon entries, WordBoundary boundary, CaseMatch letter_case) {
+Rule internal::lexicon_rule(std::string name, int priority, Lexicon entries, WordBoundary boundary, CaseMatch letter_case) {
     auto bind = [entries = std::move(entries), boundary, letter_case](UnicodeForm unicode) -> Recognizer {
         const auto immutable = std::make_shared<const LexiconData>(entries, boundary, letter_case, unicode);
         return [immutable](const Context & context) -> std::optional<Match> {
         const auto & data = *immutable;
+        size_t node = 0;
+        size_t pos = context.offset;
+        if (pos == context.text.size()) return std::nullopt;
+        auto first = static_cast<unsigned char>(context.text[pos]);
+        if (first < 0x80 || data.letter_case == CaseMatch::Exact) {
+            if (data.letter_case == CaseMatch::Insensitive && first >= 'A' && first <= 'Z') first += 'a' - 'A';
+            const auto edge = data.nodes.front().edges.find(first);
+            if (edge == data.nodes.front().edges.end()) return std::nullopt;
+            node = edge->second;
+            ++pos;
+        }
         if ((data.boundary == WordBoundary::Before || data.boundary == WordBoundary::Both) && !word_boundary_before(context.text, context.offset)) return std::nullopt;
         std::optional<Match> longest;
-        size_t node = 0;
-        for (size_t pos = context.offset; pos < context.text.size();) {
-            const auto cp = character(context.text, pos, data.letter_case);
-            for (const auto byte : cp.second) {
-                const auto edge = data.nodes[node].edges.find(static_cast<unsigned char>(byte));
-                if (edge == data.nodes[node].edges.end()) return longest;
-                node = edge->second;
-            }
-            pos += cp.first;
+        for (;;) {
             if (data.nodes[node].spoken && ((data.boundary != WordBoundary::After && data.boundary != WordBoundary::Both) || word_boundary_after(context.text, pos))) {
                 longest = Match{pos - context.offset, Expansion{*data.nodes[node].spoken}};
+            }
+            if (pos == context.text.size()) break;
+            if (data.letter_case == CaseMatch::Exact) {
+                const auto edge = data.nodes[node].edges.find(static_cast<unsigned char>(context.text[pos]));
+                if (edge == data.nodes[node].edges.end()) return longest;
+                node = edge->second;
+                ++pos;
+            } else {
+                const auto cp = character(context.text, pos, data.letter_case);
+                for (const auto byte : cp.second) {
+                    const auto edge = data.nodes[node].edges.find(static_cast<unsigned char>(byte));
+                    if (edge == data.nodes[node].edges.end()) return longest;
+                    node = edge->second;
+                }
+                pos += cp.first;
             }
         }
         return longest;

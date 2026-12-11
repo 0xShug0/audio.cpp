@@ -52,19 +52,12 @@ struct NumericSyntax {
 
 // Rules own their compiled patterns/data. They are reusable and never compile
 // an expression per request. Regex matching is anchored at the current cursor.
-using RegexParser = std::function<std::optional<Value>(const std::cmatch &, const Context &)>;
-Rule regex_rule(std::string name, int priority, std::string pattern, RegexParser parse,
-    std::regex::flag_type flags = std::regex::ECMAScript);
 using Lexicon = std::vector<std::pair<std::string, std::string>>;
-Rule lexicon_rule(std::string name, int priority, Lexicon entries,
-    WordBoundary boundary = WordBoundary::Both, CaseMatch letter_case = CaseMatch::Insensitive);
 // Whole-letter-token segmentation with complete dictionary coverage. Fewest
 // segments wins; ties prefer the shorter leading segment. Known whole words and
 // incomplete parses stay unchanged. Always a contextual heuristic.
 Rule word_segmentation_rule(std::string name, int priority, Lexicon entries,
     CaseMatch letter_case = CaseMatch::Insensitive, std::string separator = " ");
-Rule literal_rule(std::string name, int priority, std::string input, std::string output,
-    WordBoundary boundary = WordBoundary::Both, CaseMatch letter_case = CaseMatch::Exact);
 using CodepointMapping = std::function<std::optional<std::string>(uint32_t)>;
 Rule codepoint_rule(std::string name, int priority, CodepointMapping mapping);
 using CodepointPredicate = std::function<bool(uint32_t)>;

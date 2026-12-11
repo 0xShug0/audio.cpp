@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/languages.h"
 #include "engine/framework/io/text.h"
 
@@ -104,7 +105,7 @@ protected:
         if (options_.punctuation == PunctuationStyle::Speech) {
             const std::pair<const char *, const char *> punctuation[] = {{"！","!"},{"？","?"},{"，","、"},{"．","。"},
                 {"｡","。"},{"､","、"},{"｢","「"},{"｣","」"},{"……","…"},{"...","…"},{"..","…"}};
-            for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) rules.push_back(literal_rule(
+            for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) rules.push_back(internal::literal_rule(
                 "punctuation." + std::to_string(i), 10, punctuation[i].first, punctuation[i].second, WordBoundary::None));
         }
     }
@@ -209,7 +210,7 @@ protected:
             }, RulePhase::Recognize, RuleBasis::ContextHeuristic});
         if (options_.punctuation == PunctuationStyle::Speech) {
             const std::pair<const char *, const char *> punctuation[] = {{"。","."},{"，",","},{"·","-"},{"—","-"},{"！","!"},{"？","?"},{"：",","},{"；",","},{"、",","}};
-            for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) rules.push_back(literal_rule(
+            for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) rules.push_back(internal::literal_rule(
                 "punctuation." + std::to_string(i), 10, punctuation[i].first, punctuation[i].second, WordBoundary::None));
         }
     }

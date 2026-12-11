@@ -18,7 +18,7 @@ The returned language owns the pack; its readers and tables are constructed once
 | `fractions()` | Denominator morphology, numerator agreement and mixed-number patterns | Sign handling, zero-denominator validation and fraction/mixed-number assembly |
 | `numeric_syntax()` | Separators, written aliases and native syntax | Shared recognizers |
 | `numeric_classes()` | Optional explicit category selection | Otherwise infers numbers and categories supplied through vocabulary |
-| `add_rules()` | Additional native grammar that shared recognizers cannot express | Integration with the same phase and priority system |
+| `add_rules()` | Additional native grammar that shared recognizers cannot express | Integration with the same priority system |
 
 A category is optional. Omit its hook when unsupported. An explicitly empty
 `numeric_classes()` disables numeric recognition. Providing a verbalizer alone
@@ -245,8 +245,8 @@ semantic conditions on the parsed amount, not guesses from surrounding prose.
 - [`layout.h`](../../include/engine/framework/text/TN/layout.h):
   ordered token-boundary spacing with explicit script/token classes and protected-token classification.
 
-`normalize` returns the final text. `analyze` additionally returns the prepared
-input and the recognition trace. Span offsets refer to UTF-8 bytes in
+`normalize` returns final text without creating a diagnostic result. `analyze`
+explicitly collects the prepared input and recognition trace. Span offsets refer to UTF-8 bytes in
 `Result::prepared_text`, after preparation and Unicode normalization. Trace text
 precedes final formatting/case/whitespace processing; it is not a final-output
 offset map. `Result::text()` returns the final output.
@@ -270,8 +270,11 @@ namespace tn = engine::text::normalization;
 
 tn::Language make_language() {
     auto language = tn::english();
-    language.rules.push_back(tn::delimited_rule("speaker", "[", "]"));
-    language.rules.push_back(tn::delimited_rule("phonemes", "{", "}"));
+    language.add_rules({
+        {tn::Literal, 100, "GPU", "graphics processor"},
+        {tn::Regex, 90, R"(Ch\. ([0-9]+))", "chapter $1"},
+        {tn::Protect, 200, R"(<(?:laugh|breath)/>)"}
+    });
     return language;
 }
 
@@ -307,7 +310,7 @@ than inheriting a model's tokenizer restrictions as general normalization.
 ### Composing speech rules without copying a model normalizer
 
 A checkpoint-specific punctuation representation can be declared with
-`lexicon_rule` using `WordBoundary::None` and `Whitespace::Preserve`. Echo's
+the internal lexicon builder using `WordBoundary::None` and `Whitespace::Preserve`. Echo's
 colon/semicolon/dash/ellipsis/right-quote mappings reproduce its original
 punctuation-vector body this way, including the intentional left/right quote
 asymmetry. Those mappings are selected representation data, not general
@@ -324,16 +327,42 @@ five”. Complete numeric operands are validated through the shared expression g
 `-5` remains the ordinary signed-number grammar. This is deliberately not a
 full mathematical-expression parser.
 
-Known acronym readings belong in an exact-case `lexicon_rule`, before an
-optional capital-word splitter. For example, declared `APIs` → “a p i's” and
-`CPUs` → “c p u's” avoid interpreting the final capital as the beginning of a
-CamelCase word. Put that lexicon and `capital_words_rule` in a Prepare pass,
-with the lexicon at higher priority, then optional `uppercase_spelling_rule`
-in the next Prepare pass. This reads `HTMLParser` as “h t m l Parser” without
-inventing a universal acronym-plural grammar. Capital splitting and uppercase
-spelling remain contextual heuristics and require `IncludeHeuristics`; explicit
-lexical entries remain deterministic. No acronym dictionary is installed by
-default, since uppercase words can also be ordinary words or names.
+Known acronym readings belong in an exact-case literal rule with higher
+priority than an optional capital-word splitter. Each match is emitted once;
+capital splitting does not trigger a subsequent spelling pass. Use a complete
+lexical reading when that is required. Heuristic rules remain explicitly selected.
+
+## Adding rules in a batch
+
+`Language::add_rules()` is the public registration API. Each flat entry is
+`{type, priority, pattern, replacement}`. Rule names are generated automatically.
+You can call it more than once before constructing the frontend. The rule list
+is read-only afterward through `rules()`; direct vector mutation is not exposed.
+
+- `Literal` substitutes a whole word with exact casing. Replacement text is literal.
+- `Regex` matches ECMAScript regex syntax at the current cursor. Replacements
+  support capture references such as `$1` and `$$` for a literal dollar sign.
+- `Protect` takes a regex pattern without a replacement and preserves matching
+  source bytes. Protected text is not fed through normal rules or formatting.
+
+A regex callback can return a typed value through the same batch API:
+
+```cpp
+language.add_rules({
+    {tn::Regex, 100, R"(~([0-9]+))",
+        [](const std::cmatch & match, const tn::Context &) -> std::optional<tn::Value> {
+            return tn::Number{match[1].str(), ""};
+        }}
+});
+```
+
+Generated text is final; `chapter $1` produces `chapter 12`, not another numeric
+normalization pass. Rules compile during setup and are reused for requests.
+Invalid regex syntax throws before the batch is added. Existing typed grammar
+builders produce `Rule` objects that use this same registration API. The literal,
+lexicon and regex construction helpers in `rule_builders_internal.h` are internal
+implementation details, not separate public registration APIs. There is no JSON
+loader or parallel rule-description format.
 
 ## Ownership and lifecycle
 
@@ -351,13 +380,15 @@ construction rather than per request.
 The pipeline is:
 
 1. Protect declared source spans, preserving their bytes.
-2. Apply explicit preparation passes to other text, then Unicode normalization.
-3. Protect declared prepared-text tokens with `ProtectPrepared`. Unlike raw
-   `Protect` annotations, these tokens have already received preparation and
-   Unicode cleanup; their prepared bytes then remain unchanged.
-4. Recognize semantic values and verbalize each winning match once.
-5. Apply explicit output-formatting passes and case/whitespace policy.
-6. Apply optional token-boundary spacing, then optional terminal punctuation.
+2. Apply Unicode preparation to ordinary text.
+3. Protect explicitly declared prepared-text tokens with `ProtectPrepared`.
+4. Select rules by priority and verbalize each winning match once.
+5. Apply the selected case, whitespace, spacing and terminal-punctuation policies
+   outside protected spans.
+
+`normalize()` returns text without collecting diagnostic spans. `analyze()`
+explicitly requests the recognition trace. There are no general rewrite phases,
+numbered passes or recursive processing of generated words.
 
 At a cursor, highest priority wins; equal priority chooses the longest match;
 registration order breaks exact ties. Lexicon rules use a compiled trie with
@@ -385,6 +416,11 @@ can retain the individual operand signs. CJK places a negative sign before
 the complete denominator-first fraction phrase; typed zero denominators fail
 explicitly. No floating-point conversion or model-specific replacement is used.
 
+Vulgar fractions accept signs and optional spacing after an integer whole
+part: `-½` → `minus one half`, `2½` and `2 ½` → `two and a half`.
+Valid grouped whole parts use the language's numeric grammar, so English
+`1,000½` and `1,000 1/2` read as `one thousand and a half`.
+
 Clock and hour-only recognition share an iterative field scanner. Hour, minute
 and second widths and bounds are checked before constructing `Time`; the fields
 accept Unicode decimal digits. Optional meridiem whitespace is scanned without
@@ -401,10 +437,9 @@ short control outputs, including field bounds, meridiems, leap dates and all
 12 month names. These checks establish this grammar's behavior; they are not
 model inference or throughput measurements.
 
-Semantic recognition never runs again on generated words. Preparation/formatting
-rules may have explicitly numbered passes; each pass runs once. They return
-literal expansions, not semantic values, and cannot cross protected spans. This
-allows ordered cleanup without an implicit fixed-point loop.
+Semantic recognition never runs again on generated words. A caller's custom
+verbalizer can choose the presentation of a typed value without rewriting the
+whole document afterward.
 
 ### Selecting representation without new flags
 
@@ -444,13 +479,12 @@ letter token only when the dictionary covers it completely. Dynamic programming
 selects the fewest dictionary terms, with a shorter-leading-term tie break.
 A known whole word is left unchanged, and an incomplete parse does not replace
 only a prefix. Lexical pronunciation of a known whole word remains the separate
-job of `lexicon_rule`.
+job of literal rules.
 
 This rule is always `ContextHeuristic`. Even a complete dictionary parse may be
 wrong when the dictionary omits a valid whole word (`therapist` versus
-`the` + `rapist`). It therefore stays disabled without heuristic opt-in. It can
-run in a caller-selected Format pass, after semantic address rendering, without
-changing protected annotations. Dictionary spellings should use the Unicode
+`the` + `rapist`). It therefore stays disabled without heuristic opt-in. It is an ordinary recognition rule; it does not split words generated by another
+rule. Protected annotations remain unchanged. Dictionary spellings should use the Unicode
 form selected for the profile. UTF-8 matching/case handling and trie validation
 are shared with ordinary lexical rules; request-specific search state is not
 retained.
@@ -569,22 +603,14 @@ its normal number reader (`10-15` → `ten to fifteen`). Other packs must supply
 their own range realization before selecting the class. Shared-unit ranges are
 described below; inferred year-style endpoints remain outside this grammar.
 
-Structural transformations use the same `Rule` contract as language grammar.
-Install them in an explicit preparation or formatting pass rather than silently
-changing every language's behavior. ASCII transliteration preserves characters
+Explicit text transformations use the same `Rule` contract as language grammar.
+Install them explicitly by priority. Their output is final and is not fed back
+through other rules. ASCII transliteration preserves characters
 without a mapping by default; removal or rejection must be selected explicitly.
 It is not a general pronunciation system for non-Latin scripts.
 
-Inline links use explicit `LinkReading` selection: label, target, or label plus
-target. Labels and destinations may contain balanced brackets/parentheses.
-Unclosed forms, image syntax and optional-title syntax are outside this rule's
-grammar and are left unreplaced. This rule does not claim to implement a complete
-Markdown parser. Install it before other lexical rewriting when its contents
-must be processed by subsequent stages.
-
-Sentence-line processing explicitly selects `EveryLine` or `BetweenLines`
-termination and its inter-line separator. Label-sequence interpretation is a
-contextual heuristic; a caller supplies delimiter pairs, their output endings
+Label-sequence interpretation is a contextual heuristic; a caller supplies
+delimiter pairs, their output endings
 and the permitted preceding sentence endings. Consecutive labels are recognized
 as one sequence without repeatedly rescanning generated output.
 
@@ -604,7 +630,8 @@ sentinel strings.
 ### Language-sensitive casing
 
 `LetterCase` applies Unicode simple character casing, not a complete locale-aware
-case algorithm. Language-specific exceptions can use the existing rule phases.
+case algorithm. Language-specific source mappings can use codepoint rules;
+exceptions for generated words belong in the language verbalizer.
 For example, with NFC input and Turkish lowercasing:
 
 ```cpp
@@ -615,16 +642,15 @@ auto rule = n::codepoint_rule("turkish-lowercase", 0,
         if (cp == U'İ') return "i";
         return std::nullopt;
     });
-rule.phase = n::RulePhase::Format;
-language.rules.push_back(std::move(rule));
+language.add_rules({std::move(rule)});
 n::Options options;
 options.letter_case = n::LetterCase::Lower;
 n::Frontend frontend(std::move(language), options);
 ```
 
-This explicit recipe produces `ISPARTA İZMİR` → `ısparta izmir`. Format rules
-run after semantic verbalization, so the corresponding uppercase recipe also
-handles newly generated words (`1` → `BİR`). Protected annotations retain their
+This explicit recipe produces `ISPARTA İZMİR` → `ısparta izmir`. To produce
+`BİR` for `1`, the Turkish verbalizer must also supply the dotted-I presentation
+for generated words before Unicode uppercase conversion. Protected annotations retain their
 original bytes. NFC makes the decomposed dotted-I input equivalent before these
 rules run. This recipe is not a full case-mapping implementation for arbitrary
 Unicode forms or languages; see the
@@ -1470,7 +1496,7 @@ Explicit email/HTTP spans retain their protection.
 
 ```cpp
 auto language = tn::english();
-language.rules.push_back(tn::filename_rule("filename", 100, {"pdf", "tar.gz"}));
+language.add_rules({tn::filename_rule("filename", 100, {"pdf", "tar.gz"})});
 tn::Options options;
 options.rules = tn::RuleSelection::IncludeHeuristics;
 tn::Frontend frontend(std::move(language), options);
@@ -1481,7 +1507,7 @@ Digit reading is the safe default for identifier numbers. A caller may explicitl
 select cardinal parts and a contextual `number_patterns` year template; the
 existing test then reads `report_2026.pdf` as
 `report underscore twenty twenty six dot pdf`, without a filename-specific year
-flag. A declared code pattern can use `regex_rule` plus `identifier_parts`, the
+flag. A declared code pattern can use a `Regex` callback plus `identifier_parts`, the
 same vocabulary and punctuation formatting. The tested `#A7-4419` recipe is
 explicitly heuristic and is not a universal model-independent code detector.
 
@@ -1511,10 +1537,10 @@ It emits the existing `AffixedNumber`; there is no Roman-specific semantic type,
 English article or ruler-name list inside the framework.
 
 ```cpp
-language.rules.push_back(tn::roman_number_rule("roman.ruler", 100,
-    {{"Henry", "Henry the "}}, tn::NumberReading::Ordinal));
-language.rules.push_back(tn::roman_number_rule("roman.series", 100,
-    {{"War", "War "}}, tn::NumberReading::Cardinal));
+language.add_rules({tn::roman_number_rule("roman.ruler", 100,
+    {{"Henry", "Henry the "}}, tn::NumberReading::Ordinal)});
+language.add_rules({tn::roman_number_rule("roman.series", 100,
+    {{"War", "War "}}, tn::NumberReading::Cardinal)});
 // With IncludeHeuristics: Henry VIII / World War II
 // -> Henry the eighth / World War two
 ```
@@ -1583,161 +1609,16 @@ the declared assigned-character criterion. Native sequence controls additionally
 exercise ZWJ families, skin-tone sequences, flags, word boundaries and preserved
 Indic joiners. The frontend unit suite passes.
 
-### Explicit outer-wrapper cleanup
-
-`outer_delimiters_rule(name, priority, pairs)` reuses the shared balanced
-`delimited_rule` recognizer. It runs in Prepare and removes only declared pairs
-that enclose the complete input, stripping successive outer layers in that
-single pass. For example, configured `()` / `「」` / `【】` pairs turn
-`(「【12】」)` into `12` before ordinary numeric recognition. `(12)(34)` retains
-both groups, `(text (12))` retains the internal group, and unbalanced outer
-input is not stripped. Empty content is allowed. Empty delimiter data and
-multiple definitions of the same opening fail explicitly.
-
-This is a deterministic caller-selected cleanup policy, absent from built-in
-language defaults. It neither deletes arbitrary brackets nor infers that every
-parenthetical is nonspoken metadata. Spaces outside the wrapper prevent a
-whole-input match; a caller that wants trimming before this rule must declare
-that preparation order. `Context::scope` distinguishes `TextScope::Input` from
-`TextScope::Segment` when Prepare/Format runs between protected spans. This
-rule requires Input scope: `[S1](hello)` keeps the parentheses, and a wrapper
-spanning protected content is also left intact. Protected spans remain
-protected. The rule does not implement quoted-string escape syntax or
-cross-pair bracket validation.
-
-### Punctuation representation versus contraction interpretation
-
-SanoTTS's original `keep_contractions` contract is expressible with the existing
-`regex_rule`: pattern `([A-Za-z])'(?=[A-Za-z])`, expansion of capture 1 followed
-by U+2019. This caller-selected English ASCII-letter syntax changes
-`Don't` to `Don’t` and `rock'n'roll` to `rock’n’roll`, while keeping quotation
-marks, `dogs'`, `'til` and `5'6` intact. It does not expand words or guess
-possessives. Whitespace preservation is independently selected for exact
-representation compatibility. Protected spans remain untouched.
-
-This is explicit punctuation syntax, so it does not require heuristic opt-in.
-It is not a general multilingual apostrophe grammar: the declared ASCII class
-matches the original contract. A language requiring additional letters must
-supply that syntax. The existing apostrophe-s-to-is interpretation is a
-separate contextual heuristic, disabled unless explicitly selected.
-
-### Chinese metric quantities
-
-`ChineseOptions::compounds` uses the same `NumericCompounds` policy as English.
-The default preserves `H264`, `DS4`, `R2D2` and `iPhone15`. A caller explicitly
-selecting `SplitPunctuation` obtains `H两百六十四`, `DS四`, `R二D二` and
-`iPhone十五` through the existing numeric scanner. Attached identifier hyphens
-remain separators (`GPT-5` → `GPT-五`), not negative signs. This does not
-install model-name tables or enable pinyin inference.
-
-
-The Chinese pack supplies readings for `kg`, `g`, `km`, `m`, `cm`, `mm`, `L`
-and `mL` through the existing shared Measurement recognizer. Numeric scanning,
-exact decimal rendering, Unicode digits and quantity boundaries remain shared.
-For example, `搬运5kg` reads as `搬运五千克`, `١٢mL` as `十二毫升`, and `1.5L`
-as `一点五升`. Unit symbols are case-sensitive; unknown forms such as `5KG`,
-`2ml` and `3kgx` remain intact. Coefficients use the ordinary cardinal reader
-(`2km` → `二千米`); this does not add a universal classifier-based 两 rewrite.
-
-Chinese byte quantities also declare `B`, `kB`, `MB`, `GB` and `TB` in the
-same unit data. For example, `内存有32GB` reads as `内存有三十二千兆字节` and
-`1.5MB` as `一点五兆字节`. Readings follow the
-[IBM Chinese storage terminology](https://www.ibm.com/docs/zh/storage-insights?topic=overview-units-measurement-storage-data).
-This is lexical verbalization, not a byte-count conversion: `Gb`, `gb` and
-`GiB` are not aliases for `GB` and remain intact until explicitly supported.
-
-Telephone syntax is supplied by `NumericSyntax::telephone_pattern`, compiled
-once using the existing regex rule machinery. Its default preserves the prior
-North American patterns; language packs may replace the pattern without
-replacing the shared recognizer or typed `Telephone` rendering. More-specific
-alternatives must precede shorter prefix alternatives, as with ordinary regex
-alternation. The Chinese pack additionally declares three-four-four grouping:
-with heuristic selection, `135-4567-8900` reads as `一三五四五六七八九零零`.
-Group separators are language rendering data, not another phone parser.
-
-Telephone inference remains disabled under `ExplicitOnly`. An empty grammar
-fails during numeric-rule construction; malformed expressions propagate their
-regex construction errors. The current pattern grammar uses ASCII decimal
-digits; this does not establish Unicode-digit phone recognition or national
-phone-number validity. Those remain separate grammar requirements.
-
-### Shared CJK clock templates
-
-`ChineseOptions::time_patterns` and `JapaneseOptions::time_patterns` use the
-same `RenderingAlternative` interface as English. Conditions can inspect
-`hour`, `minute`, `second`, `notation` and `meridiem`; templates can request
-`hour_words`, `minute_words`, `second_words`, `hour_unit`, `minute_unit`,
-`second_unit` or `default`. Fields are resolved lazily by the existing shared
-`RenderingRules`, with the same heuristic-selection policy and explicit errors.
-
-For a compact clock style, select `{hour_words}{hour_unit}` only when
-`minute=0`, `second` is empty and `notation=clock`, then use `{default}` for
-other times. This reads Chinese `3:00` as `三点` and Japanese `3:00` as `三時`,
-while preserving nonzero minutes and explicit seconds. Empty pattern data
-retains each pack's previous default. This is rendering configuration, not a
-special zero-minute flag or another time parser.
-
-### Declared numeral agreement
-
-`number_agreement_rule(name, priority, syntax, following_words, letter_case)`
-combines the existing exact-number recognizer and compiled Unicode lexicon.
-`following_words` is an `InflectionLexicon`: written forms mapped to the
-existing `Inflection` fields. A matching number receives that request; the
-following word, punctuation and spacing are not rewritten by the rule.
-
-For example, declared feminine entries `книга`/`книги` produce
-`21 книга, 2 книги, 21 стол` →
-`двадцать одна книга, две книги, двадцать один стол`. The same rule with the
-French renderer and a feminine `femmes` entry produces
-`21 femmes et 21 hommes` → `vingt et une femmes et vingt et un hommes`.
-Only the supplied forms acquire agreement. The rule neither inflects nouns nor
-adds a language dictionary, morphological tagger or case-guessing algorithm.
-
-The coefficient must begin at a word boundary, so an identifier such as
-`ID21` cannot supply its trailing digits. The number and following whole word
-must have horizontal whitespace between them. Unicode decimal digits and case-insensitive word lookup reuse existing
-parsers; paragraph breaks and undeclared suffix forms do not match. Adjacency
-is a contextual interpretation, so this rule always requires
-`IncludeHeuristics`. Empty context data, empty inflection requests and duplicate
-case-normalized spellings fail during construction. Unsupported grammatical
-requests still propagate the selected language renderer's error.
-
-### Pinyin interpretation versus identifiers
-
-The Chinese `pronunciation.pinyin` rule is a `ContextHeuristic`. Unmarked Latin
-letters followed by tone-like digits may instead be an identifier: the default
-frontend keeps `wan22模型` intact rather than producing `wan2二模型`.
-`PinyinStyle::CanonicalV` selects spelling once that interpretation is enabled;
-it does not itself enable inference. A caller selecting `IncludeHeuristics`
-may opt into pinyin classification and its declared numeric-suffix behavior.
+### Model preprocessing
 
 The original Chinese helper tests remain separate. Their inference policy is
 not a recommendation to reinterpret arbitrary model names as pronunciation
 annotations. Callers needing guaranteed literal
 identifiers can keep the default selection or protect their identifier syntax.
 
-### TTS cleanup composition
-
-`markdown_link_rule` runs in `RulePhase::Structure`, pass 0.
-`sentence_lines_rule` runs in the same phase, pass 1. Add either factory directly;
-callers do not need to repair its phase. Structural cleanup runs before raw URL
-protection and Unicode preparation, so numeric labels and line contents are still
-recognized normally. Markdown handling remains explicitly selected.
-
-```cpp
-auto language = n::english();
-language.rules.push_back(n::markdown_link_rule("links", 100, n::LinkReading::Label));
-language.rules.push_back(n::sentence_lines_rule("lines", 100, {".", {".", "!", "?"}}));
-n::Frontend frontend(std::move(language));
-// "Read [chapter 2](https://example.com/chapter2)\nTake 3 steps"
-// -> "Read chapter two. Take three steps."
-```
-
-The structural context supplies a borrowed protection query. Link cleanup skips
-opaque annotations. Line cleanup copies them unchanged and ignores their internal
-newlines. Standalone URLs retain the profile's original preserve/verbalize policy;
-they do not create artificial line boundaries. Semantic expansions remain
-nonrecursive.
+Applications needing Markdown extraction, sentence-line punctuation or
+outer-wrapper cleanup should do that before calling TN. These document-oriented
+helpers are not part of the TN rule API.
 
 Lexicon and literal keys, including segmentation dictionaries, are compiled under
 the frontend's Unicode policy during construction. NFC/NFD/NFKC/NFKD inputs and
@@ -1752,7 +1633,7 @@ bindings directly. Wrapping a lexical rule means wrapping `bind`, so the context
 condition and its prepared dictionary stay together:
 
 ```cpp
-auto rule = n::literal_rule("pronunciation", 100, "Café", "coffee");
+n::Rule rule{n::Literal, 100, "Café", "coffee"};
 auto bind = std::move(rule.bind);
 rule.bind = [bind = std::move(bind)](n::UnicodeForm form) -> n::Recognizer {
     return [match = bind(form)](const n::Context & context) -> std::optional<n::Match> {
@@ -1773,7 +1654,7 @@ existing boundaries.
 A separate telephone format can reuse the language renderer directly:
 
 ```cpp
-language.rules.push_back(n::telephone_rule("phone.extra", 41, R"([0-9]{3}-[0-9]{4}-[0-9]{4})"));
+language.add_rules({n::telephone_rule("phone.extra", 41, R"([0-9]{3}-[0-9]{4}-[0-9]{4})")});
 ```
 
 It remains a heuristic requiring explicit selection. There is no need to filter
@@ -2003,7 +1884,7 @@ transliterations and stress annotations remain outside written normalization.
 
 Native lexical rules retain written spelling and diacritics. A model-specific
 pronunciation adaptation belongs outside that grammar. Custom reading tables
-can still use `lexicon_rule`, but are not promoted to framework defaults merely
+can still use literal entries, but are not promoted to framework defaults merely
 because a model used them.
 
 German canonical `Dr.`/`Prof.` and prose `usw.` forms follow Duden's
@@ -2029,7 +1910,7 @@ Native UTF-8 case folding recognizes `NAPŘ.` and preserves the written form
 prose expansions do not infer the grammatical case or gender of a personal
 title. Broader academic-title readings remain unfinished.
 
-The same compiled `lexicon_rule` handles all three additions, including whole-word
+The same internal compiled lexicon matcher handles all three additions, including whole-word
 boundaries and protection of addresses. Direct unchanged-XTTS comparisons on eight
 inputs confirm the Italian prefix error, German `Fr.` becoming `Frau`, Czech
 prose abbreviations remaining unexpanded, and partial identifier replacement.

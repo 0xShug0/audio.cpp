@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/rules.h"
 #include "engine/framework/text/TN/number_words.h"
 #include "engine/framework/text/TN/layout.h"
@@ -7,15 +8,56 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <memory>
 #include <map>
 #include <stdexcept>
 #include <utility>
 
 namespace engine::text::normalization {
+Rule::Rule(RuleType type, int priority, std::string pattern, std::string replacement) {
+    if (type == Literal) {
+        *this = internal::literal_rule({}, priority, std::move(pattern), std::move(replacement));
+    } else if (type == Regex) {
+        *this = internal::regex_rule({}, priority, std::move(pattern),
+            [replacement = std::move(replacement)](const std::cmatch & match, const Context &) -> std::optional<Value> {
+                return Expansion{match.format(replacement)};
+            });
+    } else if (type == Protect) {
+        if (!replacement.empty()) throw std::invalid_argument("TN Protect rule does not take a replacement");
+        *this = internal::regex_rule({}, priority, std::move(pattern),
+            [](const std::cmatch & match, const Context &) -> std::optional<Value> { return Protected{match.str()}; });
+        phase = RulePhase::Protect;
+    } else throw std::invalid_argument("unsupported TN rule type");
+}
+
+Rule::Rule(RuleType type, int priority, std::string pattern, RegexParser parse) {
+    if (type != Regex && type != Protect) throw std::invalid_argument("TN regex callbacks require Regex or Protect");
+    *this = internal::regex_rule({}, priority, std::move(pattern), std::move(parse));
+    if (type == Protect) phase = RulePhase::Protect;
+}
+
+Language::Language(std::string tag, std::vector<Rule> rules, Verbalizer verbalize)
+    : tag(std::move(tag)), verbalize(std::move(verbalize)) {
+    add_rules(std::move(rules));
+}
+
+std::vector<Rule> Language::rules() && noexcept { return std::move(rules_); }
+
+void Language::add_rules(std::vector<Rule> rules) {
+    const auto begin = rules_.size();
+    if (rules_.empty()) rules_ = std::move(rules);
+    else rules_.insert(rules_.end(), std::make_move_iterator(rules.begin()), std::make_move_iterator(rules.end()));
+    for (size_t i = begin; i < rules_.size(); ++i) {
+        if (rules_[i].name.empty()) rules_[i].name = "custom." + std::to_string(i);
+    }
+}
+
 namespace {
 
 bool word(utf8proc_int32_t cp) {
+    if (cp < 0x80) return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+        (cp >= '0' && cp <= '9') || cp == '_';
     const auto category = utf8proc_category(cp);
     return (category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_NO) || cp == '_';
 }
@@ -35,7 +77,20 @@ std::optional<Spelling> spelling(std::string_view text, size_t pos,
 constexpr std::array<std::pair<std::string_view, std::string_view>, 3> number_signs = {{{"+", "+"}, {"-", "-"}, {"−", "-"}}};
 // Numeric punctuation is recognized for whole-token boundaries even when the
 // selected language does not interpret that separator as a decimal or grouping.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 2> fraction_dividers = {{{"/", "/"}, {"⁄", "/"}}};
 constexpr std::array<std::pair<std::string_view, std::string_view>, 5> numeric_marks = {{{".", ""}, {",", ""}, {":", ""}, {"٫", ""}, {"٬", ""}}};
+// Ordinary leading bytes cannot continue a numeric token. Derive candidates
+// from the shared vocabulary; Unicode decimal/category checks remain separate.
+constexpr auto numeric_boundary = [] {
+    std::array<bool, 256> allowed{};
+    for (auto & entry : allowed) entry = true;
+    for (size_t cp = '0'; cp <= '9'; ++cp) allowed[cp] = false;
+    allowed['/'] = false;
+    for (const auto & entry : numeric_marks) allowed[static_cast<unsigned char>(entry.first.front())] = false;
+    for (const auto & entry : number_signs)
+        if (entry.second == "-") allowed[static_cast<unsigned char>(entry.first.front())] = false;
+    return allowed;
+}();
 
 size_t skip_space(std::string_view text, size_t pos) {
     while (pos < text.size()) {
@@ -159,29 +214,41 @@ Number number(std::string raw, const NumericSyntax & syntax, NumberReading readi
 }
 bool numeric_start(const Context & context) {
     if (context.offset == 0) return true;
+    const auto previous_byte = static_cast<unsigned char>(context.text[context.offset - 1]);
+    if (previous_byte < 0x80) {
+        // Ellipses separate tokens, including a following signed number.
+        if (previous_byte == '.' && context.offset >= 3 && context.text.substr(context.offset - 3, 3) == "..." &&
+            (decimal_digit(context.text, context.offset) || spelling(context.text, context.offset, number_signs))) return true;
+        return numeric_boundary[previous_byte];
+    }
     size_t previous_pos = context.offset - 1;
     while (previous_pos > 0 && (static_cast<unsigned char>(context.text[previous_pos]) & 0xc0U) == 0x80U) --previous_pos;
-    const char previous = context.text[previous_pos];
-    // Three or more full stops form an ellipsis, not a decimal separator.
-    // A following numeral starts a new token even without intervening space.
-    if (context.offset >= 3 && context.text.substr(context.offset - 3, 3) == "..." &&
-        (decimal_digit(context.text, context.offset) || spelling(context.text, context.offset, number_signs))) return true;
+    utf8proc_int32_t cp = 0;
+    if (utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(context.text.data() + previous_pos),
+            static_cast<utf8proc_ssize_t>(context.offset - previous_pos), &cp) < 0)
+        throw std::invalid_argument("invalid UTF-8 in numeric input");
+    if (utf8proc_category(cp) == UTF8PROC_CATEGORY_ND) return false;
+    const auto first = static_cast<unsigned char>(context.text[previous_pos]);
+    if (numeric_boundary[first]) return true;
     const auto sign = spelling(context.text, previous_pos, number_signs);
-    return !decimal_digit(context.text, previous_pos) && !spelling(context.text, previous_pos, numeric_marks) && previous != '/' &&
-        (!sign || sign->value != "-");
+    return !spelling(context.text, previous_pos, numeric_marks) && (!sign || sign->value != "-");
 }
 bool numeric_end(const Context & context, size_t length) {
     const size_t pos = context.offset + length;
-    if (decimal_digit(context.text, pos)) return false;
-    // A scalar must not consume only the whole part of a Unicode numeric
-    // compound, such as 1½. A selected compound rule owns that interpretation.
-    if (pos < context.text.size() && static_cast<unsigned char>(context.text[pos]) >= 128) {
+    if (pos == context.text.size()) return true;
+    const auto first = static_cast<unsigned char>(context.text[pos]);
+    if (first < 0x80) {
+        if (digit(static_cast<char>(first))) return false;
+    } else {
+        // A scalar must not consume only part of a Unicode numeric compound.
         utf8proc_int32_t cp = 0;
-        utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(context.text.data() + pos),
-            static_cast<utf8proc_ssize_t>(context.text.size() - pos), &cp);
+        if (utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(context.text.data() + pos),
+                static_cast<utf8proc_ssize_t>(context.text.size() - pos), &cp) < 0)
+            throw std::invalid_argument("invalid UTF-8 in numeric input");
         const auto category = utf8proc_category(cp);
-        if (category == UTF8PROC_CATEGORY_NL || category == UTF8PROC_CATEGORY_NO) return false;
+        if (category == UTF8PROC_CATEGORY_ND || category == UTF8PROC_CATEGORY_NL || category == UTF8PROC_CATEGORY_NO) return false;
     }
+    if (numeric_boundary[first]) return true;
     if (const auto sign = spelling(context.text, pos, number_signs))
         if (sign->value == "-" && decimal_digit(context.text, sign->end)) return false;
     if (const auto mark = spelling(context.text, pos, numeric_marks))
@@ -286,6 +353,7 @@ bool valid_date(int year, int month, int day) {
 bool word_boundary_before(std::string_view text, size_t offset) {
     if (offset == 0) return true;
     size_t pos = offset - 1;
+    if (static_cast<unsigned char>(text[pos]) < 0x80) return !word(static_cast<unsigned char>(text[pos]));
     while (pos > 0 && (static_cast<unsigned char>(text[pos]) & 0xc0U) == 0x80U) --pos;
     utf8proc_int32_t cp = 0;
     utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + pos),
@@ -294,6 +362,7 @@ bool word_boundary_before(std::string_view text, size_t offset) {
 }
 bool word_boundary_after(std::string_view text, size_t offset) {
     if (offset == text.size()) return true;
+    if (static_cast<unsigned char>(text[offset]) < 0x80) return !word(static_cast<unsigned char>(text[offset]));
     utf8proc_int32_t cp = 0;
     utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + offset),
         static_cast<utf8proc_ssize_t>(text.size() - offset), &cp);
@@ -305,7 +374,7 @@ bool word_boundary(std::string_view text, size_t offset) {
     return word_boundary_before(text, offset) || word_boundary_after(text, offset);
 }
 
-Rule regex_rule(std::string name, int priority, std::string pattern, RegexParser parse, std::regex::flag_type flags) {
+Rule internal::regex_rule(std::string name, int priority, std::string pattern, RegexParser parse, std::regex::flag_type flags) {
     if (!parse) throw std::invalid_argument("text normalization regex rule requires a parser");
     const auto expression = std::make_shared<const std::regex>(pattern, flags);
 #ifdef _LIBCPP_VERSION
@@ -337,9 +406,9 @@ Rule regex_rule(std::string name, int priority, std::string pattern, RegexParser
     }};
 }
 
-Rule literal_rule(std::string name, int priority, std::string input, std::string output,
+Rule internal::literal_rule(std::string name, int priority, std::string input, std::string output,
     WordBoundary boundary, CaseMatch letter_case) {
-    return lexicon_rule(std::move(name), priority, {{std::move(input), std::move(output)}}, boundary, letter_case);
+    return internal::lexicon_rule(std::move(name), priority, {{std::move(input), std::move(output)}}, boundary, letter_case);
 }
 
 Rule codepoint_rule(std::string name, int priority, CodepointMapping mapping) {
@@ -404,6 +473,13 @@ Rule delimited_rule(std::string name, std::string opening, std::string closing, 
 std::optional<Match> recognize_number(const Context & c, const NumericSyntax & syntax) {
     if (syntax.grouping.primary == 0 || syntax.grouping.secondary == 0)
         throw std::invalid_argument("text normalization digit grouping sizes must be positive");
+    if (c.offset == c.text.size()) return std::nullopt;
+    const auto first = static_cast<unsigned char>(c.text[c.offset]);
+    if (first < 0x80 && !digit(static_cast<char>(first)) && !syntax.decimal.empty() &&
+        first != static_cast<unsigned char>(syntax.decimal.front()) &&
+        std::none_of(number_signs.begin(), number_signs.end(), [&](const auto & sign) {
+            return first == static_cast<unsigned char>(sign.first.front());
+        })) return std::nullopt;
     if (syntax.compounds == NumericCompounds::Preserve && !numeric_start(c)) return std::nullopt;
     // Splitting identifiers permits their digits to be read, but does not
     // turn an attached separator (GPT-5) into a unary numeric sign.
@@ -438,7 +514,7 @@ Rule number_agreement_rule(std::string name, int priority, NumericSyntax syntax,
         words.emplace_back(entry.first, entry.first);
         inflections.emplace(std::move(entry.first), std::move(entry.second));
     }
-    auto context_word = lexicon_rule("agreement.context", 0, std::move(words), WordBoundary::Both, letter_case);
+    auto context_word = internal::lexicon_rule("agreement.context", 0, std::move(words), WordBoundary::Both, letter_case);
     auto bind = [syntax = std::move(syntax), context_word = std::move(context_word), inflections = std::move(inflections)]
         (UnicodeForm form) -> Recognizer {
         return [syntax, recognize_word = context_word.bind(form), inflections]
@@ -449,7 +525,7 @@ Rule number_agreement_rule(std::string name, int priority, NumericSyntax syntax,
             const auto number_end = context.offset + matched->length;
             const auto word_begin = skip_space(context.text, number_end);
             if (word_begin == number_end) return std::nullopt;
-            const auto next = recognize_word({context.text, word_begin, 0, context.selection, context.scope});
+            const auto next = recognize_word({context.text, word_begin, 0, context.selection});
             if (!next) return std::nullopt;
             auto & value = std::get<Number>(matched->value);
             value.inflection = inflections.at(std::get<Expansion>(next->value).text);
@@ -467,28 +543,28 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
         if (month.second < 1 || month.second > 12) throw std::invalid_argument("named date month must be in 1..12");
         months.emplace_back(month.first, std::to_string(month.second));
     }
-    auto month_rule = lexicon_rule("month", 0, std::move(months));
+    auto month_rule = internal::lexicon_rule("month", 0, std::move(months));
     std::optional<Rule> year_rule;
     if (!syntax.year_suffixes.empty()) {
         Lexicon words;
         for (const auto & word : syntax.year_suffixes) words.emplace_back(word, "");
-        year_rule = lexicon_rule("year", 0, std::move(words), WordBoundary::After);
+        year_rule = internal::lexicon_rule("year", 0, std::move(words), WordBoundary::After);
     }
     std::optional<Rule> day_month_rule, year_prefix_rule;
     if (!syntax.day_month_words.empty()) {
         Lexicon words;
         for (const auto & word : syntax.day_month_words) words.emplace_back(word, "");
-        day_month_rule = lexicon_rule("day_month", 0, std::move(words));
+        day_month_rule = internal::lexicon_rule("day_month", 0, std::move(words));
     }
     if (!syntax.year_prefixes.empty()) {
         Lexicon words;
         for (const auto & word : syntax.year_prefixes) words.emplace_back(word, "");
-        year_prefix_rule = lexicon_rule("year_prefix", 0, std::move(words));
+        year_prefix_rule = internal::lexicon_rule("year_prefix", 0, std::move(words));
     }
     std::array<Rule, 31> suffix_rules;
     if (syntax.ordinal_suffix) for (size_t i = 0; i < suffix_rules.size(); ++i) {
         const auto suffix = syntax.ordinal_suffix(static_cast<int>(i + 1));
-        if (!suffix.empty()) suffix_rules[i] = lexicon_rule("suffix", 0, {{suffix, ""}}, WordBoundary::After);
+        if (!suffix.empty()) suffix_rules[i] = internal::lexicon_rule("suffix", 0, {{suffix, ""}}, WordBoundary::After);
     }
     auto bind = [syntax = std::move(syntax), month_rule = std::move(month_rule),
         suffix_rules = std::move(suffix_rules), year_rule = std::move(year_rule),
@@ -643,7 +719,7 @@ Rule filename_rule(std::string name, int priority, std::vector<std::string> exte
             throw std::invalid_argument("invalid filename extension");
         spellings.emplace_back(extension, extension);
     }
-    auto extension_rule = lexicon_rule("filename.extensions", 0, std::move(spellings), WordBoundary::After);
+    auto extension_rule = internal::lexicon_rule("filename.extensions", 0, std::move(spellings), WordBoundary::After);
     auto bind = [extension_rule = std::move(extension_rule), numbers](UnicodeForm form) -> Recognizer {
         return [recognize_extension = extension_rule.bind(form), numbers](const Context & c) -> std::optional<Match> {
         if (!word_boundary_before(c.text, c.offset) || c.offset == c.text.size() || c.text[c.offset] == '.') return std::nullopt;
@@ -683,7 +759,7 @@ Rule filename_rule(std::string name, int priority, std::vector<std::string> exte
 
 Rule roman_number_rule(std::string name, int priority, Lexicon labels, NumberReading reading, Inflection inflection) {
     if (labels.empty()) throw std::invalid_argument("Roman numeral inference requires a context vocabulary");
-    auto label_rule = lexicon_rule("roman.labels", 0, std::move(labels));
+    auto label_rule = internal::lexicon_rule("roman.labels", 0, std::move(labels));
     const Recognizer recognize_roman = [reading, inflection](const Context & context) -> std::optional<Match> {
         size_t end = context.offset;
         while (end < context.text.size() && std::string_view("IVXLCDM").find(context.text[end]) != std::string_view::npos) ++end;
@@ -901,7 +977,7 @@ std::vector<Rule> electronic_rules(ElectronicReading reading) {
 
 Rule telephone_rule(std::string name, int priority, std::string pattern) {
     if (pattern.empty()) throw std::invalid_argument("telephone grammar must be nonempty");
-    auto rule = regex_rule(std::move(name), priority, std::move(pattern),
+    auto rule = internal::regex_rule(std::move(name), priority, std::move(pattern),
         [](const std::cmatch & m, const Context & c) -> std::optional<Value> {
         if (!numeric_start(c) || !numeric_end(c, static_cast<size_t>(m.length()))) return std::nullopt;
         Telephone phone;
@@ -1021,43 +1097,52 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
         });
         const bool standalone = std::find(classes.begin(), classes.end(), NumericClass::Fraction) != classes.end();
         Rule vulgar{"fraction.vulgar", 40,
-            [fractions, standalone](const Context & context) -> std::optional<Match> {
-                // Check the boundary before scanning a number. Attempting an
-                // optional whole-number regex at every digit is quadratic on
-                // long tokens, even when no fraction symbol follows them.
+            [fractions, standalone, shared](const Context & context) -> std::optional<Match> {
+                // Scan only at token boundaries, never at every digit of a
+                // long number. Reuse the language's sign/grouping grammar.
                 if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
-                size_t pos = context.offset;
-                std::string whole;
-                if (const auto sign = spelling(context.text, pos, number_signs)) { whole += sign->value; pos = sign->end; }
-                const auto begin = pos;
-                while (const auto d = decimal_digit(context.text, pos)) {
-                    whole += d->value;
-                    pos += d->width;
-                }
-                if (pos == begin && (!whole.empty() || !standalone)) return std::nullopt;
+                const auto sign = spelling(context.text, context.offset, number_signs);
+                const size_t whole_end = amount_end(context.text, context.offset, *shared);
+                const bool has_whole = whole_end != context.offset;
+                if (!has_whole && !standalone) return std::nullopt;
+                const size_t pos = has_whole ? skip_space(context.text, whole_end)
+                                            : sign ? sign->end : context.offset;
                 const auto fraction = spelling(context.text, pos, *fractions);
                 if (!fraction || !word_boundary_after(context.text, fraction->end)) return std::nullopt;
-                return Match{fraction->end - context.offset,
-                    Expansion{(whole.empty() ? std::string() : whole + " ") + fraction->value}};
+                const auto slash = fraction->value.find('/');
+                Fraction value{Number{fraction->value.substr(0, slash), ""}, Number{fraction->value.substr(slash + 1), ""}};
+                if (!has_whole) {
+                    value.numerator.negative = sign && sign->value == "-";
+                    return Match{fraction->end - context.offset, std::move(value)};
+                }
+                auto whole = number(std::string(context.text.substr(context.offset, whole_end - context.offset)), *shared);
+                if (!whole.fraction.empty()) return std::nullopt;
+                return Match{fraction->end - context.offset, MixedFraction{std::move(whole), std::move(value)}};
             }};
-        // Preserve the whole/fraction boundary before NFKC can turn 1½ into 11⁄2.
-        vulgar.phase = RulePhase::Prepare;
         add(NumericClass::MixedFraction, std::move(vulgar));
         add(NumericClass::MixedFraction, {"fraction.mixed", 25,
             [shared](const Context & context) -> std::optional<Match> {
                 if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
                 size_t pos = context.offset;
                 if (const auto sign = spelling(context.text, pos, number_signs)) pos = sign->end;
-                const auto whole_begin = pos;
+                const auto begin = pos;
                 while (const auto d = decimal_digit(context.text, pos)) pos += d->width;
-                if (pos == whole_begin) return std::nullopt;
-                const auto whole_end = pos;
+                if (pos == begin) return std::nullopt;
+                // Whitespace separates whole and numerator, even in languages
+                // that also allow whitespace as a thousands separator.
+                if (grouping_width(context.text, pos, *shared) && skip_space(context.text, pos) == pos) {
+                    pos = amount_end(context.text, context.offset, *shared);
+                    if (pos == context.offset) return std::nullopt;
+                }
+                const size_t whole_end = pos;
                 pos = skip_space(context.text, pos);
                 if (pos == whole_end) return std::nullopt;
                 const auto numerator_begin = pos;
                 while (const auto d = decimal_digit(context.text, pos)) pos += d->width;
-                if (pos == numerator_begin || pos == context.text.size() || context.text[pos] != '/') return std::nullopt;
-                const auto numerator_end = pos++;
+                const auto divider = spelling(context.text, pos, fraction_dividers);
+                if (pos == numerator_begin || !divider) return std::nullopt;
+                const auto numerator_end = pos;
+                pos = divider->end;
                 const auto denominator_begin = pos;
                 while (const auto d = decimal_digit(context.text, pos)) pos += d->width;
                 if (pos == denominator_begin || !word_boundary_after(context.text, pos) ||
@@ -1072,8 +1157,9 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
                 // Compare exact nonzero magnitudes without a machine-integer
                 // conversion. Recognition does not impose a renderer's range.
                 if (n.size() > d.size() || (n.size() == d.size() && n >= d)) return std::nullopt;
-                return Match{pos - context.offset, MixedFraction{
-                    number(std::string(context.text.substr(context.offset, whole_end - context.offset)), *shared),
+                auto whole = number(std::string(context.text.substr(context.offset, whole_end - context.offset)), *shared);
+                if (!whole.fraction.empty()) return std::nullopt;
+                return Match{pos - context.offset, MixedFraction{std::move(whole),
                     {std::move(numerator), std::move(denominator)}}};
             }});
     }
@@ -1096,11 +1182,12 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
     add(NumericClass::Fraction, {"fraction", 20, [shared](const Context & c) -> std::optional<Match> {
         if (!numeric_start(c)) return std::nullopt;
         const size_t slash = amount_end(c.text, c.offset, *shared);
-        if (slash == c.offset || slash == c.text.size() || c.text[slash] != '/') return std::nullopt;
-        const size_t end = amount_end(c.text, slash + 1, *shared);
-        if (end == slash + 1 || !numeric_end(c, end - c.offset)) return std::nullopt;
+        const auto divider = spelling(c.text, slash, fraction_dividers);
+        if (slash == c.offset || !divider) return std::nullopt;
+        const size_t end = amount_end(c.text, divider->end, *shared);
+        if (end == divider->end || !numeric_end(c, end - c.offset)) return std::nullopt;
         auto numerator = number(std::string(c.text.substr(c.offset, slash - c.offset)), *shared);
-        auto denominator = number(std::string(c.text.substr(slash + 1, end - slash - 1)), *shared);
+        auto denominator = number(std::string(c.text.substr(divider->end, end - divider->end)), *shared);
         if (!numerator.fraction.empty() || !denominator.fraction.empty() ||
             denominator.integer.find_first_not_of('0') == std::string::npos) return std::nullopt;
         return Match{end - c.offset, Fraction{std::move(numerator), std::move(denominator)}};
@@ -1131,7 +1218,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
     if (std::find(classes.begin(), classes.end(), NumericClass::Date) != classes.end() && !shared->year_suffixes.empty()) {
         Lexicon words;
         for (const auto & word : shared->year_suffixes) words.emplace_back(word, "");
-        year_rule = lexicon_rule("year", 0, std::move(words), WordBoundary::After);
+        year_rule = internal::lexicon_rule("year", 0, std::move(words), WordBoundary::After);
     }
     auto bind_date = [shared, year_rule = std::move(year_rule)](UnicodeForm form) -> Recognizer {
         Recognizer year_suffix;
