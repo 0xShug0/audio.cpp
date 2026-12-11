@@ -1530,6 +1530,7 @@ target_compile_definitions(zipenhancer_utility_test PRIVATE
 
 # zipvoice
 if (zipvoice IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(zipvoice_codepoints_test tests/zipvoice/codepoints_test.cpp)
     add_executable(zipvoice_parity tests/zipvoice/zipvoice_parity_main.cpp)
     target_link_libraries(zipvoice_parity PRIVATE engine_runtime ggml)
     target_include_directories(zipvoice_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

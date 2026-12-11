@@ -1,3 +1,4 @@
+#include "engine/framework/text/codepoints.h"
 #include "engine/community_models/zipvoice/synthesize.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/modules/vocoders/vocos_vocoder.h"
@@ -691,19 +692,6 @@ std::unordered_map<std::string, int32_t> load_tokens(const std::filesystem::path
     return map;
 }
 
-std::vector<std::string> utf8_chars(const std::string & s) {
-    std::vector<std::string> out;
-    for (size_t i = 0; i < s.size();) {
-        size_t len = 1;
-        const auto c = static_cast<unsigned char>(s[i]);
-        if (c >= 0xF0) len = 4;
-        else if (c >= 0xE0) len = 3;
-        else if (c >= 0xC0) len = 2;
-        out.emplace_back(s, i, len);
-        i += len;
-    }
-    return out;
-}
 
 }  // namespace
 
@@ -952,7 +940,7 @@ ZipVoiceSynthesisResult zipvoice_synthesize(
                 }
             }
             std::vector<int32_t> ids;
-            for (const auto & ch : utf8_chars(phones)) {
+            for (const auto & ch : text::split_codepoints(phones)) {
                 if (const auto it = vocab.find(ch); it != vocab.end()) {
                     ids.push_back(it->second);
                 }

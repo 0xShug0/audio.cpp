@@ -3,6 +3,7 @@
 #include "jieba_segmenter.h"
 
 #include "engine/framework/text/espeak_phonemizer.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/chinese_normalization.h"
 
 #include <algorithm>
@@ -15,45 +16,9 @@
 namespace engine::models::zipvoice {
 namespace {
 
-// ---------------------------------------------------------------------------
-// UTF-8 helpers
-
-std::vector<std::string> split_utf8(const std::string & text) {
-    std::vector<std::string> out;
-    for (size_t i = 0; i < text.size();) {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        size_t width = 1;
-        if (lead >= 0xF0) width = 4;
-        else if (lead >= 0xE0) width = 3;
-        else if (lead >= 0xC0) width = 2;
-        out.emplace_back(text, i, std::min(width, text.size() - i));
-        i += out.back().size();
-    }
-    return out;
-}
-
-uint32_t utf8_to_codepoint(const std::string & ch) {
-    const auto lead = static_cast<unsigned char>(ch[0]);
-    if (lead < 0x80) return lead;
-    if ((lead & 0xE0) == 0xC0) return (uint32_t(lead & 0x1F) << 6) |
-        (uint32_t(static_cast<unsigned char>(ch[1])) & 0x3F);
-    if ((lead & 0xF0) == 0xE0) return (uint32_t(lead & 0x0F) << 12) |
-        (uint32_t(static_cast<unsigned char>(ch[1])) & 0x3F) << 6 |
-        (uint32_t(static_cast<unsigned char>(ch[2])) & 0x3F);
-    return (uint32_t(lead & 0x07) << 18) |
-        (uint32_t(static_cast<unsigned char>(ch[1])) & 0x3F) << 12 |
-        (uint32_t(static_cast<unsigned char>(ch[2])) & 0x3F) << 6 |
-        (uint32_t(static_cast<unsigned char>(ch[3])) & 0x3F);
-}
-
-bool is_han_char(uint32_t cp) {
-    // Reference EmiliaTokenizer::is_chinese checks U+4E00..U+9FA5 only.
-    return cp >= 0x4E00 && cp <= 0x9FA5;
-}
-
-bool is_alpha_char(uint32_t cp) {
-    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
-}
+// Reference EmiliaTokenizer checks U+4E00..U+9FA5, not the full Han script.
+const text::CodepointMatchOptions kHan{{{0x4E00, 0x9FA5}}};
+const text::CodepointMatchOptions kAsciiLetters{{{U'A', U'Z'}, {U'a', U'z'}}};
 
 // ---------------------------------------------------------------------------
 // Table loading
@@ -119,7 +84,7 @@ void apply_tone_sandhi(std::vector<std::string> & tokens, const std::string & ha
 
     // 不 / 一 (pypinyin's replace('4','2') only fires when the current tone
     // is '4'; the non-4th branch FORCES '4'; a final 一 forces '1').
-    const auto han_chars = split_utf8(han);
+    const auto han_chars = text::split_codepoints(han);
     for (size_t s = 0; s < n && s < han_chars.size(); ++s) {
         const bool is_bu = han_chars[s] == "不";
         const bool is_yi = han_chars[s] == "一";
@@ -169,12 +134,12 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
     struct Segment { std::string text; char lang; };
     std::vector<Segment> segments;
     {
-        const auto chars = split_utf8(raw_text);
+        const auto chars = text::split_codepoints(raw_text);
         char lang = 'o';
         std::string current;
         for (const auto & ch : chars) {
-            const auto cp = utf8_to_codepoint(ch);
-            const char type = is_han_char(cp) ? 'z' : (is_alpha_char(cp) ? 'e' : 'o');
+            const char type = text::process_codepoints(ch, kHan) ? 'z' :
+                (text::process_codepoints(ch, kAsciiLetters) ? 'e' : 'o');
             if (current.empty()) {
                 current = ch;
                 lang = type;
@@ -261,12 +226,12 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
                     if (c != ' ') { all_space = false; break; }
                 }
                 if (all_space) {
-                    for (const auto & ch : split_utf8(text)) emit({ch}, ids);
+                    for (const auto & ch : text::split_codepoints(text)) emit({ch}, ids);
                 } else {
-                    emit(split_utf8(phonemizer_->phonemize(text, 2)), ids);
+                    emit(text::split_codepoints(phonemizer_->phonemize(text, 2)), ids);
                 }
             }
-            for (const auto & ch : split_utf8(trailing)) emit({ch}, ids);
+            for (const auto & ch : text::split_codepoints(trailing)) emit({ch}, ids);
             continue;
         }
         if (part.lang != 'z') continue;  // "other"-only segments are dropped
@@ -293,11 +258,8 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
             words = segmenter_->cut(normalized);
         }
         for (const auto & word : words) {
-            const auto word_chars = split_utf8(word);
-            bool has_han = false;
-            for (const auto & ch : word_chars) {
-                if (is_han_char(utf8_to_codepoint(ch))) has_han = true;
-            }
+            const auto word_chars = text::split_codepoints(word);
+            const bool has_han = text::process_codepoints(word, kHan);
             if (!has_han) {
                 for (const auto & ch : word_chars) emit({ch}, ids);
                 continue;
