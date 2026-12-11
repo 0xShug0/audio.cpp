@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -23,6 +24,9 @@ Rule::Rule(std::string name, int priority, std::function<Recognizer(UnicodeForm)
     : name(std::move(name)), priority(priority), bind(std::move(binding)), phase(phase), basis(basis) {}
 
 std::string normalize_unicode(std::string_view text, UnicodeForm form) {
+    // ASCII is valid UTF-8 and unchanged by every supported normalization form.
+    if (std::all_of(text.begin(), text.end(), [](unsigned char cp) { return cp < 0x80; }))
+        return std::string(text);
     utf8proc_option_t flags = UTF8PROC_STABLE;
     if (form == UnicodeForm::NFC) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_COMPOSE);
     if (form == UnicodeForm::NFD) flags = static_cast<utf8proc_option_t>(flags | UTF8PROC_DECOMPOSE);
@@ -39,6 +43,7 @@ std::string normalize_unicode(std::string_view text, UnicodeForm form) {
 namespace {
 
 size_t width(std::string_view text, size_t offset) {
+    if (static_cast<unsigned char>(text[offset]) < 0x80) return 1;
     utf8proc_int32_t cp = 0;
     const auto count = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + offset),
         static_cast<utf8proc_ssize_t>(text.size() - offset), &cp);
@@ -54,31 +59,51 @@ std::string prepare(std::string_view text, const Options & options) {
     // Compatibility folding must not join a whole number to the numerator
     // of a following vulgar fraction: 1½ is 1 + 1/2, not 11/2.
     std::string numeric_input;
-    if (options.unicode == UnicodeForm::NFKC || options.unicode == UnicodeForm::NFKD) {
+    if ((options.unicode == UnicodeForm::NFKC || options.unicode == UnicodeForm::NFKD) &&
+        !std::all_of(text.begin(), text.end(), [](unsigned char cp) { return cp < 0x80; })) {
         bool integer = false, previous_digit = false;
+        size_t copied = 0;
         for (size_t pos = 0; pos < text.size();) {
-            const auto n = width(text, pos);
             utf8proc_int32_t cp = 0;
-            utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + pos),
-                static_cast<utf8proc_ssize_t>(n), &cp);
+            const auto count = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + pos),
+                static_cast<utf8proc_ssize_t>(text.size() - pos), &cp);
+            if (count < 0) throw std::invalid_argument("text normalization: invalid UTF-8 at byte " + std::to_string(pos));
+            const auto n = static_cast<size_t>(count);
             const auto category = utf8proc_category(cp);
             if (category == UTF8PROC_CATEGORY_ND) {
                 if (!previous_digit) integer = word_boundary_before(text, pos);
             } else {
                 if (integer && category == UTF8PROC_CATEGORY_NO && word_boundary_after(text, pos + n) &&
-                    normalize_unicode(text.substr(pos, n), options.unicode).find("⁄") != std::string::npos)
+                    normalize_unicode(text.substr(pos, n), options.unicode).find("⁄") != std::string::npos) {
+                    if (numeric_input.empty()) numeric_input.reserve(text.size());
+                    numeric_input.append(text.substr(copied, pos - copied));
                     numeric_input += ' ';
+                    copied = pos;
+                }
                 integer = false;
             }
             previous_digit = category == UTF8PROC_CATEGORY_ND;
-            numeric_input.append(text.substr(pos, n));
             pos += n;
         }
-        text = numeric_input;
+        if (copied != 0) {
+            numeric_input.append(text.substr(copied));
+            text = numeric_input;
+        }
     }
-    const auto mapped = normalize_unicode(text, options.unicode);
+    auto mapped = normalize_unicode(text, options.unicode);
+    if (options.letter_case == LetterCase::Preserve) return mapped;
     std::string result;
+    result.reserve(mapped.size());
     for (size_t i = 0; i < mapped.size();) {
+        const auto byte = static_cast<unsigned char>(mapped[i]);
+        if (byte < 0x80) {
+            auto cp = byte;
+            if (options.letter_case == LetterCase::Lower && cp >= 'A' && cp <= 'Z') cp += 'a' - 'A';
+            if (options.letter_case == LetterCase::Upper && cp >= 'a' && cp <= 'z') cp -= 'a' - 'A';
+            result += static_cast<char>(cp);
+            ++i;
+            continue;
+        }
         utf8proc_int32_t cp = 0;
         const auto n = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(mapped.data() + i), static_cast<utf8proc_ssize_t>(mapped.size() - i), &cp);
         if (options.letter_case == LetterCase::Lower) cp = utf8proc_tolower(cp);
@@ -118,6 +143,7 @@ std::optional<Winner> choose(const Language & language, const std::vector<Recogn
 }
 
 bool space(utf8proc_int32_t cp) {
+    if (cp < 0x80) return (cp >= 9 && cp <= 13) || (cp >= 0x1c && cp <= 0x20);
     const auto category = utf8proc_category(cp);
     return (cp >= 9 && cp <= 13) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 ||
         category == UTF8PROC_CATEGORY_ZS || category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP;
@@ -160,7 +186,7 @@ Frontend::Frontend(Language language, Options options) : language_(std::move(lan
 Frontend::Frontend(Profile profile) : Frontend(std::move(profile.language), std::move(profile.options)) {}
 
 std::string Frontend::process(std::string_view text, Result * analysis) const {
-    struct Segment { size_t begin; size_t end; std::string protection; RulePhase phase = RulePhase::Protect; };
+    struct Segment { size_t begin; size_t end; std::string_view protection; RulePhase phase = RulePhase::Protect; };
     std::string prepared_text;
     std::string output;
     std::vector<Segment> segments;
@@ -171,10 +197,11 @@ std::string Frontend::process(std::string_view text, Result * analysis) const {
         input_options.letter_case = LetterCase::Preserve;
         auto prepared = prepare(text.substr(plain_begin, end - plain_begin), input_options);
         const size_t begin = prepared_text.size();
-        prepared_text += prepared;
+        if (prepared_text.empty()) prepared_text = std::move(prepared);
+        else prepared_text += prepared;
         segments.push_back({begin, prepared_text.size(), {}});
     };
-    for (size_t pos = 0; pos < text.size();) {
+    for (size_t pos = 0; !phase_rules_[static_cast<size_t>(RulePhase::Protect)].empty() && pos < text.size();) {
         // Validate even protected content; malformed text is never hidden by a rule.
         const size_t n = width(text, pos);
         auto match = choose(language_, matchers_, phase_rules_, RulePhase::Protect, {text, pos, 0, options_.rules});
@@ -216,13 +243,12 @@ std::string Frontend::process(std::string_view text, Result * analysis) const {
 
     // Output formatting needs only contiguous ordinary text and protected
     // pieces. Retain per-match names and offsets only for analyze().
-    std::vector<Span> formatted;
+    struct OutputPiece { std::string text; std::string_view protection; };
+    std::vector<OutputPiece> formatted;
     std::string pending;
-    size_t pending_begin = 0;
-    size_t pending_end = 0;
     const auto flush = [&] {
         if (pending.empty()) return;
-        formatted.push_back({pending_begin, pending_end, {}, std::move(pending)});
+        formatted.push_back({std::move(pending), {}});
         pending.clear();
     };
     const auto emit = [&](size_t begin, size_t end, std::string_view rule, std::string_view spoken,
@@ -237,12 +263,8 @@ std::string Frontend::process(std::string_view text, Result * analysis) const {
         }
         if (phase == RulePhase::Protect || phase == RulePhase::ProtectPrepared) {
             flush();
-            formatted.push_back({begin, end, std::string(rule), std::string(spoken), phase});
-        } else {
-            if (pending.empty()) pending_begin = begin;
-            pending.append(spoken);
-            pending_end = end;
-        }
+            formatted.push_back({std::string(spoken), rule});
+        } else pending.append(spoken);
     };
     for (const auto & segment : segments) {
         if (!segment.protection.empty()) {
@@ -251,12 +273,19 @@ std::string Frontend::process(std::string_view text, Result * analysis) const {
             continue;
         }
         const std::string_view prepared(prepared_text.data(), segment.end);
+        pending.reserve(pending.size() + segment.end - segment.begin);
+        if (phase_rules_[static_cast<size_t>(RulePhase::Recognize)].empty()) {
+            emit(segment.begin, segment.end, {}, prepared.substr(segment.begin));
+            continue;
+        }
+        size_t plain = segment.begin;
         for (size_t pos = segment.begin; pos < segment.end;) {
             const Context context{prepared, pos, 0, options_.rules};
             auto match = choose(language_, matchers_, phase_rules_, RulePhase::Recognize, context);
             if (match) {
+                if (plain < pos) emit(plain, pos, {}, prepared.substr(plain, pos - plain));
                 std::string spoken;
-                if (const auto * expansion = std::get_if<Expansion>(&match->match.value)) spoken = expansion->text;
+                if (auto * expansion = std::get_if<Expansion>(&match->match.value)) spoken = std::move(expansion->text);
                 else {
                     if (!language_.verbalize) throw std::logic_error("text normalization language '" + language_.tag + "' has no semantic verbalizer");
                     spoken = language_.verbalize(match->match.value, {prepared, pos, match->match.length, options_.rules});
@@ -265,87 +294,97 @@ std::string Frontend::process(std::string_view text, Result * analysis) const {
                 for (size_t i = 0; i < spoken.size();) i += width(spoken, i);
                 emit(pos, pos + match->match.length, match->rule->name, spoken);
                 pos += match->match.length;
-            } else {
-                const auto n = width(prepared, pos);
-                emit(pos, pos + n, {}, prepared.substr(pos, n));
-                pos += n;
-            }
+                plain = pos;
+            } else pos += width(prepared, pos);
         }
+        if (plain < segment.end) emit(plain, segment.end, {}, prepared.substr(plain));
     }
     flush();
     if (options_.letter_case != LetterCase::Preserve) {
         auto output_options = options_;
         output_options.unicode = UnicodeForm::Preserve;
         for (auto & span : formatted) {
-            if (span.phase == RulePhase::Recognize) span.text = prepare(span.text, output_options);
+            if (span.protection.empty()) span.text = prepare(span.text, output_options);
         }
     }
 
-    if (options_.whitespace == Whitespace::CollapseBreaks) {
-        for (auto & span : formatted) {
-            if (span.phase == RulePhase::Protect || span.phase == RulePhase::ProtectPrepared) continue;
-            std::string out;
-            size_t run_begin = 0;
-            bool in_run = false;
-            bool non_space = false;
-            for (size_t pos = 0; pos < span.text.size();) {
-                utf8proc_int32_t cp = 0;
-                const auto count = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(span.text.data() + pos),
-                    static_cast<utf8proc_ssize_t>(span.text.size() - pos), &cp);
-                if (space(cp)) {
-                    if (!in_run) run_begin = pos;
-                    in_run = true;
-                    non_space = non_space || cp != ' ';
-                } else {
-                    if (in_run) out += non_space ? " " : span.text.substr(run_begin, pos - run_begin);
-                    in_run = non_space = false;
-                    out.append(span.text, pos, static_cast<size_t>(count));
-                }
-                pos += static_cast<size_t>(count);
-            }
-            if (in_run) out += non_space ? " " : span.text.substr(run_begin);
-            span.text = std::move(out);
-        }
-    } else if (options_.whitespace != Whitespace::Preserve) {
+    if (options_.whitespace != Whitespace::Preserve) {
         bool at_start = true;
         bool pending_space = false;
         for (size_t span_index = 0; span_index < formatted.size(); ++span_index) {
             auto & span = formatted[span_index];
-            if ((span.phase == RulePhase::Protect || span.phase == RulePhase::ProtectPrepared)) {
-                if (pending_space && !at_start) formatted[span_index - 1].text += ' ';
-                pending_space = false;
-                at_start = false;
+            if (!span.protection.empty()) {
+                if (options_.whitespace != Whitespace::CollapseBreaks) {
+                    if (pending_space && !at_start) formatted[span_index - 1].text += ' ';
+                    pending_space = false;
+                    at_start = false;
+                }
                 continue;
             }
-            std::string out;
+            size_t written = 0, run_begin = 0;
+            bool in_run = false, non_space = false, previous_cr = false;
             for (size_t i = 0; i < span.text.size();) {
-                utf8proc_int32_t cp = 0;
-                const auto n = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(span.text.data() + i),
-                    static_cast<utf8proc_ssize_t>(span.text.size() - i), &cp);
-                if (space(cp)) {
+                const auto byte = static_cast<unsigned char>(span.text[i]);
+                utf8proc_int32_t cp = byte;
+                size_t n = 1;
+                if (byte >= 0x80) n = static_cast<size_t>(utf8proc_iterate(
+                    reinterpret_cast<const utf8proc_uint8_t *>(span.text.data() + i),
+                    static_cast<utf8proc_ssize_t>(span.text.size() - i), &cp));
+                if (options_.whitespace == Whitespace::CollapseBreaks) {
+                    if (space(cp)) {
+                        if (!in_run) run_begin = i;
+                        in_run = true;
+                        non_space = non_space || cp != ' ';
+                    } else {
+                        if (in_run) {
+                            if (non_space) span.text[written++] = ' ';
+                            else {
+                                if (written != run_begin) std::memmove(span.text.data() + written, span.text.data() + run_begin, i - run_begin);
+                                written += i - run_begin;
+                            }
+                        }
+                        in_run = non_space = false;
+                        if (written != i) std::memmove(span.text.data() + written, span.text.data() + i, n);
+                        written += n;
+                    }
+                } else if (space(cp)) {
                     const bool line = cp == '\n' || cp == '\r' || cp == 0x2028 || cp == 0x2029;
                     if (options_.whitespace == Whitespace::PreserveLines && line) {
-                        if (cp != '\n' || i == 0 || span.text[i - 1] != '\r') out += '\n';
+                        if (cp != '\n' || !previous_cr) span.text[written++] = '\n';
                         at_start = true;
                         pending_space = false;
                     } else pending_space = !at_start;
                 } else {
-                    if (pending_space) out += ' ';
+                    if (pending_space) span.text[written++] = ' ';
                     pending_space = false;
-                    out.append(span.text, i, static_cast<size_t>(n));
+                    if (written != i) std::memmove(span.text.data() + written, span.text.data() + i, n);
+                    written += n;
                     at_start = false;
                 }
-                i += static_cast<size_t>(n);
+                previous_cr = cp == '\r';
+                i += n;
             }
-            span.text = std::move(out);
+            if (in_run) {
+                if (non_space) span.text[written++] = ' ';
+                else {
+                    const auto n = span.text.size() - run_begin;
+                    if (written != run_begin) std::memmove(span.text.data() + written, span.text.data() + run_begin, n);
+                    written += n;
+                }
+            }
+            span.text.resize(written);
         }
     }
     if (options_.spacing) {
         std::vector<SpacingPiece> pieces;
         pieces.reserve(formatted.size());
-        for (const auto & span : formatted) pieces.push_back({span.text, (span.phase == RulePhase::Protect || span.phase == RulePhase::ProtectPrepared) ? std::string_view(span.rule) : std::string_view{}});
+        for (const auto & span : formatted) pieces.push_back({span.text, span.protection});
         output = options_.spacing->format(pieces, options_.rules);
-    } else {
+    } else if (formatted.size() == 1) output = std::move(formatted.front().text);
+    else {
+        size_t size = 0;
+        for (const auto & span : formatted) size += span.text.size();
+        output.reserve(size);
         for (const auto & span : formatted) output += span.text;
     }
     if (options_.terminal) {

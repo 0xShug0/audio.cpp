@@ -56,6 +56,8 @@ void Language::add_rules(std::vector<Rule> rules) {
 namespace {
 
 bool word(utf8proc_int32_t cp) {
+    if (cp < 0x80) return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+        (cp >= '0' && cp <= '9') || cp == '_';
     const auto category = utf8proc_category(cp);
     return (category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_NO) || cp == '_';
 }
@@ -77,6 +79,18 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 3> number_si
 // selected language does not interpret that separator as a decimal or grouping.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 2> fraction_dividers = {{{"/", "/"}, {"⁄", "/"}}};
 constexpr std::array<std::pair<std::string_view, std::string_view>, 5> numeric_marks = {{{".", ""}, {",", ""}, {":", ""}, {"٫", ""}, {"٬", ""}}};
+// Ordinary leading bytes cannot continue a numeric token. Derive candidates
+// from the shared vocabulary; Unicode decimal/category checks remain separate.
+constexpr auto numeric_boundary = [] {
+    std::array<bool, 256> allowed{};
+    for (auto & entry : allowed) entry = true;
+    for (size_t cp = '0'; cp <= '9'; ++cp) allowed[cp] = false;
+    allowed['/'] = false;
+    for (const auto & entry : numeric_marks) allowed[static_cast<unsigned char>(entry.first.front())] = false;
+    for (const auto & entry : number_signs)
+        if (entry.second == "-") allowed[static_cast<unsigned char>(entry.first.front())] = false;
+    return allowed;
+}();
 
 size_t skip_space(std::string_view text, size_t pos) {
     while (pos < text.size()) {
@@ -200,29 +214,41 @@ Number number(std::string raw, const NumericSyntax & syntax, NumberReading readi
 }
 bool numeric_start(const Context & context) {
     if (context.offset == 0) return true;
+    const auto previous_byte = static_cast<unsigned char>(context.text[context.offset - 1]);
+    if (previous_byte < 0x80) {
+        // Ellipses separate tokens, including a following signed number.
+        if (previous_byte == '.' && context.offset >= 3 && context.text.substr(context.offset - 3, 3) == "..." &&
+            (decimal_digit(context.text, context.offset) || spelling(context.text, context.offset, number_signs))) return true;
+        return numeric_boundary[previous_byte];
+    }
     size_t previous_pos = context.offset - 1;
     while (previous_pos > 0 && (static_cast<unsigned char>(context.text[previous_pos]) & 0xc0U) == 0x80U) --previous_pos;
-    const char previous = context.text[previous_pos];
-    // Three or more full stops form an ellipsis, not a decimal separator.
-    // A following numeral starts a new token even without intervening space.
-    if (context.offset >= 3 && context.text.substr(context.offset - 3, 3) == "..." &&
-        (decimal_digit(context.text, context.offset) || spelling(context.text, context.offset, number_signs))) return true;
+    utf8proc_int32_t cp = 0;
+    if (utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(context.text.data() + previous_pos),
+            static_cast<utf8proc_ssize_t>(context.offset - previous_pos), &cp) < 0)
+        throw std::invalid_argument("invalid UTF-8 in numeric input");
+    if (utf8proc_category(cp) == UTF8PROC_CATEGORY_ND) return false;
+    const auto first = static_cast<unsigned char>(context.text[previous_pos]);
+    if (numeric_boundary[first]) return true;
     const auto sign = spelling(context.text, previous_pos, number_signs);
-    return !decimal_digit(context.text, previous_pos) && !spelling(context.text, previous_pos, numeric_marks) && previous != '/' &&
-        (!sign || sign->value != "-");
+    return !spelling(context.text, previous_pos, numeric_marks) && (!sign || sign->value != "-");
 }
 bool numeric_end(const Context & context, size_t length) {
     const size_t pos = context.offset + length;
-    if (decimal_digit(context.text, pos)) return false;
-    // A scalar must not consume only the whole part of a Unicode numeric
-    // compound, such as 1½. A selected compound rule owns that interpretation.
-    if (pos < context.text.size() && static_cast<unsigned char>(context.text[pos]) >= 128) {
+    if (pos == context.text.size()) return true;
+    const auto first = static_cast<unsigned char>(context.text[pos]);
+    if (first < 0x80) {
+        if (digit(static_cast<char>(first))) return false;
+    } else {
+        // A scalar must not consume only part of a Unicode numeric compound.
         utf8proc_int32_t cp = 0;
-        utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(context.text.data() + pos),
-            static_cast<utf8proc_ssize_t>(context.text.size() - pos), &cp);
+        if (utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(context.text.data() + pos),
+                static_cast<utf8proc_ssize_t>(context.text.size() - pos), &cp) < 0)
+            throw std::invalid_argument("invalid UTF-8 in numeric input");
         const auto category = utf8proc_category(cp);
-        if (category == UTF8PROC_CATEGORY_NL || category == UTF8PROC_CATEGORY_NO) return false;
+        if (category == UTF8PROC_CATEGORY_ND || category == UTF8PROC_CATEGORY_NL || category == UTF8PROC_CATEGORY_NO) return false;
     }
+    if (numeric_boundary[first]) return true;
     if (const auto sign = spelling(context.text, pos, number_signs))
         if (sign->value == "-" && decimal_digit(context.text, sign->end)) return false;
     if (const auto mark = spelling(context.text, pos, numeric_marks))
@@ -327,6 +353,7 @@ bool valid_date(int year, int month, int day) {
 bool word_boundary_before(std::string_view text, size_t offset) {
     if (offset == 0) return true;
     size_t pos = offset - 1;
+    if (static_cast<unsigned char>(text[pos]) < 0x80) return !word(static_cast<unsigned char>(text[pos]));
     while (pos > 0 && (static_cast<unsigned char>(text[pos]) & 0xc0U) == 0x80U) --pos;
     utf8proc_int32_t cp = 0;
     utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + pos),
@@ -335,6 +362,7 @@ bool word_boundary_before(std::string_view text, size_t offset) {
 }
 bool word_boundary_after(std::string_view text, size_t offset) {
     if (offset == text.size()) return true;
+    if (static_cast<unsigned char>(text[offset]) < 0x80) return !word(static_cast<unsigned char>(text[offset]));
     utf8proc_int32_t cp = 0;
     utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + offset),
         static_cast<utf8proc_ssize_t>(text.size() - offset), &cp);
@@ -445,6 +473,13 @@ Rule delimited_rule(std::string name, std::string opening, std::string closing, 
 std::optional<Match> recognize_number(const Context & c, const NumericSyntax & syntax) {
     if (syntax.grouping.primary == 0 || syntax.grouping.secondary == 0)
         throw std::invalid_argument("text normalization digit grouping sizes must be positive");
+    if (c.offset == c.text.size()) return std::nullopt;
+    const auto first = static_cast<unsigned char>(c.text[c.offset]);
+    if (first < 0x80 && !digit(static_cast<char>(first)) && !syntax.decimal.empty() &&
+        first != static_cast<unsigned char>(syntax.decimal.front()) &&
+        std::none_of(number_signs.begin(), number_signs.end(), [&](const auto & sign) {
+            return first == static_cast<unsigned char>(sign.first.front());
+        })) return std::nullopt;
     if (syntax.compounds == NumericCompounds::Preserve && !numeric_start(c)) return std::nullopt;
     // Splitting identifiers permits their digits to be read, but does not
     // turn an attached separator (GPT-5) into a unary numeric sign.
