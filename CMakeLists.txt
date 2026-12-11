@@ -916,6 +916,17 @@ audiocpp_add_model(sidon
         engine::models::sidon::make_sidon_loader
 )
 
+audiocpp_add_model(dialogue_sidon2
+    SOURCES
+        src/models/dialogue_sidon2/frontend.cpp
+        src/models/dialogue_sidon2/runtime.cpp
+        src/models/dialogue_sidon2/session.cpp
+    INCLUDES
+        engine/models/dialogue_sidon2/session.h
+    LOADERS
+        engine::models::dialogue_sidon2::make_dialogue_sidon2_loader
+)
+
 audiocpp_add_model(tone_color_vc
     SOURCES
         src/models/tone_color_vc/runtime.cpp

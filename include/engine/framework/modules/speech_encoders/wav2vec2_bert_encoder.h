@@ -11,10 +11,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace engine::modules {
+
+enum class Wav2Vec2BertRelativeBiasLayout { Indexed, Shifted };
 
 struct Wav2Vec2BertEncoderConfig {
     int64_t feature_dim = 160;
@@ -32,6 +35,11 @@ struct Wav2Vec2BertEncoderConfig {
     bool mask_padded_frames = true;
     bool project_relative_keys_first = false;
     bool pointwise_conv_as_linear = false;
+    // F32 preserves existing callers; DEFAULT permits the backend's native projection lowering.
+    ggml_prec projection_precision = GGML_PREC_F32;
+    // Shifted trades a larger temporary bias table for fewer narrow row gathers.
+    // Requires project_relative_keys_first; Indexed preserves existing graphs.
+    Wav2Vec2BertRelativeBiasLayout relative_bias_layout = Wav2Vec2BertRelativeBiasLayout::Indexed;
 };
 
 struct Wav2Vec2BertAttentionWeightNames {
@@ -125,6 +133,17 @@ struct Wav2Vec2BertEncoderInput {
     int64_t frames = 0;
     int64_t dims = 0;
 };
+
+// The caller supplies mono 16 kHz audio with the checkpoint's waveform padding.
+struct Wav2Vec2BertFbankConfig {
+    bool upscale_samples = false;
+    double variance_epsilon = 1e-5;
+    // Without a padding value, discard an unpaired final frame after normalization.
+    std::optional<float> odd_frame_padding;
+};
+
+Wav2Vec2BertEncoderInput extract_wav2vec2_bert_features(
+    const std::vector<float> & padded_audio, int threads, Wav2Vec2BertFbankConfig config = {});
 
 struct Wav2Vec2BertEncoderOutput {
     std::vector<float> values;

@@ -61,6 +61,7 @@ enum class TorchaudioSincHannKernelMode {
 enum class TorchaudioSincHannAccumulation {
     Float32,
     Float64,
+    Float32Fma,
 };
 
 struct TorchaudioSincHannResampleOptions {

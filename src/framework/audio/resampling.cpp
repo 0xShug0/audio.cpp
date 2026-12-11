@@ -652,7 +652,13 @@ std::vector<float> resample_mono_torchaudio_sinc_hann(
             const int64_t input_start = start - kernel.width + phase_active_begin;
             if (input_start >= 0 && input_start + active_size <= input_length) {
                 const auto * samples = mono_samples.data() + input_start;
-                if (options.accumulation == TorchaudioSincHannAccumulation::Float32) {
+                if (options.accumulation == TorchaudioSincHannAccumulation::Float32Fma) {
+                    float sum = 0.0F;
+                    for (int64_t k = 0; k < active_size; ++k) {
+                        sum = std::fma(samples[k], static_cast<float>(values[k]), sum);
+                    }
+                    out[static_cast<size_t>(out_index)] = sum;
+                } else if (options.accumulation == TorchaudioSincHannAccumulation::Float32) {
                     float sum = 0.0F;
                     for (int64_t k = 0; k < active_size; ++k) {
                         sum += samples[k] * static_cast<float>(values[k]);
@@ -667,7 +673,7 @@ std::vector<float> resample_mono_torchaudio_sinc_hann(
                 }
                 continue;
             }
-            if (options.accumulation == TorchaudioSincHannAccumulation::Float32) {
+            if (options.accumulation != TorchaudioSincHannAccumulation::Float64) {
                 float sum = 0.0F;
                 for (int64_t k = 0; k < active_size; ++k) {
                     const int64_t input_index = input_start + k;
@@ -675,7 +681,9 @@ std::vector<float> resample_mono_torchaudio_sinc_hann(
                         input_index >= 0 && input_index < input_length
                             ? mono_samples[static_cast<size_t>(input_index)]
                             : 0.0F;
-                    sum += sample * static_cast<float>(values[k]);
+                    const float weight = static_cast<float>(values[k]);
+                    sum = options.accumulation == TorchaudioSincHannAccumulation::Float32Fma
+                        ? std::fma(sample, weight, sum) : sum + sample * weight;
                 }
                 out[static_cast<size_t>(out_index)] = sum;
             } else {
