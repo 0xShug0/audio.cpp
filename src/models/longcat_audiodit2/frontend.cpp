@@ -8,15 +8,40 @@
 #include "engine/framework/modules/text_encoders/t5_encoder_runtime.h"
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/tokenizers/sentencepiece.h"
+#include "engine/framework/runtime/errors.h"
+#include "engine/framework/text/TN/frontend.h"
+#include "engine/framework/text/TN/languages.h"
 #include "unicode.h"
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 
 namespace engine::models::longcat_audiodit2 {
-std::string normalize_text(const std::string &text) {
+std::string normalize_text(const std::string &text, bool text_normalization, std::string_view language) {
+    std::string expanded;
+    const auto *input = &text;
+    if (text_normalization && !text.empty()) {
+        namespace tn = engine::text::normalization;
+        if (language.empty() || language == "auto") {
+            const auto points = unicode_cpts_from_utf8(text);
+            language = std::any_of(points.begin(), points.end(), [](uint32_t cp) {
+                return cp >= 0x4e00 && cp <= 0x9fff;
+            }) ? "zh" : "en";
+        }
+        if (language == "zh") {
+            static const tn::Frontend chinese(tn::chinese());
+            expanded = chinese.normalize(text);
+        } else if (language == "en") {
+            static const tn::Frontend english(tn::english());
+            expanded = english.normalize(text);
+        } else {
+            throw runtime::InvalidRequestError("LongCat text_normalization_language must be auto, en or zh");
+        }
+        input = &expanded;
+    }
     std::string out;
     bool space = false;
-    for (auto cp : unicode_cpts_from_utf8(text)) {
+    for (auto cp : unicode_cpts_from_utf8(*input)) {
         cp = unicode_tolower(cp);
         if (cp == '"' || cp == 0x201c || cp == 0x201d || cp == 0x2018 || cp == 0x2019 ||
             unicode_cpt_flags_from_cpt(cp).is_whitespace) {

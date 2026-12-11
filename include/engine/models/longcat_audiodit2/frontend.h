@@ -1,8 +1,10 @@
 #pragma once
 #include "engine/models/longcat_audiodit2/assets.h"
 #include "engine/framework/core/execution_context.h"
+#include <string_view>
 namespace engine::models::longcat_audiodit2 {
-std::string normalize_text(const std::string &text);
+std::string normalize_text(const std::string &text, bool text_normalization = false,
+                           std::string_view language = "auto");
 double estimate_seconds(const std::string &text);
 class Frontend {
   public:

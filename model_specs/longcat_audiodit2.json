@@ -19,6 +19,20 @@
   "options": {
     "request": [
       {
+        "name": "text_normalization",
+        "type": "bool",
+        "description": "Use the shared TN frontend for synthesis text and reference transcripts before upstream cleanup.",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "text_normalization_language",
+        "type": "string",
+        "description": "Text-normalization language only. Auto selects Chinese for text containing Han characters, otherwise English; synthesis text and reference transcripts are selected independently.",
+        "default": "auto",
+        "required": false
+      },
+      {
         "name": "seed",
         "type": "int",
         "description": "Sampling seed.",

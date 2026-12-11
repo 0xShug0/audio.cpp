@@ -71,10 +71,19 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             offset += sampling::torch_cuda_tensor_iterator_offset_blocks(count, policy);
             return values;
         };
-        const auto full_text = normalize_text(request.text_input->text);
+        const auto normalization = runtime::find_option(request.options, {"text_normalization"});
+        const bool text_normalization = normalization && runtime::parse_bool_option(*normalization, "text_normalization");
+        const auto normalization_language = runtime::find_option(request.options, {"text_normalization_language"})
+                                                .value_or("auto");
+        const auto full_text = normalize_text(request.text_input->text, text_normalization, normalization_language);
         if (estimate_seconds(full_text) <= 0)
             throw runtime::InvalidRequestError("LongCat-AudioDiT2 requires non-whitespace text");
-        auto reference_text = normalize_text(runtime::find_option(request.options, {"reference_text"}).value_or(""));
+        auto reference_text = normalize_text(runtime::find_option(request.options, {"reference_text"}).value_or(""),
+                                             text_normalization, normalization_language);
+        if (text_normalization) {
+            debug::trace_log_scalar("longcat_audiodit2.text.normalized", std::string_view(full_text));
+            debug::trace_log_scalar("longcat_audiodit2.reference.normalized", std::string_view(reference_text));
+        }
         const runtime::AudioBuffer *audio = nullptr;
         if (request.voice && request.voice->speaker && request.voice->speaker->audio)
             audio = &*request.voice->speaker->audio;
