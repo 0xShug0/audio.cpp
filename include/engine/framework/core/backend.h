@@ -5,11 +5,14 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine::core {
@@ -119,14 +122,59 @@ BackendType backend_type(ggml_backend_t backend);
 bool is_hip_buffer(ggml_backend_buffer_t buffer);
 bool is_host_backend(ggml_backend_t backend);
 
-// Cooperative cancellation: one process-wide flag set by the C API's
-// audiocpp_cancel and read by the abort hook in backend.cpp. cancel_requested is
-// what the C API checks to report AUDIOCPP_ERR_CANCELLED; clear_cancel consumes
-// the flag after a cancelled run reports itself, and at the start of every
-// session run.
-void request_cancel();
-bool cancel_requested();
-void clear_cancel();
+// Cooperative cancellation, owned per run. A session run opens a CancelRecord;
+// a press raises the CancelStates of the backends that run has dispatched on,
+// and each dispatch consults them. States are engine-owned and keyed by backend
+// instance; the CPU abort hook reads its state through the callback data.
+// take_cancel_attribution is what the C API checks to report
+// AUDIOCPP_ERR_CANCELLED, and it consumes the stopped run's states.
+struct CancelRecord;
+struct CancelState {
+    std::atomic<bool> pending{false};
+    std::atomic<uint64_t> epoch{0};
+    std::atomic<CancelRecord *> owner{nullptr};
+};
+
+struct CancelRecord {
+    // active is readable from any thread; mutex guards observed, press_pending
+    // and start_epoch.
+    std::atomic<bool> active{false};
+    std::mutex mutex;
+    uint64_t start_epoch = 0;
+    std::unordered_map<ggml_backend_t, CancelState *> observed;
+    bool press_pending = false;
+};
+
+// Ends the run the scope opened, drains the states the run observed and
+// restores the thread's previous record.
+struct CancelRunScope {
+    CancelRecord * record = nullptr;
+    CancelRecord * previous = nullptr;
+    CancelRunScope() = default;
+    ~CancelRunScope();
+    CancelRunScope(CancelRunScope && other) noexcept;
+    CancelRunScope(const CancelRunScope &) = delete;
+    CancelRunScope & operator=(const CancelRunScope &) = delete;
+};
+
+CancelRunScope begin_cancel_run(CancelRecord & record);
+void cancel_run(CancelRecord & record);
+bool take_cancel_attribution() noexcept;
+// Refusal point for dispatch paths with no per-node hook, sched-run graphs and
+// region executors among them: true refuses the dispatch a run is about to make.
+bool cancel_dispatch_check(ggml_backend_t backend);
+// Registering a backend that is already registered returns its existing state;
+// unregistering an unregistered backend is a no-op.
+CancelState * cancel_register_backend(ggml_backend_t backend);
+void cancel_unregister_backend(ggml_backend_t backend);
+// Registers the backend's CancelState and installs the CPU abort hook on a
+// CPU-device backend. init_backend calls it; runtimes that build their own
+// backends call it before the first compute. No-op on a null backend.
+void install_cancel_abort_hook(ggml_backend_t backend);
+// Engine workers that run a run's dispatches on their own thread bind the
+// launching run's record; null clears the binding.
+CancelRecord * current_cancel_record();
+void set_cancel_thread_record(CancelRecord * record);
 bool uses_host_graph_plan(BackendType type);
 bool uses_host_graph_plan(ggml_backend_t backend);
 bool requested_backend_uses_host_graph_plan(const BackendConfig & config);

@@ -531,7 +531,9 @@ struct MiraEcapaPerceiverEncoder::Impl {
         ensure_graph(frames);
         ggml_backend_tensor_set(
             input_tensor, mel.data(), 0, mel.size() * sizeof(float));
-        if (ggml_backend_graph_compute(execution.backend(), graph) != GGML_STATUS_SUCCESS) {
+        const ggml_status status = core::cancel_dispatch_check(execution.backend()) ? GGML_STATUS_ABORTED
+            : ggml_backend_graph_compute(execution.backend(), graph);
+        if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("MiraTTS speaker graph execution failed");
         }
         std::vector<float> projected(32 * 6);

@@ -13,7 +13,8 @@
  *     until the handle that produced them is freed or mutated. Copy anything
  *     you intend to keep.
  *   - Handles are not thread-safe individually. Separate handles may be used
- *     concurrently from separate threads.
+ *     concurrently from separate threads (one documented exception:
+ *     audiocpp_cancel_session, see Cancellation).
  *   - Freeing NULL is a no-op, so cleanup paths need no null checks.
  *
  * Lifetime note: handles keep their parents alive internally (a session holds
@@ -51,7 +52,7 @@ extern "C" {
 /* ------------------------------------------------------------------ */
 
 #define AUDIOCPP_ABI_VERSION_MAJOR 0
-#define AUDIOCPP_ABI_VERSION_MINOR 7
+#define AUDIOCPP_ABI_VERSION_MINOR 8
 #define AUDIOCPP_ABI_VERSION_PATCH 0
 
 /* Packed as (major << 16) | (minor << 8) | patch. A caller built against a
@@ -363,28 +364,28 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run_batch_callback(
 /* Cancellation                                                        */
 /* ------------------------------------------------------------------ */
 
-/* Ask the run in flight to stop. It sets one flag and reads no session state, so
- * any thread can call it while a run is in flight. Calling it twice is the same
- * as calling it once. The run comes back AUDIOCPP_ERR_CANCELLED, with
- * audiocpp_last_error() naming the stage that stopped.
+/* Added in ABI 0.8. Ask one session's run to stop. For a non-NULL session a
+ * cancel never fails, is safe from any thread while a run is in flight, and
+ * calling it twice is the same as calling it once. A stopped run comes back
+ * AUDIOCPP_ERR_CANCELLED, with audiocpp_last_error() naming the stage that
+ * stopped. Returns AUDIOCPP_ERR_INVALID_ARGUMENT if `session` is NULL.
  *
- * Two mechanisms read the flag: the engine's shared compute path declines the next
+ * Two mechanisms stop a run: the engine's shared compute path declines the next
  * ggml graph dispatch, and ggml's CPU node hook stops the graph already running. A
  * stop therefore lands between graphs on every backend and inside a graph on CPU;
- * CUDA, HIP, Vulkan, WebGPU and SYCL have no in-graph hook, so there a cancel waits
- * for the next dispatch. A run that is a single graph has no next graph to refuse
- * and cannot be stopped.
+ * CUDA, HIP, Vulkan, WebGPU, SYCL and Metal have no engine-installed in-graph
+ * hook, so there a cancel waits for the next dispatch. Off CPU, a run that is a
+ * single graph has no next graph to refuse and cannot be stopped.
  *
- * Process-wide, not per-session. Several runs can be in flight at once; a
- * cancel stops all of them, and only the first failure attributed to it
- * reports AUDIOCPP_ERR_CANCELLED. audiocpp_session_run() starts with no pending
- * request, so a cancel before the run stops nothing; the flag is cleared when a
- * cancelled run reports itself, and reading it never clears it. After a stop,
- * discard the session and keep the model. An interrupted graph may have left
- * the session's buffers partially written; a new session on the kept model
- * starts with clean buffers and runs correctly. The per-backend shapes and the
- * measured latencies are in docs/c_api.md's Cancellation section. */
-AUDIOCPP_API audiocpp_status audiocpp_cancel(void);
+ * Cancellation is owned per run: a cancel before a session's run starts stops
+ * nothing, and it reaches only that session; other sessions' runs continue, and
+ * a failure outside a run never consumes a cancel. Streaming sessions and
+ * native batch runs are not covered: a cancel is a no-op returning AUDIOCPP_OK.
+ * After a stop, discard the session and keep the model: an interrupted graph
+ * may have left the session's buffers partially written, and a new session on
+ * the kept model starts with clean buffers and runs correctly. The per-backend
+ * shapes are in docs/c_api.md's Cancellation section. */
+AUDIOCPP_API audiocpp_status audiocpp_cancel_session(audiocpp_session * session);
 
 /* ------------------------------------------------------------------ */
 /* Request                                                             */

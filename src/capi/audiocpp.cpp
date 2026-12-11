@@ -158,10 +158,10 @@ void load_library_backends() {
 #endif
 
 /* Attribute a failure: a run stopped by request reports AUDIOCPP_ERR_CANCELLED
- * with the stage behind a "cancelled: " prefix. The flag is consumed here. */
+ * with the stage behind a "cancelled: " prefix. Only the run on this thread is
+ * attributed, and its cancel states are consumed here. */
 audiocpp_status classify_failure(const std::string & what, audiocpp_status runtime_status) noexcept {
-    if (engine::core::cancel_requested()) {
-        engine::core::clear_cancel();
+    if (engine::core::take_cancel_attribution()) {
         g_last_error = "cancelled: " + what;
         return AUDIOCPP_ERR_CANCELLED;
     }
@@ -309,6 +309,7 @@ struct audiocpp_session {
         std::string value;
     };
     std::optional<PreparedSeed> prepared_seed;
+    engine::core::CancelRecord cancel_record;
 
     rt::IOfflineVoiceTaskSession & offline() const {
         auto * offline = dynamic_cast<rt::IOfflineVoiceTaskSession *>(session.get());
@@ -804,8 +805,7 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
     if (session->mode != rt::RunMode::Offline) {
         return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session was created in streaming mode");
     }
-    /* A new run starts with no pending cancel. */
-    engine::core::clear_cancel();
+    auto scope = engine::core::begin_cancel_run(session->cancel_record);
     return guard([&] {
         RequestSeedScope seed(*session, request);
         const rt::TaskRequest empty;
@@ -962,8 +962,11 @@ audiocpp_status audiocpp_session_run_batch_callback(audiocpp_session * session,
 /* Cancellation                                                        */
 /* ------------------------------------------------------------------ */
 
-audiocpp_status audiocpp_cancel(void) {
-    engine::core::request_cancel();
+audiocpp_status audiocpp_cancel_session(audiocpp_session * session) {
+    if (session == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+    }
+    engine::core::cancel_run(session->cancel_record);
     return AUDIOCPP_OK;
 }
 

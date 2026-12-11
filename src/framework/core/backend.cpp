@@ -233,18 +233,11 @@ struct AbortCallbackScope {
 namespace {
 
 // Returning true makes the compute return GGML_STATUS_ABORTED. ggml consults the
-// hook per node in ggml_graph_compute_thread on CPU.
-bool cancel_abort_callback(void *) {
-    return cancel_requested();
-}
-
-void install_cancel_abort_hook(ggml_backend_t backend) {
-    if (backend == nullptr) return;
-    // is_host_backend is the engine's predicate for a backend on a CPU device.
-    if (is_host_backend(backend)) {
-        ggml_backend_cpu_set_abort_callback(backend, cancel_abort_callback, nullptr);
-    }
-    // CUDA, HIP, Vulkan, WebGPU, SYCL: ggml has no cooperative hook for these at all.
+// hook per node in ggml_graph_compute_thread on CPU. The data pointer is the
+// backend's cancel state, registered when the hook was installed.
+bool cancel_abort_callback(void * data) {
+    auto * state = static_cast<CancelState *>(data);
+    return state != nullptr && state->pending.load(std::memory_order_acquire);
 }
 
 } // namespace
@@ -627,6 +620,17 @@ ggml_backend_t init_backend(const BackendConfig & config) {
     return backend;
 }
 
+void install_cancel_abort_hook(ggml_backend_t backend) {
+    if (backend == nullptr) return;
+    CancelState * state = cancel_register_backend(backend);
+    // is_host_backend is the engine's predicate for a backend on a CPU device.
+    if (is_host_backend(backend)) {
+        ggml_backend_cpu_set_abort_callback(backend, cancel_abort_callback, state);
+    }
+    // Metal's hook is consulted only during GPU capture; CUDA, HIP, Vulkan,
+    // WebGPU and SYCL have no cooperative hook at all.
+}
+
 void set_backend_threads(ggml_backend_t backend, int threads) {
     if (backend == nullptr) {
         return;
@@ -956,7 +960,7 @@ ggml_status compute_backend_graph(
     if (backend == nullptr || graph == nullptr) {
         return GGML_STATUS_FAILED;
     }
-    if (cancel_requested()) {
+    if (cancel_dispatch_check(backend)) {
         return GGML_STATUS_ABORTED;
     }
 #ifndef NDEBUG
@@ -995,7 +999,7 @@ ggml_status compute_graph(
     HostGraphPlan & plan,
     const char * label) {
     if (plan.active()) {
-        if (cancel_requested()) {
+        if (cancel_dispatch_check(plan.backend)) {
             return GGML_STATUS_ABORTED;
         }
         return ggml_backend_graph_plan_compute(plan.backend, plan.plan);

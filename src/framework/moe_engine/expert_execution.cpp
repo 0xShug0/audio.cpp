@@ -62,6 +62,7 @@ public:
         bool stopping = false, pending = false;
         Layer * layer = nullptr;
         size_t bucket = 0;
+        core::CancelRecord * record = nullptr;
         std::exception_ptr error;
         double compute_ms = 0;
         bool measure_times;
@@ -97,10 +98,13 @@ public:
                 for (;;) {
                     ready.wait(lock, [this] { return pending || stopping; });
                     if (stopping && !pending) return;
+                    core::CancelRecord * item_record = record;
                     lock.unlock();
+                    core::set_cancel_thread_record(item_record);
                     const auto started = measure_times ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     try { graphs.compute(layer->cpu_graphs[bucket]); }
                     catch (...) { error = std::current_exception(); }
+                    core::set_cancel_thread_record(nullptr);
                     compute_ms = measure_times ? debug::elapsed_ms(started) : 0;
                     lock.lock();
                     pending = false;
@@ -113,6 +117,7 @@ public:
                 std::lock_guard<std::mutex> lock(mutex);
                 layer = &next_layer;
                 bucket = next_bucket;
+                record = core::current_cancel_record();
                 error = nullptr;
                 pending = true;
             }

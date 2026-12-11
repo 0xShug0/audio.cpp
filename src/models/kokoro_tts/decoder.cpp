@@ -1192,8 +1192,12 @@ struct GeneratorGraphSession {
         core::set_backend_threads(backend, n_threads);
         ggml_status status = GGML_STATUS_SUCCESS;
         const double compute_ms = measure_ms([&]() {
-            status = scheduler ? ggml_backend_sched_graph_compute(scheduler.get(), graph)
-                               : engine::core::compute_backend_graph(backend, graph);
+            if (scheduler) {
+                status = core::cancel_dispatch_check(backend) ? GGML_STATUS_ABORTED
+                    : ggml_backend_sched_graph_compute(scheduler.get(), graph);
+            } else {
+                status = engine::core::compute_backend_graph(backend, graph);
+            }
         });
         engine::debug::timing_log_scalar("kokoro.decoder.generator.graph.compute_ms", compute_ms);
         if (status != GGML_STATUS_SUCCESS) {

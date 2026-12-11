@@ -456,8 +456,9 @@ struct SenseAsrEncoderRuntime::Impl {
     engine::core::set_backend_threads(execution_context->backend(),
                                       execution_context->config().threads);
     // Bypass host graph plan to match reference behavior exactly
-    const auto status = ggml_backend_graph_compute(execution_context->backend(),
-                                                   cached_graph->graph);
+    const auto status = engine::core::cancel_dispatch_check(execution_context->backend())
+                            ? GGML_STATUS_ABORTED
+                            : ggml_backend_graph_compute(execution_context->backend(), cached_graph->graph);
     if (status != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("SenseVoice encoder graph execution failed");
     }

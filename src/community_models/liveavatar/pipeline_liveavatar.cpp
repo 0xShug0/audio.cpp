@@ -95,12 +95,15 @@ public:
             ggml_backend_sched_free(scheduler_);
         }
         if (cpu_backend_ != nullptr) {
+            engine::core::cancel_unregister_backend(cpu_backend_);
             ggml_backend_free(cpu_backend_);
         }
     }
 
     ggml_status compute(ggml_cgraph * graph) const {
-        const ggml_status status = ggml_backend_sched_graph_compute(scheduler_, graph);
+        const ggml_status status = engine::core::cancel_dispatch_check(execution_.backend())
+            ? GGML_STATUS_ABORTED
+            : ggml_backend_sched_graph_compute(scheduler_, graph);
         ggml_backend_sched_synchronize(scheduler_);
         return status;
     }

@@ -1046,7 +1046,10 @@ struct MagpieTTSRuntime::Impl {
             0,
             attention_mask_values.size() * sizeof(ggml_fp16_t));
         const auto start = Clock::now();
-        core::compute_backend_graph(backend, graph);
+        const ggml_status status = core::compute_backend_graph(backend, graph);
+        if (status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error(std::string("MagpieTTS encoder graph compute failed: ") + ggml_status_to_string(status));
+        }
         debug::timing_log_scalar("magpie_tts.encoder.graph.compute_ms", debug::elapsed_ms(start));
         auto out = read_exact_f32_tensor(
             encoded.tensor,
@@ -1143,7 +1146,10 @@ struct MagpieTTSRuntime::Impl {
             ggml_backend_tensor_set(prior_tensor->tensor, prior_values.data(), 0, prior_values.size() * sizeof(float));
         }
         const auto start = Clock::now();
-        core::compute_backend_graph(backend, graph);
+        const ggml_status status = core::compute_backend_graph(backend, graph);
+        if (status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error(std::string("MagpieTTS decoder step graph compute failed: ") + ggml_status_to_string(status));
+        }
         const double compute_ms = debug::elapsed_ms(start);
         DecoderStepOutput output;
         output.compute_ms = compute_ms;

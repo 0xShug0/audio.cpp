@@ -8,29 +8,15 @@
  * Cancellation ABI test.
  *
  * Asserts the contracts from include/audiocpp.h, through the public C API only:
- * no involvement from engine internals.
+ * no involvement from engine internals. The numbered sections below name each
+ * contract where it is asserted: the status number, what a cancel stops and
+ * leaves alone, the message of a stopped run, recovery after a cancel,
+ * concurrency between sessions, and that a failure outside a run never
+ * consumes a cancel.
  *
- * What is asserted:
- *
- *   1. The ABI number. AUDIOCPP_ERR_CANCELLED is 8.
- *
- *   2. The cancel never fails. audiocpp_cancel() is callable from a UI thread while
- *      another thread is inside a run. It returns AUDIOCPP_OK, and it is idempotent:
- *      pressing cancel twice is the same as one press.
- *
- *   3. Scoping. A cancel before a run stops nothing: the run that starts must
- *      complete.
- *
- *   4. A cancelled run reports cancelled, not failure: the status is
- *      AUDIOCPP_ERR_CANCELLED, and last_error names the stopped stage with a
- *      "cancelled: " prefix.
- *
- *   5. Recovery at the session level. After the cancel, discard the session and
- *      keep the weights; the next run must succeed, and must not be cancelled.
- *
- * The mid-run cancel in 4 and 5 is timing-dependent. The test tiles the in-repo
- * fixture and cancels after cancel_delay_ms. If the run completes before the
- * cancel lands, the test says so and does not fail.
+ * The mid-run cancels are timing-dependent: the test tiles the in-repo fixture
+ * so each run outlasts its press. Sections 4, 6 and 7 say so and do not fail
+ * when their runs complete first.
  *
  * Usage: cancel_test [model] [wav] [backend] [threads] [cancel_delay_ms] [tiles]
  * The registered CTest entry passes the in-repo asset paths and "cpu 1 150 100";
@@ -168,20 +154,30 @@ static int tile_clip(const audio_clip * src, int tiles, audio_clip * out) {
     return 1;
 }
 
-typedef struct { long delay_ms; } cancel_args;
+typedef struct {
+    long delay_ms;
+    audiocpp_session * session;
+    audiocpp_status first_status;
+    audiocpp_status second_status;
+} cancel_args;
 
-/* The cancel, from its own thread: sleep, then call audiocpp_cancel() while the
- * run is in flight. */
-static void * cancel_thread(void * arg) {
-    const cancel_args * pa = (const cancel_args *)arg;
+static void nap_ms(long ms) {
     struct timespec ts;
-    audiocpp_status s;
-    ts.tv_sec = pa->delay_ms / 1000;
-    ts.tv_nsec = (pa->delay_ms % 1000) * 1000000L;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
     nanosleep(&ts, NULL);
-    s = audiocpp_cancel();
-    printf("cancel: audiocpp_cancel() -> %s after %ld ms\n",
-           audiocpp_status_string(s), pa->delay_ms);
+}
+
+/* The cancel, from its own thread: sleep, then press twice while the run is in
+ * flight. Two presses are the same as one press, and reach no other session. */
+static void * cancel_thread(void * arg) {
+    cancel_args * pa = (cancel_args *)arg;
+    nap_ms(pa->delay_ms);
+    pa->first_status = audiocpp_cancel_session(pa->session);
+    pa->second_status = audiocpp_cancel_session(pa->session);
+    printf("cancel: audiocpp_cancel_session -> %s, second press -> %s after %ld ms\n",
+           audiocpp_status_string(pa->first_status),
+           audiocpp_status_string(pa->second_status), pa->delay_ms);
     fflush(stdout);
     return NULL;
 }
@@ -212,6 +208,16 @@ static audiocpp_status run_vad(audiocpp_session * session, const audio_clip * cl
     if (result != NULL) audiocpp_result_free(result);
     audiocpp_request_free(request);
     return status;
+}
+
+typedef struct { audiocpp_session * session; const audio_clip * clip; audiocpp_status status; } run_args;
+
+/* One run on its own thread, so a second session can run at the same time. */
+static void * run_thread(void * arg) {
+    run_args * ra = (run_args *)arg;
+    double ms = 0.0;
+    ra->status = run_vad(ra->session, ra->clip, &ms);
+    return NULL;
 }
 
 int main(int argc, char ** argv) {
@@ -266,9 +272,14 @@ int main(int argc, char ** argv) {
     CHECK_OK(audiocpp_session_create(model, "vad", "offline", &backend, NULL, &session));
     if (session == NULL) { fprintf(stderr, "no session; aborting\n"); return 1; }
 
-    /* 2. The cancel never fails, and it is idempotent. */
-    CHECK_OK(audiocpp_cancel());
-    CHECK_OK(audiocpp_cancel());
+    /* 2. The cancel never fails for a valid session, is idempotent, and
+     *    refuses NULL. */
+    CHECK_OK(audiocpp_cancel_session(session));
+    CHECK_OK(audiocpp_cancel_session(session));
+    status = audiocpp_cancel_session(NULL);
+    CHECK(status == AUDIOCPP_ERR_INVALID_ARGUMENT,
+          "a NULL session returned %s (%s), expected AUDIOCPP_ERR_INVALID_ARGUMENT",
+          audiocpp_status_string(status), audiocpp_last_error());
 
     /* 3. Scoping: presses made before a run stop nothing; both runs below must
      *    complete. */
@@ -278,8 +289,8 @@ int main(int argc, char ** argv) {
     CHECK(status == AUDIOCPP_OK,
           "a cancel before the run leaked into it: %s (%s)",
           audiocpp_status_string(status), audiocpp_last_error());
-    CHECK_OK(audiocpp_cancel());
-    CHECK_OK(audiocpp_cancel());
+    CHECK_OK(audiocpp_cancel_session(session));
+    CHECK_OK(audiocpp_cancel_session(session));
     status = run_vad(session, &clip, &ms);
     CHECK(status == AUDIOCPP_OK,
           "the run after two more presses did not complete: %s (%s)",
@@ -294,6 +305,7 @@ int main(int argc, char ** argv) {
     printf("mid-run: cancelling %ld ms into a %.0f s run on one thread\n",
            cancel_delay_ms, (double)long_clip.frames / long_clip.sample_rate);
     pa.delay_ms = cancel_delay_ms;
+    pa.session = session;
     if (pthread_create(&canceller, NULL, cancel_thread, &pa) == 0) {
         cancel_started = 1;
     } else {
@@ -303,6 +315,14 @@ int main(int argc, char ** argv) {
     if (cancel_started && pthread_join(canceller, NULL) != 0) {
         CHECK(0, "cancel thread did not complete");
         cancel_started = 0;
+    }
+    if (cancel_started) {
+        CHECK(pa.first_status == AUDIOCPP_OK,
+              "the mid-run press returned %s (%s)",
+              audiocpp_status_string(pa.first_status), audiocpp_last_error());
+        CHECK(pa.second_status == AUDIOCPP_OK,
+              "the second mid-run press returned %s (%s)",
+              audiocpp_status_string(pa.second_status), audiocpp_last_error());
     }
     printf("mid-run: status=%s after %.0f ms\n", audiocpp_status_string(status), ms);
 
@@ -321,9 +341,9 @@ int main(int argc, char ** argv) {
               audiocpp_status_string(status), audiocpp_last_error());
     }
 
-    /* 5. Recovery: discard the session, keep the weights; the next run must
+    /* 5. Recovery: discard the session, keep the model; the next run must
      *    succeed and must not be cancelled. */
-    printf("recovery: new session on the same weights; the run must succeed\n");
+    printf("recovery: new session on the same model; the run must succeed\n");
     audiocpp_session_free(session);
     session = NULL;
     CHECK_OK(audiocpp_session_create(model, "vad", "offline", &backend, NULL, &session));
@@ -332,6 +352,102 @@ int main(int argc, char ** argv) {
         CHECK(status == AUDIOCPP_OK,
               "the run after a cancel did not succeed: %s (%s)",
               audiocpp_status_string(status), audiocpp_last_error());
+        /* A press after the run finished is a safe no-op; the run after it
+         * must still succeed. */
+        CHECK_OK(audiocpp_cancel_session(session));
+        status = run_vad(session, &clip, &ms);
+        CHECK(status == AUDIOCPP_OK,
+              "the run after a post-run press did not succeed: %s (%s)",
+              audiocpp_status_string(status), audiocpp_last_error());
+    }
+
+    /* 6. Concurrency: two sessions run at the same time; the targeted cancel
+     *    stops one and the other completes. */
+    {
+        audio_clip narrow;
+        audiocpp_session * other = NULL;
+        pthread_t runner;
+        pthread_t presser;
+        run_args ra;
+        cancel_args ca;
+        printf("concurrency: two sessions run together; the targeted cancel stops one\n");
+        CHECK_OK(audiocpp_session_create(model, "vad", "offline", &backend, NULL, &other));
+        if (other == NULL) { fprintf(stderr, "no second session; aborting\n"); return 1; }
+        if (!tile_clip(&clip, 32, &narrow)) {
+            fprintf(stderr, "no memory for the concurrency input\n");
+            return 1;
+        }
+        ra.session = other;
+        ra.clip = &narrow;
+        ra.status = AUDIOCPP_ERR_RUNTIME;
+        ca.delay_ms = cancel_delay_ms;
+        ca.session = session;
+        if (pthread_create(&runner, NULL, run_thread, &ra) != 0 ||
+            pthread_create(&presser, NULL, cancel_thread, &ca) != 0) {
+            CHECK(0, "concurrency thread alloc");
+        } else {
+            status = run_vad(session, &long_clip, &ms);
+            pthread_join(runner, NULL);
+            pthread_join(presser, NULL);
+        }
+        if (status == AUDIOCPP_ERR_CANCELLED) {
+            printf("  the targeted session's run reported cancelled\n");
+        } else if (status == AUDIOCPP_OK) {
+            printf("  the run completed before the press landed; the\n"
+                   "  concurrency assertions are inconclusive\n");
+        } else {
+            CHECK(0, "the targeted session's run gave %s (%s), expected cancelled",
+                  audiocpp_status_string(status), audiocpp_last_error());
+        }
+        CHECK(ra.status == AUDIOCPP_OK,
+              "the other session's run did not complete: %s (%s)",
+              audiocpp_status_string(ra.status), audiocpp_last_error());
+        free(narrow.samples);
+        audiocpp_session_free(other);
+    }
+
+    /* 7. A failure outside a run never consumes a cancel: the load failure
+     *    reports itself while the pressed run still reports cancelled. */
+    {
+        audio_clip narrow;
+        pthread_t runner;
+        run_args ra;
+        char bad_path[1024];
+        audiocpp_model * bad_model = NULL;
+        audiocpp_model_config bad_config;
+        audiocpp_status load_status;
+        printf("attribution: a failed load while a run is pressed reports the load failure\n");
+        if (!tile_clip(&clip, 32, &narrow)) {
+            fprintf(stderr, "no memory for the attribution input\n");
+            return 1;
+        }
+        ra.session = session;
+        ra.clip = &narrow;
+        ra.status = AUDIOCPP_ERR_RUNTIME;
+        if (pthread_create(&runner, NULL, run_thread, &ra) != 0) {
+            CHECK(0, "attribution thread alloc");
+        } else {
+            nap_ms(cancel_delay_ms);
+            CHECK_OK(audiocpp_cancel_session(session));
+            snprintf(bad_path, sizeof(bad_path), "%s_does_not_exist", model_path);
+            memset(&bad_config, 0, sizeof(bad_config));
+            load_status = audiocpp_model_load(registry, bad_path, &bad_config, NULL, &bad_model);
+            CHECK(load_status == AUDIOCPP_ERR_LOAD_FAILED,
+                  "a failed load during a pressed run reported %s (%s)",
+                  audiocpp_status_string(load_status), audiocpp_last_error());
+            CHECK(bad_model == NULL, "a failed load produced a model handle");
+            pthread_join(runner, NULL);
+            if (ra.status == AUDIOCPP_ERR_CANCELLED) {
+                printf("  the pressed run reported cancelled after the unrelated failure\n");
+            } else if (ra.status == AUDIOCPP_OK) {
+                printf("  the run completed before the press landed; the\n"
+                       "  attribution assertions are inconclusive\n");
+            } else {
+                CHECK(0, "the pressed run gave %s (%s), expected cancelled",
+                      audiocpp_status_string(ra.status), audiocpp_last_error());
+            }
+        }
+        free(narrow.samples);
     }
 
     audiocpp_session_free(session);   /* NULL is a documented no-op */

@@ -877,9 +877,14 @@ struct ClapAudioConditionerRuntime::Impl {
         const double frontend_upload_ms = debug::measure_ms([&]() {
             ggml_backend_tensor_set(frontend_input.tensor, padded.data(), 0, padded.size() * sizeof(float));
         });
+        ggml_status frontend_status = GGML_STATUS_SUCCESS;
         const double frontend_compute_ms = debug::measure_ms([&]() {
-            ggml_backend_graph_compute(execution.backend(), frontend_graph);
+            frontend_status = core::cancel_dispatch_check(execution.backend()) ? GGML_STATUS_ABORTED
+                : ggml_backend_graph_compute(execution.backend(), frontend_graph);
         });
+        if (frontend_status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error(std::string("CLAP audio frontend graph compute failed: ") + ggml_status_to_string(frontend_status));
+        }
         std::vector<float> logmel;
         const double frontend_read_ms = debug::measure_ms([&]() {
             logmel = core::read_tensor_f32(frontend_output.tensor);
@@ -897,9 +902,14 @@ struct ClapAudioConditionerRuntime::Impl {
         const double encoder_upload_ms = debug::measure_ms([&]() {
             ggml_backend_tensor_set(input.tensor, image_values.data(), 0, image_values.size() * sizeof(float));
         });
+        ggml_status encoder_status = GGML_STATUS_SUCCESS;
         const double encoder_compute_ms = debug::measure_ms([&]() {
-            ggml_backend_graph_compute(execution.backend(), graph);
+            encoder_status = core::cancel_dispatch_check(execution.backend()) ? GGML_STATUS_ABORTED
+                : ggml_backend_graph_compute(execution.backend(), graph);
         });
+        if (encoder_status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error(std::string("CLAP audio encoder graph compute failed: ") + ggml_status_to_string(encoder_status));
+        }
         ClapAudioEmbedding embedding;
         embedding.batch = batch;
         embedding.features = config.output_dim;

@@ -1729,6 +1729,7 @@ VibeVoiceTokenizerWeightsRuntime::~VibeVoiceTokenizerWeightsRuntime() {
     acoustic_encoder_constants_.reset();
     weights_.reset();
     if (backend_ != nullptr) {
+        core::cancel_unregister_backend(backend_);
         ggml_backend_free(backend_);
     }
 }
