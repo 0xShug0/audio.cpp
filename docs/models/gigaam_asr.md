@@ -11,7 +11,7 @@ use the `gigaam_asr` family. All are released under the MIT license.
 | Task | `asr` |
 | Mode | `offline`; `streaming` for v4 and Multilingual-v2 RNN-T |
 | Output | Transcript text, longform segments, optional word timestamps |
-| Long-form audio | Automatic quiet-energy chunking |
+| Long-form audio | Automatic VAD chunking (bundled Silero VAD), quiet-energy chunking without a VAD |
 | Languages | v3: Russian; Multilingual: Russian, Kazakh, Kyrgyz, Uzbek, English; v4: Russian, English; Multilingual-v2: `ru en kk ky uz be fr es ba ka hy ro tk az tg de it nl pl pt tt` |
 
 ## Variants
@@ -115,12 +115,23 @@ Add `--words-out words.json` to enable and save word timestamps. Add
 `--segments-out segments.json` to save the longform chunk boundaries and text.
 Word timestamps come from decoder token emission frames, not forced alignment.
 
-For VAD-based segmentation, set `--request-option audio_chunk_mode=vad` and
-`--session-option gigaam_asr.vad_model_path=/path/to/vad-model`. The selected
-VAD must support the input sample rate. For example, the bundled Silero weights
-are in `assets/framework/models/silero_vad` and require 16 kHz input. The VAD is
-loaded only when requested. This uses the framework VAD chunker; it does not
-reproduce the official Python pipeline's external Pyannote segment boundaries.
+By default (`audio_chunk_mode=auto`) the audio is cut into chunks at the speech
+segments of a VAD, and stretches without speech longer than about a second are
+not transcribed; a shorter quiet start or end of the input stays in its chunk.
+Without a VAD, GigaAM-v4 (both heads, and the CTC revision even more) often turns
+music, street noise or a room's background into a short word such as `Да.` or
+`Okay.`; the checkpoint's own PyTorch code does the same, and its long-form
+pipeline segments with a VAD as well. The VAD is `gigaam_asr.vad_model_path`, by
+default the bundled Silero VAD (`assets/framework/models/silero_vad`, looked up
+in the working directory and then beside the library, like the other families'
+default). When that file is not found, `auto` falls back to quiet-energy chunks
+and says so on stderr, once per session. With the VAD, `--segments-out` (the
+result's speech segments) lists the VAD chunks for any input, and an input in
+which the VAD hears no speech gives an empty transcript and no segments. To run
+without the VAD, set `audio_chunk_mode=quiet_energy`: it keeps the previous
+behaviour. Another VAD family can be selected with `gigaam_asr.vad_model_path`;
+it must support the input sample rate. This uses the framework VAD chunker; it
+does not reproduce the official Python pipeline's segment boundaries.
 
 Use `--session-option weight_type=<type>` only to override the packaged tensor
 storage type at load time.
@@ -192,8 +203,8 @@ JSON request above to select timestamp or chunking options.
 |---|---|---|
 | `language` | `auto` | Multilingual-v2 language hint. Accepts a language code, `auto`, or a mix such as `ru-en`. |
 | `return_timestamps` | `false` | Include word start/end times; enabled automatically by CLI `--words-out`. |
-| `audio_chunk_mode` | `auto` | `auto` and `quiet_energy` split near quiet points; `fixed` uses equal-duration chunks; `vad` uses the selected VAD; `none` processes the whole recording at once. |
-| `endpoint_silence_ms` | `0` | Streaming only: end the segment after this much silence, detected by the streaming VAD in `gigaam_asr.vad_model_path`; `0` disables. |
+| `audio_chunk_mode` | `auto` | `auto` uses VAD chunks when the VAD model in `gigaam_asr.vad_model_path` is found (keeping a quiet start or end of the input shorter than about a second), and splits near quiet points otherwise; `quiet_energy` always splits near quiet points (no VAD); `fixed` uses equal-duration chunks; `vad` requires the VAD; `none` processes the whole recording at once. |
+| `endpoint_silence_ms` | `0` | Streaming only: end the segment after this much silence, detected by the streaming VAD in `gigaam_asr.vad_model_path` (by default the bundled Silero VAD); `0` disables. |
 | `audio_chunk_duration_sec` | `25` | Maximum chunk duration, from 0.02 to 25 seconds. Ignored by `none`; disabling chunking increases memory use on long recordings. |
 
 ## Session Options (use with `--session-option`)
@@ -203,7 +214,7 @@ JSON request above to select timestamp or chunking options.
 | `weight_type` | `native` | Weight storage override. |
 | `gigaam_asr.head` | `e2e` | Zapformer head: `e2e` or `raw`. Single-head v3 and Multilingual packages ignore it. |
 | `gigaam_asr.future_context_ms` | `640` | Zapformer streaming future context in milliseconds (160, 320, 640). |
-| `gigaam_asr.vad_model_path` | Empty | VAD model path, required for `audio_chunk_mode=vad` and for `endpoint_silence_ms` (the model must support streaming, e.g. Silero). Legacy unprefixed `vad_model_path` remains accepted. |
+| `gigaam_asr.vad_model_path` | `assets/framework/models/silero_vad` | VAD model for offline VAD chunking (`audio_chunk_mode=auto` and `vad`) and for `endpoint_silence_ms` (the model must support streaming, e.g. Silero). To run offline without a VAD, set `audio_chunk_mode=quiet_energy`. Legacy unprefixed `vad_model_path` remains accepted. |
 
 ## Validation
 

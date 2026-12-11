@@ -18,7 +18,17 @@ its head and tokenizer with `gigaam_asr.head=raw`.
 and the checkpoint's `modeling_gigaam.py`) with `--head e2e|raw`. With F16 or
 Q8_0 v4 packages on CPU, the CLI transcripts of `sample_16k.wav` and of the
 official GigaAM Russian example matched this reference byte for byte for both
-heads. The official example is not committed; download it to an ignored
+heads. With the default `audio_chunk_mode=auto` and the bundled Silero VAD
+both inputs stay one chunk from the first to the last sample (their quiet
+starts and ends are shorter than a second), so the transcripts are the same as
+with `audio_chunk_mode=quiet_energy`.
+
+`gigaam_asr_offline_vad_session_test` checks that default: 3 s of pink noise at
+-40 dBFS, which GigaAM-v4 transcribes as "Okay." without a VAD
+(`audio_chunk_mode=quiet_energy`), gives no text and no segments, and
+`sample_16k.wav` gives the same text and word timestamps as with
+`quiet_energy`. If the noise gives no text without the VAD either, the test
+prints a note: its noise check then proves nothing on that build. The official example is not committed; download it to an ignored
 directory such as `build/logs/gigaam_asr/inputs/`.
 
 `gigaam_v4_streaming_160_e2e` and `gigaam_v4_streaming_640_raw` run the same

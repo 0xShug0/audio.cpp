@@ -1,8 +1,10 @@
 #include "engine/models/gigaam_asr/model.h"
 
+#include "engine/framework/assets/bundled_assets.h"
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/streaming_resampler.h"
+#include "engine/framework/io/filesystem.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/registry.h"
@@ -13,11 +15,27 @@
 #include <algorithm>
 #include <cmath>
 #include <future>
+#include <iostream>
 #include <numeric>
 #include <stdexcept>
 
 namespace engine::models::gigaam_asr {
 namespace {
+
+// The VAD for audio_chunk_mode=vad and auto and for the streaming endpoint: gigaam_asr.vad_model_path, by default the
+// bundled Silero VAD, looked up in the working directory and then beside the library like the other families' default.
+std::filesystem::path vad_model_path(const runtime::SessionOptions & options) {
+    const std::filesystem::path bundled = std::filesystem::path("assets") / "framework" / "models" / "silero_vad";
+    const auto path = runtime::find_option(options.options, {"gigaam_asr.vad_model_path", "vad_model_path"});
+    if (!path || std::filesystem::path(*path) == bundled) {
+        return engine::assets::resolve_bundled_asset(bundled);
+    }
+    return *path;
+}
+
+bool vad_model_exists(const std::filesystem::path & path) {
+    return io::is_existing_directory(path) || io::is_existing_file(path);
+}
 
 class GigaAMSession final : public runtime::RuntimeSessionBase,
                             public runtime::IOfflineVoiceTaskSession,
@@ -93,17 +111,37 @@ public:
             throw std::runtime_error("GigaAM audio_chunk_duration_sec must be between 0.02 and 25");
         }
         const auto chunk_samples = static_cast<int64_t>(seconds * 16000);
+        // auto: VAD chunks when a VAD model is there (GigaAM's own long-form pipeline segments with a VAD, and without
+        // one GigaAM-v4 often transcribes music or background noise as a short word such as "Да." or "Okay."),
+        // quiet-energy chunks otherwise.
+        const bool vad = mode == audio::AudioChunkMode::Vad || (mode == audio::AudioChunkMode::Auto && vad_available());
         std::vector<runtime::TimeSpan> chunks;
-        if (mode == audio::AudioChunkMode::Auto || mode == audio::AudioChunkMode::QuietEnergy) {
+        if (mode == audio::AudioChunkMode::QuietEnergy || (mode == audio::AudioChunkMode::Auto && !vad)) {
             chunks = audio::plan_quiet_energy_audio_chunks(
                 mono, {chunk_samples, std::min<int64_t>(80000, chunk_samples / 2), 1600});
-        } else if (mode == audio::AudioChunkMode::Vad) {
+        } else if (vad) {
             const auto spans = audio::plan_vad_audio_chunks(audio_input, vad_session(),
                                                             {static_cast<int64_t>(seconds * audio_input.sample_rate),
                                                              audio_input.sample_rate / 2, audio_input.sample_rate / 4});
             const double ratio = 16000.0 / audio_input.sample_rate;
             for (const auto & span : spans) {
                 chunks.push_back({std::llround(span.start_sample * ratio), std::llround(span.end_sample * ratio)});
+            }
+            // auto drops only stretches without speech that are long enough to be cut between two speech segments
+            // (more than the chunker's merge gap plus its padding on both sides, 1 s): a shorter quiet start or end
+            // of the input stays in its chunk, so a clip that starts or ends with a short silence decodes as before
+            // (GigaAM's first words and punctuation depend on that leading context).
+            if (mode == audio::AudioChunkMode::Auto && !chunks.empty()) {
+                const int64_t edge = 16000 / 2 + 16000 / 4;  // merge gap + padding of the chunk options above
+                const auto total = static_cast<int64_t>(mono.size());
+                auto & first = chunks.front();
+                if (first.start_sample <= edge && first.end_sample <= chunk_samples) {
+                    first.start_sample = 0;
+                }
+                auto & last = chunks.back();
+                if (total - last.end_sample <= edge && total - last.start_sample <= chunk_samples) {
+                    last.end_sample = total;
+                }
             }
         } else if (mode == audio::AudioChunkMode::Fixed || mode == audio::AudioChunkMode::None) {
             const int64_t size =
@@ -153,7 +191,7 @@ public:
             }
             result.text_output->text += text;
             const double sample_ratio = static_cast<double>(audio_input.sample_rate) / 16000.0;
-            if (chunks.size() > 1 || mode == audio::AudioChunkMode::Vad) {
+            if (chunks.size() > 1 || vad) {
                 result.speech_segments.push_back(
                     {{std::llround(span.start_sample * sample_ratio), std::llround(span.end_sample * sample_ratio)},
                      0.0f,
@@ -375,13 +413,15 @@ private:
     }
 
     void start_stream_vad() {
-        const auto path = runtime::find_option(options().options, {"gigaam_asr.vad_model_path", "vad_model_path"});
-        if (!path || path->empty()) {
-            throw std::runtime_error("GigaAM endpoint_silence_ms requires gigaam_asr.vad_model_path (a streaming VAD)");
+        const auto path = vad_model_path(options());
+        if (!vad_model_exists(path)) {
+            throw std::runtime_error("GigaAM endpoint_silence_ms needs a streaming VAD model, and there is none at " +
+                                     path.string() + ": set gigaam_asr.vad_model_path (e.g. to the Silero VAD in "
+                                     "assets/framework/models/silero_vad of the audio.cpp source tree)");
         }
         if (!stream_vad_model_) {
             runtime::ModelLoadRequest load;
-            load.model_path = std::filesystem::path(*path);
+            load.model_path = path;
             stream_vad_model_ = runtime::load_vad_model(load);
         }
         // endpoint_silence_ms is a request option: a stream with another value gets a VAD session with that silence
@@ -536,13 +576,30 @@ private:
     static constexpr size_t kVadWindow = 512;  // 32 ms at 16 kHz, the Silero streaming window
 
 private:
+    // Whether audio_chunk_mode=auto can use the VAD. Without one it says, once per session, what auto falls back to.
+    bool vad_available() {
+        const auto path = vad_model_path(options());
+        if (vad_model_exists(path)) {
+            return true;
+        }
+        if (!vad_missing_reported_) {
+            vad_missing_reported_ = true;
+            std::cerr << "[warning][gigaam_asr] no VAD model at " << path.string()
+                      << ": audio_chunk_mode=auto uses quiet-energy chunks, and music or background noise may come out "
+                         "as a short word; set gigaam_asr.vad_model_path (e.g. the bundled "
+                         "assets/framework/models/silero_vad), or audio_chunk_mode=quiet_energy to silence this\n";
+        }
+        return false;
+    }
+
     runtime::IOfflineVoiceTaskSession & vad_session() {
         if (!vad_session_) {
-            const auto path = runtime::find_option(options().options, {"gigaam_asr.vad_model_path", "vad_model_path"});
-            if (!path || path->empty()) {
-                throw std::runtime_error("GigaAM audio_chunk_mode=vad requires gigaam_asr.vad_model_path");
+            const auto path = vad_model_path(options());
+            if (!vad_model_exists(path)) {
+                throw std::runtime_error("GigaAM audio_chunk_mode=vad needs a VAD model, and there is none at " +
+                                         path.string() + ": set gigaam_asr.vad_model_path");
             }
-            auto model = runtime::make_default_registry().load(std::filesystem::path(*path));
+            auto model = runtime::make_default_registry().load(path);
             auto session = model->create_task_session({runtime::VoiceTaskKind::Vad, runtime::RunMode::Offline},
                                                       {options().backend, {}});
             auto * offline = dynamic_cast<runtime::IOfflineVoiceTaskSession *>(session.get());
@@ -586,6 +643,7 @@ private:
     std::unique_ptr<GigaAMRuntime> runtime_;
     std::unique_ptr<runtime::ILoadedVoiceModel> vad_model_;
     std::unique_ptr<runtime::IOfflineVoiceTaskSession> vad_session_;
+    bool vad_missing_reported_ = false;
 };
 
 }  // namespace

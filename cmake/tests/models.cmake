@@ -1139,6 +1139,14 @@ if (gigaam_asr IN_LIST AUDIOCPP_LINKED_MODELS)
         SKIP_RETURN_CODE 125
         TIMEOUT 300
     )
+    add_engine_test(gigaam_asr_offline_vad_session_test tests/gigaam_asr/test_offline_vad_session.cpp)
+    target_compile_definitions(gigaam_asr_offline_vad_session_test PRIVATE
+        ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(gigaam_asr_offline_vad_session_test PROPERTIES
+        SKIP_RETURN_CODE 125
+        TIMEOUT 300
+    )
     add_engine_test(gigaam_asr_multilingual_v2_session_test tests/gigaam_asr/test_multilingual_v2_session.cpp)
     target_compile_definitions(gigaam_asr_multilingual_v2_session_test PRIVATE
         ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
