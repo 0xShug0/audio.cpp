@@ -43,16 +43,25 @@ bool ggml_cpu_optimized_available() { return ggml_optimized_v1::available(); }
 ggml_cpu_optimized * ggml_cpu_optimized_create(const char * params) {
     bool avx512 = ggml_optimized_v1::has_avx512();
     if (params && params[0]) {
+#if defined(__APPLE__) && defined(__aarch64__)
+        GGML_LOG_ERROR("CPU: optimized_v1 ISA override is unavailable on Apple ARM64\n");
+        return nullptr;
+#else
         if (strcmp(params, "isa=avx2") == 0) avx512 = false;
         else if (strcmp(params, "isa=avx512") != 0 || !avx512) {
             GGML_LOG_ERROR("CPU: optimized_v1 parameters '%s' are unsupported on this build/device\n", params);
             return nullptr;
         }
+#endif
     }
     if (!ggml_optimized_v1::initialize_vector_math()) return nullptr;
     auto * impl = new ggml_cpu_optimized;
     impl->avx512 = avx512;
+#if defined(__APPLE__) && defined(__aarch64__)
+    GGML_LOG_INFO("CPU: optimized_v1 isa=arm64\n");
+#else
     GGML_LOG_INFO("CPU: optimized_v1 isa=%s\n", avx512 ? "avx512" : "avx2");
+#endif
     return impl;
 }
 void ggml_cpu_optimized_free(ggml_cpu_optimized * impl) { delete impl; }

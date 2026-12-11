@@ -8,6 +8,10 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#define OPTIMIZED_V1_APPLE_ARM64 1
+#endif
+
 #if defined(GGML_CPU_OPTIMIZED_V1_SUPPORTED)
 #include <immintrin.h>
 #define OPTIMIZED_V1_X86
@@ -60,6 +64,8 @@ bool available() {
 #ifdef OPTIMIZED_V1_X86
     __builtin_cpu_init();
     return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#elif defined(OPTIMIZED_V1_APPLE_ARM64)
+    return true;
 #else
     return false;
 #endif
@@ -77,6 +83,25 @@ bool supports(const ggml_tensor * t, bool avx512) {
     if (!t->data || t->extra || (t->buffer && !ggml_backend_buffer_is_host(t->buffer))) return false;
     for (const auto * src : t->src)
         if (src && (!src->data || src->extra || (src->buffer && !ggml_backend_buffer_is_host(src->buffer)))) return false;
+#ifdef OPTIMIZED_V1_APPLE_ARM64
+    switch (t->op) {
+        case GGML_OP_CONT:
+        case GGML_OP_DUP:
+        case GGML_OP_CPY:
+            break;
+
+        case GGML_OP_CONCAT:
+            if (t->type != GGML_TYPE_F32 ||
+                (t->op_params[0] != 1 && t->op_params[0] != 2) ||
+                ggml_nbytes(t) < 384 * 1024) {
+                return false;
+            }
+            break;
+
+        default:
+            return false;
+    }
+#endif
     if (t->op == GGML_OP_CONCAT && t->src[0] && t->src[1] && ggml_is_contiguous(t) &&
         t->type == t->src[0]->type && t->type == t->src[1]->type && ggml_blck_size(t->type) == 1 &&
         (ggml_type_size(t->type) == 2 || ggml_type_size(t->type) == 4) &&
