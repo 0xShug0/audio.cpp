@@ -17,6 +17,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count` | Compatible mel → spectral head → ISTFT waveform |
 | [MimiLatentDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents → mono audio |
+| [WavVaeRuntime](../../include/engine/framework/codecs/wav_vae_runtime.h) | `encode_moments`, `decode`, `release_runtime_graphs` | Mono waveform VAE with SnakeBeta blocks, averaging encoder shortcuts and duplicating decoder shortcuts |
 
 A common purpose does not imply compatible codebooks, padding or stream state.
 
@@ -53,6 +54,16 @@ latent decoder owns its runtime state and keeps a shared weight store alive.
 Serialize calls. Its offline calls do not modify streaming state; reset streaming
 before changing stream block size. Releasing a graph is not the same as resetting
 all model generation state.
+
+WavVAE owns its weights and one graph per encoder/decoder phase, rebuilding only
+when that phase's input length changes. `release_inactive_buffers` releases the
+opposite phase's device buffers while retaining graph metadata; subsequent calls
+reallocate and rewrite inputs. `release_runtime_graphs()` discards both graphs
+but retains weights. The execution context must outlive the runtime. Encoding
+returns channel-major mean/log-variance moments; decoding accepts channel-major
+latents and applies the configured scale. Waveform lengths must be divisible by
+the product of the configured strides. Checkpoint-specific parsing stays with
+the caller.
 
 ## Data and mathematical contracts
 

@@ -766,6 +766,7 @@ add_library(engine_core OBJECT
     src/framework/codecs/moss_audio_tokenizer_codec_runtime.cpp
     src/framework/codecs/neural_audio.cpp
     src/framework/codecs/oobleck_audio_vae_runtime.cpp
+    src/framework/codecs/wav_vae_runtime.cpp
     src/framework/codecs/redae_codec_runtime.cpp
     src/framework/codecs/qwen3_audio_tokenizer_encoder.cpp
     src/framework/codecs/qwen3_audio_tokenizer_decoder.cpp
@@ -2581,6 +2582,18 @@ if (ENGINE_ENABLE_NEON)
         src/models/moonshine_asr/neon_decoder.cpp
         src/models/moonshine_asr/neon_weights.cpp)
 endif()
+
+audiocpp_add_model(longcat_audiodit2
+    SOURCES
+        src/models/longcat_audiodit2/assets.cpp
+        src/models/longcat_audiodit2/frontend.cpp
+        src/models/longcat_audiodit2/denoiser.cpp
+        src/models/longcat_audiodit2/session.cpp
+    INCLUDES
+        engine/models/longcat_audiodit2/loader.h
+    LOADERS
+        engine::models::longcat_audiodit2::make_longcat_audiodit2_loader
+)
 
 audiocpp_add_model(libra_tts
     SOURCES

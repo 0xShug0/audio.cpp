@@ -422,6 +422,7 @@ void check_adaptive_prefix(core::ExecutionContext &execution, const assets::Tens
 }
 
 void check_cross_normalization_binding(core::ExecutionContext & execution, const assets::TensorSource & source) {
+    for (const auto precision : {GGML_PREC_DEFAULT, GGML_PREC_F32})
     for (const auto projection : {modules::DitProjectionType::Bf16Autocast, modules::DitProjectionType::Native}) {
         for (const auto normalization : {std::optional<modules::DitNormalization>{},
                  std::optional<modules::DitNormalization>{modules::DitNormalization::Layer},
@@ -433,6 +434,7 @@ void check_cross_normalization_binding(core::ExecutionContext & execution, const
             config.input_embedding = modules::DitInputEmbedding::None;
             config.self_attention = {1, 1, 4, modules::DitQKNorm::None, 1e-6f, {}, modules::ScaledDotProductAttentionLowering::Explicit};
             config.cross_attention = config.self_attention;
+            config.cross_attention.query_projection_precision = precision;
             config.projection_type = projection;
             config.cross_normalization = normalization;
             modules::DitWeightNames names;
@@ -449,8 +451,16 @@ void check_cross_normalization_binding(core::ExecutionContext & execution, const
             store.upload();
             const auto & layer = weights.layers.front();
             const bool disabled = normalization == modules::DitNormalization::None;
-            const bool folded = projection == modules::DitProjectionType::Bf16Autocast && !disabled;
-            const auto matrix = core::read_tensor_bf16(layer.cross_attention.query.weight.tensor);
+            const bool folded = precision == GGML_PREC_DEFAULT &&
+                projection == modules::DitProjectionType::Bf16Autocast && !disabled;
+            require(layer.cross_attention.query.weight.type ==
+                (precision == GGML_PREC_F32 ? GGML_TYPE_F32 : GGML_TYPE_BF16),
+                "query precision must control query weight storage");
+            require(layer.cross_attention.key.weight.type == GGML_TYPE_F32,
+                "query precision must preserve key weight storage");
+            const auto matrix = precision == GGML_PREC_F32
+                ? core::read_tensor_f32(layer.cross_attention.query.weight.tensor)
+                : core::read_tensor_bf16(layer.cross_attention.query.weight.tensor);
             for (size_t i = 0; i < matrix.size(); ++i)
                 test::require_close(matrix[i], i / 4 == i % 4 ? (folded ? 2.f : 1.f) : 0.f, 0.f,
                     "query matrix must include affine scale only when cross normalization is enabled");

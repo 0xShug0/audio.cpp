@@ -49,3 +49,15 @@ valid code IDs. It compares raw decoder-head values before waveform processing.
 
 Run cases sequentially. No checkpoints, tensor dumps or generated WAVs belong
 in this test directory.
+
+`wav_vae_lifecycle_test` is available when `longcat_audiodit2` is selected. Its
+model adapter supplies only the WavVAE configuration and tensor source. Run
+with `--model <LongCat-GGUF> --audio assets/resources/b.wav --backend cuda
+--threads 8 --log --log-file <path>`. The test uses up to one second of the
+24 kHz mono recording, comparing raw encoder moments and decoded waveforms.
+It exercises both retained buffers and inactive-phase release, including
+encoder/decoder alternation, shape changes and explicit graph release. On CPU,
+add `--abort-retry` to verify recovery after an interrupted computation.
+Use `--memory-cycles` on a GPU backend to run only four create/run/destroy
+cycles per buffer policy and report memory before and after destruction.
+The retained-buffer policy leaves both graph allocators live before destruction.
