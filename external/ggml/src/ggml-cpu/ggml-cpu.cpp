@@ -5,7 +5,9 @@
 #include "traits.h"
 #include "ggml-impl.h"
 #include "amx/amx.h"
+#include "optimized_v1/execution.h"
 
+#include <memory>
 #include <cctype>
 #include <string>
 #include <vector>
@@ -107,6 +109,7 @@ struct ggml_backend_cpu_context {
     void *              abort_callback_data;
 
     bool                use_ref;  // use reference implementation
+    ggml_cpu_optimized *    impl = nullptr; // Explicitly selected; default kernels are unchanged.
 };
 
 static const char * ggml_backend_cpu_get_name(ggml_backend_t backend) {
@@ -117,12 +120,14 @@ static const char * ggml_backend_cpu_get_name(ggml_backend_t backend) {
 
 static void ggml_backend_cpu_free(ggml_backend_t backend) {
     struct ggml_backend_cpu_context * cpu_ctx = (struct ggml_backend_cpu_context *)backend->context;
+    ggml_cpu_optimized_free(cpu_ctx->impl);
     delete[] cpu_ctx->work_data;
     delete cpu_ctx;
     delete backend;
 }
 
 struct ggml_backend_plan_cpu {
+    ggml_cpu_optimized_plan * impl = nullptr;
     struct ggml_cplan cplan;
     struct ggml_cgraph cgraph;
 };
@@ -130,6 +135,14 @@ struct ggml_backend_plan_cpu {
 static ggml_backend_graph_plan_t ggml_backend_cpu_graph_plan_create(ggml_backend_t backend, const struct ggml_cgraph * cgraph) {
     struct ggml_backend_cpu_context * cpu_ctx = (struct ggml_backend_cpu_context *)backend->context;
 
+    if (cpu_ctx->impl) {
+        std::unique_ptr<ggml_cpu_optimized_plan, decltype(&ggml_cpu_optimized_plan_free)> selected(
+            ggml_cpu_optimized_plan_create(cpu_ctx->impl, cgraph, cpu_ctx->n_threads, cpu_ctx->threadpool,
+                cpu_ctx->abort_callback, cpu_ctx->abort_callback_data, cpu_ctx->use_ref), ggml_cpu_optimized_plan_free);
+        auto * plan = new ggml_backend_plan_cpu;
+        plan->impl = selected.release();
+        return plan;
+    }
     struct ggml_backend_plan_cpu * cpu_plan = new ggml_backend_plan_cpu;
 
     cpu_plan->cplan = ggml_graph_plan(cgraph, cpu_ctx->n_threads, cpu_ctx->threadpool);
@@ -153,6 +166,11 @@ static ggml_backend_graph_plan_t ggml_backend_cpu_graph_plan_create(ggml_backend
 static void ggml_backend_cpu_graph_plan_free(ggml_backend_t backend, ggml_backend_graph_plan_t plan) {
     struct ggml_backend_plan_cpu * cpu_plan = (struct ggml_backend_plan_cpu *)plan;
 
+    if (cpu_plan->impl) {
+        ggml_cpu_optimized_plan_free(cpu_plan->impl);
+        delete cpu_plan;
+        return;
+    }
     delete[] cpu_plan->cplan.work_data;
     delete cpu_plan;
 
@@ -162,6 +180,7 @@ static void ggml_backend_cpu_graph_plan_free(ggml_backend_t backend, ggml_backen
 static enum ggml_status ggml_backend_cpu_graph_plan_compute(ggml_backend_t backend, ggml_backend_graph_plan_t plan) {
     struct ggml_backend_plan_cpu * cpu_plan = (struct ggml_backend_plan_cpu *)plan;
 
+    if (cpu_plan->impl) return ggml_cpu_optimized_plan_compute(cpu_plan->impl);
     return ggml_graph_compute(&cpu_plan->cgraph, &cpu_plan->cplan);
 
     GGML_UNUSED(backend);
@@ -169,6 +188,9 @@ static enum ggml_status ggml_backend_cpu_graph_plan_compute(ggml_backend_t backe
 
 static enum ggml_status ggml_backend_cpu_graph_compute(ggml_backend_t backend, struct ggml_cgraph * cgraph) {
     struct ggml_backend_cpu_context * cpu_ctx = (struct ggml_backend_cpu_context *)backend->context;
+
+    if (cpu_ctx->impl) return ggml_cpu_optimized_compute(cpu_ctx->impl, cgraph, cpu_ctx->n_threads,
+        cpu_ctx->threadpool, cpu_ctx->abort_callback, cpu_ctx->abort_callback_data, cpu_ctx->use_ref);
 
     struct ggml_cplan cplan = ggml_graph_plan(cgraph, cpu_ctx->n_threads, cpu_ctx->threadpool);
 
@@ -637,6 +659,9 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
     #ifdef GGML_USE_CPU_REPACK
         features.push_back({ "REPACK", "1" });
     #endif
+    #ifdef GGML_CPU_OPTIMIZED_LIBMVEC
+        features.push_back({ "OPTIMIZED_LIBMVEC", "1" });
+    #endif
 
         features.push_back({ nullptr, nullptr });
 
@@ -648,7 +673,39 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
     GGML_UNUSED(reg);
 }
 
+static const char * const * ggml_backend_cpu_get_impls(ggml_backend_dev_t) {
+    static const char * const defaults[] = {"default", nullptr};
+    static const char * const implementations[] = {"default", "optimized_v1", nullptr};
+    return ggml_cpu_optimized_available() ? implementations : defaults;
+}
+
+static ggml_backend_t ggml_backend_cpu_init_with_impl(ggml_backend_dev_t, const char * impl, const char * params) {
+    if (strcmp(impl, "optimized_v1") != 0 || !ggml_cpu_optimized_available()) {
+        GGML_LOG_ERROR("CPU: implementation '%s' is unavailable on this build/device\n", impl);
+        return nullptr;
+    }
+    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(ggml_backend_cpu_init(), ggml_backend_free);
+    if (!backend) return nullptr;
+    auto * selected = ggml_cpu_optimized_create(params);
+    if (!selected) return nullptr;
+    static_cast<ggml_backend_cpu_context *>(backend->context)->impl = selected;
+    GGML_LOG_INFO("CPU: implementation=optimized_v1\n");
+    return backend.release();
+}
+
+static const char * ggml_backend_cpu_get_impl(ggml_backend_t backend) {
+    return static_cast<ggml_backend_cpu_context *>(backend->context)->impl ? "optimized_v1" : "default";
+}
+
+static uint64_t ggml_backend_cpu_optimized_executions(ggml_backend_t backend, ggml_op op) {
+    return ggml_cpu_optimized_executions(static_cast<ggml_backend_cpu_context *>(backend->context)->impl, op);
+}
+
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    if (strcmp(name, "ggml_backend_dev_get_impls") == 0) return (void *)ggml_backend_cpu_get_impls;
+    if (strcmp(name, "ggml_backend_dev_init_with_impl") == 0) return (void *)ggml_backend_cpu_init_with_impl;
+    if (strcmp(name, "ggml_backend_get_impl") == 0) return (void *)ggml_backend_cpu_get_impl;
+    if (strcmp(name, "ggml_backend_optimized_executions") == 0) return (void *)ggml_backend_cpu_optimized_executions;
     if (strcmp(name, "ggml_backend_set_n_threads") == 0) {
         ggml_backend_set_n_threads_t fct = ggml_backend_cpu_set_n_threads;
         return (void *)fct;

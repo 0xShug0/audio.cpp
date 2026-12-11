@@ -40,6 +40,7 @@ struct BackendRegNames {
 };
 
 constexpr BackendRegNames k_backend_reg_names[] = {
+    {BackendType::Cpu,    "cpu",    {"CPU", nullptr, nullptr}},
     {BackendType::Cuda,   "cuda",   {"CUDA", "MUSA", nullptr}},
     {BackendType::Hip,    "hip",    {"ROCm", nullptr, nullptr}},
     {BackendType::Vulkan, "vulkan", {"Vulkan", nullptr, nullptr}},
