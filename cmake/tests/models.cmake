@@ -1651,3 +1651,8 @@ if(longcat_audiodit2 IN_LIST AUDIOCPP_LINKED_MODELS)
     target_sources(wav_vae_lifecycle_test PRIVATE app/cli/args.cpp)
     target_include_directories(wav_vae_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
+
+# Shared codepoint migration checks, using both models' installed resources.
+if (audio8_tts IN_LIST AUDIOCPP_LINKED_MODELS AND chatterbox IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(text_codepoint_models_test tests/text/codepoint_models.cpp)
+endif()
