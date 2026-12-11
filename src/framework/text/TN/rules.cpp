@@ -35,6 +35,7 @@ std::optional<Spelling> spelling(std::string_view text, size_t pos,
 constexpr std::array<std::pair<std::string_view, std::string_view>, 3> number_signs = {{{"+", "+"}, {"-", "-"}, {"−", "-"}}};
 // Numeric punctuation is recognized for whole-token boundaries even when the
 // selected language does not interpret that separator as a decimal or grouping.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 2> fraction_dividers = {{{"/", "/"}, {"⁄", "/"}}};
 constexpr std::array<std::pair<std::string_view, std::string_view>, 5> numeric_marks = {{{".", ""}, {",", ""}, {":", ""}, {"٫", ""}, {"٬", ""}}};
 
 size_t skip_space(std::string_view text, size_t pos) {
@@ -449,7 +450,7 @@ Rule number_agreement_rule(std::string name, int priority, NumericSyntax syntax,
             const auto number_end = context.offset + matched->length;
             const auto word_begin = skip_space(context.text, number_end);
             if (word_begin == number_end) return std::nullopt;
-            const auto next = recognize_word({context.text, word_begin, 0, context.selection, context.scope});
+            const auto next = recognize_word({context.text, word_begin, 0, context.selection});
             if (!next) return std::nullopt;
             auto & value = std::get<Number>(matched->value);
             value.inflection = inflections.at(std::get<Expansion>(next->value).text);
@@ -1037,11 +1038,12 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
                 if (pos == begin && (!whole.empty() || !standalone)) return std::nullopt;
                 const auto fraction = spelling(context.text, pos, *fractions);
                 if (!fraction || !word_boundary_after(context.text, fraction->end)) return std::nullopt;
+                const auto slash = fraction->value.find('/');
+                Fraction value{Number{fraction->value.substr(0, slash), ""}, Number{fraction->value.substr(slash + 1), ""}};
+                if (whole.empty()) return Match{fraction->end - context.offset, std::move(value)};
                 return Match{fraction->end - context.offset,
-                    Expansion{(whole.empty() ? std::string() : whole + " ") + fraction->value}};
+                    MixedFraction{number(std::move(whole), NumericSyntax{}), std::move(value)}};
             }};
-        // Preserve the whole/fraction boundary before NFKC can turn 1½ into 11⁄2.
-        vulgar.phase = RulePhase::Prepare;
         add(NumericClass::MixedFraction, std::move(vulgar));
         add(NumericClass::MixedFraction, {"fraction.mixed", 25,
             [shared](const Context & context) -> std::optional<Match> {
@@ -1056,8 +1058,10 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
                 if (pos == whole_end) return std::nullopt;
                 const auto numerator_begin = pos;
                 while (const auto d = decimal_digit(context.text, pos)) pos += d->width;
-                if (pos == numerator_begin || pos == context.text.size() || context.text[pos] != '/') return std::nullopt;
-                const auto numerator_end = pos++;
+                const auto divider = spelling(context.text, pos, fraction_dividers);
+                if (pos == numerator_begin || !divider) return std::nullopt;
+                const auto numerator_end = pos;
+                pos = divider->end;
                 const auto denominator_begin = pos;
                 while (const auto d = decimal_digit(context.text, pos)) pos += d->width;
                 if (pos == denominator_begin || !word_boundary_after(context.text, pos) ||
@@ -1096,11 +1100,12 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
     add(NumericClass::Fraction, {"fraction", 20, [shared](const Context & c) -> std::optional<Match> {
         if (!numeric_start(c)) return std::nullopt;
         const size_t slash = amount_end(c.text, c.offset, *shared);
-        if (slash == c.offset || slash == c.text.size() || c.text[slash] != '/') return std::nullopt;
-        const size_t end = amount_end(c.text, slash + 1, *shared);
-        if (end == slash + 1 || !numeric_end(c, end - c.offset)) return std::nullopt;
+        const auto divider = spelling(c.text, slash, fraction_dividers);
+        if (slash == c.offset || !divider) return std::nullopt;
+        const size_t end = amount_end(c.text, divider->end, *shared);
+        if (end == divider->end || !numeric_end(c, end - c.offset)) return std::nullopt;
         auto numerator = number(std::string(c.text.substr(c.offset, slash - c.offset)), *shared);
-        auto denominator = number(std::string(c.text.substr(slash + 1, end - slash - 1)), *shared);
+        auto denominator = number(std::string(c.text.substr(divider->end, end - divider->end)), *shared);
         if (!numerator.fraction.empty() || !denominator.fraction.empty() ||
             denominator.integer.find_first_not_of('0') == std::string::npos) return std::nullopt;
         return Match{end - c.offset, Fraction{std::move(numerator), std::move(denominator)}};

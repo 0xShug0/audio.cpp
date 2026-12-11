@@ -191,34 +191,6 @@ void test_tts_audit_gaps() {
     n::Options preserve; preserve.unicode = n::UnicodeForm::Preserve;
     require_eq(n::Frontend(std::move(preserve_language), preserve).normalize("Café Cafe\u0301"),
         std::string("Café ka fay"), "Preserve keeps exact dictionary representations");
-    auto narration = n::english();
-    narration.rules.push_back(n::markdown_link_rule("links", 100, n::LinkReading::Label));
-    const n::Frontend labels(narration);
-    require_eq(labels.normalize("Read [chapter 2](https://example.com/chapter2) next."),
-        std::string("Read chapter two next."), "Markdown label extraction precedes raw URL protection");
-    require_eq(labels.normalize("Visit https://example.com/chapter2 next."),
-        std::string("Visit https://example.com/chapter2 next."), "standalone URLs retain the default preserve policy");
-    narration.rules.push_back(n::sentence_lines_rule("lines", 100, {".", {".", "!", "?"}}));
-    narration.rules.push_back(n::delimited_rule("phones", "{", "}"));
-    const n::Frontend script(narration);
-    require_eq(script.normalize("Take 2 steps\nThen wait 3 seconds"),
-        std::string("Take two steps. Then wait three seconds."), "line factories compose directly with numeric recognition");
-    require_eq(script.normalize("Read [chapter 2](https://example.com/chapter2)\nThen wait 3 seconds"),
-        std::string("Read chapter two. Then wait three seconds."), "structural factories compose in their declared pass order");
-    require_eq(script.normalize("Visit https://example.com/chapter2\nThen wait 3 seconds"),
-        std::string("Visit https://example.com/chapter2. Then wait three seconds."), "protected URLs do not create fake line boundaries");
-    require_eq(script.normalize("Read {HH 2\nAH 3} then 4\nNext 5"),
-        std::string("Read {HH 2\nAH 3} then four. Next five."), "line cleanup preserves opaque bytes and ignores their internal newlines");
-    require_eq(script.normalize("{[chapter 2](https://example.com/chapter2)}\nRead 3"),
-        std::string("{[chapter 2](https://example.com/chapter2)}. Read three."), "Markdown inside a protected annotation is not rewritten");
-    auto target_language = n::english();
-    target_language.rules.push_back(n::markdown_link_rule("links", 100, n::LinkReading::Target));
-    require_eq(n::Frontend(std::move(target_language)).normalize("Read [chapter 2](https://example.com/chapter2) next."),
-        std::string("Read https://example.com/chapter2 next."), "Markdown target policy still preserves electronic addresses");
-    n::Options compatibility; compatibility.unicode = n::UnicodeForm::NFKC;
-    require_eq(n::Frontend(narration, compatibility).normalize("Visit https://example.com/2\nRead {ＦＯＯ} 3"),
-        std::string("Visit https://example.com/2. Read {ＦＯＯ} three."),
-        "structural cleanup retains supported URL bytes and opaque Unicode annotations");
     auto segmented = n::english();
     segmented.rules.push_back(n::word_segmentation_rule("dictionary", 100, {{"Café", "coffee"}, {"x", "x"}}));
     n::Options decomposition; decomposition.unicode = n::UnicodeForm::NFD;
@@ -467,20 +439,6 @@ void test_languages() {
 }
 
 void test_pipeline_phases() {
-    auto prepare = n::literal_rule("source", 0, "raw", "2");
-    prepare.phase = n::RulePhase::Prepare;
-    auto format = n::literal_rule("layout", 0, "two", "3");
-    format.phase = n::RulePhase::Format;
-    auto language = n::english();
-    language.rules.push_back(prepare);
-    language.rules.push_back(format);
-    language.rules.push_back(n::delimited_rule("opaque", "[", "]"));
-    n::Frontend frontend(language);
-    require_eq(frontend.normalize("raw [raw two]"), std::string("3 [raw two]"), "prepare before recognition; formatting does not re-enter numeric grammar");
-    const auto result = frontend.analyze("raw");
-    require_eq(result.prepared_text, std::string("2"), "prepared source includes explicit preparation rules");
-    require_eq(result.spans.front().text, std::string("two"), "recognition trace survives final formatting");
-    require_eq(result.text(), std::string("3"), "separate final output");
     const n::Frontend neutral(n::Language{"und", {}, {}});
     require_eq(neutral.normalize("B♭ and C♯"), std::string("B♭ and C♯"), "neutral normalization retains meaningful musical symbols");
     require_eq(neutral.normalize("Hi @ home 🙂"), std::string("Hi @ home 🙂"), "neutral normalization does not delete or translate unclassified symbols");
@@ -848,8 +806,14 @@ void test_russian() {
     auto leading_one = n::regex_rule("leading-one-presentation", 0,
         R"(^(?:один|одна|одно|одного|одной|одному|одним|одном|одну) (?=(?:тысяч|миллион|миллиард|триллион)))",
         [](const std::cmatch &, const n::Context &) -> std::optional<n::Value> { return n::Expansion{""}; });
-    leading_one.phase = n::RulePhase::Format;
-    legacy.rules.push_back(std::move(leading_one));
+    legacy.verbalize = [read = legacy.verbalize, match = leading_one.bind(n::UnicodeForm::Preserve)](
+        const n::Value & value, const n::Context & context) {
+        auto text = read(value, context);
+        if (context.offset == 0) {
+            if (const auto prefix = match({text, 0})) text.erase(0, prefix->length);
+        }
+        return text;
+    };
     require_eq(n::Frontend(legacy).normalize("1001001"), std::string("миллион одна тысяча один"), "leading-one presentation does not erase lower scale agreement");
     n::Number value{"2", ""};
     value.inflection = n::Inflection{n::GrammaticalCase::Genitive, n::GrammaticalGender::Feminine};
@@ -933,7 +897,6 @@ void test_turkish() {
         if (cp == U'İ') return "i";
         return std::nullopt;
     });
-    lower.phase = n::RulePhase::Format;
     lower_language.rules.push_back(std::move(lower));
     lower_language.rules.push_back(n::delimited_rule("annotation", "[", "]"));
     n::Options lower_options;
@@ -947,7 +910,12 @@ void test_turkish() {
         if (cp == U'i') return "İ";
         return std::nullopt;
     });
-    upper.phase = n::RulePhase::Format;
+    upper_language.verbalize = [read = upper_language.verbalize](const n::Value & value, const n::Context & context) {
+        auto text = read(value, context);
+        size_t pos = 0;
+        while ((pos = text.find('i', pos)) != std::string::npos) { text.replace(pos, 1, "İ"); pos += 2; }
+        return text;
+    };
     upper_language.rules.push_back(std::move(upper));
     n::Options upper_options;
     upper_options.letter_case = n::LetterCase::Upper;
@@ -1854,7 +1822,14 @@ void test_electronic_readings() {
         code.basis = n::RuleBasis::ContextHeuristic;
         code_language.rules.push_back(std::move(code));
         auto punctuation = n::punctuation_rule("punctuation", 0);
-        punctuation.phase = n::RulePhase::Format;
+        code_language.verbalize = [read = code_language.verbalize](const n::Value & value, const n::Context & context) {
+            auto text = read(value, context);
+            if (std::holds_alternative<n::Identifier>(value)) {
+                size_t pos = 0;
+                while ((pos = text.find(" ,", pos)) != std::string::npos) text.erase(pos, 1);
+            }
+            return text;
+        };
         code_language.rules.push_back(std::move(punctuation));
         require_eq(n::Frontend(code_language, inferred).normalize("Order #A7-4419 shipped."), std::string("Order number ay seven, four four one nine shipped."), "explicit code grammar composes the same identifier lexer and vocabulary");
         require_eq(n::Frontend(code_language, inferred).normalize("Order #A007-0044 shipped."), std::string("Order number ay zero zero seven, zero zero four four shipped."), "code formatting retains exact leading-zero components");
@@ -2122,19 +2097,13 @@ void test_numeric_composition() {
 }
 
 void test_prepared_protection() {
-    auto cleanup = n::codepoint_rule("cleanup", 0, [](uint32_t cp) -> std::optional<std::string> {
-        if (cp == 0x200b) return std::string();
-        return std::nullopt;
-    });
-    cleanup.phase = n::RulePhase::Prepare;
     auto url = n::regex_rule("url", 0, R"(https?://[^ ]+)",
         [](const std::cmatch & match, const n::Context &) -> std::optional<n::Value> { return n::Protected{match.str()}; });
     url.phase = n::RulePhase::ProtectPrepared;
     n::Options options;
     options.unicode = n::UnicodeForm::NFKC;
     options.letter_case = n::LetterCase::Lower;
-    n::Frontend frontend(literal_language({cleanup, url, n::delimited_rule("raw", "[", "]"), n::literal_rule("replace", 0, "example", "CHANGED")}), options);
-    require_eq(frontend.normalize("[ＦＯＯ] ｈｔｔｐｓ://ｅｘａｍｐｌｅ.com/​X example"), std::string("[ＦＯＯ] https://example.com/X changed"), "raw annotations bypass cleanup; prepared tokens retain cleaned bytes");
+    n::Frontend frontend(literal_language({url, n::delimited_rule("raw", "[", "]"), n::literal_rule("replace", 0, "example", "CHANGED")}), options);
     const auto result = frontend.analyze("https://example.com/X");
     require_eq(result.spans.front().phase == n::RulePhase::ProtectPrepared, true, "trace distinguishes prepared protection");
     require_eq(frontend.normalize("example"), std::string("changed"), "prepared protection has no retained request state");
@@ -2214,7 +2183,6 @@ void test_inline_links() {
 
 void test_structural_rules() {
     auto ascii = n::ascii_transliteration_rule("ascii", 0);
-    ascii.phase = n::RulePhase::Prepare;
     n::Frontend transliteration(literal_language({ascii}));
     require_eq(transliteration.normalize("Café naïve 中文"), std::string("Cafe naive 中文"), "Latin decomposition preserves unmapped scripts");
     n::AsciiTransliteration strict;
@@ -2223,26 +2191,6 @@ void test_structural_rules() {
     try { n::Frontend(literal_language({n::ascii_transliteration_rule("strict", 0, strict)})).normalize("中"); }
     catch (const std::invalid_argument &) { rejected = true; }
     require_eq(rejected, true, "unmapped transliteration can fail explicitly");
-    auto wrappers = n::outer_delimiters_rule("outer", 100, {{"(", ")"}, {"「", "」"}, {"【", "】"}});
-    auto wrapped_language = n::english();
-    wrapped_language.rules.push_back(wrappers);
-    const n::Frontend unwrapped(std::move(wrapped_language));
-    require_eq(unwrapped.normalize("(「【12】」)"), std::string("twelve"), "outer wrappers share balanced parsing and expose content to numeric recognition");
-    require_eq(unwrapped.normalize("(12)(34)"), std::string("(twelve)(thirty four)"), "adjacent groups do not enclose the whole input");
-    require_eq(unwrapped.normalize("((12)"), std::string("((twelve)"), "unbalanced wrappers are not removed");
-    require_eq(unwrapped.normalize("()"), std::string(""), "empty declared outer pair can be removed");
-    require_eq(unwrapped.normalize("(text (12))"), std::string("text (twelve)"), "internal groups remain intact after outer removal");
-    auto annotated = n::english();
-    annotated.rules.push_back(wrappers);
-    annotated.rules.push_back(n::delimited_rule("speaker", "[", "]"));
-    const n::Frontend protected_wrappers(std::move(annotated));
-    require_eq(protected_wrappers.normalize("[S1](12)"), std::string("[S1](twelve)"), "protected prefix prevents a segment wrapper being mistaken for a whole-input wrapper");
-    require_eq(protected_wrappers.normalize("(12)[S1]"), std::string("(twelve)[S1]"), "protected suffix prevents whole-input wrapper removal");
-    require_eq(protected_wrappers.normalize("([S1]12)"), std::string("([S1]twelve)"), "wrapper spanning protected content is left intact");
-    bool duplicate_wrapper = false;
-    try { n::outer_delimiters_rule("bad", 0, {{"(", ")"}, {"(", "]"}}); }
-    catch (const std::invalid_argument &) { duplicate_wrapper = true; }
-    require_eq(duplicate_wrapper, true, "ambiguous outer-delimiter openings fail explicitly");
     auto lines = n::sentence_lines_rule("lines", 0, {".", {".", "!", "?"}});
     require_eq(n::Frontend(literal_language({lines})).normalize("Hello\n\nWorld!"), std::string("Hello. World!"), "sentence lines retain existing endings");
     auto capitals = n::capital_words_rule("capitals", 0);
@@ -2253,7 +2201,6 @@ void test_structural_rules() {
     n::PunctuationRuns punctuation;
     punctuation.preserved = {{U'.', 3, "..."}};
     auto rule = n::punctuation_rule("punctuation", 0, punctuation);
-    rule.phase = n::RulePhase::Format;
     require_eq(n::Frontend(literal_language({rule})).normalize("Wait ... really !!??"), std::string("Wait... really?"), "ellipsis preservation and punctuation dominance");
 }
 

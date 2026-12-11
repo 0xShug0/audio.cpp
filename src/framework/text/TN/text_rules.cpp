@@ -90,8 +90,6 @@ Rule sentence_lines_rule(std::string name, int priority, TerminalPunctuation end
         if (context.offset != 0 && context.text[context.offset - 1] != '\n') return std::nullopt;
         size_t end = context.offset;
         while (end < context.text.size()) {
-            const size_t protected_size = context.protected_length ? (*context.protected_length)(end) : 0;
-            if (protected_size) { end += protected_size; continue; }
             if (context.text[end] == '\n') break;
             end += character(context.text, end).width;
         }
@@ -108,7 +106,7 @@ Rule sentence_lines_rule(std::string name, int priority, TerminalPunctuation end
             if (following) line += separator;
         }
         return Match{end - context.offset + (newline == std::string_view::npos ? 0 : 1), Expansion{std::move(line)}};
-    }, RulePhase::Structure, RuleBasis::ExplicitSyntax, 1};
+    }};
 }
 
 Rule outer_delimiters_rule(std::string name, int priority,
@@ -123,7 +121,7 @@ Rule outer_delimiters_rule(std::string name, int priority,
         wrappers.push_back({pair.first, pair.second, parser.bind(UnicodeForm::Preserve)});
     }
     return {std::move(name), priority, [wrappers = std::move(wrappers)](const Context & context) -> std::optional<Match> {
-        if (context.offset != 0 || context.scope != TextScope::Input) return std::nullopt;
+        if (context.offset != 0) return std::nullopt;
         auto remaining = context.text;
         bool removed = false;
         while (!remaining.empty()) {
@@ -140,7 +138,7 @@ Rule outer_delimiters_rule(std::string name, int priority,
         }
         if (!removed) return std::nullopt;
         return Match{context.text.size(), Expansion{std::string(remaining)}};
-    }, RulePhase::Prepare};
+    }};
 }
 
 Rule label_sequence_rule(std::string name, int priority, std::vector<LabelDelimiter> delimiters,
@@ -173,7 +171,6 @@ Rule label_sequence_rule(std::string name, int priority, std::vector<LabelDelimi
 
 Rule markdown_link_rule(std::string name, int priority, LinkReading reading) {
     return {std::move(name), priority, [reading](const Context & context) -> std::optional<Match> {
-        if (context.protected_length && (*context.protected_length)(context.offset)) return std::nullopt;
         const auto text = context.text;
         if (text[context.offset] != '[') return std::nullopt;
         if (context.offset > 0 && (text[context.offset - 1] == '!' || text[context.offset - 1] == '\\')) return std::nullopt;
@@ -209,7 +206,7 @@ Rule markdown_link_rule(std::string name, int priority, LinkReading reading) {
             output += target;
         }
         return Match{pos + 1 - context.offset, Expansion{std::move(output)}};
-    }, RulePhase::Structure};
+    }};
 }
 
 Rule uppercase_spelling_rule(std::string name, int priority, Lexicon alphabet, size_t minimum) {
