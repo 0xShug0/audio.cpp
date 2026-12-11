@@ -36,6 +36,8 @@ struct DitAttentionConfig {
     ScaledDotProductAttentionLowering lowering = ScaledDotProductAttentionLowering::Flash;
     bool differential = false;
     ggml_prec precision = GGML_PREC_F32;
+    // F32 binds separate query weights as F32 and preserves F32 projection inputs.
+    ggml_prec query_projection_precision = GGML_PREC_DEFAULT;
 };
 
 struct DitConfig {

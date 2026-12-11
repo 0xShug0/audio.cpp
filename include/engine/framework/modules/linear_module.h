@@ -15,6 +15,7 @@ struct LinearConfig {
     bool cuda_nvfp4_f16_activation_lowering = false;
     bool vulkan_f32_activation_lowering = false;
     bool cuda_f16_output = false;
+    bool metal_f32_activation_lowering = false;
 };
 
 struct LinearWeights {

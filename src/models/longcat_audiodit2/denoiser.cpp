@@ -48,6 +48,8 @@ modules::DitRuntimeConfig configuration(const Assets &a, core::BackendType backe
                                     ? modules::ScaledDotProductAttentionLowering::Explicit
                                     : modules::ScaledDotProductAttentionLowering::Flash;
     c.cross_attention = c.self_attention;
+    if (backend == core::BackendType::Metal)
+        c.cross_attention.query_projection_precision = GGML_PREC_F32;
     c.cross_rotary = c.self_attention.rotary;
     c.projection_precision = GGML_PREC_DEFAULT;
     return r;
