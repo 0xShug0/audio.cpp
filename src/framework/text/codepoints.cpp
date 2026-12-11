@@ -67,6 +67,24 @@ std::vector<std::string> split_codepoints(std::string_view input, const std::vec
     return pieces;
 }
 
+size_t count_codepoints(std::string_view input) {
+    size_t count = 0;
+    for (size_t offset = 0; offset < input.size(); ++count) offset += read(input, offset).width;
+    return count;
+}
+
+std::string slice_codepoints(const std::vector<std::string> & pieces, size_t first, size_t count) {
+    if (first > pieces.size() || count > pieces.size() - first) {
+        throw std::out_of_range("codepoint slice is outside text bounds");
+    }
+    size_t bytes = 0;
+    for (size_t i = first; i < first + count; ++i) bytes += pieces[i].size();
+    std::string result;
+    result.reserve(bytes);
+    for (size_t i = first; i < first + count; ++i) result += pieces[i];
+    return result;
+}
+
 std::string process_codepoints(std::string_view input, const CodepointSpacingOptions & options) {
     std::string result;
     result.reserve(input.size());

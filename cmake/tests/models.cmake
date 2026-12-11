@@ -173,6 +173,11 @@ if (chatterbox IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(chatterbox_cjk_tokens PRIVATE engine_runtime)
 endif()
 
+# confucius4_tts
+if (confucius4_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(confucius4_tokenizer_codepoints_test tests/confucius4_tts/tokenizer_codepoints.cpp)
+endif()
+
 # confucius4_r2t2
 if (confucius4_r2t2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(test_confucius4_r2t2_graph_reuse tests/confucius4_r2t2/test_graph_reuse.cpp)

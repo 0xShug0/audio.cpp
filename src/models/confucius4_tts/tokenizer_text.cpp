@@ -4,7 +4,7 @@
 #include "engine/framework/text/chinese_normalization.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/text/text_normalization.h"
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <iterator>
@@ -115,50 +115,6 @@ constexpr LanguageToken kLanguageTokens[] = {
     {"eo", "请用世界语朗读接下来的文字"},
 };
 
-struct CodepointSpan {
-    size_t start = 0;
-    size_t end = 0;
-    std::string_view text;
-};
-
-std::vector<CodepointSpan> split_codepoints(std::string_view text, std::string_view label) {
-    std::vector<CodepointSpan> spans;
-    spans.reserve(engine::text::utf8_codepoint_count(text, label));
-    for (size_t pos = 0; pos < text.size();) {
-        const auto ch = static_cast<unsigned char>(text[pos]);
-        size_t width = 0;
-        if (ch <= 0x7FU) {
-            width = 1;
-        } else if ((ch & 0xE0U) == 0xC0U) {
-            width = 2;
-        } else if ((ch & 0xF0U) == 0xE0U) {
-            width = 3;
-        } else if ((ch & 0xF8U) == 0xF0U) {
-            width = 4;
-        } else {
-            throw std::runtime_error(std::string(label) + " contains invalid UTF-8");
-        }
-        if (pos + width > text.size()) {
-            throw std::runtime_error(std::string(label) + " contains truncated UTF-8");
-        }
-        for (size_t i = 1; i < width; ++i) {
-            if (!engine::text::is_utf8_continuation(static_cast<unsigned char>(text[pos + i]))) {
-                throw std::runtime_error(std::string(label) + " contains invalid UTF-8 continuation byte");
-            }
-        }
-        spans.push_back({pos, pos + width, text.substr(pos, width)});
-        pos += width;
-    }
-    return spans;
-}
-
-std::string substring_codepoints(const std::string & text, const std::vector<CodepointSpan> & spans, size_t start, size_t end) {
-    if (start >= end) {
-        return {};
-    }
-    return text.substr(spans[start].start, spans[end - 1].end - spans[start].start);
-}
-
 bool is_segment_punctuation(std::string_view ch, const std::string & language) {
     if (language == "zh") {
         return ch == "。" || ch == "？" || ch == "！" || ch == "；" || ch == "：" ||
@@ -175,29 +131,18 @@ bool is_remove_tail_punctuation(std::string_view ch) noexcept {
     return ch == "。" || ch == "；" || ch == "：" || ch == "." || ch == ";";
 }
 
-bool is_only_segment_punctuation(const std::string & text) {
-    const auto spans = split_codepoints(text, "Confucius4-TTS segment");
-    if (spans.empty()) {
-        return false;
-    }
-    for (const auto & span : spans) {
-        if (span.text == " " || span.text == "\t" || span.text == "\n" || span.text == "\r") {
-            continue;
-        }
-        if (!is_segment_punctuation(span.text, "zh") &&
-            span.text != "," && span.text != "，" && span.text != "、" &&
-            span.text != "\"" && span.text != "”" && span.text != "'" && span.text != "‘" &&
-            span.text != "(" && span.text != ")" && span.text != "（" && span.text != "）" &&
-            span.text != "[" && span.text != "]" && span.text != "【" && span.text != "】") {
-            return false;
-        }
-    }
-    return true;
-}
+const std::vector<engine::text::CodepointRange> kSegmentPunctuationOnly{
+    {U' ', U' '}, {U'\t', U'\n'}, {U'\r', U'\r'},
+    {U'。', U'。'}, {U'？', U'？'}, {U'！', U'！'}, {U'；', U'；'}, {U'：', U'：'},
+    {U'.', U'.'}, {U'?', U'?'}, {U'!', U'!'}, {U';', U';'},
+    {U',', U','}, {U'，', U'，'}, {U'、', U'、'},
+    {U'"', U'"'}, {U'”', U'”'}, {U'\'', U'\''}, {U'‘', U'‘'},
+    {U'(', U'('}, {U')', U')'}, {U'（', U'（'}, {U'）', U'）'},
+    {U'[', U'['}, {U']', U']'}, {U'【', U'【'}, {U'】', U'】'}};
 
 int64_t official_segment_length(const ConfuciusTextTokenizer & tokenizer, const std::string & text, const std::string & language) {
     if (language == "zh") {
-        return static_cast<int64_t>(engine::text::utf8_codepoint_count(text, "Confucius4-TTS Chinese segment"));
+        return static_cast<int64_t>(engine::text::count_codepoints(text));
     }
     return static_cast<int64_t>(tokenizer.encode_without_special_tokens(text).size());
 }
@@ -213,37 +158,37 @@ std::vector<std::string> official_segments(
         throw std::runtime_error("Confucius4-TTS max text tokens per segment must be positive");
     }
 
-    auto spans = split_codepoints(text, "Confucius4-TTS normalized text");
-    if (!spans.empty() && !is_segment_punctuation(spans.back().text, language)) {
+    auto spans = engine::text::split_codepoints(text);
+    if (!spans.empty() && !is_segment_punctuation(spans.back(), language)) {
         text += language == "zh" ? "。" : ".";
-        spans = split_codepoints(text, "Confucius4-TTS punctuated text");
+        spans = engine::text::split_codepoints(text);
     }
 
     std::vector<std::string> segments;
     size_t start = 0;
     for (size_t i = 0; i < spans.size(); ++i) {
-        if (!is_segment_punctuation(spans[i].text, language)) {
+        if (!is_segment_punctuation(spans[i], language)) {
             continue;
         }
         if (i <= start) {
             continue;
         }
         size_t end = i + 1;
-        if (end < spans.size() && is_quote_after_segment(spans[end].text)) {
+        if (end < spans.size() && is_quote_after_segment(spans[end])) {
             ++end;
         }
-        segments.push_back(substring_codepoints(text, spans, start, end));
+        segments.push_back(engine::text::slice_codepoints(spans, start, end - start));
         start = end;
     }
 
     if (segments.size() == 1 && official_segment_length(tokenizer, segments.front(), language) > max_tokens) {
         const std::string long_text = segments.front();
-        const auto long_spans = split_codepoints(long_text, "Confucius4-TTS long segment");
+        const auto long_spans = engine::text::split_codepoints(long_text);
         const size_t tail = long_spans.empty() ? 0 : long_spans.size() - 1;
         segments.clear();
         const size_t chunk = static_cast<size_t>(max_tokens);
         for (size_t offset = 0; offset < tail; offset += chunk) {
-            segments.push_back(substring_codepoints(long_text, long_spans, offset, std::min(offset + chunk, tail)));
+            segments.push_back(engine::text::slice_codepoints(long_spans, offset, std::min(chunk, tail - offset)));
         }
     }
 
@@ -267,15 +212,17 @@ std::vector<std::string> official_segments(
 
     if (language == "zh") {
         for (std::string & segment : final_segments) {
-            const auto segment_spans = split_codepoints(segment, "Confucius4-TTS Chinese final segment");
-            if (!segment_spans.empty() && is_remove_tail_punctuation(segment_spans.back().text)) {
-                segment = substring_codepoints(segment, segment_spans, 0, segment_spans.size() - 1);
+            const auto segment_spans = engine::text::split_codepoints(segment);
+            if (!segment_spans.empty() && is_remove_tail_punctuation(segment_spans.back())) {
+                segment = engine::text::slice_codepoints(segment_spans, 0, segment_spans.size() - 1);
             }
         }
     }
 
     final_segments.erase(
-        std::remove_if(final_segments.begin(), final_segments.end(), is_only_segment_punctuation),
+        std::remove_if(final_segments.begin(), final_segments.end(), [](const std::string & segment) {
+            return !engine::text::split_codepoints(segment, kSegmentPunctuationOnly).empty();
+        }),
         final_segments.end());
     return final_segments;
 }

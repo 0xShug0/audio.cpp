@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -48,6 +49,11 @@ bool process_codepoints(std::string_view input, const CodepointMatchOptions & op
 // Validate the entire input even when it does not match the requested ranges.
 std::vector<std::string> split_codepoints(
     std::string_view input, const std::vector<CodepointRange> & ranges = {});
+// Count validated Unicode scalars without allocating character strings.
+size_t count_codepoints(std::string_view input);
+// Return a character-indexed slice of already split text; no UTF-8 redecoding.
+// Throws std::out_of_range when the requested span is outside the pieces.
+std::string slice_codepoints(const std::vector<std::string> & pieces, size_t first, size_t count);
 std::string process_codepoints(std::string_view input, const CodepointSpacingOptions & options);
 std::vector<std::string> process_codepoints(std::string_view input, const CodepointSplitOptions & options);
 
