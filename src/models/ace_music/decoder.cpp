@@ -42,12 +42,16 @@ public:
     TensorValue input;
     std::array<TensorValue, 2> spectrum;
     int64_t graph_frames = 0;
+    int64_t tile_frames;
     audio::STFTConfig stft;
     std::vector<float> window;
 
-    Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, DecoderImpl selected)
+    Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, DecoderImpl selected, int64_t requested_frames)
         : execution(e), assets(std::move(a)), implementation(selected),
           store(e.backend(), e.backend_type(), "ace_music.decoder.weights", 2 * 1024 * 1024) {
+        tile_frames = requested_frames ? requested_frames : assets->decoder_chunk_frames;
+        if (tile_frames <= assets->decoder_chunk_overlap || tile_frames > assets->decoder_chunk_frames)
+            throw std::invalid_argument("ACE Music decoder_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
         if (implementation == DecoderImpl::Cudnn) {
             if (e.backend_type() != core::BackendType::Cuda)
                 throw std::invalid_argument("ACE Music decoder=cudnn requires the CUDA backend");
@@ -262,11 +266,11 @@ public:
             throw std::invalid_argument("ACE Music decoder start_sample is outside the latent window");
         if (start_sample == total * spl)
             return;
-        const auto last = std::max<int64_t>(0, total - assets->decoder_chunk_frames);
-        const auto stride = assets->decoder_chunk_frames - assets->decoder_chunk_overlap;
+        const auto last = std::max<int64_t>(0, total - tile_frames);
+        const auto stride = tile_frames - assets->decoder_chunk_overlap;
         int64_t position = start_sample;
         for (int64_t start = 0;; start = std::min(last, start + stride)) {
-            const auto end = std::min(total, start + assets->decoder_chunk_frames);
+            const auto end = std::min(total, start + tile_frames);
             const auto stable_end = start == last ? end : end - assets->decoder_chunk_overlap / 2;
             if (stable_end * spl > position) {
                 const auto pcm = decode_chunk(latent.data() + start * assets->latent_channels, end - start);
@@ -280,8 +284,9 @@ public:
     }
 };
 
-Decoder::Decoder(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets, DecoderImpl implementation)
-    : impl_(std::make_unique<Impl>(execution, std::move(assets), implementation)) {}
+Decoder::Decoder(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets, DecoderImpl implementation,
+                 int64_t tile_frames)
+    : impl_(std::make_unique<Impl>(execution, std::move(assets), implementation, tile_frames)) {}
 Decoder::~Decoder() = default;
 void Decoder::decode(const std::vector<float> & latent, int64_t start_sample,
                      const std::function<void(const std::vector<float> &)> & emit) {

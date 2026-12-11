@@ -31,6 +31,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
     runtime::TaskSpec task_;
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
+    std::unique_ptr<core::ExecutionContext> encoder_execution_;
     std::unique_ptr<LanguageModel> lm_;
     std::unique_ptr<TextEncoders> encoders_;
     std::unique_ptr<Denoiser> dit_;
@@ -124,12 +125,27 @@ public:
 #endif
             const auto plan = runtime::parse_exec_plan(options().options, "exec_plan",
                 {{"decoder", decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
-                                               {"cudnn", {core::BackendType::Cuda}, {}, {}, {}}}}});
+                                               {"cudnn", {core::BackendType::Cuda}, {}, {}, {}}}},
+                 {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
+            const auto mem_saver = runtime::parse_bool_option(
+                runtime::find_option(options().options, {"mem_saver"}).value_or("false"), "mem_saver");
+            auto tile_frames = runtime::parse_int_option(options().options, {"decoder_tile_frames"})
+                .value_or(assets_->decoder_chunk_frames);
+            if (tile_frames <= assets_->decoder_chunk_overlap || tile_frames > assets_->decoder_chunk_frames)
+                throw runtime::InvalidRequestError("ACE Music decoder_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
+            std::unique_ptr<core::ExecutionContext> encoder_execution;
+            const auto encoder_backend = mem_saver ? core::BackendType::Cpu :
+                plan.at("text_encoder").backend.value_or(execution.backend_type());
+            if (encoder_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
+                encoder_execution = std::make_unique<core::ExecutionContext>(
+                    core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});
+            if (mem_saver)
+                tile_frames = std::min<int64_t>(tile_frames, 64);
             auto lm = std::make_unique<LanguageModel>(execution, assets_, storage);
-            auto encoders = std::make_unique<TextEncoders>(execution, assets_, storage);
+            auto encoders = std::make_unique<TextEncoders>(encoder_execution ? *encoder_execution : execution, assets_, storage);
             auto dit = std::make_unique<Denoiser>(execution, assets_, storage);
             auto decoder = std::make_unique<Decoder>(execution, assets_,
-                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml);
+                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames);
             silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
             sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),
                 execution.config().device, "ace_music.rng", "ACE Music",
@@ -142,6 +158,7 @@ public:
             eos_ = text_limit_ = token("<|endoftext|>");
             im_end_ = token("<|im_end|>");
             lm_ = std::move(lm);
+            encoder_execution_ = std::move(encoder_execution);
             encoders_ = std::move(encoders);
             dit_ = std::move(dit);
             decoder_ = std::move(decoder);

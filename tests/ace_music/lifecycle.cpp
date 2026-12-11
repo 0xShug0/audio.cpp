@@ -17,15 +17,27 @@ int main(int argc, char ** argv) {
         const auto log = minitts::cli::find_arg(argc, argv, "--log-file").value();
         const auto backend = minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda");
         const auto decoder = minitts::cli::find_arg(argc, argv, "--decoder-impl");
+        const bool mem_saver = minitts::cli::has_arg(argc, argv, "--mem-saver");
+        const auto tile_frames = minitts::cli::find_arg(argc, argv, "--decoder-tile-frames");
+        const auto encoder_backend = minitts::cli::find_arg(argc, argv, "--text-encoder-backend");
         if (!minitts::cli::has_arg(argc, argv, "--log"))
             throw std::invalid_argument("--log required");
         minitts::cli::require_known_args(argc, argv);
         debug::configure_logging({true, log});
         rt::SessionOptions options;
         options.backend = {minitts::cli::parse_backend(backend), 0, 8};
+        if (mem_saver)
+            options.options["mem_saver"] = "true";
+        if (tile_frames)
+            options.options["decoder_tile_frames"] = *tile_frames;
+        json::Value::Object plan;
+        if (encoder_backend)
+            plan["text_encoder"] = json::Value::make_object({
+                {"backend", json::Value::make_string(*encoder_backend)}});
         if (decoder)
-            options.options["exec_plan"] = json::stringify(json::Value::make_object({
-                {"decoder", json::Value::make_object({{"impl", json::Value::make_string(*decoder)}})}}));
+            plan["decoder"] = json::Value::make_object({{"impl", json::Value::make_string(*decoder)}});
+        if (decoder || encoder_backend)
+            options.options["exec_plan"] = json::stringify(json::Value::make_object(std::move(plan)));
         auto registry = rt::make_default_registry();
         rt::ModelLoadRequest load;
         load.model_path = path;
@@ -95,6 +107,8 @@ int main(int argc, char ** argv) {
                 throw std::runtime_error(id + ": silent output");
             if (item.find("frames") && samples.size() != static_cast<size_t>(item.require("frames").as_i64()) * 3840)
                 throw std::runtime_error(id + ": incorrect duration");
+            if (item.find("max_frames") && samples.size() > static_cast<size_t>(item.require("max_frames").as_i64()) * 3840)
+                throw std::runtime_error(id + ": output exceeds the requested duration");
             const auto wall = debug::elapsed_ms(started);
             if (mode == rt::RunMode::Streaming && (samples != streamed || final_events != 1 || events < 2 ||
                 (samples.size() > 768 * 3840 && first_ms >= .95 * wall)))

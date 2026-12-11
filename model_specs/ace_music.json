@@ -86,6 +86,22 @@
     ],
     "session": [
       {
+        "name": "mem_saver",
+        "type": "bool",
+        "description": "Shortcut for CPU text encoding and waveform decoder tiles capped at 64 latent frames. Independent controls are exec_plan.text_encoder.backend and decoder_tile_frames.",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "decoder_tile_frames",
+        "type": "int",
+        "description": "Waveform decoder tile length in latent frames, including its 32-frame context overlap. Smaller tiles reduce activation memory. mem_saver caps this value at 64.",
+        "min": 33,
+        "max": 128,
+        "default": 128,
+        "required": false
+      },
+      {
         "name": "weight_type",
         "type": "enum",
         "description": "Weight storage; native retains package precision.",
@@ -96,7 +112,7 @@
       {
         "name": "exec_plan",
         "type": "string",
-        "description": "JSON execution plan. decoder.impl is ggml or cudnn. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
+        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. decoder.impl is ggml or cudnn. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
         "default": "{}",
         "required": false
       }

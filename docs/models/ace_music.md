@@ -52,7 +52,20 @@ such as `[Verse]` and `[Chorus]` may be included.
 | Option | Values | Default | Meaning |
 |---|---|---|---|
 | `weight_type` | framework weight storage types | `native` | Preserve package precision unless explicitly overridden. |
-| `exec_plan` | JSON | `{}` | Decoder implementation: `ggml` or `cudnn`. |
+| `mem_saver` | bool | `false` | Shortcut for CPU text encoding and decoder tiles capped at 64 latent frames. |
+| `decoder_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `mem_saver`. |
+| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `decoder.impl` is `ggml` or `cudnn`. |
+
+For lower Q8 VRAM usage, add `--session-option mem_saver=true`. Equivalent
+independent controls with the standard GGML decoder are:
+
+```bash
+--session-option 'exec_plan={"text_encoder":{"backend":"cpu"},"decoder":{"impl":"ggml"}}' --session-option decoder_tile_frames=64
+```
+
+These controls are independent. `--session-option mem_saver=true` is a shortcut
+that selects CPU text encoding and caps decoder tiles at 64 frames. No cuDNN is
+required.
 
 CUDA selects the cuDNN decoder when built with
 `GGML_CUDA_CUDNN_CONV2D=ON`. Other builds use GGML. Explicit cuDNN selection
