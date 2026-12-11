@@ -503,6 +503,7 @@ PocketTTSSession::PocketTTSSession(
           *manifest_,
           execution_context().backend(),
           execution_context().backend_type(),
+          execution_context().config().threads,
           graph_capacity_.matmul_weight_storage_type,
           graph_capacity_.conv_weight_storage_type,
           graph_capacity_.flow_weight_context_bytes,
@@ -551,9 +552,17 @@ PocketTTSSession::~PocketTTSSession() {
 PocketTTSSession::AcousticCapacitySelection PocketTTSSession::select_acoustic_capacities(
     int64_t prompt_steps,
     int max_steps) const {
-    const int64_t prompt_capacity = prompt_capacity_controller_.select_capacity_for_run(
-        make_prompt_capacity_adapter(),
-        prompt_steps);
+    bool use_small_prompt_buckets = false;
+#if defined(__ANDROID__) && defined(__aarch64__)
+    use_small_prompt_buckets = task_.mode == runtime::RunMode::Offline && execution_context().uses_host_graph_plan() &&
+        options().backend.threads == 1 && graph_capacity_.prompt_capacity == 0 &&
+        graph_capacity_.prompt_mode == runtime::GraphCapacityMode::Tiered;
+#endif
+    // On a single core a tightly sized graph avoids running the transformer
+    // over padding left by a much longer sentence. Keep a full I8MM row pair.
+    const int64_t prompt_capacity = use_small_prompt_buckets
+        ? round_up_to_multiple(prompt_steps, 2)
+        : prompt_capacity_controller_.select_capacity_for_run(make_prompt_capacity_adapter(), prompt_steps);
     const int64_t generation_capacity = generation_capacity_controller_.select_capacity_for_run(
         make_generation_capacity_adapter(),
         max_steps);
