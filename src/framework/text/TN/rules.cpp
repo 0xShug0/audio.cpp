@@ -1097,27 +1097,27 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
         });
         const bool standalone = std::find(classes.begin(), classes.end(), NumericClass::Fraction) != classes.end();
         Rule vulgar{"fraction.vulgar", 40,
-            [fractions, standalone](const Context & context) -> std::optional<Match> {
-                // Check the boundary before scanning a number. Attempting an
-                // optional whole-number regex at every digit is quadratic on
-                // long tokens, even when no fraction symbol follows them.
+            [fractions, standalone, shared](const Context & context) -> std::optional<Match> {
+                // Scan only at token boundaries, never at every digit of a
+                // long number. Reuse the language's sign/grouping grammar.
                 if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
-                size_t pos = context.offset;
-                std::string whole;
-                if (const auto sign = spelling(context.text, pos, number_signs)) { whole += sign->value; pos = sign->end; }
-                const auto begin = pos;
-                while (const auto d = decimal_digit(context.text, pos)) {
-                    whole += d->value;
-                    pos += d->width;
-                }
-                if (pos == begin && (!whole.empty() || !standalone)) return std::nullopt;
+                const auto sign = spelling(context.text, context.offset, number_signs);
+                const size_t whole_end = amount_end(context.text, context.offset, *shared);
+                const bool has_whole = whole_end != context.offset;
+                if (!has_whole && !standalone) return std::nullopt;
+                const size_t pos = has_whole ? skip_space(context.text, whole_end)
+                                            : sign ? sign->end : context.offset;
                 const auto fraction = spelling(context.text, pos, *fractions);
                 if (!fraction || !word_boundary_after(context.text, fraction->end)) return std::nullopt;
                 const auto slash = fraction->value.find('/');
                 Fraction value{Number{fraction->value.substr(0, slash), ""}, Number{fraction->value.substr(slash + 1), ""}};
-                if (whole.empty()) return Match{fraction->end - context.offset, std::move(value)};
-                return Match{fraction->end - context.offset,
-                    MixedFraction{number(std::move(whole), NumericSyntax{}), std::move(value)}};
+                if (!has_whole) {
+                    value.numerator.negative = sign && sign->value == "-";
+                    return Match{fraction->end - context.offset, std::move(value)};
+                }
+                auto whole = number(std::string(context.text.substr(context.offset, whole_end - context.offset)), *shared);
+                if (!whole.fraction.empty()) return std::nullopt;
+                return Match{fraction->end - context.offset, MixedFraction{std::move(whole), std::move(value)}};
             }};
         add(NumericClass::MixedFraction, std::move(vulgar));
         add(NumericClass::MixedFraction, {"fraction.mixed", 25,
@@ -1125,10 +1125,16 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
                 if (!word_boundary_before(context.text, context.offset)) return std::nullopt;
                 size_t pos = context.offset;
                 if (const auto sign = spelling(context.text, pos, number_signs)) pos = sign->end;
-                const auto whole_begin = pos;
+                const auto begin = pos;
                 while (const auto d = decimal_digit(context.text, pos)) pos += d->width;
-                if (pos == whole_begin) return std::nullopt;
-                const auto whole_end = pos;
+                if (pos == begin) return std::nullopt;
+                // Whitespace separates whole and numerator, even in languages
+                // that also allow whitespace as a thousands separator.
+                if (grouping_width(context.text, pos, *shared) && skip_space(context.text, pos) == pos) {
+                    pos = amount_end(context.text, context.offset, *shared);
+                    if (pos == context.offset) return std::nullopt;
+                }
+                const size_t whole_end = pos;
                 pos = skip_space(context.text, pos);
                 if (pos == whole_end) return std::nullopt;
                 const auto numerator_begin = pos;
@@ -1151,8 +1157,9 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
                 // Compare exact nonzero magnitudes without a machine-integer
                 // conversion. Recognition does not impose a renderer's range.
                 if (n.size() > d.size() || (n.size() == d.size() && n >= d)) return std::nullopt;
-                return Match{pos - context.offset, MixedFraction{
-                    number(std::string(context.text.substr(context.offset, whole_end - context.offset)), *shared),
+                auto whole = number(std::string(context.text.substr(context.offset, whole_end - context.offset)), *shared);
+                if (!whole.fraction.empty()) return std::nullopt;
+                return Match{pos - context.offset, MixedFraction{std::move(whole),
                     {std::move(numerator), std::move(denominator)}}};
             }});
     }

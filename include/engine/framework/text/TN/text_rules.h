@@ -17,23 +17,9 @@ Rule ascii_transliteration_rule(std::string name, int priority, AsciiTranslitera
 // pictographs are included; this does not infer spoken meaning or validate RGI.
 // Replacement defaults to a word boundary rather than joining adjacent words.
 Rule pictograph_rule(std::string name, int priority, std::string replacement = " ");
-enum class LineTermination { EveryLine, BetweenLines };
-// Structural pass 1, after link cleanup and before Unicode/numeric reading.
-Rule sentence_lines_rule(std::string name, int priority, TerminalPunctuation ending,
-    LineTermination termination = LineTermination::EveryLine, std::string separator = " ");
 struct LabelDelimiter { std::string opening; std::string closing; std::string ending; };
 Rule label_sequence_rule(std::string name, int priority, std::vector<LabelDelimiter> delimiters,
     std::vector<std::string> preceding_endings);
-
-// Remove declared balanced wrappers only when each encloses the entire input.
-// All removable outer layers are handled in one pass; internal groups stay intact.
-Rule outer_delimiters_rule(std::string name, int priority,
-    std::vector<std::pair<std::string, std::string>> delimiters);
-
-enum class LinkReading { Label, LabelAndTarget, Target };
-// Balanced inline-link syntax. Unclosed labels/targets are not rewritten.
-// Structural pass 0; raw opaque annotations are preserved.
-Rule markdown_link_rule(std::string name, int priority, LinkReading reading = LinkReading::LabelAndTarget);
 
 // Spelling an all-uppercase token is a pronunciation heuristic. The alphabet
 // is caller-supplied Unicode letter data, not an implicit English mapping.

@@ -416,6 +416,11 @@ can retain the individual operand signs. CJK places a negative sign before
 the complete denominator-first fraction phrase; typed zero denominators fail
 explicitly. No floating-point conversion or model-specific replacement is used.
 
+Vulgar fractions accept signs and optional spacing after an integer whole
+part: `-½` → `minus one half`, `2½` and `2 ½` → `two and a half`.
+Valid grouped whole parts use the language's numeric grammar, so English
+`1,000½` and `1,000 1/2` read as `one thousand and a half`.
+
 Clock and hour-only recognition share an iterative field scanner. Hour, minute
 and second widths and bounds are checked before constructing `Time`; the fields
 accept Unicode decimal digits. Optional meridiem whitespace is scanned without
@@ -598,22 +603,14 @@ its normal number reader (`10-15` → `ten to fifteen`). Other packs must supply
 their own range realization before selecting the class. Shared-unit ranges are
 described below; inferred year-style endpoints remain outside this grammar.
 
-Structural transformations use the same `Rule` contract as language grammar.
+Explicit text transformations use the same `Rule` contract as language grammar.
 Install them explicitly by priority. Their output is final and is not fed back
 through other rules. ASCII transliteration preserves characters
 without a mapping by default; removal or rejection must be selected explicitly.
 It is not a general pronunciation system for non-Latin scripts.
 
-Inline links use explicit `LinkReading` selection: label, target, or label plus
-target. Labels and destinations may contain balanced brackets/parentheses.
-Unclosed forms, image syntax and optional-title syntax are outside this rule's
-grammar and are left unreplaced. This rule does not claim to implement a complete
-Markdown parser. Install it before other lexical rewriting when its contents
-must be processed by subsequent stages.
-
-Sentence-line processing explicitly selects `EveryLine` or `BetweenLines`
-termination and its inter-line separator. Label-sequence interpretation is a
-contextual heuristic; a caller supplies delimiter pairs, their output endings
+Label-sequence interpretation is a contextual heuristic; a caller supplies
+delimiter pairs, their output endings
 and the permitted preceding sentence endings. Consecutive labels are recognized
 as one sequence without repeatedly rescanning generated output.
 
@@ -1612,23 +1609,16 @@ the declared assigned-character criterion. Native sequence controls additionally
 exercise ZWJ families, skin-tone sequences, flags, word boundaries and preserved
 Indic joiners. The frontend unit suite passes.
 
-### Explicit outer-wrapper cleanup
-
-`outer_delimiters_rule(name, priority, pairs)` matches declared balanced pairs
-around the complete ordinary input. It returns the enclosed text directly;
-that text is not normalized again. It is absent from built-in language defaults.
+### Model preprocessing
 
 The original Chinese helper tests remain separate. Their inference policy is
 not a recommendation to reinterpret arbitrary model names as pronunciation
 annotations. Callers needing guaranteed literal
 identifiers can keep the default selection or protect their identifier syntax.
 
-### TTS cleanup composition
-
-`markdown_link_rule` and `sentence_lines_rule` are explicitly selected lexical
-transformations. Their results are final, like any other expansion. They do not
-start a second normalization pass. Applications needing document cleanup before
-TN should perform that cleanup explicitly before calling the frontend.
+Applications needing Markdown extraction, sentence-line punctuation or
+outer-wrapper cleanup should do that before calling TN. These document-oriented
+helpers are not part of the TN rule API.
 
 Lexicon and literal keys, including segmentation dictionaries, are compiled under
 the frontend's Unicode policy during construction. NFC/NFD/NFKC/NFKD inputs and

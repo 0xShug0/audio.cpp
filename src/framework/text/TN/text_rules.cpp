@@ -84,63 +84,6 @@ Rule pictograph_rule(std::string name, int priority, std::string replacement) {
     }};
 }
 
-Rule sentence_lines_rule(std::string name, int priority, TerminalPunctuation ending, LineTermination termination, std::string separator) {
-    if (ending.append.empty()) throw std::invalid_argument("sentence-line ending cannot be empty");
-    return {std::move(name), priority, [ending = std::move(ending), termination, separator = std::move(separator)](const Context & context) -> std::optional<Match> {
-        if (context.offset != 0 && context.text[context.offset - 1] != '\n') return std::nullopt;
-        size_t end = context.offset;
-        while (end < context.text.size()) {
-            if (context.text[end] == '\n') break;
-            end += character(context.text, end).width;
-        }
-        const auto newline = end == context.text.size() ? std::string_view::npos : end;
-        auto line = engine::io::trim_ascii_whitespace(std::string(context.text.substr(context.offset, end - context.offset)));
-        if (!line.empty()) {
-            const bool complete = std::any_of(ending.accepted.begin(), ending.accepted.end(), [&](const std::string & mark) {
-                return line.size() >= mark.size() && line.compare(line.size() - mark.size(), mark.size(), mark) == 0;
-            });
-            size_t next = end;
-            while (next < context.text.size() && (context.text[next] == ' ' || context.text[next] == '\t' || context.text[next] == '\r' || context.text[next] == '\n')) ++next;
-            const bool following = next < context.text.size();
-            if (!complete && (termination == LineTermination::EveryLine || following)) line += ending.append;
-            if (following) line += separator;
-        }
-        return Match{end - context.offset + (newline == std::string_view::npos ? 0 : 1), Expansion{std::move(line)}};
-    }};
-}
-
-Rule outer_delimiters_rule(std::string name, int priority,
-    std::vector<std::pair<std::string, std::string>> delimiters) {
-    if (delimiters.empty()) throw std::invalid_argument("outer delimiters require at least one pair");
-    struct Wrapper { std::string opening; std::string closing; Recognizer recognize; };
-    std::vector<Wrapper> wrappers;
-    for (const auto & pair : delimiters) {
-        for (const auto & existing : wrappers)
-            if (existing.opening == pair.first) throw std::invalid_argument("outer delimiters require unique openings");
-        auto parser = delimited_rule("outer.syntax", pair.first, pair.second);
-        wrappers.push_back({pair.first, pair.second, parser.bind(UnicodeForm::Preserve)});
-    }
-    return {std::move(name), priority, [wrappers = std::move(wrappers)](const Context & context) -> std::optional<Match> {
-        if (context.offset != 0) return std::nullopt;
-        auto remaining = context.text;
-        bool removed = false;
-        while (!remaining.empty()) {
-            bool matched = false;
-            for (const auto & wrapper : wrappers) {
-                const auto span = wrapper.recognize({remaining, 0});
-                if (!span || span->length != remaining.size()) continue;
-                remaining.remove_prefix(wrapper.opening.size());
-                remaining.remove_suffix(wrapper.closing.size());
-                removed = matched = true;
-                break;
-            }
-            if (!matched) break;
-        }
-        if (!removed) return std::nullopt;
-        return Match{context.text.size(), Expansion{std::string(remaining)}};
-    }};
-}
-
 Rule label_sequence_rule(std::string name, int priority, std::vector<LabelDelimiter> delimiters,
     std::vector<std::string> preceding_endings) {
     for (const auto & pair : delimiters) if (pair.opening.empty() || pair.closing.empty()) throw std::invalid_argument("empty label delimiter");
@@ -167,46 +110,6 @@ Rule label_sequence_rule(std::string name, int priority, std::vector<LabelDelimi
         if (pos == context.offset) return std::nullopt;
         return Match{pos - context.offset, Expansion{std::move(out)}};
     }, RulePhase::Recognize, RuleBasis::ContextHeuristic};
-}
-
-Rule markdown_link_rule(std::string name, int priority, LinkReading reading) {
-    return {std::move(name), priority, [reading](const Context & context) -> std::optional<Match> {
-        const auto text = context.text;
-        if (text[context.offset] != '[') return std::nullopt;
-        if (context.offset > 0 && (text[context.offset - 1] == '!' || text[context.offset - 1] == '\\')) return std::nullopt;
-        size_t pos = context.offset + 1;
-        size_t depth = 1;
-        const size_t label_begin = pos;
-        while (pos < text.size() && depth != 0) {
-            if (text[pos] == '\\' && pos + 1 < text.size()) { pos += 2; continue; }
-            if (text[pos] == '[') ++depth;
-            if (text[pos] == ']') --depth;
-            if (depth != 0) ++pos;
-        }
-        if (depth != 0 || pos + 1 >= text.size() || text[pos + 1] != '(') return std::nullopt;
-        const auto label = text.substr(label_begin, pos - label_begin);
-        pos += 2;
-        const size_t target_begin = pos;
-        depth = 1;
-        while (pos < text.size() && depth != 0) {
-            if (text[pos] == '\\' && pos + 1 < text.size()) { pos += 2; continue; }
-            if (text[pos] == '(') ++depth;
-            if (text[pos] == ')') --depth;
-            if (depth != 0) ++pos;
-        }
-        if (depth != 0) return std::nullopt;
-        const auto target = text.substr(target_begin, pos - target_begin);
-        // This grammar deliberately excludes optional Markdown titles and
-        // whitespace-bearing destinations rather than guessing their meaning.
-        if (target.find_first_of(" \t\r\n") != std::string_view::npos) return std::nullopt;
-        std::string output;
-        if (reading != LinkReading::Target) output = label;
-        if (reading != LinkReading::Label) {
-            if (!output.empty() && !target.empty()) output += ' ';
-            output += target;
-        }
-        return Match{pos + 1 - context.offset, Expansion{std::move(output)}};
-    }};
 }
 
 Rule uppercase_spelling_rule(std::string name, int priority, Lexicon alphabet, size_t minimum) {

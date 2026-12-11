@@ -1910,6 +1910,20 @@ void test_electronic_readings() {
 }
 
 void test_numeric_composition() {
+    const n::Frontend mixed_fraction_frontend(n::english());
+    for (const auto & pair : std::vector<std::pair<std::string, std::string>>{
+        {"2 ½", "two and a half"}, {"2½", "two and a half"},
+        {"-½", "minus one half"}, {"−½", "minus one half"}, {"+½", "one half"},
+        {"-2 ½", "minus two and a half"}, {"2 ¾", "two and three fourths"},
+        {"1,000½", "one thousand and a half"}, {"1,000 ½", "one thousand and a half"},
+        {"1,000 1/2", "one thousand and a half"}}) {
+        require_eq(mixed_fraction_frontend.normalize(pair.first), pair.second, "vulgar/signed/grouped fraction: " + pair.first);
+    }
+    n::Options folded;
+    folded.unicode = n::UnicodeForm::NFKC;
+    require_eq(n::Frontend(n::english(), folded).normalize("1,000½"),
+               std::string("one thousand and a half"), "grouped mixed fraction after compatibility folding");
+
     const auto long_integer = std::string(60000, '9');
     std::string digit_words;
     digit_words.reserve(300000);
@@ -2155,8 +2169,6 @@ void test_prose_controls() {
     for (const auto & input : {"Hello world.", "[S1] Already tagged.", "(parenthesised start)", "This is S1 talking"}) {
         require_eq(echo_punctuation.normalize(input), std::string(input), "punctuation configuration does not insert or infer speaker tags");
     }
-    auto lines = n::sentence_lines_rule("lines", 0, {"。", {}}, n::LineTermination::BetweenLines, "");
-    require_eq(n::Frontend(literal_language({lines})).normalize("first\n\nsecond\n"), std::string("first。second"), "between-lines termination excludes final and blank lines");
     auto labels = n::label_sequence_rule("labels", 0, {{"[", "]", "."}}, {"."});
     require_eq(n::Frontend(literal_language({labels})).normalize("[Alert]"), std::string("[Alert]"), "label interpretation is a heuristic");
     n::Options enabled;
@@ -2198,19 +2210,6 @@ void test_script_spacing() {
     require_eq(n::Frontend(literal_language(), options).normalize("甲word"), std::string("甲 word"), "boundary heuristics obey common selection");
 }
 
-void test_inline_links() {
-    auto rule = n::markdown_link_rule("links", 0);
-    n::Frontend both(literal_language({rule}));
-    require_eq(both.normalize("详情见 [release note](https://github.com/example/release)"), std::string("详情见 release note https://github.com/example/release"), "original MOSS inline-link behavior");
-    require_eq(both.normalize("[nested [label]](https://example/a(b))"), std::string("nested [label] https://example/a(b)"), "balanced label and destination");
-    require_eq(both.normalize("[unfinished](https://example/a(b)"), std::string("[unfinished](https://example/a(b)"), "malformed link remains intact");
-    require_eq(both.normalize("![image](https://example/a)"), std::string("![image](https://example/a)"), "image syntax is a different grammar");
-    n::Frontend label(literal_language({n::markdown_link_rule("links", 0, n::LinkReading::Label)}));
-    require_eq(label.normalize("[text](https://example)"), std::string("text"), "explicit label-only reading");
-    n::Frontend target(literal_language({n::markdown_link_rule("links", 0, n::LinkReading::Target)}));
-    require_eq(target.normalize("[text](https://example)"), std::string("https://example"), "explicit target-only reading");
-}
-
 void test_structural_rules() {
     auto ascii = n::ascii_transliteration_rule("ascii", 0);
     n::Frontend transliteration(literal_language({ascii}));
@@ -2221,8 +2220,6 @@ void test_structural_rules() {
     try { n::Frontend(literal_language({n::ascii_transliteration_rule("strict", 0, strict)})).normalize("中"); }
     catch (const std::invalid_argument &) { rejected = true; }
     require_eq(rejected, true, "unmapped transliteration can fail explicitly");
-    auto lines = n::sentence_lines_rule("lines", 0, {".", {".", "!", "?"}});
-    require_eq(n::Frontend(literal_language({lines})).normalize("Hello\n\nWorld!"), std::string("Hello. World!"), "sentence lines retain existing endings");
     auto capitals = n::capital_words_rule("capitals", 0);
     require_eq(n::Frontend(literal_language({capitals})).normalize("HTMLParser CamelCase"), std::string("HTMLParser CamelCase"), "capital interpretation is opt in");
     n::Options heuristic;
@@ -2621,7 +2618,7 @@ int main(int, char **) {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     try {
-        test_flat_rule_batches(); test_syntax_aggregate_compatibility(); test_quantity_vocabulary(); test_spanish_money(); test_spanish_fractions(); test_french_fractions(); test_native_clocks(); test_spanish_dates(); test_turkish_numeral_suffixes(); test_corpus_parser_regressions(); test_language_pack_vocabulary(); test_original_normalization_pairs(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_inline_links(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
+        test_flat_rule_batches(); test_syntax_aggregate_compatibility(); test_quantity_vocabulary(); test_spanish_money(); test_spanish_fractions(); test_french_fractions(); test_native_clocks(); test_spanish_dates(); test_turkish_numeral_suffixes(); test_corpus_parser_regressions(); test_language_pack_vocabulary(); test_original_normalization_pairs(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "text_normalization_frontend_test passed\n";
         return 0;
