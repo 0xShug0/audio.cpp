@@ -51,14 +51,14 @@ build/debug/bin/audiocpp_cli --family longcat_audiodit2 --task clon \
 
 | Option | Values | Default | Meaning |
 |---|---|---|---|
-| `text_normalization` | bool | `false` | Expand numbers, dates and units using shared TN before upstream cleanup, tokenization and duration estimation. Applies to synthesis text and the reference transcript. |
+| `text_normalization` | bool | `true` | Expand numbers, dates and units using shared TN before upstream cleanup, tokenization and duration estimation. Applies to synthesis text and the reference transcript. |
 | `text_normalization_language` | `auto`, `en`, `zh` | `auto` | TN grammar only. Auto selects Chinese when Han characters are present, otherwise English, independently for each text. Does not select the spoken language or convert characters to Pinyin. |
 | `duration_sec` | float, 0.1–60 | estimated | Generated duration per text chunk; otherwise estimated from text and the reference. Bounded by the remaining checkpoint context. |
 | `text_chunk_size` | integer, at least 1 | `200` | Maximum Unicode code points per chunk; reduced when the reference leaves less context. |
 | `text_chunk_mode` | `word_budget`, `tag_aware`, `japanese`, `endline` | `word_budget` | Framework text splitting policy. |
 
-TN is opt-in. For Chinese normalization, for example, add
-`--request-option text_normalization=true --request-option text_normalization_language=zh`.
+TN is enabled by default with automatic language selection. To disable it, use
+`--request-option text_normalization=false`.
 
 ## Session Options (use with `--session-option`)
 
