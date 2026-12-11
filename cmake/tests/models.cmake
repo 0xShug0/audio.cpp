@@ -853,6 +853,11 @@ if (m5_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(m5_tts_components PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+# magpie_tts
+if (magpie_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(magpie_codepoints_test tests/magpie_tts/codepoints_test.cpp)
+endif()
+
 # magenta_realtime_3
 if (magenta_realtime_3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(magenta_realtime_3_lifecycle tests/magenta_realtime_3/lifecycle.cpp)
