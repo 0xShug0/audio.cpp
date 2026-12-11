@@ -82,6 +82,13 @@
         "default": 0
       },
       {
+        "name": "vad_gate",
+        "type": "bool",
+        "description": "Zapformer streaming with endpoint_silence_ms: hold a segment's text until the VAD hears speech in it; a segment the VAD heard no speech in is dropped. Keeps GigaAM-v4 from turning near-silence, music or background noise into a short word.",
+        "required": false,
+        "default": true
+      },
+      {
         "name": "audio_chunk_duration_sec",
         "type": "float",
         "description": "Maximum duration of each audio chunk in seconds.",
