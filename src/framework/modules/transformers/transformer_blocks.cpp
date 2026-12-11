@@ -92,14 +92,18 @@ StreamingTransformerEncoderBlockOutputs StreamingTransformerEncoderBlockModule::
     validate_sequence_input(input, config_.hidden_size, "input");
 
     const LayerNormModule norm1(make_norm_config(config_.hidden_size, config_.eps));
-    const StreamingSelfAttentionModule self_attention({
+    AttentionConfig attention_config{
         config_.hidden_size,
         config_.num_heads,
         config_.use_bias,
         config_.projection_precision,
         config_.attention_precision,
         config_.prefix_cache_layout,
-    });
+    };
+    attention_config.use_cpu_decode_attention = config_.use_cpu_decode_attention;
+    attention_config.use_flash_attention = config_.use_flash_attention;
+    attention_config.use_packed_qkv = config_.use_packed_qkv;
+    const StreamingSelfAttentionModule self_attention(attention_config);
     const LayerNormModule norm2(make_norm_config(config_.hidden_size, config_.eps));
     const FeedForwardModule feed_forward({
         config_.hidden_size,

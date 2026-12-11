@@ -2,11 +2,93 @@
 
 #include "engine/framework/modules/attention/grouped_query_attention.h"
 
+#include <algorithm>
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+#include "ggml-cpu.h"
+#include <arm_neon.h>
+#endif
+
 namespace engine::modules {
 
 using namespace attention::internal;
 
 namespace {
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+constexpr int64_t kMaxDecodeCacheSteps = 2048;
+
+template <int VectorCount>
+void sum_decode_values(float * output, const float * previous, size_t stride, const float * current,
+                       const float * scores, int64_t valid, float inv_sum) {
+    float32x4_t accumulators[VectorCount]{};
+    for (int64_t step = 0; step <= valid; ++step) {
+        const auto * value = step == valid ? current : previous + step * stride;
+        const float weight = scores[step] * inv_sum;
+        for (int i = 0; i < VectorCount; ++i) {
+            accumulators[i] = vfmaq_n_f32(accumulators[i], vld1q_f32(value + i * 4), weight);
+        }
+    }
+    for (int i = 0; i < VectorCount; ++i) {
+        vst1q_f32(output + i * 4, accumulators[i]);
+    }
+}
+
+void cpu_decode_attention(ggml_tensor * dst, int ith, int nth, void *) {
+    const auto * q = dst->src[0];
+    const auto * k = dst->src[1];
+    const auto * v = dst->src[2];
+    const auto * cached_k = dst->src[3];
+    const auto * cached_v = dst->src[4];
+    const auto * mask = static_cast<const float *>(dst->src[5]->data);
+    const int64_t head_dim = q->ne[0];
+    const int64_t capacity = cached_k->ne[2];
+    int64_t valid = 0;
+    while (valid < capacity && mask[valid] == 0.0f) {
+        ++valid;
+    }
+
+    const auto dot = ggml_get_type_traits_cpu(GGML_TYPE_F32)->vec_dot;
+    const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+    const auto head_row = [](const ggml_tensor * tensor, int64_t head, int64_t step) {
+        return reinterpret_cast<const float *>(static_cast<const char *>(tensor->data) +
+            head * tensor->nb[1] + step * tensor->nb[2]);
+    };
+
+    // Read cached rows directly and handle the new token as the last row. The
+    // mask hides the unused suffix, so it never reaches KQ or the value sum.
+    float scores[kMaxDecodeCacheSteps + 1];
+    for (int64_t head = ith; head < q->ne[1]; head += nth) {
+        const auto * query = head_row(q, head, 0);
+        dot(head_dim, &scores[valid], 0, query, 0, head_row(k, head, 0), 0, 1);
+        scores[valid] *= scale;
+        float max_score = scores[valid];
+        for (int64_t step = 0; step < valid; ++step) {
+            dot(head_dim, &scores[step], 0, query, 0, head_row(cached_k, head, step), 0, 1);
+            scores[step] *= scale;
+            max_score = std::max(max_score, scores[step]);
+        }
+        double sum = 0.0;
+        for (int64_t step = 0; step <= valid; ++step) {
+            scores[step] = std::exp(scores[step] - max_score);
+            sum += scores[step];
+        }
+
+        auto * output = static_cast<float *>(dst->data) + head * head_dim;
+        const float inv_sum = 1.0f / static_cast<float>(sum);
+        const auto * previous = head_row(cached_v, head, 0);
+        const auto * current = head_row(v, head, 0);
+        const size_t stride = cached_v->nb[2] / sizeof(float);
+        int64_t d = 0;
+        for (; d + 32 <= head_dim; d += 32) {
+            sum_decode_values<8>(output + d, previous + d, stride, current + d, scores, valid, inv_sum);
+        }
+        for (; d < head_dim; d += 4) {
+            sum_decode_values<1>(output + d, previous + d, stride, current + d, scores, valid, inv_sum);
+        }
+    }
+}
+#endif
 
 void require_packed_self_attention_config(const AttentionConfig & config) {
     if (!config.use_packed_qkv) {
@@ -226,22 +308,49 @@ StreamingAttentionOutputs StreamingSelfAttentionModule::build(
     const LinearModule out_proj({config_.hidden_size, config_.hidden_size, config_.use_bias, config_.projection_precision});
     const MatMulModule matmul;
 
-    auto q = q_proj.build(ctx, input, make_linear_weights(weights.q_weight, weights.q_bias));
-    auto k = k_proj.build(ctx, input, make_linear_weights(weights.k_weight, weights.k_bias));
-    auto v = v_proj.build(ctx, input, make_linear_weights(weights.v_weight, weights.v_bias));
-
-    q = reshape_heads(ctx, q, config_.num_heads, head_dim);
-    k = reshape_heads(ctx, k, config_.num_heads, head_dim);
-    v = reshape_heads(ctx, v, config_.num_heads, head_dim);
+    auto [q, k, v] = config_.use_packed_qkv ? build_packed_qkv_heads(ctx, input, config_, weights) : PackedQkvHeads{
+        reshape_heads(ctx, q_proj.build(ctx, input, make_linear_weights(weights.q_weight, weights.q_bias)), config_.num_heads, head_dim),
+        reshape_heads(ctx, k_proj.build(ctx, input, make_linear_weights(weights.k_weight, weights.k_bias)), config_.num_heads, head_dim),
+        reshape_heads(ctx, v_proj.build(ctx, input, make_linear_weights(weights.v_weight, weights.v_bias)), config_.num_heads, head_dim),
+    };
 
     q = build_positions_rope(ctx, q, positions, head_dim);
     k = build_positions_rope(ctx, k, positions, head_dim);
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+    if (config_.use_cpu_decode_attention && ctx.backend_type == core::BackendType::Cpu &&
+        config_.prefix_cache_layout == AttentionPrefixCacheLayout::SequenceHeads &&
+        input.shape.dims[0] == 1 && input.shape.dims[1] == 1 && head_dim % 4 == 0 &&
+        prefix_key && prefix_value && attention_mask && prefix_key->shape.dims[1] <= kMaxDecodeCacheSteps &&
+        ggml_are_same_shape(prefix_key->tensor, prefix_value->tensor) &&
+        attention_mask->type == GGML_TYPE_F32 && ggml_is_contiguous(attention_mask->tensor) &&
+        ggml_nelements(attention_mask->tensor) == prefix_key->shape.dims[1] + 1 &&
+        q.type == GGML_TYPE_F32 && k.type == GGML_TYPE_F32 && v.type == GGML_TYPE_F32 &&
+        prefix_key->type == GGML_TYPE_F32 && prefix_value->type == GGML_TYPE_F32 &&
+        ggml_is_contiguous_rows(q.tensor) && ggml_is_contiguous_rows(k.tensor) && ggml_is_contiguous_rows(v.tensor) &&
+        ggml_is_contiguous_rows(prefix_key->tensor) && ggml_is_contiguous_rows(prefix_value->tensor)) {
+        ggml_tensor * args[]{q.tensor, k.tensor, v.tensor, prefix_key->tensor, prefix_value->tensor, attention_mask->tensor};
+        auto * result = ggml_custom_4d(ctx.ggml, GGML_TYPE_F32, head_dim, config_.num_heads, 1, 1,
+            args, 6, cpu_decode_attention, GGML_N_TASKS_MAX, nullptr);
+        const auto context = core::wrap_tensor(result, q.shape, GGML_TYPE_F32);
+        return {project_attention_output(ctx, context, input.shape, config_, weights), k, v};
+    }
+#endif
 
     auto q_heads = permute_tensor(ctx, q, {0, 2, 1, 3});
     auto k_heads = permute_tensor(ctx, k, {0, 2, 1, 3});
     auto v_heads = permute_tensor(ctx, v, {0, 2, 1, 3});
 
     core::TensorValue context;
+    if (config_.use_flash_attention && !prefix_key && attention_mask) {
+        auto * mask = attention_mask->type == GGML_TYPE_F16 ? attention_mask->tensor :
+            ggml_cast(ctx.ggml, attention_mask->tensor, GGML_TYPE_F16);
+        auto * flash = ggml_flash_attn_ext(ctx.ggml, q_heads.tensor, k_heads.tensor, v_heads.tensor,
+            mask, scale, 0.0f, 0.0f);
+        ggml_flash_attn_ext_set_prec(flash, config_.attention_precision);
+        return {project_attention_output(ctx, core::wrap_tensor(flash, q.shape, GGML_TYPE_F32),
+            input.shape, config_, weights), k, v};
+    }
     if (prefix_key.has_value()) {
         core::TensorValue all_k_heads;
         core::TensorValue all_v_heads;

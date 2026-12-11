@@ -1172,7 +1172,7 @@ inline static svfloat32_t ggml_v_silu(svbool_t pg, svfloat32_t x) {
 // the maximum error is 1.45358 plus 0.5 ulps
 // numbers above 88.38 will flush to infinity
 // numbers beneath -103.97 will flush to zero
-inline static float32x4_t ggml_v_expf(float32x4_t x) {
+inline static float32x4_t ggml_v_expf_impl(float32x4_t x, bool subtract_one) {
     const float32x4_t r = vdupq_n_f32(0x1.8p23f);
     const float32x4_t z = vfmaq_f32(r, x, vdupq_n_f32(0x1.715476p+0f));
     const float32x4_t n = vsubq_f32(z, r);
@@ -1186,13 +1186,21 @@ inline static float32x4_t ggml_v_expf(float32x4_t x) {
         vmulq_f32(vdupq_n_f32(0x1.ffffecp-1f), b),
         vfmaq_f32(vfmaq_f32(vdupq_n_f32(0x1.fffdb6p-2f), vdupq_n_f32(0x1.555e66p-3f), b),
                   vfmaq_f32(vdupq_n_f32(0x1.573e2ep-5f), vdupq_n_f32(0x1.0e4020p-7f), b), u), u);
+    // Fold the subtraction into the scale term to preserve values near zero.
+    const float32x4_t base = subtract_one ? vsubq_f32(k, vdupq_n_f32(1.0f)) : k;
     if (!vpaddd_u64(vreinterpretq_u64_u32(c)))
-        return vfmaq_f32(k, j, k);
+        return vfmaq_f32(base, j, k);
     const uint32x4_t d = vandq_u32(vclezq_f32(n), vdupq_n_u32(0x82000000));
     const float32x4_t s1 = vreinterpretq_f32_u32(vaddq_u32(d, vdupq_n_u32(0x7f000000)));
     const float32x4_t s2 = vreinterpretq_f32_u32(vsubq_u32(e, d));
-    return vbslq_f32(vcagtq_f32(n, vdupq_n_f32(192)), vmulq_f32(s1, s1),
-                     vbslq_f32(c, vmulq_f32(vfmaq_f32(s2, s2, j), s1), vfmaq_f32(k, k, j)));
+    const float32x4_t special = vbslq_f32(vcagtq_f32(n, vdupq_n_f32(192)), vmulq_f32(s1, s1),
+                                         vmulq_f32(vfmaq_f32(s2, s2, j), s1));
+    return vbslq_f32(c, subtract_one ? vsubq_f32(special, vdupq_n_f32(1.0f)) : special,
+                     vfmaq_f32(base, j, k));
+}
+
+inline static float32x4_t ggml_v_expf(float32x4_t x) {
+    return ggml_v_expf_impl(x, false);
 }
 
 // computes silu x/(1+exp(-x)) in single precision vector
@@ -1457,6 +1465,30 @@ inline static __m256 ggml_v_erf(__m256 a) {
     p = _mm256_fmadd_ps(p, a, a);
     return _mm256_blendv_ps(p, big, _mm256_cmp_ps(t, _mm256_set1_ps(0.927734375f), _CMP_GT_OQ));
 }
+#elif defined(__ARM_NEON) && defined(__aarch64__) && !defined(__ARM_FEATURE_SVE)
+inline static float32x4_t ggml_v_erf(float32x4_t a) {
+    // Saturation also keeps the exponent polynomial in range for large inputs.
+    const float32x4_t t = vminq_f32(vabsq_f32(a), vdupq_n_f32(6.0f));
+    const float32x4_t s = vmulq_f32(t, t);
+    float32x4_t r = vfmaq_n_f32(vdupq_n_f32(3.83197126e-4f), t, -1.72853470e-5f);
+    const float32x4_t u = vfmaq_n_f32(vdupq_n_f32(2.42546219e-2f), t, -3.88396438e-3f);
+    r = vfmaq_f32(u, r, s);
+    r = vfmaq_f32(vdupq_n_f32(-1.06777877e-1f), r, t);
+    r = vfmaq_f32(vdupq_n_f32(-6.34846687e-1f), r, t);
+    r = vfmaq_f32(vdupq_n_f32(-1.28717512e-1f), r, t);
+    r = vfmaq_f32(vnegq_f32(t), r, t);
+    const float32x4_t big = vsubq_f32(vdupq_n_f32(1.0f), ggml_v_expf(r));
+    const uint32x4_t sign = vandq_u32(vreinterpretq_u32_f32(a), vdupq_n_u32(0x80000000));
+    const float32x4_t signed_big = vreinterpretq_f32_u32(vorrq_u32(vreinterpretq_u32_f32(big), sign));
+    float32x4_t p = vdupq_n_f32(-5.96761703e-4f);
+    p = vfmaq_f32(vdupq_n_f32(4.99119423e-3f), p, s);
+    p = vfmaq_f32(vdupq_n_f32(-2.67681349e-2f), p, s);
+    p = vfmaq_f32(vdupq_n_f32(1.12819925e-1f), p, s);
+    p = vfmaq_f32(vdupq_n_f32(-3.76125336e-1f), p, s);
+    p = vfmaq_f32(vdupq_n_f32(1.28379166e-1f), p, s);
+    p = vfmaq_f32(a, p, a);
+    return vbslq_f32(vcgtq_f32(t, vdupq_n_f32(0.927734375f)), signed_big, p);
+}
 #endif
 
 // Vectorized GELU (erf): close to ggml_vec_gelu_erf_f32 but not bit-identical to it.
@@ -1473,6 +1505,12 @@ inline static void ggml_vec_gelu_erf_approx_f32(const int n, float * y, const fl
         const __m256 xi = _mm256_loadu_ps(x + i);
         const __m256 e = ggml_v_erf(_mm256_mul_ps(xi, _mm256_set1_ps(SQRT_2_INV)));
         _mm256_storeu_ps(y + i, _mm256_mul_ps(_mm256_mul_ps(_mm256_set1_ps(0.5f), xi), _mm256_add_ps(_mm256_set1_ps(1.0f), e)));
+    }
+#elif defined(__ARM_NEON) && defined(__aarch64__) && !defined(__ARM_FEATURE_SVE)
+    for (; i + 3 < n; i += 4) {
+        const float32x4_t xi = vld1q_f32(x + i);
+        const float32x4_t erf = ggml_v_erf(vmulq_n_f32(xi, SQRT_2_INV));
+        vst1q_f32(y + i, vmulq_f32(vmulq_n_f32(xi, 0.5f), vaddq_f32(vdupq_n_f32(1.0f), erf)));
     }
 #endif
     for (; i < n; ++i) {

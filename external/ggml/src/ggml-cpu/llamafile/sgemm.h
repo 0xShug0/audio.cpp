@@ -16,9 +16,15 @@
 extern "C" {
 #endif
 
+struct ggml_context;
+struct ggml_tensor;
+
 bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t, int64_t, int64_t,
                      const void *, int64_t, const void *, int64_t, void *, int64_t,
-                     int, int, int);
+                     int, int, int, bool allow_bf16);
+
+struct ggml_tensor * llamafile_conv_1d_bf16(
+        struct ggml_context * ctx, struct ggml_tensor * weights, struct ggml_tensor * input);
 
 #ifdef __cplusplus
 }

@@ -329,6 +329,7 @@ struct ConvTranspose1dConfig {
     int padding = 0;
     int dilation = 1;
     bool use_bias = true;
+    bool cpu_bf16_col2im = false;
 };
 
 struct ConvTranspose1dWeights {
