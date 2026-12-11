@@ -270,8 +270,11 @@ namespace tn = engine::text::normalization;
 
 tn::Language make_language() {
     auto language = tn::english();
-    language.rules.push_back(tn::delimited_rule("speaker", "[", "]"));
-    language.rules.push_back(tn::delimited_rule("phonemes", "{", "}"));
+    language.add_rules({
+        {tn::Literal, 100, "GPU", "graphics processor"},
+        {tn::Regex, 90, R"(Ch\. ([0-9]+))", "chapter $1"},
+        {tn::Protect, 200, R"(<(?:laugh|breath)/>)"}
+    });
     return language;
 }
 
@@ -307,7 +310,7 @@ than inheriting a model's tokenizer restrictions as general normalization.
 ### Composing speech rules without copying a model normalizer
 
 A checkpoint-specific punctuation representation can be declared with
-`lexicon_rule` using `WordBoundary::None` and `Whitespace::Preserve`. Echo's
+the internal lexicon builder using `WordBoundary::None` and `Whitespace::Preserve`. Echo's
 colon/semicolon/dash/ellipsis/right-quote mappings reproduce its original
 punctuation-vector body this way, including the intentional left/right quote
 asymmetry. Those mappings are selected representation data, not general
@@ -324,10 +327,42 @@ five”. Complete numeric operands are validated through the shared expression g
 `-5` remains the ordinary signed-number grammar. This is deliberately not a
 full mathematical-expression parser.
 
-Known acronym readings belong in an exact-case `lexicon_rule` with higher
+Known acronym readings belong in an exact-case literal rule with higher
 priority than an optional capital-word splitter. Each match is emitted once;
 capital splitting does not trigger a subsequent spelling pass. Use a complete
 lexical reading when that is required. Heuristic rules remain explicitly selected.
+
+## Adding rules in a batch
+
+`Language::add_rules()` is the public registration API. Each flat entry is
+`{type, priority, pattern, replacement}`. Rule names are generated automatically.
+You can call it more than once before constructing the frontend. The rule list
+is read-only afterward through `rules()`; direct vector mutation is not exposed.
+
+- `Literal` substitutes a whole word with exact casing. Replacement text is literal.
+- `Regex` matches ECMAScript regex syntax at the current cursor. Replacements
+  support capture references such as `$1` and `$$` for a literal dollar sign.
+- `Protect` takes a regex pattern without a replacement and preserves matching
+  source bytes. Protected text is not fed through normal rules or formatting.
+
+A regex callback can return a typed value through the same batch API:
+
+```cpp
+language.add_rules({
+    {tn::Regex, 100, R"(~([0-9]+))",
+        [](const std::cmatch & match, const tn::Context &) -> std::optional<tn::Value> {
+            return tn::Number{match[1].str(), ""};
+        }}
+});
+```
+
+Generated text is final; `chapter $1` produces `chapter 12`, not another numeric
+normalization pass. Rules compile during setup and are reused for requests.
+Invalid regex syntax throws before the batch is added. Existing typed grammar
+builders produce `Rule` objects that use this same registration API. The literal,
+lexicon and regex construction helpers in `rule_builders_internal.h` are internal
+implementation details, not separate public registration APIs. There is no JSON
+loader or parallel rule-description format.
 
 ## Ownership and lifecycle
 
@@ -439,7 +474,7 @@ letter token only when the dictionary covers it completely. Dynamic programming
 selects the fewest dictionary terms, with a shorter-leading-term tie break.
 A known whole word is left unchanged, and an incomplete parse does not replace
 only a prefix. Lexical pronunciation of a known whole word remains the separate
-job of `lexicon_rule`.
+job of literal rules.
 
 This rule is always `ContextHeuristic`. Even a complete dictionary parse may be
 wrong when the dictionary omits a valid whole word (`therapist` versus
@@ -610,7 +645,7 @@ auto rule = n::codepoint_rule("turkish-lowercase", 0,
         if (cp == U'İ') return "i";
         return std::nullopt;
     });
-language.rules.push_back(std::move(rule));
+language.add_rules({std::move(rule)});
 n::Options options;
 options.letter_case = n::LetterCase::Lower;
 n::Frontend frontend(std::move(language), options);
@@ -1464,7 +1499,7 @@ Explicit email/HTTP spans retain their protection.
 
 ```cpp
 auto language = tn::english();
-language.rules.push_back(tn::filename_rule("filename", 100, {"pdf", "tar.gz"}));
+language.add_rules({tn::filename_rule("filename", 100, {"pdf", "tar.gz"})});
 tn::Options options;
 options.rules = tn::RuleSelection::IncludeHeuristics;
 tn::Frontend frontend(std::move(language), options);
@@ -1475,7 +1510,7 @@ Digit reading is the safe default for identifier numbers. A caller may explicitl
 select cardinal parts and a contextual `number_patterns` year template; the
 existing test then reads `report_2026.pdf` as
 `report underscore twenty twenty six dot pdf`, without a filename-specific year
-flag. A declared code pattern can use `regex_rule` plus `identifier_parts`, the
+flag. A declared code pattern can use a `Regex` callback plus `identifier_parts`, the
 same vocabulary and punctuation formatting. The tested `#A7-4419` recipe is
 explicitly heuristic and is not a universal model-independent code detector.
 
@@ -1505,10 +1540,10 @@ It emits the existing `AffixedNumber`; there is no Roman-specific semantic type,
 English article or ruler-name list inside the framework.
 
 ```cpp
-language.rules.push_back(tn::roman_number_rule("roman.ruler", 100,
-    {{"Henry", "Henry the "}}, tn::NumberReading::Ordinal));
-language.rules.push_back(tn::roman_number_rule("roman.series", 100,
-    {{"War", "War "}}, tn::NumberReading::Cardinal));
+language.add_rules({tn::roman_number_rule("roman.ruler", 100,
+    {{"Henry", "Henry the "}}, tn::NumberReading::Ordinal)});
+language.add_rules({tn::roman_number_rule("roman.series", 100,
+    {{"War", "War "}}, tn::NumberReading::Cardinal)});
 // With IncludeHeuristics: Henry VIII / World War II
 // -> Henry the eighth / World War two
 ```
@@ -1608,7 +1643,7 @@ bindings directly. Wrapping a lexical rule means wrapping `bind`, so the context
 condition and its prepared dictionary stay together:
 
 ```cpp
-auto rule = n::literal_rule("pronunciation", 100, "Café", "coffee");
+n::Rule rule{n::Literal, 100, "Café", "coffee"};
 auto bind = std::move(rule.bind);
 rule.bind = [bind = std::move(bind)](n::UnicodeForm form) -> n::Recognizer {
     return [match = bind(form)](const n::Context & context) -> std::optional<n::Match> {
@@ -1629,7 +1664,7 @@ existing boundaries.
 A separate telephone format can reuse the language renderer directly:
 
 ```cpp
-language.rules.push_back(n::telephone_rule("phone.extra", 41, R"([0-9]{3}-[0-9]{4}-[0-9]{4})"));
+language.add_rules({n::telephone_rule("phone.extra", 41, R"([0-9]{3}-[0-9]{4}-[0-9]{4})")});
 ```
 
 It remains a heuristic requiring explicit selection. There is no need to filter
@@ -1859,7 +1894,7 @@ transliterations and stress annotations remain outside written normalization.
 
 Native lexical rules retain written spelling and diacritics. A model-specific
 pronunciation adaptation belongs outside that grammar. Custom reading tables
-can still use `lexicon_rule`, but are not promoted to framework defaults merely
+can still use literal entries, but are not promoted to framework defaults merely
 because a model used them.
 
 German canonical `Dr.`/`Prof.` and prose `usw.` forms follow Duden's
@@ -1885,7 +1920,7 @@ Native UTF-8 case folding recognizes `NAPŘ.` and preserves the written form
 prose expansions do not infer the grammatical case or gender of a personal
 title. Broader academic-title readings remain unfinished.
 
-The same compiled `lexicon_rule` handles all three additions, including whole-word
+The same internal compiled lexicon matcher handles all three additions, including whole-word
 boundaries and protection of addresses. Direct unchanged-XTTS comparisons on eight
 inputs confirm the Italian prefix error, German `Fr.` becoming `Frau`, Czech
 prose abbreviations remaining unexpanded, and partial identifier replacement.

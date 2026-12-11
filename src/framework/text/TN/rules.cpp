@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/rules.h"
 #include "engine/framework/text/TN/number_words.h"
 #include "engine/framework/text/TN/layout.h"
@@ -7,12 +8,51 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <memory>
 #include <map>
 #include <stdexcept>
 #include <utility>
 
 namespace engine::text::normalization {
+Rule::Rule(RuleType type, int priority, std::string pattern, std::string replacement) {
+    if (type == Literal) {
+        *this = internal::literal_rule({}, priority, std::move(pattern), std::move(replacement));
+    } else if (type == Regex) {
+        *this = internal::regex_rule({}, priority, std::move(pattern),
+            [replacement = std::move(replacement)](const std::cmatch & match, const Context &) -> std::optional<Value> {
+                return Expansion{match.format(replacement)};
+            });
+    } else if (type == Protect) {
+        if (!replacement.empty()) throw std::invalid_argument("TN Protect rule does not take a replacement");
+        *this = internal::regex_rule({}, priority, std::move(pattern),
+            [](const std::cmatch & match, const Context &) -> std::optional<Value> { return Protected{match.str()}; });
+        phase = RulePhase::Protect;
+    } else throw std::invalid_argument("unsupported TN rule type");
+}
+
+Rule::Rule(RuleType type, int priority, std::string pattern, RegexParser parse) {
+    if (type != Regex && type != Protect) throw std::invalid_argument("TN regex callbacks require Regex or Protect");
+    *this = internal::regex_rule({}, priority, std::move(pattern), std::move(parse));
+    if (type == Protect) phase = RulePhase::Protect;
+}
+
+Language::Language(std::string tag, std::vector<Rule> rules, Verbalizer verbalize)
+    : tag(std::move(tag)), verbalize(std::move(verbalize)) {
+    add_rules(std::move(rules));
+}
+
+std::vector<Rule> Language::rules() && noexcept { return std::move(rules_); }
+
+void Language::add_rules(std::vector<Rule> rules) {
+    const auto begin = rules_.size();
+    if (rules_.empty()) rules_ = std::move(rules);
+    else rules_.insert(rules_.end(), std::make_move_iterator(rules.begin()), std::make_move_iterator(rules.end()));
+    for (size_t i = begin; i < rules_.size(); ++i) {
+        if (rules_[i].name.empty()) rules_[i].name = "custom." + std::to_string(i);
+    }
+}
+
 namespace {
 
 bool word(utf8proc_int32_t cp) {
@@ -306,7 +346,7 @@ bool word_boundary(std::string_view text, size_t offset) {
     return word_boundary_before(text, offset) || word_boundary_after(text, offset);
 }
 
-Rule regex_rule(std::string name, int priority, std::string pattern, RegexParser parse, std::regex::flag_type flags) {
+Rule internal::regex_rule(std::string name, int priority, std::string pattern, RegexParser parse, std::regex::flag_type flags) {
     if (!parse) throw std::invalid_argument("text normalization regex rule requires a parser");
     const auto expression = std::make_shared<const std::regex>(pattern, flags);
 #ifdef _LIBCPP_VERSION
@@ -338,9 +378,9 @@ Rule regex_rule(std::string name, int priority, std::string pattern, RegexParser
     }};
 }
 
-Rule literal_rule(std::string name, int priority, std::string input, std::string output,
+Rule internal::literal_rule(std::string name, int priority, std::string input, std::string output,
     WordBoundary boundary, CaseMatch letter_case) {
-    return lexicon_rule(std::move(name), priority, {{std::move(input), std::move(output)}}, boundary, letter_case);
+    return internal::lexicon_rule(std::move(name), priority, {{std::move(input), std::move(output)}}, boundary, letter_case);
 }
 
 Rule codepoint_rule(std::string name, int priority, CodepointMapping mapping) {
@@ -439,7 +479,7 @@ Rule number_agreement_rule(std::string name, int priority, NumericSyntax syntax,
         words.emplace_back(entry.first, entry.first);
         inflections.emplace(std::move(entry.first), std::move(entry.second));
     }
-    auto context_word = lexicon_rule("agreement.context", 0, std::move(words), WordBoundary::Both, letter_case);
+    auto context_word = internal::lexicon_rule("agreement.context", 0, std::move(words), WordBoundary::Both, letter_case);
     auto bind = [syntax = std::move(syntax), context_word = std::move(context_word), inflections = std::move(inflections)]
         (UnicodeForm form) -> Recognizer {
         return [syntax, recognize_word = context_word.bind(form), inflections]
@@ -468,28 +508,28 @@ Rule named_date_rule(std::string name, int priority, NamedDateSyntax syntax) {
         if (month.second < 1 || month.second > 12) throw std::invalid_argument("named date month must be in 1..12");
         months.emplace_back(month.first, std::to_string(month.second));
     }
-    auto month_rule = lexicon_rule("month", 0, std::move(months));
+    auto month_rule = internal::lexicon_rule("month", 0, std::move(months));
     std::optional<Rule> year_rule;
     if (!syntax.year_suffixes.empty()) {
         Lexicon words;
         for (const auto & word : syntax.year_suffixes) words.emplace_back(word, "");
-        year_rule = lexicon_rule("year", 0, std::move(words), WordBoundary::After);
+        year_rule = internal::lexicon_rule("year", 0, std::move(words), WordBoundary::After);
     }
     std::optional<Rule> day_month_rule, year_prefix_rule;
     if (!syntax.day_month_words.empty()) {
         Lexicon words;
         for (const auto & word : syntax.day_month_words) words.emplace_back(word, "");
-        day_month_rule = lexicon_rule("day_month", 0, std::move(words));
+        day_month_rule = internal::lexicon_rule("day_month", 0, std::move(words));
     }
     if (!syntax.year_prefixes.empty()) {
         Lexicon words;
         for (const auto & word : syntax.year_prefixes) words.emplace_back(word, "");
-        year_prefix_rule = lexicon_rule("year_prefix", 0, std::move(words));
+        year_prefix_rule = internal::lexicon_rule("year_prefix", 0, std::move(words));
     }
     std::array<Rule, 31> suffix_rules;
     if (syntax.ordinal_suffix) for (size_t i = 0; i < suffix_rules.size(); ++i) {
         const auto suffix = syntax.ordinal_suffix(static_cast<int>(i + 1));
-        if (!suffix.empty()) suffix_rules[i] = lexicon_rule("suffix", 0, {{suffix, ""}}, WordBoundary::After);
+        if (!suffix.empty()) suffix_rules[i] = internal::lexicon_rule("suffix", 0, {{suffix, ""}}, WordBoundary::After);
     }
     auto bind = [syntax = std::move(syntax), month_rule = std::move(month_rule),
         suffix_rules = std::move(suffix_rules), year_rule = std::move(year_rule),
@@ -644,7 +684,7 @@ Rule filename_rule(std::string name, int priority, std::vector<std::string> exte
             throw std::invalid_argument("invalid filename extension");
         spellings.emplace_back(extension, extension);
     }
-    auto extension_rule = lexicon_rule("filename.extensions", 0, std::move(spellings), WordBoundary::After);
+    auto extension_rule = internal::lexicon_rule("filename.extensions", 0, std::move(spellings), WordBoundary::After);
     auto bind = [extension_rule = std::move(extension_rule), numbers](UnicodeForm form) -> Recognizer {
         return [recognize_extension = extension_rule.bind(form), numbers](const Context & c) -> std::optional<Match> {
         if (!word_boundary_before(c.text, c.offset) || c.offset == c.text.size() || c.text[c.offset] == '.') return std::nullopt;
@@ -684,7 +724,7 @@ Rule filename_rule(std::string name, int priority, std::vector<std::string> exte
 
 Rule roman_number_rule(std::string name, int priority, Lexicon labels, NumberReading reading, Inflection inflection) {
     if (labels.empty()) throw std::invalid_argument("Roman numeral inference requires a context vocabulary");
-    auto label_rule = lexicon_rule("roman.labels", 0, std::move(labels));
+    auto label_rule = internal::lexicon_rule("roman.labels", 0, std::move(labels));
     const Recognizer recognize_roman = [reading, inflection](const Context & context) -> std::optional<Match> {
         size_t end = context.offset;
         while (end < context.text.size() && std::string_view("IVXLCDM").find(context.text[end]) != std::string_view::npos) ++end;
@@ -902,7 +942,7 @@ std::vector<Rule> electronic_rules(ElectronicReading reading) {
 
 Rule telephone_rule(std::string name, int priority, std::string pattern) {
     if (pattern.empty()) throw std::invalid_argument("telephone grammar must be nonempty");
-    auto rule = regex_rule(std::move(name), priority, std::move(pattern),
+    auto rule = internal::regex_rule(std::move(name), priority, std::move(pattern),
         [](const std::cmatch & m, const Context & c) -> std::optional<Value> {
         if (!numeric_start(c) || !numeric_end(c, static_cast<size_t>(m.length()))) return std::nullopt;
         Telephone phone;
@@ -1136,7 +1176,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
     if (std::find(classes.begin(), classes.end(), NumericClass::Date) != classes.end() && !shared->year_suffixes.empty()) {
         Lexicon words;
         for (const auto & word : shared->year_suffixes) words.emplace_back(word, "");
-        year_rule = lexicon_rule("year", 0, std::move(words), WordBoundary::After);
+        year_rule = internal::lexicon_rule("year", 0, std::move(words), WordBoundary::After);
     }
     auto bind_date = [shared, year_rule = std::move(year_rule)](UnicodeForm form) -> Recognizer {
         Recognizer year_suffix;

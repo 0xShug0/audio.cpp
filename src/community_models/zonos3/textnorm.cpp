@@ -147,13 +147,9 @@ std::string zonos3_normalize_text(const std::string & text, const std::string & 
         for (const auto & entry : kLanguages) {
             if (entry.nemo == "pt" || out.find(entry.nemo) != out.end()) continue;
             auto pack = tn::make_language(entry.nemo);
-            auto tags = tn::regex_rule("zonos3_nonverbal", 100,
-                R"(</?(?:laugh|breath|sigh|cough|panting|shouting|crying)\s*/?>)",
-                [](const std::cmatch & match, const tn::Context &) -> std::optional<tn::Value> {
-                    return tn::Protected{match.str()};
-                });
-            tags.phase = tn::RulePhase::Protect;
-            pack.rules.push_back(std::move(tags));
+            pack.add_rules({
+                {tn::Protect, 100, R"(</?(?:laugh|breath|sigh|cough|panting|shouting|crying)\s*/?>)"}
+            });
             tn::Options options;
             options.whitespace = tn::Whitespace::CollapseBreaks;
             out.emplace(entry.nemo, tn::Frontend(std::move(pack), options));

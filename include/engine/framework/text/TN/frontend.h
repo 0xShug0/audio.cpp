@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -106,6 +107,9 @@ struct Match {
 using Recognizer = std::function<std::optional<Match>(const Context &)>;
 using Verbalizer = std::function<std::string(const Value &, const Context &)>;
 
+using RegexParser = std::function<std::optional<Value>(const std::cmatch &, const Context &)>;
+// Flat entries use one representation for substitutions, callbacks and protection.
+enum RuleType { Literal, Regex, Protect };
 enum class RulePhase { Protect, ProtectPrepared, Recognize };
 struct Rule {
     std::string name;
@@ -115,6 +119,8 @@ struct Rule {
     RulePhase phase = RulePhase::Recognize;
     RuleBasis basis = RuleBasis::ExplicitSyntax;
     Rule() = default;
+    Rule(RuleType type, int priority, std::string pattern, std::string replacement = {});
+    Rule(RuleType type, int priority, std::string pattern, RegexParser parse);
     Rule(std::string name, int priority, Recognizer matcher,
         RulePhase phase = RulePhase::Recognize, RuleBasis basis = RuleBasis::ExplicitSyntax);
     Rule(std::string name, int priority, std::function<Recognizer(UnicodeForm)> binding,
@@ -125,10 +131,19 @@ struct Rule {
 // support const concurrent calls if the frontend is shared across threads.
 struct Language {
     std::string tag;
-    std::vector<Rule> rules;
     // Required for typed semantic values, optional for lexical-only rule packs.
     // Expansion and Protected are handled by the engine itself.
     Verbalizer verbalize;
+
+    Language() = default;
+    Language(std::string tag, std::vector<Rule> rules = {}, Verbalizer verbalize = {});
+    void add_rules(std::vector<Rule> rules);
+    const std::vector<Rule> & rules() const & noexcept { return rules_; }
+    std::vector<Rule> rules() && noexcept;
+
+private:
+    friend class Frontend;
+    std::vector<Rule> rules_;
 };
 
 struct Profile {

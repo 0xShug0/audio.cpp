@@ -96,7 +96,7 @@ struct Winner { const Rule * rule; Match match; };
 std::optional<Winner> choose(const Language & language, const std::vector<Recognizer> & matchers, const PhaseRules & phases, RulePhase phase, const Context & context) {
     std::optional<Winner> winner;
     for (const auto i : phases[static_cast<size_t>(phase)]) {
-        const auto & rule = language.rules[i];
+        const auto & rule = language.rules()[i];
         if (winner && rule.priority < winner->rule->priority) break;
         auto match = matchers[i](context);
         if (!match) continue;
@@ -136,16 +136,16 @@ Frontend::Frontend(Language language, Options options) : language_(std::move(lan
         }
     }
     std::set<std::string> names;
-    for (const auto & rule : language_.rules) {
+    for (const auto & rule : language_.rules_) {
         if (rule.name.empty() || !rule.bind || !names.insert(rule.name).second) {
             throw std::invalid_argument("text normalization requires uniquely named, callable rules");
         }
     }
-    std::stable_sort(language_.rules.begin(), language_.rules.end(), [](const Rule & a, const Rule & b) {
+    std::stable_sort(language_.rules_.begin(), language_.rules_.end(), [](const Rule & a, const Rule & b) {
         return a.priority > b.priority;
     });
-    matchers_.reserve(language_.rules.size());
-    for (const auto & rule : language_.rules) {
+    matchers_.reserve(language_.rules_.size());
+    for (const auto & rule : language_.rules_) {
         const auto form = rule.phase != RulePhase::Protect ? options_.unicode : UnicodeForm::Preserve;
         auto matcher = rule.bind(form);
         if (!matcher) throw std::invalid_argument("text normalization rule binding returned an empty matcher: " + rule.name);

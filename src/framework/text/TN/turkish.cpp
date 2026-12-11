@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/languages.h"
 
 #include <array>
@@ -47,7 +48,7 @@ protected:
             entries.emplace_back("'" + entry.first, entry.first);
             entries.emplace_back("’" + entry.first, entry.first);
         }
-        const auto lexical = lexicon_rule("suffix", 0, std::move(entries), WordBoundary::After, CaseMatch::Exact);
+        const auto lexical = internal::lexicon_rule("suffix", 0, std::move(entries), WordBoundary::After, CaseMatch::Exact);
         rules.push_back({"number.case_suffix", 25,
             [words = numbers(), syntax = numeric_syntax(), lexical, spellings = std::move(spellings)](UnicodeForm form) -> Recognizer {
                 auto recognize_suffix = lexical.bind(form);

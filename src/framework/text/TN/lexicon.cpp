@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/rules.h"
 
 #include <utf8proc.h>
@@ -58,7 +59,7 @@ LexiconData::LexiconData(Lexicon entries, WordBoundary word_boundary, CaseMatch 
 
 }  // namespace
 
-Rule lexicon_rule(std::string name, int priority, Lexicon entries, WordBoundary boundary, CaseMatch letter_case) {
+Rule internal::lexicon_rule(std::string name, int priority, Lexicon entries, WordBoundary boundary, CaseMatch letter_case) {
     auto bind = [entries = std::move(entries), boundary, letter_case](UnicodeForm unicode) -> Recognizer {
         const auto immutable = std::make_shared<const LexiconData>(entries, boundary, letter_case, unicode);
         return [immutable](const Context & context) -> std::optional<Match> {
