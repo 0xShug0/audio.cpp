@@ -232,6 +232,7 @@
     demo_4_woman: 'demo_4_woman'
   };
   const exposeAllStudioPackageFamilies = new Set([
+    'ace_music',
     'gigaedge_tts', 'bs_roformer', 'qwen_audio_jev', 'lfm_d1_omni', 'libra_tts',
     'talkinghead',
     'lfm3_audio', 'ming3_tts', 'ming3_audio', 'latentsync', 'xtts_v2',
@@ -344,8 +345,9 @@
   }
 
   function setDuration(value: number) {
-    const minimum = selected?.family === 'moss_soundeffect' ? 0.1 : selected?.family === 'ace_step' ? -1 : 1;
+    const minimum = selected?.family === 'moss_soundeffect' ? 0.1 : selected?.family === 'ace_music' ? 0.08 : selected?.family === 'ace_step' ? -1 : 1;
     duration = Math.max(minimum, Number.isFinite(value) ? value : minimum);
+    if (selected?.family === 'ace_music') duration = Math.min(600, duration);
     if (selected?.family === 'minimax_h3') {
       advancedValues = { ...advancedValues, num_frames: miniMaxFramesForDuration(duration) };
     }
@@ -616,7 +618,7 @@
   $: needsSource = ['asr', 'vc', 'svc', 's2s', 'sep', 'vad', 'diar', 'align', 'midi', 'turn', 'wake', 'cls'].includes(selected?.task) ||
     isFireRedAudioEdit || selected?.family === 'liveavatar' || selected?.family === 'latentsync' || selected?.family === 'soulx_flashhead' || selected?.family === 'ditto' || selected?.family === 'talkinghead' ||
     (['auk', 'mulacover'].includes(selected?.family) && selected?.task === 'gen');
-  $: acceptsSource = needsSource || (selected?.task === 'gen' && selected.family !== 'moss_soundeffect' && !replacesGenericControls.genSource);
+  $: acceptsSource = needsSource || (selected?.task === 'gen' && !['moss_soundeffect', 'ace_music'].includes(selected.family) && !replacesGenericControls.genSource);
   $: acceptsVideo = selected?.request_options?.includes('video') === true;
   $: needsVoice = (['clon', 'vc', 'svc'].includes(selected?.task) && selected?.family !== 'rvc') ||
     (selected?.task === 's2s' && selected?.family === 'personaplex') ||
@@ -3366,7 +3368,7 @@
           {#if selected.task === 'gen' && !replacesGenericControls.duration}
             <div>
               <label for="duration">{tr('request.duration')}{#if allowsAutoDuration} <span>{tr('request.autoDuration')}</span>{/if}</label>
-              <input id="duration" type="number" min={selected.family === 'moss_soundeffect' ? 0.1 : allowsAutoDuration ? -1 : 1} max={selected.family === 'moss_soundeffect' ? 30 : undefined} step="0.1" value={duration}
+              <input id="duration" type="number" min={selected.family === 'moss_soundeffect' ? 0.1 : selected.family === 'ace_music' ? 0.08 : allowsAutoDuration ? -1 : 1} max={selected.family === 'moss_soundeffect' ? 30 : selected.family === 'ace_music' ? 600 : undefined} step={selected.family === 'ace_music' ? 0.08 : 0.1} value={duration}
                 on:input={(event) => setDuration(event.currentTarget.valueAsNumber)} />
               {#if selected.family === 'minimax_h3'}
                 <small>{tr('request.minimaxFrames', { frames: Number(advancedValues.num_frames || 0) })}</small>
