@@ -1,16 +1,19 @@
 #include "engine/models/index_tts2/assets.h"
 #include "engine/models/index_tts2/tokenizer_text.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/debug/trace.h"
 #include "../unittests/test_assert.h"
 
 #include <iostream>
 #include <stdexcept>
 
 int main(int argc, char ** argv) {
-    if (argc != 2) {
-        std::cerr << "usage: index_tts2_text_controls_probe /path/to/local/model\n";
+    if (argc != 2 && !(argc == 3 && std::string(argv[2]) == "--log")) {
+        std::cerr << "usage: index_tts2_text_controls_probe /path/to/local/model [--log]\n";
         return 2;
     }
+    if (argc == 3)
+        engine::debug::configure_logging({true, std::nullopt});
     try {
         namespace t = engine::text;
         const t::CodepointMatchOptions han{{{0x4E00, 0x9FFF}}};
