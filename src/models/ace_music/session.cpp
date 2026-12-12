@@ -131,7 +131,11 @@ public:
 #endif
             const auto plan = runtime::parse_exec_plan(options().options, "exec_plan",
                 {{"decoder", decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
-                                               {"cudnn", {core::BackendType::Cuda}, {}, {}, {}}}},
+                                               {"cudnn", {core::BackendType::Cuda}, {}, {}, {}},
+#ifdef ENGINE_ACE_MUSIC_ANE
+                                               {"ane", {core::BackendType::Metal}, {}, {}, {}},
+#endif
+                                               }},
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
             const auto mem_saver = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"mem_saver"}).value_or("false"), "mem_saver");
@@ -154,6 +158,7 @@ public:
             auto encoders = std::make_unique<TextEncoders>(encoder_execution ? *encoder_execution : execution, assets_, storage);
             auto dit = std::make_unique<Denoiser>(execution, assets_, storage);
             auto decoder = std::make_unique<Decoder>(execution, assets_,
+                plan.at("decoder").impl == "ane" ? DecoderImpl::Ane :
                 plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames, direct_output_conv);
             silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
             sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),

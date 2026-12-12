@@ -6,7 +6,7 @@
 
 namespace engine::models::ace_music {
 
-enum class DecoderImpl { Ggml, Cudnn };
+enum class DecoderImpl { Ggml, Cudnn, Ane };
 
 class Decoder {
 public:
