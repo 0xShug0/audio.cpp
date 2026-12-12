@@ -147,6 +147,7 @@ struct IndexTTS2GenerationOptions {
     // Output duration multiplier applied to the S2Mel length-regulator target
     // (matches official IndexTTS2.5 duration_factor): >1 slower, <1 faster.
     float duration_factor = 1.0F;
+    bool trim_tail_noise = false;
 };
 
 struct IndexTTS2Request {

@@ -7,6 +7,9 @@ IndexTTS is wired as `--family index_tts2` for offline text to speech and voice
 cloning. The same model family handles IndexTTS2 and IndexTTS2.5; the runtime
 selects the variant from the model config.
 
+Both variants fade out the final 20 ms of offline audio once, after joining all
+segments. Streaming audio skips this fade.
+
 ## IndexTTS2
 
 IndexTTS2 is a Chinese and English TTS model with voice cloning and expressive
@@ -85,6 +88,7 @@ A streaming session emits each completed text segment immediately, including the
 | `use_random_emotion` | bool | `false` | Use random emotion weights in the emotion mixer. |
 | `interval_silence_ms` | milliseconds | `200` | Silence inserted between generated text chunks. |
 | `do_sample` | bool | `true` | Enable sampling. |
+| `trim_tail_noise` | bool | `false` | Trim suspected high-frequency bursts at segment ends before vocoding. May shorten speech. |
 | `top_p` | float | `0.8` | Nucleus sampling probability. Must be in (0, 1]. |
 | `top_k` | integer >= 1 | `30` | Top-k sampling limit. |
 | `temperature` | float | `0.8` | Sampling temperature. Must be positive. |
@@ -238,6 +242,7 @@ or commercial use.
 | `use_random_emotion` | bool | `false` | Use random emotion weights in the emotion mixer. |
 | `interval_silence_ms` | milliseconds | `200` | Silence inserted between generated text chunks. |
 | `do_sample` | bool | `true` | Enable sampling. |
+| `trim_tail_noise` | bool | `false` | Trim suspected high-frequency bursts at segment ends before vocoding. May shorten speech. |
 | `top_p` | float | `0.8` | Nucleus sampling probability. Must be in (0, 1]. |
 | `top_k` | integer >= 1 | `30` | Top-k sampling limit. |
 | `temperature` | float | `0.8` | Sampling temperature. Must be positive. |

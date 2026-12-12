@@ -84,6 +84,13 @@
         "default": true
       },
       {
+        "name": "trim_tail_noise",
+        "type": "bool",
+        "description": "Trim high-frequency noise at segment ends before vocoding.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "top_p",
         "type": "float",
         "description": "Nucleus sampling probability. Must be in (0, 1].",
