@@ -6,6 +6,7 @@
 #include "engine/framework/core/module.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/text_encoders/t5_gemma_encoder.h"
+#include "engine/framework/modules/text_encoders/modernbert_runtime.h"
 #include "engine/models/irodori_tts/assets.h"
 #include "engine/models/irodori_tts/types.h"
 
@@ -60,22 +61,6 @@ struct IrodoriTextBlockWeights {
   modules::LinearWeights mlp_w3;
 };
 
-struct IrodoriModernBertLayerWeights {
-  std::optional<core::TensorValue> attention_norm;
-  modules::LinearWeights qkv;
-  modules::LinearWeights out_proj;
-  core::TensorValue mlp_norm;
-  modules::LinearWeights mlp_in;
-  modules::LinearWeights mlp_out;
-};
-
-struct IrodoriModernBertWeights {
-  core::TensorValue embedding;
-  core::TensorValue embedding_norm;
-  core::TensorValue final_norm;
-  std::vector<IrodoriModernBertLayerWeights> layers;
-};
-
 struct IrodoriPretrainedProjectorWeights {
   modules::LinearWeights projector;
   core::TensorValue residual_norm;
@@ -106,7 +91,7 @@ struct IrodoriConditionEncoderWeights {
   core::TensorValue text_embedding;
   std::vector<IrodoriTextBlockWeights> text_blocks;
   core::TensorValue text_norm;
-  IrodoriModernBertWeights pretrained_text;
+  modules::ModernBertEncoderWeights pretrained_text;
   modules::T5GemmaEncoderWeights pretrained_t5gemma;
   IrodoriPretrainedProjectorWeights text_projector;
   modules::LinearWeights speaker_in_proj;

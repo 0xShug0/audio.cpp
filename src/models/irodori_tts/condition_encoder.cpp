@@ -133,34 +133,21 @@ IrodoriTextBlockWeights load_text_block(core::BackendWeightStore &store,
   return weights;
 }
 
-IrodoriModernBertLayerWeights load_modernbert_layer(
-    core::BackendWeightStore &store, const assets::TensorSource &source,
-    const std::string &prefix, assets::TensorStorageType storage_type,
-    const IrodoriModelConfig &config, int64_t layer) {
-  IrodoriModernBertLayerWeights weights;
-  if (layer > 0) {
-    weights.attention_norm = store.load_f32_tensor(
-        source, prefix + ".attn_norm.weight", {config.pretrained_text_dim});
-  }
-  weights.qkv =
-      load_linear(store, source, prefix + ".attn.Wqkv", storage_type,
-                  3 * config.pretrained_text_dim, config.pretrained_text_dim,
-                  false);
-  weights.out_proj =
-      load_linear(store, source, prefix + ".attn.Wo", storage_type,
-                  config.pretrained_text_dim, config.pretrained_text_dim,
-                  false);
-  weights.mlp_norm = store.load_f32_tensor(source, prefix + ".mlp_norm.weight",
-                                           {config.pretrained_text_dim});
-  weights.mlp_in =
-      load_linear(store, source, prefix + ".mlp.Wi", storage_type,
-                  2 * config.pretrained_text_intermediate_dim,
-                  config.pretrained_text_dim, false);
-  weights.mlp_out =
-      load_linear(store, source, prefix + ".mlp.Wo", storage_type,
-                  config.pretrained_text_dim,
-                  config.pretrained_text_intermediate_dim, false);
-  return weights;
+modules::ModernBertEncoderConfig modernbert_config(const IrodoriModelConfig &config) {
+  modules::ModernBertEncoderConfig encoder;
+  encoder.hidden_size = config.pretrained_text_dim;
+  encoder.layers = config.pretrained_text_layers;
+  encoder.attention_heads = config.pretrained_text_heads;
+  encoder.intermediate_size = config.pretrained_text_intermediate_dim;
+  encoder.vocab_size = config.text_vocab_size;
+  encoder.norm_eps = config.norm_eps;
+  encoder.full_rope_theta = config.pretrained_text_full_rope_theta;
+  encoder.sliding_rope_theta = config.pretrained_text_sliding_rope_theta;
+  encoder.sliding_window = config.pretrained_text_sliding_window;
+  for (const auto &kind : config.pretrained_text_layer_types)
+    encoder.layer_attention.push_back(kind == "sliding_attention"
+        ? modules::ModernBertAttentionKind::Sliding : modules::ModernBertAttentionKind::Full);
+  return encoder;
 }
 
 modules::T5GemmaEncoderLayerWeights load_t5gemma_layer(
@@ -552,23 +539,9 @@ IrodoriConditionEncoderWeights load_irodori_condition_encoder_weights(
           weight_storage_type, config));
     }
   } else if (config.use_pretrained_text_encoder()) {
-    weights.pretrained_text.embedding = weights.store->load_tensor(
-        source, "pretrained_text_backbone.backbone.embeddings.tok_embeddings.weight",
-        weight_storage_type, {config.text_vocab_size, config.pretrained_text_dim});
-    weights.pretrained_text.embedding_norm = weights.store->load_f32_tensor(
-        source, "pretrained_text_backbone.backbone.embeddings.norm.weight",
-        {config.pretrained_text_dim});
-    weights.pretrained_text.final_norm = weights.store->load_f32_tensor(
-        source, "pretrained_text_backbone.backbone.final_norm.weight",
-        {config.pretrained_text_dim});
-    weights.pretrained_text.layers.reserve(
-        static_cast<size_t>(config.pretrained_text_layers));
-    for (int64_t layer = 0; layer < config.pretrained_text_layers; ++layer) {
-      weights.pretrained_text.layers.push_back(load_modernbert_layer(
-          *weights.store, source,
-          "pretrained_text_backbone.backbone.layers." + std::to_string(layer),
-          weight_storage_type, config, layer));
-    }
+    weights.pretrained_text = modules::load_modernbert_encoder_weights(
+        *weights.store, source, "pretrained_text_backbone.backbone",
+        modernbert_config(config), weight_storage_type);
   }
   if (config.use_pretrained_text_encoder()) {
     weights.text_projector = load_pretrained_projector(
@@ -660,128 +633,6 @@ IrodoriConditionEncoderWeights load_irodori_condition_encoder_weights(
   return weights;
 }
 
-core::TensorValue build_modernbert_attention(
-    core::ModuleBuildContext &ctx, const core::TensorValue &input,
-    const core::TensorValue &attention_mask, const core::TensorValue &positions,
-    const IrodoriModernBertLayerWeights &weights,
-    const IrodoriModelConfig &config, float rope_theta) {
-  const int64_t head_dim =
-      config.pretrained_text_dim / config.pretrained_text_heads;
-  auto qkv =
-      modules::LinearModule(binding::linear_config(
-                                config.pretrained_text_dim,
-                                3 * config.pretrained_text_dim, false))
-          .build(ctx, input, weights.qkv);
-  auto q = modules::SliceModule({2, 0, config.pretrained_text_dim}).build(ctx, qkv);
-  auto k = modules::SliceModule(
-               {2, config.pretrained_text_dim, config.pretrained_text_dim})
-               .build(ctx, qkv);
-  auto v = modules::SliceModule(
-               {2, 2 * config.pretrained_text_dim, config.pretrained_text_dim})
-               .build(ctx, qkv);
-
-  q = reshape_heads(ctx, q, config.pretrained_text_heads, head_dim);
-  k = reshape_heads(ctx, k, config.pretrained_text_heads, head_dim);
-  v = reshape_heads(ctx, v, config.pretrained_text_heads, head_dim);
-  q = modules::RoPEModule({head_dim, GGML_ROPE_TYPE_NEOX, rope_theta})
-          .build(ctx, q, positions);
-  k = modules::RoPEModule({head_dim, GGML_ROPE_TYPE_NEOX, rope_theta})
-          .build(ctx, k, positions);
-
-  auto q_heads =
-      modules::TransposeModule({{0, 2, 1, 3}, q.shape.rank}).build(ctx, q);
-  auto k_heads =
-      modules::TransposeModule({{0, 2, 1, 3}, k.shape.rank}).build(ctx, k);
-  auto v_heads =
-      modules::TransposeModule({{0, 2, 1, 3}, v.shape.rank}).build(ctx, v);
-  auto context = attention_from_heads(ctx, q_heads, k_heads, v_heads, head_dim,
-                                      attention_mask);
-  context = modules::TransposeModule({{0, 2, 1, 3}, context.shape.rank})
-                .build(ctx, context);
-  context = core::ensure_backend_addressable_layout(ctx, context);
-  context = core::reshape_tensor(
-      ctx, context,
-      core::TensorShape::from_dims(
-          {input.shape.dims[0], input.shape.dims[1],
-           config.pretrained_text_dim}));
-  return modules::LinearModule(binding::linear_config(
-                                   config.pretrained_text_dim,
-                                   config.pretrained_text_dim, false))
-      .build(ctx, context, weights.out_proj);
-}
-
-core::TensorValue build_modernbert_mlp(
-    core::ModuleBuildContext &ctx, const core::TensorValue &input,
-    const IrodoriModernBertLayerWeights &weights,
-    const IrodoriModelConfig &config) {
-  auto projected =
-      modules::LinearModule(binding::linear_config(
-                                config.pretrained_text_dim,
-                                2 * config.pretrained_text_intermediate_dim,
-                                false))
-          .build(ctx, input, weights.mlp_in);
-  auto value = modules::SliceModule(
-                   {2, 0, config.pretrained_text_intermediate_dim})
-                   .build(ctx, projected);
-  auto gate = modules::SliceModule(
-                  {2, config.pretrained_text_intermediate_dim,
-                   config.pretrained_text_intermediate_dim})
-                  .build(ctx, projected);
-  auto hidden = modules::MulModule{}.build(
-      ctx, modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, value), gate);
-  return modules::LinearModule(binding::linear_config(
-                                   config.pretrained_text_intermediate_dim,
-                                   config.pretrained_text_dim, false))
-      .build(ctx, hidden, weights.mlp_out);
-}
-
-core::TensorValue build_modernbert_backbone(
-    core::ModuleBuildContext &ctx, const core::TensorValue &input_ids,
-    const core::TensorValue &mask, const core::TensorValue &full_attention_mask,
-    const core::TensorValue &sliding_attention_mask,
-    const core::TensorValue &positions,
-    const IrodoriConditionEncoderWeights &weights,
-    const IrodoriModelConfig &config) {
-  auto hidden =
-      modules::EmbeddingModule({config.text_vocab_size, config.pretrained_text_dim})
-          .build(ctx, input_ids, weights.pretrained_text.embedding);
-  hidden = modules::LayerNormModule(
-               {config.pretrained_text_dim, config.norm_eps, true, false})
-               .build(ctx, hidden,
-                      {weights.pretrained_text.embedding_norm, std::nullopt});
-  for (int64_t layer = 0; layer < config.pretrained_text_layers; ++layer) {
-    const auto &layer_weights =
-        weights.pretrained_text.layers[static_cast<size_t>(layer)];
-    auto attn_input = hidden;
-    if (layer_weights.attention_norm.has_value()) {
-      attn_input =
-          modules::LayerNormModule(
-              {config.pretrained_text_dim, config.norm_eps, true, false})
-              .build(ctx, hidden, {*layer_weights.attention_norm, std::nullopt});
-    }
-    const bool sliding =
-        config.pretrained_text_layer_types[static_cast<size_t>(layer)] ==
-        "sliding_attention";
-    auto attn = build_modernbert_attention(
-        ctx, attn_input, sliding ? sliding_attention_mask : full_attention_mask,
-        positions, layer_weights, config,
-        sliding ? config.pretrained_text_sliding_rope_theta
-                : config.pretrained_text_full_rope_theta);
-    hidden = modules::AddModule{}.build(ctx, hidden, attn);
-    auto mlp_input =
-        modules::LayerNormModule(
-            {config.pretrained_text_dim, config.norm_eps, true, false})
-            .build(ctx, hidden, {layer_weights.mlp_norm, std::nullopt});
-    hidden = modules::AddModule{}.build(
-        ctx, hidden, build_modernbert_mlp(ctx, mlp_input, layer_weights, config));
-  }
-  hidden = modules::LayerNormModule(
-               {config.pretrained_text_dim, config.norm_eps, true, false})
-               .build(ctx, hidden,
-                      {weights.pretrained_text.final_norm, std::nullopt});
-  return modules::MaskingModule{}.build(ctx, hidden, mask);
-}
-
 // The encoder half of T5Gemma 2 (Gemma 3 layers, bidirectional attention).
 // The eoi_embedding that Hugging Face swaps in for the end-of-image token is
 // not applied: Irodori text never carries image tokens.
@@ -832,9 +683,9 @@ core::TensorValue build_pretrained_backbone(
     return build_t5gemma_backbone(ctx, input_ids, mask, full_attention_mask,
                                   positions, weights, config);
   }
-  return build_modernbert_backbone(ctx, input_ids, mask, full_attention_mask,
-                                   sliding_attention_mask, positions, weights,
-                                   config);
+  return modules::ModernBertEncoderModule(modernbert_config(config)).build(
+      ctx, input_ids, mask, full_attention_mask, sliding_attention_mask,
+      positions, weights.pretrained_text);
 }
 
 core::TensorValue build_pretrained_projector(

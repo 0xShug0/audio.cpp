@@ -11,6 +11,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 
 | Runtime | Key entry points | Matching boundary |
 |---|---|---|
+| [ModernBertEncoderRuntime](../../include/engine/framework/modules/text_encoders/modernbert_runtime.h) | `encode`, `release_graphs` | ModernBERT token IDs and padding mask → token-major hidden states; alternating full/local bidirectional attention |
 | [T5EncoderRuntime](../../include/engine/framework/modules/text_encoders/t5_encoder_runtime.h) | `encode`, `encode_batch`, `release_graphs`, `release_weights` | T5 Base or T5Gemma text encoder, optional output projection |
 | [Qwen3AudioEncoderRuntime](../../include/engine/framework/modules/speech_encoders/qwen3_audio_encoder_runtime.h) | `encode(Qwen3AudioFeatures)` | Qwen3 audio tower/projector, not arbitrary mel encoders |
 | [RopeTransformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h) | `prepare`, `input`, `attention_mask`, `output`, `run`, `release_workspace` | RoPE encoder math with optional model-owned graph head |
@@ -49,6 +50,15 @@ shape. `RopeTransformerEncoderRuntime` instead borrows weights/context; returned
 tensor bindings become invalid on shape change, release or destruction. Prepare,
 write all inputs (including model-added head inputs), run, then consume outputs
 before another mutation.
+
+ModernBERT retains shared ownership of its supplied weight storage and one exact-shape
+`PreparedGraph`. Sequence-length changes replace the graph; same-length calls reuse
+it and rewrite token IDs, padding masks, attention masks and positions. Masked output
+rows are zero. `release_graphs()` releases workspace while retaining weights.
+The execution context must outlive the runtime. Tokenization, normalization and
+checkpoint configuration parsing stay with the caller. To preserve a fused pipeline,
+use `ModernBertEncoderModule` directly inside the caller's session-owned graph with
+the same weight bindings.
 
 Vocos owns weights and one graph/ISTFT workspace but borrows the backend. Mimi's
 latent decoder owns its runtime state and keeps a shared weight store alive.
