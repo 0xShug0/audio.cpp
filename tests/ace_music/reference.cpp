@@ -22,6 +22,7 @@ int main(int argc, char ** argv) {
         const auto log_file = minitts::cli::find_arg(argc, argv, "--log-file").value();
         const auto decoder_impl = minitts::cli::find_arg(argc, argv, "--decoder-impl").value_or("ggml");
         const auto component = minitts::cli::find_arg(argc, argv, "--component").value_or("decoder");
+        const bool direct_output_conv = minitts::cli::has_arg(argc, argv, "--decoder-direct-output-conv");
         const auto tile_frames = minitts::cli::parse_int_arg(argc, argv, "--decoder-tile-frames", 0);
         if (component != "decoder" && component != "dit" && component != "flow" && component != "language" && component != "lm")
             throw std::invalid_argument("--component must be decoder, dit, flow, language or lm");
@@ -91,7 +92,7 @@ int main(int argc, char ** argv) {
         if (component == "decoder") {
             models::ace_music::Decoder decoder(execution, model_assets,
                 decoder_impl == "cudnn" ? models::ace_music::DecoderImpl::Cudnn : models::ace_music::DecoderImpl::Ggml,
-                tile_frames);
+                tile_frames, direct_output_conv);
             decoder.decode(read("decoder.latent"), 0, [&](const std::vector<float> & piece) {
                 actual.insert(actual.end(), piece.begin(), piece.end());
             });

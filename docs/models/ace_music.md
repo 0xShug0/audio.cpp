@@ -57,6 +57,7 @@ lines from Q4_0 and all eight from Q8_0.
 |---|---|---|---|
 | `weight_type` | framework weight storage types | `native` | Preserve package precision unless explicitly overridden. |
 | `mem_saver` | bool | `false` | Shortcut for CPU text encoding and decoder tiles capped at 64 latent frames. |
+| `decoder_direct_output_conv` | bool | `false` | Direct convolution for the waveform decoder output layer. Requires CUDA and `exec_plan.decoder.impl=ggml`; faster decoding with slightly higher peak VRAM. |
 | `decoder_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `mem_saver`. |
 | `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `decoder.impl` is `ggml` or `cudnn`. |
 
@@ -74,6 +75,12 @@ required.
 CUDA selects the cuDNN decoder when built with
 `GGML_CUDA_CUDNN_CONV2D=ON`. Other builds use GGML. Explicit cuDNN selection
 requires a CUDA backend and a build with cuDNN support.
+
+To opt into the faster CUDA output convolution without cuDNN:
+
+```bash
+--session-option 'exec_plan={"decoder":{"impl":"ggml"}}' --session-option decoder_direct_output_conv=true
+```
 
 ## Streaming
 

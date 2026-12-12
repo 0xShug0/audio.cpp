@@ -19,6 +19,7 @@ int main(int argc, char ** argv) {
         const auto output_directory = minitts::cli::find_arg(argc, argv, "--out-dir");
         const auto backend = minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda");
         const auto decoder = minitts::cli::find_arg(argc, argv, "--decoder-impl");
+        const bool direct_output_conv = minitts::cli::has_arg(argc, argv, "--decoder-direct-output-conv");
         const bool mem_saver = minitts::cli::has_arg(argc, argv, "--mem-saver");
         const auto tile_frames = minitts::cli::find_arg(argc, argv, "--decoder-tile-frames");
         const auto encoder_backend = minitts::cli::find_arg(argc, argv, "--text-encoder-backend");
@@ -28,6 +29,8 @@ int main(int argc, char ** argv) {
         debug::configure_logging({true, log});
         rt::SessionOptions options;
         options.backend = {minitts::cli::parse_backend(backend), 0, 8};
+        if (direct_output_conv)
+            options.options["decoder_direct_output_conv"] = "true";
         if (mem_saver)
             options.options["mem_saver"] = "true";
         if (tile_frames)

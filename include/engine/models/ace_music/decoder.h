@@ -11,7 +11,8 @@ enum class DecoderImpl { Ggml, Cudnn };
 class Decoder {
 public:
     Decoder(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
-            DecoderImpl implementation = DecoderImpl::Ggml, int64_t tile_frames = 0);
+            DecoderImpl implementation = DecoderImpl::Ggml, int64_t tile_frames = 0,
+            bool direct_output_conv = false);
     ~Decoder();
     // Latents are frame-major [frames, 128]. Emit contiguous stereo PCM pieces;
     // previously emitted samples remain owned by their original decoder chunk.

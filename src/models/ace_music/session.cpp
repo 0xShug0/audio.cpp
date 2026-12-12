@@ -135,6 +135,9 @@ public:
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
             const auto mem_saver = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"mem_saver"}).value_or("false"), "mem_saver");
+            const auto direct_output_conv = runtime::parse_bool_option(
+                runtime::find_option(options().options, {"decoder_direct_output_conv"}).value_or("false"),
+                "decoder_direct_output_conv");
             auto tile_frames = runtime::parse_int_option(options().options, {"decoder_tile_frames"})
                 .value_or(assets_->decoder_chunk_frames);
             if (tile_frames <= assets_->decoder_chunk_overlap || tile_frames > assets_->decoder_chunk_frames)
@@ -151,7 +154,7 @@ public:
             auto encoders = std::make_unique<TextEncoders>(encoder_execution ? *encoder_execution : execution, assets_, storage);
             auto dit = std::make_unique<Denoiser>(execution, assets_, storage);
             auto decoder = std::make_unique<Decoder>(execution, assets_,
-                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames);
+                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames, direct_output_conv);
             silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
             sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),
                 execution.config().device, "ace_music.rng", "ACE Music",

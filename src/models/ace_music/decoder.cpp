@@ -33,6 +33,7 @@ public:
     core::ExecutionContext & execution;
     std::shared_ptr<const Assets> assets;
     DecoderImpl implementation;
+    bool direct_output_conv;
     core::BackendWeightStore store;
     modules::LinearWeights bottleneck_first, bottleneck_second, bottleneck_shortcut;
     TensorValue alpha, inverse_beta, second_alpha, second_inverse_beta;
@@ -46,9 +47,12 @@ public:
     audio::STFTConfig stft;
     std::vector<float> window;
 
-    Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, DecoderImpl selected, int64_t requested_frames)
-        : execution(e), assets(std::move(a)), implementation(selected),
+    Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, DecoderImpl selected, int64_t requested_frames,
+         bool selected_direct_output_conv)
+        : execution(e), assets(std::move(a)), implementation(selected), direct_output_conv(selected_direct_output_conv),
           store(e.backend(), e.backend_type(), "ace_music.decoder.weights", 2 * 1024 * 1024) {
+        if (direct_output_conv && (e.backend_type() != core::BackendType::Cuda || selected != DecoderImpl::Ggml))
+            throw std::invalid_argument("ACE Music decoder_direct_output_conv=true requires CUDA and exec_plan.decoder.impl=ggml");
         tile_frames = requested_frames ? requested_frames : assets->decoder_chunk_frames;
         if (tile_frames <= assets->decoder_chunk_overlap || tile_frames > assets->decoder_chunk_frames)
             throw std::invalid_argument("ACE Music decoder_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
@@ -116,6 +120,13 @@ public:
         if (ctx.backend_type == core::BackendType::Vulkan)
             config.impl = modules::Conv2dImpl::Direct;
         config.implicit_gemm = ctx.backend_type == core::BackendType::Metal;
+        if (direct_output_conv && weights.weight.tensor == output.weight.tensor) {
+            config.impl = modules::Conv2dImpl::Direct;
+            // Match the standard im2col path's activation rounding to weight precision.
+            x = core::wrap_tensor(ggml_cast(ctx.ggml, ggml_cast(ctx.ggml, x.tensor,
+                weights.weight.type), GGML_TYPE_F32), x.shape, GGML_TYPE_F32);
+            return modules::Conv2dModule(config).build(ctx, x, weights);
+        }
         if (ctx.backend_type == core::BackendType::Cuda && !config.cuda_cudnn) {
             // Bound im2col storage without changing the decoder's audio windows.
             constexpr int64_t column_budget = 256 * 1024 * 1024;
@@ -285,8 +296,8 @@ public:
 };
 
 Decoder::Decoder(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets, DecoderImpl implementation,
-                 int64_t tile_frames)
-    : impl_(std::make_unique<Impl>(execution, std::move(assets), implementation, tile_frames)) {}
+                 int64_t tile_frames, bool direct_output_conv)
+    : impl_(std::make_unique<Impl>(execution, std::move(assets), implementation, tile_frames, direct_output_conv)) {}
 Decoder::~Decoder() = default;
 void Decoder::decode(const std::vector<float> & latent, int64_t start_sample,
                      const std::function<void(const std::vector<float> &)> & emit) {
