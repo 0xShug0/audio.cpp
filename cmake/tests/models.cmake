@@ -651,6 +651,9 @@ endif()
 
 # irodori_tts
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(semantic_dac_vae_lifecycle_test tests/codecs/semantic_dac_vae_lifecycle.cpp)
+    target_sources(semantic_dac_vae_lifecycle_test PRIVATE app/cli/args.cpp)
+    target_include_directories(semantic_dac_vae_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_executable(irodori_schedule_test tests/irodori_tts/test_schedule.cpp)
     target_link_libraries(irodori_schedule_test PRIVATE engine_runtime ggml)
     add_test(NAME irodori_schedule_test COMMAND irodori_schedule_test --log)
