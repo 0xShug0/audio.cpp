@@ -15,6 +15,7 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/transformers/causal_decoder.h"
 #include "engine/framework/modules/weight_binding.h"
+#include "engine/framework/moe_engine/moe_prepared_graph.h"
 
 #include <ggml-alloc.h>
 #include <ggml.h>
@@ -57,6 +58,7 @@ struct GraphMemory {
     std::unique_ptr<ggml_context, GgmlContextDeleter> ctx;
     std::unique_ptr<ggml_context, GgmlContextDeleter> input_ctx;
     std::unique_ptr<std::remove_pointer_t<ggml_gallocr_t>, GgmlGallocrDeleter> gallocr;
+    std::unique_ptr<moe::MoePreparedGraph> prepared;
     ggml_backend_buffer_t input_buffer = nullptr;
     ggml_cgraph * graph = nullptr;
 
@@ -65,7 +67,9 @@ struct GraphMemory {
     }
 
     void reset(ggml_backend_t backend) {
-        if (graph != nullptr && backend != nullptr) {
+        if (prepared) {
+            prepared.reset();
+        } else if (graph != nullptr && backend != nullptr) {
             core::release_backend_graph_resources(backend, graph);
         }
         graph = nullptr;
@@ -77,6 +81,78 @@ struct GraphMemory {
         input_ctx.reset();
         ctx.reset();
     }
+
+    core::ModuleBuildContext initialize(const core::ExecutionContext & execution,
+        const char * label, size_t arena_bytes, bool scheduled) {
+        if (scheduled) {
+            prepared = std::make_unique<moe::MoePreparedGraph>(execution,
+                core::PreparedGraphConfig{label, arena_bytes, graph_nodes});
+            return prepared->build_context();
+        }
+        ctx.reset(ggml_init({arena_bytes, nullptr, true}));
+        if (!ctx) throw std::runtime_error(std::string("failed to initialize ") + label);
+        return {ctx.get(), label, execution.backend_type()};
+    }
+
+    void create_graph() {
+        graph = prepared ? prepared->graph() : ggml_new_graph_custom(ctx.get(), graph_nodes, false);
+    }
+
+    void allocate(ggml_backend_t backend, const char * label, bool mixed_expert_backends) {
+        // Scheduled graphs borrow fixed inputs and state on the primary
+        // backend. In particular, prefill and decode share the same caches.
+        input_buffer = ggml_backend_alloc_ctx_tensors(input_ctx ? input_ctx.get() : ctx.get(), backend);
+        if (input_buffer) {
+            if (prepared) {
+                try {
+                    if (mixed_expert_backends) validate_fixed_tensors(backend);
+                    prepared->allocate();
+                } catch (...) {
+                    reset(backend);
+                    throw;
+                }
+                return;
+            }
+            if (!input_ctx) return;
+            gallocr.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
+            if (gallocr && ggml_gallocr_reserve(gallocr.get(), graph) &&
+                ggml_gallocr_alloc_graph(gallocr.get(), graph)) return;
+        }
+        reset(backend);
+        throw std::runtime_error(std::string("failed to allocate ") + label);
+    }
+
+    ggml_status compute(ggml_backend_t backend, const char * label) {
+        if (prepared) {
+            prepared->compute();
+            return GGML_STATUS_SUCCESS;
+        }
+        return core::compute_backend_graph(backend, graph, nullptr, label);
+    }
+
+private:
+    void validate_fixed_tensors(ggml_backend_t backend) const {
+        // GGML cannot relocate a preallocated device tensor if the device
+        // rejects that tensor or view during graph scheduling.
+        const auto validate = [backend](const ggml_tensor * tensor) {
+            if (!tensor) return;
+            auto * buffer = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+            if (buffer && !ggml_backend_buffer_is_host(buffer) &&
+                ggml_backend_supports_buft(backend, ggml_backend_buffer_get_type(buffer)) &&
+                !ggml_backend_supports_op(backend, tensor)) {
+                throw std::runtime_error(std::string(ggml_backend_name(backend)) +
+                    " cannot schedule a fixed Qwen3.5 tensor (" + ggml_op_name(tensor->op) + ", " +
+                    std::to_string(ggml_nbytes(tensor)) + " bytes)");
+            }
+        };
+        for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+            const auto * node = ggml_graph_node(graph, i);
+            validate(node);
+            for (const auto * source : node->src) validate(source);
+        }
+    }
+
+    static constexpr size_t graph_nodes = 1600000;
 };
 
 std::vector<int32_t> position_ids(int64_t steps) {
@@ -97,6 +173,7 @@ struct FullAttentionWeights {
 };
 
 struct Qwen35LayerWeights {
+    size_t index = 0;
     bool full_attention = false;
     modules::NormWeights input_norm;
     modules::NormWeights post_norm;
@@ -111,6 +188,8 @@ struct Qwen35Weights {
               modules::GatedDeltaNetConfig linear{config.hidden_size, config.linear_key_head_dim, config.linear_num_key_heads,
                   config.linear_value_head_dim, config.linear_num_value_heads, config.linear_conv_kernel_dim,
                   config.rms_norm_eps, config.round_bf16_activations, config.rms_norm_lowering};
+              linear.qk_norm = config.linear_qk_norm;
+              linear.value_head_order = config.linear_value_head_order;
               linear.projection_precision = config.projection_precision;
               return linear;
           }()),
@@ -123,10 +202,17 @@ struct Qwen35Weights {
               ffn.round_projections = ffn.round_activation = config.round_bf16_activations;
               ffn.round_product = ffn.round_output = config.round_bf16_activations;
               return ffn;
-          }()) {}
+          }()), prepared_feed_forward(config.prepared_feed_forward) {}
+
+    core::TensorValue build_feed_forward(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+        const Qwen35LayerWeights & layer, moe::MoePreparedGraph * graph) const {
+        if (graph) return prepared_feed_forward(*graph, layer.index, input);
+        return feed_forward.build(ctx, input, layer.mlp);
+    }
 
     modules::GatedDeltaNetModule delta_net;
     modules::GatedFeedForwardModule feed_forward;
+    decltype(Qwen35DecoderConfig::prepared_feed_forward) prepared_feed_forward;
     std::shared_ptr<core::BackendWeightStore> store;
     core::TensorValue token_embedding;
     std::vector<Qwen35LayerWeights> layers;
@@ -227,6 +313,7 @@ std::shared_ptr<Qwen35Weights> load_qwen35_weights(
     for (int64_t layer = 0; layer < c.layers; ++layer) {
         const std::string prefix = root + ".layers." + std::to_string(layer);
         Qwen35LayerWeights out;
+        out.index = static_cast<size_t>(layer);
         out.full_attention = c.full_attention_interval > 0 && ((layer + 1) % c.full_attention_interval) == 0;
         out.input_norm = binding::norm_weight_from_source(*weights->store, source, prefix + ".input_layernorm", c.hidden_size);
         out.post_norm = binding::norm_weight_from_source(*weights->store, source, prefix + ".post_attention_layernorm", c.hidden_size);
@@ -235,9 +322,11 @@ std::shared_ptr<Qwen35Weights> load_qwen35_weights(
         } else {
             out.linear = load_linear_attention(*weights->store, source, prefix + ".linear_attn", c, storage_type);
         }
-        out.mlp.gate_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.gate_proj", storage_type, c.intermediate_size, c.hidden_size, false);
-        out.mlp.up_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.up_proj", storage_type, c.intermediate_size, c.hidden_size, false);
-        out.mlp.down_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.down_proj", storage_type, c.hidden_size, c.intermediate_size, false);
+        if (!c.prepared_feed_forward) {
+            out.mlp.gate_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.gate_proj", storage_type, c.intermediate_size, c.hidden_size, false);
+            out.mlp.up_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.up_proj", storage_type, c.intermediate_size, c.hidden_size, false);
+            out.mlp.down_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.down_proj", storage_type, c.hidden_size, c.intermediate_size, false);
+        }
         weights->layers.push_back(std::move(out));
     }
     weights->final_norm = binding::norm_weight_from_source(*weights->store, source, root + ".norm", c.hidden_size);
@@ -467,7 +556,7 @@ public:
         }
         ensure(steps);
         core::write_tensor_f32(core::wrap_tensor(input_, core::TensorShape::from_dims({1, steps, config_.hidden_size})), embeddings);
-        if (core::compute_backend_graph(execution_.backend(), mem_.graph, nullptr, "qwen35_decoder.forward") != GGML_STATUS_SUCCESS) {
+        if (mem_.compute(execution_.backend(), "qwen35_decoder.forward") != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("Qwen3.5 decoder graph compute failed");
         }
         Qwen35DecoderForwardResult out;
@@ -499,11 +588,10 @@ private:
             return;
         }
         mem_.reset(execution_.backend());
-        ggml_init_params params{graph_arena_bytes_, nullptr, true};
-        mem_.ctx.reset(ggml_init(params));
+        auto ctx = mem_.initialize(execution_, "qwen35_decoder.forward", graph_arena_bytes_,
+            static_cast<bool>(config_.prepared_feed_forward));
         ggml_init_params input_params{16ull * 1024ull * 1024ull, nullptr, true};
         mem_.input_ctx.reset(ggml_init(input_params));
-        core::ModuleBuildContext ctx{mem_.ctx.get(), "qwen35_decoder.forward", execution_.backend_type()};
         core::ModuleBuildContext input_ctx{mem_.input_ctx.get(), "qwen35_decoder.forward.inputs", execution_.backend_type()};
         auto x = core::make_tensor(input_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, steps, config_.hidden_size}));
         input_ = x.tensor;
@@ -539,7 +627,7 @@ private:
             residual = x;
             h = modules::GemmaRMSNormModule({config_.hidden_size, config_.rms_norm_eps, true, false}, config_.rms_norm_lowering).build(ctx, x, layer.post_norm);
             h = round_activation(ctx, h, config_);
-            h = weights_->feed_forward.build(ctx, h, layer.mlp);
+            h = weights_->build_feed_forward(ctx, h, layer, mem_.prepared.get());
             x = modules::AddModule{}.build(ctx, residual, h);
             x = round_activation(ctx, x, config_);
         }
@@ -547,16 +635,9 @@ private:
         x = round_activation(ctx, x, config_);
         output_ = core::ensure_backend_addressable_layout(ctx, x).tensor;
         ggml_set_output(output_);
-        mem_.graph = ggml_new_graph_custom(mem_.ctx.get(), 1600000, false);
+        mem_.create_graph();
         ggml_build_forward_expand(mem_.graph, output_);
-        mem_.input_buffer = ggml_backend_alloc_ctx_tensors(mem_.input_ctx.get(), execution_.backend());
-        mem_.gallocr.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend())));
-        if (mem_.input_buffer == nullptr || mem_.gallocr == nullptr ||
-            !ggml_gallocr_reserve(mem_.gallocr.get(), mem_.graph) ||
-            !ggml_gallocr_alloc_graph(mem_.gallocr.get(), mem_.graph)) {
-            mem_.reset(execution_.backend());
-            throw std::runtime_error("failed to allocate Qwen3.5 decoder graph");
-        }
+        mem_.allocate(execution_.backend(), "Qwen3.5 decoder graph", config_.mixed_expert_backends);
         const auto pos = position_ids(steps);
         ggml_backend_tensor_set(positions_, pos.data(), 0, pos.size() * sizeof(int32_t));
         const auto mask = modules::causal_prefill_mask_values(1, steps);
@@ -747,19 +828,21 @@ public:
         if (cache_steps_ <= 0) {
             throw std::runtime_error("Qwen3.5 decoder cached decode requires positive cache length");
         }
-        ggml_init_params params{graph_arena_bytes, nullptr, true};
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize Qwen3.5 decoder cached decode graph context");
+        auto ctx = decode_mem_.initialize(execution_, "qwen35_decoder.cached_decode",
+            graph_arena_bytes, static_cast<bool>(config_.prepared_feed_forward));
+        auto input_ctx = ctx;
+        if (decode_mem_.prepared) {
+            decode_mem_.input_ctx.reset(ggml_init({16ull * 1024ull * 1024ull, nullptr, true}));
+            if (!decode_mem_.input_ctx) throw std::runtime_error("failed to initialize cached decoder state");
+            input_ctx = {decode_mem_.input_ctx.get(), "qwen35_decoder.cached_decode.inputs", execution_.backend_type()};
         }
-        core::ModuleBuildContext ctx{ctx_.get(), "qwen35_decoder.cached_decode", execution_.backend_type()};
-        input_ = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config_.hidden_size})).tensor;
+        input_ = core::make_tensor(input_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config_.hidden_size})).tensor;
         ggml_set_input(input_);
-        positions_ = core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({1})).tensor;
+        positions_ = core::make_tensor(input_ctx, GGML_TYPE_I32, core::TensorShape::from_dims({1})).tensor;
         ggml_set_input(positions_);
-        cache_slot_ = core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({1})).tensor;
+        cache_slot_ = core::make_tensor(input_ctx, GGML_TYPE_I32, core::TensorShape::from_dims({1})).tensor;
         ggml_set_input(cache_slot_);
-        attention_mask_ = core::make_tensor(ctx, GGML_TYPE_F16, core::TensorShape::from_dims({1, 1, 1, cache_steps_})).tensor;
+        attention_mask_ = core::make_tensor(input_ctx, GGML_TYPE_F16, core::TensorShape::from_dims({1, 1, 1, cache_steps_})).tensor;
         ggml_set_input(attention_mask_);
 
         auto x = core::wrap_tensor(input_, core::TensorShape::from_dims({1, 1, config_.hidden_size}), GGML_TYPE_F32);
@@ -767,7 +850,8 @@ public:
         auto cache_slot = core::wrap_tensor(cache_slot_, core::TensorShape::from_dims({1}), GGML_TYPE_I32);
         auto attention_mask = core::wrap_tensor(attention_mask_, core::TensorShape::from_dims({1, 1, 1, cache_steps_}), GGML_TYPE_F16);
 
-        graph_ = ggml_new_graph_custom(ctx_.get(), 1600000, false);
+        decode_mem_.create_graph();
+        auto * graph = decode_mem_.graph;
         const int64_t state_values = config_.linear_value_head_dim * config_.linear_value_head_dim * config_.linear_num_value_heads;
         const int64_t key_dim = config_.linear_key_head_dim * config_.linear_num_key_heads;
         const int64_t value_dim = config_.linear_value_head_dim * config_.linear_num_value_heads;
@@ -778,11 +862,11 @@ public:
             h = round_activation(ctx, h, config_);
             if (layer.full_attention) {
                 auto key_cache = core::make_tensor(
-                    ctx,
+                    input_ctx,
                     GGML_TYPE_F32,
                     core::TensorShape::from_dims({1, cache_steps_, config_.kv_heads, config_.head_dim}));
                 auto value_cache = core::make_tensor(
-                    ctx,
+                    input_ctx,
                     GGML_TYPE_F32,
                     core::TensorShape::from_dims({1, cache_steps_, config_.kv_heads, config_.head_dim}));
                 full_key_caches_.push_back(key_cache.tensor);
@@ -790,18 +874,18 @@ public:
                 h = full_attention_cached(ctx, h, positions, cache_slot, attention_mask, key_cache, value_cache, *layer.full, config_);
             } else {
                 auto conv_tail = core::make_tensor(
-                    ctx,
+                    input_ctx,
                     GGML_TYPE_F32,
                     core::TensorShape::from_dims({1, conv_dim, config_.linear_conv_kernel_dim - 1}));
                 auto recurrent_state = core::make_tensor(
-                    ctx,
+                    input_ctx,
                     GGML_TYPE_F32,
                     core::TensorShape::from_dims({1, 1, state_values}));
                 linear_conv_tails_.push_back(conv_tail.tensor);
                 linear_recurrent_states_.push_back(recurrent_state.tensor);
                 auto out = weights_->delta_net.build(ctx, h, recurrent_state, *layer.linear, conv_tail);
-                ggml_build_forward_expand(graph_, ggml_cpy(ctx.ggml, out.next_conv_tail.tensor, conv_tail.tensor));
-                ggml_build_forward_expand(graph_, ggml_cpy(ctx.ggml, out.next_recurrent_state.tensor, recurrent_state.tensor));
+                ggml_build_forward_expand(graph, ggml_cpy(ctx.ggml, out.next_conv_tail.tensor, conv_tail.tensor));
+                ggml_build_forward_expand(graph, ggml_cpy(ctx.ggml, out.next_recurrent_state.tensor, recurrent_state.tensor));
                 h = std::move(out.output);
             }
             x = modules::AddModule{}.build(ctx, residual, h);
@@ -809,7 +893,7 @@ public:
             residual = x;
             h = modules::GemmaRMSNormModule({config_.hidden_size, config_.rms_norm_eps, true, false}, config_.rms_norm_lowering).build(ctx, x, layer.post_norm);
             h = round_activation(ctx, h, config_);
-            h = weights_->feed_forward.build(ctx, h, layer.mlp);
+            h = weights_->build_feed_forward(ctx, h, layer, decode_mem_.prepared.get());
             x = modules::AddModule{}.build(ctx, residual, h);
             x = round_activation(ctx, x, config_);
         }
@@ -817,21 +901,15 @@ public:
         x = round_activation(ctx, x, config_);
         output_ = core::ensure_backend_addressable_layout(ctx, x).tensor;
         ggml_set_output(output_);
-        ggml_build_forward_expand(graph_, output_);
-        buffer_ = ggml_backend_alloc_ctx_tensors(ctx_.get(), execution_.backend());
-        if (buffer_ == nullptr) {
-            throw std::runtime_error("failed to allocate Qwen3.5 decoder cached decode graph");
-        }
+        ggml_build_forward_expand(graph, output_);
+        decode_mem_.allocate(execution_.backend(), "Qwen3.5 decoder cached decode graph", config_.mixed_expert_backends);
         attention_mask_values_.assign(static_cast<size_t>(cache_steps_), ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity()));
         reset();
     }
 
     ~Qwen35CachedDecodeGraph() {
         prefill_mem_.reset(execution_.backend());
-        core::release_backend_graph_resources(execution_.backend(), graph_);
-        if (buffer_ != nullptr) {
-            ggml_backend_buffer_free(buffer_);
-        }
+        decode_mem_.reset(execution_.backend());
     }
 
     void reset() {
@@ -867,7 +945,7 @@ public:
         }
         ensure_prefill(steps);
         core::write_tensor_f32(core::wrap_tensor(prefill_input_, core::TensorShape::from_dims({1, steps, config_.hidden_size})), embeddings);
-        if (core::compute_backend_graph(execution_.backend(), prefill_mem_.graph, nullptr, "qwen35_decoder.prefill") != GGML_STATUS_SUCCESS) {
+        if (prefill_mem_.compute(execution_.backend(), "qwen35_decoder.prefill") != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("Qwen3.5 decoder prefill graph compute failed");
         }
         Qwen35DecoderForwardResult out;
@@ -898,7 +976,7 @@ public:
             cache_steps_,
             valid_steps_,
             valid_steps_);
-        if (core::compute_backend_graph(execution_.backend(), graph_, nullptr, "qwen35_decoder.cached_decode") != GGML_STATUS_SUCCESS) {
+        if (decode_mem_.compute(execution_.backend(), "qwen35_decoder.cached_decode") != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("Qwen3.5 decoder cached decode graph compute failed");
         }
         std::vector<float> hidden(static_cast<size_t>(config_.hidden_size));
@@ -913,13 +991,13 @@ private:
             return;
         }
         prefill_mem_.reset(execution_.backend());
+        prefill_steps_ = 0;
         prefill_initial_state_ = nullptr;
         prefill_attention_mask_ = nullptr;
-        ggml_init_params params{128ull * 1024ull * 1024ull, nullptr, true};
-        prefill_mem_.ctx.reset(ggml_init(params));
+        auto ctx = prefill_mem_.initialize(execution_, "qwen35_decoder.prefill",
+            128ull * 1024ull * 1024ull, static_cast<bool>(config_.prepared_feed_forward));
         ggml_init_params input_params{32ull * 1024ull * 1024ull, nullptr, true};
         prefill_mem_.input_ctx.reset(ggml_init(input_params));
-        core::ModuleBuildContext ctx{prefill_mem_.ctx.get(), "qwen35_decoder.prefill", execution_.backend_type()};
         core::ModuleBuildContext input_ctx{prefill_mem_.input_ctx.get(), "qwen35_decoder.prefill.inputs", execution_.backend_type()};
         auto x = core::make_tensor(input_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, steps, config_.hidden_size}));
         prefill_input_ = x.tensor;
@@ -934,7 +1012,7 @@ private:
             core::TensorShape::from_dims({1, 1, steps, steps}),
             GGML_TYPE_F16);
 
-        prefill_mem_.graph = ggml_new_graph_custom(prefill_mem_.ctx.get(), 1600000, false);
+        prefill_mem_.create_graph();
         const int64_t state_values = config_.linear_value_head_dim * config_.linear_value_head_dim * config_.linear_num_value_heads;
         const int64_t full_count = static_cast<int64_t>(full_key_caches_.size());
         const int64_t linear_count = static_cast<int64_t>(linear_recurrent_states_.size());
@@ -993,7 +1071,7 @@ private:
             residual = x;
             h = modules::GemmaRMSNormModule({config_.hidden_size, config_.rms_norm_eps, true, false}, config_.rms_norm_lowering).build(ctx, x, layer.post_norm);
             h = round_activation(ctx, h, config_);
-            h = weights_->feed_forward.build(ctx, h, layer.mlp);
+            h = weights_->build_feed_forward(ctx, h, layer, prefill_mem_.prepared.get());
             x = modules::AddModule{}.build(ctx, residual, h);
             x = round_activation(ctx, x, config_);
         }
@@ -1005,14 +1083,7 @@ private:
         prefill_output_ = core::ensure_backend_addressable_layout(ctx, x).tensor;
         ggml_set_output(prefill_output_);
         ggml_build_forward_expand(prefill_mem_.graph, prefill_output_);
-        prefill_mem_.input_buffer = ggml_backend_alloc_ctx_tensors(prefill_mem_.input_ctx.get(), execution_.backend());
-        prefill_mem_.gallocr.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend())));
-        if (prefill_mem_.input_buffer == nullptr || prefill_mem_.gallocr == nullptr ||
-            !ggml_gallocr_reserve(prefill_mem_.gallocr.get(), prefill_mem_.graph) ||
-            !ggml_gallocr_alloc_graph(prefill_mem_.gallocr.get(), prefill_mem_.graph)) {
-            prefill_mem_.reset(execution_.backend());
-            throw std::runtime_error("failed to allocate Qwen3.5 decoder prefill graph");
-        }
+        prefill_mem_.allocate(execution_.backend(), "Qwen3.5 decoder prefill graph", config_.mixed_expert_backends);
         const auto pos = position_ids(steps);
         ggml_backend_tensor_set(prefill_positions_, pos.data(), 0, pos.size() * sizeof(int32_t));
         const auto mask = modules::causal_prefill_mask_values(1, steps);
@@ -1029,7 +1100,7 @@ private:
     Qwen35DecoderConfig config_;
     int64_t cache_steps_ = 0;
     int64_t valid_steps_ = 0;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    GraphMemory decode_mem_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * positions_ = nullptr;
     ggml_tensor * cache_slot_ = nullptr;
@@ -1040,8 +1111,6 @@ private:
     std::vector<ggml_tensor *> linear_conv_tails_;
     std::vector<ggml_tensor *> linear_recurrent_states_;
     std::vector<ggml_fp16_t> attention_mask_values_;
-    ggml_cgraph * graph_ = nullptr;
-    ggml_backend_buffer_t buffer_ = nullptr;
     GraphMemory prefill_mem_;
     int64_t prefill_steps_ = 0;
     ggml_tensor * prefill_input_ = nullptr;
@@ -1094,6 +1163,7 @@ public:
     }
 
     std::unique_ptr<Qwen35DecoderRuntime::DecodeSession> create_decode_session(int64_t cache_steps);
+    std::unique_ptr<Qwen35DecoderRuntime::DecodeSession> create_independent_decode_session(int64_t cache_steps);
 
     Qwen35CachedDecodeGraph & decode_graph(int64_t cache_steps) {
         if (cache_steps > config_.decode_cache_steps) {
@@ -1128,6 +1198,8 @@ private:
 class Qwen35DecodeSession final : public Qwen35DecoderRuntime::DecodeSession {
 public:
     explicit Qwen35DecodeSession(Qwen35CachedDecodeGraph & graph) : graph_(graph) {}
+    explicit Qwen35DecodeSession(std::unique_ptr<Qwen35CachedDecodeGraph> graph)
+        : owned_(std::move(graph)), graph_(*owned_) {}
 
     void reset() override {
         graph_.get().reset();
@@ -1148,11 +1220,21 @@ public:
     }
 
 private:
+    std::unique_ptr<Qwen35CachedDecodeGraph> owned_;
     std::reference_wrapper<Qwen35CachedDecodeGraph> graph_;
 };
 
 std::unique_ptr<Qwen35DecoderRuntime::DecodeSession> Qwen35DecoderRuntime::Impl::create_decode_session(int64_t cache_steps) {
     return std::make_unique<Qwen35DecodeSession>(decode_graph(cache_steps));
+}
+
+std::unique_ptr<Qwen35DecoderRuntime::DecodeSession>
+Qwen35DecoderRuntime::Impl::create_independent_decode_session(int64_t cache_steps) {
+    if (cache_steps <= 0 || cache_steps > config_.decode_cache_steps) {
+        throw std::invalid_argument("Qwen3.5 decoder independent session cache length is out of range");
+    }
+    return std::make_unique<Qwen35DecodeSession>(std::make_unique<Qwen35CachedDecodeGraph>(
+        execution_, weights_, config_, cache_steps, graph_arena_bytes_));
 }
 
 Qwen35DecoderRuntime::Qwen35DecoderRuntime(
@@ -1183,6 +1265,11 @@ std::vector<float> Qwen35DecoderRuntime::lm_head(const std::vector<float> & hidd
 
 std::unique_ptr<Qwen35DecoderRuntime::DecodeSession> Qwen35DecoderRuntime::create_decode_session(int64_t cache_steps) {
     return impl_->create_decode_session(cache_steps);
+}
+
+std::unique_ptr<Qwen35DecoderRuntime::DecodeSession>
+Qwen35DecoderRuntime::create_independent_decode_session(int64_t cache_steps) {
+    return impl_->create_independent_decode_session(cache_steps);
 }
 
 void Qwen35DecoderRuntime::release_graphs() {
