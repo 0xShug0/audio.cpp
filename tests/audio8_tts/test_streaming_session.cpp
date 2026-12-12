@@ -68,6 +68,7 @@ Samples pull_audio(runtime::IStreamingVoiceTaskSession & stream, const runtime::
         samples.insert(samples.end(), chunk.begin(), chunk.end());
         if (++audio_events == 1) {
             first_frames = trace.frames;
+            require(first_frames * 2048 == chunk.size(), "generated ahead of the first PCM block");
         }
     }
     std::cout << "Pulled " << audio_events << " audio events, " << samples.size() << " samples\n";
