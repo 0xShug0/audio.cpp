@@ -51,6 +51,16 @@ std::vector<std::string> split_codepoints(
     std::string_view input, const std::vector<CodepointRange> & ranges = {});
 // Count validated Unicode scalars without allocating character strings.
 size_t count_codepoints(std::string_view input);
+// Count an already decoded sequence against independent range unions in one pass.
+// Overlapping ranges within a group count a scalar once; an empty group counts none.
+// Reject invalid Unicode scalars without re-encoding or normalizing the input.
+std::vector<size_t> count_codepoints(std::u32string_view input,
+    const std::vector<std::vector<CodepointRange>> & groups);
+// Count non-overlapping occurrences of configured decoded character sequences.
+// At each position consume the longest match, independent of pattern order.
+// Empty pattern lists count zero; empty patterns and invalid scalars are errors.
+size_t count_codepoint_sequences(std::u32string_view input,
+    const std::vector<std::u32string_view> & sequences);
 // Bulk conversion for grammars that operate on numeric Unicode sequences.
 // Preserve scalar order, NUL and combining marks; do not normalize text.
 // Both directions reject invalid Unicode scalars.

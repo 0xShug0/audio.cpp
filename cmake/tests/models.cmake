@@ -651,6 +651,9 @@ endif()
 
 # irodori_tts
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(irodori_codepoint_frontend_probe tests/irodori_tts/codepoint_frontend.cpp)
+    target_link_libraries(irodori_codepoint_frontend_probe PRIVATE utf8proc_vendor)
+    audiocpp_use_utf8_codepage(irodori_codepoint_frontend_probe)
     add_engine_test_target(modernbert_lifecycle_test tests/irodori_tts/modernbert_lifecycle.cpp)
     target_sources(modernbert_lifecycle_test PRIVATE app/cli/args.cpp)
     target_include_directories(modernbert_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
