@@ -3,6 +3,13 @@ import rawParams from '../../../configs/model_params.json';
 import type { CatalogEntry, InstallPackageChoice, ParamSpec } from './types';
 import type { ModelPackageSize } from './api';
 
+// First matching rule selects the catalog variants for configured paths.
+// Put path-specific variants before a family's default entry list.
+export const configuredModelVariants: Array<{ family: string; path?: RegExp; entryIds: string[] }> = [
+  { family: 'yue2', path: /yue2-rs-ftw-4\.6b-/i, entryIds: ['yue2-rs-ftw'] },
+  { family: 'yue2', entryIds: ['yue2'] }
+];
+
 // Static paths are display/install placeholders. Managed loads use the server's
 // model-local resolution, including both option scopes.
 export function withPackageLoadTarget(choice: InstallPackageChoice, row?: ModelPackageSize): InstallPackageChoice {
