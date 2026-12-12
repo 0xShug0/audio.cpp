@@ -83,7 +83,8 @@ struct AlignedWords {
 
 class AlignmentProcessor {
 public:
-    explicit AlignmentProcessor(const Assets & assets);
+    // threads bounds the host threads used to normalize the CTC logits (the session's configured thread count).
+    explicit AlignmentProcessor(const Assets & assets, int threads = 1);
     ~AlignmentProcessor();
     AlignedWords align(const std::string & text, const std::string & language,
         const std::vector<AlignmentLogits> & chunks);

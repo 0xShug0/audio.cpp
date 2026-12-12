@@ -11,6 +11,7 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <thread>
 
 namespace engine::models::cohere_asr2 {
 namespace {
@@ -43,6 +44,18 @@ std::string unicode_map(const std::string & text, utf8proc_option_t options) {
     const std::unique_ptr<uint8_t, decltype(&std::free)> owned(raw, &std::free);
     if (n < 0) throw std::runtime_error(std::string("Cohere alignment normalization: ") + utf8proc_errmsg(n));
     return std::string(reinterpret_cast<const char *>(raw), static_cast<size_t>(n));
+}
+
+// Runs body(first, last) over [0, frames) on up to max_threads threads; a short range stays on the caller's thread.
+template <typename Body> void parallel_frames(int64_t frames, int max_threads, Body && body) {
+    const int64_t threads = std::min<int64_t>(max_threads, frames / 32);
+    if (threads <= 1) { body(int64_t{0}, frames); return; }
+    const int64_t step = (frames + threads - 1) / threads;
+    std::vector<std::thread> pool;
+    for (int64_t first = step; first < frames; first += step)
+        pool.emplace_back([&body, first, last = std::min(frames, first + step)] { body(first, last); });
+    body(int64_t{0}, std::min(frames, step));
+    for (auto & thread : pool) thread.join();
 }
 
 // The reference maximizes log-sigmoid boundary scores near CTC anchors,
@@ -101,14 +114,15 @@ bool refine_boundaries(std::vector<runtime::WordTimestamp> & words, const std::v
 struct AlignmentProcessor::Impl {
     struct Word { std::string text; std::vector<int32_t> labels; };
     const Assets & assets;
+    const int threads;
     sentencepiece::NormalizerSpec normalizer_spec;
     std::unique_ptr<sentencepiece::normalizer::Normalizer> normalizer;
     std::shared_ptr<tokenizers::LlamaBpeTokenizer> main_tokenizer, alignment_tokenizer;
-    std::unique_ptr<decoders::CtcHostDecoder> ctc;
+    decoders::CtcHostDecoder ctc{0};   // align_path hands it compacted scores: blank is column 0
     int blank, classes, window, min_duration;
     double penalty;
 
-    explicit Impl(const Assets & a) : assets(a) {
+    Impl(const Assets & a, int threads) : assets(a), threads(threads) {
         const auto charsmap = io::read_binary_file(a.resources.require_file("normalizer"));
         normalizer_spec.set_precompiled_charsmap(reinterpret_cast<const char *>(charsmap.data()), charsmap.size());
         normalizer_spec.set_add_dummy_prefix(false);
@@ -129,7 +143,6 @@ struct AlignmentProcessor::Impl {
         classes = static_cast<int>(a.config.alignment_vocab_size);
         if (!id || *id != classes - 1) throw std::runtime_error("Cohere alignment tokenizer must have the last CTC class as blank");
         blank = *id;
-        ctc = std::make_unique<decoders::CtcHostDecoder>(blank);
         const auto config = a.resources.parse_json("processor_config");
         window = static_cast<int>(io::json::require_i64(config, "word_boundary_window_frames"));
         min_duration = static_cast<int>(io::json::require_i64(config, "word_boundary_min_duration_frames"));
@@ -203,19 +216,36 @@ struct AlignmentProcessor::Impl {
     }
 
     std::vector<int> align_path(const std::vector<float> & scores, const std::vector<int32_t> & labels) {
-        std::vector<int> states{blank};
-        for (int32_t id : labels) { states.push_back(id); states.push_back(blank); }
+        // The full search reads only the transcript's classes and blank, and ignores the greedy frame IDs:
+        // hand it those columns (blank first) instead of the whole alignment vocabulary. Same values, same path.
+        std::vector<int32_t> columns{blank};
+        std::vector<int> column_of(static_cast<size_t>(classes), -1);
+        column_of[static_cast<size_t>(blank)] = 0;
+        std::vector<int> states{0};
+        for (int32_t id : labels) {
+            if (id < 0 || id >= classes) throw std::runtime_error("Cohere CTC alignment label outside the alignment vocabulary");
+            int & column = column_of[static_cast<size_t>(id)];
+            if (column < 0) { column = static_cast<int>(columns.size()); columns.push_back(id); }
+            states.push_back(column); states.push_back(0);
+        }
         const int frames = static_cast<int>(scores.size() / classes);
+        const int kept = static_cast<int>(columns.size());
+        std::vector<float> compact(static_cast<size_t>(frames) * kept);
+        for (int f = 0; f < frames; ++f) {
+            const float * row = scores.data() + static_cast<size_t>(f) * classes;
+            float * out = compact.data() + static_cast<size_t>(f) * kept;
+            for (int k = 0; k < kept; ++k) out[k] = row[columns[static_cast<size_t>(k)]];
+        }
         std::vector<int> positions(static_cast<size_t>(frames));
         std::iota(positions.begin(), positions.end(), 0);
-        const auto greedy = decoders::CtcHostDecoder::frame_ids(scores.data(), frames, classes);
-        const auto aligned = ctc->align(scores.data(), classes, states, positions, nullptr, greedy, decoders::CtcAlignmentSearch::Full);
+        const std::vector<int> greedy(static_cast<size_t>(frames), 0);
+        const auto aligned = ctc.align(compact.data(), kept, states, positions, nullptr, greedy, decoders::CtcAlignmentSearch::Full);
         if (!std::isfinite(aligned.score)) throw std::runtime_error("Cohere CTC alignment has no valid path for the supplied transcript");
         return aligned.path;
     }
 };
 
-AlignmentProcessor::AlignmentProcessor(const Assets & a) : impl_(std::make_unique<Impl>(a)) {}
+AlignmentProcessor::AlignmentProcessor(const Assets & a, int threads) : impl_(std::make_unique<Impl>(a, threads)) {}
 AlignmentProcessor::~AlignmentProcessor() = default;
 
 AlignedWords AlignmentProcessor::align(const std::string & text, const std::string & language, const std::vector<AlignmentLogits> & chunks) {
@@ -237,12 +267,17 @@ AlignedWords AlignmentProcessor::align(const std::string & text, const std::stri
         if (scores.size() != static_cast<size_t>((chunk.mel_frames + 7) / 8 * p.classes) || chunk.boundaries.size() != static_cast<size_t>(chunk.mel_frames * 2))
             throw std::runtime_error("Cohere alignment head output shape mismatch");
         const int64_t frames = static_cast<int64_t>(scores.size()) / p.classes;
+        // Frames are independent: normalize them on several threads, with the same arithmetic per frame.
+        parallel_frames(frames, p.threads, [&](int64_t first, int64_t last) {
+            for (int64_t f = first; f < last; ++f) {
+                auto * row = scores.data() + f * p.classes;
+                const float maximum = *std::max_element(row, row + p.classes);
+                float sum = 0; for (int c = 0; c < p.classes; ++c) sum += std::exp(row[c] - maximum);
+                const float normalizer = maximum + std::log(sum);
+                for (int c = 0; c < p.classes; ++c) row[c] -= normalizer;
+            }
+        });
         for (int64_t f = 0; f < frames; ++f) {
-            auto * row = scores.data() + f * p.classes;
-            const float maximum = *std::max_element(row, row + p.classes);
-            float sum = 0; for (int c = 0; c < p.classes; ++c) sum += std::exp(row[c] - maximum);
-            const float normalizer = maximum + std::log(sum);
-            for (int c = 0; c < p.classes; ++c) row[c] -= normalizer;
             frame_starts.push_back(mel_offset + f * 8);
             frame_ends.push_back(mel_offset + std::min((f + 1) * 8, chunk.mel_frames));
         }
