@@ -55,7 +55,7 @@
     }
   ],
   "dependencies": [],
-  "ui": {"tags": ["TTS", "Stream", "GGUF"], "docs": ["docs/community_models/haru.md"]},
+  "ui": {"recommended_package": "haru_4b_q8_0", "tags": ["TTS", "Stream", "GGUF"], "docs": ["docs/community_models/haru.md"]},
   "sources": [
     {
       "format": "gguf",
