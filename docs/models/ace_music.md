@@ -55,11 +55,27 @@ lines from Q4_0 and all eight from Q8_0.
 
 | Option | Values | Default | Meaning |
 |---|---|---|---|
-| `weight_type` | framework weight storage types | `native` | Preserve package precision unless explicitly overridden. |
+| `llm_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Language-model matrix and embedding storage. |
+| `dit_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Diffusion transformer matrix storage. |
+| `text_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Caption and lyric encoder storage, independently of the LLM and DiT. |
+| `vae_weight_type` | `native`, `f16`, `f32` | `native` | Waveform decoder matrix and convolution storage. F32 requires `exec_plan.decoder.impl=ggml`; cuDNN and ANE require FP16. |
 | `mem_saver` | bool | `false` | Shortcut for CPU text encoding and decoder tiles capped at 64 latent frames. |
 | `decoder_direct_output_conv` | bool | `false` | Direct convolution for the waveform decoder output layer. Requires CUDA and `exec_plan.decoder.impl=ggml`; faster decoding with slightly higher peak VRAM. |
 | `decoder_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `mem_saver`. |
 | `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `decoder.impl` is `ggml`, `cudnn`, or `ane`. |
+
+Weight controls do not change activation or accumulation precision. Biases, normalization
+and other control tensors keep their existing loading rules. Expanding a quantized or
+FP16 package to F32 does not restore precision lost during conversion.
+
+For example, keep the LLM and DiT at package precision and use F32 VAE weights:
+
+```bash
+--session-option llm_weight_type=native \
+--session-option dit_weight_type=native \
+--session-option vae_weight_type=f32 \
+--session-option 'exec_plan={"decoder":{"impl":"ggml"}}'
+```
 
 For lower Q8 VRAM usage, add `--session-option mem_saver=true`. Equivalent
 independent controls with the standard GGML decoder are:
