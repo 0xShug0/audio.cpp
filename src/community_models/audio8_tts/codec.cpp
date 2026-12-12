@@ -587,9 +587,9 @@ ggml_tensor * causal_conv_transpose1d_channel_fast(
     const modules::ConvTranspose1dWeights & weights,
     int64_t in_channels,
     int64_t out_channels,
-    int64_t kernel,
     int stride,
     CodecStream * stream) {
+    const int64_t kernel = 2 * stride; // One previous input covers the entire overlap.
     auto * out_tf = modules::conv_transpose1d_col2im_channel_fast(
         ctx,
         weights,
@@ -677,7 +677,7 @@ core::TensorValue build_decoder(
             const auto & block = weights.decoder_blocks[index];
             x_cf = snake1d_channel_fast(ctx, x_cf, block.snake.alpha);
             x_cf = causal_conv_transpose1d_channel_fast(
-                ctx, x_cf, block.conv, channels, channels / 2, 2 * strides[index], strides[index], stream);
+                ctx, x_cf, block.conv, channels, channels / 2, strides[index], stream);
             channels /= 2;
             x_cf = residual_unit_channel_fast(ctx, x_cf, block.residual1, channels, 1, stream);
             x_cf = residual_unit_channel_fast(ctx, x_cf, block.residual3, channels, 3, stream);
