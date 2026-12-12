@@ -1,5 +1,6 @@
 #include "app/cli/args.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/audio/wav_writer.h"
 #include "engine/framework/runtime/registry.h"
 
 #include <cmath>
@@ -15,6 +16,7 @@ int main(int argc, char ** argv) {
         const auto path = minitts::cli::find_arg(argc, argv, "--model").value();
         const auto cases_path = minitts::cli::find_arg(argc, argv, "--cases").value();
         const auto log = minitts::cli::find_arg(argc, argv, "--log-file").value();
+        const auto output_directory = minitts::cli::find_arg(argc, argv, "--out-dir");
         const auto backend = minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda");
         const auto decoder = minitts::cli::find_arg(argc, argv, "--decoder-impl");
         const bool mem_saver = minitts::cli::has_arg(argc, argv, "--mem-saver");
@@ -116,6 +118,11 @@ int main(int argc, char ** argv) {
             if (const auto * expected = item.find("expect"))
                 if (samples != outputs.at(expected->as_string()))
                     throw std::runtime_error(id + ": waveform depends on request history or streaming mode");
+            if (output_directory) {
+                std::filesystem::create_directories(*output_directory);
+                engine::audio::write_wav(std::filesystem::path(*output_directory) / (id + ".wav"),
+                    48000, 2, samples, {engine::audio::WavSampleFormat::Float32});
+            }
             outputs[id] = samples;
             const auto memory = engine::core::query_backend_memory(options.backend);
             if (memory.available)

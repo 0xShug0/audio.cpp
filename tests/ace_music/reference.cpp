@@ -2,10 +2,12 @@
 #include "engine/models/ace_music/assets.h"
 #include "engine/models/ace_music/decoder.h"
 #include "engine/models/ace_music/denoiser.h"
+#include "engine/models/ace_music/language_model.h"
 #include "engine/models/ace_music/render.h"
 #include "engine/framework/debug/profiler.h"
 
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -21,8 +23,8 @@ int main(int argc, char ** argv) {
         const auto decoder_impl = minitts::cli::find_arg(argc, argv, "--decoder-impl").value_or("ggml");
         const auto component = minitts::cli::find_arg(argc, argv, "--component").value_or("decoder");
         const auto tile_frames = minitts::cli::parse_int_arg(argc, argv, "--decoder-tile-frames", 0);
-        if (component != "decoder" && component != "dit" && component != "flow" && component != "language")
-            throw std::invalid_argument("--component must be decoder, dit, flow or language");
+        if (component != "decoder" && component != "dit" && component != "flow" && component != "language" && component != "lm")
+            throw std::invalid_argument("--component must be decoder, dit, flow, language or lm");
         if (decoder_impl != "ggml" && decoder_impl != "cudnn")
             throw std::invalid_argument("--decoder-impl must be ggml or cudnn");
         if (!minitts::cli::has_arg(argc, argv, "--log"))
@@ -41,6 +43,42 @@ int main(int argc, char ** argv) {
             debug::trace_log_scalar("ace_music.reference.language.cases", cases.as_array().size());
             debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
             std::cout << "ACE Music language reference passed\n";
+            return 0;
+        }
+        if (component == "lm") {
+            core::ExecutionContext execution({minitts::cli::parse_backend(backend), 0, 8});
+            models::ace_music::LanguageModel model(execution, model_assets, assets::TensorStorageType::Native);
+            const auto first = *model_assets->lm_tokenizer->find_token_id("<|00000|>");
+            const auto last = *model_assets->lm_tokenizer->find_token_id("<|32767|>");
+            const auto stop = *model_assets->lm_tokenizer->find_token_id("<|endoftext|>");
+            const auto end = *model_assets->lm_tokenizer->find_token_id("<|im_end|>");
+            const auto offset = std::min({first, stop, end});
+            const auto count = std::max({last, stop, end}) - offset + 1;
+            const auto tokens = model_assets->lm_tokenizer->encode("<|im_start|>user\nA song. <|im_end|>\n<|im_start|>assistant\n", true);
+            std::vector<std::vector<float>> full;
+            full.push_back(model.prefill(tokens, 2, tokens.size() + 4));
+            for (int i = 0; i < 3; ++i)
+                full.push_back(model.step(first + i));
+            const auto compare = [&](const std::vector<float> & actual, size_t step) {
+                if (actual.size() != static_cast<size_t>(count))
+                    throw std::runtime_error("ACE Music LM restricted logit count differs");
+                double maximum = 0;
+                for (size_t i = 0; i < actual.size(); ++i) {
+                    const auto expected = full[step][i + offset];
+                    maximum = std::max(maximum, double(std::abs(actual[i] - expected)));
+                    if (!std::isfinite(actual[i]) || std::abs(actual[i] - expected) > 2e-5F * (1 + std::abs(expected)))
+                        throw std::runtime_error("ACE Music LM restricted logits differ from full projection");
+                }
+                debug::trace_log_scalar("ace_music.reference.lm.max_abs", maximum);
+            };
+            compare(model.prefill(tokens, 2, tokens.size() + 4, offset, count), 0);
+            for (int i = 0; i < 3; ++i)
+                compare(model.step(first + i), i + 1);
+            const auto restored = model.prefill(tokens, 2, tokens.size() + 4);
+            if (restored != full[0])
+                throw std::runtime_error("ACE Music LM full projection changed after restricted reuse");
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+            std::cout << "ACE Music LM restricted projection reference passed\n";
             return 0;
         }
         auto fixture = assets::open_tensor_source(reference);
