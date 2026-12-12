@@ -122,6 +122,24 @@ std::vector<size_t> count_codepoints(std::u32string_view input,
     return counts;
 }
 
+std::vector<size_t> count_codepoints(std::string_view input,
+    const std::vector<std::vector<CodepointRange>> & groups) {
+    std::vector<size_t> counts(groups.size(), 0);
+    for (size_t offset = 0; offset < input.size();) {
+        const auto cp = read(input, offset);
+        for (size_t i = 0; i < groups.size(); ++i) {
+            for (const auto & range : groups[i]) {
+                if (contains(cp.value, range)) {
+                    ++counts[i];
+                    break;
+                }
+            }
+        }
+        offset += cp.width;
+    }
+    return counts;
+}
+
 std::u32string utf8_to_utf32(std::string_view input) {
     return decode<std::u32string>(input);
 }

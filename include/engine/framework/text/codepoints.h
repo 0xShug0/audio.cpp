@@ -51,6 +51,10 @@ std::vector<std::string> split_codepoints(
     std::string_view input, const std::vector<CodepointRange> & ranges = {});
 // Count validated Unicode scalars without allocating character strings.
 size_t count_codepoints(std::string_view input);
+// Count independent range unions while validating UTF-8 in one pass, without
+// allocating a decoded sequence. Uses the same grouping rules as decoded input.
+std::vector<size_t> count_codepoints(std::string_view input,
+    const std::vector<std::vector<CodepointRange>> & groups);
 // Count an already decoded sequence against independent range unions in one pass.
 // Overlapping ranges within a group count a scalar once; an empty group counts none.
 // Reject invalid Unicode scalars without re-encoding or normalizing the input.

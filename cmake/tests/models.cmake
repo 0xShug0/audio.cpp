@@ -927,6 +927,9 @@ endif()
 
 # ming3_tts
 if ("ming3_tts" IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(ming3_tts_codepoint_session_probe tests/text/codepoint_sessions.cpp)
+    target_compile_definitions(ming3_tts_codepoint_session_probe PRIVATE TEXT_CODEPOINT_SESSION_MING=1)
+    audiocpp_use_utf8_codepage(ming3_tts_codepoint_session_probe)
     add_executable(ming3_tts_component_parity EXCLUDE_FROM_ALL tests/ming3_tts/component_parity.cpp)
     target_link_libraries(ming3_tts_component_parity PRIVATE engine_runtime ggml)
 endif()
