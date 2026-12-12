@@ -1282,6 +1282,10 @@ private:
       ggml_set_input(ref_mask_.tensor);
       ggml_set_input(attention_mask_.tensor);
       ggml_set_input(positions_.tensor);
+      // Preserve inputs initialized once across speaker graph executions.
+      ggml_set_output(ref_mask_.tensor);
+      ggml_set_output(attention_mask_.tensor);
+      ggml_set_output(positions_.tensor);
       auto output = build_irodori_reference_latent_encoder(
           build_ctx, ref_latent_, ref_mask_, attention_mask_, positions_,
           owner.weights_, config);
