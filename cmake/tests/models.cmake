@@ -639,6 +639,11 @@ target_compile_definitions(index_tts_tn_corpus_test PRIVATE
     ENGINE_TEST_ASSET_ROOT="${ENGINE_UNITTEST_ASSET_ROOT}"
 )
 
+# Manual codepoint probes contain multilingual input literals.
+if (MSVC)
+    set_source_files_properties(tests/text/codepoint_frontends.cpp PROPERTIES COMPILE_OPTIONS /utf-8)
+endif()
+
 # inflect_v2
 if (inflect_v2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(inflect_v2_frontend_test tests/unittests/test_inflect_v2_frontend.cpp)
@@ -670,6 +675,12 @@ if ("kitten_tts2" IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(kitten_tts2_session_probe tests/kitten_tts2/session_probe.cpp)
     audiocpp_use_utf8_codepage(kitten_tts2_session_probe)
     target_link_libraries(kitten_tts2_session_probe PRIVATE engine_runtime)
+endif()
+
+# kale_tts
+if (kale_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(kale_tts_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
+    target_compile_definitions(kale_tts_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_KALE=1)
 endif()
 
 # kokoro_tts
@@ -1215,6 +1226,12 @@ if ("plapre" IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(plapre_codec_parity PRIVATE engine_runtime ggml)
 endif()
 
+# piper_tts
+if (piper_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(piper_tts_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
+    target_compile_definitions(piper_tts_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_PIPER=1)
+endif()
+
 # pocket_tts
 if (pocket_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(pocket_tts_mimi_lifecycle tests/pocket_tts/mimi_lifecycle.cpp app/cli/args.cpp)
@@ -1382,6 +1399,10 @@ endif()
 add_engine_test(streaming_asr_session_test tests/unittests/test_streaming_asr_session.cpp)
 
 # supertonic
+if (supertonic IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(supertonic_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
+    target_compile_definitions(supertonic_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_SUPERTONIC=1)
+endif()
 add_engine_test(supertonic_vector_convnext_exp_test tests/unittests/test_supertonic_vector_convnext_exp.cpp)
 
 # tdt_decoder_duration_loop

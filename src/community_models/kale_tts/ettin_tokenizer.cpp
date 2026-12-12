@@ -1,4 +1,5 @@
 #include "engine/community_models/kale_tts/ettin_tokenizer.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/io/json.h"
 
@@ -12,36 +13,6 @@
 
 namespace engine::models::kale_tts {
 namespace {
-
-std::u32string decode(const std::string & text) {
-    std::u32string out;
-    size_t at = 0;
-    while (at < text.size()) {
-        utf8proc_int32_t c = 0;
-        const auto used = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + at),
-                                           static_cast<utf8proc_ssize_t>(text.size() - at), &c);
-        if (used <= 0) {
-            throw std::runtime_error("kale-tts: the text is not valid UTF-8");
-        }
-        out.push_back(static_cast<char32_t>(c));
-        at += static_cast<size_t>(used);
-    }
-    return out;
-}
-
-std::string to_utf8(char32_t c) {
-    utf8proc_uint8_t buffer[4];
-    const auto n = utf8proc_encode_char(static_cast<utf8proc_int32_t>(c), buffer);
-    return std::string(reinterpret_cast<const char *>(buffer), static_cast<size_t>(n));
-}
-
-std::string to_utf8(const std::u32string & text) {
-    std::string out;
-    for (const char32_t c : text) {
-        out += to_utf8(c);
-    }
-    return out;
-}
 
 std::string nfc(const std::string & text) {
     utf8proc_uint8_t * mapped = utf8proc_NFC(reinterpret_cast<const utf8proc_uint8_t *>(text.c_str()));
@@ -138,7 +109,8 @@ const std::vector<std::string> & byte_symbols() {
         }
         std::vector<std::string> out(256);
         for (size_t k = 0; k < bs.size(); ++k) {
-            out[static_cast<size_t>(bs[k])] = to_utf8(static_cast<char32_t>(cs[k]));
+            const auto cp = static_cast<char32_t>(cs[k]);
+            out[static_cast<size_t>(bs[k])] = engine::text::utf32_to_utf8({&cp, 1});
         }
         return out;
     }();
@@ -170,7 +142,7 @@ EttinTokenizer::EttinTokenizer(const std::string & tokenizer_json) {
             if (content == "[CLS]") cls_ = id;
             if (content == "[SEP]") sep_ = id;
             if (!token.require("special").as_bool()) {
-                added_.emplace_back(decode(content), id);
+                added_.emplace_back(engine::text::utf8_to_utf32(content), id);
             }
         }
     }
@@ -180,10 +152,7 @@ EttinTokenizer::EttinTokenizer(const std::string & tokenizer_json) {
 }
 
 std::vector<std::string> EttinTokenizer::bpe(const std::string & word) const {
-    std::vector<std::string> parts;
-    for (const char32_t c : decode(word)) {
-        parts.push_back(to_utf8(c));
-    }
+    auto parts = engine::text::split_codepoints(word);
     while (parts.size() > 1) {
         int32_t best_rank = std::numeric_limits<int32_t>::max();
         size_t best = parts.size();
@@ -204,7 +173,7 @@ std::vector<std::string> EttinTokenizer::bpe(const std::string & word) const {
 }
 
 EttinTokenizer::Encoded EttinTokenizer::encode(const std::string & text) const {
-    const std::u32string t = decode(nfc(text));
+    const std::u32string t = engine::text::utf8_to_utf32(nfc(text));
     Encoded out;
     out.ids.push_back(cls_);
     out.offsets.emplace_back(0, 0);
@@ -215,7 +184,7 @@ EttinTokenizer::Encoded EttinTokenizer::encode(const std::string & text) const {
             std::string word;
             std::vector<size_t> byte_point;             // code point (within the piece) of every byte
             for (size_t k = a; k < b; ++k) {
-                const std::string utf8 = to_utf8(segment[k]);
+                const std::string utf8 = engine::text::utf32_to_utf8({&segment[k], 1});
                 for (const unsigned char byte : utf8) {
                     word += bytes[byte];
                     byte_point.push_back(k - a);
@@ -223,7 +192,7 @@ EttinTokenizer::Encoded EttinTokenizer::encode(const std::string & text) const {
             }
             size_t at = 0;
             for (const std::string & sub : bpe(word)) {
-                const size_t count = decode(sub).size();
+                const size_t count = engine::text::count_codepoints(sub);
                 const auto found = vocab_.find(sub);
                 if (found != vocab_.end()) {
                     const auto start = static_cast<int64_t>(from + a + byte_point[at]);
@@ -286,14 +255,14 @@ std::u32string trim(const std::u32string & text) {
 }  // namespace
 
 EttinInputs ettin_inputs(const EttinTokenizer & tokenizer, const std::string & text, const std::string & previous) {
-    const auto words = split_words(decode(text));
-    const std::u32string before = trim(decode(previous));
+    const auto words = split_words(engine::text::utf8_to_utf32(text));
+    const std::u32string before = trim(engine::text::utf8_to_utf32(previous));
     const std::u32string prefix = before.empty() ? U"" : before + U" ";
     std::u32string full = prefix;
     for (size_t w = 0; w < words.size(); ++w) {
         full += (w ? U" " : U"") + words[w];
     }
-    const auto encoded = tokenizer.encode(to_utf8(full));
+    const auto encoded = tokenizer.encode(engine::text::utf32_to_utf8(full));
     EttinInputs out;
     out.ids = encoded.ids;
     out.tokens = static_cast<int64_t>(encoded.ids.size());

@@ -23,7 +23,6 @@ public:
 
 private:
     std::string preprocess(const std::string & text, const std::string & language) const;
-    std::vector<uint32_t> utf8_to_codepoints(const std::string & text) const;
 
     std::shared_ptr<const SupertonicAssets> assets_;
 };

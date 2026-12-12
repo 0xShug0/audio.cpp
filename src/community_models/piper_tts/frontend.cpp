@@ -1,4 +1,5 @@
 #include "engine/community_models/piper_tts/frontend.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/text/espeak_phonemizer.h"
 
@@ -230,33 +231,6 @@ std::string postprocess_espeak(std::string text) {
     return output;
 }
 
-size_t utf8_width(const std::string & text, size_t position) {
-    const auto first = static_cast<unsigned char>(text[position]);
-    size_t width = 0;
-    if (first <= 0x7fU) {
-        width = 1;
-    } else if ((first & 0xe0U) == 0xc0U) {
-        width = 2;
-    } else if ((first & 0xf0U) == 0xe0U) {
-        width = 3;
-    } else if ((first & 0xf8U) == 0xf0U) {
-        width = 4;
-    } else {
-        throw std::runtime_error("Piper TTS phonemes contain invalid UTF-8");
-    }
-    if (position + width > text.size()) {
-        throw std::runtime_error("Piper TTS phonemes contain truncated UTF-8");
-    }
-    for (size_t offset = 1; offset < width; ++offset) {
-        if ((static_cast<unsigned char>(text[position + offset]) & 0xc0U) !=
-            0x80U) {
-            throw std::runtime_error(
-                "Piper TTS phonemes contain invalid UTF-8 continuation byte");
-        }
-    }
-    return width;
-}
-
 }  // namespace
 
 struct PiperTtsFrontend::Impl {
@@ -305,10 +279,8 @@ PiperTtsEncoded PiperTtsFrontend::encode(const std::string & text) const {
 
     PiperTtsEncoded output;
     output.token_ids = {1, 0};
-    for (size_t position = 0; position < restored.size();) {
-        const size_t width = utf8_width(restored, position);
-        const auto found = id_map_.find(restored.substr(position, width));
-        position += width;
+    for (const auto & symbol : engine::text::split_codepoints(restored)) {
+        const auto found = id_map_.find(symbol);
         if (found == id_map_.end()) {
             continue;
         }
