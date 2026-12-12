@@ -1,5 +1,16 @@
 # Text normalization frontend extension
 
+## Minimal text preparation
+
+Call `prepare_text(text, LetterCase::Upper)` for shared NFC, whitespace collapse
+and selected case preparation. The framework owns and reuses immutable rule-free
+frontends. Numbers, abbreviations, quotes and other punctuation are not rewritten.
+
+For different preparation options, construct `Frontend(options)` once in the
+owning tokenizer/session. Configured language frontends likewise belong to that
+owner; normalization helpers call the existing frontend rather than constructing
+one themselves. Phonemization, transliteration and tokenizer encoding are separate.
+
 ## Adding a language pack
 
 Derive from `LanguagePack` in `framework/text/TN/language_pack.h`. Implement
