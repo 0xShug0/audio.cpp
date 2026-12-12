@@ -59,7 +59,7 @@ lines from Q4_0 and all eight from Q8_0.
 | `mem_saver` | bool | `false` | Shortcut for CPU text encoding and decoder tiles capped at 64 latent frames. |
 | `decoder_direct_output_conv` | bool | `false` | Direct convolution for the waveform decoder output layer. Requires CUDA and `exec_plan.decoder.impl=ggml`; faster decoding with slightly higher peak VRAM. |
 | `decoder_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `mem_saver`. |
-| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `decoder.impl` is `ggml` or `cudnn`. |
+| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `decoder.impl` is `ggml`, `cudnn`, or `ane`. |
 
 For lower Q8 VRAM usage, add `--session-option mem_saver=true`. Equivalent
 independent controls with the standard GGML decoder are:
@@ -81,6 +81,16 @@ To opt into the faster CUDA output convolution without cuDNN:
 ```bash
 --session-option 'exec_plan={"decoder":{"impl":"ggml"}}' --session-option decoder_direct_output_conv=true
 ```
+
+On Apple Silicon with ANE support enabled, select the experimental FP16 ANE
+decoder explicitly while running the model on Metal:
+
+```bash
+--session-option 'exec_plan={"decoder":{"impl":"ane"}}'
+```
+
+The first decode for a tile shape compiles the ANE programs. Later tiles of
+the same shape reuse them. Inverse STFT still runs on CPU.
 
 ## Streaming
 

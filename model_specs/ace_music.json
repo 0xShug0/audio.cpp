@@ -119,7 +119,7 @@
       {
         "name": "exec_plan",
         "type": "string",
-        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. decoder.impl is ggml or cudnn. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
+        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
         "default": "{}",
         "required": false
       }

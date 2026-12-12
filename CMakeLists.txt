@@ -2599,6 +2599,10 @@ audiocpp_add_model(ace_music
     LOADERS
         engine::models::ace_music::make_ace_music_loader
 )
+if (TARGET engine_model_ace_music AND ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL)
+    target_sources(engine_model_ace_music PRIVATE src/models/ace_music/ane/decoder.cpp)
+    target_compile_definitions(engine_model_ace_music PRIVATE ENGINE_ACE_MUSIC_ANE=1)
+endif()
 if (ENGINE_ENABLE_CUDA AND GGML_CUDA_CUDNN_CONV2D)
     target_compile_definitions(engine_model_ace_music PRIVATE GGML_CUDA_CUDNN_CONV2D=1)
 endif()

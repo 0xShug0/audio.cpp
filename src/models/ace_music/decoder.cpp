@@ -8,6 +8,10 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
+#ifdef ENGINE_ACE_MUSIC_ANE
+#include "ane/decoder.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -44,6 +48,9 @@ public:
     std::array<TensorValue, 2> spectrum;
     int64_t graph_frames = 0;
     int64_t tile_frames;
+#ifdef ENGINE_ACE_MUSIC_ANE
+    std::unique_ptr<AneDecoder> ane_decoder;
+#endif
     audio::STFTConfig stft;
     std::vector<float> window;
 
@@ -63,6 +70,22 @@ public:
             throw std::runtime_error("ACE Music decoder=cudnn requires a build with GGML_CUDA_CUDNN_CONV2D=ON");
 #endif
         }
+        stft.n_fft = stft.win_length = assets->fft_size;
+        stft.hop_length = assets->hop_size;
+        stft.center = true;
+        stft.family = audio::STFTFamily::PeriodicF32;
+        window = audio::get_cached_stft_window(stft);
+#ifdef ENGINE_ACE_MUSIC_ANE
+        if (implementation == DecoderImpl::Ane) {
+            if (e.backend_type() != core::BackendType::Metal)
+                throw std::invalid_argument("ACE Music decoder=ane requires Metal");
+            ane_decoder = std::make_unique<AneDecoder>(*assets);
+            return;
+        }
+#else
+        if (implementation == DecoderImpl::Ane)
+            throw std::invalid_argument("ACE Music decoder=ane requires a build with ANE support");
+#endif
         const auto & source = *assets->decoder;
         const auto tensor = [&](const std::string & name) {
             return store.load_tensor(source, name, assets::TensorStorageType::Native,
@@ -99,11 +122,6 @@ public:
         }
         output = convolution("output", true);
         store.upload();
-        stft.n_fft = stft.win_length = assets->fft_size;
-        stft.hop_length = assets->hop_size;
-        stft.center = true;
-        stft.family = audio::STFTFamily::PeriodicF32;
-        window = audio::get_cached_stft_window(stft);
     }
 
     TensorValue convolve(core::ModuleBuildContext & ctx, TensorValue x,
@@ -244,15 +262,26 @@ public:
     }
 
     std::vector<float> decode_chunk(const float * latent, int64_t frames) {
-        prepare(frames);
-        core::write_tensor_f32(input, latent, static_cast<size_t>(frames * assets->latent_channels));
-        graph->compute();
-        const auto bins = assets->fft_size / 2, steps = spectrum[0].tensor->ne[1];
+        std::array<std::vector<float>, 2> ane_spectra;
+#ifdef ENGINE_ACE_MUSIC_ANE
+        if (ane_decoder) {
+            ane_spectra = ane_decoder->spectrum(latent, frames);
+        } else
+#endif
+        {
+            prepare(frames);
+            core::write_tensor_f32(input, latent, static_cast<size_t>(frames * assets->latent_channels));
+            graph->compute();
+        }
+        const auto bins = assets->fft_size / 2;
+        const auto steps = ane_spectra[0].empty() ? spectrum[0].tensor->ne[1] :
+            static_cast<int64_t>(ane_spectra[0].size()) / (2 * bins);
         const auto samples = frames * assets->samples_per_latent;
         std::vector<float> stereo(static_cast<size_t>(2 * samples));
         std::vector<float> complex(static_cast<size_t>(2 * (bins + 1) * steps), 0);
         for (size_t side = 0; side < spectrum.size(); ++side) {
-            const auto values = core::read_tensor_f32(spectrum[side].tensor);
+            const auto values = ane_spectra[side].empty() ? core::read_tensor_f32(spectrum[side].tensor) :
+                std::move(ane_spectra[side]);
             for (int64_t f = 0; f < bins; ++f)
                 for (int64_t t = 0; t < steps; ++t) {
                     const auto destination = static_cast<size_t>(2 * (f * steps + t));
