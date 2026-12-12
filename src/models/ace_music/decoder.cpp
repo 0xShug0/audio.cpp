@@ -55,7 +55,7 @@ public:
     std::vector<float> window;
 
     Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, DecoderImpl selected, int64_t requested_frames,
-         bool selected_direct_output_conv)
+         bool selected_direct_output_conv, assets::TensorStorageType storage)
         : execution(e), assets(std::move(a)), implementation(selected), direct_output_conv(selected_direct_output_conv),
           store(e.backend(), e.backend_type(), "ace_music.decoder.weights", 2 * 1024 * 1024) {
         if (direct_output_conv && (e.backend_type() != core::BackendType::Cuda || selected != DecoderImpl::Ggml))
@@ -70,6 +70,14 @@ public:
             throw std::runtime_error("ACE Music decoder=cudnn requires a build with GGML_CUDA_CUDNN_CONV2D=ON");
 #endif
         }
+        if (storage != assets::TensorStorageType::Native && storage != assets::TensorStorageType::F16 &&
+            storage != assets::TensorStorageType::F32)
+            throw std::invalid_argument("ACE Music vae_weight_type must be native, f16 or f32");
+        if (implementation == DecoderImpl::Cudnn && assets::resolve_tensor_storage_type(
+                *assets->decoder, "output.weight", storage) != assets::TensorStorageType::F16)
+            throw std::invalid_argument("ACE Music cuDNN decoder requires vae_weight_type=f16 or native F16 weights; use exec_plan.decoder.impl=ggml for F32");
+        if (implementation == DecoderImpl::Ane && storage == assets::TensorStorageType::F32)
+            throw std::invalid_argument("ACE Music ANE decoder requires FP16 weights; use exec_plan.decoder.impl=ggml for vae_weight_type=f32");
         stft.n_fft = stft.win_length = assets->fft_size;
         stft.hop_length = assets->hop_size;
         stft.center = true;
@@ -93,12 +101,13 @@ public:
         };
         const auto linear = [&](const std::string & name) {
             const auto shape = source.require_metadata(name + ".weight").shape;
-            return modules::binding::linear_from_source(store, source, name, assets::TensorStorageType::Native,
+            return modules::binding::linear_from_source(store, source, name, storage,
                                                         shape[0], shape[1], true);
         };
         const auto convolution = [&](const std::string & name, bool bias) {
             modules::Conv2dWeights weights;
-            weights.weight = tensor(name + ".weight");
+            weights.weight = store.load_tensor(source, name + ".weight", storage,
+                                               source.require_metadata(name + ".weight").shape);
             if (bias)
                 weights.bias = tensor(name + ".bias");
             return weights;
@@ -325,8 +334,8 @@ public:
 };
 
 Decoder::Decoder(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets, DecoderImpl implementation,
-                 int64_t tile_frames, bool direct_output_conv)
-    : impl_(std::make_unique<Impl>(execution, std::move(assets), implementation, tile_frames, direct_output_conv)) {}
+                 int64_t tile_frames, bool direct_output_conv, assets::TensorStorageType storage)
+    : impl_(std::make_unique<Impl>(execution, std::move(assets), implementation, tile_frames, direct_output_conv, storage)) {}
 Decoder::~Decoder() = default;
 void Decoder::decode(const std::vector<float> & latent, int64_t start_sample,
                      const std::function<void(const std::vector<float> &)> & emit) {

@@ -122,8 +122,15 @@ public:
     void prepare(const runtime::SessionPreparationRequest &) override {
         if (!lm_) {
             auto & execution = execution_context();
-            const auto storage = assets::parse_tensor_storage_type(
-                runtime::find_option(options().options, {"weight_type"}).value_or("native"));
+            const auto llm_storage = assets::parse_tensor_storage_type(
+                runtime::find_option(options().options, {"llm_weight_type"}).value_or("native"));
+            const auto dit_storage = assets::parse_tensor_storage_type(
+                runtime::find_option(options().options, {"dit_weight_type"}).value_or("native"));
+            const auto encoder_storage = assets::parse_tensor_storage_type(
+                runtime::find_option(options().options, {"text_encoder_weight_type"}).value_or("native"));
+            const auto vae_storage = runtime::parse_tensor_storage_option(
+                options().options, "vae_weight_type", assets::TensorStorageType::Native,
+                {assets::TensorStorageType::Native, assets::TensorStorageType::F16, assets::TensorStorageType::F32});
             const char * decoder_default = "ggml";
 #ifdef GGML_CUDA_CUDNN_CONV2D
             if (execution.backend_type() == core::BackendType::Cuda)
@@ -154,12 +161,12 @@ public:
                     core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});
             if (mem_saver)
                 tile_frames = std::min<int64_t>(tile_frames, 64);
-            auto lm = std::make_unique<LanguageModel>(execution, assets_, storage);
-            auto encoders = std::make_unique<TextEncoders>(encoder_execution ? *encoder_execution : execution, assets_, storage);
-            auto dit = std::make_unique<Denoiser>(execution, assets_, storage);
+            auto lm = std::make_unique<LanguageModel>(execution, assets_, llm_storage);
+            auto encoders = std::make_unique<TextEncoders>(encoder_execution ? *encoder_execution : execution, assets_, encoder_storage);
+            auto dit = std::make_unique<Denoiser>(execution, assets_, dit_storage);
             auto decoder = std::make_unique<Decoder>(execution, assets_,
                 plan.at("decoder").impl == "ane" ? DecoderImpl::Ane :
-                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames, direct_output_conv);
+                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames, direct_output_conv, vae_storage);
             silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
             sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),
                 execution.config().device, "ace_music.rng", "ACE Music",
