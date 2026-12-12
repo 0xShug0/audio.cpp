@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -17,6 +18,9 @@ namespace runtime = engine::runtime;
 using Samples = std::vector<float>;
 // Different graph widths can change reduction order. Require at least 40 dB SNR.
 constexpr double kMaxRelativeRmsError = 0.01;
+constexpr std::size_t kSamplesPerFrame = 2048;
+constexpr std::size_t kEosLimit = 256;
+constexpr std::size_t kWindowSamples = 128 * kSamplesPerFrame;
 
 void require(bool condition, const char * message) {
     if (!condition) throw std::runtime_error(message);
@@ -41,7 +45,7 @@ const Samples & result_pcm(const runtime::TaskResult & result) {
     return pcm(*result.audio_output);
 }
 
-// Count the existing frame trace at the pull boundary. Event counts alone
+// The "audio8_tts.ar.frame" trace records each sampled frame. Event counts alone
 // cannot distinguish live decoding from slicing a completed waveform.
 struct FrameTrace {
     std::size_t frames = 0;
@@ -57,7 +61,8 @@ struct FrameTrace {
     ~FrameTrace() { engine::debug::set_log_callback(nullptr, nullptr); }
 };
 
-Samples pull_audio(runtime::IStreamingVoiceTaskSession & stream, const runtime::TaskRequest & request) {
+Samples pull_audio(runtime::IStreamingVoiceTaskSession & stream, const runtime::TaskRequest & request,
+                   bool two_segments = false) {
     FrameTrace trace;
     std::size_t first_frames = 0;
     stream.start_stream(request);
@@ -68,15 +73,24 @@ Samples pull_audio(runtime::IStreamingVoiceTaskSession & stream, const runtime::
         samples.insert(samples.end(), chunk.begin(), chunk.end());
         if (++audio_events == 1) {
             first_frames = trace.frames;
-            require(first_frames * 2048 == chunk.size(), "generated ahead of the first PCM block");
+            require(first_frames * kSamplesPerFrame == chunk.size(), "generated ahead of the first PCM block");
         }
     }
     std::cout << "Pulled " << audio_events << " audio events, " << samples.size() << " samples\n";
-    require(audio_events > 1, "expected multiple pull audio events for a single text segment");
+    require(audio_events > 1, "expected multiple pull audio events");
     std::cout << "Generated frames at first audio: " << first_frames << " of " << trace.frames << '\n';
     require(first_frames > 0 && first_frames < trace.frames, "first PCM arrived after generation finished");
     require(!stream.next_stream_event(), "pull returned another event after end of stream");
-    require(result_pcm(stream.finish_stream()) == samples, "pulled PCM did not reconstruct finish_stream()");
+    const auto result = stream.finish_stream();
+    if (two_segments) {
+        // Only the final WAV adds a 100 ms gap. Raw events match offline concatenation.
+        const auto & wav = result_pcm(result);
+        require(wav.size() == samples.size() + 4410, "expected one inter-segment gap");
+        require(std::search_n(wav.begin(), wav.end(), 4410, 0.0F) != wav.end(), "missing silence between segments");
+        require(trace.frames < kEosLimit, "short utterances did not reach EOS before the token limit");
+    } else {
+        require(result_pcm(result) == samples, "pulled PCM did not reconstruct finish_stream()");
+    }
     return samples;
 }
 
@@ -95,22 +109,29 @@ void cancel_after_first_event(runtime::IStreamingVoiceTaskSession & stream, cons
     throw std::runtime_error("pull still accepted after reset");
 }
 
-Samples check_streaming(const runtime::ILoadedVoiceModel & model, const runtime::SessionOptions & options,
-                        const runtime::TaskRequest & request) {
-    auto session = model.create_task_session({runtime::VoiceTaskKind::Tts, runtime::RunMode::Streaming}, options);
-    session->prepare(runtime::build_preparation_request(request));
-    auto * stream = dynamic_cast<runtime::IStreamingVoiceTaskSession *>(session.get());
-    require(stream != nullptr, "missing streaming session");
-
-    auto samples = pull_audio(*stream, request);
+void check_reuse(runtime::IStreamingVoiceTaskSession & stream, const runtime::TaskRequest & request) {
+    auto samples = pull_audio(stream, request);
     require(std::any_of(samples.begin(), samples.end(), [](float x) { return std::abs(x) > 0.001F; }),
         "streamed PCM is silent");
-    cancel_after_first_event(*stream, request);
-    require(pull_audio(*stream, request) == samples, "repeated synthesis changed after reset");
+    cancel_after_first_event(stream, request);
+    require(pull_audio(stream, request) == samples, "repeated synthesis changed after reset");
 
-    stream->start_stream(request);
-    require(result_pcm(stream->finish_stream()) == samples, "finish_stream() without reads lost or changed PCM");
-    return samples;
+    stream.start_stream(request);
+    require(result_pcm(stream.finish_stream()) == samples, "finish_stream() without reads lost or changed PCM");
+}
+
+void check_pcm_error(const Samples & baseline, const Samples & streamed, std::size_t start) {
+    double squared_error = 0.0;
+    double signal_energy = 0.0;
+    for (std::size_t i = start; i < baseline.size(); ++i) {
+        const double reference = baseline[i];
+        const double delta = streamed[i] - reference;
+        squared_error += delta * delta;
+        signal_energy += reference * reference;
+    }
+    const double relative_error = std::sqrt(squared_error / signal_energy);
+    std::cout << "Relative RMS error from sample " << start << ": " << relative_error << '\n';
+    require(relative_error < kMaxRelativeRmsError, "streamed PCM differs from offline PCM");
 }
 
 void check_offline(const runtime::ILoadedVoiceModel & model, const runtime::SessionOptions & options,
@@ -124,17 +145,32 @@ void check_offline(const runtime::ILoadedVoiceModel & model, const runtime::Sess
     std::cout << "Offline: " << baseline.size() << " samples\n";
     require(streamed.size() == baseline.size(), "streaming and offline sample counts differ");
 
-    double squared_error = 0.0;
-    double signal_energy = 0.0;
-    for (std::size_t i = 0; i < baseline.size(); ++i) {
-        const double reference = baseline[i];
-        const double delta = streamed[i] - reference;
-        squared_error += delta * delta;
-        signal_energy += reference * reference;
+    check_pcm_error(baseline, streamed, 0);
+    // A long matching prefix can hide corruption after the first key eviction.
+    if (streamed.size() > kWindowSamples) {
+        check_pcm_error(baseline, streamed, kWindowSamples);
     }
-    const double relative_error = std::sqrt(squared_error / signal_energy);
-    std::cout << "Relative RMS error against offline: " << relative_error << '\n';
-    require(relative_error < kMaxRelativeRmsError, "streamed PCM differs from offline PCM");
+}
+
+void check_streaming(const runtime::ILoadedVoiceModel & model, const runtime::SessionOptions & options,
+                     const runtime::TaskRequest & request) {
+    auto session = model.create_task_session({runtime::VoiceTaskKind::Tts, runtime::RunMode::Streaming}, options);
+    session->prepare(runtime::build_preparation_request(request));
+    auto * stream = dynamic_cast<runtime::IStreamingVoiceTaskSession *>(session.get());
+    require(stream != nullptr, "missing streaming session");
+
+    // Keep restarts cheap, then exercise eviction in the same session.
+    auto short_request = request;
+    short_request.options["max_tokens"] = "30";
+    check_reuse(*stream, short_request);
+    const auto streamed = pull_audio(*stream, request);
+    require(streamed.size() > kWindowSamples, "utterance did not fill the codec attention window");
+    check_offline(model, options, request, streamed);
+
+    auto two = request;
+    two.text_input = runtime::Transcript{"The signal is clear.\nThe next train leaves in five minutes.", "en"};
+    two.options["max_tokens"] = std::to_string(kEosLimit);
+    check_offline(model, options, two, pull_audio(*stream, two, true));
 }
 
 }  // namespace
@@ -159,15 +195,14 @@ int main(int argc, char ** argv) {
         options.backend.type = engine::core::BackendType::Cpu;
         options.backend.threads = 8;
 
-        // A single segment with a short token budget exercises a partial last block
-        // without paying for a full utterance on every restart.
+        // One segment, long enough to cross the 128-frame window with a partial final block.
         runtime::TaskRequest request;
         request.text_input = runtime::Transcript{
-            "The morning train crossed the river just as the first rays of sunlight reached the station.", "en"};
-        request.options = {{"seed", "42"}, {"max_tokens", "30"}, {"text_chunk_size", "200"},
+            "Before the last train left the station, the conductor checked every door, read the timetable "
+            "once more and waved to the children who were watching from the bridge.", "en"};
+        request.options = {{"seed", "42"}, {"max_tokens", "141"}, {"text_chunk_size", "200"},
                            {"text_chunk_mode", "endline"}};
-        const auto streamed = check_streaming(*model, options, request);
-        check_offline(*model, options, request, streamed);
+        check_streaming(*model, options, request);
         return 0;
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';

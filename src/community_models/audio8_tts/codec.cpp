@@ -310,6 +310,9 @@ core::TensorValue causal_conv_transpose1d(
     int stride,
     bool use_bias,
     CodecStream * stream = nullptr) {
+    if (stream && kernel != 2 * stride) {
+        throw std::runtime_error("Audio8 TTS streaming overlap requires kernel = 2 * stride");
+    }
     auto out = modules::ConvTranspose1dModule({
         in_channels,
         out_channels,
