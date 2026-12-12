@@ -5,7 +5,10 @@
 #include "engine/community_models/audio8_tts/assets.h"
 #include "engine/community_models/audio8_tts/types.h"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <vector>
 
 namespace engine::models::audio8_tts {
 
@@ -21,6 +24,11 @@ public:
     ~Audio8TtsDualARRuntime();
 
     Audio8TtsCodes generate(const Audio8TtsPrompt & prompt, const Audio8TtsGenerationOptions & options);
+    // Starts a new segment and replaces any pending generation.
+    void begin_generation(const Audio8TtsPrompt & prompt, const Audio8TtsGenerationOptions & options);
+    // Pulls one codec frame in codebook order, or nullopt after EOS, the token limit, or reset.
+    std::optional<std::vector<int32_t>> next_frame();
+    void reset_generation();
     void release_runtime_graphs();
 
 private:

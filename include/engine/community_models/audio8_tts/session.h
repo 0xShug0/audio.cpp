@@ -67,12 +67,8 @@ private:
 
     Audio8TtsRequest make_request(const runtime::TaskRequest & request) const;
     const Audio8TtsCodes & resolve_reference_codes(const Audio8TtsReference & reference);
-    // Streaming helpers — omnivoice/session.cpp:744/797 pattern
-    std::vector<std::string> plan_text_chunks(
-        const Audio8TtsRequest & request,
-        const Audio8TtsPrompt & prompt) const;
     void initialize_streaming_request(const runtime::TaskRequest & request);
-    runtime::AudioBuffer synthesize_stream_chunk(size_t chunk_index);
+    void finish_segment();
 
     runtime::TaskSpec task_;
     std::shared_ptr<const Audio8TtsAssets> assets_;
@@ -82,17 +78,16 @@ private:
     runtime::CacheSlots<ReferenceCacheKey, ReferenceCacheEntry, ReferenceCacheKeyEqual> reference_cache_;
     std::optional<ReferenceCacheEntry> uncached_reference_;
 
-    // Streaming state — mirror omnivoice/session.h:97
     std::optional<Audio8TtsRequest> stream_request_;
     std::vector<std::string> stream_text_chunks_;
     std::vector<Audio8TtsCodes> stream_reference_codes_;
     std::optional<Audio8TtsConversationTurn> stream_previous_turn_;
-    std::optional<std::string> stream_language_;
     runtime::AudioBuffer stream_merged_audio_;
     size_t stream_chunk_index_ = 0;
     std::chrono::steady_clock::time_point stream_wall_start_{};
     bool stream_started_ = false;
-    bool stream_has_reference_ = false;
+    bool segment_started_ = false;
+    size_t stream_event_index_ = 0;
 };
 
 }  // namespace engine::models::audio8_tts

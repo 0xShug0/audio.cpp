@@ -143,6 +143,22 @@ the drawn token repeats within a sliding window, which suppresses the
 looping artifacts typical of small AR speech models. Long inputs are split
 into word-budget chunks (default 200 characters) and concatenated.
 
+## Streaming
+
+Use `--mode streaming --out-dir chunks --out speech.wav` with the synthesis
+command above. Each pull advances DualAR by up to 12 codec frames (about
+557 ms of speech) within the current text segment. A short segment may fit
+in one event. The decoder keeps each layer's attention and convolution
+history until the segment ends. The last event excludes graph padding.
+
+As before, named chunk files and the server's PCM stream contain raw speech.
+The final streaming WAV also fades and inserts silence between **text**
+segments. There are no added pauses between codec blocks. Playback may
+need buffering on slower devices.
+
+See Edge0's [Realistic-Air streaming reference](https://github.com/Edge0-AI/Audio8_TTS/blob/7ccb2fa2f306de79077d1372d9ab18ab65dbe4cd/guides/llama-cpp.md)
+for the incremental decoding approach.
+
 ## Architecture
 
 Three ggml graphs mirror the Python reference exactly (0.6B Qwen path):

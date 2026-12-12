@@ -84,6 +84,16 @@ if (audio8_asr IN_LIST AUDIOCPP_LINKED_MODELS)
     )
 endif()
 
+# audio8_tts
+if (audio8_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    set(AUDIOCPP_AUDIO8_TTS_TEST_MODEL
+        "${CMAKE_CURRENT_SOURCE_DIR}/models/Audio8-TTS-Realistic-0.6B-GGUF/audio8-tts-realistic-0.6b-q8_0.gguf"
+        CACHE FILEPATH "Local Audio8 TTS Realistic-Air GGUF for the streaming session test")
+    add_engine_test(audio8_tts_streaming_session_test
+        tests/audio8_tts/test_streaming_session.cpp "${AUDIOCPP_AUDIO8_TTS_TEST_MODEL}")
+    set_tests_properties(audio8_tts_streaming_session_test PROPERTIES SKIP_RETURN_CODE 125 TIMEOUT 300)
+endif()
+
 # auk
 if (auk IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(auk_conditioning_test tests/auk/conditioning_test.cpp)

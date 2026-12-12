@@ -23,6 +23,9 @@ public:
 
     Audio8TtsCodes encode_reference(const runtime::AudioBuffer & audio);
     runtime::AudioBuffer decode(const Audio8TtsCodes & codes);
+    // Blocks are full except for the final one. Release the graph between segments.
+    static constexpr int64_t stream_frames = 12;
+    runtime::AudioBuffer decode_stream(const Audio8TtsCodes & codes);
     void release_encode_graph();
     void release_runtime_graphs();
 

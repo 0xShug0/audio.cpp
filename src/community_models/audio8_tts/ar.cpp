@@ -2267,181 +2267,185 @@ public:
               "Audio8 TTS",
               sampling::TorchCudaSamplingPolicyFailureMode::FallbackToDefault)) {}
 
-    ~Impl() {
-        step_graph_.reset();
-        prefill_graph_.reset();
-        fast_graph_.reset();
-        runtime_.reset();
+    Audio8TtsCodes generate(const Audio8TtsPrompt & prompt, const Audio8TtsGenerationOptions & options) try {
+        begin_generation(prompt, options);
+        const int64_t width = runtime_->assets().config.fast.num_codebooks;
+        std::vector<int32_t> frame_major;
+        frame_major.reserve(static_cast<size_t>(generation_->tokens_left * width));
+        while (const auto * frame = advance_frame()) {
+            frame_major.insert(frame_major.end(), frame->begin() + 1, frame->end());
+        }
+        return Audio8TtsCodes::from_frames(frame_major.data(), frame_major.size() / width, width);
+    } catch (...) {
+        reset_generation();
+        throw;
     }
 
-    Audio8TtsCodes generate(const Audio8TtsPrompt & prompt, const Audio8TtsGenerationOptions & options) {
-        ArkttsARProfile profile;
+    void begin_generation(const Audio8TtsPrompt & prompt, const Audio8TtsGenerationOptions & options) {
+        reset_generation();
         const auto & assets = runtime_->assets();
-        const auto & weights = runtime_->weights();
-        const bool is_falcon = assets.config.text.slow_backbone == "falcon_h1" ||
-                               assets.model_weights->has_tensor("slow.embed_tokens.weight");
-        if (is_falcon) {
-            // Falcon-H1 0.1B — native ggml path. Stateful Mamba2 + hybrid GQA
-            // attention single-token forward (falcon_forward_step), mirroring
-            // transformers.models.falcon_h1 FalconH1DecoderLayer and llama.cpp
-            // mamba-base.cpp build_mamba2_layer. Prefill runs each prompt token
-            // through the step graph to populate conv/ssm states and the KV
-            // cache; generation continues token by token (O(N) per step instead
-            // of the former O(N^2) stateless recompute).
-            if (prompt.codebook_rows != assets.config.fast.num_codebooks + 1 ||
-                static_cast<int64_t>(prompt.matrix.size()) != prompt.codebook_rows * prompt.steps) {
-                throw std::runtime_error("Audio8 TTS AR prompt shape mismatch");
-            }
-            const int64_t max_new_tokens = std::min(options.max_new_tokens, assets.config.text.max_seq_len - prompt.steps);
-            if (max_new_tokens <= 0) throw std::runtime_error("Audio8 TTS prompt leaves no room for generated tokens");
-            ensure_fast_graph(profile);
-            SampleState sample;
-            sample.seed = options.seed;
-            sample.rng.seed(options.seed);
-            sample.previous_main.assign(static_cast<size_t>(kRasWindow), 0);
-            std::vector<int32_t> full_matrix = prompt.matrix;
-            int64_t cur_steps = prompt.steps;
-            auto expand_compact = [&](const std::vector<float> & compact) {
-                const int64_t vocab = assets.config.text.vocab_size;
-                std::vector<float> full(static_cast<size_t>(vocab), -std::numeric_limits<float>::infinity());
-                const int64_t codebook_size = assets.config.fast.vocab_size;
-                for (int64_t i = 0; i < codebook_size && i < static_cast<int64_t>(compact.size()); ++i) {
-                    int64_t dst = assets.config.semantic_start_token_id + i;
-                    if (dst >= 0 && dst < vocab) full[static_cast<size_t>(dst)] = compact[static_cast<size_t>(i)];
-                }
-                if (codebook_size < static_cast<int64_t>(compact.size())) {
-                    int64_t eos = assets.config.im_end_token_id;
-                    if (eos >= 0 && eos < vocab) full[static_cast<size_t>(eos)] = compact[static_cast<size_t>(codebook_size)];
-                }
-                return full;
-            };
-            FalconH1StepState fstate = init_falcon_step_state(assets.config);
-            SlowForwardOutput pre_out;
-            for (int64_t p = 0; p < cur_steps; ++p) {
-                auto p_emb = build_falcon_embedding_step(assets.config, weights, full_matrix.data(), cur_steps, p);
-                pre_out = falcon_forward_step(runtime_->falcon_step_backend(), runtime_->threads(), runtime_->graph_arena_bytes(),
-                                              assets.config, weights, p_emb, fstate, p, &profile);
-            }
-            auto pre_logits_full = expand_compact(pre_out.logits);
-            auto frame = sample_frame(pre_logits_full, pre_out.hidden, options, sample, false, profile);
-            if (frame.front() == im_end_id()) {
-                log_profile(profile);
-                return Audio8TtsCodes{{}, assets.config.fast.num_codebooks, 0};
-            }
-            std::vector<int32_t> generated_frame_major;
-            generated_frame_major.reserve(static_cast<size_t>(max_new_tokens * assets.config.fast.num_codebooks));
-            for (size_t i = 1; i < frame.size(); ++i) generated_frame_major.push_back(frame[i]);
-            ++profile.generated_frames;
-            {
-                std::vector<int32_t> new_mat(static_cast<size_t>((cur_steps + 1) * (assets.config.fast.num_codebooks + 1)), 0);
-                for (int64_t r = 0; r < assets.config.fast.num_codebooks + 1; ++r) {
-                    for (int64_t s = 0; s < cur_steps; ++s) new_mat[static_cast<size_t>(r * (cur_steps + 1) + s)] = full_matrix[static_cast<size_t>(r * cur_steps + s)];
-                    new_mat[static_cast<size_t>(r * (cur_steps + 1) + cur_steps)] = frame[static_cast<size_t>(r)];
-                }
-                full_matrix.swap(new_mat);
-                cur_steps += 1;
-            }
-            bool ended_by_im_end = false;
-            for (int64_t step = 1; step < max_new_tokens; ++step) {
-                const int64_t pos = cur_steps - 1;
-                auto emb = build_falcon_embedding_step(assets.config, weights, full_matrix.data(), cur_steps, pos);
-                auto out = falcon_forward_step(runtime_->falcon_step_backend(), runtime_->threads(), runtime_->graph_arena_bytes(),
-                                               assets.config, weights, emb, fstate, pos, &profile);
-                auto logits_full = expand_compact(out.logits);
-                auto next_frame = sample_frame(logits_full, out.hidden, options, sample, true, profile);
-                if (next_frame.front() == im_end_id()) { ended_by_im_end = true; break; }
-                for (size_t i = 1; i < next_frame.size(); ++i) generated_frame_major.push_back(next_frame[i]);
-                ++profile.generated_frames;
-                std::vector<int32_t> new_mat(static_cast<size_t>((cur_steps + 1) * (assets.config.fast.num_codebooks + 1)), 0);
-                for (int64_t r = 0; r < assets.config.fast.num_codebooks + 1; ++r) {
-                    for (int64_t s = 0; s < cur_steps; ++s) new_mat[static_cast<size_t>(r * (cur_steps + 1) + s)] = full_matrix[static_cast<size_t>(r * cur_steps + s)];
-                    new_mat[static_cast<size_t>(r * (cur_steps + 1) + cur_steps)] = next_frame[static_cast<size_t>(r)];
-                }
-                full_matrix.swap(new_mat);
-                cur_steps += 1;
-            }
-            if (!ended_by_im_end && !generated_frame_major.empty()) {
-                generated_frame_major.resize(generated_frame_major.size() - static_cast<size_t>(assets.config.fast.num_codebooks));
-                --profile.generated_frames;
-            }
-            Audio8TtsCodes out;
-            out.codebooks = assets.config.fast.num_codebooks;
-            out.frames = static_cast<int64_t>(generated_frame_major.size()) / out.codebooks;
-            out.codes.assign(static_cast<size_t>(out.codebooks * out.frames), 0);
-            for (int64_t f = 0; f < out.frames; ++f) for (int64_t cb = 0; cb < out.codebooks; ++cb) out.codes[static_cast<size_t>(cb * out.frames + f)] = generated_frame_major[static_cast<size_t>(f * out.codebooks + cb)];
-            log_profile(profile);
-            return out;
+        const auto & config = assets.config;
+        auto state = std::make_unique<Generation>(options, generation_limit(config, prompt, options));
+        const bool falcon = config.text.slow_backbone == "falcon_h1" ||
+                            assets.model_weights->has_tensor("slow.embed_tokens.weight");
+        if (!falcon) {
+            // Prefill writes the prompt into the reusable step KV buffer.
+            prefill_graph_.reset();
+            ensure_step_graph(prompt.steps + state->tokens_left, state->profile);
+            ensure_prefill_graph(prompt.steps, state->profile);
         }
-        if (prompt.codebook_rows != assets.config.fast.num_codebooks + 1 ||
-            static_cast<int64_t>(prompt.matrix.size()) != prompt.codebook_rows * prompt.steps) {
-            throw std::runtime_error("Audio8 TTS AR prompt shape mismatch");
+        ensure_fast_graph(state->profile);
+        state->prompt_steps = prompt.steps;
+        state->prefill = falcon ? prefill_falcon(prompt, *state) : prefill_qwen(prompt, state->profile);
+        generation_ = std::move(state);
+    }
+
+    std::optional<std::vector<int32_t>> next_frame() try {
+        if (const auto * frame = advance_frame()) {
+            return std::vector<int32_t>(frame->begin() + 1, frame->end());
         }
-        const int64_t max_new_tokens = std::min(options.max_new_tokens, assets.config.text.max_seq_len - prompt.steps);
-        if (max_new_tokens <= 0) {
-            throw std::runtime_error("Audio8 TTS prompt leaves no room for generated tokens");
-        }
-        // Prefill writes into the reusable step KV cache; rebuild the copy graph for each request.
-        prefill_graph_.reset();
-        ensure_step_graph(prompt.steps + max_new_tokens, profile);
-        ensure_prefill_graph(prompt.steps, profile);
-        ensure_fast_graph(profile);
-        SampleState sample;
-        sample.seed = options.seed;
-        sample.rng.seed(options.seed);
-        sample.previous_main.assign(static_cast<size_t>(kRasWindow), 0);
-        auto timing_start = Clock::now();
-        auto embeddings = build_slow_embeddings(assets.config, weights, prompt.matrix.data(), prompt.steps);
-        profile.slow_embedding_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
-        auto prefill = prefill_graph_->run(embeddings, profile);
-        std::vector<int32_t> generated_frame_major;
-        generated_frame_major.reserve(static_cast<size_t>(max_new_tokens * assets.config.fast.num_codebooks));
-        auto frame = sample_frame(prefill.forward.logits, prefill.forward.hidden, options, sample, false, profile);
-        if (frame.front() == im_end_id()) {
-            log_profile(profile);
-            return Audio8TtsCodes{{}, assets.config.fast.num_codebooks, 0};
-        }
-        append_frame(generated_frame_major, frame);
-        ++profile.generated_frames;
-        step_graph_->finish_prefill(prompt.steps);
-        bool ended_by_im_end = false;
-        for (int64_t step = 1; step < max_new_tokens; ++step) {
-            timing_start = Clock::now();
-            const auto input = build_slow_embedding_for_frame(assets.config, weights, frame);
-            profile.slow_embedding_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
-            auto step_out = step_graph_->run(input, profile);
-            frame = sample_frame(step_out.logits, step_out.hidden, options, sample, true, profile);
-            if (frame.front() == im_end_id()) {
-                ended_by_im_end = true;
-                break;
-            }
-            append_frame(generated_frame_major, frame);
-            ++profile.generated_frames;
-        }
-        if (!ended_by_im_end && !generated_frame_major.empty()) {
-            generated_frame_major.resize(generated_frame_major.size() - static_cast<size_t>(assets.config.fast.num_codebooks));
-            --profile.generated_frames;
-        }
-        Audio8TtsCodes out;
-        out.codebooks = assets.config.fast.num_codebooks;
-        out.frames = static_cast<int64_t>(generated_frame_major.size()) / out.codebooks;
-        out.codes.assign(static_cast<size_t>(out.codebooks * out.frames), 0);
-        for (int64_t frame_index = 0; frame_index < out.frames; ++frame_index) {
-            for (int64_t codebook = 0; codebook < out.codebooks; ++codebook) {
-                out.codes[static_cast<size_t>(codebook * out.frames + frame_index)] =
-                    generated_frame_major[static_cast<size_t>(frame_index * out.codebooks + codebook)];
-            }
-        }
-        log_profile(profile);
-        return out;
+        return std::nullopt;
+    } catch (...) {
+        reset_generation();
+        throw;
+    }
+
+    void reset_generation() {
+        generation_.reset();
     }
 
     void release_runtime_graphs() {
-        step_graph_.reset();
+        reset_generation();
         prefill_graph_.reset();
+        step_graph_.reset();
         fast_graph_.reset();
     }
 
 private:
+    struct Generation {
+        Generation(const Audio8TtsGenerationOptions & options, int64_t max_new_tokens)
+            : options(options), tokens_left(max_new_tokens),
+              sample{options.seed, 0, std::mt19937(options.seed), std::vector<int32_t>(kRasWindow, 0)} {}
+
+        Audio8TtsGenerationOptions options;
+        int64_t tokens_left;
+        SampleState sample;
+        ArkttsARProfile profile;
+        int64_t prompt_steps = 0;
+        SlowForwardOutput prefill;
+        std::optional<FalconH1StepState> falcon;
+        std::vector<int32_t> frame;
+    };
+
+    static int64_t generation_limit(
+        const Audio8TtsConfig & config,
+        const Audio8TtsPrompt & prompt,
+        const Audio8TtsGenerationOptions & options) {
+        const auto rows = static_cast<size_t>(config.fast.num_codebooks + 1);
+        if (prompt.steps <= 0 || prompt.codebook_rows != config.fast.num_codebooks + 1 ||
+            prompt.matrix.size() / rows != static_cast<size_t>(prompt.steps) || prompt.matrix.size() % rows != 0) {
+            throw std::runtime_error("Audio8 TTS AR prompt shape mismatch");
+        }
+        const int64_t limit = std::min(options.max_new_tokens, config.text.max_seq_len - prompt.steps);
+        if (limit <= 0) {
+            throw std::runtime_error("Audio8 TTS prompt leaves no room for generated tokens");
+        }
+        return limit;
+    }
+
+    const std::vector<int32_t> * advance_frame() {
+        if (!generation_) {
+            return nullptr;
+        }
+        auto & state = *generation_;
+        const bool first = state.frame.empty();
+        auto output = first ? std::move(state.prefill) : forward_step(state);
+        state.frame = sample_frame(output.logits, output.hidden, state.options, state.sample, !first, state.profile);
+        if (state.frame.front() == im_end_id()) {
+            finish_generation(state.profile);
+            return nullptr;
+        }
+        if (first && !state.falcon) {
+            step_graph_->finish_prefill(state.prompt_steps);
+        }
+        // The offline path discarded the final non-EOS frame when it hit the token limit.
+        if (--state.tokens_left == 0) {
+            finish_generation(state.profile);
+            return nullptr;
+        }
+        ++state.profile.generated_frames;
+        return &state.frame;
+    }
+
+    void finish_generation(const ArkttsARProfile & profile) {
+        log_profile(profile);
+        reset_generation();
+    }
+
+    SlowForwardOutput prefill_qwen(const Audio8TtsPrompt & prompt, ArkttsARProfile & profile) {
+        const auto & config = runtime_->assets().config;
+        const auto start = Clock::now();
+        auto embeddings = build_slow_embeddings(config, runtime_->weights(), prompt.matrix.data(), prompt.steps);
+        profile.slow_embedding_ms += engine::debug::elapsed_ms(start, Clock::now());
+        return prefill_graph_->run(embeddings, profile).forward;
+    }
+
+    SlowForwardOutput prefill_falcon(const Audio8TtsPrompt & prompt, Generation & state) {
+        const auto & config = runtime_->assets().config;
+        state.falcon.emplace(init_falcon_step_state(config));
+        SlowForwardOutput output;
+        for (int64_t pos = 0; pos < prompt.steps; ++pos) {
+            const auto embedding = build_falcon_embedding_step(
+                config, runtime_->weights(), prompt.matrix.data(), prompt.steps, pos);
+            output = forward_falcon(embedding, state);
+        }
+        output.logits = expand_falcon_logits(config, output.logits);
+        return output;
+    }
+
+    SlowForwardOutput forward_step(Generation & state) {
+        const auto & config = runtime_->assets().config;
+        const auto & weights = runtime_->weights();
+        if (state.falcon) {
+            // A generated frame is one column in the prompt's row-major layout.
+            const auto embedding = build_falcon_embedding_step(config, weights, state.frame.data(), 1, 0);
+            auto output = forward_falcon(embedding, state);
+            output.logits = expand_falcon_logits(config, output.logits);
+            return output;
+        }
+        const auto start = Clock::now();
+        const auto embedding = build_slow_embedding_for_frame(config, weights, state.frame);
+        state.profile.slow_embedding_ms += engine::debug::elapsed_ms(start, Clock::now());
+        return step_graph_->run(embedding, state.profile);
+    }
+
+    SlowForwardOutput forward_falcon(const std::vector<float> & embedding, Generation & state) {
+        auto & falcon = *state.falcon;
+        return falcon_forward_step(
+            runtime_->falcon_step_backend(), runtime_->threads(), runtime_->graph_arena_bytes(),
+            runtime_->assets().config, runtime_->weights(), embedding, falcon, falcon.seq_len, &state.profile);
+    }
+
+    static std::vector<float> expand_falcon_logits(
+        const Audio8TtsConfig & config,
+        const std::vector<float> & compact) {
+        const int64_t vocab = config.text.vocab_size;
+        const int64_t codebook_size = config.fast.vocab_size;
+        std::vector<float> full(static_cast<size_t>(vocab), -std::numeric_limits<float>::infinity());
+        const int64_t semantic_logits = std::min(codebook_size, static_cast<int64_t>(compact.size()));
+        for (int64_t i = 0; i < semantic_logits; ++i) {
+            const int64_t dst = config.semantic_start_token_id + i;
+            if (dst >= 0 && dst < vocab) {
+                full[static_cast<size_t>(dst)] = compact[static_cast<size_t>(i)];
+            }
+        }
+        const int64_t eos = config.im_end_token_id;
+        if (codebook_size < static_cast<int64_t>(compact.size()) && eos >= 0 && eos < vocab) {
+            full[static_cast<size_t>(eos)] = compact[static_cast<size_t>(codebook_size)];
+        }
+        return full;
+    }
+
     class PrefillGraph {
     public:
         PrefillGraph(
@@ -2966,13 +2970,6 @@ private:
         return static_cast<int32_t>(runtime_->assets().config.im_end_token_id);
     }
 
-    void append_frame(std::vector<int32_t> & out, const std::vector<int32_t> & frame) const {
-        if (static_cast<int64_t>(frame.size()) != runtime_->assets().config.fast.num_codebooks + 1) {
-            throw std::runtime_error("Audio8 TTS generated frame shape mismatch");
-        }
-        out.insert(out.end(), frame.begin() + 1, frame.end());
-    }
-
     std::vector<int32_t> sample_frame(
         const std::vector<float> & slow_logits,
         const std::vector<float> & slow_hidden,
@@ -3080,9 +3077,10 @@ private:
 
     std::shared_ptr<const Audio8TtsDualARWeightsRuntime> runtime_;
     sampling::TorchCudaSamplingPolicy sampling_policy_;
-    std::unique_ptr<PrefillGraph> prefill_graph_;
     std::unique_ptr<StepGraph> step_graph_;
+    std::unique_ptr<PrefillGraph> prefill_graph_;
     std::unique_ptr<FastGraph> fast_graph_;
+    std::unique_ptr<Generation> generation_;
 };
 
 Audio8TtsDualARRuntime::Audio8TtsDualARRuntime(
@@ -3106,6 +3104,20 @@ Audio8TtsCodes Audio8TtsDualARRuntime::generate(
     const Audio8TtsPrompt & prompt,
     const Audio8TtsGenerationOptions & options) {
     return impl_->generate(prompt, options);
+}
+
+void Audio8TtsDualARRuntime::begin_generation(
+    const Audio8TtsPrompt & prompt,
+    const Audio8TtsGenerationOptions & options) {
+    impl_->begin_generation(prompt, options);
+}
+
+std::optional<std::vector<int32_t>> Audio8TtsDualARRuntime::next_frame() {
+    return impl_->next_frame();
+}
+
+void Audio8TtsDualARRuntime::reset_generation() {
+    impl_->reset_generation();
 }
 
 void Audio8TtsDualARRuntime::release_runtime_graphs() {

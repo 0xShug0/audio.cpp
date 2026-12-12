@@ -30,7 +30,18 @@ public:
         const std::optional<Audio8TtsConversationTurn> & previous_turn,
         bool mem_saver);
 
+    void begin_segment(const Audio8TtsRequest & request,
+                       const std::vector<Audio8TtsCodes> & reference_codes,
+                       const std::optional<Audio8TtsConversationTurn> & previous_turn);
+    std::optional<runtime::AudioBuffer> next_audio();
+    Audio8TtsCodes segment_codes() const;
+    void reset_segment(bool mem_saver);
+
 private:
+    Audio8TtsPrompt build_prompt(const Audio8TtsRequest & request,
+                                const std::vector<Audio8TtsCodes> & reference_codes,
+                                const std::optional<Audio8TtsConversationTurn> & previous_turn);
+    std::vector<int32_t> frames_;
     std::shared_ptr<const Audio8TtsAssets> assets_;
     Audio8TtsTextTokenizer tokenizer_;
     Audio8TtsPromptBuilder prompt_builder_;

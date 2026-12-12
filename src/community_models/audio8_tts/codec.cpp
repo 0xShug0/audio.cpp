@@ -1,5 +1,7 @@
 #include <cstdlib>
 
+#include "codec_stream.h"
+
 #include "engine/community_models/audio8_tts/codec.h"
 
 #include "engine/framework/audio/conversion.h"
@@ -255,11 +257,13 @@ core::TensorValue causal_conv1d(
     int64_t kernel,
     int stride,
     int dilation,
-    bool use_bias) {
+    bool use_bias,
+    CodecStream * stream = nullptr) {
     const int64_t effective_kernel = (kernel - 1) * dilation + 1;
     const int64_t left_pad = effective_kernel - stride;
     const int64_t right_pad = extra_padding_for_conv1d(input.shape.dims[2], effective_kernel, stride, left_pad);
-    auto padded = causal_pad(ctx, input, left_pad, right_pad);
+    auto padded = stream && left_pad > 0 ? stream->prepend(ctx, input, 2, left_pad)
+                                         : causal_pad(ctx, input, left_pad, right_pad);
     return modules::Conv1dModule({
         in_channels,
         out_channels,
@@ -279,11 +283,13 @@ core::TensorValue causal_depthwise_conv1d(
     int64_t kernel,
     int stride,
     int dilation,
-    bool use_bias) {
+    bool use_bias,
+    CodecStream * stream = nullptr) {
     const int64_t effective_kernel = (kernel - 1) * dilation + 1;
     const int64_t left_pad = effective_kernel - stride;
     const int64_t right_pad = extra_padding_for_conv1d(input.shape.dims[2], effective_kernel, stride, left_pad);
-    auto padded = causal_pad(ctx, input, left_pad, right_pad);
+    auto padded = stream && left_pad > 0 ? stream->prepend(ctx, input, 2, left_pad)
+                                         : causal_pad(ctx, input, left_pad, right_pad);
     return modules::DepthwiseConv1dModule({
         channels,
         kernel,
@@ -302,7 +308,8 @@ core::TensorValue causal_conv_transpose1d(
     int64_t out_channels,
     int64_t kernel,
     int stride,
-    bool use_bias) {
+    bool use_bias,
+    CodecStream * stream = nullptr) {
     auto out = modules::ConvTranspose1dModule({
         in_channels,
         out_channels,
@@ -311,11 +318,9 @@ core::TensorValue causal_conv_transpose1d(
         0,
         1,
         use_bias,
-    }).build(ctx, input, weights);
-    const int64_t pad = kernel - stride;
-    const int64_t padding_right = static_cast<int64_t>(std::ceil(static_cast<double>(pad)));
-    const int64_t padding_left = pad - padding_right;
-    return slice_frames(ctx, out, padding_left, out.shape.dims[2] - padding_left - padding_right);
+    }).build(ctx, stream ? stream->prepend(ctx, input, 2, 1) : input, weights);
+    // With kernel = 2 * stride the preceding input contributes one stride.
+    return slice_frames(ctx, out, stream ? stride : 0, input.shape.dims[2] * stride);
 }
 
 core::TensorValue l2_normalize_last(core::ModuleBuildContext & ctx, const core::TensorValue & input) {
@@ -356,13 +361,17 @@ core::TensorValue attention_from_heads(
     const core::TensorValue & q_heads,
     const core::TensorValue & k_heads,
     const core::TensorValue & v_heads,
-    const core::TensorValue & attention_mask) {
+    const core::TensorValue & attention_mask,
+    CodecStream * stream) {
     auto q = modules::TransposeModule({{0, 2, 1, 3}, q_heads.shape.rank}).build(ctx, q_heads);
     auto k = modules::TransposeModule({{0, 2, 1, 3}, k_heads.shape.rank}).build(ctx, k_heads);
     auto v = modules::TransposeModule({{0, 2, 1, 3}, v_heads.shape.rank}).build(ctx, v_heads);
     q = core::wrap_tensor(ggml_cont(ctx.ggml, q.tensor), q.shape, q.type);
     k = core::wrap_tensor(ggml_cont(ctx.ggml, k.tensor), k.shape, k.type);
     v = core::wrap_tensor(ggml_cont(ctx.ggml, v.tensor), v.shape, v.type);
+    if (stream) {
+        stream->extend_attention(ctx, k, v);
+    }
     auto * flash = ggml_flash_attn_ext(
         ctx.ggml,
         q.tensor,
@@ -386,7 +395,8 @@ core::TensorValue build_transformer_layer(
     const core::TensorValue & attention_mask,
     const CodecTransformerLayerWeights & weights,
     int64_t kv_heads,
-    int64_t intermediate_size) {
+    int64_t intermediate_size,
+    CodecStream * stream) {
     auto normed = modules::RMSNormModule({kCodecDim, kCodecNormEps, true, false}).build(ctx, input, weights.attention_norm);
     auto q = modules::LinearModule({kCodecDim, kCodecDim, false, GGML_PREC_F32})
                  .build(ctx, normed, {weights.attention.q_weight, std::nullopt});
@@ -399,7 +409,7 @@ core::TensorValue build_transformer_layer(
     q = modules::RoPEModule({kCodecHeadDim, GGML_ROPE_TYPE_NORMAL, kCodecRopeTheta}).build(ctx, reshape_heads(ctx, q, kCodecTransformerHeads), positions);
     k = modules::RoPEModule({kCodecHeadDim, GGML_ROPE_TYPE_NORMAL, kCodecRopeTheta}).build(ctx, reshape_heads(ctx, k, kv_heads), positions);
     v = reshape_heads(ctx, v, kv_heads);
-    auto context = attention_from_heads(ctx, q, k, v, attention_mask);
+    auto context = attention_from_heads(ctx, q, k, v, attention_mask, stream);
     context = core::ensure_backend_addressable_layout(ctx, context);
     context = core::reshape_tensor(
         ctx,
@@ -446,12 +456,13 @@ core::TensorValue build_window_transformer(
     core::ConstantTensorCache & constants,
     const core::TensorValue & input_bct,
     const CodecTransformerWeights & weights,
-    int64_t window_size) {
+    int64_t window_size,
+    CodecStream * stream = nullptr) {
     auto x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, input_bct);
-    auto positions = make_positions(ctx, constants, x.shape.dims[1]);
-    auto mask = make_causal_mask(ctx, constants, x.shape.dims[1], window_size);
+    auto positions = stream ? stream->positions : make_positions(ctx, constants, x.shape.dims[1]);
+    auto mask = stream ? stream->mask : make_causal_mask(ctx, constants, x.shape.dims[1], window_size);
     for (const auto & layer : weights.layers) {
-        x = build_transformer_layer(ctx, x, positions, mask, layer, weights.kv_heads, weights.intermediate_size);
+        x = build_transformer_layer(ctx, x, positions, mask, layer, weights.kv_heads, weights.intermediate_size, stream);
     }
     x = modules::RMSNormModule({kCodecDim, kCodecNormEps, true, false}).build(ctx, x, weights.norm);
     return modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
@@ -534,9 +545,11 @@ ggml_tensor * causal_conv1d_channel_fast(
     const modules::Conv1dWeights & weights,
     int64_t channels,
     int64_t kernel,
-    int dilation) {
+    int dilation,
+    CodecStream * stream = nullptr) {
     const int64_t left_pad = (kernel - 1) * dilation;  // stride == 1
-    auto * padded = channel_fast_causal_pad(ctx, x_cf, channels, left_pad);
+    auto * padded = stream ? stream->prepend_channels(ctx, x_cf, left_pad)
+                           : channel_fast_causal_pad(ctx, x_cf, channels, left_pad);
     return modules::conv1d_pertap_channel_fast(
         ctx,
         weights,
@@ -549,10 +562,11 @@ ggml_tensor * residual_unit_channel_fast(
     ggml_tensor * x_cf,
     const ResidualUnitWeights & weights,
     int64_t channels,
-    int dilation) {
+    int dilation,
+    CodecStream * stream) {
     const int64_t frames = x_cf->ne[1];
     auto * y = snake1d_channel_fast(ctx, x_cf, weights.snake1.alpha);
-    y = causal_conv1d_channel_fast(ctx, y, weights.conv1, channels, 7, dilation);
+    y = causal_conv1d_channel_fast(ctx, y, weights.conv1, channels, 7, dilation, stream);
     y = snake1d_channel_fast(ctx, y, weights.snake2.alpha);
     y = causal_conv1d_channel_fast(ctx, y, weights.conv2, channels, 1, 1);
     ggml_tensor * residual = x_cf;
@@ -571,14 +585,15 @@ ggml_tensor * causal_conv_transpose1d_channel_fast(
     int64_t in_channels,
     int64_t out_channels,
     int64_t kernel,
-    int stride) {
+    int stride,
+    CodecStream * stream) {
     auto * out_tf = modules::conv_transpose1d_col2im_channel_fast(
         ctx,
         weights,
-        x_cf,
+        stream ? stream->prepend_channels(ctx, x_cf, 1) : x_cf,
         modules::ConvTranspose1dConfig{in_channels, out_channels, kernel, stride, 0, 1, true});
-    const int64_t pad = kernel - stride;  // padding_left == 0; drop the trailing frames
-    auto * trimmed = ggml_view_2d(ctx.ggml, out_tf, out_tf->ne[0] - pad, out_channels, out_tf->nb[1], 0);
+    const size_t offset = stream ? stride * out_tf->nb[0] : 0;
+    auto * trimmed = ggml_view_2d(ctx.ggml, out_tf, x_cf->ne[1] * stride, out_channels, out_tf->nb[1], offset);
     return ggml_cont(ctx.ggml, ggml_transpose(ctx.ggml, trimmed));
 }
 
@@ -587,9 +602,10 @@ core::TensorValue build_residual_unit(
     const core::TensorValue & input,
     const ResidualUnitWeights & weights,
     int64_t channels,
-    int dilation) {
+    int dilation,
+    CodecStream * stream = nullptr) {
     auto y = modules::Snake1dModule({channels}).build(ctx, input, weights.snake1);
-    y = causal_conv1d(ctx, y, weights.conv1, channels, channels, 7, 1, dilation, true);
+    y = causal_conv1d(ctx, y, weights.conv1, channels, channels, 7, 1, dilation, true, stream);
     y = modules::Snake1dModule({channels}).build(ctx, y, weights.snake2);
     y = causal_conv1d(ctx, y, weights.conv2, channels, channels, 1, 1, 1, true);
     core::TensorValue x = input;
@@ -603,8 +619,9 @@ core::TensorValue build_convnext(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const ConvNeXtBlockWeights & weights,
-    int64_t channels) {
-    auto y = causal_depthwise_conv1d(ctx, input, weights.dwconv, channels, 7, 1, 1, true);
+    int64_t channels,
+    CodecStream * stream = nullptr) {
+    auto y = causal_depthwise_conv1d(ctx, input, weights.dwconv, channels, 7, 1, 1, true, stream);
     y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, y);
     y = modules::LayerNormModule({channels, kConvNextNormEps, true, true}).build(ctx, y, weights.norm);
     y = modules::LinearModule({channels, channels * 4, true, GGML_PREC_F32}).build(ctx, y, weights.pwconv1);
@@ -646,8 +663,9 @@ core::TensorValue build_encoder(
 core::TensorValue build_decoder(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
-    const FishCodecWeights & weights) {
-    auto x = causal_conv1d(ctx, input, weights.decoder_first, kCodecDim, 1536, 7, 1, 1, true);
+    const FishCodecWeights & weights,
+    CodecStream * stream) {
+    auto x = causal_conv1d(ctx, input, weights.decoder_first, kCodecDim, 1536, 7, 1, 1, true, stream);
     int64_t channels = 1536;
     const int strides[] = {8, 8, 4, 2};
     if (ctx.backend_type == core::BackendType::Metal && codec_channel_fast_decoder_enabled()) {
@@ -656,26 +674,26 @@ core::TensorValue build_decoder(
             const auto & block = weights.decoder_blocks[index];
             x_cf = snake1d_channel_fast(ctx, x_cf, block.snake.alpha);
             x_cf = causal_conv_transpose1d_channel_fast(
-                ctx, x_cf, block.conv, channels, channels / 2, 2 * strides[index], strides[index]);
+                ctx, x_cf, block.conv, channels, channels / 2, 2 * strides[index], strides[index], stream);
             channels /= 2;
-            x_cf = residual_unit_channel_fast(ctx, x_cf, block.residual1, channels, 1);
-            x_cf = residual_unit_channel_fast(ctx, x_cf, block.residual3, channels, 3);
-            x_cf = residual_unit_channel_fast(ctx, x_cf, block.residual9, channels, 9);
+            x_cf = residual_unit_channel_fast(ctx, x_cf, block.residual1, channels, 1, stream);
+            x_cf = residual_unit_channel_fast(ctx, x_cf, block.residual3, channels, 3, stream);
+            x_cf = residual_unit_channel_fast(ctx, x_cf, block.residual9, channels, 9, stream);
         }
         x = channel_fast_out(ctx, x_cf, channels);
     } else {
         for (size_t index = 0; index < weights.decoder_blocks.size(); ++index) {
             const auto & block = weights.decoder_blocks[index];
             x = modules::Snake1dModule({channels}).build(ctx, x, block.snake);
-            x = causal_conv_transpose1d(ctx, x, block.conv, channels, channels / 2, 2 * strides[index], strides[index], true);
+            x = causal_conv_transpose1d(ctx, x, block.conv, channels, channels / 2, 2 * strides[index], strides[index], true, stream);
             channels /= 2;
-            x = build_residual_unit(ctx, x, block.residual1, channels, 1);
-            x = build_residual_unit(ctx, x, block.residual3, channels, 3);
-            x = build_residual_unit(ctx, x, block.residual9, channels, 9);
+            x = build_residual_unit(ctx, x, block.residual1, channels, 1, stream);
+            x = build_residual_unit(ctx, x, block.residual3, channels, 3, stream);
+            x = build_residual_unit(ctx, x, block.residual9, channels, 9, stream);
         }
     }
     x = modules::Snake1dModule({channels}).build(ctx, x, weights.decoder_final_snake);
-    x = causal_conv1d(ctx, x, weights.decoder_final, channels, 1, 7, 1, 1, true);
+    x = causal_conv1d(ctx, x, weights.decoder_final, channels, 1, 7, 1, 1, true, stream);
     return modules::TanhModule{}.build(ctx, x);
 }
 
@@ -693,16 +711,17 @@ core::TensorValue build_decode_quantizer(
     core::ModuleBuildContext & ctx,
     core::ConstantTensorCache & constants,
     const std::vector<core::TensorValue> & code_inputs,
-    const FishCodecWeights & weights) {
+    const FishCodecWeights & weights,
+    CodecStream * stream) {
     auto latent = build_quantizer_out(ctx, code_inputs[0], weights.semantic_quantizer, 4096);
     for (size_t index = 0; index < weights.residual_quantizers.size(); ++index) {
         auto residual = build_quantizer_out(ctx, code_inputs[index + 1], weights.residual_quantizers[index], 1024);
         latent = modules::AddModule{}.build(ctx, latent, residual);
     }
-    latent = build_window_transformer(ctx, constants, latent, weights.post_module, 128);
+    latent = build_window_transformer(ctx, constants, latent, weights.post_module, CodecStream::history + 1, stream);
     for (const auto & stage : weights.upsample) {
         latent = causal_conv_transpose1d(ctx, latent, stage.first, kCodecDim, kCodecDim, 2, 2, true);
-        latent = build_convnext(ctx, latent, stage.second, kCodecDim);
+        latent = build_convnext(ctx, latent, stage.second, kCodecDim, stream);
     }
     return latent;
 }
@@ -1001,7 +1020,8 @@ struct DecodeGraph {
         std::shared_ptr<const FishCodecWeights> weights,
         core::ExecutionContext & execution_context,
         size_t graph_arena_bytes,
-        int64_t frames)
+        int64_t frames,
+        bool streaming = false)
         : assets_(std::move(assets)),
           weights_(std::move(weights)),
           backend_(execution_context.backend()),
@@ -1022,12 +1042,19 @@ struct DecodeGraph {
             ggml_set_input(ids.tensor);
             code_inputs_.push_back(ids);
         }
-        auto latent = build_decode_quantizer(ctx, constants_, code_inputs_, *weights_);
-        auto waveform = build_decoder(ctx, latent, *weights_);
+        if (streaming) {
+            stream_ = std::make_unique<CodecStream>();
+            stream_->build_inputs(ctx, frames);
+        }
+        auto latent = build_decode_quantizer(ctx, constants_, code_inputs_, *weights_, stream_.get());
+        auto waveform = build_decoder(ctx, latent, *weights_, stream_.get());
         output_ = waveform.tensor;
         ggml_set_output(output_);
         graph_ = ggml_new_graph_custom(ctx_.get(), 1048576, false);
         ggml_build_forward_expand(graph_, output_);
+        if (stream_) {
+            stream_->append_updates(ctx_.get(), graph_);
+        }
         constants_.finish_graph();
         constants_.ensure_uploaded();
         gallocr_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)));
@@ -1045,8 +1072,10 @@ struct DecodeGraph {
     }
 
     bool matches(int64_t frames, ggml_backend_t backend, int threads) const {
-        return frame_capacity_ >= frames && backend_ == backend && threads_ == std::max(1, threads);
+        return !stream_ && frame_capacity_ >= frames && backend_ == backend && threads_ == std::max(1, threads);
     }
+
+    bool streaming() const { return stream_ != nullptr; }
 
     runtime::AudioBuffer run(const Audio8TtsCodes & codes) {
         const int64_t codebooks = assets_->config.codec.total_codebooks;
@@ -1076,6 +1105,9 @@ struct DecodeGraph {
             }
             core::write_tensor_i32(code_inputs_[static_cast<size_t>(codebook)], padded);
         }
+        if (stream_) {
+            stream_->prepare(backend_, offset_);
+        }
         core::set_backend_threads(backend_, threads_);
         const auto compute_start = std::chrono::steady_clock::now();
         const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
@@ -1086,6 +1118,7 @@ struct DecodeGraph {
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("Audio8 TTS codec decode graph compute failed");
         }
+        offset_ += codes.frames;
         auto values = core::read_tensor_f32(output_);
         const int64_t expected_samples = codes.frames * assets_->config.codec.frame_length;
         if (static_cast<int64_t>(values.size()) > expected_samples) {
@@ -1095,6 +1128,8 @@ struct DecodeGraph {
     }
 
 private:
+    std::unique_ptr<CodecStream> stream_;
+    int64_t offset_ = 0;
     std::shared_ptr<const Audio8TtsAssets> assets_;
     std::shared_ptr<const FishCodecWeights> weights_;
     ggml_backend_t backend_ = nullptr;
@@ -1251,6 +1286,14 @@ public:
         return decode_graph_->run(codes);
     }
 
+    runtime::AudioBuffer decode_stream(const Audio8TtsCodes & codes) {
+        if (!decode_graph_ || !decode_graph_->streaming()) {
+            decode_graph_ = std::make_unique<DecodeGraph>(
+                assets_, weights_, execution_, graph_arena_bytes_, stream_frames, true);
+        }
+        return decode_graph_->run(codes);
+    }
+
     void release_encode_graph() {
         encode_graph_.reset();
     }
@@ -1295,6 +1338,10 @@ Audio8TtsCodes Audio8TtsCodecRuntime::encode_reference(const runtime::AudioBuffe
 
 runtime::AudioBuffer Audio8TtsCodecRuntime::decode(const Audio8TtsCodes & codes) {
     return impl_->decode(codes);
+}
+
+runtime::AudioBuffer Audio8TtsCodecRuntime::decode_stream(const Audio8TtsCodes & codes) {
+    return impl_->decode_stream(codes);
 }
 
 void Audio8TtsCodecRuntime::release_encode_graph() {
