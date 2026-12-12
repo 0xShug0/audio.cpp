@@ -62,7 +62,7 @@ struct FrameTrace {
 };
 
 Samples pull_audio(runtime::IStreamingVoiceTaskSession & stream, const runtime::TaskRequest & request,
-                   bool two_segments = false) {
+                   std::size_t first_segment_samples = 0) {
     FrameTrace trace;
     std::size_t first_frames = 0;
     stream.start_stream(request);
@@ -82,11 +82,14 @@ Samples pull_audio(runtime::IStreamingVoiceTaskSession & stream, const runtime::
     require(first_frames > 0 && first_frames < trace.frames, "first PCM arrived after generation finished");
     require(!stream.next_stream_event(), "pull returned another event after end of stream");
     const auto result = stream.finish_stream();
-    if (two_segments) {
+    if (first_segment_samples > 0) {
         // Only the final WAV adds a 100 ms gap. Raw events match offline concatenation.
         const auto & wav = result_pcm(result);
-        require(wav.size() == samples.size() + 4410, "expected one inter-segment gap");
-        require(std::search_n(wav.begin(), wav.end(), 4410, 0.0F) != wav.end(), "missing silence between segments");
+        constexpr std::size_t gap = 4410;
+        require(wav.size() == samples.size() + gap, "expected one inter-segment gap");
+        require(first_segment_samples < samples.size(), "missing second segment");
+        const auto start = wav.begin() + first_segment_samples;
+        require(std::all_of(start, start + gap, [](float x) { return x == 0.0F; }), "missing silence at segment boundary");
         require(trace.frames < kEosLimit, "short utterances did not reach EOS before the token limit");
     } else {
         require(result_pcm(result) == samples, "pulled PCM did not reconstruct finish_stream()");
@@ -167,10 +170,15 @@ void check_streaming(const runtime::ILoadedVoiceModel & model, const runtime::Se
     require(streamed.size() > kWindowSamples, "utterance did not fill the codec attention window");
     check_offline(model, options, request, streamed);
 
+    // Locate the join independently of the silence in the final WAV.
     auto two = request;
-    two.text_input = runtime::Transcript{"The signal is clear.\nThe next train leaves in five minutes.", "en"};
+    const std::string first = "The signal is clear.";
+    two.text_input = runtime::Transcript{first, "en"};
     two.options["max_tokens"] = std::to_string(kEosLimit);
-    check_offline(model, options, two, pull_audio(*stream, two, true));
+    stream->start_stream(two);
+    const auto boundary = result_pcm(stream->finish_stream()).size();
+    two.text_input = runtime::Transcript{first + "\nThe next train leaves in five minutes.", "en"};
+    check_offline(model, options, two, pull_audio(*stream, two, boundary));
 }
 
 }  // namespace
