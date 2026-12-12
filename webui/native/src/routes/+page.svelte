@@ -32,7 +32,7 @@
     type ModelPackageSize,
     type DirectoryBrowserResponse
   } from '$lib/api';
-  import { catalog, parameterCatalog, requirePackageLoadTarget, taskLabels, streamingFamilies, withPackageLoadTarget } from '$lib/catalog';
+  import { catalog, configuredModelVariants, parameterCatalog, requirePackageLoadTarget, taskLabels, streamingFamilies, withPackageLoadTarget } from '$lib/catalog';
   import { createTranslator, resolveUiLanguage, uiLanguages } from '$lib/i18n';
   import { StreamPlayback } from '$lib/media/stream_playback';
   import { base64Bytes } from '$lib/media/pcm_wav';
@@ -510,10 +510,11 @@
       : loadedModels;
     return models.map((model) => {
       const exact = loadedCatalogEntry(model);
+      const variant = configuredModelVariants.find((rule) =>
+        rule.family === model.family && (!rule.path || rule.path.test(model.path)));
       const familyMatch = catalog.find((entry) =>
         entry.family === model.family && entry.task === model.task &&
-        (model.family !== 'yue2' || entry.id ===
-          (/yue2-rs-ftw-4\.6b-/i.test(model.path) ? 'yue2-rs-ftw' : 'yue2')));
+        (!variant || variant.entryIds.includes(entry.id)));
       const base = exact || familyMatch;
       // Beside the catalog, the id tells the entry apart from the catalog's.
       const named = (name: string | undefined) => name && outsideCatalog ? `${name} (${model.id})` : name;
