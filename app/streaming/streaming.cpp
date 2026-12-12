@@ -110,7 +110,18 @@ void pull_stream_events(
         if (!event.has_value()) {
             break;
         }
-        emit_if_nonempty(*event, sink);
+        try {
+            emit_if_nonempty(*event, sink);
+        } catch (...) {
+            // A failed write (e.g. a disconnected client) stops the pull loop
+            // outside the session. Release any unfinished generation state.
+            try {
+                session.reset();
+            } catch (...) {
+                // Preserve the original sink error.
+            }
+            throw;
+        }
     }
 }
 
