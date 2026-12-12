@@ -142,12 +142,45 @@ void test_other_tokenizers_keep_every_piece(const fs::path & path) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char ** argv) {
     const auto path = write_tokenizer();
     try {
         test_rare_pieces_are_split_in_the_text_only(path);
         test_unknown_character_costs_the_unknown_score(path);
         test_other_tokenizers_keep_every_piece(path);
+        const auto tokenizer_for_invalid = make_tokenizer(path, "sbintuitions/modernbert-ja-310m");
+        for (const auto & invalid : {std::string("\xC0\xAF"), std::string("\xED\xA0\x80"),
+                 std::string("\xF4\x90\x80\x80"), std::string("\xE4\xB8"), std::string("\x80")}) {
+            int rejected = 0;
+            try { (void)tokenizer_for_invalid.encode(invalid); }
+            catch (const std::invalid_argument &) { ++rejected; }
+            try { (void)tokenizer_for_invalid.encode_caption(invalid); }
+            catch (const std::invalid_argument &) { ++rejected; }
+            require(rejected == 2, "text and caption tokenizers must reject malformed UTF-8");
+        }
+        if (argc > 1) {
+            require(argc == 4 && std::string(argv[1]) == "--model" && std::string(argv[3]) == "--log",
+                "usage: irodori_text_tokenizer_test [--model GGUF --log]");
+            const IrodoriTextTokenizer tokenizer(load_irodori_tts_assets(argv[2]));
+            const std::vector<std::string> cases = {
+                "今日は公園へ歩いて行きます。川のそばで鳥を見てから帰ります。",
+                "浦和レッズ 瀬戸内海 ありがとう セブンイレブン", "ぁゖゝゞー あア",
+                "English 123 中文 한글", "𠀀 😀 e\u0301 café", "  あ  い\nう", "", "\U0010FFFF",
+            };
+            for (size_t i = 0; i < cases.size(); ++i) {
+                std::cout << "case=" << i << " text=";
+                for (const auto id : tokenizer.encode(cases[i])) std::cout << id << ',';
+                std::cout << " caption=";
+                for (const auto id : tokenizer.encode_caption(cases[i])) std::cout << id << ',';
+                for (const auto & result : {tokenizer.encode_padded(cases[i], 32), tokenizer.encode_caption_padded(cases[i], 32)}) {
+                    std::cout << " padded=";
+                    for (const auto id : result.token_ids) std::cout << id << ',';
+                    std::cout << " mask=";
+                    for (const auto value : result.mask) std::cout << static_cast<int>(value);
+                }
+                std::cout << '\n';
+            }
+        }
         fs::remove(path);
         std::cout << "irodori_text_tokenizer_test passed\n";
         return 0;

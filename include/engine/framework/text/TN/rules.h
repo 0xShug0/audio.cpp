@@ -40,7 +40,7 @@ struct NumericSyntax {
     std::vector<std::string> ordinal_suffixes;
     // Anchored regex grammar compiled once by numeric_rules. Languages may
     // replace the grouping syntax; parsing/rendering still use Telephone.
-    std::string telephone_pattern = R"((?:\+?[0-9]{1,3}[- .])?(?:\([0-9]{3}\)[- .]?|[0-9]{3}[- .])[0-9]{3}[- .][0-9]{4}|[0-9]{3}-[0-9]{4})";
+    std::string telephone_pattern = R"([0-9]{3}-[0-9]{4}-[0-9]{4}|(?:\+?[0-9]{1,3}[- .])?(?:\([0-9]{3}\)[- .]?|[0-9]{3}[- .])[0-9]{3}[- .][0-9]{4}|[0-9]{3}-[0-9]{4})";
     // Case-sensitive aliases confined to money quantities (e.g. M -> million).
     std::vector<std::pair<std::string, std::string>> money_scales = {};
     // Optional native validation; input is the canonical integer digit string.

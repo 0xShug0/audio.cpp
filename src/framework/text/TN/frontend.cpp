@@ -183,6 +183,8 @@ Frontend::Frontend(Language language, Options options) : language_(std::move(lan
     }
 }
 
+Frontend::Frontend(Options options) : Frontend(Language{"und"}, std::move(options)) {}
+
 Frontend::Frontend(Profile profile) : Frontend(std::move(profile.language), std::move(profile.options)) {}
 
 std::string Frontend::process(std::string_view text, Result * analysis) const {
@@ -405,5 +407,16 @@ Result Frontend::analyze(std::string_view text) const {
 }
 std::string Frontend::normalize(std::string_view text) const { return process(text, nullptr); }
 const std::string & Frontend::language() const noexcept { return language_.tag; }
+
+std::string prepare_text(std::string_view text, LetterCase letter_case) {
+    static const std::array<Frontend, 3> frontends = {
+        Frontend{},
+        Frontend(Options{UnicodeForm::NFC, Whitespace::Collapse, LetterCase::Lower,
+                         RuleSelection::ExplicitOnly, std::nullopt, {}}),
+        Frontend(Options{UnicodeForm::NFC, Whitespace::Collapse, LetterCase::Upper,
+                         RuleSelection::ExplicitOnly, std::nullopt, {}})
+    };
+    return frontends.at(static_cast<size_t>(letter_case)).normalize(text);
+}
 
 }  // namespace engine::text::normalization

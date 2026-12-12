@@ -1,6 +1,7 @@
 #include "engine/models/index_tts2/tokenizer_text.h"
 
 #include "engine/framework/text/chinese_normalization.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/text_normalization.h"
 
 #include "bpe-core.h"
@@ -29,58 +30,13 @@ namespace vendor = llama_tokenizer_vendor;
 // Shared UTF-8 / text helpers
 // ---------------------------------------------------------------------------
 
-size_t utf8_codepoint_size(unsigned char byte) {
-    if ((byte & 0x80U) == 0U) {
-        return 1;
-    }
-    if ((byte & 0xE0U) == 0xC0U) {
-        return 2;
-    }
-    if ((byte & 0xF0U) == 0xE0U) {
-        return 3;
-    }
-    if ((byte & 0xF8U) == 0xF0U) {
-        return 4;
-    }
-    return 1;
-}
-
-uint32_t decode_utf8_codepoint(const std::string & text, size_t offset, size_t size) {
-    const auto byte = [&](size_t i) { return static_cast<unsigned char>(text[offset + i]); };
-    if (size == 1) {
-        return byte(0);
-    }
-    if (size == 2 && offset + 1 < text.size()) {
-        return ((byte(0) & 0x1FU) << 6U) | (byte(1) & 0x3FU);
-    }
-    if (size == 3 && offset + 2 < text.size()) {
-        return ((byte(0) & 0x0FU) << 12U) | ((byte(1) & 0x3FU) << 6U) | (byte(2) & 0x3FU);
-    }
-    if (size == 4 && offset + 3 < text.size()) {
-        return ((byte(0) & 0x07U) << 18U) | ((byte(1) & 0x3FU) << 12U) | ((byte(2) & 0x3FU) << 6U) | (byte(3) & 0x3FU);
-    }
-    return byte(0);
-}
-
-uint32_t next_utf8_codepoint(const std::string & text, size_t & offset) {
-    const size_t size = std::min(utf8_codepoint_size(static_cast<unsigned char>(text[offset])), text.size() - offset);
-    const uint32_t cp = decode_utf8_codepoint(text, offset, size);
-    offset += size;
-    return cp;
-}
-
-bool is_han_codepoint(uint32_t cp) {
-    return cp >= 0x4E00U && cp <= 0x9FFFU;
-}
-
-bool contains_han(const std::string & text) {
-    for (size_t i = 0; i < text.size();) {
-        if (is_han_codepoint(next_utf8_codepoint(text, i))) {
-            return true;
-        }
-    }
-    return false;
-}
+const text::CodepointMatchOptions kHanCharacters{{{0x4E00U, 0x9FFFU}}};
+const text::CodepointMatchOptions kKanaCharacters{
+    {{0x3040U, 0x309FU}, {0x30A0U, 0x30FFU}}, text::CodepointMatch::SingleRange};
+const text::CodepointSpacingOptions kCjkSpacing{
+    {{0x1100U, 0x11FFU}, {0x2E80U, 0xA4CFU}, {0xA840U, 0xD7AFU},
+     {0xF900U, 0xFAFFU}, {0xFE30U, 0xFE4FU}, {0xFF65U, 0xFFDCU}, {0x20000U, 0x2FFFFU}},
+    text::CodepointRunCase::AsciiUpper};
 
 std::string trim_ascii(const std::string & text) {
     size_t begin = 0;
@@ -114,50 +70,6 @@ bool contains_token(
         }
     }
     return false;
-}
-
-bool is_cjk_codepoint(uint32_t cp) {
-    return (cp >= 0x1100U && cp <= 0x11FFU)
-        || (cp >= 0x2E80U && cp <= 0xA4CFU)
-        || (cp >= 0xA840U && cp <= 0xD7AFU)
-        || (cp >= 0xF900U && cp <= 0xFAFFU)
-        || (cp >= 0xFE30U && cp <= 0xFE4FU)
-        || (cp >= 0xFF65U && cp <= 0xFFDCU)
-        || (cp >= 0x20000U && cp <= 0x2FFFFU);
-}
-
-std::string tokenize_by_cjk_char(const std::string & text) {
-    std::vector<std::string> tokens;
-    std::string pending;
-    auto flush_pending = [&]() {
-        std::string trimmed = trim_ascii(pending);
-        if (!trimmed.empty()) {
-            tokens.push_back(uppercase_ascii(std::move(trimmed)));
-        }
-        pending.clear();
-    };
-
-    for (size_t i = 0; i < text.size();) {
-        const size_t size = std::min(utf8_codepoint_size(static_cast<unsigned char>(text[i])), text.size() - i);
-        const uint32_t cp = decode_utf8_codepoint(text, i, size);
-        if (is_cjk_codepoint(cp)) {
-            flush_pending();
-            tokens.push_back(text.substr(i, size));
-        } else {
-            pending.append(text, i, size);
-        }
-        i += size;
-    }
-    flush_pending();
-
-    std::string out;
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        if (i != 0) {
-            out.push_back(' ');
-        }
-        out += tokens[i];
-    }
-    return out;
 }
 
 std::vector<std::vector<std::string>> split_segments_by_token(
@@ -419,24 +331,6 @@ std::shared_ptr<vendor::BpeVocabulary> load_tiktoken_vocabulary(const std::files
     return vocab;
 }
 
-bool is_kana(const std::string & text) {
-    if (text.empty()) {
-        return false;
-    }
-    bool all_hiragana = true;
-    bool all_katakana = true;
-    for (size_t i = 0; i < text.size();) {
-        const uint32_t cp = next_utf8_codepoint(text, i);
-        if (cp < 0x3040U || cp > 0x309FU) {
-            all_hiragana = false;
-        }
-        if (cp < 0x30A0U || cp > 0x30FFU) {
-            all_katakana = false;
-        }
-    }
-    return all_hiragana || all_katakana;
-}
-
 struct AnnotationMatch {
     size_t end = 0;  // one past the match; 0 when there is no match at pos
     size_t word_begin = 0;
@@ -540,12 +434,12 @@ std::string apply_pronunciation_annotations(const std::string & text) {
         }
         const std::string word = text.substr(match.word_begin, match.word_end - match.word_begin);
         const std::string pron = uppercase_ascii(text.substr(match.pron_begin, match.pron_end - match.pron_begin));
-        if (is_kana(pron)) {
+        if (text::process_codepoints(pron, kKanaCharacters)) {
             out.push_back(' ');
             out += pron;
             out.push_back(' ');
         } else {
-            const char * wrapper = contains_han(word) ? "<|SPECIAL_TOKEN_2|>" : "<|SPECIAL_TOKEN_1|>";
+            const char * wrapper = text::process_codepoints(word, kHanCharacters) ? "<|SPECIAL_TOKEN_2|>" : "<|SPECIAL_TOKEN_1|>";
             out += wrapper;
             out += pron;
             out += wrapper;
@@ -579,47 +473,6 @@ std::string uppercase_special_token_names(const std::string & text) {
         pos = cursor + 2;
     }
     return out;
-}
-
-bool is_segment_delimiter(uint32_t cp) {
-    switch (cp) {
-        case U',':
-        case U'.':
-        case U'!':
-        case U'?':
-        case U';':
-        case U':':
-        case U'\n':
-        case 0xFF0CU:  // ，
-        case 0x3002U:  // 。
-        case 0xFF01U:  // ！
-        case 0xFF1FU:  // ？
-        case 0x3001U:  // 、
-        case 0xFF1BU:  // ；
-        case 0xFF1AU:  // ：
-            return true;
-        default:
-            return false;
-    }
-}
-
-// re.split(r'(?<=[，。！？、；：,\.!\?;:\n])', piece): split after each delimiter.
-std::vector<std::string> split_after_delimiters(const std::string & piece) {
-    std::vector<std::string> parts;
-    std::string current;
-    for (size_t i = 0; i < piece.size();) {
-        const size_t begin = i;
-        const uint32_t cp = next_utf8_codepoint(piece, i);
-        current.append(piece, begin, i - begin);
-        if (is_segment_delimiter(cp)) {
-            parts.push_back(std::move(current));
-            current.clear();
-        }
-    }
-    if (!current.empty()) {
-        parts.push_back(std::move(current));
-    }
-    return parts;
 }
 
 // Matches "<|SPECIAL_TOKEN_<digits>|>" at pos; returns the match length or 0.
@@ -728,7 +581,9 @@ std::string IndexTTS2TextTokenizer::normalize_text(const std::string & text) con
     if (variant_ != IndexTTS2Variant::kV2) {
         throw std::runtime_error("IndexTTS2 normalize_text is only available for the v2 SentencePiece tokenizer");
     }
-    return contains_han(text) ? tokenize_by_cjk_char(normalize_chinese(text)) : normalize_english(text);
+    return text::process_codepoints(text, kHanCharacters)
+        ? text::process_codepoints(normalize_chinese(text), kCjkSpacing)
+        : normalize_english(text);
 }
 
 std::vector<std::string> IndexTTS2TextTokenizer::tokenize_to_pieces(const std::string & text) const {
@@ -814,7 +669,7 @@ IndexTTS2TextEncoding IndexTTS2TextTokenizer::encode_for_inference_v2_5(
     bool text_normalization) const {
     std::string resolved_lang = engine::io::lowercase_ascii(lang);
     if (resolved_lang.empty()) {
-        resolved_lang = contains_han(text) ? "zh" : "en";
+        resolved_lang = text::process_codepoints(text, kHanCharacters) ? "zh" : "en";
     }
 
     std::string processed = text;
@@ -831,7 +686,7 @@ IndexTTS2TextEncoding IndexTTS2TextTokenizer::encode_for_inference_v2_5(
         // applies its punctuation map to every language (、→"," 。→"." ...).
         // Text with Han characters takes the zh path, which additionally maps
         // "$" → ".".
-        const bool han = contains_han(processed);
+        const bool han = text::process_codepoints(processed, kHanCharacters);
         processed = engine::text::normalize_index_tts_punctuation(std::move(processed));
         if (han) {
             processed = engine::text::replace_all(std::move(processed), "$", ".");
@@ -864,27 +719,9 @@ IndexTTS2TextEncoding IndexTTS2TextTokenizer::encode_for_inference_v2_5(
                 chunks.push_back(piece);
                 continue;
             }
-            for (const auto & part : split_after_delimiters(piece)) {
-                if (token_len(part) <= budget) {
-                    chunks.push_back(part);
-                    continue;
-                }
-                std::string current;
-                for (size_t i = 0; i < part.size();) {
-                    const size_t begin = i;
-                    next_utf8_codepoint(part, i);
-                    const std::string ch = part.substr(begin, i - begin);
-                    if (!current.empty() && token_len(current + ch) > budget) {
-                        chunks.push_back(std::move(current));
-                        current = ch;
-                    } else {
-                        current += ch;
-                    }
-                }
-                if (!current.empty()) {
-                    chunks.push_back(std::move(current));
-                }
-            }
+            const auto parts = text::process_codepoints(piece,
+                text::CodepointSplitOptions{U",.!?;:\n，。！？、；：", budget, token_len});
+            chunks.insert(chunks.end(), parts.begin(), parts.end());
         }
         std::string current;
         for (const auto & chunk : chunks) {

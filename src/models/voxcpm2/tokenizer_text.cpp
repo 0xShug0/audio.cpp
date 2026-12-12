@@ -1,6 +1,7 @@
 #include "engine/models/voxcpm2/tokenizer_text.h"
 
 #include "engine/framework/io/json.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -13,50 +14,8 @@
 namespace engine::models::voxcpm2 {
 namespace {
 
-uint32_t next_utf8_codepoint(std::string_view text, size_t & offset) {
-    if (offset >= text.size()) {
-        throw std::runtime_error("VoxCPM2 tokenizer UTF-8 offset is out of range");
-    }
-    const unsigned char first = static_cast<unsigned char>(text[offset]);
-    uint32_t codepoint = 0;
-    size_t len = 1;
-    if ((first & 0x80U) == 0) {
-        codepoint = first;
-    } else if ((first & 0xE0U) == 0xC0U) {
-        len = 2;
-        codepoint = first & 0x1FU;
-    } else if ((first & 0xF0U) == 0xE0U) {
-        len = 3;
-        codepoint = first & 0x0FU;
-    } else if ((first & 0xF8U) == 0xF0U) {
-        len = 4;
-        codepoint = first & 0x07U;
-    } else {
-        throw std::runtime_error("VoxCPM2 tokenizer encountered invalid UTF-8");
-    }
-    if (offset + len > text.size()) {
-        throw std::runtime_error("VoxCPM2 tokenizer encountered truncated UTF-8");
-    }
-    for (size_t i = 1; i < len; ++i) {
-        const unsigned char ch = static_cast<unsigned char>(text[offset + i]);
-        if ((ch & 0xC0U) != 0x80U) {
-            throw std::runtime_error("VoxCPM2 tokenizer encountered invalid UTF-8 continuation");
-        }
-        codepoint = (codepoint << 6U) | (ch & 0x3FU);
-    }
-    offset += len;
-    return codepoint;
-}
-
-std::vector<std::string> utf8_codepoints(std::string_view text) {
-    std::vector<std::string> out;
-    for (size_t offset = 0; offset < text.size();) {
-        const size_t start = offset;
-        (void) next_utf8_codepoint(text, offset);
-        out.emplace_back(text.substr(start, offset - start));
-    }
-    return out;
-}
+const std::vector<engine::text::CodepointRange> kCjkRanges{
+    {0x4E00, 0x9FFF}, {0x3400, 0x4DBF}, {0xF900, 0xFAFF}, {0x20000, 0x2A6DF}};
 
 std::string normalize_text(std::string_view text) {
     const std::string space = "\xE2\x96\x81";
@@ -84,37 +43,16 @@ std::vector<std::string> bpe_initial_pieces(
     std::string_view normalized_text,
     const std::unordered_map<std::string, int32_t> & vocab) {
     std::vector<std::string> pieces;
-    for (size_t offset = 0; offset < normalized_text.size();) {
-        const size_t start = offset;
-        (void) next_utf8_codepoint(normalized_text, offset);
-        std::string piece(normalized_text.substr(start, offset - start));
+    for (auto & piece : engine::text::split_codepoints(normalized_text)) {
         if (vocab.find(piece) != vocab.end()) {
             pieces.push_back(std::move(piece));
             continue;
         }
-        for (size_t i = start; i < offset; ++i) {
-            pieces.push_back(byte_fallback_token(static_cast<unsigned char>(normalized_text[i])));
+        for (const unsigned char byte : piece) {
+            pieces.push_back(byte_fallback_token(byte));
         }
     }
     return pieces;
-}
-
-bool is_cjk_codepoint(uint32_t codepoint) {
-    return (codepoint >= 0x4E00 && codepoint <= 0x9FFF) ||
-        (codepoint >= 0x3400 && codepoint <= 0x4DBF) ||
-        (codepoint >= 0xF900 && codepoint <= 0xFAFF) ||
-        (codepoint >= 0x20000 && codepoint <= 0x2A6DF);
-}
-
-bool is_pure_multichar_cjk(std::string_view text) {
-    size_t count = 0;
-    for (size_t offset = 0; offset < text.size();) {
-        if (!is_cjk_codepoint(next_utf8_codepoint(text, offset))) {
-            return false;
-        }
-        ++count;
-    }
-    return count >= 2;
 }
 
 std::string strip_sentencepiece_prefix(std::string token) {
@@ -250,11 +188,12 @@ void load_special_tokens(const std::filesystem::path & path, VoxCPM2TextTokenize
 void build_cjk_split_map(VoxCPM2TextTokenizer::Impl & impl) {
     for (const auto & [id, token] : impl.id_to_token) {
         const std::string clean = strip_sentencepiece_prefix(token);
-        if (!is_pure_multichar_cjk(clean)) {
+        const auto characters = engine::text::split_codepoints(clean, kCjkRanges);
+        if (characters.size() < 2) {
             continue;
         }
         std::vector<int32_t> char_ids;
-        for (const auto & ch : utf8_codepoints(clean)) {
+        for (const auto & ch : characters) {
             const auto it = impl.vocab.find(ch);
             if (it == impl.vocab.end()) {
                 char_ids.clear();

@@ -183,6 +183,11 @@ if (chatterbox IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(chatterbox_cjk_tokens PRIVATE engine_runtime)
 endif()
 
+# confucius4_tts
+if (confucius4_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(confucius4_tokenizer_codepoints_test tests/confucius4_tts/tokenizer_codepoints.cpp)
+endif()
+
 # confucius4_r2t2
 if (confucius4_r2t2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(test_confucius4_r2t2_graph_reuse tests/confucius4_r2t2/test_graph_reuse.cpp)
@@ -858,6 +863,11 @@ if (m5_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(m5_tts_components PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+# magpie_tts
+if (magpie_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(magpie_codepoints_test tests/magpie_tts/codepoints_test.cpp)
+endif()
+
 # magenta_realtime_3
 if (magenta_realtime_3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(magenta_realtime_3_lifecycle tests/magenta_realtime_3/lifecycle.cpp)
@@ -1451,6 +1461,11 @@ if (voice_isolator IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(voice_isolator_domain_test tests/voice_isolator/test_domain.cpp)
 endif()
 
+# Shared VoxCPM tokenizer/codepoint parity probe.
+if (voxcpm1 IN_LIST AUDIOCPP_LINKED_MODELS AND voxcpm2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(voxcpm_tokenizer_codepoints_test tests/voxcpm/tokenizer_codepoints.cpp)
+endif()
+
 # voxcpm2
 if (voxcpm2 IN_LIST AUDIOCPP_LINKED_MODELS)
     set(AUDIOCPP_VOXCPM2_TEST_MODEL "" CACHE FILEPATH "Local VoxCPM2 GGUF for the step-input test")
@@ -1530,6 +1545,7 @@ target_compile_definitions(zipenhancer_utility_test PRIVATE
 
 # zipvoice
 if (zipvoice IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(zipvoice_codepoints_test tests/zipvoice/codepoints_test.cpp)
     add_executable(zipvoice_parity tests/zipvoice/zipvoice_parity_main.cpp)
     target_link_libraries(zipvoice_parity PRIVATE engine_runtime ggml)
     target_include_directories(zipvoice_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -1644,4 +1660,9 @@ if(longcat_audiodit2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(wav_vae_lifecycle_test tests/codecs/wav_vae_lifecycle.cpp)
     target_sources(wav_vae_lifecycle_test PRIVATE app/cli/args.cpp)
     target_include_directories(wav_vae_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
+# Shared codepoint migration checks, using both models' installed resources.
+if (audio8_tts IN_LIST AUDIOCPP_LINKED_MODELS AND chatterbox IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(text_codepoint_models_test tests/text/codepoint_models.cpp)
 endif()

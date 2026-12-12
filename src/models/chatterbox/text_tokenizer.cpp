@@ -1,4 +1,5 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/text/japanese_kanji_reader.h"
 #include "engine/framework/text/korean_hangul.h"
@@ -53,73 +54,10 @@ struct ChatterboxEnglishTokenizerModel {
 
 namespace {
 
-std::vector<std::string> split_utf8_codepoints(const std::string & text) {
-    std::vector<std::string> parts;
-    for (size_t pos = 0; pos < text.size();) {
-        const unsigned char lead = static_cast<unsigned char>(text[pos]);
-        size_t width = 1;
-        if ((lead & 0x80U) == 0) {
-            width = 1;
-        } else if ((lead & 0xE0U) == 0xC0U) {
-            width = 2;
-        } else if ((lead & 0xF0U) == 0xE0U) {
-            width = 3;
-        } else if ((lead & 0xF8U) == 0xF0U) {
-            width = 4;
-        } else {
-            throw std::runtime_error("invalid utf-8 byte sequence in text tokenizer");
-        }
-        if (pos + width > text.size()) {
-            throw std::runtime_error("truncated utf-8 byte sequence in text tokenizer");
-        }
-        parts.emplace_back(text.substr(pos, width));
-        pos += width;
-    }
-    return parts;
-}
-
-std::pair<uint32_t, size_t> read_utf8_codepoint_at(const std::string & text, size_t pos) {
-    if (pos >= text.size()) {
-        throw std::runtime_error("invalid utf-8 offset in chatterbox tokenizer");
-    }
-    const unsigned char lead = static_cast<unsigned char>(text[pos]);
-    if ((lead & 0x80U) == 0) {
-        return {lead, 1};
-    }
-    if ((lead & 0xE0U) == 0xC0U) {
-        if (pos + 2 > text.size()) {
-            throw std::runtime_error("truncated utf-8 text in chatterbox tokenizer");
-        }
-        return {((lead & 0x1FU) << 6U) | (static_cast<unsigned char>(text[pos + 1]) & 0x3FU), 2};
-    }
-    if ((lead & 0xF0U) == 0xE0U) {
-        if (pos + 3 > text.size()) {
-            throw std::runtime_error("truncated utf-8 text in chatterbox tokenizer");
-        }
-        return {
-            ((lead & 0x0FU) << 12U) |
-                ((static_cast<unsigned char>(text[pos + 1]) & 0x3FU) << 6U) |
-                (static_cast<unsigned char>(text[pos + 2]) & 0x3FU),
-            3};
-    }
-    if ((lead & 0xF8U) == 0xF0U) {
-        if (pos + 4 > text.size()) {
-            throw std::runtime_error("truncated utf-8 text in chatterbox tokenizer");
-        }
-        return {
-            ((lead & 0x07U) << 18U) |
-                ((static_cast<unsigned char>(text[pos + 1]) & 0x3FU) << 12U) |
-                ((static_cast<unsigned char>(text[pos + 2]) & 0x3FU) << 6U) |
-                (static_cast<unsigned char>(text[pos + 3]) & 0x3FU),
-            4};
-    }
-    throw std::runtime_error("invalid utf-8 text in chatterbox tokenizer");
-}
-
 std::vector<int32_t> bpe_encode_segment(
     const ChatterboxEnglishTokenizerModel & tokenizer,
     const std::string & segment) {
-    auto symbols = split_utf8_codepoints(segment);
+    auto symbols = text::split_codepoints(segment);
     if (symbols.empty()) {
         return {};
     }
@@ -321,12 +259,16 @@ std::vector<int32_t> encode_marked_text(
     const std::string & marked) {
     std::vector<int32_t> ids;
     std::string segment;
-    for (size_t pos = 0; pos < marked.size();) {
+    size_t pos = 0;
+    size_t special_end = 0;
+    for (const auto & character : text::split_codepoints(marked)) {
+        if (pos < special_end) {
+            pos += character.size();
+            continue;
+        }
         bool matched_special = false;
         for (const auto & special : tokenizer.special_tokens) {
-            if (!starts_with_at(marked, pos, special)) {
-                continue;
-            }
+            if (!starts_with_at(marked, pos, special)) continue;
             if (!segment.empty()) {
                 const auto segment_ids = bpe_encode_segment(tokenizer, segment);
                 ids.insert(ids.end(), segment_ids.begin(), segment_ids.end());
@@ -334,16 +276,12 @@ std::vector<int32_t> encode_marked_text(
             }
             const auto it = tokenizer.vocab.find(special);
             ids.push_back(it != tokenizer.vocab.end() ? it->second : tokenizer.unk_id);
-            pos += special.size();
+            special_end = pos + special.size();
             matched_special = true;
             break;
         }
-        if (matched_special) {
-            continue;
-        }
-        const auto [_, width] = read_utf8_codepoint_at(marked, pos);
-        segment.append(marked, pos, width);
-        pos += width;
+        if (!matched_special) segment += character;
+        pos += character.size();
     }
     if (!segment.empty()) {
         const auto segment_ids = bpe_encode_segment(tokenizer, segment);

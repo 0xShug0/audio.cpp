@@ -72,7 +72,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             return values;
         };
         const auto normalization = runtime::find_option(request.options, {"text_normalization"});
-        const bool text_normalization = normalization && runtime::parse_bool_option(*normalization, "text_normalization");
+        const bool text_normalization = !normalization || runtime::parse_bool_option(*normalization, "text_normalization");
         const auto normalization_language = runtime::find_option(request.options, {"text_normalization_language"})
                                                 .value_or("auto");
         const auto full_text = normalize_text(request.text_input->text, text_normalization, normalization_language);
