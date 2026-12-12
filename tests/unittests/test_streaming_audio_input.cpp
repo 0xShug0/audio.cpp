@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,51 @@ private:
     bool started_ = false;
     bool finalized_ = false;
 };
+
+class PullSession : public RecordingSession {
+public:
+    PullSession() : RecordingSession(0) {}
+
+    engine::runtime::StreamingPolicy streaming_policy() const override {
+        engine::runtime::StreamingPolicy policy;
+        policy.input = engine::runtime::StreamingInputKind::None;
+        policy.output = engine::runtime::StreamingOutputKind::PullEvents;
+        return policy;
+    }
+    void start_stream(const engine::runtime::TaskRequest &) override { pulls = 0; }
+    void reset() override { ++resets; }
+    std::optional<engine::runtime::StreamEvent> next_stream_event() override {
+        if (++pulls > 2) {
+            return std::nullopt;
+        }
+        engine::runtime::StreamEvent event;
+        event.audio_output = engine::runtime::AudioBuffer{16000, 1, {0.25f}};
+        return event;
+    }
+
+    int pulls = 0;
+    int resets = 0;
+};
+
+void test_failed_sink_cancels_pull_session() {
+    PullSession session;
+    bool disconnected = false;
+    try {
+        minitts::app::run_streaming_task(session, {}, [](const auto &) {
+            throw std::runtime_error("client disconnected");
+        });
+    } catch (const std::runtime_error & error) {
+        disconnected = std::string(error.what()) == "client disconnected";
+    }
+    require(disconnected, "driver must propagate the sink error");
+    require(session.pulls == 1 && !session.finalized(), "a failed sink must stop the pull loop");
+    require(session.resets == 1, "cancel before returning the session to its caller");
+
+    int events = 0;
+    minitts::app::run_streaming_task(session, {}, [&](const auto &) { ++events; });
+    require(events == 2 && session.finalized(), "session must be reusable after disconnect");
+    require(session.resets == 1, "successful pulls must not cancel the session");
+}
 
 std::string s16le_bytes(const std::vector<int16_t> & values) {
     std::string bytes;
@@ -287,6 +333,7 @@ void test_format_parsing_and_validation() {
 
 int main() {
     try {
+        test_failed_sink_cancels_pull_session();
         test_stdin_source_matches_buffer_source();
         test_chunk_sizing_and_drain();
         test_sample_format_decoding();
