@@ -256,6 +256,7 @@ private:
     std::thread idle_unload_thread_;
     ServerFrontendRegistry frontends_;
     minitts::app::RecipeRegistry recipes_;
+    friend class ServerRuntimeTestAccess;
 };
 
 }  // namespace minitts::server
