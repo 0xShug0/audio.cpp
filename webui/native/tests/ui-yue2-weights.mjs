@@ -20,7 +20,8 @@ function yue2Packages(installedIds, packageState = 'ok') {
     ['yue2_main_q4_0', { 'yue2.model_gguf': 'yue2-3b-q4_0.gguf' }],
     ['yue2_main_bf16', { 'yue2.model_gguf': 'yue2-3b-bf16.gguf' }],
     ['yue2_vae_f16', { 'yue2.vae_gguf': 'yue2-vae-f16.gguf' }],
-    ['yue2_vae_f32', { 'yue2.vae_gguf': 'yue2-vae-f32.gguf' }]
+    ['yue2_vae_f32', { 'yue2.vae_gguf': 'yue2-vae-f32.gguf' }],
+    ['yue2_rs_ftw_4_6b_q8_0', {}]
   ];
   return defs.map(([id, session_options]) => ({
     id,
@@ -28,12 +29,16 @@ function yue2Packages(installedIds, packageState = 'ok') {
     size_bytes: packageState === 'pending' ? null : 100,
     state: installed.has(id) ? 'ok' : packageState,
     // Match real server inventory: load_target is populated even for uninstalled packages.
-    load_target: { family: 'yue2', model_path: 'models/Yue2-3B-GGUF', load_options: {}, session_options }
+    load_target: { family: 'yue2',
+      model_path: id.startsWith('yue2_rs_ftw_')
+        ? 'models/Yue2-3B-GGUF/rs-ftw-4.6b/yue2-rs-ftw-4.6b-q8_0.gguf' : 'models/Yue2-3B-GGUF',
+      load_options: {}, session_options }
   }));
 }
 
 async function createManagedPage(installedIds, initialModels = [], options = {}) {
   const {
+    entryId = 'yue2',
     inventoryState = 'complete',
     packageSizesDelayMs = 0,
     packageState = inventoryState === 'running' ? 'pending' : 'ok',
@@ -83,8 +88,8 @@ async function createManagedPage(installedIds, initialModels = [], options = {})
 
   await page.goto(baseUrl);
   await page.getByRole('button', { name: /^Music \/ video generation/ }).click();
-  await page.locator('#model').selectOption('yue2');
-  await page.locator('#param-main_gguf').waitFor({ state: 'visible' });
+  await page.locator('#model').selectOption(entryId);
+  await page.locator(entryId === 'yue2' ? '#param-main_gguf' : '#param-lyrics_guidance_scale').waitFor({ state: 'visible' });
   return { context, page, loads, errors };
 }
 
@@ -268,6 +273,34 @@ try {
       console.log(`PASS custom ${rsFtw ? 'RS-FTW' : 'original'} YuE2 configured model, management=${uiManagement}`);
       await context.close();
     }
+  }
+
+  // Refresh restores the package identity before its path is initialized.
+  for (const entryId of ['yue2', 'yue2-rs-ftw']) {
+    const rsFtw = entryId === 'yue2-rs-ftw';
+    const installedIds = rsFtw ? ['yue2_rs_ftw_4_6b_q8_0'] : ['yue2_main_q4_0', 'yue2_vae_f32'];
+    const { context, page, loads, errors } = await createManagedPage(installedIds, [], { entryId });
+    await page.reload();
+    const control = rsFtw ? '#param-lyrics_guidance_scale' : '#param-main_gguf';
+    await page.locator(control).waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#model').inputValue(), entryId);
+    if (rsFtw) {
+      assert.equal(await page.locator('#param-main_gguf').count(), 0);
+      assert.equal(await page.locator('#param-vae_gguf').count(), 0);
+      const loaded = page.waitForResponse(response => response.url().endsWith('/v1/models/load'));
+      await page.locator('.studio-package-buttons button').first().click();
+      await loaded;
+      assert.match(loads.at(-1).path, /yue2-rs-ftw-4\.6b-q8_0\.gguf$/);
+      assert.equal(loads.at(-1).session_options['yue2.model_gguf'], undefined);
+      assert.equal(loads.at(-1).session_options['yue2.vae_gguf'], undefined);
+    } else {
+      assert.equal(await page.locator('#param-main_gguf').inputValue(), 'yue2-3b-q4_0.gguf');
+      assert.equal(await page.locator('#param-vae_gguf').inputValue(), 'yue2-vae-f32.gguf');
+      assert.equal(await page.locator('#param-lyrics_guidance_scale').count(), 0);
+    }
+    assert.deepEqual(errors, []);
+    console.log(`PASS ${entryId} refresh preserves controls and package selection`);
+    await context.close();
   }
 
   // 6. Loading while package-sizes background check is still running (state: 'running')

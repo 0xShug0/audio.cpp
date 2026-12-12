@@ -1346,7 +1346,7 @@
     editedPackageOptions = new Set();
     settingsReloadRequired = false;
     const standaloneYue2 = selected?.family === 'yue2' &&
-      /yue2-rs-ftw-4\.6b-/i.test(modelPath);
+      (selected.download_id?.startsWith('yue2_rs_ftw_') || /yue2-rs-ftw-4\.6b-/i.test(modelPath));
     const byId = (parameterCatalog[selected?.id] || parameterCatalog[selected?.family] || []).filter((spec) =>
       !(standaloneYue2 && ['main_gguf', 'vae_gguf'].includes(spec.name)) &&
       !(!standaloneYue2 && selected?.family === 'yue2' && spec.name === 'lyrics_guidance_scale'));
