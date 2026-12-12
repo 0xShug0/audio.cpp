@@ -40,6 +40,7 @@ runtime::ModelCliInterface cli(const IndexTTS2Assets & assets) {
     out.request_options = {
         {"text", "text", "Text fallback when structured text input is absent; prompt is also accepted."},
         {"do_sample", "true|false", "Enable GPT sampling.", false, "true"},
+        {"trim_tail_noise", "true|false", "Trim high-frequency noise at segment ends before vocoding.", false, "false"},
         {"top_p", "float", "GPT nucleus sampling probability in (0, 1].", false, "0.8", std::nullopt, "1"},
         {"top_k", "n", "GPT top-k sampling limit.", false, "30", "1"},
         {"temperature", "float", "Positive GPT sampling temperature.", false, "0.8"},

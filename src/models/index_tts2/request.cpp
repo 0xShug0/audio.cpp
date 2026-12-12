@@ -153,6 +153,9 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     if (const auto value = runtime::find_option(request.options, {"do_sample"})) {
         out.generation.do_sample = runtime::parse_bool_option(*value, "do_sample");
     }
+    if (const auto value = runtime::find_option(request.options, {"trim_tail_noise"})) {
+        out.generation.trim_tail_noise = runtime::parse_bool_option(*value, "trim_tail_noise");
+    }
     if (const auto value = runtime::parse_finite_float_option(request.options, {"top_p"})) {
         out.generation.top_p = *value;
     }

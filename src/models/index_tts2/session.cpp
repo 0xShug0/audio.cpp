@@ -29,6 +29,56 @@ constexpr int64_t kEmotionCount = 8;
 constexpr int64_t kDiffusionSteps = 25;
 constexpr float kInferenceCfgRate = 0.7F;
 
+void trim_tail_noise(IndexTTS2S2MelMel & mel) {
+    constexpr int window = 40;
+    if (mel.frames < window) {
+        return;
+    }
+
+    // Upstream IndexTTS #809 compares the highest and lowest 40% of log-mel bins.
+    float energy[window] = {};
+    float contrast[window] = {};
+    const int64_t bins = mel.channels * 2 / 5;
+    for (int64_t c = 0; c < mel.channels; ++c) {
+        const float * tail = mel.values.data() + (c + 1) * mel.frames - window;
+        for (int i = 0; i < window; ++i) {
+            energy[i] += tail[i];
+            if (c < bins) {
+                contrast[i] -= tail[i];
+            } else if (c >= mel.channels - bins) {
+                contrast[i] += tail[i];
+            }
+        }
+    }
+
+    // Compare sums against bin counts for a mean difference of one log unit.
+    int end = window;
+    while (end > 0 && contrast[end - 1] <= bins) {
+        --end;
+    }
+    int start = end;
+    while (start > 0 && contrast[start - 1] > bins) {
+        --start;
+    }
+    if (window - end > 3 || end - start < 3 || start < 3) {
+        return;
+    }
+    // Require a rise after a quiet gap to preserve continuous final fricatives.
+    const double gap = std::accumulate(energy + start - 3, energy + start, 0.0) / 3;
+    const double burst = std::accumulate(energy + start, energy + end, 0.0) / (end - start);
+    if (burst - gap < mel.channels) {
+        return;
+    }
+
+    // BigVGAN expects contiguous channel-major rows.
+    const int64_t frames = mel.frames - std::min(window - start, 26);
+    for (int64_t c = 1; c < mel.channels; ++c) {
+        std::memmove(mel.values.data() + c * frames, mel.values.data() + c * mel.frames, frames * sizeof(float));
+    }
+    mel.values.resize(mel.channels * frames);
+    mel.frames = frames;
+}
+
 std::shared_ptr<const IndexTTS2Assets> require_assets(std::shared_ptr<const IndexTTS2Assets> assets) {
     if (assets == nullptr) {
         throw std::runtime_error("IndexTTS2 session requires assets");
@@ -734,6 +784,9 @@ runtime::AudioBuffer IndexTTS2Session::synthesize_segment(
     }
 
     const auto vocoder_start = Clock::now();
+    if (options.trim_tail_noise) {
+        trim_tail_noise(mel);
+    }
     auto audio = vocoder_->synthesize(mel.values, mel.frames);
     debug::timing_log_scalar("index_tts2.vocoder_ms", engine::debug::elapsed_ms(vocoder_start));
     if (mem_saver_) {
@@ -824,6 +877,15 @@ runtime::TaskResult IndexTTS2Session::synthesize(const runtime::TaskRequest & re
             runtime::StreamEvent event;
             event.audio_output = std::move(chunk);
             stream_event_sink()(event);
+        }
+    }
+
+    // Fade only the final 20 ms of offline mono audio to avoid an abrupt cutoff.
+    if (!streaming) {
+        const size_t n = std::min<size_t>(merged.samples.size(), merged.sample_rate / 50);
+        for (size_t i = 0; i < n; ++i) {
+            const double phase = 3.141592653589793 * i / std::max<size_t>(1, n - 1);
+            merged.samples[merged.samples.size() - 1 - i] *= static_cast<float>(0.5 * (1.0 - std::cos(phase)));
         }
     }
 
