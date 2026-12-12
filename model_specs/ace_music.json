@@ -140,6 +140,16 @@
       "default": true
     },
     {
+      "id": "ace_music_v1_flash_q4_0",
+      "display_name": "ACE Music V1 Flash Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "target_directory": "ACE-Music-V1-Flash-GGUF",
+      "files": [
+        "ace-music-v1-flash-q4_0.gguf"
+      ]
+    },
+    {
       "id": "ace_music_v1_flash_f16",
       "display_name": "ACE Music V1 Flash F16",
       "format": "gguf",

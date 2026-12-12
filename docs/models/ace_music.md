@@ -24,8 +24,12 @@ such as `[Verse]` and `[Chorus]` may be included.
 | Task | `gen` |
 | Modes | `offline`, `streaming` |
 | Output | 48 kHz stereo |
-| Packages | Self-contained F16 and Q8_0 GGUFs |
+| Packages | Self-contained F16, Q8_0 (default) and Q4_0 GGUFs |
 | Downloads and demos | [ACE-Music-V1-Flash-GGUF](https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF) |
+
+Q4_0 reduces weight memory. Q8_0 remains the recommended package for lyric
+coverage; in the matched English sample, ASR recovered six of eight supplied
+lines from Q4_0 and all eight from Q8_0.
 
 ## Common Options (use directly)
 

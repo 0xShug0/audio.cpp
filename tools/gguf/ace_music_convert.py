@@ -105,7 +105,7 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--staging", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--type", choices=("f16", "q8_0"), default="f16")
+    parser.add_argument("--type", choices=("f16", "q8_0", "q4_0"), default="f16")
     parser.add_argument("--converter", type=Path, default=Path("build/debug/bin/audiocpp_gguf"))
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
