@@ -66,7 +66,7 @@ public:
                 throw std::runtime_error("Cohere forced alignment requires transcript text");
             timestamps = forced || runtime::parse_bool_option(
                 runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
-            if (timestamps && !session.alignment_) session.alignment_ = std::make_unique<AlignmentProcessor>(*session.assets_);
+            if (timestamps && !session.alignment_) session.alignment_ = std::make_unique<AlignmentProcessor>(*session.assets_, session.execution_context().config().threads);
             language = runtime::find_option(request.options, {"language"}).value_or(
                 forced ? request.text_input->language : "");
             const auto & supported_languages = session.contract_->capabilities.languages;
