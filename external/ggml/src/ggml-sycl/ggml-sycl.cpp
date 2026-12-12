@@ -5530,8 +5530,8 @@ static bool ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, const g
                 if(src0_type == GGML_TYPE_Q4_1 && src1_type == GGML_TYPE_Q4_1) {
                     return true;
                 }
-                if (src0_type ==  GGML_TYPE_F32 && src1_type == GGML_TYPE_I32) {
-                   return true;
+                if (src0_type == GGML_TYPE_F32 && src1_type == GGML_TYPE_I32) {
+                    return true;
                 }
                 return false;
             }
