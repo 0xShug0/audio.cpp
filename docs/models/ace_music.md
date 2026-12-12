@@ -1,0 +1,93 @@
+# ACE Music V1 Flash
+
+[ACE Music](https://acemusic.ai) V1 Flash generates songs from a description and
+optional lyrics. The native implementation combines a looped language model,
+two text encoders, a diffusion transformer and a stereo waveform decoder.
+
+## Quick Start
+
+```bash
+build/debug/bin/audiocpp_cli --task gen --family ace_music \
+  --model ace-music-v1-flash-q8_0.gguf --backend cuda --threads 8 \
+  --text "An instrumental piano trio with upright bass and brushed drums." \
+  --request-option duration_sec=30 --seed 42 --out music.wav --log
+```
+
+For vocals, supply lyrics with `--request-option 'lyrics=...'`. Section labels
+such as `[Verse]` and `[Chorus]` may be included.
+
+## Model
+
+| Field | Value |
+|---|---|
+| Family | `ace_music` |
+| Task | `gen` |
+| Modes | `offline`, `streaming` |
+| Output | 48 kHz stereo |
+| Packages | Self-contained F16, Q8_0 (default) and Q4_0 GGUFs |
+| Downloads and demos | [ACE-Music-V1-Flash-GGUF](https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF) |
+
+Q4_0 reduces weight memory. Q8_0 remains the recommended package for lyric
+coverage; in the matched English sample, ASR recovered six of eight supplied
+lines from Q4_0 and all eight from Q8_0.
+
+## Common Options (use directly)
+
+| Option | Values | Default | Meaning |
+|---|---|---|---|
+| `--text` | text | required | Description of the music. |
+| `--seed` | integer, 0–4294967295 | `42` | Sampling seed. |
+| `--mode` | `offline`, `streaming` | `offline` | Incremental audio output in streaming mode. |
+
+## Request Options (use with `--request-option`)
+
+| Option | Values | Default | Meaning |
+|---|---|---|---|
+| `lyrics` | text | empty | Lyrics; empty selects instrumental generation. |
+| `duration_sec` | float, 0.08–600 | `30` | Requested duration. Generation can end earlier. |
+| `language` | language code, `auto` | `auto` | Lyric language; automatic selection uses the plan and packaged language classifier. |
+| `num_inference_steps` | positive integer | `15` | Diffusion solver intervals. |
+| `sampler_mode` | `ab3`, `euler` | `ab3` | Diffusion integration method. |
+| `loop_depth` | `1`, `2`, `3` | `2` | Visits to the shared language-model core. |
+| `generate_score` | bool | `false` | Generate an ABC score before music tokens. |
+
+## Session Options (use with `--session-option`)
+
+| Option | Values | Default | Meaning |
+|---|---|---|---|
+| `weight_type` | framework weight storage types | `native` | Preserve package precision unless explicitly overridden. |
+| `mem_saver` | bool | `false` | Shortcut for CPU text encoding and decoder tiles capped at 64 latent frames. |
+| `decoder_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `mem_saver`. |
+| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `decoder.impl` is `ggml` or `cudnn`. |
+
+For lower Q8 VRAM usage, add `--session-option mem_saver=true`. Equivalent
+independent controls with the standard GGML decoder are:
+
+```bash
+--session-option 'exec_plan={"text_encoder":{"backend":"cpu"},"decoder":{"impl":"ggml"}}' --session-option decoder_tile_frames=64
+```
+
+These controls are independent. `--session-option mem_saver=true` is a shortcut
+that selects CPU text encoding and caps decoder tiles at 64 frames. No cuDNN is
+required.
+
+CUDA selects the cuDNN decoder when built with
+`GGML_CUDA_CUDNN_CONV2D=ON`. Other builds use GGML. Explicit cuDNN selection
+requires a CUDA backend and a build with cuDNN support.
+
+## Streaming
+
+Streaming renders overlapping latent windows while music tokens are generated.
+Audio is emitted once enough context is available; it does not start on the
+first music token. The CLI saves the completed result to `--out`. Server
+streaming consumers receive audio packets during generation.
+
+The optional upstream speculative drafter is not used.
+
+## License
+
+The weights use the [ACE Music V1 Flash Community License
+Agreement](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE),
+including attribution and commercial/service conditions. It is separate from
+the Apache-2.0 source-code license. Products using the model must follow its
+[ACE Music](https://acemusic.ai) attribution requirements.

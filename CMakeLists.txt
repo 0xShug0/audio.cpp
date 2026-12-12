@@ -2583,6 +2583,26 @@ if (ENGINE_ENABLE_NEON)
         src/models/moonshine_asr/neon_weights.cpp)
 endif()
 
+audiocpp_add_model(ace_music
+    SOURCES
+        src/models/ace_music/assets.cpp
+        src/models/ace_music/decoder.cpp
+        src/models/ace_music/denoiser.cpp
+        src/models/ace_music/hybrid_stack.cpp
+        src/models/ace_music/language_model.cpp
+        src/models/ace_music/lyric_language.cpp
+        src/models/ace_music/render.cpp
+        src/models/ace_music/session.cpp
+        src/models/ace_music/text_encoders.cpp
+    INCLUDES
+        engine/models/ace_music/loader.h
+    LOADERS
+        engine::models::ace_music::make_ace_music_loader
+)
+if (ENGINE_ENABLE_CUDA AND GGML_CUDA_CUDNN_CONV2D)
+    target_compile_definitions(engine_model_ace_music PRIVATE GGML_CUDA_CUDNN_CONV2D=1)
+endif()
+
 audiocpp_add_model(longcat_audiodit2
     SOURCES
         src/models/longcat_audiodit2/assets.cpp

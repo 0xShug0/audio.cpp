@@ -1,0 +1,132 @@
+#include "app/cli/args.h"
+#include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/registry.h"
+
+#include <cmath>
+#include <iostream>
+#include <unordered_map>
+
+namespace rt = engine::runtime;
+namespace debug = engine::debug;
+namespace json = engine::io::json;
+
+int main(int argc, char ** argv) {
+    try {
+        const auto path = minitts::cli::find_arg(argc, argv, "--model").value();
+        const auto cases_path = minitts::cli::find_arg(argc, argv, "--cases").value();
+        const auto log = minitts::cli::find_arg(argc, argv, "--log-file").value();
+        const auto backend = minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda");
+        const auto decoder = minitts::cli::find_arg(argc, argv, "--decoder-impl");
+        const bool mem_saver = minitts::cli::has_arg(argc, argv, "--mem-saver");
+        const auto tile_frames = minitts::cli::find_arg(argc, argv, "--decoder-tile-frames");
+        const auto encoder_backend = minitts::cli::find_arg(argc, argv, "--text-encoder-backend");
+        if (!minitts::cli::has_arg(argc, argv, "--log"))
+            throw std::invalid_argument("--log required");
+        minitts::cli::require_known_args(argc, argv);
+        debug::configure_logging({true, log});
+        rt::SessionOptions options;
+        options.backend = {minitts::cli::parse_backend(backend), 0, 8};
+        if (mem_saver)
+            options.options["mem_saver"] = "true";
+        if (tile_frames)
+            options.options["decoder_tile_frames"] = *tile_frames;
+        json::Value::Object plan;
+        if (encoder_backend)
+            plan["text_encoder"] = json::Value::make_object({
+                {"backend", json::Value::make_string(*encoder_backend)}});
+        if (decoder)
+            plan["decoder"] = json::Value::make_object({{"impl", json::Value::make_string(*decoder)}});
+        if (decoder || encoder_backend)
+            options.options["exec_plan"] = json::stringify(json::Value::make_object(std::move(plan)));
+        auto registry = rt::make_default_registry();
+        rt::ModelLoadRequest load;
+        load.model_path = path;
+        load.family_hint = "ace_music";
+        auto model = registry.load(load);
+        std::unique_ptr<rt::IVoiceTaskSession> base;
+        rt::RunMode active_mode = rt::RunMode::Offline;
+        std::unordered_map<std::string, std::vector<float>> outputs;
+        const auto cases = json::parse_file(cases_path);
+        for (const auto & item : cases.as_array()) {
+            const auto id = item.require("id").as_string();
+            const auto mode = item.find("streaming") && item.require("streaming").as_bool()
+                                  ? rt::RunMode::Streaming : rt::RunMode::Offline;
+            rt::TaskRequest request;
+            request.text_input = rt::Transcript{item.require("text").as_string(), "auto"};
+            for (const auto & [key, value] : item.require("options").as_object())
+                request.options[key] = value.is_string() ? value.as_string() : json::stringify(value);
+            if (!base || mode != active_mode || (item.find("new_session") && item.require("new_session").as_bool())) {
+                base.reset();
+                base = model->create_task_session({rt::VoiceTaskKind::AudioGeneration, mode}, options);
+                base->prepare(rt::build_preparation_request(request));
+                active_mode = mode;
+            }
+            debug::log_message(debug::LogLevel::Info, "ace_music.lifecycle", "begin " + id);
+            const auto started = std::chrono::steady_clock::now();
+            rt::TaskResult result;
+            std::vector<float> streamed;
+            size_t events = 0, final_events = 0;
+            double first_ms = 0;
+            try {
+                if (mode == rt::RunMode::Offline) {
+                    result = dynamic_cast<rt::IOfflineVoiceTaskSession &>(*base).run(request);
+                } else {
+                    auto & stream = dynamic_cast<rt::IStreamingVoiceTaskSession &>(*base);
+                    stream.set_stream_event_sink([&](const rt::StreamEvent & event) {
+                        if (!event.audio_output || event.audio_output->samples.empty())
+                            throw std::runtime_error(id + ": empty audio event");
+                        if (events++ == 0)
+                            first_ms = debug::elapsed_ms(started);
+                        final_events += event.is_final;
+                        streamed.insert(streamed.end(), event.audio_output->samples.begin(), event.audio_output->samples.end());
+                    });
+                    stream.start_stream(request);
+                    result = stream.finish_stream();
+                    stream.set_stream_event_sink({});
+                }
+            } catch (const std::exception & error) {
+                if (!item.find("error_contains") || std::string(error.what()).find(item.require("error_contains").as_string()) == std::string::npos)
+                    throw;
+                debug::log_message(debug::LogLevel::Info, "ace_music.lifecycle", "expected rejection " + id);
+                continue;
+            }
+            if (item.find("error_contains"))
+                throw std::runtime_error(id + ": invalid request was accepted");
+            if (!result.audio_output || result.audio_output->sample_rate != 48000 || result.audio_output->channels != 2)
+                throw std::runtime_error(id + ": invalid output format");
+            const auto & samples = result.audio_output->samples;
+            if (samples.empty() || samples.size() % 3840)
+                throw std::runtime_error(id + ": missing or non-frame-aligned audio");
+            double energy = 0;
+            for (const auto value : samples) {
+                if (!std::isfinite(value))
+                    throw std::runtime_error(id + ": nonfinite audio");
+                energy += double(value) * value;
+            }
+            if (energy / samples.size() < 1e-10)
+                throw std::runtime_error(id + ": silent output");
+            if (item.find("frames") && samples.size() != static_cast<size_t>(item.require("frames").as_i64()) * 3840)
+                throw std::runtime_error(id + ": incorrect duration");
+            if (item.find("max_frames") && samples.size() > static_cast<size_t>(item.require("max_frames").as_i64()) * 3840)
+                throw std::runtime_error(id + ": output exceeds the requested duration");
+            const auto wall = debug::elapsed_ms(started);
+            if (mode == rt::RunMode::Streaming && (samples != streamed || final_events != 1 || events < 2 ||
+                (samples.size() > 768 * 3840 && first_ms >= .95 * wall)))
+                throw std::runtime_error(id + ": streaming lost/duplicated audio or deferred all output");
+            if (const auto * expected = item.find("expect"))
+                if (samples != outputs.at(expected->as_string()))
+                    throw std::runtime_error(id + ": waveform depends on request history or streaming mode");
+            outputs[id] = samples;
+            const auto memory = engine::core::query_backend_memory(options.backend);
+            if (memory.available)
+                debug::timing_log_scalar("ace_music.lifecycle.retained_device_mb", double(memory.used_bytes) / (1024 * 1024));
+            std::cout << id << " wall_ms=" << wall << " seconds=" << double(samples.size()) / 96000
+                      << " events=" << events << " first_audio_ms=" << first_ms << '\n';
+            debug::log_message(debug::LogLevel::Info, "ace_music.lifecycle", "pass " + id);
+        }
+        return 0;
+    } catch (const std::exception & error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
