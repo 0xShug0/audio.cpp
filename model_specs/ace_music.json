@@ -93,6 +93,13 @@
         "required": false
       },
       {
+        "name": "decoder_direct_output_conv",
+        "type": "bool",
+        "description": "Use direct convolution for the waveform decoder output layer. Requires CUDA and exec_plan.decoder.impl=ggml. Reduces decoding time with a small increase in peak VRAM.",
+        "default": false,
+        "required": false
+      },
+      {
         "name": "decoder_tile_frames",
         "type": "int",
         "description": "Waveform decoder tile length in latent frames, including its 32-frame context overlap. Smaller tiles reduce activation memory. mem_saver caps this value at 64.",
