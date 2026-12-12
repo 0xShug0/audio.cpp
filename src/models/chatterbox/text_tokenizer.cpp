@@ -258,25 +258,34 @@ std::vector<int32_t> encode_marked_text(
     const ChatterboxEnglishTokenizerModel & tokenizer,
     const std::string & marked) {
     std::vector<int32_t> ids;
-    for (size_t pos = 0; pos < marked.size();) {
+    std::string segment;
+    size_t pos = 0;
+    size_t special_end = 0;
+    for (const auto & character : text::split_codepoints(marked)) {
+        if (pos < special_end) {
+            pos += character.size();
+            continue;
+        }
         bool matched_special = false;
         for (const auto & special : tokenizer.special_tokens) {
             if (!starts_with_at(marked, pos, special)) continue;
+            if (!segment.empty()) {
+                const auto segment_ids = bpe_encode_segment(tokenizer, segment);
+                ids.insert(ids.end(), segment_ids.begin(), segment_ids.end());
+                segment.clear();
+            }
             const auto it = tokenizer.vocab.find(special);
             ids.push_back(it != tokenizer.vocab.end() ? it->second : tokenizer.unk_id);
-            pos += special.size();
+            special_end = pos + special.size();
             matched_special = true;
             break;
         }
-        if (matched_special) continue;
-        size_t end = marked.size();
-        for (const auto & special : tokenizer.special_tokens) {
-            const auto next = marked.find(special, pos);
-            if (next != std::string::npos) end = std::min(end, next);
-        }
-        const auto segment_ids = bpe_encode_segment(tokenizer, marked.substr(pos, end - pos));
+        if (!matched_special) segment += character;
+        pos += character.size();
+    }
+    if (!segment.empty()) {
+        const auto segment_ids = bpe_encode_segment(tokenizer, segment);
         ids.insert(ids.end(), segment_ids.begin(), segment_ids.end());
-        pos = end;
     }
     return ids;
 }
