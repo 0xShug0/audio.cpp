@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import {
+  buildCuesFromTranscript,
+  findActiveCueIndex,
+  formatSrtTimestamp,
+  formatVttTimestamp,
+  isVideoFile,
+  joinSubtitleText,
+  mergeCueWithNext,
+  mergeCueWithPrevious,
+  parseTimestamp,
+  serializeSrt,
+  serializeVtt,
+  splitCueAtCursor
+} from '../subtitles.ts';
+
+// 1. Word-level grouping respects maxChars and maxGapSec.
+{
+  const sr = 16000;
+  const response = {
+    sample_rate: sr,
+    words: [
+      { word: 'Hello', start_sample: 0, end_sample: 0.4 * sr },
+      { word: 'world,', start_sample: 0.5 * sr, end_sample: 0.9 * sr },
+      // 1.1s pause exceeds maxGapSec=0.7 -> new cue
+      { word: 'how', start_sample: 2.0 * sr, end_sample: 2.2 * sr },
+      { word: 'are', start_sample: 2.25 * sr, end_sample: 2.4 * sr },
+      { word: 'you', start_sample: 2.45 * sr, end_sample: 2.6 * sr },
+      // Exceeds maxChars=14 -> new cue
+      { word: 'doing', start_sample: 2.65 * sr, end_sample: 2.9 * sr },
+      { word: 'today?', start_sample: 2.95 * sr, end_sample: 3.3 * sr }
+    ]
+  };
+  const { cues, source } = buildCuesFromTranscript(response, { maxChars: 14, maxGapSec: 0.7 });
+  assert.equal(source, 'words');
+  assert.equal(cues.length, 3);
+  assert.equal(cues[0].text, 'Hello world,');
+  assert.equal(cues[0].start, 0);
+  assert.equal(cues[0].end, 0.9);
+  assert.equal(cues[1].text, 'how are you');
+  assert.equal(cues[1].start, 2.0);
+  assert.equal(cues[1].end, 2.6);
+  assert.equal(cues[2].text, 'doing today?');
+  assert.equal(cues[2].start, 2.65);
+  assert.equal(cues[2].end, 3.3);
+  console.log('PASS word-level grouping by maxChars and maxGapSec');
+}
+
+// 2. CJK spacing and punctuation joining.
+{
+  assert.equal(joinSubtitleText('你好', '世界'), '你好世界');
+  assert.equal(joinSubtitleText('Hello', ','), 'Hello,');
+  assert.equal(joinSubtitleText('Hello', 'world'), 'Hello world');
+  console.log('PASS CJK and punctuation text joining');
+}
+
+// 3. Segment-level fallback splits overlong segments proportionally.
+{
+  const sr = 16000;
+  const response = {
+    sample_rate: sr,
+    segments: [
+      {
+        text: 'This is a long subtitle segment that should split cleanly.',
+        start_sample: 0,
+        end_sample: 4 * sr
+      }
+    ]
+  };
+  const { cues, source } = buildCuesFromTranscript(response, { maxChars: 24, maxGapSec: 0.5 });
+  assert.equal(source, 'segments');
+  assert(cues.length >= 2);
+  assert(cues.every((c) => c.text.length <= 24));
+  assert.equal(cues[0].start, 0);
+  assert.equal(cues[cues.length - 1].end, 4);
+  for (let i = 1; i < cues.length; i += 1) {
+    assert(cues[i].start >= cues[i - 1].end);
+  }
+  console.log('PASS segment-level splitting with monotonic proportional timestamps');
+}
+
+// 4. Plain-text fallback distributes timing across audio_duration_ms.
+{
+  const response = {
+    text: 'First sentence. Second sentence here.',
+    timing: { audio_duration_ms: 6000 }
+  };
+  const { cues, source } = buildCuesFromTranscript(response, { maxChars: 22, maxGapSec: 0.7 });
+  assert.equal(source, 'text');
+  assert.equal(cues.length, 2);
+  assert.equal(cues[0].text, 'First sentence.');
+  assert.equal(cues[1].text, 'Second sentence here.');
+  assert.equal(cues[0].start, 0);
+  assert.equal(cues[1].end, 6);
+  console.log('PASS plain-text fallback timing distribution');
+}
+
+// 5. Split at cursor (Enter) and no-op at boundaries.
+{
+  const cues = [{ id: 'c1', start: 1, end: 5, text: 'Hello world' }];
+  const noopStart = splitCueAtCursor(cues, 0, 0);
+  assert.equal(noopStart.changed, false);
+  const noopEnd = splitCueAtCursor(cues, 0, cues[0].text.length);
+  assert.equal(noopEnd.changed, false);
+
+  const split = splitCueAtCursor(cues, 0, 5);
+  assert.equal(split.changed, true);
+  assert.equal(split.cues.length, 2);
+  assert.equal(split.cues[0].text, 'Hello');
+  assert.equal(split.cues[1].text, 'world');
+  assert.equal(split.cues[0].start, 1);
+  assert.equal(split.cues[0].end, 3);
+  assert.equal(split.cues[1].start, 3);
+  assert.equal(split.cues[1].end, 5);
+  assert.equal(split.focusIndex, 1);
+  assert.equal(split.focusCursor, 0);
+  console.log('PASS splitCueAtCursor');
+}
+
+// 6. Merge backward (Backspace at start) and merge forward (Delete at end).
+{
+  const cues = [
+    { id: 'c1', start: 0, end: 2, text: 'Hello' },
+    { id: 'c2', start: 2, end: 4, text: 'world' },
+    { id: 'c3', start: 4, end: 6, text: 'again' }
+  ];
+  assert.equal(mergeCueWithPrevious(cues, 0).changed, false);
+  const mergedPrev = mergeCueWithPrevious(cues, 1);
+  assert.equal(mergedPrev.changed, true);
+  assert.equal(mergedPrev.cues.length, 2);
+  assert.equal(mergedPrev.cues[0].text, 'Hello world');
+  assert.equal(mergedPrev.cues[0].start, 0);
+  assert.equal(mergedPrev.cues[0].end, 4);
+  assert.equal(mergedPrev.focusIndex, 0);
+  assert.equal(mergedPrev.focusCursor, 6);
+
+  assert.equal(mergeCueWithNext(mergedPrev.cues, 1).changed, false);
+  const mergedNext = mergeCueWithNext(mergedPrev.cues, 0);
+  assert.equal(mergedNext.changed, true);
+  assert.equal(mergedNext.cues.length, 1);
+  assert.equal(mergedNext.cues[0].text, 'Hello world again');
+  assert.equal(mergedNext.cues[0].end, 6);
+  assert.equal(mergedNext.focusIndex, 0);
+  assert.equal(mergedNext.focusCursor, 11);
+  console.log('PASS mergeCueWithPrevious and mergeCueWithNext');
+}
+
+// 7. Active cue lookup, timestamp formatting/parsing, video detection, and SRT/VTT serialization.
+{
+  const cues = [
+    { id: 'c1', start: 0.5, end: 2.25, text: 'Line one' },
+    { id: 'c2', start: 3.0, end: 4.5, text: 'Arrow --> safe' },
+    { id: 'c3', start: 5.0, end: 6.0, text: '   ' }
+  ];
+  assert.equal(findActiveCueIndex(cues, 0.2), -1);
+  assert.equal(findActiveCueIndex(cues, 0.5), 0);
+  assert.equal(findActiveCueIndex(cues, 2.25), -1);
+  assert.equal(findActiveCueIndex(cues, 3.5), 1);
+
+  assert.equal(formatSrtTimestamp(3661.25), '01:01:01,250');
+  assert.equal(formatVttTimestamp(3661.25), '01:01:01.250');
+  assert.equal(parseTimestamp('01:01:01,250'), 3661.25);
+  assert.equal(parseTimestamp('01:01.500'), 61.5);
+  assert.equal(parseTimestamp('12.345'), 12.345);
+  assert.equal(parseTimestamp('not-a-time'), null);
+  assert.equal(parseTimestamp('-1'), null);
+
+  assert.equal(isVideoFile({ type: 'video/mp4', name: 'clip.mp4' }), true);
+  assert.equal(isVideoFile({ type: '', name: 'clip.webm' }), true);
+  assert.equal(isVideoFile({ type: 'audio/wav', name: 'clip.wav' }), false);
+
+  const srt = serializeSrt(cues);
+  assert.equal(
+    srt,
+    '1\n00:00:00,500 --> 00:00:02,250\nLine one\n\n2\n00:00:03,000 --> 00:00:04,500\nArrow —> safe\n'
+  );
+  const vtt = serializeVtt(cues);
+  assert.equal(
+    vtt,
+    'WEBVTT\n\n00:00:00.500 --> 00:00:02.250\nLine one\n\n00:00:03.000 --> 00:00:04.500\nArrow —> safe\n'
+  );
+  console.log('PASS active cue lookup, timestamp formatting/parsing, video detection, and SRT/VTT export');
+}

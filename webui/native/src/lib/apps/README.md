@@ -96,3 +96,14 @@ It owns its state without changing the voice library database or Studio state.
 See [its workflow documentation](voice-chat/README.md) and
 [the example config](../../../../../examples/server/voice-chat-avatar.json)
 for configuration and validation.
+
+## Audio to subtitles
+
+The `subtitles` app transcribes uploaded audio or video through
+`POST /v1/audio/transcriptions/details` using any installed offline ASR model
+prepared via `ModelRuntime`. It builds editable cues from word timestamps,
+segment timestamps, or plain transcript text with adjustable maximum subtitle
+length and pause spacing time, supports in-place editing (clicking to preview on
+the video/audio player, playing individual cues, `Enter` to split at the cursor,
+`Backspace`/`Delete` at boundaries to merge backward/forward), and exports SRT
+or WebVTT.

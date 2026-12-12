@@ -1507,7 +1507,7 @@ HttpResponse ParallelServerState::handle_transcription_multipart(
                 throw std::runtime_error("busy_timeout_ms must be >= 0 (0 means no client-side bound)");
             }
         } else if (detail && part.name == "options") {
-            // Model request options as a JSON object, as on /v1/batches/transcriptions (detail streams only).
+            // Model request options as a JSON object, as on /v1/batches/transcriptions.
             detail_options = part.data;
         } else if (detail && part.name == "chunking_strategy") {
             // Read on details streams only; a non-streaming /details request ignores it, as it always has.
@@ -1551,9 +1551,8 @@ HttpResponse ParallelServerState::handle_transcription_multipart(
     if (!prompt.empty()) {
         fields.emplace("text", engine::io::json::Value::make_string(prompt));
     }
-    if (stream && detail && detail_options.has_value()) {
-        // Part of the request like a JSON body's options, so the configured defaults resolve a random seed (-1).
-        // A non-streaming /details request ignores the field, as it always has.
+    if (detail && detail_options.has_value()) {
+        // Part of the request like a JSON body's options, so configured defaults and random seed (-1) resolution apply.
         fields.emplace("options", detail_options_object(*detail_options));
     }
     const auto body = engine::io::json::Value::make_object(std::move(fields));

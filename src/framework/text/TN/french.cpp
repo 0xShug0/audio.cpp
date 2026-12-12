@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/languages.h"
 
 #include <algorithm>
@@ -75,7 +76,7 @@ protected:
     void add_rules(std::vector<Rule> & rules) const override {
         const auto classes = *numeric_classes();
         if (std::find(classes.begin(), classes.end(), NumericClass::Ordinal) != classes.end())
-            rules.push_back(lexicon_rule("ordinal.irregular", 30,
+            rules.push_back(internal::lexicon_rule("ordinal.irregular", 30,
                 {{"1er", "premier"}, {"1re", "première"}, {"2d", "second"}, {"2de", "seconde"}}));
     }
 

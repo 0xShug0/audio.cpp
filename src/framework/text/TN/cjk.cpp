@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/languages.h"
 #include "engine/framework/io/text.h"
 
@@ -104,7 +105,7 @@ protected:
         if (options_.punctuation == PunctuationStyle::Speech) {
             const std::pair<const char *, const char *> punctuation[] = {{"！","!"},{"？","?"},{"，","、"},{"．","。"},
                 {"｡","。"},{"､","、"},{"｢","「"},{"｣","」"},{"……","…"},{"...","…"},{"..","…"}};
-            for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) rules.push_back(literal_rule(
+            for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) rules.push_back(internal::literal_rule(
                 "punctuation." + std::to_string(i), 10, punctuation[i].first, punctuation[i].second, WordBoundary::None));
         }
     }
@@ -173,7 +174,6 @@ protected:
         NumericSyntax syntax;
         syntax.compounds = options_.compounds;
         syntax.quantity_boundary = QuantityBoundary::AsciiWord;
-        syntax.telephone_pattern = "[0-9]{3}-[0-9]{4}-[0-9]{4}|" + syntax.telephone_pattern;
         for (const auto & alias : {std::pair<const char *, const char *>{"℃", "°C"}, {"℉", "°F"}})
             if (!options_.units.count(alias.first) && options_.units.count(alias.second)) syntax.units.emplace_back(alias.first, alias.second);
         return syntax;
@@ -209,7 +209,7 @@ protected:
             }, RulePhase::Recognize, RuleBasis::ContextHeuristic});
         if (options_.punctuation == PunctuationStyle::Speech) {
             const std::pair<const char *, const char *> punctuation[] = {{"。","."},{"，",","},{"·","-"},{"—","-"},{"！","!"},{"？","?"},{"：",","},{"；",","},{"、",","}};
-            for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) rules.push_back(literal_rule(
+            for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) rules.push_back(internal::literal_rule(
                 "punctuation." + std::to_string(i), 10, punctuation[i].first, punctuation[i].second, WordBoundary::None));
         }
     }

@@ -22,7 +22,7 @@
         "name": "text_normalization",
         "type": "bool",
         "description": "Use the shared TN frontend for synthesis text and reference transcripts before upstream cleanup.",
-        "default": false,
+        "default": true,
         "required": false
       },
       {

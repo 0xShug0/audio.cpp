@@ -60,7 +60,7 @@ ggml_tensor * conv1d_pertap_channel_fast(
 
 enum class Conv2dLayout { ChannelsFirst, ChannelsLast };
 
-enum class Conv2dImpl { Default, ChannelFast };
+enum class Conv2dImpl { Default, ChannelFast, Direct };
 
 struct Conv2dConfig {
     int64_t in_channels = 0;

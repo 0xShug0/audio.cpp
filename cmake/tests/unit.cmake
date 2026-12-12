@@ -560,6 +560,21 @@ target_link_libraries(server_detail_stream_test PRIVATE Threads::Threads)
 if (WIN32)
     target_link_libraries(server_detail_stream_test PRIVATE ws2_32)
 endif()
+get_target_property(server_multipart_detail_sources audiocpp_server SOURCES)
+list(FILTER server_multipart_detail_sources EXCLUDE REGEX "app/server/(main|model_installer)\\.cpp$")
+list(FILTER server_multipart_detail_sources EXCLUDE REGEX "audiocpp_server_frontends")
+add_executable(server_multipart_detail_options_test
+    tests/unittests/test_server_multipart_detail_options.cpp ${server_multipart_detail_sources})
+target_include_directories(server_multipart_detail_options_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_multipart_detail_options_test PRIVATE engine_runtime ggml Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_multipart_detail_options_test PRIVATE ws2_32)
+endif()
+add_test(NAME server_multipart_detail_options_test COMMAND server_multipart_detail_options_test)
+set_tests_properties(server_multipart_detail_options_test PROPERTIES TIMEOUT 60)
 set(AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/generated/server_omp_threads_test")
 file(MAKE_DIRECTORY "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}")

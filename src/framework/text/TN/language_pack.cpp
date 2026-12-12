@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/language_pack.h"
 #include "engine/framework/io/text.h"
 
@@ -71,9 +72,9 @@ Language LanguagePack::build(std::unique_ptr<LanguagePack> pack) {
     }
     auto rules = syntax_rules(std::move(syntax), classes, pack->electronic_reading());
     auto abbreviations = pack->abbreviations();
-    if (!abbreviations.entries.empty()) rules.push_back(lexicon_rule("abbreviations", 100,
+    if (!abbreviations.entries.empty()) rules.push_back(internal::lexicon_rule("abbreviations", 100,
         std::move(abbreviations.entries), WordBoundary::Both, abbreviations.letter_case));
-    if (!abbreviations.exact_entries.empty()) rules.push_back(lexicon_rule("abbreviations.exact", 100,
+    if (!abbreviations.exact_entries.empty()) rules.push_back(internal::lexicon_rule("abbreviations.exact", 100,
         std::move(abbreviations.exact_entries), WordBoundary::Both, CaseMatch::Exact));
     if (pack->dates_ && std::find(classes->begin(), classes->end(), NumericClass::Date) != classes->end()) {
         auto recognition = pack->dates_->recognition;

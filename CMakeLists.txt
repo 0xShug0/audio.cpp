@@ -604,6 +604,7 @@ add_library(engine_core OBJECT
     src/framework/text/japanese_kanji_reader.cpp
     src/framework/text/mandarin_pinyin_reader.cpp
     src/framework/text/chunking.cpp
+    src/framework/text/codepoints.cpp
     src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
     src/framework/text/moss_tts_normalization.cpp
@@ -2040,6 +2041,28 @@ audiocpp_add_model(vibevoice
         engine::models::vibevoice::make_vibevoice_loader
 )
 
+add_library(engine_vibevoice_acoustic_tokenizer OBJECT EXCLUDE_FROM_ALL
+    src/models/vibevoice_asr/speech_tokenizer.cpp)
+audiocpp_configure_runtime_object(engine_vibevoice_acoustic_tokenizer)
+
+audiocpp_add_model(haru
+    SOURCES
+        src/community_models/haru/assets.cpp
+        src/community_models/haru/audio_projection.cpp
+        src/community_models/haru/backbone.cpp
+        src/community_models/haru/codec.cpp
+        src/community_models/haru/conversation.cpp
+        src/community_models/haru/iq_backbone.cpp
+        src/community_models/haru/meanflow.cpp
+        src/community_models/haru/session.cpp
+    INCLUDES
+        engine/community_models/haru/session.h
+    LOADERS
+        engine::community_models::haru::make_haru_loader
+    OBJECT_LIBRARIES
+        engine_vibevoice_acoustic_tokenizer
+)
+
 audiocpp_add_model(vibevoice_asr
     SOURCES
         src/models/vibevoice_asr/assets.cpp
@@ -2049,7 +2072,6 @@ audiocpp_add_model(vibevoice_asr
         src/models/vibevoice_asr/postprocess.cpp
         src/models/vibevoice_asr/session.cpp
         src/models/vibevoice_asr/speech_encoder.cpp
-        src/models/vibevoice_asr/speech_tokenizer.cpp
         src/models/vibevoice_asr/text_decoder.cpp
         src/models/vibevoice_asr/tokenizer_text.cpp
     INCLUDES
@@ -2057,6 +2079,8 @@ audiocpp_add_model(vibevoice_asr
     LOADERS
         engine::models::vibevoice_asr::make_vibevoice_asr_loader
         engine::models::vibevoice_asr::make_vibevoice_asr_streaming_loader
+    OBJECT_LIBRARIES
+        engine_vibevoice_acoustic_tokenizer
 )
 
 audiocpp_add_model(voxtral_realtime
@@ -2581,6 +2605,30 @@ if (ENGINE_ENABLE_NEON)
     target_sources(engine_model_moonshine_asr PRIVATE
         src/models/moonshine_asr/neon_decoder.cpp
         src/models/moonshine_asr/neon_weights.cpp)
+endif()
+
+audiocpp_add_model(ace_music
+    SOURCES
+        src/models/ace_music/assets.cpp
+        src/models/ace_music/decoder.cpp
+        src/models/ace_music/denoiser.cpp
+        src/models/ace_music/hybrid_stack.cpp
+        src/models/ace_music/language_model.cpp
+        src/models/ace_music/lyric_language.cpp
+        src/models/ace_music/render.cpp
+        src/models/ace_music/session.cpp
+        src/models/ace_music/text_encoders.cpp
+    INCLUDES
+        engine/models/ace_music/loader.h
+    LOADERS
+        engine::models::ace_music::make_ace_music_loader
+)
+if (TARGET engine_model_ace_music AND ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL)
+    target_sources(engine_model_ace_music PRIVATE src/models/ace_music/ane/decoder.cpp)
+    target_compile_definitions(engine_model_ace_music PRIVATE ENGINE_ACE_MUSIC_ANE=1)
+endif()
+if (ENGINE_ENABLE_CUDA AND GGML_CUDA_CUDNN_CONV2D)
+    target_compile_definitions(engine_model_ace_music PRIVATE GGML_CUDA_CUDNN_CONV2D=1)
 endif()
 
 audiocpp_add_model(longcat_audiodit2

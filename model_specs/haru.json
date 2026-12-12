@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "family": "haru",
+  "display_name": "Haru",
+  "description": "Full-duplex speech conversation with a character prompt and optional reference voice. Each 3,200-sample frame at 24 kHz carries audio and incremental text.",
+  "category": "tts",
+  "status": "experimental",
+  "tasks": ["s2s"],
+  "modes": ["offline", "streaming"],
+  "languages": ["en", "es", "pt", "de", "fr", "zh", "ja", "ru", "ko"],
+  "runtime": {"tags": ["gguf", "stream"]},
+  "capabilities": {"s2s": ["speaker_reference"]},
+  "options": {
+    "request": [
+      {"name": "system_prompt", "type": "string", "required": false, "description": "Character description used as a ChatML system turn."},
+      {"name": "speak_first", "type": "bool", "required": false, "description": "Suppress silent tokens on the first frame.", "default": false},
+      {"name": "temperature", "type": "float", "required": false, "description": "Text sampling temperature. Zero selects greedy decoding.", "min": 0, "default": 0.7},
+      {"name": "top_k", "type": "int", "required": false, "description": "Limit text sampling to this many tokens. Zero uses all tokens.", "min": 0, "default": 25},
+      {"name": "top_p", "type": "float", "required": false, "description": "Text sampling nucleus probability in (0, 1].", "min": 0, "max": 1, "default": 1},
+      {"name": "guidance_scale", "type": "float", "required": false, "description": "MeanFlow audio guidance scale.", "min": 1, "max": 2, "default": 1.5},
+      {"name": "eop_bias", "type": "float", "required": false, "description": "Add to the start-of-speech logit.", "default": 0},
+      {"name": "max_frames", "type": "int", "required": false, "description": "Maximum output frames, including the first frame from the prompt.", "min": 1, "default": 27000},
+      {"name": "seed", "type": "int", "required": false, "description": "Seed for token and audio sampling. Omit to choose a fresh seed.", "min": 0, "max": 4294967295}
+    ],
+    "session": [
+      {"name": "weight_type", "type": "enum", "required": false, "default": "native", "description": "Backbone weight storage. Native preserves the GGUF weight types. Haru-4B can also use f32 or f16. Haru-122B IQ requires native.", "values": ["native", "f32", "f16"]}
+    ],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "Jmica/Haru-GGUF-audiocpp",
+      "revision": "579922bb7e8135b6343edf9c66fc33747d59e7da",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "haru_4b_q8_0",
+      "display_name": "Haru-4B Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": true,
+      "target_directory": "Haru-4B-GGUF",
+      "files": ["Haru-4B-Q8_0.gguf"]
+    },
+    {
+      "id": "haru_122b_iq2_s",
+      "display_name": "Haru-122B Preview IQ2_S/IQ4_XS",
+      "format": "gguf",
+      "precision": "iq2_s",
+      "target_directory": "Haru-122B-A10B-Preview-GGUF",
+      "files": ["Haru-122B-A10B-Preview-IQ2_S-IQ4_XS.gguf"]
+    }
+  ],
+  "dependencies": [],
+  "ui": {"recommended_package": "haru_4b_q8_0", "tags": ["TTS", "Stream", "GGUF"], "docs": ["docs/community_models/haru.md"]},
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {"model": ".", "weights": "$gguf"},
+      "files": {
+        "config": "model:config.json",
+        "layout": "model:haru-package.json",
+        "tokenizer": "model:tokenizer.json",
+        "tokenizer_config": "model:tokenizer_config.json",
+        "haru_license": "model:LICENSE",
+        "codec_license": "model:LICENSE-MIT"
+      },
+      "optional_files": {"notices": "model:THIRD_PARTY_NOTICES.md"},
+      "tensors": {"weights": "weights:"},
+      "optional_tensors": {
+        "iq_backbone": {"source": "weights:", "prefix": "backbone"}
+      }
+    }
+  ]
+}

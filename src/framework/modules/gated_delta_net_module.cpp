@@ -103,8 +103,15 @@ GatedDeltaNetOutput GatedDeltaNetModule::build(core::ModuleBuildContext & ctx,
         x = round(x);
         const auto repeats = config_.value_heads / config_.key_heads;
         if (repeats != 1) {
-            auto * shaped = ggml_reshape_4d(g, ggml_cont(g, x.tensor), config_.key_head_dim, 1, config_.key_heads, rows);
-            auto * repeated = ggml_repeat_4d(g, shaped, config_.key_head_dim, repeats, config_.key_heads, rows);
+            auto * contiguous = ggml_cont(g, x.tensor);
+            ggml_tensor * repeated;
+            if (config_.value_head_order == GatedDeltaNetValueHeadOrder::Tiled) {
+                auto * shaped = ggml_reshape_4d(g, contiguous, config_.key_head_dim, config_.key_heads, 1, rows);
+                repeated = ggml_repeat_4d(g, shaped, config_.key_head_dim, config_.key_heads, repeats, rows);
+            } else {
+                auto * shaped = ggml_reshape_4d(g, contiguous, config_.key_head_dim, 1, config_.key_heads, rows);
+                repeated = ggml_repeat_4d(g, shaped, config_.key_head_dim, repeats, config_.key_heads, rows);
+            }
             x = core::wrap_tensor(ggml_reshape_4d(g, repeated, config_.key_head_dim, config_.value_heads, steps, batch),
                 core::TensorShape::from_dims({batch, steps, config_.value_heads, config_.key_head_dim}));
         }

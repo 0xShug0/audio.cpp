@@ -794,7 +794,7 @@ core::TensorValue Conv2dModule::build(
     const auto input_contiguous = ensure_f32(ctx, tensor_layout::ensure_contiguous_layout_if_needed(ctx, input));
     const auto weight_contiguous = regular_conv_weight(ctx, weights.weight, "Conv2dModule");
     auto output = core::wrap_tensor(
-        ggml_conv_2d(
+        (config_.impl == Conv2dImpl::Direct ? ggml_conv_2d_direct : ggml_conv_2d)(
             ctx.ggml,
             weight_contiguous.tensor,
             input_contiguous.tensor,

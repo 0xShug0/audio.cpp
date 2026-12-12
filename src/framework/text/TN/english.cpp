@@ -1,3 +1,4 @@
+#include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/languages.h"
 #include "engine/framework/io/text.h"
 
@@ -369,7 +370,7 @@ protected:
                  {"!=", "does not equal"}, {"≤", "is less than or equal to"}, {"≥", "is greater than or equal to"},
                  {"≠", "does not equal"}, {"≠", "does not equal"},
                  {"=", "equals"}, {"<", "is less than"}, {">", "is greater than"}}, syntax));
-            auto heart = regex_rule("emoticon.heart", 100, "<3", [comparison = rules.back().bind(UnicodeForm::Preserve)](const std::cmatch & match, const Context & context) -> std::optional<Value> {
+            auto heart = internal::regex_rule("emoticon.heart", 100, "<3", [comparison = rules.back().bind(UnicodeForm::Preserve)](const std::cmatch & match, const Context & context) -> std::optional<Value> {
                 if (comparison(context)) return std::nullopt;
                 const auto end = context.offset + static_cast<size_t>(match.length());
                 if (!word_boundary_before(context.text, context.offset) || !word_boundary_after(context.text, end)) return std::nullopt;
@@ -405,7 +406,7 @@ protected:
                 return Match{end + 1 - context.offset, Expansion{std::move(reading)}};
             }, RulePhase::Recognize, RuleBasis::ContextHeuristic});
         if (options.contractions == ContractionReading::Expand) {
-            auto contraction = regex_rule("contraction.is", 100,
+            auto contraction = internal::regex_rule("contraction.is", 100,
                 R"((what|where|who|which|how|t?here|it|s?he|that|this)'s)",
                 [](const std::cmatch & m, const Context & context) -> std::optional<Value> {
                     if (!word_boundary_before(context.text, context.offset) ||
@@ -420,7 +421,7 @@ protected:
         if (options.symbols == SymbolReading::Verbalize) {
             const std::pair<const char *, const char *> symbols[] = {{"_"," underscore "},{"+"," plus "},{"="," equal sign "},
                 {"*"," asterisk "},{"&"," and "},{"#"," hash "},{"%"," percent "},{"|"," vertical bar "},{"~"," tilde "}};
-            for (const auto & entry : symbols) rules.push_back(literal_rule(std::string("symbol.") + entry.first, -10, entry.first, entry.second, WordBoundary::None));
+            for (const auto & entry : symbols) rules.push_back(internal::literal_rule(std::string("symbol.") + entry.first, -10, entry.first, entry.second, WordBoundary::None));
         }
         if (options.punctuation == PunctuationStyle::Speech) {
             const std::pair<const char *, const char *> punctuation[] = {
@@ -429,7 +430,7 @@ protected:
                 {"（","'"},{"）","'"},{"(","'"},{")","'"},{"《","'"},{"》","'"},{"【","'"},{"】","'"},{"[","'"},{"]","'"},
                 {"—","-"},{"～","-"},{"~","-"},{"「","'"},{"」","'"},{":",","}};
             for (size_t i = 0; i < sizeof(punctuation) / sizeof(punctuation[0]); ++i) {
-                rules.push_back(literal_rule("punctuation." + std::to_string(i), 10, punctuation[i].first, punctuation[i].second, WordBoundary::None));
+                rules.push_back(internal::literal_rule("punctuation." + std::to_string(i), 10, punctuation[i].first, punctuation[i].second, WordBoundary::None));
             }
         }
     }

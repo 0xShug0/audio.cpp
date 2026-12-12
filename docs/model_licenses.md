@@ -23,6 +23,7 @@ Licenses change. If a row is wrong or out of date, please open a PR.
 
 | Family | Original weights | License | Commercial use | Notes | Checked |
 |---|---|---|---|---|---|
+| `ace_music` | [ACE-Music/ACE-Music-V1-Flash](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash) | [ACE Music v1 Flash Community License Agreement](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE) | Conditional | Visible ACE Music attribution required. Revenue and music-generation-service conditions apply. Packaged py3langid classifier is BSD-3-Clause. | 2026-12-11 |
 | `ace_step` | [ACE-Step/Ace-Step1.5](https://huggingface.co/ACE-Step/Ace-Step1.5) | MIT | Yes | | 2026-09-21 |
 | `apollo` | [JusperLee/Apollo](https://huggingface.co/JusperLee/Apollo) | CC-BY-SA-4.0 | Yes | | 2026-09-21 |
 | `ast_audioset` | [MIT/ast-finetuned-audioset-10-10-0.4593](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593) | BSD-3-Clause | Yes | | 2026-09-26 |
@@ -73,6 +74,7 @@ Licenses change. If a row is wrong or out of date, please open a PR.
 | `granite5asr` | [ibm-granite/granite-speech-5.0-470m-turboctc](https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc) | Apache-2.0 | Yes | | 2026-09-21 |
 | `granite_speech5` | [ibm-granite/granite-speech-5.0-2b](https://huggingface.co/ibm-granite/granite-speech-5.0-2b) | Apache-2.0 | Yes | Staged GGUF packages convert this checkpoint (revision `ec49ca6b`); release upload pending runtime validation. | 2026-11-18 |
 | `haas_asr` | [third-intelligence/Haas-ja-v1.0](https://huggingface.co/third-intelligence/Haas-ja-v1.0/tree/660728d39019e5e065046154beca44ac9a66a540) | Apache-2.0 | Yes | Japanese ASR variant with a Kimi Delta Attention predictor. Upstream states that both code and model weights are Apache-2.0. | 2026-11-03 |
+| `haru` | [higurashi-ai/Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B)<br>[higurashi-ai/Haru-122B-A10B-Preview-GGUF](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) | Apache-2.0; MIT for Microsoft VibeVoice codec weights | Yes | Packages include license texts and available attribution notices. | 2026-12-04 |
 | `heartmula` | [HeartMuLa/HeartMuLa-oss-3B](https://huggingface.co/HeartMuLa/HeartMuLa-oss-3B)<br>[HeartMuLa/HeartCodec-oss-20260123](https://huggingface.co/HeartMuLa/HeartCodec-oss-20260123) | Apache-2.0 | Yes | | 2026-09-21 |
 | `higgs_audio_stt` | [bosonai/higgs-audio-v3-stt](https://huggingface.co/bosonai/higgs-audio-v3-stt) | Apache-2.0 | Yes | | 2026-09-21 |
 | `higgs_audio_tts` | [bosonai/higgs-tts-3-4b](https://huggingface.co/bosonai/higgs-tts-3-4b) | [Boson Higgs TTS 3 Research and Non-Commercial License](https://huggingface.co/bosonai/higgs-tts-3-4b/blob/main/LICENSE) | No | | 2026-09-21 |

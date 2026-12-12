@@ -1,6 +1,7 @@
 #include "engine/models/irodori_tts/tokenizer_text.h"
 
 #include "engine/framework/io/json.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
 
 #include <algorithm>
@@ -41,31 +42,6 @@ std::string normalize_text_for_metaspace(std::string text) {
         pos += 3;
     }
     return text;
-}
-
-std::vector<std::string> utf8_chars(const std::string & text) {
-    std::vector<std::string> chars;
-    for (size_t i = 0; i < text.size();) {
-        const unsigned char ch = static_cast<unsigned char>(text[i]);
-        size_t width = 1;
-        if ((ch & 0x80U) == 0) {
-            width = 1;
-        } else if ((ch & 0xE0U) == 0xC0U) {
-            width = 2;
-        } else if ((ch & 0xF0U) == 0xE0U) {
-            width = 3;
-        } else if ((ch & 0xF8U) == 0xF0U) {
-            width = 4;
-        } else {
-            throw std::runtime_error("Irodori-TTS tokenizer received invalid UTF-8");
-        }
-        if (i + width > text.size()) {
-            throw std::runtime_error("Irodori-TTS tokenizer received truncated UTF-8");
-        }
-        chars.push_back(text.substr(i, width));
-        i += width;
-    }
-    return chars;
 }
 
 std::string byte_token(unsigned char value) {
@@ -195,25 +171,16 @@ std::string without_metaspace(std::string piece) {
 }
 
 // Python's _HIRAGANA_ONLY, [ぁ-ゖゝゞー]+.
-bool hiragana_only(const std::string & text) {
-    const auto chars = utf8_chars(text);
-    return !chars.empty() && std::all_of(chars.begin(), chars.end(), [](const std::string & ch) {
-        if (ch.size() != 3) {
-            return false;
-        }
-        const uint32_t cp = ((static_cast<unsigned char>(ch[0]) & 0x0FU) << 12U) |
-            ((static_cast<unsigned char>(ch[1]) & 0x3FU) << 6U) |
-            (static_cast<unsigned char>(ch[2]) & 0x3FU);
-        return (cp >= 0x3041U && cp <= 0x3096U) || cp == 0x309DU || cp == 0x309EU || cp == 0x30FCU;
-    });
-}
+const std::vector<engine::text::CodepointRange> kHiraganaOnly{
+    {0x3041U, 0x3096U}, {0x309DU, 0x309EU}, {0x30FCU, 0x30FCU}};
 
 bool disabled_for_split(const std::string & piece, double score) {
     if (score > kSplitScoreThreshold) {
         return false;
     }
     const auto text = without_metaspace(piece);
-    if (utf8_chars(text).size() < kSplitMinChars || hiragana_only(text)) {
+    if (engine::text::split_codepoints(text).size() < kSplitMinChars ||
+        !engine::text::split_codepoints(text, kHiraganaOnly).empty()) {
         return false;
     }
     if (std::find(std::begin(kKeepWhole), std::end(kKeepWhole), text) != std::end(kKeepWhole)) {
@@ -364,7 +331,7 @@ struct IrodoriTextTokenizer::Impl {
 
     std::vector<int32_t> encode_piece_sequence(
         const std::string & normalized, const std::vector<double> & piece_scores, double piece_unk_score) const {
-        const auto chars = utf8_chars(normalized);
+        const auto chars = engine::text::split_codepoints(normalized);
         const size_t n = chars.size();
         std::vector<std::string> suffix(n + 1);
         for (size_t i = n; i-- > 0;) {
