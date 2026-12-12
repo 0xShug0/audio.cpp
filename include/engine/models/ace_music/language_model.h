@@ -9,7 +9,8 @@ public:
     LanguageModel(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
                   assets::TensorStorageType storage);
     ~LanguageModel();
-    std::vector<float> prefill(const std::vector<int32_t> & tokens, int64_t loop_depth, int64_t capacity);
+    std::vector<float> prefill(const std::vector<int32_t> & tokens, int64_t loop_depth, int64_t capacity,
+                               int64_t logits_offset = 0, int64_t logits_count = 0);
     std::vector<float> step(int32_t token);
     int64_t valid_steps() const;
 

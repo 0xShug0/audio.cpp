@@ -34,7 +34,7 @@ public:
     std::vector<int64_t> physical;
     std::vector<LayerState> states;
     Inputs prefill_inputs, step_inputs;
-    int64_t depth = 0, capacity = 0, prompt_steps = 0, valid = 0;
+    int64_t depth = 0, capacity = 0, prompt_steps = 0, valid = 0, logits_offset = 0, logits_count = 0;
 
     Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, assets::TensorStorageType storage)
         : execution(e), assets(std::move(a)),
@@ -52,8 +52,8 @@ public:
         store.upload();
     }
 
-    void prepare(int64_t steps, int64_t visits, int64_t limit) {
-        if (graph && steps == prompt_steps && visits == depth && limit == capacity)
+    void prepare(int64_t steps, int64_t visits, int64_t limit, int64_t offset, int64_t count) {
+        if (graph && steps == prompt_steps && visits == depth && limit == capacity && offset == logits_offset && count == logits_count)
             return;
         graph.reset();
         states.clear();
@@ -61,6 +61,8 @@ public:
         prompt_steps = steps;
         depth = visits;
         capacity = limit;
+        logits_offset = offset;
+        logits_count = count;
         for (int64_t i = 0; i < assets->prelude_layers; ++i)
             physical.push_back(i);
         for (int64_t visit = 0; visit < visits; ++visit)
@@ -138,8 +140,11 @@ public:
         }
         hidden = stack.normalize(ctx, hidden);
         hidden = modules::SliceModule({1, steps - 1, 1}).build(ctx, hidden);
-        inputs.logits = modules::LinearModule({width, assets->language_model.vocab_size, false})
-            .build(ctx, hidden, {embedding, std::nullopt});
+        auto output_weights = embedding;
+        if (logits_offset != 0 || logits_count != assets->language_model.vocab_size)
+            output_weights = modules::SliceModule({0, logits_offset, logits_count}).build(ctx, embedding);
+        inputs.logits = modules::LinearModule({width, logits_count, false})
+            .build(ctx, hidden, {output_weights, std::nullopt});
         ggml_set_output(inputs.logits.tensor);
         ggml_build_forward_expand(graph->graph(id), inputs.logits.tensor);
         return inputs;
@@ -166,10 +171,16 @@ LanguageModel::LanguageModel(core::ExecutionContext & execution, std::shared_ptr
                              assets::TensorStorageType storage)
     : impl_(std::make_unique<Impl>(execution, std::move(assets), storage)) {}
 LanguageModel::~LanguageModel() = default;
-std::vector<float> LanguageModel::prefill(const std::vector<int32_t> & tokens, int64_t depth, int64_t capacity) {
+std::vector<float> LanguageModel::prefill(const std::vector<int32_t> & tokens, int64_t depth, int64_t capacity,
+                                          int64_t logits_offset, int64_t logits_count) {
     if (tokens.empty() || depth < 1 || depth > 3 || capacity < static_cast<int64_t>(tokens.size()) || capacity > 24576)
         throw std::invalid_argument("ACE Music LM requires nonempty tokens, loop_depth 1–3 and a sufficient context up to 24576");
-    impl_->prepare(static_cast<int64_t>(tokens.size()), depth, capacity);
+    const auto vocabulary = impl_->assets->language_model.vocab_size;
+    if (logits_count == 0)
+        logits_count = vocabulary;
+    if (logits_offset < 0 || logits_count <= 0 || logits_offset > vocabulary || logits_count > vocabulary - logits_offset)
+        throw std::invalid_argument("ACE Music LM logit span is outside the vocabulary");
+    impl_->prepare(static_cast<int64_t>(tokens.size()), depth, capacity, logits_offset, logits_count);
     impl_->graph->clear_persistent();
     impl_->valid = 0;
     return impl_->run(impl_->prefill_inputs, tokens, 0, 0);

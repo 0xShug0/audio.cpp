@@ -54,7 +54,9 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         auto ids = assets_->lm_tokenizer->encode(prefix, true);
         if (static_cast<int64_t>(ids.size()) + maximum > 24576)
             throw runtime::InvalidRequestError("ACE Music prompt and generation exceed the 24576-token context");
-        auto scores = lm_->prefill(ids, depth, static_cast<int64_t>(ids.size()) + maximum);
+        const auto offset = stage == "music" ? std::min({music_first_, eos_, im_end_}) : 0;
+        const auto count = stage == "music" ? std::max({music_last_, eos_, im_end_}) - offset + 1 : 0;
+        auto scores = lm_->prefill(ids, depth, static_cast<int64_t>(ids.size()) + maximum, offset, count);
         std::vector<int32_t> generated;
         std::mt19937 random(static_cast<uint32_t>(seed));
         sampling::HfSamplingOptions options;
@@ -65,10 +67,12 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         const size_t window = stage == "music" ? 50 : stage == "abc" ? 100 : 0;
         for (int64_t i = 0; i < maximum; ++i) {
             if (stage == "music") {
-                for (size_t id = 0; id < scores.size(); ++id)
-                    if ((static_cast<int32_t>(id) < music_first_ || static_cast<int32_t>(id) > music_last_) &&
-                        static_cast<int32_t>(id) != eos_ && static_cast<int32_t>(id) != im_end_)
+                for (size_t id = 0; id < scores.size(); ++id) {
+                    const auto original_id = static_cast<int32_t>(id) + offset;
+                    if ((original_id < music_first_ || original_id > music_last_) &&
+                        original_id != eos_ && original_id != im_end_)
                         scores[id] = -std::numeric_limits<float>::infinity();
+                }
             } else if (stage == "abc") {
                 std::fill(scores.begin() + text_limit_, scores.end(), -std::numeric_limits<float>::infinity());
             }
@@ -76,15 +80,17 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             // window, rather than HF's once-per-distinct-token convention.
             for (size_t j = generated.size() > window ? generated.size() - window : 0;
                  window && j < generated.size(); ++j) {
-                auto & value = scores[static_cast<size_t>(generated[j])];
+                auto & value = scores[static_cast<size_t>(generated[j] - offset)];
                 value = value < 0 ? value * penalty : value / penalty;
             }
             sampling::HfTorchSamplingState state;
             state.policy = &sampling_policy_;
             state.seed = seed;
             state.call_index = static_cast<uint64_t>(i);
+            state.population_size = assets_->language_model.vocab_size;
+            state.token_index_offset = offset;
             const auto selected = sampling::HfSampler().sample(scores, {}, options, scratch_, random,
-                sampling_policy_.cuda_fast_path ? &state : nullptr, "ACE Music " + stage);
+                sampling_policy_.cuda_fast_path ? &state : nullptr, "ACE Music " + stage) + offset;
             generated.push_back(selected);
             const bool finished = selected == eos_ || selected == im_end_ ||
                                   (stage == "plan" && selected == think_end_) || i + 1 == maximum;
