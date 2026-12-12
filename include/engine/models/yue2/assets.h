@@ -17,6 +17,7 @@ struct Yue2Assets {
 };
 
 std::shared_ptr<const Yue2Assets> load_yue2_assets(const std::filesystem::path & model_path);
+Yue2VAEConfig load_yue2_vae_config(const std::filesystem::path & path);
 
 std::shared_ptr<const assets::TensorSource> make_yue2_lora_source(
     std::shared_ptr<const assets::TensorSource> base,

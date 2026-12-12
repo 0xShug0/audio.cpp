@@ -188,8 +188,12 @@ std::shared_ptr<const Yue2Assets> select_component_assets(
     const std::string vae_gguf =
         runtime::find_option(options, {"yue2.vae_gguf"}).value_or("yue2-vae-f16.gguf");
     if (!selected->vae_weights || runtime::find_option(options, {"yue2.vae_gguf"})) {
-        selected->vae_weights = assets::open_tensor_source(
-            resolve_component_gguf_path(*base, "yue2.vae_gguf", vae_gguf), "vae_weights");
+        const auto vae_path = resolve_component_gguf_path(*base, "yue2.vae_gguf", vae_gguf);
+        selected->vae_weights = assets::open_tensor_source(vae_path, "vae_weights");
+        const auto vae_config = vae_path.parent_path() / "sidecars" / "yue2-vae-config.json";
+        if (engine::io::is_existing_file(vae_config)) {
+            selected->config.vae = load_yue2_vae_config(vae_config);
+        }
     }
     validate_component_anchors(*selected);
     auto adapter_path = std::filesystem::u8path(runtime::find_option(options, {"yue2.ar_lora"}).value_or(""));
