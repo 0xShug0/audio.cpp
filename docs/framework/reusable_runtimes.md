@@ -18,6 +18,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count` | Compatible mel → spectral head → ISTFT waveform |
 | [MimiLatentDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents → mono audio |
 | [WavVaeRuntime](../../include/engine/framework/codecs/wav_vae_runtime.h) | `encode_moments`, `decode`, `release_runtime_graphs` | Mono waveform VAE with SnakeBeta blocks, averaging encoder shortcuts and duplicating decoder shortcuts |
+| [SemanticDacVaeRuntime](../../include/engine/framework/codecs/semantic_dac_vae_runtime.h) | `encode`, `decode`, `set_encode_chunking`, `set_decode_chunking`, `release_runtime_graphs` | Semantic DACVAE waveform ↔ continuous frame-major posterior-mean latents |
 
 A common purpose does not imply compatible codebooks, padding or stream state.
 
@@ -64,6 +65,17 @@ returns channel-major mean/log-variance moments; decoding accepts channel-major
 latents and applies the configured scale. Waveform lengths must be divisible by
 the product of the configured strides. Checkpoint-specific parsing stays with
 the caller.
+
+Semantic DACVAE owns weights and one `PreparedGraph` per encode/decode phase.
+Each graph is reused at its current input length and replaced on shape changes;
+`release_runtime_graphs()` discards both graphs and retains weights. Calls must
+be serialized, and the execution context must outlive the runtime. Encoding
+accepts mono audio at the configured sample rate and reflect-pads an incomplete
+1920-sample hop. Latents contain `codebook_dim` continuous values per frame;
+decoding accepts these means, not integer codebook IDs. Optional chunking uses
+context windows; callback chunks honor the requested sample limit before
+publication. Channel mixdown, resampling and reference loudness policy remain
+with the caller.
 
 ## Data and mathematical contracts
 
