@@ -289,7 +289,7 @@ public:
             return audio;
         }
 
-        const int64_t total_output_frames = frames * ratio - 64;
+        const int64_t total_output_frames = frames * ratio + assets->config.vae.decode_output_offset;
         if (total_output_frames <= 0) {
             throw std::runtime_error("Yue2 VAE output frame count is invalid");
         }
@@ -470,6 +470,9 @@ private:
         config.audio_channels = assets->config.vae.channels;
         config.encoder_latent_dim = assets->config.vae.encoder_latent_dim;
         config.decoder_latent_dim = assets->config.vae.latent_dim;
+        config.decoder_pre_units = assets->config.vae.decoder_pre_units;
+        config.decoder_extra_units = assets->config.vae.decoder_extra_units;
+        config.decoder_output_padding = assets->config.vae.decoder_output_padding;
         config.encoder_prefix = "encoder";
         config.decoder_prefix = "decoder";
         codecs::OobleckAudioVaeRuntimeOptions options;

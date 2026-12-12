@@ -119,6 +119,36 @@ Select the F32 VAE:
 
 The component paths are relative to `--model`; absolute paths are rejected.
 
+### VAE-RS x3
+
+[YuE2-VAE-RS x3](https://huggingface.co/goldhub/YuE2-VAE-RS-x3) is an optional
+decoder upgrade that accepts the same YuE2 latents. It adds residual units before
+upsampling and in each decoder block. The backbone and Standard encoder are unchanged.
+
+Convert an upstream `*-full.safetensors` checkpoint, which includes the encoder:
+
+```bash
+python tools/gguf/yue2_vae_rs_convert.py \
+  --input /path/to/YuE2-VAE-RS-x3_v1-full.safetensors \
+  --output models/Yue2-3B-GGUF/vae-rs-x3-v1/yue2-vae-rs-x3-v1-f32.gguf
+```
+
+The converter also writes `sidecars/yue2-vae-config.json` beside that GGUF.
+Keep the component and its sidecar together. Select it for an existing YuE2
+package with:
+
+```bash
+--session-option yue2.vae_gguf=vae-rs-x3-v1/yue2-vae-rs-x3-v1-f32.gguf \
+--session-option yue2.vae_weight_type=native
+```
+
+The selected component's sidecar supplies the decoder unit counts, output padding,
+and 60 latent frames of tile context on each side. Its default tile core is 750
+frames. `yue2.vae_tile_frames` changes the core without reducing that context.
+The x3 package preserves F32 weights and emits exactly 1920 stereo samples per
+latent frame. Existing Standard packages retain their architecture and output length.
+Weights are licensed under CC BY-NC 4.0.
+
 ## Performance Controls
 
 Defaults preserve the existing generation path, except on SYCL, which starts from `sycl_perf`. To enable a performance preset:

@@ -62,20 +62,6 @@ Yue2ModelConfig parse_model_config(const std::filesystem::path & path) {
     return out;
 }
 
-Yue2VAEConfig parse_vae_config(const std::filesystem::path & path) {
-    const auto root = json::parse_file(path);
-    Yue2VAEConfig out;
-    out.sample_rate = static_cast<int>(json::optional_i64(root, "sample_rate", out.sample_rate));
-    out.channels = json::optional_i64(root, "audio_channels", out.channels);
-    out.latent_dim = json::optional_i64(root, "latent_dim", out.latent_dim);
-    out.downsampling_ratio = json::optional_i64(root, "downsampling_ratio", out.downsampling_ratio);
-    out.decode_core_frames = json::optional_i64(root, "decode_core_frames", out.decode_core_frames);
-    out.decode_halo_frames = json::optional_i64(root, "decode_halo_frames", out.decode_halo_frames);
-    engine::io::require_positive(out.sample_rate, "Yue2 VAE sample_rate");
-    engine::io::require_positive(out.channels, "Yue2 VAE channels");
-    engine::io::require_positive(out.latent_dim, "Yue2 VAE latent_dim");
-    return out;
-}
 
 Yue2GenerationConfig parse_generation_config(const std::filesystem::path & path) {
     Yue2GenerationConfig out;
@@ -99,6 +85,25 @@ Yue2GenerationConfig parse_generation_config(const std::filesystem::path & path)
 }
 
 }  // namespace
+
+Yue2VAEConfig load_yue2_vae_config(const std::filesystem::path & path) {
+    const auto root = json::parse_file(path);
+    Yue2VAEConfig out;
+    out.sample_rate = static_cast<int>(json::optional_i64(root, "sample_rate", out.sample_rate));
+    out.channels = json::optional_i64(root, "audio_channels", out.channels);
+    out.latent_dim = json::optional_i64(root, "latent_dim", out.latent_dim);
+    out.downsampling_ratio = json::optional_i64(root, "downsampling_ratio", out.downsampling_ratio);
+    out.decode_core_frames = json::optional_i64(root, "decode_core_frames", out.decode_core_frames);
+    out.decode_halo_frames = json::optional_i64(root, "decode_halo_frames", out.decode_halo_frames);
+    out.decoder_pre_units = json::optional_i64(root, "decoder_pre_units", out.decoder_pre_units);
+    out.decoder_extra_units = json::optional_i64(root, "decoder_extra_units", out.decoder_extra_units);
+    if (root.find("decoder_output_padding")) out.decoder_output_padding = json::require_i64_array(root, "decoder_output_padding");
+    out.decode_output_offset = json::optional_i64(root, "decode_output_offset", out.decode_output_offset);
+    engine::io::require_positive(out.sample_rate, "Yue2 VAE sample_rate");
+    engine::io::require_positive(out.channels, "Yue2 VAE channels");
+    engine::io::require_positive(out.latent_dim, "Yue2 VAE latent_dim");
+    return out;
+}
 
 std::shared_ptr<const Yue2Assets> load_yue2_assets(const std::filesystem::path & model_path) {
     auto assets = std::make_shared<Yue2Assets>();
@@ -127,7 +132,7 @@ std::shared_ptr<const Yue2Assets> load_yue2_assets(const std::filesystem::path &
         throw std::runtime_error("missing Yue2 tiktoken file: " + assets->tiktoken_path.string());
     }
     assets->config.model = parse_model_config(model_config);
-    assets->config.vae = parse_vae_config(vae_config);
+    assets->config.vae = load_yue2_vae_config(vae_config);
     assets->config.generation = parse_generation_config(generation_config);
     return assets;
 }

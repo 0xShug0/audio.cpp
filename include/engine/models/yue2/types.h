@@ -40,6 +40,10 @@ struct Yue2VAEConfig {
     int64_t downsampling_ratio = 1920;
     int64_t decode_core_frames = 1024;
     int64_t decode_halo_frames = 16;
+    int64_t decoder_pre_units = 0;
+    int64_t decoder_extra_units = 0;
+    std::vector<int64_t> decoder_output_padding;
+    int64_t decode_output_offset = -64;
 };
 
 struct Yue2SamplingConfig {

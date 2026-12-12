@@ -21,6 +21,7 @@ namespace engine::codecs {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+constexpr int64_t kResidualDilations[]{1, 3, 9};
 
 struct OobleckResidualUnitWeights {
     modules::SnakeBeta1dWeights snake_0;
@@ -32,9 +33,7 @@ struct OobleckResidualUnitWeights {
 struct OobleckDecoderBlockWeights {
     modules::SnakeBeta1dWeights snake_0;
     modules::ConvTranspose1dWeights upsample;
-    OobleckResidualUnitWeights residual_2;
-    OobleckResidualUnitWeights residual_3;
-    OobleckResidualUnitWeights residual_4;
+    std::vector<OobleckResidualUnitWeights> residuals;
 };
 
 struct OobleckEncoderBlockWeights {
@@ -52,6 +51,7 @@ struct OobleckAudioVaeWeights {
     modules::SnakeBeta1dWeights encoder_final_snake;
     modules::Conv1dWeights encoder_out_conv;
     modules::Conv1dWeights decoder_in_conv;
+    std::vector<OobleckResidualUnitWeights> decoder_pre_units;
     std::vector<OobleckDecoderBlockWeights> decoder_blocks;
     modules::SnakeBeta1dWeights decoder_final_snake;
     modules::Conv1dWeights decoder_out_conv;
@@ -72,12 +72,25 @@ std::vector<int64_t> channel_plan(const OobleckAudioVaeConfig & config) {
 }
 
 void validate_config(const OobleckAudioVaeConfig & config) {
+    if (config.decoder_pre_units < 0 || config.decoder_extra_units < 0) {
+        throw std::runtime_error("Oobleck audio VAE decoder unit counts must be nonnegative");
+    }
     if (config.sample_rate <= 0 || config.audio_channels <= 0 || config.channels <= 0 ||
         config.encoder_latent_dim <= 0 || config.decoder_latent_dim <= 0) {
         throw std::runtime_error("Oobleck audio VAE config dimensions must be positive");
     }
     if (config.c_mults.empty() || config.c_mults.size() != config.strides.size()) {
         throw std::runtime_error("Oobleck audio VAE c_mults and strides must have matching positive sizes");
+    }
+    if (!config.decoder_output_padding.empty()) {
+        if (config.decoder_output_padding.size() != config.strides.size()) {
+            throw std::runtime_error("Oobleck audio VAE decoder_output_padding must match strides");
+        }
+        for (size_t i = 0; i < config.strides.size(); ++i) {
+            if (config.decoder_output_padding[i] < 0 || config.decoder_output_padding[i] >= config.strides[i]) {
+                throw std::runtime_error("Oobleck audio VAE decoder output padding must be smaller than stride");
+            }
+        }
     }
     if (!config.use_snake) {
         throw std::runtime_error("Oobleck audio VAE framework runtime currently supports SnakeBeta checkpoints");
@@ -223,14 +236,21 @@ OobleckDecoderBlockWeights load_decoder_block(
     assets::TensorStorageType storage_type,
     int64_t in_channels,
     int64_t out_channels,
-    int64_t stride) {
-    return {
+    int64_t stride,
+    int64_t extra_units) {
+    OobleckDecoderBlockWeights weights{
         load_snake(store, source, prefix + ".layers.0", in_channels),
         load_wn_conv_transpose1d(store, source, prefix + ".layers.1", storage_type, in_channels, out_channels, 2 * stride, true),
-        load_residual_unit(store, source, prefix + ".layers.2", storage_type, out_channels),
-        load_residual_unit(store, source, prefix + ".layers.3", storage_type, out_channels),
-        load_residual_unit(store, source, prefix + ".layers.4", storage_type, out_channels),
+        {},
     };
+    for (int64_t i = 0; i < 3 + extra_units; ++i) {
+        weights.residuals.push_back(load_residual_unit(
+            store, source, prefix + ".layers." + std::to_string(i + 2), storage_type, out_channels));
+    }
+    if (source.has_tensor(prefix + ".layers." + std::to_string(5 + extra_units) + ".layers.0.alpha")) {
+        throw std::runtime_error("Oobleck audio VAE decoder_extra_units does not match checkpoint: " + prefix);
+    }
+    return weights;
 }
 
 OobleckAudioVaeWeights load_weights(
@@ -291,6 +311,15 @@ OobleckAudioVaeWeights load_weights(
         config.decoder_latent_dim,
         7,
         true);
+    for (int64_t i = 0; i < config.decoder_pre_units; ++i) {
+        weights.decoder_pre_units.push_back(load_residual_unit(
+            *weights.store, source, join_name(config.decoder_prefix, "pre." + std::to_string(i)),
+            options.weight_storage_type, channels.back()));
+    }
+    if (source.has_tensor(join_name(config.decoder_prefix,
+            "pre." + std::to_string(config.decoder_pre_units) + ".layers.0.alpha"))) {
+        throw std::runtime_error("Oobleck audio VAE decoder_pre_units does not match checkpoint");
+    }
     weights.decoder_blocks.reserve(config.strides.size());
     for (int64_t block = static_cast<int64_t>(config.strides.size()); block > 0; --block) {
         const int64_t layer_index = static_cast<int64_t>(config.strides.size()) - block + 1;
@@ -301,7 +330,8 @@ OobleckAudioVaeWeights load_weights(
             options.weight_storage_type,
             channels[static_cast<size_t>(block)],
             channels[static_cast<size_t>(block - 1)],
-            config.strides[static_cast<size_t>(block - 1)]));
+            config.strides[static_cast<size_t>(block - 1)],
+            config.decoder_extra_units));
     }
     weights.decoder_final_snake = load_snake(
         *weights.store,
@@ -379,6 +409,7 @@ core::TensorValue decoder_block(
     int64_t in_channels,
     int64_t out_channels,
     int64_t stride,
+    int64_t output_padding,
     bool logscale) {
     auto hidden = snake_beta(ctx, input, weights.snake_0, in_channels, logscale);
     hidden = modules::ConvTranspose1dModule({
@@ -393,11 +424,11 @@ core::TensorValue decoder_block(
     hidden = modules::SliceModule({
         2,
         static_cast<int64_t>(std::ceil(static_cast<float>(stride) / 2.0F)),
-        input.shape.dims[2] * stride + stride - 2 * static_cast<int64_t>(std::ceil(static_cast<float>(stride) / 2.0F))})
+        input.shape.dims[2] * stride + stride - 2 * static_cast<int64_t>(std::ceil(static_cast<float>(stride) / 2.0F)) + output_padding})
         .build(ctx, hidden);
-    hidden = residual_unit(ctx, hidden, weights.residual_2, out_channels, 1, logscale);
-    hidden = residual_unit(ctx, hidden, weights.residual_3, out_channels, 3, logscale);
-    hidden = residual_unit(ctx, hidden, weights.residual_4, out_channels, 9, logscale);
+    for (size_t i = 0; i < weights.residuals.size(); ++i) {
+        hidden = residual_unit(ctx, hidden, weights.residuals[i], out_channels, kResidualDilations[i % 3], logscale);
+    }
     return hidden;
 }
 
@@ -596,6 +627,10 @@ private:
         const auto channels = channel_plan(config_);
         auto hidden = modules::Conv1dModule({config_.decoder_latent_dim, channels.back(), 7, 1, 3, 1, true})
                           .build(ctx, input_, weights_.decoder_in_conv);
+        for (size_t i = 0; i < weights_.decoder_pre_units.size(); ++i) {
+            hidden = residual_unit(ctx, hidden, weights_.decoder_pre_units[i], channels.back(),
+                kResidualDilations[i % 3], config_.snake_logscale);
+        }
         for (size_t i = 0; i < weights_.decoder_blocks.size(); ++i) {
             const int64_t block = static_cast<int64_t>(config_.strides.size() - i);
             hidden = decoder_block(
@@ -605,6 +640,7 @@ private:
                 channels[static_cast<size_t>(block)],
                 channels[static_cast<size_t>(block - 1)],
                 config_.strides[static_cast<size_t>(block - 1)],
+                config_.decoder_output_padding.empty() ? 0 : config_.decoder_output_padding[static_cast<size_t>(block - 1)],
                 config_.snake_logscale);
         }
         hidden = snake_beta(ctx, hidden, weights_.decoder_final_snake, channels.front(), config_.snake_logscale);
