@@ -47,6 +47,13 @@ def main() -> None:
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
+    output = args.output.resolve()
+    sidecar = output.parent / "sidecars/yue2-vae-config.json"
+    if not args.overwrite:
+        for path in (output, sidecar):
+            if path.exists():
+                raise FileExistsError(f"{path} already exists; use a separate output directory or --overwrite")
+
     import torch
     from safetensors import safe_open
     from safetensors.torch import save_file
@@ -70,7 +77,6 @@ def main() -> None:
               "downsampling_ratio": 1920, "decode_core_frames": 750, "decode_halo_frames": 60,
               "decoder_pre_units": 3, "decoder_extra_units": 3,
               "decoder_output_padding": [0, 0, 0, 0, 1, 0], "decode_output_offset": 0}
-    output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="yue2-vae-rs-") as temporary:
         root = Path(temporary)
@@ -84,7 +90,6 @@ def main() -> None:
         if args.overwrite:
             command.append("--overwrite")
         subprocess.run(command, check=True)
-    sidecar = output.parent / "sidecars/yue2-vae-config.json"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     print(output)
