@@ -511,7 +511,9 @@
     return models.map((model) => {
       const exact = loadedCatalogEntry(model);
       const familyMatch = catalog.find((entry) =>
-        entry.family === model.family && entry.task === model.task);
+        entry.family === model.family && entry.task === model.task &&
+        (model.family !== 'yue2' || entry.id ===
+          (/yue2-rs-ftw-4\.6b-/i.test(model.path) ? 'yue2-rs-ftw' : 'yue2')));
       const base = exact || familyMatch;
       // Beside the catalog, the id tells the entry apart from the catalog's.
       const named = (name: string | undefined) => name && outsideCatalog ? `${name} (${model.id})` : name;
@@ -1343,7 +1345,7 @@
     editedPackageOptions = new Set();
     settingsReloadRequired = false;
     const standaloneYue2 = selected?.family === 'yue2' &&
-      (selected.download_id?.startsWith('yue2_rs_ftw_') || /yue2-rs-ftw-4\.6b-/.test(modelPath));
+      /yue2-rs-ftw-4\.6b-/i.test(modelPath);
     const byId = (parameterCatalog[selected?.id] || parameterCatalog[selected?.family] || []).filter((spec) =>
       !(standaloneYue2 && ['main_gguf', 'vae_gguf'].includes(spec.name)) &&
       !(!standaloneYue2 && selected?.family === 'yue2' && spec.name === 'lyrics_guidance_scale'));

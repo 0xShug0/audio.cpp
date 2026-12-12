@@ -216,6 +216,60 @@ try {
     await context.close();
   }
 
+  // Configured YuE2 variants must not inherit the first family entry's identity.
+  // Use custom IDs/paths so catalog path matching cannot hide fallback bugs.
+  for (const uiManagement of [false, true]) {
+    for (const rsFtw of [false, true]) {
+      const errors = [];
+      const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+      const page = await context.newPage();
+      page.on('pageerror', error => errors.push(error.message));
+      const id = rsFtw ? 'custom-rs' : 'custom-original';
+      const modelPath = rsFtw
+        ? '/srv/custom/YUE2-RS-FTW-4.6B-q8_0.gguf'
+        : '/srv/custom/song-model';
+      await page.route('**/health', route => route.fulfill({
+        json: { status: 'ok', backend: 'fixture', models: 1, ui: true, ui_management: uiManagement }
+      }));
+      await page.route('**/v1/**', route => {
+        const url = new URL(route.request().url());
+        let json = { data: [], voices: [] };
+        if (url.pathname === '/v1/models') json = { data: [{
+          id, family: 'yue2', task: 'gen', mode: 'offline', path: modelPath,
+          loaded: true, configured: true,
+          session_options: rsFtw ? {} : {
+            'yue2.model_gguf': 'yue2-3b-q4_0.gguf',
+            'yue2.vae_gguf': 'yue2-vae-f32.gguf'
+          }
+        }] };
+        if (url.pathname === '/v1/ui/path-status') json = { exists: true, file: false, directory: true };
+        if (url.pathname === '/v1/ui/models-root') json = { models_root: 'models', default_models_root: 'models', is_default: true };
+        if (url.pathname === '/v1/ui/models/package-sizes') json = { state: 'complete', data: yue2Packages([]) };
+        return route.fulfill({ json });
+      });
+      await page.goto(baseUrl);
+      if (uiManagement) await page.getByRole('button', { name: /^Music \/ video generation/ }).click();
+      await page.locator('#model').selectOption(id);
+      if (rsFtw) {
+        await page.getByText('Song controls', { exact: true }).waitFor();
+        assert.equal(await page.locator('#param-main_gguf').count(), 0);
+        assert.equal(await page.locator('#param-vae_gguf').count(), 0);
+        assert.equal(await page.locator('#param-lyrics_guidance_scale').count(), 1);
+      } else {
+        await page.locator('#param-main_gguf').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#param-main_gguf').inputValue(), 'yue2-3b-q4_0.gguf');
+        assert.equal(await page.locator('#param-vae_gguf').inputValue(), 'yue2-vae-f32.gguf');
+        assert.equal(await page.locator('#param-lyrics_guidance_scale').count(), 0);
+        assert.equal(await page.getByText('Song controls', { exact: true }).count(), 0);
+      }
+      assert.match(await page.locator('aside .hint').textContent(),
+        rsFtw ? /Self-contained RS-FTW/ : /default inference combo is Main Q8_0/);
+      assert.deepEqual(errors, []);
+      console.log(`PASS custom ${rsFtw ? 'RS-FTW' : 'original'} YuE2 configured model, management=${uiManagement}`);
+      await context.close();
+    }
+  }
+
   // 6. Loading while package-sizes background check is still running (state: 'running')
   //    reconciles local inventory immediately and loads downloaded Q4 + VAE F32, never Q8.
   {
