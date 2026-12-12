@@ -1078,6 +1078,31 @@ struct DecodeGraph {
     bool streaming() const { return stream_ != nullptr; }
 
     runtime::AudioBuffer run(const Audio8TtsCodes & codes) {
+        write_codes(codes);
+        if (stream_) {
+            stream_->prepare(backend_, offset_);
+        }
+        core::set_backend_threads(backend_, threads_);
+        const auto compute_start = std::chrono::steady_clock::now();
+        const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
+        ggml_backend_synchronize(backend_);
+        engine::debug::timing_log_scalar(
+            "audio8_tts.codec.graph_compute_ms",
+            engine::debug::elapsed_ms(compute_start, std::chrono::steady_clock::now()));
+        if (status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error("Audio8 TTS codec decode graph compute failed");
+        }
+        offset_ += codes.frames;
+        auto values = core::read_tensor_f32(output_);
+        const int64_t expected_samples = codes.frames * assets_->config.codec.frame_length;
+        if (static_cast<int64_t>(values.size()) > expected_samples) {
+            values.resize(static_cast<size_t>(expected_samples));
+        }
+        return runtime::AudioBuffer{assets_->config.codec.sample_rate, 1, std::move(values)};
+    }
+
+private:
+    void write_codes(const Audio8TtsCodes & codes) {
         const int64_t codebooks = assets_->config.codec.total_codebooks;
         if (codes.codebooks != codebooks || codes.frames <= 0 ||
             static_cast<int64_t>(codes.codes.size()) != codebooks * codes.frames) {
@@ -1105,29 +1130,8 @@ struct DecodeGraph {
             }
             core::write_tensor_i32(code_inputs_[static_cast<size_t>(codebook)], padded);
         }
-        if (stream_) {
-            stream_->prepare(backend_, offset_);
-        }
-        core::set_backend_threads(backend_, threads_);
-        const auto compute_start = std::chrono::steady_clock::now();
-        const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
-        ggml_backend_synchronize(backend_);
-        engine::debug::timing_log_scalar(
-            "audio8_tts.codec.graph_compute_ms",
-            engine::debug::elapsed_ms(compute_start, std::chrono::steady_clock::now()));
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("Audio8 TTS codec decode graph compute failed");
-        }
-        offset_ += codes.frames;
-        auto values = core::read_tensor_f32(output_);
-        const int64_t expected_samples = codes.frames * assets_->config.codec.frame_length;
-        if (static_cast<int64_t>(values.size()) > expected_samples) {
-            values.resize(static_cast<size_t>(expected_samples));
-        }
-        return runtime::AudioBuffer{assets_->config.codec.sample_rate, 1, std::move(values)};
     }
 
-private:
     std::unique_ptr<CodecStream> stream_;
     int64_t offset_ = 0;
     std::shared_ptr<const Audio8TtsAssets> assets_;
@@ -1281,7 +1285,10 @@ public:
 
     runtime::AudioBuffer decode(const Audio8TtsCodes & codes) {
         if (decode_graph_ == nullptr || !decode_graph_->matches(codes.frames, execution_.backend(), threads_)) {
-            decode_graph_ = std::make_unique<DecodeGraph>(assets_, weights_, execution_, graph_arena_bytes_, codes.frames);
+            // A single row degenerates into a vector on some ggml kernels. The causal
+            // decoder can pad on the right and run() crops to the requested length.
+            const auto capacity = std::max<int64_t>(2, codes.frames);
+            decode_graph_ = std::make_unique<DecodeGraph>(assets_, weights_, execution_, graph_arena_bytes_, capacity);
         }
         return decode_graph_->run(codes);
     }

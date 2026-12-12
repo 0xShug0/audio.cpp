@@ -85,6 +85,7 @@ private:
     runtime::AudioBuffer stream_merged_audio_;
     size_t stream_chunk_index_ = 0;
     std::chrono::steady_clock::time_point stream_wall_start_{};
+    bool mem_saver_ = false;
     bool stream_started_ = false;
     bool segment_started_ = false;
     size_t stream_event_index_ = 0;

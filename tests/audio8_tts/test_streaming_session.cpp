@@ -1,3 +1,4 @@
+#include "engine/framework/debug/trace.h"
 #include "engine/framework/runtime/registry.h"
 #include "engine/framework/runtime/session.h"
 
@@ -7,6 +8,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -39,17 +41,39 @@ const Samples & result_pcm(const runtime::TaskResult & result) {
     return pcm(*result.audio_output);
 }
 
+// Count the existing frame trace at the pull boundary. Event counts alone
+// cannot distinguish live decoding from slicing a completed waveform.
+struct FrameTrace {
+    std::size_t frames = 0;
+
+    FrameTrace() {
+        engine::debug::set_log_callback([](engine::debug::LogLevel, const char * line, void * context) {
+            if (std::string_view(line).find("audio8_tts.ar.frame ") != std::string_view::npos) {
+                ++static_cast<FrameTrace *>(context)->frames;
+            }
+        }, this);
+    }
+
+    ~FrameTrace() { engine::debug::set_log_callback(nullptr, nullptr); }
+};
+
 Samples pull_audio(runtime::IStreamingVoiceTaskSession & stream, const runtime::TaskRequest & request) {
+    FrameTrace trace;
+    std::size_t first_frames = 0;
     stream.start_stream(request);
     Samples samples;
     std::size_t audio_events = 0;
     while (const auto event = stream.next_stream_event()) {
         const auto & chunk = event_pcm(*event);
         samples.insert(samples.end(), chunk.begin(), chunk.end());
-        ++audio_events;
+        if (++audio_events == 1) {
+            first_frames = trace.frames;
+        }
     }
     std::cout << "Pulled " << audio_events << " audio events, " << samples.size() << " samples\n";
     require(audio_events > 1, "expected multiple pull audio events for a single text segment");
+    std::cout << "Generated frames at first audio: " << first_frames << " of " << trace.frames << '\n';
+    require(first_frames > 0 && first_frames < trace.frames, "first PCM arrived after generation finished");
     require(!stream.next_stream_event(), "pull returned another event after end of stream");
     require(result_pcm(stream.finish_stream()) == samples, "pulled PCM did not reconstruct finish_stream()");
     return samples;

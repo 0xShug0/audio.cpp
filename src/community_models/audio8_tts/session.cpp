@@ -374,6 +374,7 @@ Audio8TtsSession::Audio8TtsSession(
       contract_(require_contract(std::move(contract))),
       reference_cache_(resolve_reference_cache_slots(this->options())) {
     runtime::validate_spec_backed_session_options(this->options(), *contract_, kFamily, "Audio8 TTS");
+    mem_saver_ = mem_saver_from_options(this->options());
     // Voice cloning reuses the TTS path; references only switch the prompt form
     // (processing_arktts.py:_prompt_segments).
     if ((task_.task != runtime::VoiceTaskKind::Tts &&
@@ -552,7 +553,6 @@ runtime::TaskResult Audio8TtsSession::run(const runtime::TaskRequest & request) 
         throw std::runtime_error("Audio8 TTS run() requires an offline session");
     }
     const auto wall_start = Clock::now();
-    const bool mem_saver = mem_saver_from_options(options());
     const auto request_options = generation_options_from_request(request);
     const auto text_chunk_mode =
         engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
@@ -573,7 +573,7 @@ runtime::TaskResult Audio8TtsSession::run(const runtime::TaskRequest & request) 
                 reference_codes.push_back(resolve_reference_codes(reference));
             }
         }
-        auto generated = generator_->generate(arktts_request, reference_codes, previous_turn, mem_saver);
+        auto generated = generator_->generate(arktts_request, reference_codes, previous_turn, mem_saver_);
         runtime::append_audio_buffer(merged_audio, generated.audio);
         if (chunk_requests.size() > 1) {
             previous_turn = Audio8TtsConversationTurn{arktts_request.text, std::move(generated.codes)};
@@ -645,7 +645,7 @@ void Audio8TtsSession::finish_segment() {
     if (++stream_chunk_index_ < stream_text_chunks_.size()) {
         stream_previous_turn_ = Audio8TtsConversationTurn{stream_request_->text, generator_->segment_codes()};
     }
-    generator_->reset_segment(mem_saver_from_options(options()));
+    generator_->reset_segment(mem_saver_);
     segment_started_ = false;
 }
 
@@ -672,7 +672,7 @@ void Audio8TtsSession::reset() {
     stream_reference_codes_.clear();
     stream_previous_turn_.reset();
     if (segment_started_) {
-        generator_->reset_segment(mem_saver_from_options(options()));
+        generator_->reset_segment(mem_saver_);
     }
     stream_merged_audio_ = runtime::AudioBuffer{};
     stream_chunk_index_ = 0;
