@@ -232,6 +232,8 @@
     demo_4_woman: 'demo_4_woman'
   };
   const exposeAllStudioPackageFamilies = new Set([
+    'longcat_audiodit2', 'magenta_realtime_3', 'haru',
+    'ace_music',
     'gigaedge_tts', 'bs_roformer', 'qwen_audio_jev', 'lfm_d1_omni', 'libra_tts',
     'talkinghead',
     'lfm3_audio', 'ming3_tts', 'ming3_audio', 'latentsync', 'xtts_v2',
@@ -344,8 +346,9 @@
   }
 
   function setDuration(value: number) {
-    const minimum = selected?.family === 'moss_soundeffect' ? 0.1 : selected?.family === 'ace_step' ? -1 : 1;
+    const minimum = selected?.family === 'magenta_realtime_3' ? 0.04 : selected?.family === 'moss_soundeffect' ? 0.1 : selected?.family === 'ace_music' ? 0.08 : selected?.family === 'ace_step' ? -1 : 1;
     duration = Math.max(minimum, Number.isFinite(value) ? value : minimum);
+    if (selected?.family === 'ace_music') duration = Math.min(600, duration);
     if (selected?.family === 'minimax_h3') {
       advancedValues = { ...advancedValues, num_frames: miniMaxFramesForDuration(duration) };
     }
@@ -596,7 +599,7 @@
   })();
   $: isLoaded = Boolean(selectedResident &&
     (isConfiguredEntry(selected) || !selectedSessionDrift));
-  $: modelStudioPanelConfig = modelStudioPanelFor(selected?.family, selected?.task);
+  $: modelStudioPanelConfig = modelStudioPanelFor(selected?.family, selected?.task, modelPath);
   $: modelStudioPanel = modelStudioPanelConfig?.component;
   $: loraParamSpecs = paramSpecs.filter((spec) => spec.group === 'lora');
   $: genericParamSpecs = paramSpecs.filter((spec) => spec.group !== 'lora' &&
@@ -609,17 +612,17 @@
     selected?.id === 'firered-audio-acoustic-edit';
   $: allowsAutoDuration = selected?.family === 'ace_step';
   $: supportsTextOnlyTts = (
-    selected?.family === 'm5_tts' || selected?.family === 'voxmel_tts' || selected?.family === 'breeze_tts' ||
+    selected?.family === 'longcat_audiodit2' || selected?.family === 'm5_tts' || selected?.family === 'voxmel_tts' || selected?.family === 'breeze_tts' ||
     selected?.family === 'chatterbox_turbo' || selected?.family === 'maya1' || selected?.family === 'kugelaudio' || selected?.family === 'voxtral_tts' ||
     (selected?.family === 'lfm2_audio' && !selected?.builtin_voices?.length)
   ) && selected?.task === 'tts';
   $: needsSource = ['asr', 'vc', 'svc', 's2s', 'sep', 'vad', 'diar', 'align', 'midi', 'turn', 'wake', 'cls'].includes(selected?.task) ||
     isFireRedAudioEdit || selected?.family === 'liveavatar' || selected?.family === 'latentsync' || selected?.family === 'soulx_flashhead' || selected?.family === 'ditto' || selected?.family === 'talkinghead' ||
     (['auk', 'mulacover'].includes(selected?.family) && selected?.task === 'gen');
-  $: acceptsSource = needsSource || (selected?.task === 'gen' && selected.family !== 'moss_soundeffect' && !replacesGenericControls.genSource);
+  $: acceptsSource = needsSource || (selected?.task === 'gen' && !['moss_soundeffect', 'ace_music'].includes(selected.family) && !replacesGenericControls.genSource);
   $: acceptsVideo = selected?.request_options?.includes('video') === true;
   $: needsVoice = (['clon', 'vc', 'svc'].includes(selected?.task) && selected?.family !== 'rvc') ||
-    (selected?.task === 's2s' && selected?.family === 'personaplex') ||
+    (selected?.task === 's2s' && ['personaplex', 'haru'].includes(selected?.family)) ||
     (selected?.task === 'tts' && !['supertonic'].includes(selected?.family) && !supportsTextOnlyTts);
   $: usesVibeVoiceSpeakerFiles = selected?.family === 'vibevoice' || selected?.family === 'moss_ttsd';
   $: usesBuiltInVoiceSelector = Boolean(selected?.builtin_voices?.length);
@@ -631,7 +634,7 @@
   $: lyricsRequired = requiresRequestOption(selected, 'lyrics');
   $: referenceTextRequired = (requiresRequestOption(selected, 'reference_text') &&
     !(allowsQuickStartVoice && quickStartVoice)) ||
-    (Boolean(voiceFile) && isQwenBase) || (['m5_tts', 'voxmel_tts', 'reverb'].includes(selected?.family) && selected?.task === 'clon');
+    (Boolean(voiceFile) && isQwenBase) || (['m5_tts', 'voxmel_tts', 'reverb', 'longcat_audiodit2'].includes(selected?.family) && selected?.task === 'clon');
   // A model with built-in voices also lists the server's voices (presets), but
   // not the embedded demo wavs, which such a model cannot clone.
   $: quickStartVoices = usesBuiltInVoiceSelector
@@ -652,7 +655,7 @@
   // LFM2.5-Audio and LFM3-Audio S2S text would replace the chat system prompt
   // the checkpoints were trained with, so it gets no text box, and text kept
   // from another model is not sent.
-  $: usesFixedChatPrompt = ['lfm2_audio', 'lfm3_audio'].includes(selected?.family) && selected?.task === 's2s';
+  $: usesFixedChatPrompt = ['lfm2_audio', 'lfm3_audio', 'haru'].includes(selected?.family) && selected?.task === 's2s';
   $: showsText = ['tts', 'clon', 'gen', 's2s', 'align', 'vdes'].includes(selected?.task) &&
     !['apollo', 'universr', 'builtin_audio_utils', 'reuse', 'realtime_reuse', 'voice_isolator', 'sidon'].includes(selected?.family) &&
     !usesFixedChatPrompt && !replacesGenericControls.text;
@@ -1339,8 +1342,12 @@
     importedLoadOptions = {};
     editedPackageOptions = new Set();
     settingsReloadRequired = false;
-    const byId = parameterCatalog[selected?.id] || parameterCatalog[selected?.family] || [];
-    const replacements = modelStudioPanelFor(selected?.family, selected?.task)?.replacesGenericControls as GenericControlReplacements | undefined;
+    const standaloneYue2 = selected?.family === 'yue2' &&
+      (selected.download_id?.startsWith('yue2_rs_ftw_') || /yue2-rs-ftw-4\.6b-/.test(modelPath));
+    const byId = (parameterCatalog[selected?.id] || parameterCatalog[selected?.family] || []).filter((spec) =>
+      !(standaloneYue2 && ['main_gguf', 'vae_gguf'].includes(spec.name)) &&
+      !(!standaloneYue2 && selected?.family === 'yue2' && spec.name === 'lyrics_guidance_scale'));
+    const replacements = modelStudioPanelFor(selected?.family, selected?.task, modelPath)?.replacesGenericControls as GenericControlReplacements | undefined;
     const hidesDurationSec = selected?.task === 'gen' && !replacements?.duration;
     paramSpecs = byId.filter((spec) =>
       !(['vibevoice', 'moss_ttsd'].includes(selected?.family) && spec.name === 'voice_samples') &&
@@ -1377,7 +1384,7 @@
       duration = 15;
       advancedValues = { ...advancedValues, num_frames: miniMaxFramesForDuration(duration), dit_acceleration: 'none' };
     } else if (selected?.task === 'gen') {
-      duration = ['magenta_realtime_2', 'moss_soundeffect'].includes(selected.family) ? 10 : 30;
+      duration = ['magenta_realtime_2', 'magenta_realtime_3', 'moss_soundeffect'].includes(selected.family) ? 10 : 30;
     }
     if (selected?.family === 'yue2') {
       if (isConfiguredEntry(selected)) {
@@ -2441,7 +2448,7 @@
           options.video = await uploadFile(videoFile, aborter?.signal);
         }
         const audio = acceptsSource ? await stagedPath(sourceFile) : undefined;
-      const voiceRef = needsVoice && !usesVibeVoiceSpeakerFiles && !(usesBuiltInVoiceSelector && quickStartVoice)
+      const voiceRef = (needsVoice || selected.family === 'magenta_realtime_3') && !usesVibeVoiceSpeakerFiles && !(usesBuiltInVoiceSelector && quickStartVoice)
         ? await stagedPath(voiceFile) : undefined;
 
       if (['tts', 'clon', 'vdes'].includes(selected.task)) {
@@ -2459,8 +2466,8 @@
         const effectiveChunkBudget = Math.max(40, chunkBudget);
         if (selected.family === 'voxcpm2') options.text_chunk_size = effectiveChunkBudget;
         // Keep model-owned voice conditioning across chunks inside one request.
-        if (['ming3_tts', 'zonos2', 'zonos3', 'm5_tts', 'voxmel_tts', 'tiny_voca'].includes(selected.family) && longText) options.text_chunk_size = effectiveChunkBudget;
-        const chunks = longText && selected.task !== 'vdes' && !['moss_ttsd', 'ming3_tts', 'zonos2', 'zonos3', 'm5_tts', 'voxmel_tts', 'tiny_voca'].includes(selected.family)
+        if (['ming3_tts', 'zonos2', 'zonos3', 'm5_tts', 'voxmel_tts', 'tiny_voca', 'longcat_audiodit2'].includes(selected.family) && longText) options.text_chunk_size = effectiveChunkBudget;
+        const chunks = longText && selected.task !== 'vdes' && !['moss_ttsd', 'ming3_tts', 'zonos2', 'zonos3', 'm5_tts', 'voxmel_tts', 'tiny_voca', 'longcat_audiodit2'].includes(selected.family)
           ? splitTtsChunks(text, effectiveChunkBudget)
           : [text];
         const audioChunks: Blob[] = [];
@@ -2472,7 +2479,7 @@
           const body: Record<string, unknown> = {
             model: selected.id,
             input: chunks[index],
-            language: ['moss_ttsd', 'moss_voicegen'].includes(selected.family) ? mossLanguage : language,
+            language: selected.family === 'longcat_audiodit2' ? undefined : ['moss_ttsd', 'moss_voicegen'].includes(selected.family) ? mossLanguage : language,
             seed: chunkSeed(resolvedSeed, index),
             options
           };
@@ -2553,15 +2560,15 @@
         if (needsSource && !audio) throw new StatusWarning('Choose a source audio file.');
         const request: Record<string, unknown> = { options };
         if (['gen', 's2s', 'align'].includes(selected.task) && text.trim() && !usesYue2Request && !usesFixedChatPrompt && !['apollo', 'universr', 'reuse', 'realtime_reuse', 'voice_isolator', 'sidon', 'mossformer2'].includes(selected.family)) request.text = text;
-        if (['gen', 's2s', 'align'].includes(selected.task) && language.trim() && !usesYue2Request && !['apollo', 'universr', 'reuse', 'realtime_reuse', 'voice_isolator', 'sidon'].includes(selected.family)) request.language = language;
+        if (['gen', 's2s', 'align'].includes(selected.task) && language.trim() && !usesYue2Request && !['apollo', 'universr', 'reuse', 'realtime_reuse', 'voice_isolator', 'sidon', 'haru', 'magenta_realtime_3'].includes(selected.family)) request.language = language;
         if (selected.task === 'gen') {
           if (usesYue2Request) {
             request.lyrics = lyrics.trim();
           } else {
             const resolvedText = requestText();
             if (resolvedText) request.text = resolvedText;
-            if (lyrics.trim() && selected.family !== 'moss_soundeffect') request.lyrics = lyrics;
-            if (!isFireRedAudioEdit && selected.family !== 'auk') {
+            if (lyrics.trim() && !['moss_soundeffect', 'magenta_realtime_3'].includes(selected.family)) request.lyrics = lyrics;
+            if (!isFireRedAudioEdit && selected.family !== 'auk' && !(selected.family === 'magenta_realtime_3' && audio)) {
               options.duration_sec = duration;
             }
           }
@@ -3313,7 +3320,7 @@
               setSourceFile={(file: File | null) => sourceFile = file}
               startSourceRecording={() => startRecording('source')}
               stopSourceRecording={stopRecording} />
-        {:else if selected.task === 'gen' && selected.family !== 'moss_soundeffect'}
+        {:else if selected.task === 'gen' && !['moss_soundeffect', 'magenta_realtime_3'].includes(selected.family)}
           <label for="lyrics">{tr('request.lyrics')} <span>{lyricsRequired ? tr('voice.required') : tr('request.optional')}</span></label>
           <textarea id="lyrics" rows="3" bind:value={lyrics} required={lyricsRequired}
             aria-required={lyricsRequired} placeholder="[Verse]…"></textarea>
@@ -3331,7 +3338,7 @@
         {/if}
 
         <div class="field-grid">
-          {#if ['tts', 'clon', 'asr', 'gen', 's2s', 'align', 'vdes'].includes(selected.task) && !replacesGenericControls.language && !['apollo', 'universr', 'moss_transcribe_diarize', 'builtin_audio_utils', 'sam_audio', 'samsone', 'gigaam_asr', 'maya1', 'owsm', 'owsm_ctc', 'index_echo', 'audio_flamingo', 'kugelaudio', 'reuse', 'realtime_reuse', 'voice_isolator', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'sidon', 'hviske_asr_v6', 'voxtral_tts', 'zonos2', 'zonos3'].includes(selected.family)}
+          {#if ['tts', 'clon', 'asr', 'gen', 's2s', 'align', 'vdes'].includes(selected.task) && !replacesGenericControls.language && !['apollo', 'universr', 'moss_transcribe_diarize', 'builtin_audio_utils', 'sam_audio', 'samsone', 'gigaam_asr', 'maya1', 'owsm', 'owsm_ctc', 'index_echo', 'audio_flamingo', 'kugelaudio', 'reuse', 'realtime_reuse', 'voice_isolator', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'sidon', 'hviske_asr_v6', 'voxtral_tts', 'zonos2', 'zonos3', 'longcat_audiodit2', 'haru', 'magenta_realtime_3'].includes(selected.family)}
             <div>
               <label for="language">{tr('request.language')} {#if !asrLanguages[selected.family]}<span>{tr('request.autoLanguage')}</span>{/if}</label>
               {#if ['moss_ttsd', 'moss_voicegen'].includes(selected.family)}
@@ -3363,10 +3370,10 @@
               {/if}
             </div>
           {/if}
-          {#if selected.task === 'gen' && !replacesGenericControls.duration}
+          {#if selected.task === 'gen' && !replacesGenericControls.duration && !(selected.family === 'magenta_realtime_3' && sourceFile)}
             <div>
               <label for="duration">{tr('request.duration')}{#if allowsAutoDuration} <span>{tr('request.autoDuration')}</span>{/if}</label>
-              <input id="duration" type="number" min={selected.family === 'moss_soundeffect' ? 0.1 : allowsAutoDuration ? -1 : 1} max={selected.family === 'moss_soundeffect' ? 30 : undefined} step="0.1" value={duration}
+              <input id="duration" type="number" min={selected.family === 'magenta_realtime_3' ? 0.04 : selected.family === 'moss_soundeffect' ? 0.1 : selected.family === 'ace_music' ? 0.08 : allowsAutoDuration ? -1 : 1} max={selected.family === 'moss_soundeffect' ? 30 : selected.family === 'ace_music' ? 600 : undefined} step={selected.family === 'magenta_realtime_3' ? 0.04 : selected.family === 'ace_music' ? 0.08 : 0.1} value={duration}
                 on:input={(event) => setDuration(event.currentTarget.valueAsNumber)} />
               {#if selected.family === 'minimax_h3'}
                 <small>{tr('request.minimaxFrames', { frames: Number(advancedValues.num_frames || 0) })}</small>
@@ -3377,7 +3384,7 @@
 
             {#if acceptsSource && selected.family !== 'liveavatar'}
               <section class="studio-input-section">
-              <label class="studio-section-label" for="source"><AudioLines size={17} />{tr('request.sourceAudio')} <span>{needsSource ? '' : `(${tr('request.optional')})`}</span></label>
+              <label class="studio-section-label" for="source"><AudioLines size={17} />{selected.family === 'magenta_realtime_3' ? 'Track to accompany' : tr('request.sourceAudio')} <span>{needsSource ? '' : `(${tr('request.optional')})`}</span></label>
               <input id="source" class="file file-native" type="file" accept="audio/*"
                 bind:this={sourceInput}
                 on:change={(event) => sourceFile = event.currentTarget.files?.[0] || null} />
@@ -3454,7 +3461,7 @@
                   on:change={(event) => chooseVoiceReference(event.currentTarget.files?.[0] || null)} />
                 <label class="file-picker" for="voice"><FolderOpen size={16} /><strong>{tr('file.choose')}</strong><span>{voiceFile?.name || tr('file.none')}</span></label>
               </div>
-              {#if selected.family !== 'auk'}
+              {#if !['auk', 'haru'].includes(selected.family)}
                 <div>
                   <label for="reference-file">{tr('voice.referenceText')} <span>.txt</span></label>
                   <input id="reference-file" class="file file-native" type="file" accept=".txt,text/plain"
@@ -3482,7 +3489,7 @@
           {/if}
           {#if !usesBuiltInVoiceSelector || !quickStartVoice}
             <MediaPreview file={voiceFile} kind="audio" label={tr('file.preview')} />
-            {#if selected.family !== 'auk'}
+            {#if !['auk', 'haru'].includes(selected.family)}
               <label for="reference">{tr('voice.transcript')}
                 <span>{referenceTextRequired ? tr('voice.requiredClone') : tr('voice.recommendedClone')}</span>
               </label>
@@ -3490,6 +3497,18 @@
                 placeholder={tr('voice.transcriptPlaceholder')}></textarea>
             {/if}
           {/if}
+          </section>
+        {/if}
+
+        {#if selected.family === 'magenta_realtime_3'}
+          <section class="studio-input-section">
+            <label class="studio-section-label" for="style-audio">Style reference audio <span>{tr('request.optional')}</span></label>
+            <input id="style-audio" class="file file-native" type="file" accept="audio/*" bind:this={voiceInput}
+              on:change={(event) => chooseVoiceReference(event.currentTarget.files?.[0] || null)} />
+            <label class="file-picker" for="style-audio"><FolderOpen size={16} /><strong>{tr('file.choose')}</strong><span>{voiceFile?.name || tr('file.none')}</span></label>
+            <small>Replaces the text style prompt; the source track remains the accompaniment input.</small>
+            <div class="media-actions"><button type="button" disabled={!voiceFile} on:click={clearVoiceReference}>{tr('file.clear')}</button></div>
+            <MediaPreview file={voiceFile} kind="audio" label={tr('file.preview')} />
           </section>
         {/if}
 

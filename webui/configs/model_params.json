@@ -1,4 +1,37 @@
 {
+  "dbs": [
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "dbs.exec_plan", "info": "Set lstm.impl to ggml or cudnn. CUDA automatically uses cuDNN when available; explicit cudnn requires a compatible build.", "default": "{}"}
+  ],
+  "haru": [
+    {"name": "system_prompt", "type": "text", "label": "System prompt", "lines": 3},
+    {"name": "speak_first", "type": "bool", "label": "Speak first", "default": false},
+    {"name": "temperature", "type": "number", "label": "Temperature", "minimum": 0, "default": 0.7},
+    {"name": "top_k", "type": "number", "label": "Top k", "minimum": 0, "step": 1, "default": 25},
+    {"name": "top_p", "type": "number", "label": "Top p", "minimum": 0.01, "maximum": 1, "default": 1},
+    {"name": "guidance_scale", "type": "number", "label": "Guidance scale", "minimum": 1, "maximum": 2, "default": 1.5},
+    {"name": "eop_bias", "type": "number", "label": "Eop bias", "default": 0},
+    {"name": "max_frames", "type": "number", "label": "Max frames", "minimum": 1, "step": 1, "default": 27000},
+    {"name": "weight_type", "type": "choice", "label": "Weight type", "scope": "session", "session_option": "haru.weight_type", "choices": ["native", "f32", "f16"], "info": "Native preserves checkpoint precision. Haru 122B IQ requires Native.", "default": "native"}
+  ],
+  "longcat_audiodit2": [
+    {"name": "text_normalization", "type": "bool", "label": "Text normalization", "default": true},
+    {"name": "text_normalization_language", "type": "choice", "label": "Text normalization language", "choices": ["auto", "en", "zh"], "default": "auto"},
+    {"name": "duration_sec", "type": "number", "label": "Duration sec", "minimum": 0.1, "maximum": 60, "info": "Optional duration per text chunk; otherwise estimated from the text."},
+    {"name": "text_chunk_size", "type": "number", "label": "Text chunk size", "minimum": 1, "step": 1, "default": 200},
+    {"name": "text_chunk_mode", "type": "choice", "label": "Text chunk mode", "choices": ["word_budget", "default", "tag_aware", "endline"], "default": "word_budget"},
+    {"name": "weight_type", "type": "choice", "label": "Weight type", "scope": "session", "session_option": "weight_type", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Weight storage precision.", "default": "native"}
+  ],
+  "magenta_realtime_3": [
+    {"name": "temperature", "type": "number", "label": "Temperature", "minimum": 0, "default": 1},
+    {"name": "top_k", "type": "number", "label": "Top k", "minimum": 0, "maximum": 1024, "step": 1, "default": 30},
+    {"name": "guidance_scale", "type": "number", "label": "Guidance scale", "minimum": -1, "maximum": 4, "default": 1.4},
+    {"name": "use_mapper", "type": "bool", "label": "Use mapper", "default": true},
+    {"name": "audio_guidance_scale", "type": "number", "label": "Audio guidance scale", "minimum": 0, "maximum": 2, "default": 0.6},
+    {"name": "role_guidance_scale", "type": "number", "label": "Role guidance scale", "minimum": -1, "maximum": 4, "default": 3.6},
+    {"name": "target_role", "type": "choice", "label": "Target role", "choices": ["masked", "bass", "drums", "other", "bass+drums", "bass+other", "drums+other", "bass+drums+other"], "default": "masked"},
+    {"name": "style_rvq_levels", "type": "number", "label": "Style rvq levels", "minimum": 0, "maximum": 12, "step": 1, "default": 6},
+    {"name": "weight_type", "type": "choice", "label": "Weight type", "scope": "session", "session_option": "magenta_realtime_3.weight_type", "choices": ["native", "f32", "f16", "bf16", "q8_0", "q4_k"], "info": "Weight storage precision.", "default": "native"}
+  ],
   "ditto": [
     {"name": "num_inference_steps", "type": "number", "label": "Num inference steps", "info": "DDIM denoising steps.", "default": 50, "minimum": 1, "maximum": 1000, "step": 1},
     {"name": "guidance_scale", "type": "number", "label": "Guidance scale", "info": "Classifier-free motion guidance.", "default": 2.0, "minimum": 0},
@@ -761,6 +794,21 @@
     {"name": "edge_pad_duration_sec", "type": "number", "label": "edge_pad_duration_sec", "default": 0.1, "minimum": 0.0, "step": 0.05}
   ],
 
+  "ace_music": [
+    {"name": "num_inference_steps", "type": "number", "label": "Sampling steps", "default": 15, "minimum": 1, "step": 1, "precision": 0},
+    {"name": "sampler_mode", "type": "choice", "label": "Sampler", "default": "ab3", "choices": ["ab3", "euler"]},
+    {"name": "loop_depth", "type": "choice", "label": "Language-model loop depth", "default": "2", "choices": ["1", "2", "3"]},
+    {"name": "generate_score", "type": "bool", "label": "Generate ABC score", "default": false, "info": "Generate a musical score before the music tokens."},
+    {"name": "mem_saver", "type": "bool", "label": "Memory saver", "default": false, "info": "Use CPU text encoding and decoder tiles capped at 64 frames. Trades speed for lower VRAM.", "scope": "session", "session_option": "mem_saver"},
+    {"name": "decoder_tile_frames", "type": "number", "label": "Decoder tile frames", "default": 128, "minimum": 33, "maximum": 128, "step": 1, "precision": 0, "info": "Includes 32 frames of context. Smaller tiles reduce VRAM; memory saver caps this at 64.", "scope": "session", "session_option": "decoder_tile_frames"},
+    {"name": "decoder_direct_output_conv", "type": "bool", "label": "Direct decoder output convolution", "default": false, "info": "Requires CUDA and decoder.impl=ggml in the execution plan. Uses slightly more VRAM for faster decoding.", "scope": "session", "session_option": "decoder_direct_output_conv"},
+    {"name": "llm_weight_type", "type": "choice", "label": "Language-model weights", "default": "native", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Native preserves the selected package precision. Reload after changing.", "scope": "session", "session_option": "llm_weight_type"},
+    {"name": "dit_weight_type", "type": "choice", "label": "DiT weights", "default": "native", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Native preserves the selected package precision. Reload after changing.", "scope": "session", "session_option": "dit_weight_type"},
+    {"name": "text_encoder_weight_type", "type": "choice", "label": "Text-encoder weights", "default": "native", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Native preserves the selected package precision. Reload after changing.", "scope": "session", "session_option": "text_encoder_weight_type"},
+    {"name": "vae_weight_type", "type": "choice", "label": "Waveform decoder weights", "default": "native", "choices": ["native", "f16", "f32"], "info": "F32 requires decoder.impl=ggml. cuDNN and ANE require F16. Reload after changing.", "scope": "session", "session_option": "vae_weight_type"},
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "default": "{}", "info": "text_encoder.backend may be cpu or the model backend. decoder.impl is ggml, cudnn (CUDA with compiled cuDNN support), or ane (Metal with compiled ANE support). CUDA automatically uses cuDNN when available. Reload after changing.", "scope": "session", "session_option": "exec_plan"}
+  ],
+
   "ace_step": [
     {"name": "lora", "type": "text", "scope": "session", "session_option": "ace_step.lora", "label": "LoRA adapter", "default": "", "info": "Adapter file or PEFT directory on the server; relative paths use the model root."},
     {"name": "lora_scale", "type": "number", "scope": "session", "session_option": "ace_step.lora_scale", "label": "LoRA strength", "default": 1, "step": 0.1, "info": "Multiplies the adapter metadata scale; zero disables the adapter."},
@@ -801,6 +849,7 @@
   ],
 
   "yue2": [
+    {"name": "lyrics_guidance_scale", "type": "number", "label": "Lyrics guidance scale", "minimum": 0, "maximum": 20, "info": "Optional separate lyrics guidance for RS-FTW. Blank retains shared guidance."},
     {"name": "ar_lora", "type": "text", "scope": "session", "session_option": "yue2.ar_lora", "label": "ar_lora", "label_en": "AR LoRA adapter", "default": "", "placeholder": "/path/to/ar_lora_inst_v3abc.safetensors", "info": "Unfused AR adapter for score and semantic planning; relative paths resolve against the model root. Reload the model after changing this value."},
     {"name": "ar_lora_scale", "type": "number", "scope": "session", "session_option": "yue2.ar_lora_scale", "label": "ar_lora_scale", "label_en": "AR LoRA strength", "default": 1, "step": 0.1, "info": "Scales the AR adapter deltas; 0 disables it. Reload the model after changing this value."},
     {"name": "nar_lora", "type": "text", "scope": "session", "session_option": "yue2.nar_lora", "label": "nar_lora", "label_en": "NAR LoRA adapter", "default": "", "placeholder": "/path/to/nar_lora_joint_v4.safetensors", "info": "Unfused NAR adapter for acoustic detail; relative paths resolve against the model root. Reload the model after changing this value."},
