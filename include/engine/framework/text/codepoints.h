@@ -38,8 +38,8 @@ struct CodepointSplitOptions {
     std::function<int64_t(const std::string &)> measure;
 };
 
-// Stateless UTF-8 processing backed by utf8proc. Return final decisions, text
-// or segments; no decoded-character collection or borrowed storage escapes.
+// Stateless UTF-8 processing backed by utf8proc. High-level operations return
+// final decisions, text or segments; bulk conversions serve numeric grammars.
 // All overloads validate the complete input and throw std::invalid_argument
 // with the offending byte offset on malformed UTF-8. Empty input does not match.
 // SingleRange requires every character to lie in the same configured range.
@@ -51,6 +51,14 @@ std::vector<std::string> split_codepoints(
     std::string_view input, const std::vector<CodepointRange> & ranges = {});
 // Count validated Unicode scalars without allocating character strings.
 size_t count_codepoints(std::string_view input);
+// Bulk conversion for grammars that operate on numeric Unicode sequences.
+// Preserve scalar order, NUL and combining marks; do not normalize text.
+// Both directions reject invalid Unicode scalars.
+std::u32string utf8_to_utf32(std::string_view input);
+std::string utf32_to_utf8(std::u32string_view input);
+// Numeric-vector form for existing normalization APIs.
+std::vector<uint32_t> decode_codepoints(std::string_view input);
+std::string encode_codepoints(const std::vector<uint32_t> & input);
 // Return a character-indexed slice of already split text; no UTF-8 redecoding.
 // Throws std::out_of_range when the requested span is outside the pieces.
 std::string slice_codepoints(const std::vector<std::string> & pieces, size_t first, size_t count);

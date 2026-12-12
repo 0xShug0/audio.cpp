@@ -1,4 +1,5 @@
 #include "engine/models/supertonic/tokenizer_text.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/text/unicode_normalization.h"
 
@@ -84,29 +85,6 @@ bool is_reference_emoji(uint32_t codepoint) {
            (codepoint >= 0x1F300 && codepoint <= 0x1F64F) || (codepoint >= 0x1F680 && codepoint <= 0x1FAFF);
 }
 
-std::string codepoints_to_utf8(const std::vector<uint32_t> & codepoints) {
-    std::string out;
-    out.reserve(codepoints.size());
-    for (const uint32_t codepoint : codepoints) {
-        if (codepoint < 0x80U) {
-            out += static_cast<char>(codepoint);
-        } else if (codepoint < 0x800U) {
-            out += static_cast<char>(0xC0U | (codepoint >> 6U));
-            out += static_cast<char>(0x80U | (codepoint & 0x3FU));
-        } else if (codepoint < 0x10000U) {
-            out += static_cast<char>(0xE0U | (codepoint >> 12U));
-            out += static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU));
-            out += static_cast<char>(0x80U | (codepoint & 0x3FU));
-        } else {
-            out += static_cast<char>(0xF0U | (codepoint >> 18U));
-            out += static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3FU));
-            out += static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU));
-            out += static_cast<char>(0x80U | (codepoint & 0x3FU));
-        }
-    }
-    return out;
-}
-
 }  // namespace
 
 SupertonicTextTokenizer::SupertonicTextTokenizer(std::shared_ptr<const SupertonicAssets> assets)
@@ -114,7 +92,7 @@ SupertonicTextTokenizer::SupertonicTextTokenizer(std::shared_ptr<const Supertoni
 
 SupertonicTextInputs SupertonicTextTokenizer::encode(const std::string & text, const std::string & language) const {
     const auto processed = preprocess(text, language);
-    const auto codepoints = utf8_to_codepoints(processed);
+    const auto codepoints = engine::text::decode_codepoints(processed);
     SupertonicTextInputs out;
     out.length = static_cast<int64_t>(codepoints.size());
     out.ids.reserve(codepoints.size());
@@ -135,9 +113,9 @@ std::string SupertonicTextTokenizer::preprocess(const std::string & text, const 
     }
     // Like the reference, normalize first: full-width punctuation and spaces are plain ASCII
     // by the time the replacements and the final period check run. Emoji are dropped next.
-    auto codepoints = engine::text::normalize_nfkd_codepoints(utf8_to_codepoints(text));
+    auto codepoints = engine::text::normalize_nfkd_codepoints(engine::text::decode_codepoints(text));
     codepoints.erase(std::remove_if(codepoints.begin(), codepoints.end(), is_reference_emoji), codepoints.end());
-    std::string result = codepoints_to_utf8(codepoints);
+    std::string result = engine::text::encode_codepoints(codepoints);
     const std::pair<const char *, const char *> replacements[] = {
         {"–", "-"}, {"‑", "-"}, {"—", "-"}, {"_", " "}, {"“", "\""}, {"”", "\""}, {"‘", "'"}, {"’", "'"},
         {"´", "'"}, {"`", "'"}, {"[", " "}, {"]", " "}, {"|", " "}, {"/", " "}, {"#", " "}, {"→", " "},
@@ -169,39 +147,6 @@ std::string SupertonicTextTokenizer::preprocess(const std::string & text, const 
         result += ".";
     }
     return "<" + language + ">" + result + "</" + language + ">";
-}
-
-std::vector<uint32_t> SupertonicTextTokenizer::utf8_to_codepoints(const std::string & text) const {
-    std::vector<uint32_t> out;
-    for (size_t i = 0; i < text.size();) {
-        const auto c = static_cast<unsigned char>(text[i]);
-        uint32_t codepoint = 0;
-        size_t width = 0;
-        if ((c & 0x80U) == 0U) {
-            codepoint = c;
-            width = 1;
-        } else if ((c & 0xE0U) == 0xC0U && i + 1 < text.size()) {
-            codepoint = static_cast<uint32_t>(c & 0x1FU) << 6U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1]) & 0x3FU);
-            width = 2;
-        } else if ((c & 0xF0U) == 0xE0U && i + 2 < text.size()) {
-            codepoint = static_cast<uint32_t>(c & 0x0FU) << 12U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1]) & 0x3FU) << 6U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 2]) & 0x3FU);
-            width = 3;
-        } else if ((c & 0xF8U) == 0xF0U && i + 3 < text.size()) {
-            codepoint = static_cast<uint32_t>(c & 0x07U) << 18U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1]) & 0x3FU) << 12U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 2]) & 0x3FU) << 6U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 3]) & 0x3FU);
-            width = 4;
-        } else {
-            throw std::runtime_error("Supertonic input contains invalid UTF-8");
-        }
-        out.push_back(codepoint);
-        i += width;
-    }
-    return out;
 }
 
 }  // namespace engine::models::supertonic

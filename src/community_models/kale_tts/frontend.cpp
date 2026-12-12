@@ -1,4 +1,5 @@
 #include "engine/community_models/kale_tts/frontend.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <utf8proc.h>
 
@@ -14,22 +15,6 @@ namespace {
 
 constexpr int kIpaWithUnderscoreSeparator = ('_' << 8) | 0x02;
 constexpr int32_t kSpaceId = 16;
-
-std::vector<std::string> code_points(const std::string & text) {
-    std::vector<std::string> out;
-    size_t at = 0;
-    while (at < text.size()) {
-        utf8proc_int32_t c = 0;
-        const auto used = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + at),
-                                           static_cast<utf8proc_ssize_t>(text.size() - at), &c);
-        if (used <= 0) {
-            throw std::runtime_error("kale-tts: the text is not valid UTF-8");
-        }
-        out.push_back(text.substr(at, static_cast<size_t>(used)));
-        at += static_cast<size_t>(used);
-    }
-    return out;
-}
 
 // word<TAB>IPA lines; '#' starts a comment; "word#v" (the form before a vowel) is not used here
 void read_table(const std::string & text, std::unordered_map<std::string, std::string> & out) {
@@ -145,7 +130,7 @@ std::vector<std::string> split_whitespace(const std::string & text) {
 std::vector<std::string> kokoro_native(const std::vector<std::string> & chars, bool british) {
     static const std::set<std::string> vowels = [] {
         std::set<std::string> v;
-        for (const auto & c : code_points("aeiouɑɐɒæəɘɚɛɜɝɞɪɨʊʉʌɔøœɤɯʏyAIWOYᵊᵻ")) v.insert(c);
+        for (const auto & c : engine::text::split_codepoints("aeiouɑɐɒæəɘɚɛɜɝɞɪɨʊʉʌɔøœɤɯʏyAIWOYᵊᵻ")) v.insert(c);
         return v;
     }();
     std::vector<std::pair<std::string, std::string>> pairs = {{"eɪ", "A"}, {"aɪ", "I"}, {"aʊ", "W"}, {"ɔɪ", "Y"}, {"tʃ", "ʧ"}, {"dʒ", "ʤ"}};
@@ -258,7 +243,7 @@ std::string KaleFrontend::word_ipa(const std::string & word, bool british) const
 
 std::vector<int32_t> KaleFrontend::ids(const std::string & ipa, bool british) const {
     std::vector<std::string> chars;
-    for (const auto & c : code_points(ipa)) {
+    for (const auto & c : engine::text::split_codepoints(ipa)) {
         if (assets_.config.vocab.count(c) || c == "ɚ" || c == "ɝ" || c == "ɾ" || c == "ː") chars.push_back(c);
     }
     if (assets_.config.kokoro_native) chars = kokoro_native(chars, british);
@@ -293,7 +278,7 @@ std::vector<std::string> KaleFrontend::sentence_texts(const std::string & text) 
 
 std::vector<int32_t> KaleFrontend::phoneme_ids(const std::string & phonemes) const {
     std::vector<int32_t> out;
-    for (const auto & c : code_points(phonemes)) {
+    for (const auto & c : engine::text::split_codepoints(phonemes)) {
         const auto found = assets_.config.vocab.find(c);
         if (found == assets_.config.vocab.end()) {
             throw std::runtime_error("kale-tts: phoneme '" + c + "' is not in the model's symbols (use Kokoro's own symbols)");

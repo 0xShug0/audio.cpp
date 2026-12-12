@@ -32,6 +32,36 @@ bool contains(uint32_t value, const CodepointRange & range) {
     return value >= range.first && value <= range.last;
 }
 
+template<typename Output>
+Output decode(std::string_view input) {
+    Output result;
+    result.reserve(input.size());
+    for (size_t offset = 0; offset < input.size();) {
+        const auto cp = read(input, offset);
+        result.push_back(cp.value);
+        offset += cp.width;
+    }
+    return result;
+}
+
+template<typename Input>
+std::string encode(const Input & input) {
+    std::string result;
+    result.reserve(input.size());
+    for (const auto cp : input) {
+        if (cp < 0x80) { result.push_back(static_cast<char>(cp)); continue; }
+        utf8proc_uint8_t bytes[4];
+        // utf8proc rejects out-of-range values but deliberately permits surrogates.
+        const auto width = cp >= 0xD800 && cp <= 0xDFFF ? 0 :
+            utf8proc_encode_char(static_cast<utf8proc_int32_t>(cp), bytes);
+        if (width <= 0) {
+            throw std::invalid_argument("cannot encode invalid Unicode scalar " + std::to_string(cp));
+        }
+        result.append(reinterpret_cast<const char *>(bytes), static_cast<size_t>(width));
+    }
+    return result;
+}
+
 }  // namespace
 
 bool process_codepoints(std::string_view input, const CodepointMatchOptions & options) {
@@ -71,6 +101,22 @@ size_t count_codepoints(std::string_view input) {
     size_t count = 0;
     for (size_t offset = 0; offset < input.size(); ++count) offset += read(input, offset).width;
     return count;
+}
+
+std::u32string utf8_to_utf32(std::string_view input) {
+    return decode<std::u32string>(input);
+}
+
+std::string utf32_to_utf8(std::u32string_view input) {
+    return encode(input);
+}
+
+std::vector<uint32_t> decode_codepoints(std::string_view input) {
+    return decode<std::vector<uint32_t>>(input);
+}
+
+std::string encode_codepoints(const std::vector<uint32_t> & input) {
+    return encode(input);
 }
 
 std::string slice_codepoints(const std::vector<std::string> & pieces, size_t first, size_t count) {
