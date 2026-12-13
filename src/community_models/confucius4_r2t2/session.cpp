@@ -5,6 +5,7 @@
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/community_models/confucius4_r2t2/text_postprocess.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <chrono>
@@ -243,7 +244,7 @@ R2T2ASRResult R2T2ASRSession::run_single(const R2T2ASRRequest & request) {
     const auto prompt = tokenizer_.build_prompt(request.context, request.language, features.encoder_tokens);
     const auto audio_embeddings = audio_encoder_.encode(features);
     const auto tokens = thinker_.generate(prompt, audio_embeddings, request.generation);
-    const std::string raw = tokenizer_.decode(tokens.token_ids);
+    const std::string raw = sanitize_utf8_lossy(tokenizer_.decode(tokens.token_ids));
 
     R2T2ASRResult result;
     const auto parsed = parse_asr_output(raw, request.language);
@@ -442,8 +443,7 @@ R2T2ASRSession::StreamOutcome R2T2ASRSession::decode_stream_chunk(bool final_flu
     ++stream_decodes_;
     debug::trace_log_scalar("confucius4_r2t2.stream.cached_prefix_steps", cached_prefix_steps);
     std::string generated = generate_text(prompt, embeddings, cached_prefix_steps);
-    generated = normalize_punct_by_context(generated);
-    generated = sanitize_utf8_lossy(generated);
+    generated = normalize_punct_by_context(sanitize_utf8_lossy(generated));
     // Remove U+FFFD replacement characters, mirroring .replace('\ufffd', '').
     for (size_t pos = 0; (pos = generated.find(kReplacementChar, pos)) != std::string::npos;) {
         generated.erase(pos, std::char_traits<char>::length(kReplacementChar));
@@ -512,15 +512,13 @@ void R2T2ASRSession::publish_stream_delta(const std::string & fixed_text, runtim
     // fixed_text contains transcript text only; metadata must never advance
     // this code-point offset. Stable transcript prefixes may still shrink
     // between chunks, so only publish newly committed code points.
-    const size_t length = utf8_codepoint_count(fixed_text);
+    const auto codepoints = engine::text::utf8_to_utf32(fixed_text);
+    const size_t length = codepoints.size();
     if (length <= published_codepoints_) {
         return;
     }
     runtime::Transcript transcript;
-    transcript.text = utf8_slice_from_codepoint(fixed_text, published_codepoints_);
-    if (transcript.text.empty()) {
-        return;
-    }
+    transcript.text = engine::text::utf32_to_utf8(std::u32string_view(codepoints).substr(published_codepoints_));
     transcript.language = language_;
     event.partial_text = std::move(transcript);
     published_codepoints_ = length;

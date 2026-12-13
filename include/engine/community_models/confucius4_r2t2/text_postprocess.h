@@ -66,12 +66,4 @@ std::string text_after_asr_tag(const std::string & text);
 
 bool ends_with_rollback_punctuation(const std::string & trimmed_text);
 
-/// Number of Unicode code points (what Python's len() counts on str).
-std::size_t utf8_codepoint_count(const std::string & text);
-
-/// Returns the suffix starting at `start_codepoint` (never splits a code
-/// point, unlike a byte-based substr). Used to reproduce the reference
-/// integrator's `fixed_text[len(last_fixed_text):]` slice.
-std::string utf8_slice_from_codepoint(const std::string & text, std::size_t start_codepoint);
-
 }  // namespace engine::community_models::confucius4_r2t2
