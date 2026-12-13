@@ -1,4 +1,5 @@
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/models/supertonic/tokenizer_text.h"
 
 #include "test_assert.h"
@@ -29,38 +30,9 @@ struct TextCase {
     const char * text;
 };
 
-std::vector<uint32_t> utf8_to_codepoints(std::string_view text) {
-    std::vector<uint32_t> out;
-    for (size_t i = 0; i < text.size();) {
-        const auto c = static_cast<unsigned char>(text[i]);
-        uint32_t codepoint = 0;
-        size_t width = 0;
-        if ((c & 0x80U) == 0U) {
-            codepoint = c;
-            width = 1;
-        } else if ((c & 0xE0U) == 0xC0U && i + 1 < text.size()) {
-            codepoint = static_cast<uint32_t>(c & 0x1FU) << 6U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1]) & 0x3FU);
-            width = 2;
-        } else if ((c & 0xF0U) == 0xE0U && i + 2 < text.size()) {
-            codepoint = static_cast<uint32_t>(c & 0x0FU) << 12U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1]) & 0x3FU) << 6U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 2]) & 0x3FU);
-            width = 3;
-        } else if ((c & 0xF8U) == 0xF0U && i + 3 < text.size()) {
-            codepoint = static_cast<uint32_t>(c & 0x07U) << 18U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1]) & 0x3FU) << 12U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 2]) & 0x3FU) << 6U;
-            codepoint |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + 3]) & 0x3FU);
-            width = 4;
-        } else {
-            throw std::runtime_error("invalid UTF-8 in unicode normalization test");
-        }
-        out.push_back(codepoint);
-        i += width;
-    }
-    return out;
-}
+namespace prep = engine::text::normalization;
+const prep::PreparationOptions nfd{prep::UnicodeForm::NFD, prep::Whitespace::Preserve};
+const prep::PreparationOptions nfkd{prep::UnicodeForm::NFKD, prep::Whitespace::Preserve};
 
 const std::vector<Case> & issue_cases() {
     static const std::vector<Case> cases = {
@@ -266,14 +238,12 @@ void require_eq_u32_vector(
 
 void test_issue_character_decompositions() {
     for (const auto & test_case : issue_cases()) {
-        std::vector<uint32_t> out;
-        const bool decomposed = engine::text::append_known_unicode_decomposition(test_case.input, out);
-        engine::test::require(decomposed, "expected decomposition");
-        require_eq_u32_vector(out, test_case.expected, "direct decomposition");
-        require_eq_u32_vector(
-            engine::text::decompose_known_unicode_codepoints({test_case.input}),
-            test_case.expected,
-            "vector decomposition");
+        const auto input = engine::text::encode_codepoints({test_case.input});
+        const auto prepared = prep::prepare_text(input, nfd);
+        require_eq_u32_vector(engine::text::decode_codepoints(prepared),
+                              test_case.expected, "direct decomposition");
+        engine::test::require_eq(prepared,
+                                 engine::text::encode_codepoints(test_case.expected), "UTF-8 decomposition");
     }
 }
 
@@ -288,46 +258,38 @@ void test_mixed_sequence_and_passthrough() {
         0x0065, 0x0301,
     };
     require_eq_u32_vector(
-        engine::text::decompose_known_unicode_codepoints(input),
+        engine::text::decode_codepoints(prep::prepare_text(engine::text::encode_codepoints(input), nfd)),
         expected,
         "mixed sequence");
 
-    std::vector<uint32_t> out;
-    engine::test::require(!engine::text::append_known_unicode_decomposition(0x2603, out), "snowman passthrough");
-    engine::test::require(out.empty(), "snowman append output");
-    require_eq_u32_vector(
-        engine::text::decompose_known_unicode_codepoints({0x2603}),
-        {0x2603},
-        "snowman vector passthrough");
+    require_eq_u32_vector(engine::text::decode_codepoints(prep::prepare_text("☃", nfd)),
+                          {0x2603}, "snowman passthrough");
 }
 
 void test_nfkd_extended_coverage() {
     require_eq_u32_vector(
-        engine::text::normalize_nfkd_codepoints({0x1EA1, 0x0020, 0xFF01, 0xFF0C, 0xFF1F}),
+        engine::text::decode_codepoints(prep::prepare_text("ạ ！，？", nfkd)),
         {0x0061, 0x0323, 0x0020, 0x0021, 0x002C, 0x003F},
         "vietnamese and fullwidth nfkd");
     require_eq_u32_vector(
-        engine::text::normalize_nfkd_codepoints({0xAC01}),
+        engine::text::decode_codepoints(prep::prepare_text("각", nfkd)),
         {0x1100, 0x1161, 0x11A8},
         "hangul nfkd");
     require_eq_u32_vector(
-        engine::text::normalize_nfkd_codepoints({0x30AC, 0x3071}),
+        engine::text::decode_codepoints(prep::prepare_text("ガぱ", nfkd)),
         {0x30AB, 0x3099, 0x306F, 0x309A},
         "kana nfkd");
 
-    std::vector<uint32_t> out;
-    engine::test::require(engine::text::append_nfkd_decomposition(0xFB03, out), "ligature nfkd");
-    require_eq_u32_vector(out, {0x0066, 0x0066, 0x0069}, "ligature decomposition");
-
-    out.clear();
-    engine::test::require(!engine::text::append_nfkd_decomposition(0x2603, out), "snowman nfkd passthrough");
-    engine::test::require(out.empty(), "snowman nfkd append output");
+    require_eq_u32_vector(engine::text::decode_codepoints(prep::prepare_text("ﬃ", nfkd)), {0x0066, 0x0066, 0x0069}, "ligature decomposition");
+    require_eq_u32_vector(engine::text::decode_codepoints(prep::prepare_text("☃", nfkd)), {0x2603}, "snowman nfkd passthrough");
+    require_eq_u32_vector(engine::text::decode_codepoints(prep::prepare_text("é\u0323", nfkd)), {0x65, 0x323, 0x301}, "canonical mark order");
+    require_eq_u32_vector(engine::text::decode_codepoints(prep::prepare_text("Ⅷ", nfkd)), {'V', 'I', 'I', 'I'}, "expansion beyond byte length");
 }
 
 void test_supertonic_failure_class_nfkd_mappings() {
     for (const auto & test_case : supertonic_failure_class_nfkd_cases()) {
         require_eq_u32_vector(
-            engine::text::normalize_nfkd_codepoints({test_case.input}),
+            engine::text::decode_codepoints(prep::prepare_text(engine::text::encode_codepoints({test_case.input}), nfkd)),
             test_case.expected,
             "Supertonic failure class NFKD " + std::to_string(test_case.input));
     }
@@ -342,7 +304,7 @@ std::shared_ptr<const engine::models::supertonic::SupertonicAssets> make_synthet
     const auto add_text = [&](const TextCase & text_case) {
         const std::string wrapped = "<" + std::string(text_case.language) + ">" + text_case.text +
                                     "</" + text_case.language + ">";
-        for (const uint32_t codepoint : engine::text::normalize_nfkd_codepoints(utf8_to_codepoints(wrapped))) {
+        for (const uint32_t codepoint : engine::text::decode_codepoints(prep::prepare_text(wrapped, nfkd))) {
             codepoints.insert(codepoint);
         }
     };
@@ -435,16 +397,16 @@ void test_supertonic_tokenizer_matches_reference_preprocessing() {
         {"en", "Rocket 🚀 launch", "<en>Rocket launch.</en>"},
         {"en", "Sunny ☀ day", "<en>Sunny day.</en>"},
         {"en", "Go Canada 🇨🇦", "<en>Go Canada.</en>"},
-        {"ja", "すごい！", "<ja>すごい!</ja>"},
+        {"ja", "すごい！", "<ja>\u3059\u3053\u3099\u3044!</ja>"},
         {"ja", "本当？", "<ja>本当?</ja>"},
         {"ja", "こんにちは。　", "<ja>こんにちは。</ja>"},
-        {"ko", "안녕하세요！", "<ko>안녕하세요!</ko>"},
+        {"ko", "안녕하세요！", "<ko>\u110b\u1161\u11ab\u1102\u1167\u11bc\u1112\u1161\u1109\u1166\u110b\u116d!</ko>"},
         {"na", "你好，世界！", "<na>你好,世界!</na>"},
         {"en", "Ｈｅｌｌｏ ， world", "<en>Hello, world.</en>"},
     };
     for (const auto & test_case : cases) {
         const auto encoded = tokenizer.encode(test_case.text, test_case.language);
-        const auto expected = engine::text::normalize_nfkd_codepoints(utf8_to_codepoints(test_case.expected));
+        const auto expected = engine::text::decode_codepoints(test_case.expected);
         std::vector<uint32_t> actual;
         for (const int64_t id : encoded.ids) {
             actual.push_back(static_cast<uint32_t>(id));

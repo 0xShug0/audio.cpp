@@ -1,7 +1,8 @@
 #include "english_pronunciation.h"
 
 #include "engine/framework/io/text.h"
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 #include "unicode.h"
 
 #include <utf8proc.h>
@@ -11,6 +12,7 @@
 #include <vector>
 
 namespace engine::community_models::libra_tts {
+namespace prep = engine::text::normalization;
 namespace {
 
 // The checkpoint expects the slash-delimited IPA hints used by its Python frontend.
@@ -61,7 +63,8 @@ std::vector<Word> words(std::string_view input) {
 
 std::string fold(std::string_view word) {
     std::string result;
-    for (auto cp : text::normalize_nfkd_codepoints(unicode_cpts_from_utf8(std::string(word)))) {
+    const auto prepared = prep::prepare_text(word, {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve});
+    for (auto cp : engine::text::decode_codepoints(prepared)) {
         if (cp == 0x2019) cp = '\'';
         if (cp < 128) result += static_cast<char>(cp >= 'A' && cp <= 'Z' ? cp + 32 : cp);
     }

@@ -1,7 +1,7 @@
 #include "engine/models/supertonic/tokenizer_text.h"
 #include "engine/framework/text/codepoints.h"
 
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
 
 #include <algorithm>
 #include <cctype>
@@ -11,6 +11,7 @@
 #include <unordered_set>
 
 namespace engine::models::supertonic {
+namespace prep = engine::text::normalization;
 namespace {
 
 const std::unordered_set<std::string> kLanguages = {
@@ -113,7 +114,8 @@ std::string SupertonicTextTokenizer::preprocess(const std::string & text, const 
     }
     // Like the reference, normalize first: full-width punctuation and spaces are plain ASCII
     // by the time the replacements and the final period check run. Emoji are dropped next.
-    auto codepoints = engine::text::normalize_nfkd_codepoints(engine::text::decode_codepoints(text));
+    const auto prepared = prep::prepare_text(text, {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve});
+    auto codepoints = engine::text::decode_codepoints(prepared);
     codepoints.erase(std::remove_if(codepoints.begin(), codepoints.end(), is_reference_emoji), codepoints.end());
     std::string result = engine::text::encode_codepoints(codepoints);
     const std::pair<const char *, const char *> replacements[] = {

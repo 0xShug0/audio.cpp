@@ -5,6 +5,8 @@
 Use `prepare_text(input, preparation)` from `framework/text/preparation.h`
 for stateless Unicode normalization, whitespace, casing, quotes and sentence
 endings. The default composes NFC and collapses whitespace.
+When the next step requires codepoints, decode the prepared UTF-8 with
+`engine::text::decode_codepoints(prepared)`.
 
 `Frontend(language)` applies linguistic rules to the supplied text. It leaves
 unmatched whitespace, casing and Unicode form intact. Reuse the frontend across

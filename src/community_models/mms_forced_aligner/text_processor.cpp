@@ -1,6 +1,7 @@
 #include "engine/community_models/mms_forced_aligner/text_processor.h"
 
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 
 #include "unicode.h"
 
@@ -13,6 +14,7 @@
 
 namespace engine::community_models::mms_forced_aligner {
 
+namespace prep = engine::text::normalization;
 namespace {
 
 constexpr int32_t kStarId = MmsVocabulary::kStarId;
@@ -24,8 +26,8 @@ bool is_keep_char(uint32_t codepoint) {
 }
 
 std::string normalize_latin_word(const std::string & word) {
-    const auto codepoints = unicode_cpts_from_utf8(word);
-    const auto decomposed = engine::text::normalize_nfkd_codepoints(codepoints);
+    const auto prepared = prep::prepare_text(word, {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve});
+    const auto decomposed = engine::text::decode_codepoints(prepared);
     std::string out;
     for (const uint32_t codepoint : decomposed) {
         const uint32_t lower = unicode_tolower(codepoint);
