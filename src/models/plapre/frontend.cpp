@@ -84,6 +84,10 @@ std::vector<int32_t> PlapreTextFrontend::encode(const std::string & text, bool t
 }
 
 std::vector<int32_t> PlapreTextFrontend::encode_prepared(std::string normalized, bool target) const {
+    // Endline chunking can leave unpunctuated lines in the same chunk.
+    if (normalized.find('\n') != std::string::npos) {
+        normalized = prep::prepare_text(normalized, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse});
+    }
     if (target && !normalized.empty()) {
         if (normalized.back() == ',') normalized.pop_back();
         static const prep::TerminalPunctuation ending{".", {"!", "?", ":", "…"}};
