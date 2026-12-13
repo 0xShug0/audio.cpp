@@ -516,6 +516,103 @@ jobs:
           name: audio-${{ needs.get-version.outputs.tag }}-bin-ubuntu-x64-cuda12.8-colab
           path: dist/*
 
+  linux-cuda-cudnn:
+    name: 'Ubuntu x64 library (CUDA cuDNN ${{ matrix.label }})'
+    needs: [check-release, get-version]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    # Best-effort like Colab/HIP: an OPTIONAL cuDNN Conv3D build target.
+    # The default CUDA release stays cuDNN-free (prebuilt binaries do not
+    # bundle cuDNN). This job compiles the cuDNN Conv3D path into the library;
+    # the cuDNN runtime libraries are NOT bundled (NVIDIA SDK license + size),
+    # so consumers supply cuDNN themselves -- the same stance as the source
+    # build documented in docs/models/soulx_flashhead.md. continue-on-error
+    # keeps a cuDNN fetch/build hiccup from blocking the rest of the release.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:${{ matrix.cuda }}-devel-ubuntu22.04
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cuda: '13.3.0'
+            label: '13.3'
+            archs: '75;80;86;89;90;120'
+            cudnn_cuda: 'cuda13'
+    env:
+      CUDNN_VERSION: '9.28.1.4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          repository: ${{ inputs.source_repository || github.repository }}
+          ref: ${{ needs.get-version.outputs.source_sha }}
+      - name: Install dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common
+          add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y gcc-13 g++-13 cmake ninja-build curl ca-certificates
+      - name: Fetch cuDNN redistributable
+        # NVIDIA cuDNN redist archive (x86_64): include/ + lib/. Pin
+        # CUDNN_VERSION and the cudnn_cuda suffix to the matrix CUDA entry.
+        run: |
+          curl -fsSL -o cudnn.tar.xz \
+            "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/linux-x86_64/cudnn-linux-x86_64-${CUDNN_VERSION}_${{ matrix.cudnn_cuda }}-archive.tar.xz"
+          mkdir -p cudnn
+          tar -xJf cudnn.tar.xz -C cudnn --strip-components=1
+          test -f cudnn/include/cudnn.h && test -d cudnn/lib
+      - name: Build library (cuDNN Conv3D)
+        env:
+          CC: gcc-13
+          CXX: g++-13
+          CUDAHOSTCXX: g++-13
+        run: |
+          # ggml's find_path/find_library skip when the cache vars are set;
+          # preseed them so cuDNN resolution is deterministic, independent of
+          # find_library matching the bare name against versioned libs.
+          CUDNN_LIB="$(ls -1 "$PWD"/cudnn/lib/libcudnn.so.* 2>/dev/null | head -n1)"
+          if [ -z "$CUDNN_LIB" ]; then
+            echo "no libcudnn.so.* found under cudnn/lib" >&2
+            exit 1
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.archs }}" \
+            -DENGINE_ENABLE_CUDA=ON -DENGINE_ENABLE_VULKAN=OFF \
+            -DENGINE_ENABLE_NATIVE_CPU=OFF -DENGINE_BUILD_TESTS=OFF \
+            -DGGML_CUDA_CUDNN_CONV3D=ON \
+            -DCUDNN_INCLUDE_DIR="$PWD/cudnn/include" \
+            -DCUDNN_LIBRARY="$CUDNN_LIB" \
+            -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_DEPLOYMENT_BUILD=ON \
+            -DENGINE_ENABLE_LLAMAFILE=ON -DENGINE_ENABLE_CUDA_GRAPHS=ON \
+            -DAUDIOCPP_VERSION=${{ needs.get-version.outputs.version }}
+          cmake --build build --parallel "$(nproc)" --target audiocpp
+      - name: Stage library
+        run: |
+          mkdir -p dist-lib/libs dist-lib/include dist-cudart
+          cp include/audiocpp.h dist-lib/include/
+          cp LICENSE dist-lib/
+          cp -P build/bin/libaudiocpp.so* dist-lib/libs/
+          ldd build/bin/libaudiocpp.so > build/library-dependencies.txt
+          awk '$3 ~ /^\/usr\/local\/cuda/ {print $1, $3}' build/library-dependencies.txt |
+            sort -u | while read -r name path; do cp -L "$path" "dist-cudart/$name"; done
+          cp /usr/share/doc/gcc-13-base/copyright dist-lib/GCC-RUNTIME-LICENSE
+          tar -czf audio-${{ needs.get-version.outputs.tag }}-lib-ubuntu-x64-cuda${{ matrix.label }}-cudnn.tar.gz -C dist-lib .
+          tar -czf audio-${{ needs.get-version.outputs.tag }}-cudart-ubuntu-x64-cuda${{ matrix.label }}-cudnn.tar.gz -C dist-cudart .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-${{ needs.get-version.outputs.tag }}-lib-ubuntu-x64-cuda${{ matrix.label }}-cudnn
+          path: audio-${{ needs.get-version.outputs.tag }}-lib-ubuntu-x64-cuda${{ matrix.label }}-cudnn.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-${{ needs.get-version.outputs.tag }}-cudart-ubuntu-x64-cuda${{ matrix.label }}-cudnn
+          path: audio-${{ needs.get-version.outputs.tag }}-cudart-ubuntu-x64-cuda${{ matrix.label }}-cudnn.tar.gz
+
   windows-cpu:
     name: Windows x64 (CPU)
     needs: [check-release, get-version]
@@ -989,6 +1086,8 @@ jobs:
       - windows-cuda
       - linux-cuda-colab
       - linux-cuda-library
+      # Best-effort cuDNN target; do not require success (like Colab/HIP).
+      - linux-cuda-cudnn
       - windows-vulkan-portable
       # Wait for any HIP artifacts, but do not require success, like Colab.
       - hip
