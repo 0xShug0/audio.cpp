@@ -1,0 +1,34 @@
+{
+  "cases": [
+    {
+      "id": "overtone_offline",
+      "coverage": "Bandwidth extension, warmed graph reuse and solver options in one session",
+      "family": "overtone",
+      "model": "overtone-GGUF/overtone-base-f16.gguf",
+      "task": "s2s",
+      "mode": "offline",
+      "outputs": ["audio"],
+      "requests": [
+        {"id": "cold", "audio": "assets/resources/sample.wav"},
+        {"id": "warm01", "audio": "assets/resources/sample.wav"},
+        {"id": "warm02", "audio": "assets/resources/sample.wav"},
+        {"id": "midpoint", "audio": "assets/resources/sample.wav", "options": {"steps": 4, "solver": "midpoint"}},
+        {"id": "different_shape", "audio": "assets/resources/a.wav"},
+        {"id": "original_shape", "audio": "assets/resources/sample.wav"}
+      ]
+    },
+    {
+      "id": "overtone_long",
+      "coverage": "Long-form overlap-add rendering after a warm session",
+      "family": "overtone",
+      "model": "overtone-GGUF/overtone-base-f16.gguf",
+      "task": "s2s",
+      "mode": "offline",
+      "outputs": ["audio"],
+      "requests": [
+        {"id": "warmup", "audio": "assets/resources/sample.wav"},
+        {"id": "long", "audio": "assets/resources/speech.wav"}
+      ]
+    }
+  ]
+}

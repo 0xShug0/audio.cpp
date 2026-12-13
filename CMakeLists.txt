@@ -1141,6 +1141,19 @@ audiocpp_add_model(voice_isolator
         engine::models::voice_isolator::make_voice_isolator_loader
 )
 
+audiocpp_add_model(overtone
+    SOURCES
+        src/community_models/overtone/config.cpp
+        src/community_models/overtone/network.cpp
+        src/community_models/overtone/runtime.cpp
+        src/community_models/overtone/session.cpp
+        src/community_models/overtone/spectral.cpp
+    INCLUDES
+        engine/community_models/overtone/session.h
+    LOADERS
+        engine::models::overtone::make_overtone_loader
+)
+
 audiocpp_add_model(glm_tts
     SOURCES
         src/community_models/glm_tts/assets.cpp

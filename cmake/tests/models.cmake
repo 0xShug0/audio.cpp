@@ -1504,6 +1504,15 @@ if (voice_isolator IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(voice_isolator_domain_test tests/voice_isolator/test_domain.cpp)
 endif()
 
+# overtone
+if (overtone IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_executable(test_overtone_reference tests/overtone/test_reference.cpp app/cli/args.cpp)
+    target_link_libraries(test_overtone_reference PRIVATE engine_runtime ggml)
+    target_include_directories(test_overtone_reference PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
+    add_engine_test(overtone_domain_test tests/overtone/test_domain.cpp)
+endif()
+
 # Shared VoxCPM tokenizer/codepoint parity probe.
 if (voxcpm1 IN_LIST AUDIOCPP_LINKED_MODELS AND voxcpm2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(voxcpm_tokenizer_codepoints_test tests/voxcpm/tokenizer_codepoints.cpp)
