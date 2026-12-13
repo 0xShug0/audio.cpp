@@ -208,8 +208,9 @@ HiggsTTSSession::HiggsTTSSession(
     const auto attention_preference = resolve_attention_preference(options);
     const auto reference_prefill_mode =
         runtime::find_option(options.options, {"higgs_audio_tts.reference_prefill_mode"}).value_or("auto");
-    if (reference_prefill_mode != "auto" && reference_prefill_mode != "exact") {
-        throw std::runtime_error("higgs_audio_tts.reference_prefill_mode must be auto or exact");
+    if (reference_prefill_mode != "auto" && reference_prefill_mode != "exact" &&
+        reference_prefill_mode != "full") {
+        throw std::runtime_error("higgs_audio_tts.reference_prefill_mode must be auto, exact, or full");
     }
     trace_attention_preference(attention_preference);
     ar_ = std::make_shared<HiggsQwen3ARRuntime>(
@@ -230,7 +231,8 @@ HiggsTTSSession::HiggsTTSSession(
         assets_,
         ar_,
         codec_,
-        ar_decode_graph_arena_bytes_);
+        ar_decode_graph_arena_bytes_,
+        reference_prefill_mode != "full");
 }
 
 std::string HiggsTTSSession::family() const {
@@ -272,6 +274,9 @@ void HiggsTTSSession::reset_stream_state() {
 runtime::TaskResult HiggsTTSSession::synthesize(const runtime::TaskRequest & request, bool streaming) {
     require_prepared("Higgs TTS run");
     const auto wall_start = Clock::now();
+    const bool retry_on_token_limit = runtime::parse_bool_option(
+        runtime::find_option(request.options, {"retry_on_token_limit"}).value_or("false"),
+        "retry_on_token_limit");
     runtime::StreamingAudioConfig stream_config;
     if (streaming) {
         const auto frames = runtime::parse_i64_option(request.options, {"stream_frames_per_event"}).value_or(32);
@@ -319,7 +324,7 @@ runtime::TaskResult HiggsTTSSession::synthesize(const runtime::TaskRequest & req
             runtime::append_audio_buffer(merged_audio, stream_audio_.finish());
             debug::timing_log_scalar("higgs_audio_tts.generator.codec_decode_ms", stream_audio_.decode_ms());
         } else {
-            result = generator_->generate(generation_request);
+            result = generator_->generate_offline(generation_request, retry_on_token_limit);
             runtime::append_audio_buffer(merged_audio, runtime::AudioBuffer{
                 result.audio.sample_rate,
                 result.audio.channels,

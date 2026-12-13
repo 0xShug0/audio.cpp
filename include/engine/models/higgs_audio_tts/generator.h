@@ -47,9 +47,12 @@ public:
     HiggsGenerator(std::shared_ptr<const HiggsAssets> assets,
                    std::shared_ptr<HiggsQwen3ARRuntime> ar,
                    std::shared_ptr<HiggsCodecRuntime> codec,
-                   size_t ar_decode_graph_arena_bytes);
+                   size_t ar_decode_graph_arena_bytes,
+                   bool reuse_reference_kv = true);
 
     void prepare(const HiggsGenerationRequest & request);
+    HiggsGenerationResult generate_offline(
+        const HiggsGenerationRequest & request, bool retry_on_token_limit);
     HiggsGenerationResult generate(
         const HiggsGenerationRequest & request,
         runtime::StreamingAudioController<int32_t> * stream = nullptr);
@@ -73,6 +76,7 @@ private:
     std::shared_ptr<HiggsCodecRuntime> codec_;
     HiggsTextTokenizer tokenizer_;
     size_t ar_decode_graph_arena_bytes_ = 0;
+    const bool reuse_reference_kv_;
     std::optional<ReferencePrefixCache> reference_prefix_cache_;
     bool reference_kv_ready_ = false;
     std::optional<HiggsCudaSamplingPolicy> cuda_sampling_policy_;

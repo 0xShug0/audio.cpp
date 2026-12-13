@@ -41,6 +41,7 @@ runtime::ModelCliInterface cli(const HiggsAssets &) {
         {"reference_text", "text", "Transcript for reference audio.", false, ""},
         {"max_tokens", "int", "Maximum generated AR tokens; zero uses the default. Must not exceed the configured context length.", false, "2048", "0"},
         {"allow_incomplete_generation", "bool", "Return generated audio with a warning instead of failing when max_tokens is reached before EOC. Audio may be truncated or contain silence/noise.", false, "false"},
+        {"retry_on_token_limit", "bool", "Retry an offline chunk once with full prefill and a fresh seed if it reaches max_tokens before EOC.", false, "false"},
         {"temperature", "float", "AR sampling temperature. Must be positive. Default: 0.8.", false, "0.8"},
         {"top_k", "int", "AR top-k sampling limit. Default: 30.", false, "30", "0"},
         {"filter_nan_logits", "bool", "Filter NaN and infinity during greedy and stochastic top-k selection. All-invalid logits still fail. Default: false.", false, "false"},
@@ -53,7 +54,7 @@ runtime::ModelCliInterface cli(const HiggsAssets &) {
         {"stream_chunk_policy", "grow|fixed", "Streaming chunk schedule; default grow.", false, "grow"},
     };
     out.session_options = {
-        {"higgs_audio_tts.reference_prefill_mode", "auto|exact", "Cached-reference prefill attention; default auto preserves existing behavior. Try exact for excessive repetition or long, mostly silent continuations; may increase prefill time.", false, "auto"},
+        {"higgs_audio_tts.reference_prefill_mode", "auto|exact|full", "Reference prefill mode. Try exact or full for excessive repetition or mostly silent continuations. Full recomputes prompt KV on each chunk.", false, "auto"},
         {"higgs_audio_tts.weight_type", "native|f32|f16|bf16|q8_0", "AR and codec weight storage type.", false, "native"},
         {"higgs_audio_tts.ar_weight_type", "native|f32|f16|bf16|q8_0", "Autoregressive decoder weight storage type."},
         {"higgs_audio_tts.codec_weight_type", "native|f32|f16|bf16|q8_0", "Codec weight storage type."},

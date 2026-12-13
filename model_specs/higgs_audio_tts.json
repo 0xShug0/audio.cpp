@@ -52,6 +52,13 @@
         "default": false
       },
       {
+        "name": "retry_on_token_limit",
+        "type": "bool",
+        "description": "Retry an offline chunk once with full prefill and a fresh seed if it reaches max_tokens before EOC.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "temperature",
         "type": "float",
         "description": "AR sampling temperature. Must be positive.",
@@ -127,11 +134,12 @@
       {
         "name": "reference_prefill_mode",
         "type": "enum",
-        "description": "Cached-reference prefill attention. auto preserves existing behavior. Try exact if repeated voice-cloning requests produce excessive repetition or unexpectedly long, mostly silent output. May increase prefill time; not a general generation-quality fix. Full-prompt prefill and AR decoding are unchanged.",
+        "description": "Reference prefill mode. auto uses the default cached-suffix attention, exact uses exact attention for the cached suffix, and full recomputes prompt KV on each chunk. Encoded reference caching is available in all modes.",
         "required": false,
         "values": [
           "auto",
-          "exact"
+          "exact",
+          "full"
         ],
         "default": "auto"
       },
