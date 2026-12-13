@@ -125,8 +125,9 @@ private:
         sampling.min_tokens = runtime::parse_i64_option(options, {"min_tokens"}).value_or(0);
         sampling.stop_ids = prompts_.stop_ids(editing);
         const auto chunk_mode = text::parse_text_chunk_mode_override(options).value_or(text::TextChunkMode::Default);
-        const auto normalized = frontend_.normalize(request.text_input->text, chunk_mode == text::TextChunkMode::Endline);
-        auto chunks = editing || controls.duration_frames ? std::vector<std::string>{normalized}
+        const bool split = !editing && !controls.duration_frames;
+        const auto normalized = frontend_.normalize(request.text_input->text, split && chunk_mode == text::TextChunkMode::Endline);
+        auto chunks = !split ? std::vector<std::string>{normalized}
             : text::split_text_chunks(normalized,
                 text::parse_text_chunk_size_override(options).value_or(300),
                 chunk_mode);
@@ -134,9 +135,9 @@ private:
         if (gap < 0) throw runtime::InvalidRequestError("silence_duration_sec must be nonnegative");
         std::vector<float> waveform;
         for (size_t i = 0; i < chunks.size(); ++i) {
-            auto prompt = editing ? prompts_.edit(frontend_.encode(chunks[i], false), reference_features->codes,
+            auto prompt = editing ? prompts_.edit(frontend_.encode_prepared(chunks[i], false), reference_features->codes,
                 *edit_start, *edit_end, controls.pronunciations)
-                : prompts_.generate(frontend_.encode(chunks[i], true), controls);
+                : prompts_.generate(frontend_.encode_prepared(chunks[i], true), controls);
             const auto embeddings = generator_.prepare_inputs(prompt, speaker);
             const auto generated = generator_.generate(embeddings, sampling);
             auto codes = prompts_.audio_codes(generated);

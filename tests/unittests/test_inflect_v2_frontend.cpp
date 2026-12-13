@@ -38,6 +38,10 @@ int main() try {
             "en ay ess ay uses ar tee ex fifty ninety and you ess bee see."),
         "acronym and pronunciation override normalization");
 
+    engine::test::require_eq(
+        InflectV2Frontend::normalize("  “Hello”\u00a0\tworld ! "),
+        std::string("\"Hello\" world!"), "quotes and Unicode whitespace");
+
     const std::string phoneme_golden =
         std::string("h") + "\xC9\x99" + "l" + "\xCB\x88" + "o" +
         "\xCA\x8A" + ".";

@@ -13,6 +13,7 @@
 #include "engine/framework/runtime/streaming_audio.h"
 #include "engine/framework/runtime/streaming_tts_session.h"
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
 #include "engine/framework/tokenizers/tekken_pre_tokenizer.h"
 
@@ -20,12 +21,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <fstream>
 #include <limits>
 #include <set>
 
 namespace engine::community_models::libra_tts {
+namespace prep = engine::text::normalization;
 namespace {
 
 using io::json::Value;
@@ -202,16 +203,6 @@ std::string detect_language(const std::vector<uint32_t> & chars) {
     if (in(0x0600, 0x06ff)) return "ar";
     if (in(0x0400, 0x04ff)) return "ru";
     return "en";
-}
-
-std::string normalize_nfc(const std::string & text) {
-    utf8proc_uint8_t * output = nullptr;
-    const auto size = utf8proc_map(reinterpret_cast<const utf8proc_uint8_t *>(text.data()),
-        static_cast<utf8proc_ssize_t>(text.size()), &output,
-        static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPOSE));
-    const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> normalized(output, &std::free);
-    if (size < 0) throw runtime::InvalidRequestError("Libra-TTS text normalization: " + std::string(utf8proc_errmsg(size)));
-    return std::string(reinterpret_cast<const char *>(normalized.get()), static_cast<size_t>(size));
 }
 
 Prompt build_prompt(const ModelAssets & m, const std::string & text, const std::string & lang,
@@ -435,7 +426,13 @@ private:
         const auto mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::TagAware);
         const auto budget = chunk_size.value_or(detect ? 120 :
             static_cast<int64_t>(std::clamp(m.languages.at(language).characters_per_second * 20, 20.0F, 300.0F)));
-        const auto chunks = text::split_text_chunks(normalize_nfc(request.text_input->text), budget, mode);
+        std::string prepared;
+        try {
+            prepared = prep::prepare_text(request.text_input->text, {prep::UnicodeForm::NFC, prep::Whitespace::Preserve});
+        } catch (const std::invalid_argument & error) {
+            throw runtime::InvalidRequestError("Libra-TTS " + std::string(error.what()));
+        }
+        const auto chunks = text::split_text_chunks(prepared, budget, mode);
         runtime::AudioBuffer audio{kSampleRate, 1, {}};
         const runtime::StreamEventCallback sink = streaming ? stream_event_sink() : runtime::StreamEventCallback{};
         size_t index = 0;

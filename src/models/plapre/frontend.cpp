@@ -1,15 +1,13 @@
 #include "engine/models/plapre/frontend.h"
 
-#include <utf8proc.h>
+#include "engine/framework/text/preparation.h"
 
 #include <array>
-#include <algorithm>
-#include <cstdlib>
-#include <memory>
 #include <regex>
 #include <stdexcept>
 
 namespace engine::models::plapre {
+namespace prep = engine::text::normalization;
 namespace {
 
 std::string danish_integer(uint64_t value) {
@@ -50,36 +48,13 @@ PlapreTextFrontend::PlapreTextFrontend(const assets::ResourceBundle & resources)
                   tokenizers::LlamaBpePreTokenizer::Gpt2}) {}
 
 std::string PlapreTextFrontend::normalize(const std::string & text, bool preserve_line_breaks) const {
-    utf8proc_uint8_t * output = nullptr;
-    const auto size = utf8proc_map(reinterpret_cast<const utf8proc_uint8_t *>(text.data()),
-        static_cast<utf8proc_ssize_t>(text.size()), &output,
-        static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPOSE));
-    const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> normalized(output, &std::free);
-    if (size < 0) throw std::runtime_error("Plapre text normalization: " + std::string(utf8proc_errmsg(size)));
-    const std::string nfc(reinterpret_cast<const char *>(output), static_cast<size_t>(size));
-    const auto limit = nfc.find("--");
-    std::string collapsed;
-    bool space = false;
-    for (size_t i = 0; i < std::min(nfc.size(), limit);) {
-        utf8proc_int32_t cp = 0;
-        const auto bytes = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(nfc.data() + i),
-            static_cast<utf8proc_ssize_t>(nfc.size() - i), &cp);
-        const auto category = utf8proc_category(cp);
-        if ((cp >= 9 && cp <= 13) || cp == 0x85 || category == UTF8PROC_CATEGORY_ZS ||
-            category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP) {
-            if (preserve_line_breaks && (cp == '\n' || cp == '\r' ||
-                category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP)) {
-                collapsed += '\n';
-                space = false;
-            } else {
-                space = !collapsed.empty();
-            }
-        } else {
-            if (space) collapsed += ' ';
-            collapsed.append(nfc, i, static_cast<size_t>(bytes));
-            space = false;
-        }
-        i += static_cast<size_t>(bytes);
+    const auto whitespace = preserve_line_breaks ? prep::Whitespace::PreserveLines : prep::Whitespace::Collapse;
+    auto collapsed = prep::prepare_text(text, {prep::UnicodeForm::NFC, whitespace});
+    // Discard the trailing caption only after validating the complete input.
+    const auto limit = collapsed.find("--");
+    if (limit != std::string::npos) {
+        collapsed.resize(limit);
+        collapsed = prep::prepare_text(collapsed, {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
     }
     static const std::regex number("[0-9]+(?:[,.][0-9]+)?");
     std::string result;
@@ -105,12 +80,18 @@ std::string PlapreTextFrontend::normalize(const std::string & text, bool preserv
 }
 
 std::vector<int32_t> PlapreTextFrontend::encode(const std::string & text, bool target) const {
-    auto normalized = normalize(text);
+    return encode_prepared(normalize(text), target);
+}
+
+std::vector<int32_t> PlapreTextFrontend::encode_prepared(std::string normalized, bool target) const {
+    // Endline chunking can leave unpunctuated lines in the same chunk.
+    if (normalized.find('\n') != std::string::npos) {
+        normalized = prep::prepare_text(normalized, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse});
+    }
     if (target && !normalized.empty()) {
         if (normalized.back() == ',') normalized.pop_back();
-        if (!normalized.empty() && normalized.back() != '.' && normalized.back() != '!' &&
-            normalized.back() != '?' && normalized.back() != ':' &&
-            (normalized.size() < 3 || normalized.compare(normalized.size() - 3, 3, "\xe2\x80\xa6") != 0)) normalized += '.';
+        static const prep::TerminalPunctuation ending{".", {"!", "?", ":", "…"}};
+        ending.apply(normalized);
     }
     return tokenizer_.encode(normalized, false);
 }

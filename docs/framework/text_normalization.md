@@ -2,14 +2,29 @@
 
 ## Minimal text preparation
 
-Call `prepare_text(text, LetterCase::Upper)` for shared NFC, whitespace collapse
-and selected case preparation. The framework owns and reuses immutable rule-free
-frontends. Numbers, abbreviations, quotes and other punctuation are not rewritten.
+Use `prepare_text(input, preparation)` from `framework/text/preparation.h`
+for stateless Unicode normalization, whitespace, casing, quotes and sentence
+endings. The default composes NFC and collapses whitespace.
+When the next step requires codepoints, decode the prepared UTF-8 with
+`engine::text::decode_codepoints(prepared)`.
 
-For different preparation options, construct `Frontend(options)` once in the
-owning tokenizer/session. Configured language frontends likewise belong to that
-owner; normalization helpers call the existing frontend rather than constructing
-one themselves. Phonemization, transliteration and tokenizer encoding are separate.
+`Frontend(language)` applies linguistic rules to the supplied text. It leaves
+unmatched whitespace, casing and Unicode form intact. Reuse the frontend across
+requests. If the input is already prepared, pass it directly to `normalize()`.
+
+Choose the order at the call site. For example, recognize numeric separators
+before collapsing whitespace. Keep case-sensitive identifiers intact until
+recognition is complete.
+
+```cpp
+tn::Frontend frontend(tn::english());
+auto spoken = frontend.normalize(input);
+auto output = tn::prepare_text(spoken, tn::LetterCase::Lower);
+```
+
+Preparation operates on the supplied text. TN protection applies only during
+recognition. Pass only ordinary text to preparation if annotations must remain
+byte-exact.
 
 ## Adding a language pack
 
@@ -257,10 +272,8 @@ semantic conditions on the parsed amount, not guesses from surrounding prose.
   ordered token-boundary spacing with explicit script/token classes and protected-token classification.
 
 `normalize` returns final text without creating a diagnostic result. `analyze`
-explicitly collects the prepared input and recognition trace. Span offsets refer to UTF-8 bytes in
-`Result::prepared_text`, after preparation and Unicode normalization. Trace text
-precedes final formatting/case/whitespace processing; it is not a final-output
-offset map. `Result::text()` returns the final output.
+records the supplied input in `Result::prepared_text`. Span offsets refer to UTF-8
+bytes in that input. `Result::text()` returns the verbalized output.
 
 ### Native rule naming
 
@@ -306,9 +319,7 @@ syntax explicitly.
 For Unicode normalization without language-dependent expansion:
 
 ```cpp
-tn::Options options;
-options.unicode = tn::UnicodeForm::NFC;
-tn::Frontend normalizer(tn::Language{"und", {}, {}}, options);
+auto text = tn::normalize_unicode(input, tn::UnicodeForm::NFC);
 ```
 
 A `Profile` combines a `Language` and `Options`; it is configuration, not another
@@ -390,12 +401,9 @@ construction rather than per request.
 
 The pipeline is:
 
-1. Protect declared source spans, preserving their bytes.
-2. Apply Unicode preparation to ordinary text.
-3. Protect explicitly declared prepared-text tokens with `ProtectPrepared`.
-4. Select rules by priority and verbalize each winning match once.
-5. Apply the selected case, whitespace, spacing and terminal-punctuation policies
-   outside protected spans.
+1. Protect declared source spans and then remaining `ProtectPrepared` matches.
+2. Select rules by priority and verbalize each winning match once.
+3. Apply optional language-specific spacing rules.
 
 `normalize()` returns text without collecting diagnostic spans. `analyze()`
 explicitly requests the recognition trace. There are no general rewrite phases,
@@ -506,9 +514,8 @@ number-only builder; address policy is not a field of `NumericSyntax`.
 The default preserves recognized ASCII dot-atom emails and HTTP(S) URLs as opaque
 spans, so numeric paths, query parameters, fragments and email local parts do not
 become spoken numbers. Ordinary quantities outside those spans are still read.
-The same parser protects raw addresses before cleanup and newly recognized
-addresses after Unicode preparation. A preserved URI path also retains its case
-when prose lowercasing is selected. Bare-domain inference is not used for this
+The parser operates on the supplied bytes. Preserve URI case when applying
+any subsequent casing policy. Bare-domain inference is not used for this
 preservation. Custom packs can compose the same protection using
 `electronic_rules(ElectronicReading::Preserve)`.
 
@@ -559,13 +566,13 @@ Markdown label extraction and spoken address reading remain separate operations.
 
 `NumericClass::MixedFraction` selects proper mixed quantities such as `1½`
 and `1 1/2`. English and French include this deterministic syntax in their full default
-grammar; explicit class selections can omit it. A preparation rule preserves the whole/fraction boundary before
-compatibility Unicode normalization, followed by typed `MixedFraction`
-recognition. The fixed symbol table covers halves, thirds, quarters, fifths, sixths, sevenths,
+grammar; explicit class selections can omit it. Apply compatibility folding after recognition. Folding
+`1½` first produces `11⁄2` and loses the whole-number boundary.
+The fixed symbol table covers halves, thirds, quarters, fifths, sixths, sevenths,
 eighths, ninths and tenths;
 the same table supplies both matching and conversion data. Add `Fraction` as well
 to verbalize standalone symbols. With only `MixedFraction` selected, a standalone
-`½` is not rewritten by that preparation rule. The raw symbol scanner accepts Unicode decimal digits in the whole part and
+`½` remains unexpanded. The raw symbol scanner accepts Unicode decimal digits in the whole part and
 checks token boundaries before scanning, avoiding repeated scans of long numeric
 tokens. A scalar-only NFC profile leaves `1½`, `3²` and `4Ⅻ` intact rather than
 verbalizing just their first digit. Existing helper and model defaults are
@@ -654,15 +661,14 @@ auto rule = n::codepoint_rule("turkish-lowercase", 0,
         return std::nullopt;
     });
 language.add_rules({std::move(rule)});
-n::Options options;
-options.letter_case = n::LetterCase::Lower;
-n::Frontend frontend(std::move(language), options);
+n::Frontend frontend(std::move(language));
+auto spoken = frontend.normalize(n::normalize_unicode(input, n::UnicodeForm::NFC));
+auto output = n::prepare_text(spoken, {n::UnicodeForm::Preserve, n::Whitespace::Collapse, n::LetterCase::Lower});
 ```
 
 This explicit recipe produces `ISPARTA İZMİR` → `ısparta izmir`. To produce
 `BİR` for `1`, the Turkish verbalizer must also supply the dotted-I presentation
-for generated words before Unicode uppercase conversion. Protected annotations retain their
-original bytes. NFC makes the decomposed dotted-I input equivalent before these
+for generated words before Unicode uppercase conversion. NFC makes the decomposed dotted-I input equivalent before these
 rules run. This recipe is not a full case-mapping implementation for arbitrary
 Unicode forms or languages; see the
 [Unicode case-mapping specification](https://www.unicode.org/versions/Unicode17.0.0/UnicodeStandard-17.0.pdf).
@@ -1042,7 +1048,7 @@ instead treats that notation as grouped digits. The caller must choose the input
 convention rather than infer it from a model name.
 
 Plapre's cleanup was compared directly using its packaged tokenizer resources.
-The shared frontend matches NFC composition plus Unicode whitespace collapse
+Shared preparation provides NFC composition plus Unicode whitespace collapse
 (`Ångström` becomes `Ångström`) without a separate Danish cleanup implementation.
 `Whitespace::PreserveLines` retains blank lines and maps CRLF to one newline.
 Target-only terminal punctuation and tokenizer framing stay outside this language
@@ -1632,8 +1638,8 @@ outer-wrapper cleanup should do that before calling TN. These document-oriented
 helpers are not part of the TN rule API.
 
 Lexicon and literal keys, including segmentation dictionaries, are compiled under
-the frontend's Unicode policy during construction. NFC/NFD/NFKC/NFKD inputs and
-keys therefore share one preparation contract. Matching consumes prepared source
+`Options::lexicon_form` during construction. Set this to the form already used
+by the caller. It never converts request text. Matching consumes prepared source
 bytes, so trace offsets remain valid. Raw-stage rules keep exact source matching;
 `UnicodeForm::Preserve` also remains exact. No dictionary is compiled per request.
 
@@ -1706,20 +1712,22 @@ noun forms fail during language construction.
 This is backend-independent C++17 text processing using existing vendored
 utf8proc. It does not initialize a GPU or phonemizer.
 
-`Options` selects Unicode form, output case/whitespace, heuristic selection and
-optional terminal punctuation. Language options control reading choices such as
+`Options` selects rule eligibility, dictionary form and optional script spacing.
+`PreparationOptions` controls Unicode form, whitespace, quotes, casing and
+terminal punctuation separately. Language options control reading choices such as
 currency style, date order, Japanese script and pinyin spelling.
 
 Whitespace choices are independent of language grammar:
 
 | Selection | Behavior |
 |---|---|
-| `Preserve` | Keep whitespace bytes in unprotected output |
+| `Preserve` | Keep whitespace bytes |
+| `Trim` | Remove only outer whitespace |
 | `Collapse` | Trim edges and collapse all whitespace runs to one space |
 | `PreserveLines` | Collapse horizontal whitespace and retain line breaks |
 | `CollapseBreaks` | Keep plain-space runs and document-edge spaces; collapse a run containing non-space whitespace to one space |
 
-All choices preserve protected interiors. `CollapseBreaks` covers the Zonos3
+`CollapseBreaks` covers the Zonos3
 fallback's valid-UTF-8 whitespace behavior without requiring that model or its
 optional provider. It does not imply parity with the provider's language grammar.
 

@@ -1,5 +1,7 @@
 #include "engine/framework/text/TN/layout.h"
 
+#include "engine/framework/text/codepoints.h"
+
 #include <utf8proc.h>
 
 #include <algorithm>
@@ -15,11 +17,6 @@ Character decode(std::string_view text, size_t pos) {
         static_cast<utf8proc_ssize_t>(text.size() - pos), &cp);
     if (n < 0) throw std::invalid_argument("invalid UTF-8 in spacing input");
     return {cp, static_cast<size_t>(n)};
-}
-bool whitespace(utf8proc_int32_t cp) {
-    const auto category = utf8proc_category(cp);
-    return (cp >= 9 && cp <= 13) || cp == 0x20 || cp == 0x85 ||
-        category == UTF8PROC_CATEGORY_ZS || category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP;
 }
 }  // namespace
 
@@ -57,7 +54,7 @@ Spacing::Spacing(std::vector<SpacingRule> rules, std::u32string word_connectors,
             throw std::invalid_argument("spacing rules require unique names and nonempty token classes");
         for (size_t pos = 0; pos < rule.separator.size();) {
             const auto cp = decode(rule.separator, pos);
-            if (!whitespace(cp.value)) throw std::invalid_argument("spacing separator must contain only whitespace");
+            if (!is_unicode_whitespace(cp.value)) throw std::invalid_argument("spacing separator must contain only whitespace");
             pos += cp.width;
         }
     }
@@ -97,7 +94,7 @@ std::string Spacing::format(const std::vector<SpacingPiece> & pieces, RuleSelect
         }
         for (size_t pos = 0; pos < piece.text.size();) {
             auto cp = decode(piece.text, pos);
-            if (whitespace(cp.value)) { gap.append(piece.text.substr(pos, cp.width)); pos += cp.width; continue; }
+            if (is_unicode_whitespace(cp.value)) { gap.append(piece.text.substr(pos, cp.width)); pos += cp.width; continue; }
             const size_t begin = pos;
             auto type = classify_codepoint(static_cast<uint32_t>(cp.value));
             pos += cp.width;

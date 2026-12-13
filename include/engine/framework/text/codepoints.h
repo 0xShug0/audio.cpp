@@ -18,11 +18,15 @@ constexpr bool is_ascii_alnum(uint32_t cp) noexcept {
     return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
 }
 
-// Python str.isspace() also recognizes the four ASCII separators U+001C through U+001F.
-constexpr bool is_python_space(uint32_t cp) noexcept {
-    return (cp >= 0x09 && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x20) ||
+constexpr bool is_unicode_whitespace(uint32_t cp) noexcept {
+    return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 ||
         cp == 0x85 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
         cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+
+// Python str.isspace() also recognizes the four ASCII separators U+001C through U+001F.
+constexpr bool is_extended_whitespace(uint32_t cp) noexcept {
+    return is_unicode_whitespace(cp) || (cp >= 0x1C && cp <= 0x1F);
 }
 
 struct CodepointRange {
@@ -30,6 +34,7 @@ struct CodepointRange {
     uint32_t last;
 };
 
+enum class CodepointFilter { Include, Exclude };
 enum class CodepointMatch { Any, SingleRange };
 
 struct CodepointMatchOptions {
@@ -81,10 +86,10 @@ std::vector<size_t> count_codepoints(std::u32string_view input,
 // Empty pattern lists count zero; empty patterns and invalid scalars are errors.
 size_t count_codepoint_sequences(std::u32string_view input,
     const std::vector<std::u32string_view> & sequences);
-// Select scalars in the union of ranges, preserving order without normalization.
-// Empty ranges select nothing. Validate the entire input, including excluded text.
+// Keep or exclude the union of ranges in input order. Empty ranges match nothing.
+// Validate the entire input, including excluded text.
 std::u32string filter_codepoints(std::string_view input,
-    const std::vector<CodepointRange> & ranges);
+    const std::vector<CodepointRange> & ranges, CodepointFilter mode = CodepointFilter::Include);
 // Bulk conversion for grammars that operate on numeric Unicode sequences.
 // Preserve scalar order, NUL and combining marks; do not normalize text.
 // Both directions reject invalid Unicode scalars.

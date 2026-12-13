@@ -1,58 +1,38 @@
 #include "engine/community_models/mms_forced_aligner/text_processor.h"
 
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 
 #include "unicode.h"
 
-#include <cctype>
 #include <cstdint>
+#include <utility>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace engine::community_models::mms_forced_aligner {
 
+namespace prep = engine::text::normalization;
 namespace {
 
 constexpr int32_t kStarId = MmsVocabulary::kStarId;
 constexpr int32_t kNoWord = -1;
 
-bool is_keep_char(uint32_t codepoint) {
-    return (codepoint >= static_cast<uint32_t>('a') && codepoint <= static_cast<uint32_t>('z')) ||
-           codepoint == static_cast<uint32_t>('\'');
-}
-
-std::string normalize_latin_word(const std::string & word) {
-    const auto codepoints = unicode_cpts_from_utf8(word);
-    const auto decomposed = engine::text::normalize_nfkd_codepoints(codepoints);
+std::string normalize_word(const std::string & word, MmsTextNormalization mode) {
+    const bool latin = mode == MmsTextNormalization::Latin;
+    const auto form = latin ? prep::UnicodeForm::NFKD : prep::UnicodeForm::Preserve;
+    const auto prepared = prep::prepare_text(word, {form, prep::Whitespace::Preserve, prep::LetterCase::Lower});
     std::string out;
-    for (const uint32_t codepoint : decomposed) {
-        const uint32_t lower = unicode_tolower(codepoint);
-        if (is_keep_char(lower)) {
-            out.push_back(static_cast<char>(lower));
-            continue;
-        }
-        if (unicode_cpt_flags_from_cpt(codepoint).is_letter) {
-            throw std::runtime_error(
-                "MMS forced aligner latin normalization does not support the non-Latin letter in '" +
-                word + "'; use text_normalization=pre_romanized or romanize the transcript first");
-        }
-        // Punctuation, digits, combining marks, and whitespace act as separators.
-    }
-    return out;
-}
-
-std::string normalize_pre_romanized_word(const std::string & word) {
-    const auto codepoints = unicode_cpts_from_utf8(word);
-    std::string out;
-    for (const uint32_t codepoint : codepoints) {
-        const uint32_t lower = unicode_tolower(codepoint);
-        if (is_keep_char(lower)) {
-            out.push_back(static_cast<char>(lower));
-            continue;
-        }
-        if (unicode_cpt_flags_from_cpt(codepoint).is_letter) {
+    for (const auto cp : engine::text::decode_codepoints(prepared)) {
+        if ((cp >= 'a' && cp <= 'z') || cp == '\'') {
+            out.push_back(static_cast<char>(cp));
+        } else if (unicode_cpt_flags_from_cpt(cp).is_letter) {
+            if (latin) {
+                throw std::runtime_error(
+                    "MMS forced aligner latin normalization does not support the non-Latin letter in '" +
+                    word + "'; use text_normalization=pre_romanized or romanize the transcript first");
+            }
             throw std::runtime_error(
                 "MMS forced aligner pre_romanized input must be ASCII romanized text; '" + word +
                 "' contains a non-ASCII letter");
@@ -68,25 +48,6 @@ int32_t target_id(const MmsVocabulary & vocab, char letter) {
         throw std::runtime_error("MMS forced aligner vocab is missing the '" + token + "' target");
     }
     return it->second;
-}
-
-std::vector<std::string> split_words(const std::string & text) {
-    std::vector<std::string> words;
-    std::string current;
-    for (const char ch : text) {
-        if (std::isspace(static_cast<unsigned char>(ch))) {
-            if (!current.empty()) {
-                words.push_back(std::move(current));
-                current.clear();
-            }
-        } else {
-            current.push_back(ch);
-        }
-    }
-    if (!current.empty()) {
-        words.push_back(std::move(current));
-    }
-    return words;
 }
 
 }  // namespace
@@ -124,18 +85,16 @@ MmsPreparedText prepare_mms_text(
         }
     }
 
-    const auto normalize_word = options.normalization == MmsTextNormalization::Latin
-        ? normalize_latin_word
-        : normalize_pre_romanized_word;
-
-    for (const auto & original : split_words(text)) {
-        const std::string normalized = normalize_word(original);
-        if (normalized.empty()) {
-            // Standalone numbers and punctuation-only tokens carry no targets.
-            continue;
-        }
-        prepared.original_words.push_back(original);
-        prepared.normalized_words.push_back(normalized);
+    // Split before decomposition so timestamps retain the original word spelling.
+    const auto words = prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse});
+    for (size_t begin = 0; begin < words.size();) {
+        const auto end = words.find(' ', begin);
+        auto original = words.substr(begin, end - begin);
+        begin += original.size() + 1;
+        auto normalized = normalize_word(original, options.normalization);
+        if (normalized.empty()) continue;
+        prepared.original_words.push_back(std::move(original));
+        prepared.normalized_words.push_back(std::move(normalized));
     }
     if (prepared.original_words.empty()) {
         throw std::runtime_error("MMS forced aligner transcript contains no alignable words");

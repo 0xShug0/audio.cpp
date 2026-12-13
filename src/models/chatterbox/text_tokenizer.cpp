@@ -130,12 +130,8 @@ std::string lower_and_normalize_nfkd(const std::string & text) {
         }
         codepoints.push_back(unicode_tolower(codepoint));
     }
-    codepoints = engine::text::normalize_nfkd_codepoints(codepoints);
-    std::string out;
-    for (const uint32_t codepoint : codepoints) {
-        out += unicode_cpt_to_utf8(codepoint);
-    }
-    return out;
+    return engine::text::normalization::normalize_unicode(
+        engine::text::encode_codepoints(codepoints), engine::text::normalization::UnicodeForm::NFKD);
 }
 
 std::string trim_spaces(std::string value) {

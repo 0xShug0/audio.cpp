@@ -1,0 +1,150 @@
+#include "engine/framework/text/preparation.h"
+
+#include "engine/framework/text/codepoints.h"
+
+#include <utf8proc.h>
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace engine::text::normalization {
+
+namespace {
+
+size_t content_end(std::string_view text) {
+    size_t end = text.size();
+    while (end > 0) {
+        size_t start = end - 1;
+        while (start && (static_cast<unsigned char>(text[start]) & 0xc0) == 0x80) --start;
+        utf8proc_int32_t cp = 0;
+        if (utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + start),
+                             static_cast<utf8proc_ssize_t>(end - start), &cp) < 0)
+            throw std::invalid_argument("text preparation: invalid UTF-8 ending");
+        if (!is_extended_whitespace(cp)) break;
+        end = start;
+    }
+    return end;
+}
+
+std::string format_text(std::string_view input, const PreparationOptions & options) {
+    const auto whitespace = options.whitespace;
+    auto casing = options.letter_case;
+    std::string out;
+    out.reserve(input.size());
+    size_t content = 0;
+    bool pending = false, previous_cr = false;
+    for (size_t i = 0; i < input.size();) {
+        const size_t start = i;
+        utf8proc_int32_t cp = static_cast<unsigned char>(input[i]);
+        if (cp < 128) ++i;
+        else {
+            const auto n = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(input.data() + i),
+                                            static_cast<utf8proc_ssize_t>(input.size() - i), &cp);
+            if (n < 0) throw std::invalid_argument("text preparation: invalid UTF-8 at byte " + std::to_string(i));
+            i += n;
+        }
+        const auto original = cp;
+        if (options.quotes != Quotes::Preserve) {
+            const bool single = cp == 0x2018 || cp == 0x2019;
+            if (single || cp == '"' || cp == 0x201c || cp == 0x201d)
+                cp = options.quotes == Quotes::Space ? ' ' : (single ? '\'' : '"');
+        }
+        if (is_extended_whitespace(cp)) {
+            if (whitespace == Whitespace::CollapseWithoutTrim) {
+                if (out.empty() || out.back() != ' ') out += ' ';
+                continue;
+            }
+            if (whitespace == Whitespace::CollapseBreaks) {
+                // Keep ordinary spaces until a break replaces the entire run.
+                if (cp != ' ' && !pending) {
+                    out.resize(content);
+                    pending = true;
+                }
+                if (!pending) out += ' ';
+                continue;
+            }
+            if (whitespace == Whitespace::Collapse || whitespace == Whitespace::PreserveLines) {
+                if (whitespace == Whitespace::PreserveLines &&
+                    (cp == '\r' || cp == '\n' || cp == 0x2028 || cp == 0x2029)) {
+                    if (cp != '\n' || !previous_cr) out += '\n';
+                    pending = false;
+                } else pending = !out.empty() && out.back() != '\n';
+                previous_cr = cp == '\r';
+                continue;
+            }
+            if (whitespace == Whitespace::Trim && out.empty()) continue;
+            if (cp < 128) out += static_cast<char>(cp);
+            else out.append(input.data() + start, i - start);
+            continue;
+        }
+        previous_cr = false;
+        if (pending) {
+            out += ' ';
+            pending = false;
+        }
+        if (casing == LetterCase::UpperFirst) {
+            cp = utf8proc_toupper(cp);
+            casing = LetterCase::Preserve;
+        } else if (casing == LetterCase::UpperFirstAscii) {
+            if (start == 0 && cp >= 'a' && cp <= 'z') cp -= 'a' - 'A';
+            casing = LetterCase::Preserve;
+        } else if (casing == LetterCase::Lower) {
+            cp = cp < 128 ? (cp >= 'A' && cp <= 'Z' ? cp + 32 : cp) : utf8proc_tolower(cp);
+        } else if (casing == LetterCase::Upper) {
+            cp = cp < 128 ? (cp >= 'a' && cp <= 'z' ? cp - 32 : cp) : utf8proc_toupper(cp);
+        }
+        if (cp < 128) out += static_cast<char>(cp);
+        else if (cp == original) out.append(input.data() + start, i - start);
+        else {
+            utf8proc_uint8_t bytes[4];
+            const auto n = utf8proc_encode_char(cp, bytes);
+            out.append(reinterpret_cast<const char *>(bytes), static_cast<size_t>(n));
+        }
+        content = out.size();
+    }
+    if (whitespace == Whitespace::Trim || whitespace == Whitespace::TrimEnd) out.resize(content);
+    if (whitespace == Whitespace::CollapseBreaks && pending) out += ' ';
+    return out;
+}
+
+}  // namespace
+
+void TerminalPunctuation::validate() const {
+    if (append.empty()) throw std::invalid_argument("text normalization terminal punctuation cannot be empty");
+    for (const auto & mark : accepted) {
+        if (mark.empty()) throw std::invalid_argument("text normalization accepted ending cannot be empty");
+    }
+}
+
+void TerminalPunctuation::apply(std::string & text) const {
+    const size_t end = content_end(text);
+    if (!end) return;
+    const auto ends_with = [&](const std::string & mark) {
+        return end >= mark.size() && text.compare(end - mark.size(), mark.size(), mark) == 0;
+    };
+    if (!ends_with(append) && !std::any_of(accepted.begin(), accepted.end(), ends_with))
+        text.insert(end, append);
+}
+
+std::string prepare_text(std::string_view text, const PreparationOptions & options) {
+    if (options.terminal) options.terminal->validate();
+    std::string result;
+    if (options.unicode == UnicodeForm::Preserve) {
+        result = format_text(text, options);
+    } else {
+        result = normalize_unicode(text, options.unicode);
+        if (options.whitespace != Whitespace::Preserve || options.letter_case != LetterCase::Preserve ||
+            options.quotes != Quotes::Preserve)
+            result = format_text(result, options);
+    }
+    if (options.terminal) options.terminal->apply(result);
+    return result;
+}
+
+std::string prepare_text(std::string_view text, LetterCase letter_case) {
+    PreparationOptions options;
+    options.letter_case = letter_case;
+    return prepare_text(text, options);
+}
+
+}  // namespace engine::text::normalization

@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <array>
 #include <map>
-#include <cstdlib>
 #include <memory>
 #include <cstdint>
 #include <limits>
@@ -94,12 +93,8 @@ protected:
                         static_cast<utf8proc_ssize_t>(context.text.size() - context.offset - length), &next);
                     if (next == 0xff9e || next == 0xff9f) length += static_cast<size_t>(n);
                 }
-                utf8proc_uint8_t * raw = nullptr;
-                const auto size = utf8proc_map(reinterpret_cast<const utf8proc_uint8_t *>(context.text.data() + context.offset),
-                    static_cast<utf8proc_ssize_t>(length), &raw, static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPOSE | UTF8PROC_COMPAT));
-                const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> owner(raw, &std::free);
-                if (size < 0) throw std::runtime_error(utf8proc_errmsg(size));
-                return Match{length, Expansion{std::string(reinterpret_cast<const char *>(raw), static_cast<size_t>(size))}};
+                return Match{length, Expansion{normalize_unicode(
+                    context.text.substr(context.offset, length), UnicodeForm::NFKC)}};
             }});
         }
         if (options_.punctuation == PunctuationStyle::Speech) {

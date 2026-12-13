@@ -1,0 +1,116 @@
+#include "engine/framework/text/preparation.h"
+#include "engine/framework/debug/profiler.h"
+#include "test_assert.h"
+
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+int main() try {
+    using namespace engine::text::normalization;
+    using engine::test::require_eq;
+    engine::debug::configure_logging({true, std::nullopt});
+    const auto start = std::chrono::steady_clock::now();
+
+    require_eq(prepare_text("  Cafe\u0301\t  12.50\n"), std::string("Café 12.50"), "NFC without number expansion");
+    require_eq(prepare_text("ÉCOLE 中文", LetterCase::Lower), std::string("école 中文"), "Unicode lowercase");
+    require_eq(normalize_unicode("ᵊé", UnicodeForm::NFD), std::string("ᵊe\u0301"), "NFD retains IPA modifiers");
+    require_eq(normalize_unicode("ᵊé", UnicodeForm::NFKD), std::string("əe\u0301"), "NFKD folds modifiers");
+
+    PreparationOptions options;
+    options.unicode = UnicodeForm::NFKC;
+    options.letter_case = LetterCase::Upper;
+    options.whitespace = Whitespace::PreserveLines;
+    options.terminal = TerminalPunctuation{".", {".", "!"}};
+    require_eq(prepare_text(" ａ \r\n b  ① ", options), std::string("A\nB 1."), "ordered preparation");
+    require_eq(prepare_text("ａ！", options), std::string("A!"), "accepted ending");
+
+    options = {};
+    options.whitespace = Whitespace::Trim;
+    options.letter_case = LetterCase::UpperFirst;
+    options.quotes = Quotes::Ascii;
+    options.terminal = TerminalPunctuation{".", {"!", "?"}};
+    require_eq(prepare_text("　école  iPhone\n中文\t", options), std::string("École  iPhone\n中文."), "trim edges only");
+    require_eq(prepare_text("  ‘A’ “B”  ", options), std::string("'A' \"B\"."), "both quote pairs");
+    require_eq(prepare_text("  hello世界!", options), std::string("Hello世界!"), "uppercase first after trim");
+    require_eq(prepare_text("Hello.", options), std::string("Hello."), "append is implicitly accepted");
+    require_eq(prepare_text(" \t　\n", options), std::string(), "no punctuation for blank input");
+    require_eq(prepare_text("", options), std::string(), "empty input");
+    options.whitespace = Whitespace::Preserve;
+    require_eq(prepare_text("  hello  ", options), std::string("  Hello.  "), "punctuation before trailing spaces");
+    require_eq(prepare_text("  Hello.  ", options), std::string("  Hello.  "), "repeat preparation");
+    require_eq(prepare_text("  ", options), std::string("  "), "preserve blank input");
+    require_eq(prepare_text("“Hello”"), std::string("“Hello”"), "preserve quotes by default");
+
+    options = {};
+    // Bengali nukta letters stay decomposed under NFC, while split vowel signs compose.
+    require_eq(prepare_text("\u09df \u09dc \u09dd ক\u09c7\u09be ন\u09c7\u09d7"),
+               std::string("\u09af\u09bc \u09a1\u09bc \u09a2\u09bc কো নৌ"), "Bengali NFC exclusions");
+    require_eq(prepare_text("Tie\u0302\u0301ng Vie\u0323\u0302t"), std::string("Tiếng Việt"), "Vietnamese stacked accents");
+    require_eq(prepare_text("한글"), std::string("한글"), "Korean Jamo composition");
+    require_eq(prepare_text("می\u200cروم\u00a0  घर"), std::string("می\u200cروم घर"), "Persian join control and Hindi");
+    require_eq(prepare_text("straße für öl", LetterCase::UpperFirst), std::string("Straße für öl"), "German first only");
+    require_eq(prepare_text("  ε\u0301να Όνομα", LetterCase::UpperFirst), std::string("Ένα Όνομα"), "Greek tonos");
+    require_eq(prepare_text("ЁЖИК І ЇЖАК", LetterCase::Lower), std::string("ёжик і їжак"), "Russian and Ukrainian");
+    require_eq(prepare_text("mañana ¿qué?", LetterCase::Upper), std::string("MAÑANA ¿QUÉ?"), "Spanish uppercase");
+
+    options.quotes = Quotes::Space;
+    options.letter_case = LetterCase::Lower;
+    require_eq(prepare_text("  “CAFÉ”\t‘中文’ \"IT'S\"  ", options), std::string("café 中文 it's"),
+               "quote separators collapse with whitespace and preserve apostrophes");
+    options = {};
+    options.unicode = UnicodeForm::NFKD;
+    options.letter_case = LetterCase::Lower;
+    require_eq(prepare_text("İZMİR", options), std::string("i\u0307zmi\u0307r"), "Turkish dotted I decomposed before lower");
+    require_eq(prepare_text("Zażółć gęślą jaźń", options),
+               std::string("zaz\u0307o\u0301łc\u0301 ge\u0328s\u0301la\u0328 jaz\u0301n\u0301"), "Polish combining marks");
+    options.terminal = TerminalPunctuation{".", {"!", "?"}};
+    require_eq(prepare_text("안녕？", options), std::string("안녕?"), "fold fullwidth ending before punctuation");
+
+    options = {};
+    options.quotes = Quotes::Ascii;
+    options.whitespace = Whitespace::Trim;
+    options.terminal = TerminalPunctuation{".", {"؟", "।", "！"}};
+    require_eq(prepare_text("\u2003كيف  حالك؟\u00a0", options), std::string("كيف  حالك؟"), "Arabic question mark");
+    require_eq(prepare_text("नमस्ते दुनिया।", options), std::string("नमस्ते दुनिया।"), "Hindi danda");
+    require_eq(prepare_text("“C’est”\u202fbon", options), std::string("\"C'est\"\u202fbon."), "French narrow space inside text");
+    options.whitespace = Whitespace::PreserveLines;
+    require_eq(prepare_text("ไทย\r\n  日本語\u2028 中文！", options), std::string("ไทย\n日本語\n中文！"), "mixed script line breaks");
+
+    options = {};
+    // Each input block has 16 codepoints. Keep the expected block independent of the implementation.
+    for (const int length : {512, 1024, 2048}) {
+        std::string input, expected;
+        for (int i = 0; i < length / 16; ++i) {
+            input += "Été\t Ελληνικά  中";
+            expected += "été ελληνικά 中";
+        }
+        require_eq(prepare_text(input, LetterCase::Lower), expected, "mixed script lowercase and spacing");
+    }
+
+    options.unicode = UnicodeForm::Preserve;
+    const PreparationOptions untrimmed{UnicodeForm::Preserve, Whitespace::CollapseWithoutTrim,
+                                       LetterCase::Lower, Quotes::Space};
+    require_eq(prepare_text("“Hello\t  世界”", untrimmed), std::string(" hello 世界 "), "keep quote boundaries");
+    require_eq(prepare_text("\u3000 \n", untrimmed), std::string(" "), "collapse whitespace-only input");
+    require_eq(prepare_text("Hello", untrimmed), std::string("hello"), "no added boundaries");
+    options.whitespace = Whitespace::TrimEnd;
+    require_eq(prepare_text("  中  文\u001c\u3000", options), std::string("  中  文"), "trim only trailing separators");
+    require_eq(prepare_text("\t\u00a0", options), std::string(), "trim whitespace-only input from the right");
+    options.whitespace = Whitespace::CollapseBreaks;
+    require_eq(prepare_text("  a  b \n\t c  ", options), std::string("  a  b c  "), "keep plain spaces");
+    options.whitespace = Whitespace::Preserve;
+    const std::string raw = std::string(" \0", 2) + "e\u0301\t";
+    require_eq(prepare_text(raw, options), raw, "preserve original bytes");
+    bool rejected = false;
+    try { (void)prepare_text("\xed\xa0\x80", options); }
+    catch (const std::invalid_argument &) { rejected = true; }
+    engine::test::require(rejected, "preserving text still requires valid UTF-8");
+
+    engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(start));
+    return 0;
+} catch (const std::exception & error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

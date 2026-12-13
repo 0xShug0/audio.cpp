@@ -9,6 +9,7 @@
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/tokenizers/sentencepiece.h"
 #include "engine/framework/runtime/errors.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/text/TN/frontend.h"
 #include "engine/framework/text/TN/languages.h"
 #include "unicode.h"
@@ -18,42 +19,30 @@
 
 namespace engine::models::longcat_audiodit2 {
 std::string normalize_text(const std::string &text, bool text_normalization, std::string_view language) {
+    namespace tn = engine::text::normalization;
     std::string expanded;
     const auto *input = &text;
     if (text_normalization && !text.empty()) {
-        namespace tn = engine::text::normalization;
+        const auto prepared = tn::normalize_unicode(text, tn::UnicodeForm::NFC);
         if (language.empty() || language == "auto") {
-            const auto points = unicode_cpts_from_utf8(text);
+            const auto points = unicode_cpts_from_utf8(prepared);
             language = std::any_of(points.begin(), points.end(), [](uint32_t cp) {
                 return cp >= 0x4e00 && cp <= 0x9fff;
             }) ? "zh" : "en";
         }
         if (language == "zh") {
             static const tn::Frontend chinese(tn::chinese());
-            expanded = chinese.normalize(text);
+            expanded = chinese.normalize(prepared);
         } else if (language == "en") {
             static const tn::Frontend english(tn::english());
-            expanded = english.normalize(text);
+            expanded = english.normalize(prepared);
         } else {
             throw runtime::InvalidRequestError("LongCat text_normalization_language must be auto, en or zh");
         }
         input = &expanded;
     }
-    std::string out;
-    bool space = false;
-    for (auto cp : unicode_cpts_from_utf8(*input)) {
-        cp = unicode_tolower(cp);
-        if (cp == '"' || cp == 0x201c || cp == 0x201d || cp == 0x2018 || cp == 0x2019 ||
-            unicode_cpt_flags_from_cpt(cp).is_whitespace) {
-            if (!space)
-                out += ' ';
-            space = true;
-        } else {
-            out += unicode_cpt_to_utf8(cp);
-            space = false;
-        }
-    }
-    return out;
+    return tn::prepare_text(*input, {tn::UnicodeForm::Preserve, tn::Whitespace::CollapseWithoutTrim,
+                                     tn::LetterCase::Lower, tn::Quotes::Space});
 }
 double estimate_seconds(const std::string &text) {
     int64_t chinese = 0, letters = 0, other = 0;

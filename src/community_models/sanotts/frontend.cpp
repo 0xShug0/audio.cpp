@@ -2,7 +2,7 @@
 
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/text/codepoints.h"
-#include "engine/framework/text/TN/frontend.h"
+#include "engine/framework/text/unicode_normalization.h"
 
 #include <algorithm>
 #include <array>

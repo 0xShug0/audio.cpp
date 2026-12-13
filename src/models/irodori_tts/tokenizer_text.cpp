@@ -171,16 +171,17 @@ std::string without_metaspace(std::string piece) {
 }
 
 // Python's _HIRAGANA_ONLY, [ぁ-ゖゝゞー]+.
-const std::vector<engine::text::CodepointRange> kHiraganaOnly{
-    {0x3041U, 0x3096U}, {0x309DU, 0x309EU}, {0x30FCU, 0x30FCU}};
+const std::vector<std::vector<engine::text::CodepointRange>> kSplitCharacterGroups{
+    {{0, 0x10FFFFU}},
+    {{0x3041U, 0x3096U}, {0x309DU, 0x309EU}, {0x30FCU, 0x30FCU}}};
 
 bool disabled_for_split(const std::string & piece, double score) {
     if (score > kSplitScoreThreshold) {
         return false;
     }
     const auto text = without_metaspace(piece);
-    if (engine::text::split_codepoints(text).size() < kSplitMinChars ||
-        !engine::text::split_codepoints(text, kHiraganaOnly).empty()) {
+    const auto counts = engine::text::count_codepoints(text, kSplitCharacterGroups);
+    if (counts[0] < kSplitMinChars || counts[0] == counts[1]) {
         return false;
     }
     if (std::find(std::begin(kKeepWhole), std::end(kKeepWhole), text) != std::end(kKeepWhole)) {

@@ -165,17 +165,14 @@ std::vector<size_t> count_codepoints(std::string_view input,
 }
 
 std::u32string filter_codepoints(std::string_view input,
-    const std::vector<CodepointRange> & ranges) {
+    const std::vector<CodepointRange> & ranges, CodepointFilter mode) {
     std::u32string result;
     result.reserve(input.size());
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
-        for (const auto & range : ranges) {
-            if (contains(cp.value, range)) {
-                result.push_back(cp.value);
-                break;
-            }
-        }
+        const bool matched = std::any_of(ranges.begin(), ranges.end(),
+            [&](const CodepointRange & range) { return contains(cp.value, range); });
+        if (matched == (mode == CodepointFilter::Include)) result.push_back(cp.value);
         offset += cp.width;
     }
     return result;

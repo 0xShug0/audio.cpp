@@ -1,16 +1,17 @@
 #include "engine/models/supertonic/tokenizer_text.h"
 #include "engine/framework/text/codepoints.h"
 
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
+#include "engine/framework/text/text_normalization.h"
 
 #include <algorithm>
-#include <cctype>
-#include <regex>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 namespace engine::models::supertonic {
+namespace prep = engine::text::normalization;
 namespace {
 
 const std::unordered_set<std::string> kLanguages = {
@@ -25,65 +26,10 @@ std::shared_ptr<const SupertonicAssets> require_assets(std::shared_ptr<const Sup
     return assets;
 }
 
-void replace_all(std::string & text, const std::string & from, const std::string & to) {
-    if (from.empty()) {
-        return;
-    }
-    size_t pos = 0;
-    while ((pos = text.find(from, pos)) != std::string::npos) {
-        text.replace(pos, from.size(), to);
-        pos += to.size();
-    }
-}
-
-std::string trim_ascii_space(const std::string & text) {
-    size_t begin = 0;
-    while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin]))) {
-        ++begin;
-    }
-    size_t end = text.size();
-    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) {
-        --end;
-    }
-    return text.substr(begin, end - begin);
-}
-
-bool ends_with_reference_punctuation(const std::string & text) {
-    if (text.empty()) {
-        return false;
-    }
-    const char last = text.back();
-    switch (last) {
-        case '.':
-        case '!':
-        case '?':
-        case ';':
-        case ':':
-        case ',':
-        case '\'':
-        case '"':
-        case ')':
-        case ']':
-        case '}':
-            return true;
-        default:
-            break;
-    }
-    static constexpr const char * suffixes[] = {"…", "。", "」", "』", "】", "〉", "》", "›", "»"};
-    for (const char * suffix : suffixes) {
-        const std::string marker(suffix);
-        if (text.size() >= marker.size() && text.compare(text.size() - marker.size(), marker.size(), marker) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// The emoji ranges the reference strips; the unicode indexer has no entry for them.
-bool is_reference_emoji(uint32_t codepoint) {
-    return (codepoint >= 0x2600 && codepoint <= 0x27BF) || (codepoint >= 0x1F1E6 && codepoint <= 0x1F1FF) ||
-           (codepoint >= 0x1F300 && codepoint <= 0x1F64F) || (codepoint >= 0x1F680 && codepoint <= 0x1FAFF);
-}
+// Supertonic excludes these symbol and emoji ranges before tokenization.
+const std::vector<text::CodepointRange> kExcludedRanges{
+    {0x2600, 0x27BF}, {0x1F1E6, 0x1F1FF}, {0x1F300, 0x1F64F}, {0x1F680, 0x1FAFF},
+};
 
 }  // namespace
 
@@ -113,39 +59,27 @@ std::string SupertonicTextTokenizer::preprocess(const std::string & text, const 
     }
     // Like the reference, normalize first: full-width punctuation and spaces are plain ASCII
     // by the time the replacements and the final period check run. Emoji are dropped next.
-    auto codepoints = engine::text::normalize_nfkd_codepoints(engine::text::decode_codepoints(text));
-    codepoints.erase(std::remove_if(codepoints.begin(), codepoints.end(), is_reference_emoji), codepoints.end());
-    std::string result = engine::text::encode_codepoints(codepoints);
-    const std::pair<const char *, const char *> replacements[] = {
-        {"–", "-"}, {"‑", "-"}, {"—", "-"}, {"_", " "}, {"“", "\""}, {"”", "\""}, {"‘", "'"}, {"’", "'"},
-        {"´", "'"}, {"`", "'"}, {"[", " "}, {"]", " "}, {"|", " "}, {"/", " "}, {"#", " "}, {"→", " "},
-        {"←", " "}, {"@", " at "}, {"e.g.,", "for example, "}, {"i.e.,", "that is, "},
+    const auto prepared = prep::prepare_text(text, {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve,
+                                                     prep::LetterCase::Preserve, prep::Quotes::Ascii});
+    auto result = text::utf32_to_utf8(text::filter_codepoints(prepared, kExcludedRanges, text::CodepointFilter::Exclude));
+    // The tokenizer's symbol and expression substitutions can introduce spaces.
+    static constexpr std::pair<const char *, const char *> replacements[] = {
+        {"–", "-"}, {"—", "-"}, {"_", " "}, {"`", "'"},
+        {"[", " "}, {"]", " "}, {"|", " "}, {"/", " "}, {"#", " "}, {"→", " "}, {"←", " "},
+        {"©", ""}, {"\\", ""}, {"@", " at "}, {"e.g.,", "for example, "}, {"i.e.,", "that is, "},
+        {" ,", ","}, {" .", "."}, {" !", "!"}, {" ?", "?"}, {" ;", ";"}, {" :", ":"}, {" '", "'"},
     };
-    for (const auto & replacement : replacements) {
-        replace_all(result, replacement.first, replacement.second);
-    }
-    const char * remove_symbols[] = {"♥", "☆", "♡", "©", "\\"};
-    for (const char * symbol : remove_symbols) {
-        replace_all(result, symbol, "");
-    }
-    result = std::regex_replace(result, std::regex(" ,"), ",");
-    result = std::regex_replace(result, std::regex(" \\."), ".");
-    result = std::regex_replace(result, std::regex(" !"), "!");
-    result = std::regex_replace(result, std::regex(" \\?"), "?");
-    result = std::regex_replace(result, std::regex(" ;"), ";");
-    result = std::regex_replace(result, std::regex(" :"), ":");
-    result = std::regex_replace(result, std::regex(" '"), "'");
-    while (result.find("\"\"") != std::string::npos) {
-        replace_all(result, "\"\"", "\"");
-    }
-    while (result.find("''") != std::string::npos) {
-        replace_all(result, "''", "'");
-    }
-    result = std::regex_replace(result, std::regex("\\s+"), " ");
-    result = trim_ascii_space(result);
-    if (!ends_with_reference_punctuation(result)) {
-        result += ".";
-    }
+    for (const auto & [from, to] : replacements)
+        result = engine::text::replace_all(std::move(result), from, to);
+    result.erase(std::unique(result.begin(), result.end(), [](char a, char b) {
+        return a == b && (a == '"' || a == '\'');
+    }), result.end());
+
+    static const prep::PreparationOptions finish{
+        prep::UnicodeForm::Preserve, prep::Whitespace::Collapse, prep::LetterCase::Preserve, prep::Quotes::Preserve,
+        prep::TerminalPunctuation{".", {"!", "?", ";", ":", ",", "'", "\"", ")", "]", "}", "…", "。", "」", "』", "】", "〉", "》", "›", "»"}}};
+    result = prep::prepare_text(result, finish);
+    if (result.empty()) result = ".";
     return "<" + language + ">" + result + "</" + language + ">";
 }
 
