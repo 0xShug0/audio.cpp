@@ -1,4 +1,5 @@
 #include "engine/community_models/lfm3_audio/session.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/community_models/lfm2_audio/tokenizer.h"
 #include "engine/community_models/lfm3_audio/generator.h"
@@ -197,10 +198,6 @@ uint64_t parse_seed(const runtime::TaskRequest & request) {
     return runtime::parse_u64_option(request.options, {"seed"}).value_or(runtime::random_u64_seed());
 }
 
-bool is_ascii_alnum(char32_t value) {
-    return (value >= '0' && value <= '9') || (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z');
-}
-
 // Chinese and Japanese put no spaces between words: CJK ideographs, kana, CJK punctuation and full-width forms.
 bool is_unspaced(char32_t value) {
     return (value >= 0x2E80 && value <= 0x9FFF) || (value >= 0xF900 && value <= 0xFAFF) || (value >= 0xFF00 && value <= 0xFFEF) ||
@@ -380,7 +377,7 @@ void append_lfm3_chunk_text(std::string & text, std::string chunk) {
         }
         const char32_t before = code_point_at(text, last);
         const char32_t after = code_point_at(chunk, 0);
-        if ((after >= 0x80 || is_ascii_alnum(after)) && !is_unspaced(before) && !is_unspaced(after)) {
+        if ((after >= 0x80 || text::is_ascii_alnum(after)) && !is_unspaced(before) && !is_unspaced(after)) {
             text.push_back(' ');
         }
     }

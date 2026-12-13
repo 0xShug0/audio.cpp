@@ -1,4 +1,5 @@
 #include "engine/models/higgs_audio_stt/postprocess.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -7,19 +8,6 @@
 
 namespace engine::models::higgs_audio_stt {
 namespace {
-
-std::string trim(std::string value) {
-    const auto first = std::find_if_not(value.begin(), value.end(), [](unsigned char ch) {
-        return std::isspace(ch) != 0;
-    });
-    const auto last = std::find_if_not(value.rbegin(), value.rend(), [](unsigned char ch) {
-        return std::isspace(ch) != 0;
-    }).base();
-    if (first >= last) {
-        return {};
-    }
-    return std::string(first, last);
-}
 
 void erase_all_between(std::string & value, const std::string & begin, const std::string & end) {
     size_t start = value.find(begin);
@@ -112,7 +100,7 @@ std::string post_process_text(std::string text) {
     if (open_think != std::string::npos) {
         text = text.substr(open_think + std::char_traits<char>::length("<think>"));
     }
-    auto words = split_words(trim(text));
+    auto words = split_words(io::trim_ascii_whitespace(text));
     for (int n = 16; n >= 1; --n) {
         words = collapse_ngram(std::move(words), n, n == 1 ? 3 : 2);
     }

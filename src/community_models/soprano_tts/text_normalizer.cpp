@@ -732,8 +732,7 @@ constexpr char kEllipsisPlaceholder = '\x01';
 bool is_allowed_character(char ch) {
     const auto c = static_cast<unsigned char>(ch);
     return c == ' ' ||
-        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-        (c >= '0' && c <= '9') ||
+        text::is_ascii_alnum(c) ||
         c == '!' || c == '$' || c == '%' || c == '&' || c == '\'' ||
         c == '*' || c == ',' || c == '-' || c == '.' || c == '?';
 }

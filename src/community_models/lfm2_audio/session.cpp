@@ -1,4 +1,5 @@
 #include "engine/community_models/lfm2_audio/session.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/assets/bundled_assets.h"
 #include "engine/framework/audio/chunking.h"
@@ -260,10 +261,6 @@ std::string model_language(const Lfm2AudioComponents & components) {
     throw std::runtime_error("LFM2-Audio has prompts for en or ja checkpoints, not general.languages = [" + listed + "]");
 }
 
-bool is_ascii_alnum(unsigned char value) {
-    return (value >= '0' && value <= '9') || (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z');
-}
-
 // Chunk transcripts are joined with a space only after ASCII text and before
 // an ASCII word, so Japanese text stays unbroken.
 void append_chunk_text(std::string & merged, std::string chunk) {
@@ -273,7 +270,7 @@ void append_chunk_text(std::string & merged, std::string chunk) {
     }
 
     if (!merged.empty() && static_cast<unsigned char>(merged.back()) < 0x80 &&
-        is_ascii_alnum(static_cast<unsigned char>(chunk.front()))) {
+        text::is_ascii_alnum(static_cast<unsigned char>(chunk.front()))) {
         merged.push_back(' ');
     }
 

@@ -276,10 +276,6 @@ struct MioTTSBestOfNCandidate {
     double score = std::numeric_limits<double>::infinity();
 };
 
-bool is_ascii_alnum_or_apostrophe(unsigned char ch) {
-    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '\'';
-}
-
 std::string detect_best_of_n_language(const std::string & text) {
     // These groups implement the existing best-of-N policy, not language identification.
     static const std::vector<std::vector<text::CodepointRange>> groups{
@@ -452,7 +448,7 @@ std::vector<std::string> normalize_for_wer(const std::string & text) {
     std::vector<std::string> words;
     std::string current;
     for (const unsigned char ch : lowered) {
-        if (is_ascii_alnum_or_apostrophe(ch)) {
+        if (text::is_ascii_alnum(ch) || ch == '\'') {
             current.push_back(static_cast<char>(ch));
         } else if (!current.empty()) {
             words.push_back(std::move(current));

@@ -1,4 +1,5 @@
 #include "engine/community_models/outetts/tokenizer.h"
+#include "engine/framework/io/text.h"
 
 #include "engine/framework/text/utf8.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
@@ -24,17 +25,6 @@ int32_t require_id(const engine::tokenizers::LlamaBpeTokenizer &tokenizer,
 bool is_punctuation(char value) {
   return value == ',' || value == '.' || value == '?' || value == '!' ||
          value == ':' || value == ';';
-}
-
-std::string trim_text(const std::string &input) {
-  const auto first = std::find_if_not(
-      input.begin(), input.end(),
-      [](unsigned char value) { return std::isspace(value); });
-  const auto last = std::find_if_not(
-      input.rbegin(), input.rend(),
-      [](unsigned char value) { return std::isspace(value); })
-                        .base();
-  return first < last ? std::string(first, last) : std::string{};
 }
 
 std::string normalize_text(const std::string &input) {
@@ -89,9 +79,9 @@ std::string profile_codes(const OuteTTSVoiceProfile &profile,
   std::ostringstream out;
   for (size_t word_index = 0; word_index < profile.words.size(); ++word_index) {
     const auto &word = profile.words[word_index];
-    std::string word_text = trim_text(word.text);
+    std::string word_text = io::trim_ascii_whitespace(word.text);
     if (word_index + 1 == profile.words.size())
-      word_text += trim_text(separator);
+      word_text += io::trim_ascii_whitespace(separator);
     out << "<|word_start|>" << word_text << "<|features|><|t_" << std::fixed
         << std::setprecision(2) << word.duration << "|>"
         << "<|energy_" << word.features.energy << "|>"
@@ -192,7 +182,7 @@ std::vector<int32_t>
 OuteTTSTokenizer::build_clone_prompt(const std::string &text,
                                      const OuteTTSVoiceProfile &profile) const {
   const std::string prompt_text = normalize_text(text);
-  const std::string reference_text = trim_text(profile.text);
+  const std::string reference_text = io::trim_ascii_whitespace(profile.text);
   if (prompt_text.empty() || reference_text.empty() || profile.words.empty()) {
     throw std::runtime_error("OuteTTS voice cloning requires text, "
                              "reference_text, and reference codec frames");

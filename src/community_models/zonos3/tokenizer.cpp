@@ -17,14 +17,7 @@ namespace {
 bool is_letter(uint32_t cp) { return unicode_cpt_flags_from_cpt(cp).is_letter; }
 bool is_number(uint32_t cp) { return unicode_cpt_flags_from_cpt(cp).is_number; }
 
-// Unicode White_Space (Oniguruma \s), which unlike Python str.isspace() excludes U+001C..U+001F.
-bool is_space(uint32_t cp) {
-    return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
-        (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
-        cp == 0x3000;
-}
-
-bool is_other(uint32_t cp) { return !is_space(cp) && !is_letter(cp) && !is_number(cp); }
+bool is_other(uint32_t cp) { return !text::is_unicode_whitespace(cp) && !is_letter(cp) && !is_number(cp); }
 
 // GPT-2 bytes_to_unicode: printable bytes keep their code point, the rest map in order to U+0100 + k.
 const std::vector<std::string> & byte_symbols() {
@@ -122,7 +115,7 @@ std::vector<std::string> Zonos3Tokenizer::split(const std::string & utf8) {
         if (cps[i] == 0x20) {  // ' +(?!\S)'
             size_t e = i;
             while (e < n && cps[e] == 0x20) ++e;
-            if (e == n || is_space(cps[e])) return e;
+            if (e == n || text::is_unicode_whitespace(cps[e])) return e;
             if (e - i >= 2) return e - 1;
         }
         return i;

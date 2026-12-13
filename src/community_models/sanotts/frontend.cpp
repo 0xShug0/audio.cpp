@@ -1,4 +1,5 @@
 #include "engine/community_models/sanotts/frontend.h"
+#include "engine/framework/text/text_normalization.h"
 
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/text/codepoints.h"
@@ -61,17 +62,6 @@ const std::unordered_map<std::string, int32_t> & vocabulary() {
     return table;
 }
 
-void replace_all(std::string & value, std::string_view from, std::string_view to) {
-    if (from.empty()) {
-        return;
-    }
-    size_t position = 0;
-    while ((position = value.find(from, position)) != std::string::npos) {
-        value.replace(position, from.size(), to);
-        position += to.size();
-    }
-}
-
 /**
  * misaki EspeakFallback's E2M rewrite, british=false.
  *
@@ -96,7 +86,7 @@ std::string apply_e2m(std::string ps) {
     ps.erase(std::find_if(ps.rbegin(), ps.rend(), not_space).base(), ps.end());
 
     for (const auto & [from, to] : kE2M) {
-        replace_all(ps, from, to);
+        ps = text::replace_all(std::move(ps), from, to);
     }
     // re.sub(r'(\S)̩', r'ᵊ\1', ps) then drop any remaining syllabic
     if (ps.find(kSyllabic) != std::string::npos) {
@@ -115,15 +105,15 @@ std::string apply_e2m(std::string ps) {
         symbols.resize(written);
         ps = text::utf32_to_utf8(symbols);
     }
-    replace_all(ps, "o^ʊ", "O");
-    replace_all(ps, "ɜːɹ", "ɜɹ");
-    replace_all(ps, "ɜː", "ɜɹ");
-    replace_all(ps, "ɪə", "iə");
-    replace_all(ps, "ː", "");
-    replace_all(ps, "o", "ɔ");        // espeak < 1.52
-    replace_all(ps, "ɾ", "T");        // version != '2.0'
-    replace_all(ps, "ʔ", "t");
-    replace_all(ps, "^", "");
+    ps = text::replace_all(std::move(ps), "o^ʊ", "O");
+    ps = text::replace_all(std::move(ps), "ɜːɹ", "ɜɹ");
+    ps = text::replace_all(std::move(ps), "ɜː", "ɜɹ");
+    ps = text::replace_all(std::move(ps), "ɪə", "iə");
+    ps = text::replace_all(std::move(ps), "ː", "");
+    ps = text::replace_all(std::move(ps), "o", "ɔ");        // espeak < 1.52
+    ps = text::replace_all(std::move(ps), "ɾ", "T");        // version != '2.0'
+    ps = text::replace_all(std::move(ps), "ʔ", "t");
+    ps = text::replace_all(std::move(ps), "^", "");
     return ps;
 }
 
@@ -296,7 +286,7 @@ std::string postprocess_espeak_line(std::string line) {
     line.erase(line.begin(), std::find_if(line.begin(), line.end(), not_space));
     line.erase(std::find_if(line.rbegin(), line.rend(), not_space).base(), line.end());
     std::replace(line.begin(), line.end(), '\n', ' ');
-    replace_all(line, "  ", " ");
+    line = text::replace_all(std::move(line), "  ", " ");
     // espeak-ng#694: stray '_' separators at word ends
     std::string squeezed;
     squeezed.reserve(line.size());
@@ -307,7 +297,7 @@ std::string postprocess_espeak_line(std::string line) {
         squeezed.push_back(ch);
     }
     line = std::move(squeezed);
-    replace_all(line, "_ ", " ");
+    line = text::replace_all(std::move(line), "_ ", " ");
     // language_switch="remove-flags": strip espeak's (lang) switch flags
     if (line.find('(') != std::string::npos) {
         std::string unflagged;
@@ -355,7 +345,7 @@ std::string rewrite_ties_per_word(const std::string & line_in) {
     line.erase(line.begin(), std::find_if(line.begin(), line.end(), not_space));
     line.erase(std::find_if(line.rbegin(), line.rend(), not_space).base(), line.end());
     std::replace(line.begin(), line.end(), '\n', ' ');
-    replace_all(line, "  ", " ");
+    line = text::replace_all(std::move(line), "  ", " ");
     if (line.empty()) {
         return line;
     }
@@ -367,7 +357,7 @@ std::string rewrite_ties_per_word(const std::string & line_in) {
             end = line.size();
         }
         std::string word = line.substr(start, end - start);
-        replace_all(word, kTieDefault, kTieMisaki);
+        word = text::replace_all(std::move(word), kTieDefault, kTieMisaki);
         out += word;
         out.push_back(' ');
         if (end == line.size()) {

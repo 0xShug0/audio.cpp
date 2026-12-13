@@ -1,4 +1,5 @@
 #include "engine/community_models/piper_tts/frontend.h"
+#include "engine/framework/text/text_normalization.h"
 #include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/text/espeak_phonemizer.h"
@@ -22,18 +23,6 @@ bool is_punctuation(char value) {
 
 bool is_space(char value) {
     return std::isspace(static_cast<unsigned char>(value)) != 0;
-}
-
-void replace_all(
-    std::string & value,
-    std::string_view from,
-    std::string_view to) {
-    size_t position = 0;
-    while (!from.empty() &&
-           (position = value.find(from, position)) != std::string::npos) {
-        value.replace(position, from.size(), to);
-        position += to.size();
-    }
 }
 
 struct PunctuationMark {
@@ -183,7 +172,7 @@ std::string postprocess_espeak(std::string text) {
         text.end());
     std::replace(text.begin(), text.end(), '\n', ' ');
     while (text.find("  ") != std::string::npos) {
-        replace_all(text, "  ", " ");
+        text = text::replace_all(std::move(text), "  ", " ");
     }
     std::string squeezed;
     squeezed.reserve(text.size());
@@ -194,7 +183,7 @@ std::string postprocess_espeak(std::string text) {
         squeezed.push_back(value);
     }
     text = std::move(squeezed);
-    replace_all(text, "_ ", " ");
+    text = text::replace_all(std::move(text), "_ ", " ");
     if (text.find('(') != std::string::npos) {
         std::string unflagged;
         for (size_t position = 0; position < text.size();) {

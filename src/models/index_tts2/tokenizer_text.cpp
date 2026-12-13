@@ -38,18 +38,6 @@ const text::CodepointSpacingOptions kCjkSpacing{
      {0xF900U, 0xFAFFU}, {0xFE30U, 0xFE4FU}, {0xFF65U, 0xFFDCU}, {0x20000U, 0x2FFFFU}},
     text::CodepointRunCase::AsciiUpper};
 
-std::string trim_ascii(const std::string & text) {
-    size_t begin = 0;
-    while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin])) != 0) {
-        ++begin;
-    }
-    size_t end = text.size();
-    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1])) != 0) {
-        --end;
-    }
-    return text.substr(begin, end - begin);
-}
-
 std::string uppercase_ascii(std::string text) {
     for (char & ch : text) {
         ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));

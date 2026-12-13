@@ -1,4 +1,5 @@
 #include "engine/models/lfm_d1_omni/questions.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "cJSON.h"
 #include "unicode.h"
@@ -28,17 +29,12 @@ constexpr const char * kBreak = "\xE2\x80\x8B";
 // The published ChatML template's non-thinking assistant lead, verbatim.
 constexpr const char * kLead = "<think></think>";
 
-bool whitespace(uint32_t cp) {
-    // Python str.isspace includes these four C0 separators as well as Unicode whitespace.
-    return unicode_cpt_flags_from_cpt(cp).is_whitespace || (cp >= 0x1c && cp <= 0x1f);
-}
-
 std::string stripped(const std::string & text) {
     size_t begin = text.size(), end = 0, at = 0;
     while (at < text.size()) {
         const size_t start = at;
         const auto cp = unicode_cpt_from_utf8(text, at);
-        if (!whitespace(cp)) {
+        if (!text::is_extended_whitespace(cp)) {
             if (begin == text.size()) { begin = start; }
             end = at;
         }

@@ -134,13 +134,6 @@ std::string lower_and_normalize_nfkd(const std::string & text) {
         engine::text::encode_codepoints(codepoints), engine::text::normalization::UnicodeForm::NFKD);
 }
 
-std::string trim_spaces(std::string value) {
-    auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
-    value.erase(value.begin(), std::find_if(value.begin(), value.end(), [&](char ch) { return !is_space(static_cast<unsigned char>(ch)); }));
-    value.erase(std::find_if(value.rbegin(), value.rend(), [&](char ch) { return !is_space(static_cast<unsigned char>(ch)); }).base(), value.end());
-    return value;
-}
-
 template <typename T, typename Load>
 std::shared_ptr<const T> lazy_resource(LazyTextResource<T> & resource, Load load) {
     std::lock_guard<std::mutex> lock(resource.mutex);
@@ -385,7 +378,7 @@ std::string normalize_chatterbox_tts_text(const std::string & text) {
         compact.push_back(ch);
         previous_space = false;
     }
-    normalized = trim_spaces(std::move(compact));
+    normalized = io::trim_ascii_whitespace(std::move(compact));
 
     const std::vector<std::pair<std::string, std::string>> replacements = {
         {"...", ", "},
@@ -409,7 +402,7 @@ std::string normalize_chatterbox_tts_text(const std::string & text) {
         }
     }
 
-    normalized = trim_spaces(std::move(normalized));
+    normalized = io::trim_ascii_whitespace(std::move(normalized));
     const std::vector<std::string> sentence_enders = {".", "!", "?", "-", ",", "、", "，", "。", "？", "！"};
     const bool has_sentence_ender = std::any_of(
         sentence_enders.begin(),
@@ -433,7 +426,7 @@ std::vector<std::string> supported_chatterbox_language_codes() {
 }
 
 std::string normalize_chatterbox_language_code(const std::string & language) {
-    std::string normalized = engine::io::lowercase_ascii(trim_spaces(language.empty() ? "en" : language));
+    std::string normalized = engine::io::lowercase_ascii(io::trim_ascii_whitespace(language.empty() ? "en" : language));
     const auto dash = normalized.find('-');
     if (dash != std::string::npos) {
         normalized = normalized.substr(0, dash);
@@ -488,7 +481,7 @@ std::vector<int32_t> encode_chatterbox_multilingual_text(
     }
     prepared = lower_and_normalize_nfkd(prepared);
     if (normalized_language == "ko") {
-        prepared = trim_spaces(engine::text::hangul_to_jamo(prepared));
+        prepared = io::trim_ascii_whitespace(engine::text::hangul_to_jamo(prepared));
     } else if (normalized_language == "zh") {
         const auto cangjie = lazy_resource(tokenizer.cangjie, load_cangjie_table);
         if (!cangjie) {

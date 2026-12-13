@@ -1,4 +1,5 @@
 #include "engine/models/moss_soundeffect/text_encoder.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/constant_tensor_cache.h"
@@ -72,7 +73,7 @@ std::string unescape_html(const std::string & text, bool strict) {
         }
         while (end < text.size() && end - i < (strict ? 24u : 32u)) {
             const unsigned char ch = text[end];
-            if (strict ? !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) :
+            if (strict ? !text::is_ascii_alnum(ch) :
                 (ch == '\t' || ch == '\n' || ch == '\f' || ch == ' ' || ch == '<' || ch == '&' || ch == '#' || ch == ';')) break;
             ++end;
         }
@@ -110,9 +111,7 @@ std::string clean_unicode(const std::string & text, bool whitespace_only = false
         if (length < 0) throw std::runtime_error("MOSS text input must be valid UTF-8");
         i += static_cast<size_t>(length);
         if (whitespace_only) {
-            const auto category = utf8proc_category(cp);
-            if ((cp >= 9 && cp <= 13) || cp == 0x85 || category == UTF8PROC_CATEGORY_ZS ||
-                category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP) {
+            if (text::is_unicode_whitespace(cp)) {
                 pending_space = !out.empty(); continue;
             }
             if (pending_space) { out += ' '; pending_space = false; }

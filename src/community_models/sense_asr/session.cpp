@@ -1,4 +1,5 @@
 #include "engine/community_models/sense_asr/session.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/community_models/sense_asr/word_timestamps.h"
 
 #include "engine/framework/assets/bundled_assets.h"
@@ -214,23 +215,13 @@ SenseAsrDecodedTokens decode_ctc(const std::vector<float> &logits,
   return decoded;
 }
 
-bool ascii_word_boundary(const std::string &text, bool front) {
-  if (text.empty()) {
-    return false;
-  }
-  const unsigned char value =
-      static_cast<unsigned char>(front ? text.front() : text.back());
-  return (value >= '0' && value <= '9') || (value >= 'A' && value <= 'Z') ||
-         (value >= 'a' && value <= 'z');
-}
-
 void append_chunk_text(std::string &merged, std::string chunk) {
   chunk = engine::io::trim_ascii_whitespace(std::move(chunk));
   if (chunk.empty()) {
     return;
   }
-  if (!merged.empty() && ascii_word_boundary(merged, false) &&
-      ascii_word_boundary(chunk, true)) {
+  if (!merged.empty() && text::is_ascii_alnum(merged.back()) &&
+      text::is_ascii_alnum(chunk.front())) {
     merged.push_back(' ');
   }
   merged += chunk;

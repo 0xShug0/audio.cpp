@@ -1,4 +1,5 @@
 #include "engine/community_models/nemo_conformer_ctc/assets.h"
+#include "engine/framework/io/text.h"
 
 #include "engine/framework/io/json.h"
 #include "engine/framework/model_spec/package.h"
@@ -15,18 +16,6 @@
 
 namespace engine::community_models::nemo_conformer_ctc {
 namespace {
-
-std::string trim_ascii(std::string_view input) {
-    size_t start = 0;
-    while (start < input.size() && std::isspace(static_cast<unsigned char>(input[start])) != 0) {
-        ++start;
-    }
-    size_t end = input.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(input[end - 1])) != 0) {
-        --end;
-    }
-    return std::string(input.substr(start, end - start));
-}
 
 void validate_config(const NemoConformerCtcConfig & cfg) {
     if (cfg.sample_rate <= 0) {
@@ -172,7 +161,7 @@ std::string decode_nemo_tokens(
         raw.replace(pos, 3, " ");
         ++pos;
     }
-    return trim_ascii(raw);
+    return io::trim_ascii_whitespace(std::move(raw));
 }
 
 std::shared_ptr<const NemoConformerCtcAssets> load_nemo_conformer_ctc_assets(

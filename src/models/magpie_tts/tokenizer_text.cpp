@@ -1,4 +1,5 @@
 #include "engine/models/magpie_tts/tokenizer_text.h"
+#include "engine/framework/text/text_normalization.h"
 
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/text/codepoints.h"
@@ -56,10 +57,6 @@ const text::CodepointMatchOptions kMandarinCharacters{{
     {0x2B825, 0x2BF6E}, {0x2C029, 0x2CE93}, {0x2D016, 0x2D016}, {0x2D11B, 0x2EBD9},
     {0x2F80A, 0x2FA1F}, {0x30000, 0x3134A}, {0x31350, 0x32389}}};
 
-bool is_ascii_alnum(char c) {
-    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-
 std::string ascii_upper(std::string text) {
     std::string out;
     for (const auto & ch : text::split_codepoints(text)) {
@@ -93,15 +90,6 @@ std::string ascii_upper(std::string text) {
 
 std::string set_grapheme_case(const std::string & text, const std::string & mode) {
     return mode == "upper" ? ascii_upper(text) : text;
-}
-
-std::string replace_all(std::string text, const std::string & from, const std::string & to) {
-    size_t pos = 0;
-    while ((pos = text.find(from, pos)) != std::string::npos) {
-        text.replace(pos, from.size(), to);
-        pos += to.size();
-    }
-    return text;
 }
 
 std::vector<std::string> default_punct() {
@@ -347,7 +335,7 @@ std::vector<int32_t> encode_char_tokens(
     }
 
     std::vector<std::string> symbols;
-    for (const auto & c : text::split_codepoints(replace_all(text, "’", "'"))) {
+    for (const auto & c : text::split_codepoints(text::replace_all(text, "’", "'"))) {
         if (c == " ") {
             if (!symbols.empty() && symbols.back() != " ") {
                 symbols.push_back(c);
@@ -601,7 +589,7 @@ public:
     }
 
     std::vector<int32_t> encode(const std::string & raw_text, std::mt19937_64 & rng) const {
-        std::string text = replace_all(raw_text, "’", "'");
+        std::string text = text::replace_all(raw_text, "’", "'");
         const auto pieces = lexical_pieces(text);
         std::vector<std::string> g2p;
         for (size_t index = 0; index < pieces.size(); ++index) {
@@ -699,7 +687,7 @@ private:
                 line.pop_back();
             }
             const auto first = static_cast<unsigned char>(line[0]);
-            if (!(first == '\'' || first >= 0x80U || is_ascii_alnum(static_cast<char>(first)))) {
+            if (!(first == '\'' || first >= 0x80U || text::is_ascii_alnum(static_cast<char>(first)))) {
                 continue;
             }
             std::istringstream ls(line);
@@ -733,7 +721,7 @@ private:
     static bool is_word_char(const std::string & c) {
         if (c.size() == 1) {
             const char ch = c[0];
-            return is_ascii_alnum(ch) || ch == '\'' || ch == '-';
+            return text::is_ascii_alnum(ch) || ch == '\'' || ch == '-';
         }
         static const std::unordered_set<std::string> utf8_punct = {
             "¡", "«", "»", "¿", "‘", "’", "‚", "“", "”", "„", "‹", "›", "‒", "–", "—",
@@ -819,7 +807,7 @@ private:
         const auto chars = text::split_codepoints(word);
         bool has_alnum = false;
         for (const auto & c : chars) {
-            if (c.size() != 1 || is_ascii_alnum(c[0])) {
+            if (c.size() != 1 || text::is_ascii_alnum(c[0])) {
                 has_alnum = true;
                 break;
             }

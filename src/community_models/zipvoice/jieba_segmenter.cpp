@@ -31,6 +31,7 @@
 // GGUF, not a vendored library.
 
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/io/text.h"
 #include "jieba_segmenter.h"
 
 #include <algorithm>
@@ -41,6 +42,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace engine::models::zipvoice {
 namespace {
@@ -51,14 +53,6 @@ constexpr double kMinDouble = -3.14e+100;
 // cppjieba HMMModel::STATUS_SUM order: 0=B, 1=E, 2=M, 3=S.
 constexpr size_t kStateE = 1;
 constexpr size_t kStateS = 3;
-
-// cppjieba Utils.hpp Trim.
-void trim(std::string & s) {
-    auto not_space = [](unsigned char c) { return !std::isspace(c); };
-    s.erase(s.begin(), std::find_if(s.begin(), s.end(), not_space));
-    s.erase(std::find_if(s.rbegin(), s.rend(), not_space).base(), s.end());
-}
-
 
 }  // namespace
 
@@ -106,7 +100,7 @@ JiebaSegmenter::JiebaSegmenter(const std::filesystem::path & dict_path,
     }
     const auto next_content_line = [&](std::string & out) {
         while (std::getline(hmm, out)) {
-            trim(out);
+            out = io::trim_ascii_whitespace(std::move(out));
             if (!out.empty() && out[0] != '#') return true;
         }
         return false;

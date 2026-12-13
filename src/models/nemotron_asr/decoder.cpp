@@ -1,4 +1,5 @@
 #include "engine/models/nemotron_asr/decoder.h"
+#include "engine/framework/text/text_normalization.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
@@ -38,18 +39,6 @@ int32_t argmax_index(const std::vector<float> & values) {
         std::distance(values.begin(), std::max_element(values.begin(), values.end())));
 }
 
-std::string replace_all(std::string text, const std::string & needle, const std::string & replacement) {
-    if (needle.empty()) {
-        return text;
-    }
-    size_t pos = 0;
-    while ((pos = text.find(needle, pos)) != std::string::npos) {
-        text.replace(pos, needle.size(), replacement);
-        pos += replacement.size();
-    }
-    return text;
-}
-
 std::string decode_timestamp_token(const NemotronASRAssets & assets, int32_t token_id, bool & emitted_text) {
     const auto & vocab = assets.tokenizer->id_to_token();
     if (token_id < 0 || token_id >= static_cast<int32_t>(vocab.size())) {
@@ -57,7 +46,7 @@ std::string decode_timestamp_token(const NemotronASRAssets & assets, int32_t tok
     }
     std::string chunk = vocab[static_cast<size_t>(token_id)];
     if (!assets.metaspace_replacement.empty()) {
-        chunk = replace_all(chunk, assets.metaspace_replacement, " ");
+        chunk = text::replace_all(std::move(chunk), assets.metaspace_replacement, " ");
     }
     if (!emitted_text && assets.trim_leading_space) {
         while (!chunk.empty() && chunk.front() == ' ') {

@@ -1,4 +1,5 @@
 #include "engine/models/qwen3_forced_aligner/nagisa_segmenter.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -88,8 +89,7 @@ struct NagisaSegmenter::Impl {
         }
         while (!original.empty()) {
             const auto c = original.back();
-            const auto category = utf8proc_category(c);
-            if (category != UTF8PROC_CATEGORY_ZS && category != UTF8PROC_CATEGORY_ZL && category != UTF8PROC_CATEGORY_ZP && c != 0x85 && !(c >= 9 && c <= 13) && !(c >= 0x1c && c <= 0x1f)) break;
+            if (!text::is_extended_whitespace(c)) break;
             original.pop_back();
         }
         std::string stripped;

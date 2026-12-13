@@ -60,14 +60,6 @@ std::u32string greek_uppercase(uint32_t value) {
     return {};
 }
 
-// The characters Python's str.split() separates on (str.isspace()), so the collapse below also
-// folds the no-break spaces French text puts before ":" and inside guillemets.
-bool is_python_whitespace(uint32_t value) {
-    return (value >= 0x09 && value <= 0x0D) || (value >= 0x1C && value <= 0x20) || value == 0x85 ||
-        value == 0xA0 || value == 0x1680 || (value >= 0x2000 && value <= 0x200A) || value == 0x2028 ||
-        value == 0x2029 || value == 0x202F || value == 0x205F || value == 0x3000;
-}
-
 // The reference's replace_characters step (pocket_tts prepare_text_prompt):
 //     text = " ".join(text.translate(str.maketrans(replace_characters)).split())
 //     text = re.sub(r"([.!?…])\s*[,;:]", r"\1", text)
@@ -94,7 +86,7 @@ std::u32string translate_replace_characters(
     size_t written = 0;
     bool pending_space = false;
     for (const auto character : translated) {
-        if (is_python_whitespace(character)) {
+        if (text::is_extended_whitespace(character)) {
             pending_space = written != 0;
         } else {
             if (pending_space) translated[written++] = U' ';
@@ -275,7 +267,7 @@ bool is_inner_punctuation(
     const auto window = text::utf8_to_utf32(decode_range(pieces, tokens, window_start, segment_start));
     std::vector<std::u32string> words(1);
     for (const auto character : window) {
-        if (!is_python_whitespace(character)) words.back().push_back(character);
+        if (!text::is_extended_whitespace(character)) words.back().push_back(character);
         else if (!words.back().empty()) words.emplace_back();
     }
     if (words.back().empty()) words.pop_back();

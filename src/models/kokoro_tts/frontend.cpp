@@ -20,25 +20,12 @@ namespace engine::models::kokoro_tts {
 
 namespace {
 
-std::string trim_ascii(std::string value) {
-    const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
-    auto begin = value.begin();
-    while (begin != value.end() && is_space(static_cast<unsigned char>(*begin))) {
-        ++begin;
-    }
-    auto end = value.end();
-    while (end != begin && is_space(static_cast<unsigned char>(*(end - 1)))) {
-        --end;
-    }
-    return std::string(begin, end);
-}
-
 std::string default_voice_id() {
     return "af_heart";
 }
 
 std::string resolve_language_code_alias(const std::string & value) {
-    const std::string normalized = engine::io::lowercase_ascii(trim_ascii(value));
+    const std::string normalized = engine::io::lowercase_ascii(io::trim_ascii_whitespace(value));
     if (normalized.empty()) {
         return {};
     }
@@ -95,7 +82,7 @@ std::vector<std::pair<const KokoroVoicePack *, double>> resolve_voice_blend(
         }
         double weight = 1.0;
         if (match[2].matched) {
-            std::istringstream number(trim_ascii(match[2].str()));
+            std::istringstream number(io::trim_ascii_whitespace(match[2].str()));
             if (!(number >> weight) || number.peek() != std::char_traits<char>::eof() ||
                 !std::isfinite(weight) || weight < 0.0) {
                 throw std::runtime_error("Kokoro voice weights must be finite and nonnegative: " + expression);
