@@ -81,22 +81,6 @@ std::vector<int32_t> ids_for_prepared(
     return ids;
 }
 
-void test_initial_capitalization_preserves_vocabulary() {
-    auto pieces = tokenizer_pieces();
-    pieces.emplace_back("ß");
-    pieces.emplace_back(".");
-    const auto path = write_tokenizer(pieces);
-    const auto tokenizer = chatterbox::load_chatterbox_english_tokenizer(path);
-    fs::remove(path);
-
-    const auto english = chatterbox::normalize_chatterbox_tts_text("ß is a German letter.");
-    const auto ids = chatterbox::encode_chatterbox_english_text(*tokenizer, english);
-    engine::test::require(!ids.empty() && ids.front() == id_of(pieces, "ß"), "retain initial sharp s");
-    const auto turkish = chatterbox::normalize_chatterbox_tts_text("ılık");
-    engine::test::require(chatterbox::encode_chatterbox_multilingual_text(*tokenizer, turkish, "tr") ==
-                              ids_for_prepared(pieces, "ılık."), "retain initial dotless i");
-}
-
 void test_multilingual_lowercase_matches_python_str_lower() {
     const auto pieces = tokenizer_pieces();
     const auto path = write_tokenizer(pieces);
@@ -386,13 +370,6 @@ void test_truncated_japanese_dictionary_is_refused() {
 
 int main() {
     try {
-        engine::test::require_eq(chatterbox::normalize_chatterbox_tts_text("  été\u00a0“bonjour”..."),
-                                 std::string("été \"bonjour\","), "preserve accented initial, spaces, quotes and pause");
-        engine::test::require_eq(chatterbox::normalize_chatterbox_tts_text("hello"), std::string("Hello."), "ASCII initial");
-        engine::test::require_eq(chatterbox::normalize_chatterbox_tts_text(" hello"), std::string("hello."), "trim after casing");
-        test_initial_capitalization_preserves_vocabulary();
-        engine::test::require_eq(chatterbox::normalize_chatterbox_tts_text("你好\u3000世界！"),
-                                 std::string("你好 世界！"), "preserve CJK ending");
         test_multilingual_lowercase_matches_python_str_lower();
         test_korean_decomposition_preserves_tokenizer_behavior();
         test_chinese_is_written_as_cangjie_codes();

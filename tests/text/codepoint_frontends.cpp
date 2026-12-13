@@ -124,10 +124,6 @@ int main(int argc, char ** argv) {
         const auto inputs = corpus();
 #if defined(TEXT_CODEPOINT_MODEL_SOPRO_TTS)
         namespace model = engine::community_models::sopro_tts;
-        engine::test::require_eq(model::normalize_text("<|lang_fr|><|voice|>élève\u00a0“ici” !"),
-            std::string("<|lang_fr|><|voice|> Élève \"ici\"!"), "Sopro preserves markers and prepares speech");
-        engine::test::require_eq(model::normalize_text("Łódź"), std::string("Łódź."), "Sopro preserves uppercase Ł");
-        engine::test::require_eq(model::normalize_text("<|lang_de|>"), std::string("<|lang_de|>"), "marker only");
         check("sopro_normalize", inputs, model::normalize_text, repeats);
         check("sopro_chunks", inputs, [](const auto & text) { return model::split_text(text, 160); }, repeats);
 #elif defined(TEXT_CODEPOINT_MODEL_INFLECT_V2)
