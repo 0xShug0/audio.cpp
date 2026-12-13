@@ -4,6 +4,8 @@
 #include "engine/framework/text/TN/layout.h"
 #include "engine/framework/io/text.h"
 
+#include "engine/framework/text/codepoints.h"
+
 #include <utf8proc.h>
 
 #include <algorithm>
@@ -855,7 +857,11 @@ Rule numeric_operator_rule(std::string name, int priority, Lexicon readings, Num
         if (left == operand_end) return std::nullopt;
         const auto complete = expression({context.text, left});
         if (!complete || left + complete->length <= op->end) return std::nullopt;
-        return Match{op->end - context.offset, Expansion{" " + op->value + " "}};
+        std::string spoken;
+        if (operand_end == context.offset) spoken += ' ';
+        spoken += op->value;
+        if (context.text[op->end] != ' ' && context.text[op->end] != '\t') spoken += ' ';
+        return Match{op->end - context.offset, Expansion{std::move(spoken)}};
     }};
 }
 
@@ -1075,10 +1081,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
                     utf8proc_int32_t cp = 0;
                     utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(c.text.data() + pos),
                         static_cast<utf8proc_ssize_t>(c.text.size() - pos), &cp);
-                    const auto category = utf8proc_category(cp);
-                    const bool whitespace = (cp >= 9 && cp <= 13) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 ||
-                        category == UTF8PROC_CATEGORY_ZS || category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP;
-                    if (!whitespace) width = std::max(width, group);
+                    if (!is_python_space(cp)) width = std::max(width, group);
                 }
                 if (!width || !identifier_width(pos + width)) break;
                 pos += width;

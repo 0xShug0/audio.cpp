@@ -18,11 +18,15 @@ constexpr bool is_ascii_alnum(uint32_t cp) noexcept {
     return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
 }
 
-// Python str.isspace() also recognizes the four ASCII separators U+001C through U+001F.
-constexpr bool is_python_space(uint32_t cp) noexcept {
-    return (cp >= 0x09 && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x20) ||
+constexpr bool is_unicode_whitespace(uint32_t cp) noexcept {
+    return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 ||
         cp == 0x85 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
         cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+
+// Python str.isspace() also recognizes the four ASCII separators U+001C through U+001F.
+constexpr bool is_python_space(uint32_t cp) noexcept {
+    return is_unicode_whitespace(cp) || (cp >= 0x1C && cp <= 0x1F);
 }
 
 struct CodepointRange {

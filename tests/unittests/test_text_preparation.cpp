@@ -55,6 +55,11 @@ int main() try {
     require_eq(prepare_text("ЁЖИК І ЇЖАК", LetterCase::Lower), std::string("ёжик і їжак"), "Russian and Ukrainian");
     require_eq(prepare_text("mañana ¿qué?", LetterCase::Upper), std::string("MAÑANA ¿QUÉ?"), "Spanish uppercase");
 
+    options.quotes = Quotes::Space;
+    options.letter_case = LetterCase::Lower;
+    require_eq(prepare_text("  “CAFÉ”\t‘中文’ \"IT'S\"  ", options), std::string("café 中文 it's"),
+               "quote separators collapse with whitespace and preserve apostrophes");
+    options = {};
     options.unicode = UnicodeForm::NFKD;
     options.letter_case = LetterCase::Lower;
     require_eq(prepare_text("İZMİR", options), std::string("i\u0307zmi\u0307r"), "Turkish dotted I decomposed before lower");

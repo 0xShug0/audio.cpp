@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/framework/text/preparation.h"
+#include "engine/framework/text/unicode_normalization.h"
 
 #include <array>
 #include <cstddef>
@@ -22,12 +22,10 @@ enum class NumberReading { Cardinal, Ordinal, Digits };
 class Spacing;
 
 struct Options {
-    UnicodeForm unicode = UnicodeForm::NFC;
-    Whitespace whitespace = Whitespace::Collapse;
-    LetterCase letter_case = LetterCase::Preserve;
     RuleSelection rules = RuleSelection::ExplicitOnly;
-    std::optional<TerminalPunctuation> terminal = std::nullopt;
     std::shared_ptr<const Spacing> spacing;
+    // Compile dictionary spellings in the caller's input form. Input bytes are never converted here.
+    UnicodeForm lexicon_form = UnicodeForm::Preserve;
 };
 
 // Digits are stored as text: recognition never overflows a machine integer,
@@ -149,11 +147,9 @@ struct Span {
     RulePhase phase = RulePhase::Recognize;
 };
 struct Result {
-    // Byte offsets in spans refer to this Unicode-prepared input, not the raw
-    // caller input. Protected spans retain their original bytes.
+    // Exact input to TN. Span offsets refer to its UTF-8 bytes.
     std::string prepared_text;
-    // Recognition trace before output formatting/case/whitespace. Formatting
-    // may change text lengths, so these are not final-output offsets.
+    // Recognition trace before optional script spacing.
     std::vector<Span> spans;
     std::string output;
     std::string text() const;
@@ -163,8 +159,7 @@ struct Result {
 // Existing normalization helpers and callers are unaffected by this API.
 class Frontend {
 public:
-    // Rule-free text preparation: Unicode, case and whitespace only.
-    explicit Frontend(Options options = {});
+    // Linguistic rules only. The caller supplies prepared input.
     explicit Frontend(Language language, Options options = {});
     explicit Frontend(Profile profile);
     Result analyze(std::string_view text) const;

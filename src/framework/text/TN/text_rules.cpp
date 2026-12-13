@@ -4,7 +4,6 @@
 #include <utf8proc.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 
@@ -33,13 +32,7 @@ Rule ascii_transliteration_rule(std::string name, int priority, AsciiTranslitera
         const auto override = options.overrides.find(source.value);
         if (override != options.overrides.end()) return Match{source.width, Expansion{override->second}};
         if (source.value < 128) return std::nullopt;
-        utf8proc_uint8_t * raw = nullptr;
-        const auto count = utf8proc_map(reinterpret_cast<const utf8proc_uint8_t *>(context.text.data() + context.offset),
-            static_cast<utf8proc_ssize_t>(source.width), &raw,
-            static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPAT | UTF8PROC_DECOMPOSE));
-        const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> owner(raw, &std::free);
-        if (count < 0) throw std::runtime_error(utf8proc_errmsg(count));
-        const std::string_view decomposed(reinterpret_cast<const char *>(raw), static_cast<size_t>(count));
+        const auto decomposed = normalize_unicode(context.text.substr(context.offset, source.width), UnicodeForm::NFKD);
         std::string ascii;
         bool unmapped = false;
         for (size_t pos = 0; pos < decomposed.size();) {
