@@ -18,7 +18,10 @@ The framework unit test above remains independent of that timing workflow.
 ## Reference prefill and retry
 
 With the `higgs_audio_tts_4b_q8_0` model package installed, run the HTTP
-regression with Python 3 and a CUDA build of `audiocpp_server`.
+regression with Python 3 and a CUDA build of `audiocpp_server`. The seed-dependent
+case uses the Q8_0 GGUF with SHA-256
+`cfa5cc01adcd199dfcf1baf0f610aa474cda83418fd1802aa6defa82d956a0e4`
+and the reference below. It was validated on an RTX 3090 with CUDA 12.9.
 
 ```bash
 python3 tests/higgs_audio_tts/reference_prefill_test.py \
@@ -29,7 +32,9 @@ python3 tests/higgs_audio_tts/reference_prefill_test.py \
   --out build/higgs-reference-prefill-test
 ```
 
-The probe checks fixed-seed PCM under repeated requests and after token-limit
-errors in both modes. It checks the trace for full prefill, encoded reference
-cache hits, and a single offline retry at the limit. The output directory
-contains the two server configs and logs.
+The probe checks fixed-seed PCM after repeated requests and token-limit errors,
+encoded reference reuse across requests, and a stream that returns partial PCM
+before its terminal error. In an offline `auto` session, it verifies that a warm
+cached-suffix attempt retries with full prefill and returns the same PCM as a
+direct full-prefill run with the retry seed. The output directory contains the
+server configs and logs.

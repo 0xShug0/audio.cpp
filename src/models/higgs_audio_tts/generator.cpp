@@ -265,27 +265,28 @@ void HiggsGenerator::prepare(const HiggsGenerationRequest & request) {
     }
 }
 
-HiggsGenerationResult HiggsGenerator::generate_offline(
-    const HiggsGenerationRequest & request, bool retry_on_token_limit) {
-    try {
-        return generate(request);
-    } catch (const TokenLimitError &) {
-        if (!retry_on_token_limit) {
-            throw;
-        }
+HiggsGenerationResult HiggsGenerator::generate(
+    const HiggsGenerationRequest & request,
+    runtime::StreamingAudioController<int32_t> * stream) {
+    if (stream != nullptr || !request.options.retry_on_token_limit) {
+        return generate_once(request, stream);
     }
 
-    auto retry_request = request;
-    if (retry_request.options.seed.has_value()) {
-        *retry_request.options.seed += 1;
+    try {
+        return generate_once(request, nullptr);
+    } catch (const TokenLimitError &) {
+        auto retry_request = request;
+        if (retry_request.options.seed.has_value()) {
+            *retry_request.options.seed += 1;
+        }
+        // The failed attempt may have used cached suffix prefill.
+        reference_kv_ready_ = false;
+        engine::debug::trace_log_scalar("higgs_audio_tts.generator.retry_on_token_limit", true);
+        return generate_once(retry_request, nullptr);
     }
-    // The failed attempt may have used cached suffix prefill.
-    reference_kv_ready_ = false;
-    engine::debug::trace_log_scalar("higgs_audio_tts.generator.retry_on_token_limit", true);
-    return generate(retry_request);
 }
 
-HiggsGenerationResult HiggsGenerator::generate(
+HiggsGenerationResult HiggsGenerator::generate_once(
     const HiggsGenerationRequest & request,
     runtime::StreamingAudioController<int32_t> * stream) {
     const auto & config = assets_->config;
@@ -520,7 +521,10 @@ HiggsGenerationResult HiggsGenerator::generate(
             if (grown_cache_steps <= ar_kv_cache_->cache_steps()) {
                 throw std::runtime_error("Higgs TTS AR cache cannot grow");
             }
+            // A failed state import can leave the grown cache partially populated.
+            const bool reference_kv_ready = std::exchange(reference_kv_ready_, false);
             replace_kv_cache(grown_cache_steps, true);
+            reference_kv_ready_ = reference_kv_ready;
             engine::debug::trace_log_scalar("higgs_audio_tts.generator.kv_cache_grown_steps", grown_cache_steps);
             if (decode_graph_ == nullptr) {
                 decode_graph_ = std::make_unique<HiggsQwen3DecodeGraph>(

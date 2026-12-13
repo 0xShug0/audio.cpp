@@ -116,6 +116,9 @@ HiggsGenerationOptions generation_options_from_request(
     if (const auto value = runtime::find_option(request.options, {"allow_incomplete_generation"})) {
         options.allow_incomplete_generation = runtime::parse_bool_option(*value, "allow_incomplete_generation");
     }
+    if (const auto value = runtime::find_option(request.options, {"retry_on_token_limit"})) {
+        options.retry_on_token_limit = runtime::parse_bool_option(*value, "retry_on_token_limit");
+    }
     if (const auto value = runtime::parse_float_option(request.options, {"temperature"})) {
         options.temperature = *value;
     }
@@ -274,9 +277,6 @@ void HiggsTTSSession::reset_stream_state() {
 runtime::TaskResult HiggsTTSSession::synthesize(const runtime::TaskRequest & request, bool streaming) {
     require_prepared("Higgs TTS run");
     const auto wall_start = Clock::now();
-    const bool retry_on_token_limit = runtime::parse_bool_option(
-        runtime::find_option(request.options, {"retry_on_token_limit"}).value_or("false"),
-        "retry_on_token_limit");
     runtime::StreamingAudioConfig stream_config;
     if (streaming) {
         const auto frames = runtime::parse_i64_option(request.options, {"stream_frames_per_event"}).value_or(32);
@@ -324,7 +324,7 @@ runtime::TaskResult HiggsTTSSession::synthesize(const runtime::TaskRequest & req
             runtime::append_audio_buffer(merged_audio, stream_audio_.finish());
             debug::timing_log_scalar("higgs_audio_tts.generator.codec_decode_ms", stream_audio_.decode_ms());
         } else {
-            result = generator_->generate_offline(generation_request, retry_on_token_limit);
+            result = generator_->generate(generation_request);
             runtime::append_audio_buffer(merged_audio, runtime::AudioBuffer{
                 result.audio.sample_rate,
                 result.audio.channels,

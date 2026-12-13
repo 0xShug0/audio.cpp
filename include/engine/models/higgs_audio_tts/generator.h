@@ -23,6 +23,7 @@ struct HiggsGenerationOptions {
     bool filter_nan_logits = false;
     float repetition_penalty = 1.0F;
     std::optional<uint64_t> seed;
+    bool retry_on_token_limit = false;
 };
 
 struct HiggsGenerationRequest {
@@ -51,13 +52,14 @@ public:
                    bool reuse_reference_kv = true);
 
     void prepare(const HiggsGenerationRequest & request);
-    HiggsGenerationResult generate_offline(
-        const HiggsGenerationRequest & request, bool retry_on_token_limit);
     HiggsGenerationResult generate(
         const HiggsGenerationRequest & request,
         runtime::StreamingAudioController<int32_t> * stream = nullptr);
 
 private:
+    HiggsGenerationResult generate_once(
+        const HiggsGenerationRequest & request,
+        runtime::StreamingAudioController<int32_t> * stream);
     void replace_kv_cache(int64_t steps, bool preserve_state);
 
     struct ReferencePrefixCache {
