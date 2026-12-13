@@ -10,6 +10,7 @@ public:
     explicit PlapreTextFrontend(const assets::ResourceBundle & resources);
     std::string normalize(const std::string & text, bool preserve_line_breaks = false) const;
     std::vector<int32_t> encode(const std::string & text, bool target) const;
+    std::vector<int32_t> encode_prepared(std::string normalized, bool target) const;
     const tokenizers::LlamaBpeTokenizer & tokenizer() const noexcept;
 
 private:
