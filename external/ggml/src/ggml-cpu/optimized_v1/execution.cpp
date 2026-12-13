@@ -294,8 +294,8 @@ ggml_cpu_optimized_plan * ggml_cpu_optimized_plan_create(ggml_cpu_optimized * im
                     // All weights of the product, packed once per execution: (rows rounded up to 32) * K bytes.
                     const auto * w = node->src[0];
                     const size_t rows = static_cast<size_t>((w->ne[1] + 31) / 32 * 32) * w->ne[2] * w->ne[3];
-                    plan->quantized_weights.resize(std::max(plan->quantized_weights.size(), rows * w->ne[0]));
-                    plan->quantized_scales.resize(std::max(plan->quantized_scales.size(), rows * (w->ne[0] / ggml_blck_size(GGML_TYPE_Q8_0))));
+                    plan->quantized_weights.resize(std::max<size_t>(plan->quantized_weights.size(), rows * w->ne[0]));
+                    plan->quantized_scales.resize(std::max<size_t>(plan->quantized_scales.size(), rows * (w->ne[0] / ggml_blck_size(GGML_TYPE_Q8_0))));
                 } else if (node->src[1]->ne[1] != 1) {
                     const size_t packed = static_cast<size_t>(threads) * node->src[0]->ne[0] * 16;
                     plan->quantized_weights.resize(std::max(plan->quantized_weights.size(), packed));
