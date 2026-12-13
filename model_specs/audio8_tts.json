@@ -119,6 +119,13 @@
     ],
     "session": [
       {
+        "name": "incremental_streaming",
+        "type": "bool",
+        "description": "Emit PCM within each text segment in streaming mode.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "mem_saver",
         "type": "bool",
         "description": "Release cached AR runtime graphs after each request; default false.",
