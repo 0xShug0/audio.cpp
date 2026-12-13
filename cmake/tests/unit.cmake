@@ -682,6 +682,9 @@ add_engine_test(streaming_linear_resampler_test tests/unittests/test_streaming_l
 # subtitle_formatter
 add_engine_test(subtitle_formatter_test tests/unittests/test_subtitle_formatter.cpp)
 
+add_engine_test(text_codepoints_test tests/unittests/test_text_codepoints.cpp --log)
+audiocpp_use_utf8_codepage(text_codepoints_test)
+
 # text_chunking
 add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
 

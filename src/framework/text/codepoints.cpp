@@ -85,6 +85,11 @@ bool process_codepoints(std::string_view input, const CodepointMatchOptions & op
 
 std::vector<std::string> split_codepoints(std::string_view input, const std::vector<CodepointRange> & ranges) {
     std::vector<std::string> pieces;
+    if (ranges.empty()) {
+        // Count leading bytes for capacity only. read() still validates each scalar.
+        pieces.reserve(std::count_if(input.begin(), input.end(),
+            [](unsigned char byte) { return (byte & 0xC0) != 0x80; }));
+    }
     bool selected = true;
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
@@ -92,7 +97,7 @@ std::vector<std::string> split_codepoints(std::string_view input, const std::vec
             selected = selected && std::any_of(ranges.begin(), ranges.end(),
                 [&](const CodepointRange & range) { return contains(cp.value, range); });
         }
-        if (selected) pieces.emplace_back(input.substr(offset, cp.width));
+        if (selected) pieces.emplace_back(input.data() + offset, cp.width);
         offset += cp.width;
     }
     if (!selected) pieces.clear();
@@ -127,17 +132,34 @@ std::vector<size_t> count_codepoints(std::u32string_view input,
 std::vector<size_t> count_codepoints(std::string_view input,
     const std::vector<std::vector<CodepointRange>> & groups) {
     std::vector<size_t> counts(groups.size(), 0);
-    for (size_t offset = 0; offset < input.size();) {
-        const auto cp = read(input, offset);
+    const auto tally = [&](uint32_t value, size_t frequency) {
         for (size_t i = 0; i < groups.size(); ++i) {
             for (const auto & range : groups[i]) {
-                if (contains(cp.value, range)) {
-                    ++counts[i];
+                if (contains(value, range)) {
+                    counts[i] += frequency;
                     break;
                 }
             }
         }
+    };
+    // Short prompts rarely repeat enough characters to amortize a histogram.
+    if (input.size() < 64) {
+        for (size_t offset = 0; offset < input.size();) {
+            const auto cp = read(input, offset);
+            tally(cp.value, 1);
+            offset += cp.width;
+        }
+        return counts;
+    }
+    size_t ascii[128] = {};
+    for (size_t offset = 0; offset < input.size();) {
+        const auto cp = read(input, offset);
+        if (cp.value < 128) ++ascii[cp.value];
+        else tally(cp.value, 1);
         offset += cp.width;
+    }
+    for (uint32_t c = 0; c < 128; ++c) {
+        if (ascii[c]) tally(c, ascii[c]);
     }
     return counts;
 }
