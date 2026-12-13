@@ -17,6 +17,8 @@ struct Character {
 };
 
 Character read(std::string_view input, size_t offset) {
+    const auto first = static_cast<unsigned char>(input[offset]);
+    if (first < 0x80) return {first, 1};
     utf8proc_int32_t value;
     const auto remaining = input.size() - offset;
     const auto width = utf8proc_iterate(

@@ -1,3 +1,4 @@
+#include "engine/framework/text/codepoints.h"
 #include "engine/community_models/inflect_v2/frontend.h"
 
 #include "engine/framework/text/espeak_phonemizer.h"
@@ -252,43 +253,6 @@ bool valid_date(int year, int month, int day) {
     return day <= limit;
 }
 
-std::vector<uint32_t> utf8_codepoints(std::string_view value) {
-    std::vector<uint32_t> out;
-    for (size_t index = 0; index < value.size();) {
-        const auto first = static_cast<unsigned char>(value[index]);
-        uint32_t codepoint = 0;
-        size_t width = 0;
-        if (first < 0x80U) {
-            codepoint = first;
-            width = 1;
-        } else if ((first & 0xE0U) == 0xC0U) {
-            codepoint = first & 0x1FU;
-            width = 2;
-        } else if ((first & 0xF0U) == 0xE0U) {
-            codepoint = first & 0x0FU;
-            width = 3;
-        } else if ((first & 0xF8U) == 0xF0U) {
-            codepoint = first & 0x07U;
-            width = 4;
-        } else {
-            throw std::runtime_error("Inflect v2 frontend received invalid UTF-8");
-        }
-        if (index + width > value.size()) {
-            throw std::runtime_error("Inflect v2 frontend received truncated UTF-8");
-        }
-        for (size_t offset = 1; offset < width; ++offset) {
-            const auto continuation = static_cast<unsigned char>(value[index + offset]);
-            if ((continuation & 0xC0U) != 0x80U) {
-                throw std::runtime_error("Inflect v2 frontend received invalid UTF-8 continuation");
-            }
-            codepoint = (codepoint << 6U) | (continuation & 0x3FU);
-        }
-        out.push_back(codepoint);
-        index += width;
-    }
-    return out;
-}
-
 const std::unordered_map<uint32_t, int32_t> & symbol_ids() {
     static const auto ids = [] {
         const std::string symbols =
@@ -296,7 +260,7 @@ const std::unordered_map<uint32_t, int32_t> & symbol_ids() {
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
             "ɑɐɒæɓʙβɔɕçɗɖðʤəɘɚɛɜɝɞɟʄɡɠɢʛɦɧħɥʜɨɪʝɭɬɫɮʟɱɯɰŋɳɲɴøɵɸθœɶʘɹɺɾɻʀʁɽʂʃʈʧʉʊʋⱱʌɣɤʍχʎʏʑʐʒʔʡʕʢǀǁǂǃˈˌːˑʼʴʰʱʲʷˠˤ˞↓↑→↗↘'̩'ᵻ";
         std::unordered_map<uint32_t, int32_t> result;
-        const auto points = utf8_codepoints(symbols);
+        const auto points = text::utf8_to_utf32(symbols);
         for (size_t index = 0; index < points.size(); ++index) {
             result.emplace(points[index], static_cast<int32_t>(index));
         }
@@ -366,15 +330,6 @@ struct EspeakApi {
         return collapse_space(std::move(out));
     }
 };
-
-size_t utf8_prefix_bytes(const std::string & value, size_t codepoints) {
-    size_t index = 0;
-    for (size_t count = 0; count < codepoints && index < value.size(); ++count) {
-        const auto ch = static_cast<unsigned char>(value[index]);
-        index += ch < 0x80U ? 1 : (ch & 0xE0U) == 0xC0U ? 2 : (ch & 0xF0U) == 0xE0U ? 3 : 4;
-    }
-    return std::min(index, value.size());
-}
 
 }  // namespace
 
@@ -629,7 +584,7 @@ std::vector<int32_t> InflectV2Frontend::tokens_from_phonemes(
         throw std::runtime_error("Inflect v2 phoneme input must not be empty");
     }
     const auto & ids = symbol_ids();
-    const auto codepoints = utf8_codepoints(phoneme_text);
+    const auto codepoints = text::utf8_to_utf32(phoneme_text);
     std::vector<int32_t> token_ids;
     token_ids.reserve(codepoints.size() * 2 + 1);
     token_ids.push_back(0);
@@ -674,32 +629,24 @@ std::vector<std::string> InflectV2Frontend::split_text(
     }
 
     std::vector<std::string> chunks;
-    for (std::string sentence : sentences) {
-        while (static_cast<int64_t>(utf8_codepoints(sentence).size()) > limit) {
-            const size_t boundary = utf8_prefix_bytes(sentence, static_cast<size_t>(limit + 1));
-            const std::string search = sentence.substr(0, boundary);
-            size_t punctuation = std::string::npos;
-            for (const char mark : {',', ';', ':'}) {
-                const size_t position = search.rfind(mark);
-                if (position != std::string::npos &&
-                    (punctuation == std::string::npos || position > punctuation)) {
-                    punctuation = position;
-                }
-            }
-            size_t split_at = punctuation != std::string::npos &&
-                    punctuation >= utf8_prefix_bytes(sentence, static_cast<size_t>(limit / 2))
-                ? punctuation + 1
-                : sentence.rfind(' ', boundary);
-            const size_t halfway = utf8_prefix_bytes(sentence, static_cast<size_t>(limit / 2));
-            if (split_at == std::string::npos || split_at < halfway) {
-                split_at = utf8_prefix_bytes(sentence, static_cast<size_t>(limit));
-            }
-            chunks.push_back(trim(sentence.substr(0, split_at)));
-            sentence = trim(sentence.substr(split_at));
+    const size_t budget = static_cast<size_t>(limit);
+    for (const auto & sentence : sentences) {
+        if (sentence.size() <= budget) {
+            chunks.push_back(sentence);
+            continue;
         }
-        if (!sentence.empty()) {
-            chunks.push_back(std::move(sentence));
+        const auto points = text::utf8_to_utf32(sentence);
+        std::u32string_view remaining(points);
+        while (remaining.size() > budget) {
+            const auto punctuation = remaining.find_last_of(U",;:", budget);
+            size_t split_at = punctuation != remaining.npos && punctuation >= budget / 2
+                ? punctuation + 1 : remaining.rfind(U' ', budget + 1);
+            if (split_at == remaining.npos || split_at < budget / 2) split_at = budget;
+            chunks.push_back(trim(text::utf32_to_utf8(remaining.substr(0, split_at))));
+            remaining.remove_prefix(split_at);
+            while (!remaining.empty() && remaining.front() == U' ') remaining.remove_prefix(1);
         }
+        if (!remaining.empty()) chunks.push_back(text::utf32_to_utf8(remaining));
     }
     return chunks;
 }

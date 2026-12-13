@@ -1,3 +1,4 @@
+#include "engine/framework/text/codepoints.h"
 #include "engine/community_models/sopro_tts/text_tokenizer.h"
 
 #include "sentencepiece_processor.h"
@@ -54,65 +55,6 @@ std::string trim(const std::string & text) {
     return text.substr(begin, end - begin);
 }
 
-size_t utf8_sequence_length(unsigned char lead) noexcept {
-    if (lead < 0x80U) {
-        return 1;
-    }
-    if ((lead & 0xE0U) == 0xC0U) {
-        return 2;
-    }
-    if ((lead & 0xF0U) == 0xE0U) {
-        return 3;
-    }
-    if ((lead & 0xF8U) == 0xF0U) {
-        return 4;
-    }
-    return 1;  // lone continuation byte: treat as one unit so we never stall
-}
-
-size_t codepoint_length(const std::string & text) noexcept {
-    size_t count = 0;
-    size_t index = 0;
-    while (index < text.size()) {
-        index += std::min(utf8_sequence_length(static_cast<unsigned char>(text[index])),
-                          text.size() - index);
-        ++count;
-    }
-    return count;
-}
-
-uint32_t decode_utf8(const std::string & text, size_t offset, size_t & length) noexcept {
-    const auto lead = static_cast<unsigned char>(text[offset]);
-    length = std::min(utf8_sequence_length(lead), text.size() - offset);
-    if (length == 1) {
-        return lead;
-    }
-    static constexpr std::array<uint32_t, 5> kLeadMask = {0, 0x7FU, 0x1FU, 0x0FU, 0x07U};
-    uint32_t value = lead & kLeadMask[length];
-    for (size_t i = 1; i < length; ++i) {
-        value = (value << 6U) | (static_cast<unsigned char>(text[offset + i]) & 0x3FU);
-    }
-    return value;
-}
-
-void append_utf8(std::string & out, uint32_t codepoint) {
-    if (codepoint < 0x80U) {
-        out.push_back(static_cast<char>(codepoint));
-    } else if (codepoint < 0x800U) {
-        out.push_back(static_cast<char>(0xC0U | (codepoint >> 6U)));
-        out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
-    } else if (codepoint < 0x10000U) {
-        out.push_back(static_cast<char>(0xE0U | (codepoint >> 12U)));
-        out.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
-    } else {
-        out.push_back(static_cast<char>(0xF0U | (codepoint >> 18U)));
-        out.push_back(static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
-    }
-}
-
 // str.islower()/str.upper() for the Latin ranges the four supported languages
 // use (ASCII, Latin-1 supplement, Latin Extended-A). Anything else is left as
 // it is, which matches Python for scripts without case.
@@ -149,16 +91,16 @@ std::string capitalize_first(const std::string & text) {
     if (text.empty()) {
         return text;
     }
-    size_t length = 0;
-    const uint32_t cp = decode_utf8(text, 0, length);
-    if (!codepoint_is_lower(cp)) {
-        return text;
+    const auto first = static_cast<unsigned char>(text.front());
+    if (first < 128) {
+        auto result = text;
+        result.front() = static_cast<char>(codepoint_to_upper(first));
+        return result;
     }
-    std::string out;
-    out.reserve(text.size() + 1);
-    append_utf8(out, codepoint_to_upper(cp));
-    out.append(text, length, std::string::npos);
-    return out;
+    auto points = text::utf8_to_utf32(text);
+    if (!codepoint_is_lower(points.front())) return text;
+    points.front() = codepoint_to_upper(points.front());
+    return text::utf32_to_utf8(points);
 }
 
 void replace_all(std::string & text, const std::string & from, const std::string & to) {
@@ -185,21 +127,17 @@ bool ends_with_terminal(const std::string & text) noexcept {
 // sopro.text._pack: greedily join parts while they fit the codepoint budget.
 std::vector<std::string> pack(const std::vector<std::string> & parts, int64_t max_chars) {
     std::vector<std::string> out;
-    std::string current;
+    size_t current = 0;
     for (const auto & part : parts) {
-        if (current.empty()) {
-            current = part;
-        } else if (static_cast<int64_t>(codepoint_length(current) + 1 + codepoint_length(part)) <=
-                   max_chars) {
-            current += " ";
-            current += part;
+        const size_t length = text::count_codepoints(part);
+        if (out.empty() || current + 1 + length > static_cast<size_t>(max_chars)) {
+            out.push_back(part);
+            current = length;
         } else {
-            out.push_back(current);
-            current = part;
+            out.back() += " ";
+            out.back() += part;
+            current += 1 + length;
         }
-    }
-    if (!current.empty()) {
-        out.push_back(current);
     }
     return out;
 }
@@ -334,19 +272,19 @@ std::vector<std::string> split_text(const std::string & text, int64_t max_chars)
     if (max_chars < 1) {
         throw std::runtime_error("Sopro max_segment_chars must be positive");
     }
-    if (static_cast<int64_t>(codepoint_length(flat)) <= max_chars) {
+    if (static_cast<int64_t>(text::count_codepoints(flat)) <= max_chars) {
         return flat.empty() ? std::vector<std::string>{} : std::vector<std::string>{flat};
     }
     static const std::vector<std::string> kSentenceEnd = {".", "!", "?", "\xE2\x80\xA6"};
     static const std::vector<std::string> kClauseEnd = {",", ";", ":"};
     std::vector<std::string> segments;
     for (const auto & sentence : pack(split_after(flat, kSentenceEnd), max_chars)) {
-        if (static_cast<int64_t>(codepoint_length(sentence)) <= max_chars) {
+        if (static_cast<int64_t>(text::count_codepoints(sentence)) <= max_chars) {
             segments.push_back(sentence);
             continue;
         }
         for (const auto & clause : pack(split_after(sentence, kClauseEnd), max_chars)) {
-            if (static_cast<int64_t>(codepoint_length(clause)) <= max_chars) {
+            if (static_cast<int64_t>(text::count_codepoints(clause)) <= max_chars) {
                 segments.push_back(clause);
             } else {
                 for (auto & piece : pack(split_on_spaces(clause), max_chars)) {

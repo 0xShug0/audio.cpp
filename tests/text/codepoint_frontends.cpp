@@ -5,7 +5,28 @@
 #include "engine/framework/text/codepoints.h"
 #include "../unittests/test_assert.h"
 
-#if defined(TEXT_CODEPOINT_MODEL_KOKORO)
+#if defined(TEXT_CODEPOINT_MODEL_SOPRO_TTS)
+#include "engine/community_models/sopro_tts/text_tokenizer.h"
+#elif defined(TEXT_CODEPOINT_MODEL_INFLECT_V2)
+#include "engine/community_models/inflect_v2/frontend.h"
+#elif defined(TEXT_CODEPOINT_MODEL_VIENEU_V3_TURBO)
+#include "engine/community_models/vieneu_v3_turbo/frame_cap.h"
+#elif defined(TEXT_CODEPOINT_MODEL_REVERB)
+#include "engine/community_models/reverb/frontend.h"
+#elif defined(TEXT_CODEPOINT_MODEL_ZONOS3)
+#include "engine/community_models/zonos3/textnorm.h"
+#include "engine/community_models/zonos3/tokenizer.h"
+#elif defined(TEXT_CODEPOINT_MODEL_F5_TTS)
+#include "engine/community_models/f5_tts/synthesize.h"
+#elif defined(TEXT_CODEPOINT_MODEL_SANOTTS)
+#include "../../src/community_models/sanotts/frontend.cpp"
+#elif defined(TEXT_CODEPOINT_MODEL_KITTEN_TTS)
+#include "../../src/community_models/kitten_tts/frontend.cpp"
+#elif defined(TEXT_CODEPOINT_MODEL_FISH_DRAMA3)
+#include "../../src/community_models/fish_drama3/prompt.cpp"
+#elif defined(TEXT_CODEPOINT_MODEL_SOPRANO_TTS)
+#include "../../src/community_models/soprano_tts/text_normalizer.cpp"
+#elif defined(TEXT_CODEPOINT_MODEL_KOKORO)
 #include "../../src/models/kokoro_tts/frontend.cpp"
 #elif defined(TEXT_CODEPOINT_MODEL_OMNIVOICE)
 #include "engine/models/omnivoice/prompt_builder.h"
@@ -101,7 +122,55 @@ int main(int argc, char ** argv) {
 #endif
         std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
         const auto inputs = corpus();
-#if defined(TEXT_CODEPOINT_MODEL_KOKORO)
+#if defined(TEXT_CODEPOINT_MODEL_SOPRO_TTS)
+        namespace model = engine::community_models::sopro_tts;
+        check("sopro_normalize", inputs, model::normalize_text, repeats);
+        check("sopro_chunks", inputs, [](const auto & text) { return model::split_text(text, 160); }, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_INFLECT_V2)
+        using Frontend = engine::models::inflect_v2::InflectV2Frontend;
+        check("inflect_chunks", inputs, [](const auto & text) { return Frontend::split_text(text, 160); }, repeats);
+        check("inflect_ipa", {"həlˈəʊ wˈɜːld", "kɹiːˈeɪt ðə nˈɛkst θˈɪŋ"}, Frontend::tokens_from_phonemes, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_VIENEU_V3_TURBO)
+        check("vieneu_caps", inputs, [](const auto & text) {
+            return std::vector<int64_t>{engine::models::vieneu_v3_turbo::syllable_count(text),
+                engine::models::vieneu_v3_turbo::max_expected_frames(text)};
+        }, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_REVERB)
+        check("reverb_prepare", inputs, engine::community_models::reverb::prepare_text, repeats);
+        check("reverb_chunks", inputs, [](const auto & text) {
+            return engine::community_models::reverb::split_text(text, "The morning light filled the room.", 100);
+        }, repeats);
+        check("reverb_duration", inputs, [](const auto & text) {
+            return engine::community_models::reverb::estimate_frames(text, "The morning light filled the room.", 100);
+        }, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_ZONOS3)
+        check("zonos_lines", inputs, engine::models::zonos3::zonos3_collapse_line_breaks, repeats);
+        check("zonos_whitespace", std::vector<std::string>{"Hello\t\nworld", "A\u0085B\u2028C\u00A0D", "こんにちは\n世界！"},
+            engine::models::zonos3::zonos3_collapse_line_breaks, repeats);
+        check("zonos_pieces", inputs, engine::models::zonos3::Zonos3Tokenizer::split, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_F5_TTS)
+        if (argc != 4) throw std::invalid_argument("F5 probe requires path beside vocab.txt");
+        check("f5_ids", std::vector<std::string>{
+            "صباح الخير، خرجنا للمشي بالقرب من النهر.", "مَرْحَبًا بِكُمْ، هٰذَا اخْتِبَارٌ.",
+            "Hello café e\u0301 😀 𠀀", "السَّلَامُ عَلَيْكُمْ! ١٢٣٤٥. مرحباً بكم.", inputs.back()},
+            [&](const auto & text) {
+                return engine::models::f5_tts::f5_test_token_ids(argv[3], "MSA", "نص مرجعي.", text);
+            }, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_SANOTTS)
+        check("sano_chunks", inputs, [](const auto & text) {
+            return engine::models::sanotts::SanoTtsFrontend::split_text(text, 160);
+        }, repeats);
+        engine::test::require(engine::models::sanotts::apply_e2m("n̩ ɹ̩") == "ᵊn ᵊɹ",
+            "Syllabic markers precede the entire consonant");
+        check("sano_ipa", {"həlˈəʊ", "n̩", "ɹ̩", "a͡ɪ"}, engine::models::sanotts::apply_e2m, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_KITTEN_TTS)
+        check("kitten_join", inputs, engine::models::kitten_tts::basic_english_tokenize_join, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_FISH_DRAMA3)
+        check("drama_tag", {inputs[0], "　<|speaker:1|> Hello", "  <|speaker:2|> 𠀀", inputs.back()},
+            [](const auto & text) { return engine::models::fish_drama3::tagged(text, true); }, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_SOPRANO_TTS)
+        check("soprano_ascii", inputs, engine::community_models::soprano_tts::convert_to_ascii, repeats);
+#elif defined(TEXT_CODEPOINT_MODEL_KOKORO)
         if (argc != 4) throw std::invalid_argument("Kokoro probe requires model.gguf");
         namespace model = engine::models::kokoro_tts;
         const auto assets = model::load_kokoro_assets(argv[3]);
