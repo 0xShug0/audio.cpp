@@ -1,3 +1,4 @@
+#include "engine/framework/text/codepoints.h"
 #include "engine/community_models/kitten_tts/assets.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
@@ -752,30 +753,9 @@ std::unordered_map<std::string, int32_t> make_kitten_symbol_vocab() {
                             "ʍχʎʏʑʐʒʔʡʕʢǀǁǂǃˈˌːˑʼʴʰʱʲʷˠˤ˞↓↑→↗↘'̩'ᵻ";
     std::unordered_map<std::string, int32_t> vocab;
     int32_t index = 0;
-    auto add_utf8_symbols = [&vocab, &index](const std::string &text) {
-        for (size_t i = 0; i < text.size();) {
-            const unsigned char lead = static_cast<unsigned char>(text[i]);
-            size_t width = 1;
-            if ((lead & 0xE0u) == 0xC0u) {
-                width = 2;
-            } else if ((lead & 0xF0u) == 0xE0u) {
-                width = 3;
-            } else if ((lead & 0xF8u) == 0xF0u) {
-                width = 4;
-            }
-            if (i + width > text.size()) {
-                throw std::runtime_error("Kitten symbol vocabulary contains truncated UTF-8");
-            }
-            const std::string symbol = text.substr(i, width);
-            vocab[symbol] = index;
-            ++index;
-            i += width;
-        }
-    };
-    add_utf8_symbols("$");
-    add_utf8_symbols(punctuation);
-    add_utf8_symbols(letters);
-    add_utf8_symbols(ipa);
+    for (const auto & symbol : text::split_codepoints("$" + punctuation + letters + ipa)) {
+        vocab[symbol] = index++;
+    }
     return vocab;
 }
 

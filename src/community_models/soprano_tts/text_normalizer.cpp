@@ -1,3 +1,4 @@
+#include "engine/framework/text/codepoints.h"
 #include "engine/community_models/soprano_tts/text_normalizer.h"
 
 #include "engine/framework/text/text_normalization.h"
@@ -47,37 +48,6 @@ std::string regex_replace_literal(
         [&replacement](const std::smatch &) { return replacement; });
 }
 
-size_t decode_utf8(const std::string & text, size_t pos, uint32_t & out) {
-    const auto byte = [&](size_t offset) -> uint32_t {
-        return static_cast<unsigned char>(text[pos + offset]);
-    };
-    const unsigned char lead = static_cast<unsigned char>(text[pos]);
-    if (lead < 0x80U) {
-        out = lead;
-        return 1;
-    }
-    if ((lead & 0xE0U) == 0xC0U && pos + 1 < text.size() &&
-        (byte(1) & 0xC0U) == 0x80U) {
-        out = ((lead & 0x1FU) << 6U) | (byte(1) & 0x3FU);
-        return 2;
-    }
-    if ((lead & 0xF0U) == 0xE0U && pos + 2 < text.size() &&
-        (byte(1) & 0xC0U) == 0x80U && (byte(2) & 0xC0U) == 0x80U) {
-        out = ((lead & 0x0FU) << 12U) | ((byte(1) & 0x3FU) << 6U) |
-              (byte(2) & 0x3FU);
-        return 3;
-    }
-    if ((lead & 0xF8U) == 0xF0U && pos + 3 < text.size() &&
-        (byte(1) & 0xC0U) == 0x80U && (byte(2) & 0xC0U) == 0x80U &&
-        (byte(3) & 0xC0U) == 0x80U) {
-        out = ((lead & 0x07U) << 18U) | ((byte(1) & 0x3FU) << 12U) |
-              ((byte(2) & 0x3FU) << 6U) | (byte(3) & 0x3FU);
-        return 4;
-    }
-    out = 0xFFFDU;
-    return 1;
-}
-
 // ---------------------------------------------------------------------------
 // Stage 2: convert_to_ascii (reference: unidecode(text)).
 // ---------------------------------------------------------------------------
@@ -85,13 +55,11 @@ size_t decode_utf8(const std::string & text, size_t pos, uint32_t & out) {
 #include "soprano_unidecode_table.inc"
 
 std::string convert_to_ascii(const std::string & text) {
+    if (std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch < 128; })) return text;
     const auto table_end = std::end(kUnidecodeTable);
     std::string out;
     out.reserve(text.size());
-    for (size_t pos = 0; pos < text.size();) {
-        uint32_t codepoint = 0;
-        const size_t width = decode_utf8(text, pos, codepoint);
-        pos += width;
+    for (const auto codepoint : text::utf8_to_utf32(text)) {
         if (codepoint < 0x80U) {
             out.push_back(static_cast<char>(codepoint));
             continue;

@@ -1,3 +1,4 @@
+#include "engine/framework/text/codepoints.h"
 #include "engine/community_models/f5_tts/synthesize.h"
 
 #include "cpu_graph_compute.h"
@@ -213,46 +214,17 @@ const char * dialect_token(const std::string & dialect) {
     return "\xE2\x93\xAA";  // ⓪ UNK
 }
 
-std::vector<std::string> utf8_chars(const std::string & s) {
-    std::vector<std::string> out;
-    for (size_t i = 0; i < s.size();) {
-        size_t len = 1;
-        const auto c = static_cast<unsigned char>(s[i]);
-        if (c >= 0xF0) len = 4;
-        else if (c >= 0xE0) len = 3;
-        else if (c >= 0xC0) len = 2;
-        out.emplace_back(s, i, len);
-        i += len;
-    }
-    return out;
-}
-
 // Strip Arabic combining marks the model cannot read: Habibi was trained on
 // ASR transcripts, which are undiacritized, so harakat/tanwin/shadda tokens
 // are severely undertrained and diacritized input degrades to garbled speech
 // with character repetitions (verified identical in the Python reference).
-// Removes tatweel U+0640, harakat U+064B..U+065F, dagger alif U+0670 —
-// all encoded as 0xD9-prefixed two-byte sequences.
+// Removes tatweel U+0640, harakat U+064B..U+065F, dagger alif U+0670.
 std::string strip_arabic_diacritics(const std::string & s) {
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size();) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        if (c == 0xD9 && i + 1 < s.size()) {
-            const auto c2 = static_cast<unsigned char>(s[i + 1]);
-            if (c2 == 0x80 || (c2 >= 0x8B && c2 <= 0x9F) || c2 == 0xB0) {
-                i += 2;  // drop the combining mark
-                continue;
-            }
-        }
-        size_t len = 1;
-        if (c >= 0xF0) len = 4;
-        else if (c >= 0xE0) len = 3;
-        else if (c >= 0xC0) len = 2;
-        out.append(s, i, len);
-        i += len;
-    }
-    return out;
+    auto points = text::utf8_to_utf32(s);
+    points.erase(std::remove_if(points.begin(), points.end(), [](char32_t cp) {
+        return cp == 0x0640 || (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670;
+    }), points.end());
+    return text::utf32_to_utf8(points);
 }
 
 // Python: if ref_text ends with a single-byte char (ASCII), a space is
@@ -273,7 +245,7 @@ std::string assemble_chunk_text(
 std::vector<int32_t> tokenize_text(
     const std::unordered_map<std::string, int32_t> & vocab, const std::string & s) {
     std::vector<int32_t> ids;
-    for (const auto & ch : utf8_chars(s)) {
+    for (const auto & ch : text::split_codepoints(s)) {
         const auto it = vocab.find(ch);
         ids.push_back(it != vocab.end() ? it->second : 0);
     }
@@ -897,108 +869,32 @@ std::vector<float> vocos_decode_gpu(
 
 namespace {
 
-// UTF-8-aware sentence splitting: returns byte offsets that never split a
-// multi-byte character. Break after . ! ? ؛ ، and newlines.
-static bool is_break_byte_here(const std::string & text, size_t i, size_t * len) {
-    const unsigned char c = static_cast<unsigned char>(text[i]);
-    if (c == '.' || c == '!' || c == '?' || c == '\n') {
-        *len = 1;
-        return true;
-    }
-    // Arabic semicolon U+061B (D8 9B) and comma U+060C (D8 8C)
-    if (c == 0xD8 && i + 1 < text.size()) {
-        const unsigned char c2 = static_cast<unsigned char>(text[i + 1]);
-        if (c2 == 0x9B || c2 == 0x8C) {
-            *len = 2;
-            return true;
-        }
-    }
-    return false;
-}
-
-static size_t utf8_char_count(const std::string & s) {
-    size_t n = 0;
-    for (size_t i = 0; i < s.size();) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        i += c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
-        ++n;
-    }
-    return n;
-}
-
-// Split text so each chunk has at most max_chars UTF-8 characters,
-// preferring sentence/clause boundaries.
 std::vector<std::string> chunk_text(const std::string & text, size_t max_chars) {
+    const auto decoded = text::utf8_to_utf32(text);
+    if (decoded.size() <= max_chars) return {text};
+    std::u32string_view remaining(decoded);
     std::vector<std::string> chunks;
-    if (utf8_char_count(text) <= max_chars) {
-        chunks.push_back(text);
-        return chunks;
-    }
-    // collect sentence pieces [start, end) breaking AFTER break chars
-    std::vector<std::pair<size_t, size_t>> pieces;
-    size_t piece_start = 0;
-    for (size_t i = 0; i < text.size();) {
-        size_t blen = 0;
-        if (is_break_byte_here(text, i, &blen)) {
-            pieces.emplace_back(piece_start, i + blen);
-            piece_start = i + blen;
-            i += blen;
-            continue;
-        }
-        const unsigned char c = static_cast<unsigned char>(text[i]);
-        i += c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
-    }
-    if (piece_start < text.size()) {
-        pieces.emplace_back(piece_start, text.size());
-    }
-    // split every piece into <= max_chars slices (oversize sentences too),
-    // snapping each cut to a WORD boundary: a mid-word slice makes the next
-    // chunk start mid-word right after the reference prompt, and the model
-    // drops the straddled word (observed: "لن |"يحتفظ" split). Falls back to
-    // a hard cut only when the window contains no space at all.
-    std::vector<std::pair<size_t, size_t>> slices;
-    for (const auto & [ps, pe] : pieces) {
-        size_t cs = ps;
-        while (cs < pe) {
-            size_t cnt = 0, ce = cs;
-            while (ce < pe && cnt < max_chars) {
-                const unsigned char c = static_cast<unsigned char>(text[ce]);
-                ce += c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
-                ++cnt;
+    size_t previous = 0;
+    while (!remaining.empty()) {
+        const auto mark = remaining.find_first_of(U".!?\n؛،");
+        const size_t length = mark == remaining.npos ? remaining.size() : mark + 1;
+        auto sentence = remaining.substr(0, length);
+        remaining.remove_prefix(length);
+        while (!sentence.empty()) {
+            size_t count = std::min(max_chars, sentence.size());
+            if (count < sentence.size()) {
+                const auto space = sentence.rfind(U' ', count - 1);
+                if (space != sentence.npos && space > 0) count = space + 1;
             }
-            if (ce < pe) {
-                // back off to just after the last space inside the window
-                for (size_t k = ce; k > cs + 1; --k) {
-                    if (text[k - 1] == ' ') {
-                        ce = k;
-                        break;
-                    }
-                }
+            // Tiny chunks destabilize sampling. Allow at most four extra characters.
+            if (chunks.empty() || previous + count > max_chars + (count < 12 ? 4 : 0)) {
+                chunks.emplace_back();
+                previous = 0;
             }
-            slices.emplace_back(cs, ce);
-            cs = ce;
+            chunks.back() += text::utf32_to_utf8(sentence.substr(0, count));
+            previous += count;
+            sentence.remove_prefix(count);
         }
-    }
-    for (const auto & [ss, se] : slices) {
-        const std::string piece = text.substr(ss, se - ss);
-        const size_t pc = utf8_char_count(piece);
-        if (!chunks.empty()) {
-            const std::string & prev = chunks.back();
-            const size_t prev_c = utf8_char_count(prev);
-            // merge when it fits, or when the piece is tiny (< 12 chars):
-            // tiny chunks destabilize the sampler (observed NaN on 5 chars).
-            // Absorbing beyond the size budget overflows the duration
-            // estimate into the 1024-frame cap -> clipped trailing words, so
-            // the allowance stays within the chunk-sizing safety margin.
-            const bool tiny = pc < 12;
-            const bool fits = prev_c + pc <= max_chars;
-            const bool absorb = tiny && prev_c + pc <= max_chars + 4;
-            if (fits || absorb) {
-                chunks.back() = prev + piece;
-                continue;
-            }
-        }
-        chunks.push_back(piece);
     }
     return chunks;
 }
@@ -1087,8 +983,8 @@ ChunkResult synthesize_chunk(
     // underestimates duration ~1.8x). The reference's speaking rate sets the
     // expectation, bounded by a normal-speech ceiling so an unusually slow
     // reference cannot drag generated speech into a compressed clamp.
-    const int gen_chars = static_cast<int>(utf8_char_count(chunk_text_string));
-    const int ref_chars = std::max(1, static_cast<int>(utf8_char_count(chunk_ref_text)));
+    const int gen_chars = static_cast<int>(text::count_codepoints(chunk_text_string));
+    const int ref_chars = std::max(1, static_cast<int>(text::count_codepoints(chunk_ref_text)));
     const double ref_rate = static_cast<double>(ref_voiced_frames) / ref_chars;  // frames/char
     // ceiling only guards pathological refs (e.g. mostly silence); the
     // reference's speaking rate drives pacing, so slow refs stay slow
@@ -1238,7 +1134,7 @@ F5SynthesisResult f5_synthesize(
     // the DURATION budget (frames/char from the reference, capped) so no
     // chunk ever needs clamping; chunk N+1 is conditioned on the tail of
     // chunk N (voice and prosody continuity across seams) ----
-    const int ref_chars0 = std::max<int>(1, static_cast<int>(utf8_char_count(request.ref_text)));
+    const int ref_chars0 = std::max<int>(1, static_cast<int>(text::count_codepoints(request.ref_text)));
     const double rate0 = std::max(
         std::min(static_cast<double>(ref_voiced_frames) / ref_chars0, 93.75 / 2.5),
         93.75 / 14.0);

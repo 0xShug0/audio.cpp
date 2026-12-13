@@ -4,6 +4,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/speech_encoders/wavlm_encoder.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/partial_text.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/text/codepoints.h"
@@ -790,12 +791,12 @@ runtime::TaskResult MioTTSSession::run(const runtime::TaskRequest & request) {
                     asr_request.text_input = runtime::Transcript{"", "Japanese"};
                 }
                 const auto asr_start = Clock::now();
-                const auto asr_result = asr.run(asr_request);
+                auto asr_result = asr.run(asr_request);
                 best_of_n_asr_ms += engine::debug::elapsed_ms(asr_start);
                 if (!asr_result.text_output.has_value()) {
                     throw std::runtime_error("MioTTS best-of-n ASR did not produce text_output");
                 }
-                candidate.asr_text = asr_result.text_output->text;
+                candidate.asr_text = runtime::replace_invalid_utf8(std::move(asr_result.text_output->text));
                 candidate.asr_error = asr_error(text_chunks[chunk_index], candidate.asr_text, scoring_language);
                 const double heuristic =
                     kBestOfNLengthWeight * candidate.length_penalty +

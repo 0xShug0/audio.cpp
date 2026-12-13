@@ -2,6 +2,7 @@
 
 #include "engine/framework/io/json.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -10,38 +11,6 @@ namespace engine::models::gigaedge_tts {
 namespace {
 
 namespace json = engine::io::json;
-
-std::u32string decode_utf8(const std::string & text) {
-    std::u32string out;
-    for (size_t i = 0; i < text.size();) {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        char32_t value = 0;
-        size_t length = 1;
-        if (byte < 0x80) {
-            value = byte;
-        } else if ((byte >> 5) == 0x6) {
-            value = byte & 0x1F;
-            length = 2;
-        } else if ((byte >> 4) == 0xE) {
-            value = byte & 0x0F;
-            length = 3;
-        } else if ((byte >> 3) == 0x1E) {
-            value = byte & 0x07;
-            length = 4;
-        } else {
-            throw std::runtime_error("GigaEdge TTS voice alphabet is not UTF-8");
-        }
-        if (i + length > text.size()) {
-            throw std::runtime_error("GigaEdge TTS voice alphabet is not UTF-8");
-        }
-        for (size_t k = 1; k < length; ++k) {
-            value = (value << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
-        }
-        out.push_back(value);
-        i += length;
-    }
-    return out;
-}
 
 std::vector<std::pair<size_t, int64_t>> feature_labels(
     const json::Value & root,
@@ -68,7 +37,7 @@ std::vector<std::pair<size_t, int64_t>> feature_labels(
 GigaEdgeVoiceConfig parse_gigaedge_voice_config(const std::string & text) {
     const auto root = json::parse(text);
     GigaEdgeVoiceConfig out;
-    out.alphabet = decode_utf8(json::require_string(root, "supported_characters"));
+    out.alphabet = engine::text::utf8_to_utf32(json::require_string(root, "supported_characters"));
     out.feature_names = json::require_string_array(root, "feature_names");
     out.embedding_dims = json::require_i64_array(root, "embedding_dims");
     if (out.embedding_dims.size() != out.feature_names.size() || out.embedding_dims.empty()) {

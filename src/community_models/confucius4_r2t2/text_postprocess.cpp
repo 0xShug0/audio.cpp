@@ -1,5 +1,6 @@
 #include "engine/community_models/confucius4_r2t2/text_postprocess.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <array>
@@ -10,114 +11,6 @@
 
 namespace engine::community_models::confucius4_r2t2 {
 namespace {
-
-std::vector<uint32_t> utf8_to_codepoints(const std::string & text) {
-    std::vector<uint32_t> out;
-    out.reserve(text.size());
-    size_t i = 0;
-    while (i < text.size()) {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        if (byte < 0x80) {
-            out.push_back(byte);
-            i += 1;
-        } else if ((byte >> 5) == 0x6 && i + 1 < text.size() &&
-                   (static_cast<unsigned char>(text[i + 1]) >> 6) == 0x2) {
-            out.push_back(((byte & 0x1F) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3F));
-            i += 2;
-        } else if ((byte >> 4) == 0xE && i + 2 < text.size() &&
-                   (static_cast<unsigned char>(text[i + 1]) >> 6) == 0x2 &&
-                   (static_cast<unsigned char>(text[i + 2]) >> 6) == 0x2) {
-            out.push_back(((byte & 0x0F) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6) |
-                (static_cast<unsigned char>(text[i + 2]) & 0x3F));
-            i += 3;
-        } else if ((byte >> 3) == 0x1E && i + 3 < text.size() &&
-                   (static_cast<unsigned char>(text[i + 1]) >> 6) == 0x2 &&
-                   (static_cast<unsigned char>(text[i + 2]) >> 6) == 0x2 &&
-                   (static_cast<unsigned char>(text[i + 3]) >> 6) == 0x2) {
-            out.push_back(((byte & 0x07) << 18) | ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 12) |
-                ((static_cast<unsigned char>(text[i + 2]) & 0x3F) << 6) |
-                (static_cast<unsigned char>(text[i + 3]) & 0x3F));
-            i += 4;
-        } else {
-            out.push_back(0xFFFD);
-            i += 1;
-        }
-    }
-    return out;
-}
-
-void append_utf8(std::string & out, uint32_t codepoint) {
-    if (codepoint < 0x80) {
-        out.push_back(static_cast<char>(codepoint));
-    } else if (codepoint < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    } else if (codepoint < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    }
-}
-
-std::string codepoints_to_utf8(const std::vector<uint32_t> & codepoints) {
-    std::string out;
-    out.reserve(codepoints.size() * 3);
-    for (const uint32_t codepoint : codepoints) {
-        append_utf8(out, codepoint);
-    }
-    return out;
-}
-
-bool is_chinese_codepoint(uint32_t codepoint) {
-    return codepoint >= 0x4E00 && codepoint <= 0x9FFF;
-}
-
-bool is_ascii_digit_or_letter(uint32_t codepoint) {
-    return (codepoint >= '0' && codepoint <= '9') || (codepoint >= 'a' && codepoint <= 'z') ||
-        (codepoint >= 'A' && codepoint <= 'Z');
-}
-
-bool is_python_space(uint32_t codepoint) {
-    switch (codepoint) {
-        case 0x20:  // space
-        case 0x09:  // \t
-        case 0x0A:  // \n
-        case 0x0B:
-        case 0x0C:
-        case 0x0D:  // \r
-        case 0x1C:
-        case 0x1D:
-        case 0x1E:
-        case 0x1F:
-        case 0x85:
-        case 0xA0:
-        case 0x1680:
-        case 0x2000:
-        case 0x2001:
-        case 0x2002:
-        case 0x2003:
-        case 0x2004:
-        case 0x2005:
-        case 0x2006:
-        case 0x2007:
-        case 0x2008:
-        case 0x2009:
-        case 0x200A:
-        case 0x2028:
-        case 0x2029:
-        case 0x202F:
-        case 0x205F:
-        case 0x3000:
-            return true;
-        default:
-            return false;
-    }
-}
 
 /// The punctuation set matched by _ALL_PUNCT_PAT in the reference code.
 bool is_normalized_punctuation(uint32_t codepoint) {
@@ -191,7 +84,7 @@ uint32_t zh_to_en_punctuation(uint32_t codepoint) {
 }
 
 bool is_ascii_alnum_or_quote(uint32_t codepoint) {
-    return is_ascii_digit_or_letter(codepoint) || codepoint == '"' || codepoint == '\'';
+    return engine::text::is_ascii_alnum(codepoint) || codepoint == '"' || codepoint == '\'';
 }
 
 std::vector<uint32_t> fix_char_repeats(const std::vector<uint32_t> & s, int threshold) {
@@ -269,16 +162,16 @@ std::vector<uint32_t> fix_pattern_repeats(const std::vector<uint32_t> & s, int t
 
 /// str.strip() semantics over the Python whitespace set.
 std::string strip_python(const std::string & text) {
-    const auto codepoints = utf8_to_codepoints(text);
+    const auto codepoints = engine::text::utf8_to_utf32(text);
     size_t begin = 0;
     size_t end = codepoints.size();
-    while (begin < end && is_python_space(codepoints[begin])) {
+    while (begin < end && engine::text::is_python_space(codepoints[begin])) {
         ++begin;
     }
-    while (end > begin && is_python_space(codepoints[end - 1])) {
+    while (end > begin && engine::text::is_python_space(codepoints[end - 1])) {
         --end;
     }
-    return codepoints_to_utf8(std::vector<uint32_t>(codepoints.begin() + static_cast<std::ptrdiff_t>(begin), codepoints.begin() + static_cast<std::ptrdiff_t>(end)));
+    return engine::text::utf32_to_utf8(std::u32string_view(codepoints).substr(begin, end - begin));
 }
 
 bool contains_ascii_needle(const std::string & text, const char * needle) {
@@ -348,49 +241,8 @@ R2T2ParsedOutput parse_tagged_output(const std::string & raw, const std::string 
 
 }  // namespace
 
-std::string sanitize_utf8_lossy(const std::string & text) {
-    std::string out;
-    out.reserve(text.size() + 16);
-    size_t i = 0;
-    while (i < text.size()) {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        const size_t remaining = text.size() - i;
-        if (byte < 0x80) {
-            out.push_back(text[i]);
-            i += 1;
-            continue;
-        }
-        size_t expected = 0;
-        if ((byte >> 5) == 0x6) {
-            expected = 2;
-        } else if ((byte >> 4) == 0xE) {
-            expected = 3;
-        } else if ((byte >> 3) == 0x1E) {
-            expected = 4;
-        }
-        bool valid = false;
-        if (expected != 0 && remaining >= expected) {
-            valid = true;
-            for (size_t j = 1; j < expected; ++j) {
-                if ((static_cast<unsigned char>(text[i + j]) >> 6) != 0x2) {
-                    valid = false;
-                    break;
-                }
-            }
-        }
-        if (valid) {
-            out.append(text, i, expected);
-            i += expected;
-        } else {
-            out.append(kReplacementChar);
-            i += 1;
-        }
-    }
-    return out;
-}
-
 std::string normalize_punct_by_context(const std::string & text) {
-    const auto codepoints = utf8_to_codepoints(text);
+    const auto codepoints = engine::text::decode_codepoints(text);
     std::vector<uint32_t> out;
     out.reserve(codepoints.size());
     for (size_t pos = 0; pos < codepoints.size(); ++pos) {
@@ -403,7 +255,7 @@ std::string normalize_punct_by_context(const std::string & text) {
         uint32_t previous = 0;
         bool has_previous = false;
         for (size_t back = pos; back-- > 0;) {
-            if (!is_python_space(codepoints[back])) {
+            if (!engine::text::is_python_space(codepoints[back])) {
                 previous = codepoints[back];
                 has_previous = true;
                 break;
@@ -413,7 +265,7 @@ std::string normalize_punct_by_context(const std::string & text) {
             out.push_back(punct);
             continue;
         }
-        if (is_chinese_codepoint(previous)) {
+        if (engine::text::is_cjk_unified_ideograph(previous)) {
             out.push_back(en_to_zh_punctuation(punct));
         } else if (previous < 0x80 && is_ascii_alnum_or_quote(previous)) {
             out.push_back(zh_to_en_punctuation(punct));
@@ -421,29 +273,29 @@ std::string normalize_punct_by_context(const std::string & text) {
             out.push_back(punct);
         }
     }
-    return codepoints_to_utf8(out);
+    return engine::text::encode_codepoints(out);
 }
 
 std::string detect_and_fix_repetitions(const std::string & text, int threshold) {
-    auto codepoints = utf8_to_codepoints(text);
+    auto codepoints = engine::text::decode_codepoints(text);
     codepoints = fix_char_repeats(codepoints, threshold);
     codepoints = fix_pattern_repeats(codepoints, threshold, 20);
-    return codepoints_to_utf8(codepoints);
+    return engine::text::encode_codepoints(codepoints);
 }
 
 std::string remove_spaces_between_chinese(const std::string & text) {
-    const auto codepoints = utf8_to_codepoints(text);
+    const auto codepoints = engine::text::decode_codepoints(text);
     std::vector<uint32_t> out;
     out.reserve(codepoints.size());
     size_t i = 0;
     while (i < codepoints.size()) {
-        if (is_python_space(codepoints[i])) {
+        if (engine::text::is_python_space(codepoints[i])) {
             size_t j = i;
-            while (j < codepoints.size() && is_python_space(codepoints[j])) {
+            while (j < codepoints.size() && engine::text::is_python_space(codepoints[j])) {
                 ++j;
             }
             const bool between_chinese = i > 0 && j < codepoints.size() &&
-                is_chinese_codepoint(codepoints[i - 1]) && is_chinese_codepoint(codepoints[j]);
+                engine::text::is_cjk_unified_ideograph(codepoints[i - 1]) && engine::text::is_cjk_unified_ideograph(codepoints[j]);
             if (!between_chinese) {
                 out.insert(out.end(), codepoints.begin() + static_cast<std::ptrdiff_t>(i), codepoints.begin() + static_cast<std::ptrdiff_t>(j));
             }
@@ -453,25 +305,24 @@ std::string remove_spaces_between_chinese(const std::string & text) {
         out.push_back(codepoints[i]);
         ++i;
     }
-    return codepoints_to_utf8(out);
+    return engine::text::encode_codepoints(out);
 }
 
 std::string normalize_language_name(const std::string & language) {
-    const auto codepoints = utf8_to_codepoints(language);
+    auto codepoints = engine::text::utf8_to_utf32(language);
     size_t begin = 0;
     size_t end = codepoints.size();
-    while (begin < end && is_python_space(codepoints[begin])) {
+    while (begin < end && engine::text::is_python_space(codepoints[begin])) {
         ++begin;
     }
-    while (end > begin && is_python_space(codepoints[end - 1])) {
+    while (end > begin && engine::text::is_python_space(codepoints[end - 1])) {
         --end;
     }
     if (begin >= end) {
         throw std::runtime_error("language is empty");
     }
-    std::string out;
     for (size_t i = begin; i < end; ++i) {
-        uint32_t codepoint = codepoints[i];
+        auto & codepoint = codepoints[i];
         if (i == begin) {
             if (codepoint >= 'a' && codepoint <= 'z') {
                 codepoint -= 'a' - 'A';
@@ -479,9 +330,8 @@ std::string normalize_language_name(const std::string & language) {
         } else if (codepoint >= 'A' && codepoint <= 'Z') {
             codepoint += 'a' - 'A';
         }
-        append_utf8(out, codepoint);
     }
-    return out;
+    return engine::text::utf32_to_utf8(std::u32string_view(codepoints).substr(begin, end - begin));
 }
 
 std::string resolve_language(const std::string & language) {
@@ -517,12 +367,12 @@ R2T2ParsedOutput parse_language_output(const std::string & raw, const std::strin
     // exactly "English", and both sides otherwise.
     std::string s;
     if (user_language == "English") {
-        auto codepoints = utf8_to_codepoints(raw);
+        const auto codepoints = engine::text::utf8_to_utf32(raw);
         size_t end = codepoints.size();
-        while (end > 0 && is_python_space(codepoints[end - 1])) {
+        while (end > 0 && engine::text::is_python_space(codepoints[end - 1])) {
             --end;
         }
-        s = codepoints_to_utf8(std::vector<uint32_t>(codepoints.begin(), codepoints.begin() + static_cast<std::ptrdiff_t>(end)));
+        s = engine::text::utf32_to_utf8(std::u32string_view(codepoints).substr(0, end));
     } else {
         s = strip_python(raw);
     }
@@ -561,26 +411,12 @@ std::string text_after_asr_tag(const std::string & text) {
     return text.substr(tag + std::char_traits<char>::length(kAsrTextTag));
 }
 
-std::size_t utf8_codepoint_count(const std::string & text) {
-    return utf8_to_codepoints(text).size();
-}
-
-std::string utf8_slice_from_codepoint(const std::string & text, std::size_t start_codepoint) {
-    const auto codepoints = utf8_to_codepoints(text);
-    if (start_codepoint >= codepoints.size()) {
-        return {};
-    }
-    return codepoints_to_utf8(std::vector<uint32_t>(
-        codepoints.begin() + static_cast<std::ptrdiff_t>(start_codepoint),
-        codepoints.end()));
-}
-
 bool ends_with_rollback_punctuation(const std::string & trimmed_text) {
     static constexpr std::array<uint32_t, 12> kPunct = {
         0xFF0C, 0x3002, 0xFF01, 0xFF1F, 0x3001, 0xFF1B, 0xFF1A, ',', '.', '!', '?',
     };
     // The reference list also covers ':' and ';'.
-    const auto codepoints = utf8_to_codepoints(trimmed_text);
+    const auto codepoints = engine::text::decode_codepoints(trimmed_text);
     if (codepoints.empty()) {
         return false;
     }

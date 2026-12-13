@@ -7,9 +7,9 @@
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/text/chunking.h"
-#include "engine/framework/text/utf8.h"
 #include "engine/models/qwen3_asr/assets.h"
 #include "engine/models/qwen3_forced_aligner/session.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <chrono>
@@ -258,8 +258,7 @@ std::vector<runtime::TaskRequest> chunk_text_request_to_token_budget(
     }
 
     const int64_t codepoints = static_cast<int64_t>(
-        engine::text::utf8_codepoint_count(candidate.text_input->text,
-                                           "OuteTTS text chunk"));
+        engine::text::count_codepoints(candidate.text_input->text));
     if (codepoints <= 1) {
       throw std::runtime_error(
           "OuteTTS max_tokens is too small for the requested text chunk");
@@ -275,23 +274,6 @@ std::vector<runtime::TaskRequest> chunk_text_request_to_token_budget(
       pending.push_front(std::move(*it));
   }
   return chunks;
-}
-
-std::vector<std::string> split_words(const std::string &text) {
-  std::istringstream input(text);
-  std::vector<std::string> words;
-  std::string word;
-  while (input >> word)
-    words.push_back(word);
-  return words;
-}
-
-size_t utf8_length(const std::string &text) {
-  return std::max<size_t>(
-      1, static_cast<size_t>(
-             std::count_if(text.begin(), text.end(), [](unsigned char value) {
-               return (value & 0xc0) != 0x80;
-             })));
 }
 
 OuteTTSVoiceFeatures audio_features(const std::vector<float> &samples,
@@ -390,28 +372,15 @@ struct ReferenceAlignment {
 OuteTTSVoiceProfile
 make_voice_profile(OuteTTSDacDecoder::EncodedReference encoded,
                    std::string reference_text,
-                   const ReferenceAlignment *alignment) {
-  auto words = split_words(reference_text);
-  if (words.empty())
+                   const ReferenceAlignment &alignment) {
+  if ((std::istringstream(reference_text) >> std::ws).eof())
     throw std::runtime_error("OuteTTS reference_text must not be empty");
   const size_t frame_count =
       std::min(encoded.codebook1.size(), encoded.codebook2.size());
   if (frame_count == 0)
     throw std::runtime_error(
         "OuteTTS DAC encoder produced no reference codec frames");
-  if (alignment != nullptr) {
-    words.clear();
-    for (const auto &word : alignment->words)
-      words.push_back(word.word);
-  }
-  if (words.size() > frame_count)
-    words.resize(frame_count);
-  std::vector<size_t> weights(words.size());
-  size_t total_weight = 0;
-  for (size_t i = 0; i < words.size(); ++i) {
-    weights[i] = utf8_length(words[i]);
-    total_weight += weights[i];
-  }
+  const size_t word_count = std::min(alignment.words.size(), frame_count);
 
   OuteTTSVoiceProfile profile;
   profile.text = reference_text;
@@ -424,48 +393,34 @@ make_voice_profile(OuteTTSDacDecoder::EncodedReference encoded,
   debug::trace_log_scalar("outetts.reference.global.pitch",
                           profile.global_features.pitch);
   size_t start = 0;
-  size_t cumulative_weight = 0;
-  for (size_t word_index = 0; word_index < words.size(); ++word_index) {
-    size_t feature_begin = 0;
-    size_t feature_end = 0;
-    size_t end = 0;
-    if (alignment != nullptr && word_index < alignment->words.size()) {
-      const auto &span = alignment->words[word_index].span;
-      const double begin_seconds =
-          static_cast<double>(span.start_sample) / alignment->sample_rate;
-      const double end_seconds =
-          static_cast<double>(span.end_sample) / alignment->sample_rate;
-      if (word_index == 0) {
-        const int64_t aligned_start =
-            static_cast<int64_t>(begin_seconds * 75.0) - 20;
-        start = static_cast<size_t>(std::clamp<int64_t>(
-            aligned_start, 0, static_cast<int64_t>(frame_count - 1)));
-      }
-      int64_t aligned_end = static_cast<int64_t>(end_seconds * 75.0);
-      if (word_index + 1 == words.size())
-        aligned_end += 20;
-      end = static_cast<size_t>(std::clamp<int64_t>(
-          aligned_end, static_cast<int64_t>(start + 1),
-          static_cast<int64_t>(frame_count)));
-      feature_begin = static_cast<size_t>(std::clamp<int64_t>(
-          static_cast<int64_t>(begin_seconds * 24000.0), 0,
-          static_cast<int64_t>(encoded.samples.size())));
-      feature_end = static_cast<size_t>(std::clamp<int64_t>(
-          static_cast<int64_t>(end_seconds * 24000.0),
-          static_cast<int64_t>(feature_begin),
-          static_cast<int64_t>(encoded.samples.size())));
-    } else {
-      cumulative_weight += weights[word_index];
-      end = word_index + 1 == words.size()
-                ? frame_count
-                : (frame_count * cumulative_weight + total_weight / 2) /
-                      total_weight;
-      feature_begin = start * 320u;
-      feature_end = std::min(encoded.samples.size(), end * 320u);
+  for (size_t word_index = 0; word_index < word_count; ++word_index) {
+    const auto &span = alignment.words[word_index].span;
+    const double begin_seconds =
+        static_cast<double>(span.start_sample) / alignment.sample_rate;
+    const double end_seconds =
+        static_cast<double>(span.end_sample) / alignment.sample_rate;
+    if (word_index == 0) {
+      const int64_t aligned_start =
+          static_cast<int64_t>(begin_seconds * 75.0) - 20;
+      start = static_cast<size_t>(std::clamp<int64_t>(
+          aligned_start, 0, static_cast<int64_t>(frame_count - 1)));
     }
+    int64_t aligned_end = static_cast<int64_t>(end_seconds * 75.0);
+    if (word_index + 1 == word_count)
+      aligned_end += 20;
+    size_t end = static_cast<size_t>(std::clamp<int64_t>(
+        aligned_end, static_cast<int64_t>(start + 1),
+        static_cast<int64_t>(frame_count)));
+    const size_t feature_begin = static_cast<size_t>(std::clamp<int64_t>(
+        static_cast<int64_t>(begin_seconds * 24000.0), 0,
+        static_cast<int64_t>(encoded.samples.size())));
+    const size_t feature_end = static_cast<size_t>(std::clamp<int64_t>(
+        static_cast<int64_t>(end_seconds * 24000.0),
+        static_cast<int64_t>(feature_begin),
+        static_cast<int64_t>(encoded.samples.size())));
     end = std::max(end, std::min(frame_count, start + 1));
     OuteTTSVoiceWord word;
-    word.text = words[word_index];
+    word.text = alignment.words[word_index].word;
     word.duration =
         std::round(static_cast<double>(end - start) / 75.0 * 100.0) / 100.0;
     word.features = audio_features(encoded.samples, feature_begin, feature_end);
@@ -680,7 +635,7 @@ OuteTTSVoiceProfile OuteTTSSession::prepare_voice_profile(
 
   const auto profile_start = Clock::now();
   auto profile = make_voice_profile(std::move(encoded), reference_text,
-                                    &alignment);
+                                    alignment);
   debug::timing_log_scalar("outetts.reference.profile_ms",
                            debug::elapsed_ms(profile_start));
   reference_profile_cache_.put(std::move(key), profile);
@@ -853,8 +808,7 @@ runtime::TaskResult OuteTTSSession::run(const runtime::TaskRequest &request) {
     }
     if (expected_generation_tokens > available_context) {
       const int64_t codepoints = static_cast<int64_t>(
-          engine::text::utf8_codepoint_count(chunk_request.text_input->text,
-                                             "OuteTTS context retry"));
+          engine::text::count_codepoints(chunk_request.text_input->text));
       auto smaller = runtime::chunk_text_request(
           chunk_request, std::max<int64_t>(1, codepoints / 2),
           text_chunk_mode);
@@ -892,8 +846,7 @@ runtime::TaskResult OuteTTSSession::run(const runtime::TaskRequest &request) {
         generation.stop_reason == OuteTTSStopReason::ContextLimit) {
       retry_generated_tokens += static_cast<int64_t>(generated.size());
       const int64_t codepoints = static_cast<int64_t>(
-          engine::text::utf8_codepoint_count(chunk_request.text_input->text,
-                                             "OuteTTS generation retry"));
+          engine::text::count_codepoints(chunk_request.text_input->text));
       auto smaller = runtime::chunk_text_request(
           chunk_request, std::max<int64_t>(1, codepoints / 2),
           text_chunk_mode);

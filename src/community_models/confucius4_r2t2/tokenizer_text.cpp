@@ -1,5 +1,6 @@
 #include "engine/community_models/confucius4_r2t2/tokenizer_text.h"
 
+#include "engine/framework/runtime/partial_text.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
 
 #include <algorithm>
@@ -109,7 +110,7 @@ std::string R2T2ASRTextTokenizer::decode(const std::vector<int32_t> & token_ids)
         }
         filtered.push_back(id);
     }
-    return impl_->tokenizer->decode(filtered);
+    return runtime::replace_invalid_utf8(impl_->tokenizer->decode(filtered));
 }
 
 }  // namespace engine::community_models::confucius4_r2t2

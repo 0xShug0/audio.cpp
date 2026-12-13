@@ -1,3 +1,4 @@
+#include "engine/framework/text/codepoints.h"
 #include "word_timestamps.h"
 
 #include <algorithm>
@@ -16,25 +17,6 @@ const std::string kWordEndMarks[] = {
 bool is_word_end_mark(const std::string & symbol) {
     return std::find(std::begin(kWordEndMarks), std::end(kWordEndMarks), symbol) !=
         std::end(kWordEndMarks);
-}
-
-// Splits UTF-8 text into code points, so edit distances count phonemes, not bytes.
-std::vector<std::string> code_points(const std::string & text) {
-    std::vector<std::string> out;
-    for (size_t i = 0; i < text.size();) {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        size_t len = 1;
-        if (lead >= 0xF0) {
-            len = 4;
-        } else if (lead >= 0xE0) {
-            len = 3;
-        } else if (lead >= 0xC0) {
-            len = 2;
-        }
-        out.push_back(text.substr(i, len));
-        i += len;
-    }
-    return out;
 }
 
 struct WordChar {
@@ -68,12 +50,12 @@ std::vector<std::pair<int64_t, int64_t>> align_words_to_stream(
     std::vector<StreamChar> & stream_out) {
     std::vector<WordChar> wchars;
     for (size_t w = 0; w < word_phonemes.size(); ++w) {
-        for (auto & ch : code_points(word_phonemes[w])) {
+        for (auto & ch : text::split_codepoints(word_phonemes[w])) {
             wchars.push_back({std::move(ch), w});
         }
     }
     for (size_t g = 0; g < groups.size(); ++g) {
-        const auto chars = code_points(groups[g].phonemes);
+        const auto chars = text::split_codepoints(groups[g].phonemes);
         for (size_t c = 0; c < chars.size(); ++c) {
             stream_out.push_back({chars[c], g, c, chars.size()});
         }

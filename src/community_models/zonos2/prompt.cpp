@@ -1,6 +1,7 @@
 #include "engine/community_models/zonos2/prompt.h"
 
 #include "engine/framework/runtime/errors.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <array>
 #include <cstddef>
@@ -151,11 +152,6 @@ Zonos2Prompt build_zonos2_continuation_prompt(const Zonos2Hparams & hp, const st
 
 std::vector<std::string> split_zonos2_long_form_text(std::string_view utf8, int max_codepoints) {
     if (max_codepoints <= 0) throw std::runtime_error("zonos2: the chunk budget must be positive");
-    auto codepoints = [](std::string_view s) {
-        size_t count = 0;
-        for (const unsigned char byte : s) count += (byte & 0xC0) != 0x80;
-        return count;
-    };
     const std::string_view spaces = " \t\n\r\f\v";
     std::vector<std::string> chunks;
     std::string current;
@@ -163,7 +159,7 @@ std::vector<std::string> split_zonos2_long_form_text(std::string_view utf8, int 
     for (size_t at = utf8.find_first_not_of(spaces); at != std::string_view::npos;) {
         const size_t end = std::min(utf8.find_first_of(spaces, at), utf8.size());
         const auto word = utf8.substr(at, end - at);
-        const size_t points = codepoints(word);
+        const size_t points = engine::text::count_codepoints(word);
         if (current.empty()) {
             current = word;
             current_points = points;
