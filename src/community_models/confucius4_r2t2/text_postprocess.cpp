@@ -241,47 +241,6 @@ R2T2ParsedOutput parse_tagged_output(const std::string & raw, const std::string 
 
 }  // namespace
 
-std::string sanitize_utf8_lossy(const std::string & text) {
-    std::string out;
-    out.reserve(text.size() + 16);
-    size_t i = 0;
-    while (i < text.size()) {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        const size_t remaining = text.size() - i;
-        if (byte < 0x80) {
-            out.push_back(text[i]);
-            i += 1;
-            continue;
-        }
-        size_t expected = 0;
-        if ((byte >> 5) == 0x6) {
-            expected = 2;
-        } else if ((byte >> 4) == 0xE) {
-            expected = 3;
-        } else if ((byte >> 3) == 0x1E) {
-            expected = 4;
-        }
-        bool valid = false;
-        if (expected != 0 && remaining >= expected) {
-            valid = true;
-            for (size_t j = 1; j < expected; ++j) {
-                if ((static_cast<unsigned char>(text[i + j]) >> 6) != 0x2) {
-                    valid = false;
-                    break;
-                }
-            }
-        }
-        if (valid) {
-            out.append(text, i, expected);
-            i += expected;
-        } else {
-            out.append(kReplacementChar);
-            i += 1;
-        }
-    }
-    return out;
-}
-
 std::string normalize_punct_by_context(const std::string & text) {
     const auto codepoints = engine::text::decode_codepoints(text);
     std::vector<uint32_t> out;

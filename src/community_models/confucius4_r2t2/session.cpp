@@ -244,7 +244,7 @@ R2T2ASRResult R2T2ASRSession::run_single(const R2T2ASRRequest & request) {
     const auto prompt = tokenizer_.build_prompt(request.context, request.language, features.encoder_tokens);
     const auto audio_embeddings = audio_encoder_.encode(features);
     const auto tokens = thinker_.generate(prompt, audio_embeddings, request.generation);
-    const std::string raw = sanitize_utf8_lossy(tokenizer_.decode(tokens.token_ids));
+    const std::string raw = tokenizer_.decode(tokens.token_ids);
 
     R2T2ASRResult result;
     const auto parsed = parse_asr_output(raw, request.language);
@@ -382,7 +382,7 @@ std::string R2T2ASRSession::decode_rollback_prefix(
         const int64_t end_index = std::max<int64_t>(0, static_cast<int64_t>(ids.size()) - k);
         std::string prefix;
         if (end_index > 0) {
-            prefix = sanitize_utf8_lossy(tokenizer_.decode(std::vector<int32_t>(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(end_index))));
+            prefix = tokenizer_.decode(std::vector<int32_t>(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(end_index)));
         }
         if (prefix.find(kReplacementChar) == std::string::npos) {
             return prefix;
@@ -412,7 +412,7 @@ std::string R2T2ASRSession::build_stream_prefix(bool final_flush) const {
             return {};
         }
         const int64_t end_index = std::max<int64_t>(1, static_cast<int64_t>(ids.size()) - stream_config_.unfixed_token_num);
-        return truncate_at_pipe(sanitize_utf8_lossy(tokenizer_.decode(std::vector<int32_t>(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(end_index)))));
+        return truncate_at_pipe(tokenizer_.decode(std::vector<int32_t>(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(end_index))));
     }
     int64_t k = stream_config_.unfixed_token_num;
     if (stream_config_.rollback_punctuation && ends_with_rollback_punctuation(raw_truncated)) {
@@ -443,7 +443,7 @@ R2T2ASRSession::StreamOutcome R2T2ASRSession::decode_stream_chunk(bool final_flu
     ++stream_decodes_;
     debug::trace_log_scalar("confucius4_r2t2.stream.cached_prefix_steps", cached_prefix_steps);
     std::string generated = generate_text(prompt, embeddings, cached_prefix_steps);
-    generated = normalize_punct_by_context(sanitize_utf8_lossy(generated));
+    generated = normalize_punct_by_context(generated);
     // Remove U+FFFD replacement characters, mirroring .replace('\ufffd', '').
     for (size_t pos = 0; (pos = generated.find(kReplacementChar, pos)) != std::string::npos;) {
         generated.erase(pos, std::char_traits<char>::length(kReplacementChar));

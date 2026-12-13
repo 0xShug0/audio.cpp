@@ -63,6 +63,11 @@ std::string consume_utf8_prefix(std::string & bytes) {
     return text;
 }
 
+std::string replace_invalid_utf8(std::string bytes) {
+    auto text = consume_utf8_prefix(bytes);
+    if (!bytes.empty()) text += "\xEF\xBF\xBD";
+    return text;
+}
 
 std::size_t transcript_common_prefix(const std::string & lhs, const std::string & rhs) {
     const std::size_t limit = std::min(lhs.size(), rhs.size());

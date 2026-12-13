@@ -20,11 +20,6 @@ struct R2T2ParsedOutput {
     std::string text;
 };
 
-/// Replaces every maximal invalid UTF-8 subsequence with U+FFFD, mirroring
-/// the replacement characters HuggingFace decode produces for truncated
-/// multibyte tokens.
-std::string sanitize_utf8_lossy(const std::string & text);
-
 /// R2T2 punctuation normalization: each punctuation mark is rewritten to the
 /// Chinese or ASCII variant based on the nearest preceding character.
 std::string normalize_punct_by_context(const std::string & text);

@@ -23,6 +23,18 @@ std::string appended(const std::vector<std::string> & decodes) {
     return client;
 }
 
+void test_complete_decode_replaces_invalid_utf8() {
+    using engine::runtime::replace_invalid_utf8;
+    const std::string replacement = "\xEF\xBF\xBD";
+    require_eq(replace_invalid_utf8("A\xE4\xB8\xAD"), std::string("A\xE4\xB8\xAD"), "valid UTF-8");
+    require_eq(replace_invalid_utf8("A\xE4\xB8"), "A" + replacement, "incomplete suffix");
+    require_eq(replace_invalid_utf8("\xE4\xB8!"), replacement + "!", "retain following punctuation");
+    require_eq(replace_invalid_utf8("\xC0\x80"), replacement + replacement, "overlong encoding");
+    require_eq(replace_invalid_utf8("\xED\xA0\x80"), replacement + replacement + replacement, "surrogate");
+    require_eq(replace_invalid_utf8("\xF4\x90\x80\x80"), replacement + replacement + replacement + replacement,
+               "above Unicode maximum");
+}
+
 void test_growing_transcript_yields_increments() {
     PartialTextPublisher publisher;
     require_eq(publisher.publish("Some call me nat"), std::string("Some call me nat"), "first");
@@ -147,6 +159,7 @@ void test_publishable_end_stops_before_an_incomplete_tail() {
 
 int main() {
     try {
+        test_complete_decode_replaces_invalid_utf8();
         test_growing_transcript_yields_increments();
         test_partial_character_is_held_until_complete();
         test_two_byte_characters_are_held_too();
