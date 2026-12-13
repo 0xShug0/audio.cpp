@@ -370,6 +370,10 @@ void test_truncated_japanese_dictionary_is_refused() {
 
 int main() {
     try {
+        engine::test::require_eq(chatterbox::normalize_chatterbox_tts_text("  été\u00a0“bonjour”..."),
+                                 std::string("Été \"bonjour\","), "Unicode casing, spaces, quotes and pause");
+        engine::test::require_eq(chatterbox::normalize_chatterbox_tts_text("你好\u3000世界！"),
+                                 std::string("你好 世界！"), "preserve CJK ending");
         test_multilingual_lowercase_matches_python_str_lower();
         test_korean_decomposition_preserves_tokenizer_behavior();
         test_chinese_is_written_as_cangjie_codes();

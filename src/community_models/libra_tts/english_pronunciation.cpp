@@ -1,7 +1,6 @@
 #include "english_pronunciation.h"
 
 #include "engine/framework/io/text.h"
-#include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
 #include "unicode.h"
 
@@ -62,13 +61,11 @@ std::vector<Word> words(std::string_view input) {
 }
 
 std::string fold(std::string_view word) {
-    std::string result;
-    const auto prepared = prep::prepare_text(word, {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve});
-    for (auto cp : engine::text::decode_codepoints(prepared)) {
-        if (cp == 0x2019) cp = '\'';
-        if (cp < 128) result += static_cast<char>(cp >= 'A' && cp <= 'Z' ? cp + 32 : cp);
-    }
-    return result;
+    // Fold dictionary keys only. Exact matches and acronyms need the original spelling.
+    auto key = prep::prepare_text(word, {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve,
+                                         prep::LetterCase::Lower, prep::Quotes::Ascii});
+    key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char byte) { return byte >= 128; }), key.end());
+    return key;
 }
 
 std::string ipa_hint(std::string arpa, const std::vector<std::string> & gaps, bool possessive) {

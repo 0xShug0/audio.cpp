@@ -45,6 +45,15 @@ void test_text() {
     }
 }
 
+void test_filter() {
+    const std::vector<CodepointRange> ranges{{'A', 'Z'}, {'A', 'C'}, {0x1F600, 0x1F601}};
+    const auto input = std::string("A\0", 2) + "中😀Zé😁";
+    require(filter_codepoints(input, ranges) == U"A😀Z😁", "default includes each matching scalar once");
+    require(filter_codepoints(input, ranges, CodepointFilter::Exclude) == std::u32string{0, U'中', U'é'},
+            "exclude preserves order and embedded NUL");
+    require(filter_codepoints("中😀", {}, CodepointFilter::Exclude) == U"中😀", "empty exclusion keeps all");
+}
+
 void test_invalid_tail() {
     for (const auto * tail : {"\x80", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xE4\xB8"}) {
         const auto input = std::string(256, 'A') + tail;
@@ -53,6 +62,10 @@ void test_invalid_tail() {
         catch (const std::invalid_argument &) { count_rejected = true; }
         try { (void)split_codepoints(input); }
         catch (const std::invalid_argument &) { split_rejected = true; }
+        bool filter_rejected = false;
+        try { (void)filter_codepoints(input, {{0, 0x10FFFF}}, CodepointFilter::Exclude); }
+        catch (const std::invalid_argument &) { filter_rejected = true; }
+        require(filter_rejected, "exclusion must validate even when all scalars are discarded");
         require(count_rejected && split_rejected, "both operations must reject a malformed suffix");
     }
 }
@@ -62,6 +75,7 @@ int main() try {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     test_text();
+    test_filter();
     test_invalid_tail();
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(start));
     return 0;

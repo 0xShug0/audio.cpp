@@ -2,14 +2,13 @@
 #include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/text/japanese_kanji_reader.h"
-#include "engine/framework/text/korean_hangul.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/preparation.h"
+#include "engine/framework/text/text_normalization.h"
 #include "unicode.h"
 #include "engine/framework/io/text.h"
 
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -115,30 +114,6 @@ std::string replace_spaces_with_marker(const std::string & text) {
         }
     }
     return out;
-}
-
-std::string lower_and_normalize_nfkd(const std::string & text) {
-    std::vector<uint32_t> codepoints;
-    for (const uint32_t codepoint : unicode_cpts_from_utf8(text)) {
-        // The reference lowercases with Python's str.lower(), which maps U+0130 (the
-        // Turkish capital dotted I) to two codepoints: i and a combining dot above.
-        // unicode_tolower() maps one codepoint to one, so it gives a plain i.
-        if (codepoint == 0x130) {
-            codepoints.push_back(0x69);
-            codepoints.push_back(0x307);
-            continue;
-        }
-        codepoints.push_back(unicode_tolower(codepoint));
-    }
-    return prep::prepare_text(engine::text::encode_codepoints(codepoints),
-                              {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve});
-}
-
-std::string trim_spaces(std::string value) {
-    auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
-    value.erase(value.begin(), std::find_if(value.begin(), value.end(), [&](char ch) { return !is_space(static_cast<unsigned char>(ch)); }));
-    value.erase(std::find_if(value.rbegin(), value.rend(), [&](char ch) { return !is_space(static_cast<unsigned char>(ch)); }).base(), value.end());
-    return value;
 }
 
 template <typename T, typename Load>
@@ -350,62 +325,20 @@ std::string normalize_chatterbox_tts_text(const std::string & text) {
         return "You need to add some text for me to talk.";
     }
 
-    std::string normalized = text;
-    if (!normalized.empty() && std::islower(static_cast<unsigned char>(normalized.front())) != 0) {
-        normalized.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(normalized.front())));
-    }
-
-    std::string compact;
-    compact.reserve(normalized.size());
-    bool previous_space = false;
-    for (char ch : normalized) {
-        if (std::isspace(static_cast<unsigned char>(ch)) != 0) {
-            if (!previous_space) {
-                compact.push_back(' ');
-                previous_space = true;
-            }
-            continue;
-        }
-        compact.push_back(ch);
-        previous_space = false;
-    }
-    normalized = trim_spaces(std::move(compact));
-
-    const std::vector<std::pair<std::string, std::string>> replacements = {
-        {"...", ", "},
-        {"…", ", "},
-        {":", ","},
-        {" - ", ", "},
-        {";", ", "},
-        {"—", "-"},
-        {"–", "-"},
-        {" ,", ","},
-        {"“", "\""},
-        {"”", "\""},
-        {"‘", "'"},
-        {"’", "'"},
+    auto normalized = prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse,
+                                                prep::LetterCase::UpperFirst, prep::Quotes::Ascii});
+    static constexpr std::pair<const char *, const char *> replacements[] = {
+        {"...", ", "}, {"…", ", "}, {":", ","}, {" - ", ", "}, {";", ", "},
+        {"—", "-"}, {"–", "-"}, {" ,", ","},
     };
-    for (const auto & [old_text, new_text] : replacements) {
-        size_t search = 0;
-        while ((search = normalized.find(old_text, search)) != std::string::npos) {
-            normalized.replace(search, old_text.size(), new_text);
-            search += new_text.size();
-        }
-    }
+    for (const auto & [from, to] : replacements)
+        normalized = engine::text::replace_all(std::move(normalized), from, to);
 
-    normalized = trim_spaces(std::move(normalized));
-    const std::vector<std::string> sentence_enders = {".", "!", "?", "-", ",", "、", "，", "。", "？", "！"};
-    const bool has_sentence_ender = std::any_of(
-        sentence_enders.begin(),
-        sentence_enders.end(),
-        [&](const std::string & ending) {
-            return normalized.size() >= ending.size() &&
-                normalized.compare(normalized.size() - ending.size(), ending.size(), ending) == 0;
-        });
-    if (normalized.empty() || !has_sentence_ender) {
-        normalized.push_back('.');
-    }
-    return normalized;
+    // The punctuation substitutions can leave a trailing space. Internal spaces are BPE tokens.
+    static const prep::PreparationOptions finish{
+        prep::UnicodeForm::Preserve, prep::Whitespace::Trim, prep::LetterCase::Preserve, prep::Quotes::Preserve,
+        prep::TerminalPunctuation{".", {"!", "?", "-", ",", "、", "，", "。", "？", "！"}}};
+    return normalized.empty() ? "." : prep::prepare_text(normalized, finish);
 }
 
 std::vector<std::string> supported_chatterbox_language_codes() {
@@ -417,7 +350,7 @@ std::vector<std::string> supported_chatterbox_language_codes() {
 }
 
 std::string normalize_chatterbox_language_code(const std::string & language) {
-    std::string normalized = engine::io::lowercase_ascii(trim_spaces(language.empty() ? "en" : language));
+    std::string normalized = engine::io::lowercase_ascii(engine::io::trim_ascii_whitespace(language.empty() ? "en" : language));
     const auto dash = normalized.find('-');
     if (dash != std::string::npos) {
         normalized = normalized.substr(0, dash);
@@ -470,10 +403,14 @@ std::vector<int32_t> encode_chatterbox_multilingual_text(
             prepared = std::move(kana);
         }
     }
-    prepared = lower_and_normalize_nfkd(prepared);
-    if (normalized_language == "ko") {
-        prepared = trim_spaces(engine::text::hangul_to_jamo(prepared));
-    } else if (normalized_language == "zh") {
+    // Python lower() expands dotted I before NFKD. Simple Unicode lowercasing cannot expand it.
+    prepared = text::replace_all(std::move(prepared), "İ", "i\u0307");
+    prepared = prep::prepare_text(prepared, {prep::UnicodeForm::Preserve, prep::Whitespace::Preserve,
+                                             prep::LetterCase::Lower});
+    // NFKD already decomposes Hangul into conjoining Jamo.
+    const auto whitespace = normalized_language == "ko" ? prep::Whitespace::Trim : prep::Whitespace::Preserve;
+    prepared = prep::prepare_text(prepared, {prep::UnicodeForm::NFKD, whitespace});
+    if (normalized_language == "zh") {
         const auto cangjie = lazy_resource(tokenizer.cangjie, load_cangjie_table);
         if (!cangjie) {
             throw std::runtime_error("Chatterbox Chinese needs the Cangjie mapping (Cangjie5_TC.json)");

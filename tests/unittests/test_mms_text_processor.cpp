@@ -201,6 +201,9 @@ void test_edges_star_placement() {
 int main() {
     try {
         test_language_canonicalization();
+        const auto words = prepare_mms_text(reference_vocab(), "CAFÉ\u00a0\tDEUX!", "en", kLatinSegment);
+        require(words.original_words == std::vector<std::string>{"CAFÉ", "DEUX!"}, "preserve alignment labels");
+        require(words.normalized_words == std::vector<std::string>{"cafe", "deux"}, "Unicode word boundaries");
         test_dutch_punctuation_and_case();
         test_diacritics();
         test_apostrophe();

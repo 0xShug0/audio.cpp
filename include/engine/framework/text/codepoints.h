@@ -34,6 +34,7 @@ struct CodepointRange {
     uint32_t last;
 };
 
+enum class CodepointFilter { Include, Exclude };
 enum class CodepointMatch { Any, SingleRange };
 
 struct CodepointMatchOptions {
@@ -85,10 +86,10 @@ std::vector<size_t> count_codepoints(std::u32string_view input,
 // Empty pattern lists count zero; empty patterns and invalid scalars are errors.
 size_t count_codepoint_sequences(std::u32string_view input,
     const std::vector<std::u32string_view> & sequences);
-// Select scalars in the union of ranges, preserving order without normalization.
-// Empty ranges select nothing. Validate the entire input, including excluded text.
+// Keep or exclude the union of ranges in input order. Empty ranges match nothing.
+// Validate the entire input, including excluded text.
 std::u32string filter_codepoints(std::string_view input,
-    const std::vector<CodepointRange> & ranges);
+    const std::vector<CodepointRange> & ranges, CodepointFilter mode = CodepointFilter::Include);
 // Bulk conversion for grammars that operate on numeric Unicode sequences.
 // Preserve scalar order, NUL and combining marks; do not normalize text.
 // Both directions reject invalid Unicode scalars.

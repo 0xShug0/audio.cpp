@@ -23,6 +23,7 @@ int main() {
         expect(u8"René’s Coca-Cola", u8"/ɹənˈeɪz/ /kˈoʊkə/-/kˈoʊlə/");
         expect("At <NIH> use GPS.", u8"At <NIH> use /dʒˈi/ /pˈi/ /ˈɛs/.");
         expect("NIH GPS", "NIH GPS");
+        expect(u8"René   visa Visa", u8"/ɹənˈeɪ/   visa /vˈizə/");
         expect("Coca, Cola", "Coca, Cola");
         std::cout << "Libra-TTS English pronunciation passed\n";
         return 0;

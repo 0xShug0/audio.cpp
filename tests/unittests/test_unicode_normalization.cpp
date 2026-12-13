@@ -392,6 +392,8 @@ void test_supertonic_tokenizer_matches_reference_preprocessing() {
         const char * text;
         const char * expected;
     } cases[] = {
+        {"en", "  “Hello”_😀/world ! ", "<en>\"Hello\" world!</en>"},
+        {"en", "A\u0085B @ C", "<en>A B at C.</en>"},
         {"en", "Hello there 😀", "<en>Hello there.</en>"},
         {"en", "Great job! 🎉🎉", "<en>Great job!</en>"},
         {"en", "Rocket 🚀 launch", "<en>Rocket launch.</en>"},
