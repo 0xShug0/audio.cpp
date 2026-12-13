@@ -428,6 +428,12 @@ add_engine_test(phonon_hotwords_test tests/parakeet_tdt/test_hotwords.cpp)
 target_sources(phonon_hotwords_test PRIVATE src/community_models/parakeet_tdt/hotwords.cpp)
 target_include_directories(phonon_hotwords_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/llama_tokenizer)
 
+# Overtone domain checks without a checkpoint: config parsing, the spectral
+# round trip and the prior envelope.
+if (overtone IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(overtone_domain_test tests/overtone/test_domain.cpp)
+endif()
+
 # partial_text
 add_engine_test(partial_text_test tests/unittests/test_partial_text.cpp)
 

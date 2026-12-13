@@ -7,9 +7,14 @@ does not depend on RNG stream compatibility across frameworks).
 
 The test signal is synthetic and deterministic; no audio file is involved.
 
+The reference package is pinned to fakerybakery/overtone commit 61fa5b7
+(https://github.com/fakerybakery/overtone).
+
     pip install safetensors numpy torch
+    git clone https://github.com/fakerybakery/overtone.git /tmp/overtone
     python tests/overtone/make_fixtures.py \
-        --model-dir models/overtone --variant base --output-dir /path/to/fixtures
+        --model-dir models/overtone --variant base --overtone-repo /tmp/overtone \
+        --output-dir /path/to/fixtures
 """
 
 import argparse

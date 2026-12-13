@@ -1510,7 +1510,6 @@ if (overtone IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(test_overtone_reference PRIVATE engine_runtime ggml)
     target_include_directories(test_overtone_reference PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
-    add_engine_test(overtone_domain_test tests/overtone/test_domain.cpp)
 endif()
 
 # Shared VoxCPM tokenizer/codepoint parity probe.

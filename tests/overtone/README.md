@@ -23,6 +23,7 @@ directory outside the repository:
 ```bash
 pip install safetensors numpy torch
 git clone https://github.com/fakerybakery/overtone.git /tmp/overtone
+git -C /tmp/overtone checkout 61fa5b7  # the pinned reference revision
 python tests/overtone/make_fixtures.py \
   --model-dir models/overtone --variant base --overtone-repo /tmp/overtone \
   --output-dir /path/to/fixtures
