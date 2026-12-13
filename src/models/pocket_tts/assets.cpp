@@ -4,7 +4,7 @@
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/io/yaml.h"
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,7 +63,7 @@ PocketTTSDescriptor descriptor_from_yaml(const io::yaml::FlattenedDocument & par
             continue;
         }
         const std::string character = key.substr(replace_prefix.size());
-        if (engine::text::utf8_codepoint_count(character, "PocketTTS replace_characters key") != 1) {
+        if (engine::text::count_codepoints(character) != 1) {
             throw std::runtime_error("PocketTTS replace_characters keys must be single characters: " + character);
         }
         descriptor.replace_characters.emplace_back(character, value);
