@@ -609,6 +609,7 @@ add_library(engine_core OBJECT
     src/framework/text/subtitle.cpp
     src/framework/text/moss_tts_normalization.cpp
     src/framework/text/text_normalization.cpp
+    src/framework/text/preparation.cpp
     src/framework/text/TN/frontend.cpp
     src/framework/text/TN/rules.cpp
     src/framework/text/TN/lexicon.cpp

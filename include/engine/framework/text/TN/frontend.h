@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/text/preparation.h"
+
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -13,21 +15,9 @@
 
 namespace engine::text::normalization {
 
-enum class UnicodeForm { Preserve, NFC, NFD, NFKC, NFKD };
-std::string normalize_unicode(std::string_view text, UnicodeForm form);
-
-// CollapseBreaks preserves plain-space runs, including at document edges, but
-// replaces an entire whitespace run containing any non-space character by one space.
-enum class Whitespace { Preserve, Collapse, PreserveLines, CollapseBreaks };
-enum class LetterCase { Preserve, Lower, Upper };
 enum class RuleSelection { ExplicitOnly, IncludeHeuristics };
 enum class RuleBasis { ExplicitSyntax, ContextHeuristic };
 enum class NumberReading { Cardinal, Ordinal, Digits };
-
-struct TerminalPunctuation {
-    std::string append;
-    std::vector<std::string> accepted;
-};
 
 class Spacing;
 
@@ -188,9 +178,5 @@ private:
     std::vector<Recognizer> matchers_;
     std::array<std::vector<size_t>, static_cast<size_t>(RulePhase::Recognize) + 1> phase_rules_;
 };
-
-// Shared NFC/whitespace preparation, with no language rules. Frontends are
-// immutable, framework-owned and reused across callers.
-std::string prepare_text(std::string_view text, LetterCase letter_case = LetterCase::Preserve);
 
 }  // namespace engine::text::normalization
