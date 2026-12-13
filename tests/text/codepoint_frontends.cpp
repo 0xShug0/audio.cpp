@@ -5,7 +5,11 @@
 #include "engine/framework/text/codepoints.h"
 #include "../unittests/test_assert.h"
 
-#if defined(TEXT_CODEPOINT_MODEL_SUPERTONIC)
+#if defined(TEXT_CODEPOINT_MODEL_KOKORO)
+#include "../../src/models/kokoro_tts/frontend.cpp"
+#elif defined(TEXT_CODEPOINT_MODEL_OMNIVOICE)
+#include "engine/models/omnivoice/prompt_builder.h"
+#elif defined(TEXT_CODEPOINT_MODEL_SUPERTONIC)
 #include "engine/models/supertonic/tokenizer_text.h"
 #elif defined(TEXT_CODEPOINT_MODEL_KALE)
 #include "engine/community_models/kale_tts/frontend.h"
@@ -97,7 +101,95 @@ int main(int argc, char ** argv) {
 #endif
         std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
         const auto inputs = corpus();
-#if defined(TEXT_CODEPOINT_MODEL_SUPERTONIC)
+#if defined(TEXT_CODEPOINT_MODEL_KOKORO)
+        if (argc != 4) throw std::invalid_argument("Kokoro probe requires model.gguf");
+        namespace model = engine::models::kokoro_tts;
+        const auto assets = model::load_kokoro_assets(argv[3]);
+        const auto language_cases = engine::io::json::parse_file(ENGINE_KOKORO_CASES);
+        std::vector<std::pair<std::string, std::string>> languages;
+        for (const auto & item : language_cases.as_array()) {
+            languages.emplace_back(item.require("language").as_string(), item.require("text").as_string());
+        }
+        languages.insert(languages.end(), {{"a", "She said, “Hello!” Dr. Smith paid $25.50 and left."},
+            {"b", "The square near the river is quiet. We enjoyed our walk."},
+            {"j", "私は２５歳です。学校には１００人の学生がいます。"},
+            {"z", "我今年２５岁，买了１２个苹果。"}});
+        for (size_t i = 0; i < languages.size(); ++i) {
+            check(("kokoro_g2p_" + std::to_string(i)).c_str(), {languages[i].second}, [&](const auto & text) {
+                return assets->multilingual_g2p->phonemize(text, languages[i].first);
+            }, repeats);
+        }
+        const auto english = assets->multilingual_g2p->phonemize(inputs.front(), "a");
+        std::cout << "kokoro_english_g2p case=0 result=";
+        print(english);
+        std::cout << '\n';
+        std::string long_phonemes;
+        for (int i = 0; i < 32; ++i) long_phonemes += english + " ";
+        check("kokoro_encode", {english, "həlˈO wɜɹld", "é 𠀀 😀", std::string("A\0", 2), long_phonemes}, [&](const auto & phonemes) {
+            const auto result = model::encode_input_ids_and_count(phonemes, *assets, false);
+            std::vector<int64_t> out{static_cast<int64_t>(result.phoneme_count)};
+            out.insert(out.end(), result.ids.begin(), result.ids.end());
+            return out;
+        }, repeats);
+        const auto strict = model::encode_input_ids_and_count(english, *assets, true);
+        const auto generated = model::encode_input_ids_and_count(english, *assets, false);
+        engine::test::require(strict.ids == generated.ids && strict.phoneme_count == generated.phoneme_count,
+            "Valid supplied phonemes and generated phonemes use identical symbol mapping");
+        bool unknown_rejected = false;
+        try { (void)model::encode_input_ids_and_count("😀", *assets, true); }
+        catch (const std::runtime_error & error) {
+            unknown_rejected = std::string(error.what()).find("vocab is missing phoneme symbol") != std::string::npos;
+        }
+        engine::test::require(unknown_rejected, "Unsupported supplied phonemes retain their explicit error");
+        for (const auto & invalid : {std::string("a\x80"), std::string("\xC0\xAF"),
+                 std::string("\xED\xA0\x80"), std::string("\xF4\x90\x80\x80")}) {
+            for (bool supplied : {false, true}) {
+                bool rejected = false;
+                try { (void)model::encode_input_ids_and_count(invalid, *assets, supplied); }
+                catch (const std::invalid_argument &) { rejected = true; }
+                engine::test::require(rejected, "Both phoneme paths explicitly reject malformed scalar encodings");
+            }
+        }
+
+#elif defined(TEXT_CODEPOINT_MODEL_OMNIVOICE)
+        if (argc != 4) throw std::invalid_argument("OmniVoice probe requires model.gguf");
+        namespace model = engine::models::omnivoice;
+        const auto assets = model::load_omnivoice_assets(argv[3]);
+        const model::OmniVoiceTextTokenizer tokenizer(assets);
+        const model::OmniVoicePromptBuilder builder(assets, tokenizer);
+        auto omni_inputs = inputs;
+        omni_inputs.insert(omni_inputs.end() - 1, {"Dr. Smith said, ‘Hello!’ 今天 一起 散步。", "中 A 文  B C", "中  文", "𠀀 A 中", "a\t中\nb", std::string("A\0中", 5)});
+        check("omnivoice_chunks", omni_inputs, [&](const auto & text) {
+            return builder.chunk_text_punctuation(text, 160);
+        }, repeats);
+        check("omnivoice_duration", inputs, [&](const auto & text) {
+            return builder.estimate_target_tokens(text, std::nullopt, std::nullopt, 1.0f);
+        }, repeats);
+        check("omnivoice_prompt_ids", omni_inputs, [&](const auto & text) {
+            model::OmniVoiceRequest request;
+            request.text = text;
+            request.reference_text = "参考 录音";
+            return builder.build(request).text_token_ids;
+        }, repeats);
+        for (int mode = 0; mode < 3; ++mode) {
+            model::OmniVoiceRequest request;
+            request.text = mode == 2 ? "Hello, a quiet morning" : "今天 一起 散步。Hello 世界";
+            if (mode == 1) {
+                model::OmniVoiceAudioTokens reference;
+                reference.frames = 25;
+                reference.codebooks = assets->config.num_audio_codebook;
+                reference.token_ids.assign(reference.frames * reference.codebooks, 1);
+                request.reference_audio_tokens = std::move(reference);
+                request.reference_text = "参考 录音";
+            } else if (mode == 2) request.instruct = "female, young adult, moderate pitch";
+            const auto prompt = builder.build(request);
+            std::cout << "omnivoice_prompt case=" << mode << " result=";
+            print(prompt.text_token_ids);
+            std::cout << " style="; print(prompt.style_token_ids);
+            std::cout << " reference="; print(prompt.reference_text);
+            std::cout << " target=" << prompt.target_audio_tokens << '\n';
+        }
+#elif defined(TEXT_CODEPOINT_MODEL_SUPERTONIC)
         if (argc != 4) throw std::invalid_argument("Supertonic probe requires model.gguf");
         namespace model = engine::models::supertonic;
         const model::SupertonicTextTokenizer tokenizer(model::load_supertonic_assets(argv[3]));

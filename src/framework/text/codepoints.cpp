@@ -103,8 +103,90 @@ size_t count_codepoints(std::string_view input) {
     return count;
 }
 
+std::vector<size_t> count_codepoints(std::u32string_view input,
+    const std::vector<std::vector<CodepointRange>> & groups) {
+    std::vector<size_t> counts(groups.size(), 0);
+    for (const auto cp : input) {
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            throw std::invalid_argument("cannot classify invalid Unicode scalar " + std::to_string(cp));
+        }
+        for (size_t i = 0; i < groups.size(); ++i) {
+            for (const auto & range : groups[i]) {
+                if (contains(cp, range)) {
+                    ++counts[i];
+                    break;
+                }
+            }
+        }
+    }
+    return counts;
+}
+
+std::vector<size_t> count_codepoints(std::string_view input,
+    const std::vector<std::vector<CodepointRange>> & groups) {
+    std::vector<size_t> counts(groups.size(), 0);
+    for (size_t offset = 0; offset < input.size();) {
+        const auto cp = read(input, offset);
+        for (size_t i = 0; i < groups.size(); ++i) {
+            for (const auto & range : groups[i]) {
+                if (contains(cp.value, range)) {
+                    ++counts[i];
+                    break;
+                }
+            }
+        }
+        offset += cp.width;
+    }
+    return counts;
+}
+
+std::u32string filter_codepoints(std::string_view input,
+    const std::vector<CodepointRange> & ranges) {
+    std::u32string result;
+    result.reserve(input.size());
+    for (size_t offset = 0; offset < input.size();) {
+        const auto cp = read(input, offset);
+        for (const auto & range : ranges) {
+            if (contains(cp.value, range)) {
+                result.push_back(cp.value);
+                break;
+            }
+        }
+        offset += cp.width;
+    }
+    return result;
+}
+
 std::u32string utf8_to_utf32(std::string_view input) {
     return decode<std::u32string>(input);
+}
+
+size_t count_codepoint_sequences(std::u32string_view input,
+    const std::vector<std::u32string_view> & sequences) {
+    for (const auto cp : input) {
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+            throw std::invalid_argument("cannot match invalid Unicode scalar " + std::to_string(cp));
+    }
+    for (const auto sequence : sequences) {
+        if (sequence.empty()) throw std::invalid_argument("codepoint sequence must not be empty");
+        for (const auto cp : sequence) {
+            if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+                throw std::invalid_argument("invalid Unicode scalar in codepoint sequence " + std::to_string(cp));
+        }
+    }
+    size_t count = 0;
+    for (size_t pos = 0; pos < input.size();) {
+        size_t longest = 0;
+        for (const auto sequence : sequences) {
+            if (sequence.size() > longest && sequence.size() <= input.size() - pos &&
+                input.compare(pos, sequence.size(), sequence) == 0) {
+                longest = sequence.size();
+            }
+        }
+        count += longest > 0;
+        pos += longest > 0 ? longest : 1;
+    }
+    return count;
 }
 
 std::string utf32_to_utf8(std::u32string_view input) {

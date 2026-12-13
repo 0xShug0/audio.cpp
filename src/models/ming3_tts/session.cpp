@@ -16,10 +16,9 @@
 #include "engine/framework/runtime/streaming_tts_session.h"
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/framework/text/chunking.h"
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -33,28 +32,17 @@ namespace {
 // Latin word. A 300-codepoint chunk of such text holds several of those fragments, its prompt leaves too few of the 512
 // positions for its speech, and the end of the chunk is dropped without an error.
 int64_t default_text_chunk_size(std::string_view text) {
-    text::utf8_codepoint_count(text, "Ming TTS text");
-    size_t cjk = 0;
-    size_t other = 0;
-    for (size_t pos = 0; pos < text.size();) {
-        const auto ch = static_cast<unsigned char>(text[pos]);
-        if (ch < 0x80U) {
-            other += std::isalnum(ch) != 0;
-            ++pos;
-        } else if ((ch & 0xE0U) == 0xC0U) {
-            ++other;
-            pos += 2;
-        } else if ((ch & 0xF0U) == 0xE0U) {
-            const uint32_t cp = ((ch & 0x0FU) << 12) | ((static_cast<unsigned char>(text[pos + 1]) & 0x3FU) << 6) |
-                (static_cast<unsigned char>(text[pos + 2]) & 0x3FU);
-            cjk += (cp >= 0x3040U && cp <= 0x30FFU) || (cp >= 0x3400U && cp <= 0x4DBFU) ||
-                (cp >= 0x4E00U && cp <= 0x9FFFU) || (cp >= 0xAC00U && cp <= 0xD7A3U);
-            pos += 3;
-        } else {
-            pos += 4;
-        }
+    // These ranges preserve Ming's chunk-budget heuristic, not Unicode script properties.
+    static const std::vector<std::vector<text::CodepointRange>> groups{
+        {{0x3040, 0x30FF}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xAC00, 0xD7A3}},
+        {{'0', '9'}, {'A', 'Z'}, {'a', 'z'}, {0x80, 0x7FF}},
+    };
+    try {
+        const auto counts = text::count_codepoints(text, groups);
+        return counts[0] > counts[1] ? 50 : 300;
+    } catch (const std::invalid_argument & error) {
+        throw runtime::InvalidRequestError(std::string("Ming TTS text is not valid UTF-8: ") + error.what());
     }
-    return cjk > other ? 50 : 300;
 }
 
 struct MingReference {

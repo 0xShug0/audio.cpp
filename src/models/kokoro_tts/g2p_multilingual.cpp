@@ -105,7 +105,8 @@ std::string espeak_raw(const std::string & text, const std::string & language, c
     replace(source, u8"«", u8"“");
     replace(source, u8"»", u8"”");
     // Preserve punctuation ourselves: TextToPhonemes consumes clause punctuation.
-    const U punctuation = U";:,.!?¡¿—…\"«»“”()";
+    static const std::set<std::string> punctuation{
+        ";", ":", ",", ".", "!", "?", "¡", "¿", "—", "…", "\"", "«", "»", "“", "”", "(", ")"};
     std::string out, chunk;
     auto flush = [&] {
         if (chunk.empty()) return;
@@ -114,13 +115,13 @@ std::string espeak_raw(const std::string & text, const std::string & language, c
         out += ps;
         chunk.clear();
     };
-    for (char32_t c : engine::text::utf8_to_utf32(source)) {
-        if (punctuation.find(c) != U::npos) {
+    for (const auto & character : engine::text::split_codepoints(source)) {
+        if (punctuation.count(character)) {
             const bool spaced = !chunk.empty() && chunk.back() == ' ';
             flush(); if (spaced && !out.empty() && out.back() != ' ') out += ' ';
-            out += engine::text::utf32_to_utf8(U(1, c));
+            out += character;
         }
-        else chunk += engine::text::utf32_to_utf8(U(1, c));
+        else chunk += character;
     }
     flush();
     return std::regex_replace(out, std::regex("\\([a-z-]+\\)"), "");
@@ -213,29 +214,29 @@ std::vector<std::string> split(const std::string & s, char delim) {
     while (std::getline(in, item, delim)) out.push_back(item);
     return out;
 }
-std::string cjk_number(uint64_t n, bool ja) {
+U cjk_number(uint64_t n, bool ja) {
     const U digits = ja ? U"零一二三四五六七八九" : U"零一二三四五六七八九";
-    if (n < 10) return engine::text::utf32_to_utf8(U(1, digits[n]));
+    if (n < 10) return U(1, digits[n]);
     const std::vector<std::pair<uint64_t, U>> units = {
         {100000000, ja ? U"億" : U"亿"}, {10000, U"万"}, {1000, U"千"}, {100, U"百"}, {10, U"十"}};
     for (const auto & [unit, name] : units) if (n >= unit) {
         auto head = n / unit; auto rest = n % unit;
-        auto out = ((head == 1 && (ja ? unit < 10000 : unit == 10)) ? "" : cjk_number(head, ja)) + engine::text::utf32_to_utf8(name);
+        auto out = ((head == 1 && (ja ? unit < 10000 : unit == 10)) ? U{} : cjk_number(head, ja)) + name;
         if (rest) {
-            if (!ja && unit >= 100 && rest < unit / 10) out += u8"零";
+            if (!ja && unit >= 100 && rest < unit / 10) out += U'零';
             out += cjk_number(rest, ja);
         }
         return out;
     }
-    return "";
+    return {};
 }
 std::string normalize_numbers(const std::string & text, bool ja) {
-    std::string out;
+    U out;
     const auto s = engine::text::utf8_to_utf32(text);
     for (size_t i = 0; i < s.size();) {
         char32_t c = s[i];
         if (c >= 0xff01 && c <= 0xff5e) c -= 0xfee0;
-        if (c < U'0' || c > U'9') { out += engine::text::utf32_to_utf8(U(1, c)); ++i; continue; }
+        if (c < U'0' || c > U'9') { out.push_back(c); ++i; continue; }
         std::string number;
         while (i < s.size()) {
             c = s[i]; if (c >= 0xff10 && c <= 0xff19) c -= 0xfee0;
@@ -245,7 +246,7 @@ std::string normalize_numbers(const std::string & text, bool ja) {
         if (number.size() > 12) throw std::runtime_error("Kokoro CJK number exceeds 12 digits; spell it out");
         out += cjk_number(std::stoull(number), ja);
     }
-    return out;
+    return engine::text::utf32_to_utf8(out);
 }
 }
 

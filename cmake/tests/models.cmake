@@ -651,6 +651,9 @@ endif()
 
 # irodori_tts
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(irodori_codepoint_frontend_probe tests/irodori_tts/codepoint_frontend.cpp)
+    target_link_libraries(irodori_codepoint_frontend_probe PRIVATE utf8proc_vendor)
+    audiocpp_use_utf8_codepage(irodori_codepoint_frontend_probe)
     add_engine_test_target(modernbert_lifecycle_test tests/irodori_tts/modernbert_lifecycle.cpp)
     target_sources(modernbert_lifecycle_test PRIVATE app/cli/args.cpp)
     target_include_directories(modernbert_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -691,6 +694,13 @@ endif()
 
 # kokoro_tts
 if (kokoro_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(kokoro_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
+    target_compile_definitions(kokoro_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_KOKORO=1
+        ENGINE_KOKORO_CASES="${CMAKE_CURRENT_SOURCE_DIR}/tests/kokoro_tts/multilingual_cases.json")
+    audiocpp_use_utf8_codepage(kokoro_codepoint_frontend_probe)
+    if (AUDIOCPP_STATIC_ESPEAK)
+        audiocpp_stage_espeak(kokoro_codepoint_frontend_probe)
+    endif()
     add_engine_test(kokoro_cpu_kernel_test tests/kokoro_tts/kokoro_cpu_kernel_test.cpp)
     add_engine_test_target(kokoro_g2p_probe tests/kokoro_tts/kokoro_g2p_probe.cpp)
     if (AUDIOCPP_STATIC_ESPEAK)
@@ -924,6 +934,9 @@ endif()
 
 # ming3_tts
 if ("ming3_tts" IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(ming3_tts_codepoint_session_probe tests/text/codepoint_sessions.cpp)
+    target_compile_definitions(ming3_tts_codepoint_session_probe PRIVATE TEXT_CODEPOINT_SESSION_MING=1)
+    audiocpp_use_utf8_codepage(ming3_tts_codepoint_session_probe)
     add_executable(ming3_tts_component_parity EXCLUDE_FROM_ALL tests/ming3_tts/component_parity.cpp)
     target_link_libraries(ming3_tts_component_parity PRIVATE engine_runtime ggml)
 endif()
@@ -1135,6 +1148,9 @@ endif()
 
 # omnivoice
 if (omnivoice IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(omnivoice_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
+    target_compile_definitions(omnivoice_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_OMNIVOICE=1)
+    audiocpp_use_utf8_codepage(omnivoice_codepoint_frontend_probe)
     set(AUDIOCPP_OMNIVOICE_TEST_MODEL "" CACHE PATH "Local OmniVoice model directory for integration tests")
     add_engine_test_target(omnivoice_batch_parity_test tests/omnivoice/batch_parity_test.cpp)
     if (AUDIOCPP_OMNIVOICE_TEST_MODEL)
@@ -1692,4 +1708,25 @@ endif()
 # Shared codepoint migration checks, using both models' installed resources.
 if (audio8_tts IN_LIST AUDIOCPP_LINKED_MODELS AND chatterbox IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(text_codepoint_models_test tests/text/codepoint_models.cpp)
+endif()
+
+# miotts
+if ("miotts" IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(miotts_codepoint_session_probe tests/text/codepoint_sessions.cpp)
+    target_compile_definitions(miotts_codepoint_session_probe PRIVATE TEXT_CODEPOINT_SESSION_MIO=1)
+    audiocpp_use_utf8_codepage(miotts_codepoint_session_probe)
+endif()
+
+if (pocket_tts IN_LIST AUDIOCPP_LINKED_MODELS AND pocket_tts_small IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(pocket_codepoint_frontend_probe tests/text/codepoint_sessions.cpp)
+    target_compile_definitions(pocket_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_SESSION_POCKET=1
+        ENGINE_TEST_ASSET_ROOT="${ENGINE_UNITTEST_ASSET_ROOT}")
+    target_include_directories(pocket_codepoint_frontend_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/llama_tokenizer)
+    audiocpp_use_utf8_codepage(pocket_codepoint_frontend_probe)
+endif()
+
+if (fireredtts3 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(fireredtts3_codepoint_session_probe tests/text/codepoint_sessions.cpp)
+    target_compile_definitions(fireredtts3_codepoint_session_probe PRIVATE TEXT_CODEPOINT_SESSION_FIRERED=1)
+    audiocpp_use_utf8_codepage(fireredtts3_codepoint_session_probe)
 endif()

@@ -1,5 +1,6 @@
 #include "engine/models/omnivoice/prompt_builder.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <cctype>
@@ -45,67 +46,7 @@ const std::unordered_set<std::string> & abbreviations() {
     return items;
 }
 
-bool contains_chinese(std::string_view text) {
-    for (size_t i = 0; i < text.size();) {
-        const unsigned char ch = static_cast<unsigned char>(text[i]);
-        uint32_t codepoint = 0;
-        size_t len = 1;
-        if ((ch & 0x80U) == 0) {
-            codepoint = ch;
-        } else if ((ch & 0xE0U) == 0xC0U && i + 1 < text.size()) {
-            len = 2;
-            codepoint = ((static_cast<uint32_t>(ch) & 0x1FU) << 6) |
-                (static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1])) & 0x3FU);
-        } else if ((ch & 0xF0U) == 0xE0U && i + 2 < text.size()) {
-            len = 3;
-            codepoint = ((static_cast<uint32_t>(ch) & 0x0FU) << 12) |
-                ((static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1])) & 0x3FU) << 6) |
-                (static_cast<uint32_t>(static_cast<unsigned char>(text[i + 2])) & 0x3FU);
-        } else if ((ch & 0xF8U) == 0xF0U && i + 3 < text.size()) {
-            len = 4;
-            codepoint = ((static_cast<uint32_t>(ch) & 0x07U) << 18) |
-                ((static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1])) & 0x3FU) << 12) |
-                ((static_cast<uint32_t>(static_cast<unsigned char>(text[i + 2])) & 0x3FU) << 6) |
-                (static_cast<uint32_t>(static_cast<unsigned char>(text[i + 3])) & 0x3FU);
-        } else {
-            throw std::runtime_error("OmniVoice prompt builder encountered invalid UTF-8");
-        }
-        if (codepoint >= 0x4E00U && codepoint <= 0x9FFFU) {
-            return true;
-        }
-        i += len;
-    }
-    return false;
-}
-
-bool decode_codepoint(std::string_view text, size_t offset, uint32_t & codepoint, size_t & len) {
-    if (offset >= text.size()) {
-        return false;
-    }
-    const unsigned char ch = static_cast<unsigned char>(text[offset]);
-    len = 1;
-    if ((ch & 0x80U) == 0) {
-        codepoint = ch;
-    } else if ((ch & 0xE0U) == 0xC0U && offset + 1 < text.size()) {
-        len = 2;
-        codepoint = ((static_cast<uint32_t>(ch) & 0x1FU) << 6) |
-            (static_cast<uint32_t>(static_cast<unsigned char>(text[offset + 1])) & 0x3FU);
-    } else if ((ch & 0xF0U) == 0xE0U && offset + 2 < text.size()) {
-        len = 3;
-        codepoint = ((static_cast<uint32_t>(ch) & 0x0FU) << 12) |
-            ((static_cast<uint32_t>(static_cast<unsigned char>(text[offset + 1])) & 0x3FU) << 6) |
-            (static_cast<uint32_t>(static_cast<unsigned char>(text[offset + 2])) & 0x3FU);
-    } else if ((ch & 0xF8U) == 0xF0U && offset + 3 < text.size()) {
-        len = 4;
-        codepoint = ((static_cast<uint32_t>(ch) & 0x07U) << 18) |
-            ((static_cast<uint32_t>(static_cast<unsigned char>(text[offset + 1])) & 0x3FU) << 12) |
-            ((static_cast<uint32_t>(static_cast<unsigned char>(text[offset + 2])) & 0x3FU) << 6) |
-            (static_cast<uint32_t>(static_cast<unsigned char>(text[offset + 3])) & 0x3FU);
-    } else {
-        throw std::runtime_error("OmniVoice prompt builder encountered invalid UTF-8");
-    }
-    return true;
-}
+const text::CodepointMatchOptions kChineseCharacters{{{0x4E00, 0x9FFF}}};
 
 bool ends_with(std::string_view text, std::string_view suffix) {
     return text.size() >= suffix.size() &&
@@ -136,7 +77,7 @@ std::string add_punctuation(const std::string & text) {
     if (punctuation.count(std::string(1, trimmed.back())) != 0 || punctuation.count(tail) != 0) {
         return trimmed;
     }
-    return trimmed + (contains_chinese(trimmed) ? "。" : ".");
+    return trimmed + (text::process_codepoints(trimmed, kChineseCharacters) ? "。" : ".");
 }
 
 bool is_split_punctuation(std::string_view token) {
@@ -185,31 +126,24 @@ std::string combine_text(const std::string & text, const std::optional<std::stri
         full_text.replace(pos, 3, ")");
     }
     full_text = std::regex_replace(full_text, std::regex(R"([ \t]+)"), " ");
-    std::vector<std::pair<uint32_t, std::string>> codepoints;
-    for (size_t i = 0; i < full_text.size();) {
-        uint32_t codepoint = 0;
-        size_t len = 0;
-        decode_codepoint(full_text, i, codepoint, len);
-        codepoints.emplace_back(codepoint, full_text.substr(i, len));
-        i += len;
-    }
-
-    std::string compact;
-    compact.reserve(full_text.size());
+    auto codepoints = text::utf8_to_utf32(full_text);
+    size_t written = 0;
+    char32_t previous = 0;
     for (size_t i = 0; i < codepoints.size(); ++i) {
-        const auto & [codepoint, bytes] = codepoints[i];
-        if (codepoint == 32U) {
-            const bool chinese_left = i > 0 && codepoints[i - 1].first >= 0x4E00U && codepoints[i - 1].first <= 0x9FFFU;
-            const bool chinese_right =
-                i + 1 < codepoints.size() && codepoints[i + 1].first >= 0x4E00U && codepoints[i + 1].first <= 0x9FFFU;
-            if (!chinese_left && !chinese_right && (compact.empty() || compact.back() != ' ')) {
-                compact.push_back(' ');
+        const char32_t current = codepoints[i];
+        const bool chinese_left = previous >= 0x4E00 && previous <= 0x9FFF;
+        previous = current;
+        if (current == U' ') {
+            const bool chinese_right = i + 1 < codepoints.size() &&
+                codepoints[i + 1] >= 0x4E00 && codepoints[i + 1] <= 0x9FFF;
+            if (chinese_left || chinese_right || (written > 0 && codepoints[written - 1] == U' ')) {
+                continue;
             }
-            continue;
         }
-        compact += bytes;
+        codepoints[written++] = current;
     }
-    return compact;
+    codepoints.resize(written);
+    return text::utf32_to_utf8(codepoints);
 }
 
 struct LanguageMap {
@@ -451,7 +385,7 @@ std::string resolve_instruct(const std::string & instruct, bool use_zh) {
     }
 
     const bool output_zh = std::any_of(unified.begin(), unified.end(), [](const std::string & item) {
-        return contains_chinese(item);
+        return text::process_codepoints(item, kChineseCharacters);
     });
     const std::string separator_text = output_zh ? "，" : ", ";
     std::string out;
@@ -618,32 +552,8 @@ private:
 
     double calculate_total_weight(const std::string & text, bool double_macron_vowels = false) const {
         double total = 0.0;
-        for (size_t i = 0; i < text.size();) {
-            const unsigned char ch = static_cast<unsigned char>(text[i]);
-            uint32_t codepoint = 0;
-            size_t len = 1;
-            if ((ch & 0x80U) == 0) {
-                codepoint = ch;
-            } else if ((ch & 0xE0U) == 0xC0U && i + 1 < text.size()) {
-                len = 2;
-                codepoint = ((static_cast<uint32_t>(ch) & 0x1FU) << 6) |
-                    (static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1])) & 0x3FU);
-            } else if ((ch & 0xF0U) == 0xE0U && i + 2 < text.size()) {
-                len = 3;
-                codepoint = ((static_cast<uint32_t>(ch) & 0x0FU) << 12) |
-                    ((static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1])) & 0x3FU) << 6) |
-                    (static_cast<uint32_t>(static_cast<unsigned char>(text[i + 2])) & 0x3FU);
-            } else if ((ch & 0xF8U) == 0xF0U && i + 3 < text.size()) {
-                len = 4;
-                codepoint = ((static_cast<uint32_t>(ch) & 0x07U) << 18) |
-                    ((static_cast<uint32_t>(static_cast<unsigned char>(text[i + 1])) & 0x3FU) << 12) |
-                    ((static_cast<uint32_t>(static_cast<unsigned char>(text[i + 2])) & 0x3FU) << 6) |
-                    (static_cast<uint32_t>(static_cast<unsigned char>(text[i + 3])) & 0x3FU);
-            } else {
-                throw std::runtime_error("OmniVoice duration estimator encountered invalid UTF-8");
-            }
+        for (const auto codepoint : text::utf8_to_utf32(text)) {
             total += char_weight(codepoint, double_macron_vowels);
-            i += len;
         }
         return total;
     }
@@ -692,15 +602,7 @@ std::vector<std::string> chunk_text_punctuation_impl(
         throw std::runtime_error("OmniVoice chunk_text_punctuation requires positive chunk_len");
     }
 
-    std::vector<std::string> tokens;
-    tokens.reserve(text.size());
-    for (size_t i = 0; i < text.size();) {
-        uint32_t codepoint = 0;
-        size_t len = 0;
-        decode_codepoint(text, i, codepoint, len);
-        tokens.emplace_back(text.substr(i, len));
-        i += len;
-    }
+    const auto tokens = text::split_codepoints(text);
 
     std::vector<std::vector<std::string>> sentences;
     std::vector<std::string> current_sentence;
@@ -817,7 +719,7 @@ OmniVoicePrompt OmniVoicePromptBuilder::build(const OmniVoiceRequest & request) 
     }
 
     if (!trim_copy(request.instruct).empty()) {
-        prompt.instruct = resolve_instruct(request.instruct, contains_chinese(prompt.text));
+        prompt.instruct = resolve_instruct(request.instruct, text::process_codepoints(prompt.text, kChineseCharacters));
     }
 
     prompt.target_audio_tokens = engine::models::omnivoice::estimate_target_tokens(

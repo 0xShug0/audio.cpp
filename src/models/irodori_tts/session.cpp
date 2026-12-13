@@ -7,6 +7,7 @@
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/models/irodori_tts/codec.h"
 #include "engine/models/irodori_tts/schedule.h"
 #include "engine/models/irodori_tts/condition_encoder.h"
@@ -242,41 +243,12 @@ generation_options_from_request(const runtime::TaskRequest &request,
   return options;
 }
 
-std::vector<utf8proc_int32_t> decode_utf8(const std::string &text) {
-  std::vector<utf8proc_int32_t> out;
-  out.reserve(text.size());
-  const auto *data = reinterpret_cast<const utf8proc_uint8_t *>(text.data());
-  utf8proc_ssize_t offset = 0;
-  const auto size = static_cast<utf8proc_ssize_t>(text.size());
-  while (offset < size) {
-    utf8proc_int32_t codepoint = 0;
-    const auto width = utf8proc_iterate(data + offset, size - offset, &codepoint);
-    if (width <= 0) {
-      throw runtime::InvalidRequestError("Irodori-TTS text is not valid UTF-8");
-    }
-    out.push_back(codepoint);
-    offset += width;
-  }
-  return out;
-}
-
-std::string encode_utf8(const std::vector<utf8proc_int32_t> &codepoints) {
-  std::string out;
-  out.reserve(codepoints.size() * 3);
-  utf8proc_uint8_t buffer[4];
-  for (const auto codepoint : codepoints) {
-    const auto width = utf8proc_encode_char(codepoint, buffer);
-    out.append(reinterpret_cast<const char *>(buffer), static_cast<size_t>(width));
-  }
-  return out;
-}
-
 // REGEX_REPLACE_MAP of Python's text_normalization.py, applied per character:
 // symbols that are dropped (the class also holds U+E63E, a private-use
 // character between the double angle brackets and the circled digits),
 // dash-like characters that are dropped, and wave dashes that become the
 // long-vowel mark.
-std::optional<utf8proc_int32_t> python_regex_replacement(utf8proc_int32_t c) {
+std::optional<char32_t> python_regex_replacement(char32_t c) {
   switch (c) {
     case U';': case U'\u25BC': case U'\u2640': case U'\u2642':
     case U'\u300A': case U'\u300B': case U'\u226A': case U'\u226B':
@@ -297,7 +269,7 @@ std::optional<utf8proc_int32_t> python_regex_replacement(utf8proc_int32_t c) {
   }
 }
 
-utf8proc_int32_t closing_bracket(utf8proc_int32_t c) {
+char32_t closing_bracket(char32_t c) {
   switch (c) {
     case U'\u300C': return U'\u300D';  // corner brackets
     case U'\u300E': return U'\u300F';  // white corner brackets
@@ -309,7 +281,7 @@ utf8proc_int32_t closing_bracket(utf8proc_int32_t c) {
 }
 
 // Python's strip_outer_brackets: remove brackets that enclose the whole text.
-void strip_outer_brackets(std::vector<utf8proc_int32_t> &text) {
+void strip_outer_brackets(std::u32string &text) {
   while (text.size() >= 2) {
     const auto start = text.front();
     const auto end = text.back();
@@ -332,7 +304,7 @@ void strip_outer_brackets(std::vector<utf8proc_int32_t> &text) {
     if (!encloses_all || depth != 0) {
       break;
     }
-    text = std::vector<utf8proc_int32_t>(text.begin() + 1, text.end() - 1);
+    text = text.substr(1, text.size() - 2);
   }
 }
 
@@ -354,7 +326,7 @@ std::string nfkc(const std::string &text) {
 }
 
 // Python str.isspace(), for the strip() the Python runtime applies afterwards.
-bool python_space(utf8proc_int32_t c) {
+bool python_space(char32_t c) {
   return (c >= 0x09 && c <= 0x0D) || (c >= 0x1C && c <= 0x20) || c == 0x85 ||
          c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
          c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F ||
@@ -383,14 +355,21 @@ std::string normalize_text(std::string text) {
   replace_all("\xE2\x97\xAF", "\xE2\x97\x8B");
   replace_all("\xE3\x80\x87", "\xE2\x97\x8B");
 
-  std::vector<utf8proc_int32_t> codepoints;
-  for (const auto c : decode_utf8(text)) {
+  std::u32string codepoints;
+  try {
+    codepoints = engine::text::utf8_to_utf32(text);
+  } catch (const std::invalid_argument & error) {
+    throw runtime::InvalidRequestError(std::string("Irodori-TTS text is not valid UTF-8: ") + error.what());
+  }
+  size_t retained = 0;
+  for (const auto c : codepoints) {
     if (const auto replacement = python_regex_replacement(c)) {
-      codepoints.push_back(*replacement);
+      codepoints[retained++] = *replacement;
     }
   }
+  codepoints.resize(retained);
   // Runs of three or more U+2026 become two (Python's REGEX_REPLACE_MAP).
-  std::vector<utf8proc_int32_t> collapsed;
+  std::u32string collapsed;
   collapsed.reserve(codepoints.size());
   for (size_t i = 0; i < codepoints.size();) {
     size_t run = 0;
@@ -408,12 +387,12 @@ std::string normalize_text(std::string text) {
     }
   }
   strip_outer_brackets(collapsed);
-  text = nfkc(encode_utf8(collapsed));
+  text = nfkc(engine::text::utf32_to_utf8(collapsed));
 
   replace_all("...", "\xE2\x80\xA6");
   replace_all("..", "\xE2\x80\xA6");
 
-  auto trimmed = decode_utf8(text);
+  const auto trimmed = engine::text::utf8_to_utf32(text);
   size_t begin = 0;
   size_t end = trimmed.size();
   while (begin < end && python_space(trimmed[begin])) {
@@ -422,9 +401,7 @@ std::string normalize_text(std::string text) {
   while (end > begin && python_space(trimmed[end - 1])) {
     --end;
   }
-  return encode_utf8(std::vector<utf8proc_int32_t>(
-      trimmed.begin() + static_cast<std::ptrdiff_t>(begin),
-      trimmed.begin() + static_cast<std::ptrdiff_t>(end)));
+  return engine::text::utf32_to_utf8(std::u32string_view(trimmed).substr(begin, end - begin));
 }
 
 uint64_t mix_reference_audio_key(uint64_t key, uint64_t value) {
