@@ -8,6 +8,13 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(GGML_CPU_OPTIMIZED_V1_SUPPORTED) && defined(GGML_CPU_OPTIMIZED_V1_AMX) && defined(__linux__)
+#include <cpuid.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#define OPTIMIZED_V1_AMX
+#endif
+
 #if defined(__APPLE__) && defined(__aarch64__)
 #define OPTIMIZED_V1_APPLE_ARM64 1
 #endif
@@ -74,6 +81,24 @@ bool has_avx512() {
 #ifdef OPTIMIZED_V1_X86
     __builtin_cpu_init();
     return __builtin_cpu_supports("avx512f");
+#else
+    return false;
+#endif
+}
+
+// AMX-INT8 tiles: CPUID leaf 7 AMX-TILE and AMX-INT8, the AVX-512 features of the VNNI Q8_0 kernel (its quantized
+// activations, scales and epilogue are reused), and the kernel's permission for the tile data state (Linux).
+bool has_amx() {
+#ifdef OPTIMIZED_V1_AMX
+    static const bool usable = [] {
+        __builtin_cpu_init();
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (!__get_cpuid_count(7, 0, &a, &b, &c, &d) || !((d >> 24) & 1) || !((d >> 25) & 1)) return false;
+        if (!__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw") ||
+            !__builtin_cpu_supports("avx512vnni") || !__builtin_cpu_supports("f16c")) return false;
+        return syscall(SYS_arch_prctl, 0x1023 /* ARCH_REQ_XCOMP_PERM */, 18 /* XFEATURE_XTILEDATA */) == 0;
+    }();
+    return usable;
 #else
     return false;
 #endif
@@ -441,6 +466,135 @@ static void gemm_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
         }
     }
 }
+
+#ifdef OPTIMIZED_V1_AMX
+// The tile palette of GGML's AMX matrix products (amx/mmq.cpp): tmm0-1 8 x 64 bytes, tmm2-3 16 x 32 bytes, tmm4-7
+// 16 x 64 bytes. Using the same layout lets this kernel and GGML's AMX code share a thread's configuration.
+struct alignas(64) amx_tile_config {
+    uint8_t palette_id = 1, start_row = 0, reserved[14] = {};
+    uint16_t colsb[16] = {64, 64, 32, 32, 64, 64, 64, 64};
+    uint8_t rows[16] = {8, 8, 16, 16, 16, 16, 16, 16};
+};
+
+// Scale one stored integer tile into the F32 accumulators exactly as gemm_q8 does: (weight scale * activation scale) *
+// sum + accumulator. The tile holds columns half * 16.. and output channels channels * 16...
+__attribute__((target("avx512f,fma,f16c")))
+static inline void amx_scale_tile(float * acc, const int32_t * tile, const float * weight_scales, const block_q8_0 * input,
+                                  int64_t nb, int half, int channels, int columns) {
+    const auto weight_scale = _mm512_loadu_ps(weight_scales);
+    for (int c = half * 16; c < std::min(half * 16 + 16, columns); ++c) {
+        const auto factor = _mm512_mul_ps(weight_scale, _mm512_set1_ps(_cvtsh_ss(input[c * nb].d)));
+        float * out = acc + c * 32 + channels * 16;
+        _mm512_store_ps(out, _mm512_fmadd_ps(factor,
+            _mm512_cvtepi32_ps(_mm512_load_si512(tile + (c - half * 16) * 16)), _mm512_load_ps(out)));
+    }
+}
+
+// AMX-INT8 tier of gemm_q8. It uses the same quantized activations, the same exact integer sum per 32-value block
+// and the same float scaling and accumulation order, so its output equals gemm_q8 bit for bit.
+// All workers first quantize the activations and pack this execution's weights: 16 rows of one Q8_0 block form one
+// 8 x 64-byte tile in the VNNI layout, and their scales are stored as F32. Each job then covers 32 output channels and
+// a range of columns: per block, four TDPBSSD products of 16 x 16 tiles, whose integer sums are scaled into F32
+// accumulators. Packed weights are scratch of this execution only.
+__attribute__((target("avx512f,avx512bw,avx512vnni,fma,f16c,amx-tile,amx-int8")))
+static void gemm_q8_amx(ggml_tensor * dst, kernel & state, int ith, int nth) {
+    const auto * a = dst->src[0]; const auto * b = dst->src[1];
+    const int64_t m = a->ne[1], n = b->ne[1], k = a->ne[0], nb = k / QK8_0;
+    const int64_t m_tiles = (m + 31) / 32 * 2, weight_batches = a->ne[2] * a->ne[3];
+    auto * inputs = reinterpret_cast<block_q8_0 *>(state.quantized_inputs->data());
+    const auto quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
+    for (int64_t row = ith; row < ggml_nrows(b); row += nth) {
+        const int64_t i1 = row % n, i2 = row / n % b->ne[2], i3 = row / n / b->ne[2];
+        const auto * input = reinterpret_cast<const float *>(static_cast<const char *>(b->data) +
+            i1 * b->nb[1] + i2 * b->nb[2] + i3 * b->nb[3]);
+        quantize(input, inputs + row * nb, k);
+    }
+    uint8_t * packed = state.quantized_weights->data();
+    float * weight_scales = state.quantized_scales->data();
+    for (int64_t job = ith; job < weight_batches * m_tiles; job += nth) {
+        const int64_t tile = job % m_tiles, i2 = job / m_tiles % a->ne[2], i3 = job / m_tiles / a->ne[2];
+        const auto * base = static_cast<const char *>(a->data) + i2 * a->nb[2] + i3 * a->nb[3];
+        uint8_t * out = packed + job * nb * 512;
+        float * scales = weight_scales + job * nb * 16;
+        for (int r = 0; r < 16; ++r) {
+            const auto * w = reinterpret_cast<const block_q8_0 *>(base + std::min<int64_t>(tile * 16 + r, m - 1) * a->nb[1]);
+            for (int64_t block = 0; block < nb; ++block) {
+                scales[block * 16 + r] = _cvtsh_ss(w[block].d);
+                for (int group = 0; group < 8; ++group)
+                    std::memcpy(out + block * 512 + group * 64 + r * 4, w[block].qs + group * 4, 4);
+            }
+        }
+    }
+    ggml_barrier(state.pool);
+
+    const amx_tile_config config;
+    _tile_loadconfig(&config);
+    alignas(64) int32_t sums[2][4][16 * 16];  // two blocks in flight: tiles of block i are stored while block i - 1 is scaled
+    alignas(64) float acc[32 * 32];  // [column][output channel]
+    const int64_t pairs = m_tiles / 2, groups = (n + 31) / 32, batches = dst->ne[2] * dst->ne[3];
+    // Split columns only as far as needed to give every worker several jobs; weights stay packed for all of them.
+    const int64_t chunks = std::min<int64_t>(groups, std::max<int64_t>(1, (4 * nth + pairs * batches - 1) / (pairs * batches)));
+    const int64_t chunk_groups = (groups + chunks - 1) / chunks, jobs = pairs * chunks * batches;
+    const size_t stride = static_cast<size_t>(nb) * sizeof(block_q8_0);
+    for (int64_t job = jobs * ith / nth; job < jobs * (ith + 1) / nth; ++job) {
+        const int64_t pair = job % pairs, chunk = job / pairs % chunks, batch = job / pairs / chunks;
+        const int64_t i2 = batch % dst->ne[2], i3 = batch / dst->ne[2];
+        const int64_t wb = i2 / (dst->ne[2] / a->ne[2]) + i3 / (dst->ne[3] / a->ne[3]) * a->ne[2];
+        const uint8_t * w0 = packed + (wb * m_tiles + pair * 2) * nb * 512;
+        const uint8_t * w1 = w0 + nb * 512;
+        const float * s[2] = {weight_scales + (wb * m_tiles + pair * 2) * nb * 16, weight_scales + (wb * m_tiles + pair * 2 + 1) * nb * 16};
+        const int64_t first = pair * 32, active = std::min<int64_t>(32, m - first);
+        const __mmask16 masks[2] = {
+            static_cast<__mmask16>(active >= 16 ? 0xffff : (1U << active) - 1),
+            static_cast<__mmask16>(active <= 16 ? 0 : active >= 32 ? 0xffff : (1U << (active - 16)) - 1)};
+        const int64_t end = std::min<int64_t>(n, (chunk + 1) * chunk_groups * 32);
+        for (int64_t column = chunk * chunk_groups * 32; column < end; column += 32) {
+            const int columns = static_cast<int>(std::min<int64_t>(32, n - column));
+            const auto * input = inputs + ((i3 * b->ne[2] + i2) * n + column) * nb;
+            for (int i = 0; i < 32 * 32; i += 16) _mm512_store_ps(acc + i, _mm512_setzero_ps());
+            const auto scale = [&](const int32_t * tile, int half, int channels, int64_t block) {
+                amx_scale_tile(acc, tile, s[channels] + block * 16, input + block, nb, half, channels, columns);
+            };
+            int current = 0;
+            for (int64_t block = 0; block < nb; ++block, current ^= 1) {
+                // Rows past the last column read the plan's padding or the next batch; they are never stored.
+                const int previous = current ^ 1;
+                _tile_loadd(0, w0 + block * 512, 64);
+                _tile_zero(4);
+                _tile_loadd(2, input[block].qs, stride);
+                if (block) scale(sums[previous][0], 0, 0, block - 1);
+                _tile_dpbssd(4, 2, 0);
+                _tile_stored(4, sums[current][0], 64);
+                _tile_zero(5);
+                _tile_loadd(3, input[16 * nb + block].qs, stride);
+                if (block) scale(sums[previous][1], 1, 0, block - 1);
+                _tile_dpbssd(5, 3, 0);
+                _tile_stored(5, sums[current][1], 64);
+                _tile_loadd(1, w1 + block * 512, 64);
+                _tile_zero(6);
+                if (block) scale(sums[previous][2], 0, 1, block - 1);
+                _tile_dpbssd(6, 2, 1);
+                _tile_stored(6, sums[current][2], 64);
+                _tile_zero(7);
+                if (block) scale(sums[previous][3], 1, 1, block - 1);
+                _tile_dpbssd(7, 3, 1);
+                _tile_stored(7, sums[current][3], 64);
+            }
+            const int last = current ^ 1;
+            scale(sums[last][0], 0, 0, nb - 1);
+            scale(sums[last][1], 1, 0, nb - 1);
+            scale(sums[last][2], 0, 1, nb - 1);
+            scale(sums[last][3], 1, 1, nb - 1);
+            for (int c = 0; c < columns; ++c) {
+                auto * output = reinterpret_cast<float *>(static_cast<char *>(dst->data) +
+                    (column + c) * dst->nb[1] + i2 * dst->nb[2] + i3 * dst->nb[3]) + first;
+                _mm512_mask_storeu_ps(output, masks[0], _mm512_load_ps(acc + c * 32));
+                if (masks[1]) _mm512_mask_storeu_ps(output + 16, masks[1], _mm512_load_ps(acc + c * 32 + 16));
+            }
+        }
+    }
+}
+#endif
 
 // Pair-packed weights make each BF16 dot-product lane one output channel.
 // Activations use GGML's conversion once per execution, shared across workers.
@@ -1070,6 +1224,9 @@ void compute(ggml_tensor * dst, int ith, int nth, void * data) {
             if (dst->src[0]->type == GGML_TYPE_F16) { gemm_f16(dst, state, ith, nth); break; }
             if (dst->src[0]->type == GGML_TYPE_Q8_0) {
                 if (dst->src[1]->ne[1] == 1) gemv_q8(dst, state, ith, nth);
+#ifdef OPTIMIZED_V1_AMX
+                else if (state.amx) gemm_q8_amx(dst, state, ith, nth);
+#endif
                 else gemm_q8(dst, state, ith, nth);
                 break;
             }

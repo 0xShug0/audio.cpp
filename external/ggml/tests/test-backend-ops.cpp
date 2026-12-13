@@ -10371,6 +10371,59 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_optimized_v1(bool
     return cases;
 }
 
+// The AMX-INT8 tier of optimized_v1 must give the AVX-512 VNNI kernel's Q8_0 products bit for bit: same quantized
+// activations, exact integer block sums, same scale arithmetic and accumulation order. Skipped without the tier.
+static bool test_optimized_amx_bitwise(ggml_backend_dev_t dev, int threads) {
+    ggml_backend_t vnni = ggml_backend_dev_init_with_impl(dev, "optimized_v1", "isa=avx512");
+    ggml_backend_t amx = vnni ? ggml_backend_dev_init_with_impl(dev, "optimized_v1", "isa=amx") : nullptr;
+    if (!vnni || !amx) {
+        if (vnni) ggml_backend_free(vnni);
+        printf("optimized_v1.amx.bitwise=SKIP (no AMX-INT8 tier on this build/device)\n");
+        return true;
+    }
+    auto set_threads = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(
+        ggml_backend_dev_backend_reg(dev), "ggml_backend_set_n_threads");
+    if (set_threads) { set_threads(vnni, threads); set_threads(amx, threads); }
+    struct shape { int64_t m, n, k, a2, b2; };
+    // Column and row tails, encoder-sized products, a 33-column product and broadcast batches.
+    const shape shapes[] = {{131, 37, 128, 1, 1}, {768, 750, 768, 1, 1}, {3072, 33, 768, 1, 1},
+                            {1024, 352, 1024, 1, 1}, {131, 35, 128, 2, 4}, {80, 64, 256, 1, 1}};
+    bool ok = true;
+    for (const auto & s : shapes) {
+        std::vector<float> av(s.k * s.m * s.a2), bv(s.k * s.n * s.b2);
+        for (size_t i = 0; i < av.size(); ++i) av[i] = 0.1f * std::sin(0.37f * float(i));
+        for (size_t i = 0; i < bv.size(); ++i) bv[i] = std::cos(0.11f * float(i)) * (1.0f + float(i % 7));
+        std::vector<uint8_t> aq(ggml_row_size(GGML_TYPE_Q8_0, s.k) * s.m * s.a2);
+        ggml_quantize_chunk(GGML_TYPE_Q8_0, av.data(), aq.data(), 0, s.m * s.a2, s.k, nullptr);
+        std::vector<float> results[2];
+        ggml_backend_t backends[2] = {vnni, amx};
+        for (int j = 0; j < 2 && ok; ++j) {
+            ggml_context_ptr ctx(ggml_init({16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true}));
+            auto * a = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_Q8_0, s.k, s.m, s.a2);
+            auto * b = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, s.k, s.n, s.b2);
+            auto * out = ggml_mul_mat(ctx.get(), a, b);
+            auto * graph = ggml_new_graph(ctx.get());
+            ggml_build_forward_expand(graph, out);
+            ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(ctx.get(), backends[j]));
+            ok = buffer != nullptr;
+            if (!ok) break;
+            ggml_backend_tensor_set(a, aq.data(), 0, aq.size());
+            ggml_backend_tensor_set(b, bv.data(), 0, bv.size() * sizeof(float));
+            ok = ggml_backend_graph_compute(backends[j], graph) == GGML_STATUS_SUCCESS;
+            results[j].resize(ggml_nelements(out));
+            ggml_backend_tensor_get(out, results[j].data(), 0, results[j].size() * sizeof(float));
+        }
+        const bool same = ok && std::memcmp(results[0].data(), results[1].data(), results[0].size() * sizeof(float)) == 0;
+        printf("optimized_v1.amx.bitwise.q8_0 m=%lld n=%lld k=%lld batches=%lldx%lld=%s\n", (long long) s.m, (long long) s.n,
+               (long long) s.k, (long long) s.a2, (long long) s.b2, same ? "OK" : "FAIL");
+        ok = same;
+        if (!ok) break;
+    }
+    ggml_backend_free(amx);
+    ggml_backend_free(vnni);
+    return ok;
+}
+
 static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = GGML_TYPE_F32, bool bias_activation = false,
                                   ggml_unary_op unary = GGML_UNARY_OP_COUNT) {
     // Real pointwise dimensions, independent scalar reference. Five executions
@@ -10919,6 +10972,10 @@ int main(int argc, char ** argv) {
             (!backend_params || strcmp(backend_params, "isa=avx2") != 0);
 #endif
         bool ok = test_backend(backend, mode, op_names_filter, params_filter, output_printer.get(), test_file_path, gfx1151_v1_suite, optimized_v1_suite, log_impl, bavx512_isa, vnni_isa, avx512_isa);
+#if !(defined(__APPLE__) && defined(__aarch64__))
+        if (optimized_v1_suite && mode == MODE_TEST && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU)
+            ok = test_optimized_amx_bitwise(dev, backend_threads) && ok;
+#endif
 
         if (ok) {
             n_ok++;

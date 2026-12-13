@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <unordered_map>
@@ -34,21 +35,38 @@ struct ggml_cpu_optimized_plan {
 struct ggml_cpu_optimized {
     std::array<std::atomic<uint64_t>, GGML_OP_COUNT> executions{};
     bool avx512 = false;
+    bool amx = false;
     std::unique_ptr<ggml_cpu_optimized_plan> cached;
     std::shared_ptr<ggml_threadpool> pool;
     int pool_threads = 0;
 };
 
 bool ggml_cpu_optimized_available() { return ggml_optimized_v1::available(); }
+// AMX-INT8 is used where the CPU and kernel allow it, unless isa=avx512 or isa=avx2 is given or GGML_OPTIMIZED_AMX=0
+// is set (a switch for comparisons, since applications may not pass backend parameters); isa=amx requires it.
+static bool amx_switched_off() {
+    const char * value = getenv("GGML_OPTIMIZED_AMX");
+    return value && (!value[0] || !strcmp(value, "0") || !strcmp(value, "off") || !strcmp(value, "false") ||
+                     !strcmp(value, "no") || !strcmp(value, "none"));
+}
+
 ggml_cpu_optimized * ggml_cpu_optimized_create(const char * params) {
     bool avx512 = ggml_optimized_v1::has_avx512();
+    bool amx = avx512 && !amx_switched_off() && ggml_optimized_v1::has_amx();
     if (params && params[0]) {
 #if defined(__APPLE__) && defined(__aarch64__)
         GGML_LOG_ERROR("CPU: optimized_v1 ISA override is unavailable on Apple ARM64\n");
         return nullptr;
 #else
-        if (strcmp(params, "isa=avx2") == 0) avx512 = false;
-        else if (strcmp(params, "isa=avx512") != 0 || !avx512) {
+        if (strcmp(params, "isa=amx") == 0) {
+            amx = avx512 && ggml_optimized_v1::has_amx();
+            if (!amx) {
+                GGML_LOG_ERROR("CPU: optimized_v1 isa=amx is unavailable on this build/device\n");
+                return nullptr;
+            }
+        } else if (strcmp(params, "isa=avx2") == 0) avx512 = amx = false;
+        else if (strcmp(params, "isa=avx512") == 0 && avx512) amx = false;
+        else {
             GGML_LOG_ERROR("CPU: optimized_v1 parameters '%s' are unsupported on this build/device\n", params);
             return nullptr;
         }
@@ -57,10 +75,11 @@ ggml_cpu_optimized * ggml_cpu_optimized_create(const char * params) {
     if (!ggml_optimized_v1::initialize_vector_math()) return nullptr;
     auto * impl = new ggml_cpu_optimized;
     impl->avx512 = avx512;
+    impl->amx = amx;
 #if defined(__APPLE__) && defined(__aarch64__)
     GGML_LOG_INFO("CPU: optimized_v1 isa=arm64\n");
 #else
-    GGML_LOG_INFO("CPU: optimized_v1 isa=%s\n", avx512 ? "avx512" : "avx2");
+    GGML_LOG_INFO("CPU: optimized_v1 isa=%s\n", amx ? "avx512+amx" : avx512 ? "avx512" : "avx2");
 #endif
     return impl;
 }
@@ -260,15 +279,24 @@ ggml_cpu_optimized_plan * ggml_cpu_optimized_plan_create(ggml_cpu_optimized * im
             std::memcpy(k->params, affine_norm ? affine_norm->op_params : node->op_params, sizeof(k->params));
             k->pool = pool;
             k->avx512 = impl->avx512;
+            k->amx = impl->amx;
             k->executions = &impl->executions[affine_norm ? GGML_OP_AFFINE : k->op];
             k->reductions.resize(static_cast<size_t>(threads) * 2 + 2);
             if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_Q8_0) {
                 k->quantized_inputs = &plan->quantized_inputs;
                 k->quantized_weights = &plan->quantized_weights;
                 k->quantized_scales = &plan->quantized_scales;
-                const size_t count = ggml_row_size(GGML_TYPE_Q8_0, node->src[1]->ne[0]) * ggml_nrows(node->src[1]);
+                const size_t row_bytes = ggml_row_size(GGML_TYPE_Q8_0, node->src[1]->ne[0]);
+                // The AMX kernel loads 32 columns per tile pair: 32 more rows keep the last partial pair in bounds.
+                const size_t count = row_bytes * (ggml_nrows(node->src[1]) + (impl->amx ? 32 : 0));
                 plan->quantized_inputs.resize(std::max(plan->quantized_inputs.size(), count));
-                if (node->src[1]->ne[1] != 1) {
+                if (impl->amx && node->src[1]->ne[1] != 1) {
+                    // All weights of the product, packed once per execution: (rows rounded up to 32) * K bytes.
+                    const auto * w = node->src[0];
+                    const size_t rows = static_cast<size_t>((w->ne[1] + 31) / 32 * 32) * w->ne[2] * w->ne[3];
+                    plan->quantized_weights.resize(std::max(plan->quantized_weights.size(), rows * w->ne[0]));
+                    plan->quantized_scales.resize(std::max(plan->quantized_scales.size(), rows * (w->ne[0] / ggml_blck_size(GGML_TYPE_Q8_0))));
+                } else if (node->src[1]->ne[1] != 1) {
                     const size_t packed = static_cast<size_t>(threads) * node->src[0]->ne[0] * 16;
                     plan->quantized_weights.resize(std::max(plan->quantized_weights.size(), packed));
                     plan->quantized_scales.resize(std::max<size_t>(plan->quantized_scales.size(), packed / ggml_blck_size(GGML_TYPE_Q8_0)));
