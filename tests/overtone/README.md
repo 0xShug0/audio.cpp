@@ -48,3 +48,6 @@ python tools/gguf/overtone_convert.py \
 ```
 
 The converter embeds the model spec and the release config JSON as metadata.
+
+`cli_cases.json` supplies batch and request-reuse cases for the existing CLI
+path runner.

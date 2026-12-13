@@ -19,7 +19,7 @@ The code and weights are Apache-2.0; see [model licenses](../model_licenses.md).
 The released checkpoints are FP16; the GGUF `f32` and `f16` packages hold the
 same values at different storage widths.
 
-## Get the weights
+## Convert
 
 There is no published GGUF for this family yet, so convert the release
 checkpoints locally:
@@ -49,7 +49,7 @@ build/vulkan/bin/audiocpp_cli --task s2s --family overtone \
   --backend vulkan --audio compressed.wav --out restored.wav --metrics
 ```
 
-Request options (see [model spec](../../model_specs/overtone.json)):
+## Request Options (use with `--request-option`)
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -59,9 +59,10 @@ Request options (see [model spec](../../model_specs/overtone.json)):
 | `audio_chunk_duration_sec` | 2.72 | Overlap-add window for long inputs |
 | `audio_chunk_overlap_sec` | 0.25 | Raised-cosine crossfade overlap |
 
-Session option `overtone.weight_type` (`native`, `f32`, `f16`, `bf16`)
-selects weight storage; `native` prefers BF16 on AVX512-BF16 CPUs and F32
-elsewhere.
+## Session Options (use with `--session-option`)
+
+`overtone.weight_type` (`native`, `f32`, `f16`, `bf16`) selects weight
+storage; `native` prefers BF16 on AVX512-BF16 CPUs and F32 elsewhere.
 
 ## Validation
 
@@ -83,7 +84,7 @@ XTX (Vulkan/RADV), 14 s of input, base variant, FP16 weights:
 Repeated requests in one session keep RTF within ±1% and RSS stable (237 MB
 peak for the whole sequence, including a 120 s long-form request).
 
-## Known limitations
+## Limitations
 
 - CPU real-time factor is above 1 for both variants; this model is compute
   heavy on CPU (the PyTorch reference measures RTF 5.0/1.7 on the same
