@@ -25,6 +25,7 @@ struct kernel {
     int32_t params[GGML_MAX_OP_PARAMS / sizeof(int32_t)];
     ggml_threadpool_t pool = nullptr;
     bool avx512 = false;
+    bool amx = false;  // Q8_0 products with >= 32 columns on AMX-INT8 tiles (same results as the VNNI kernel)
     std::vector<float> packing;
     std::vector<float> weights;
     std::vector<float> inputs;
@@ -43,6 +44,7 @@ struct kernel {
 bool initialize_vector_math();
 bool available();
 bool has_avx512();
+bool has_amx();
 bool supports(const ggml_tensor * node, bool avx512);
 void compute(ggml_tensor * dst, int ith, int nth, void * data);
 

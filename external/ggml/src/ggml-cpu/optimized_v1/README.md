@@ -14,7 +14,7 @@ or symbols at runtime fail explicit initialization with an error.
 The kernels require an x86 GCC/Clang build with
 AVX2 and FMA at runtime. AVX-512F is selected when available. Other builds/devices
 continue to expose `default`; requesting an unavailable implementation fails explicitly.
-The optional backend parameters `isa=avx2` and `isa=avx512` force a supported ISA.
+The optional backend parameters `isa=avx2`, `isa=avx512` and `isa=amx` force a supported ISA.
 
 ## Isolation
 
@@ -66,6 +66,16 @@ Hadamard-hinted products retain their native implementation.
   applying its existing scales. This changes floating reduction order, without
   changing quantization or introducing a precision conversion. Products with
   2–31 columns retain native execution because packing was not amortized.
+- On CPUs with AMX-INT8 (Linux x86-64 with the kernel's permission for the tile
+  data state), the same Q8_0 products with at least 32 columns use AMX tiles
+  instead. Each execution packs the weights into 16-row tiles of one quantization
+  block; TDPBSSD sums every 32-value block in integers, and the existing scale
+  arithmetic and accumulation order follow. Results are identical to the VNNI
+  kernel bit for bit. The tier is selected at initialization when the CPU and
+  kernel allow it: `isa=amx` requires it, `isa=avx512` and `isa=avx2` turn it off,
+  and so does the environment variable `GGML_OPTIMIZED_AMX=0` (for comparisons in
+  applications that pass no backend parameters). It uses the tile
+  configuration of GGML's AMX matrix products, so both can run in one thread.
 - F16 products with reduction widths not divisible by 16 use depth-blocked half-precision panels
   and FP32 accumulation on AVX-512. Native SGEMM retains SIMD-aligned products.
   Activations keep native FP16 rounding, and their converted storage is shared
@@ -123,7 +133,10 @@ Q8 activation, packed-weight and scale scratch is shared across serialized
 operations in each plan, sized for the largest operation rather than their sum.
 Packed weights are refreshed on every execution. With K reduction values, the
 weight/scale panels require `threads * K * 18` bytes; activation storage is the
-largest Q8_0 input matrix. No expanded full-model weight copies are retained.
+largest Q8_0 input matrix. The AMX tier packs a whole weight matrix per execution
+instead: `rows rounded up to 32 * K` bytes plus F32 scales, sized for the largest
+Q8_0 product of the plan, and its activation storage has 32 rows of padding.
+No expanded full-model weight copies are retained.
 Snake parameter snapshot storage is plan-owned and refreshed only when parameters
 overlap output storage; ordinary execution reads the current parameter values
 directly. The execution-local arithmetic spans use 2 KiB per worker.

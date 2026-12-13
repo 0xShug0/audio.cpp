@@ -87,6 +87,27 @@ int main() {
         target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_CPU_OPTIMIZED_V1_SUPPORTED)
     endif()
 
+    # Optional AMX-INT8 tier of optimized_v1 (Linux): compile, but never execute, the tile instructions it uses.
+    if (GGML_CPU_HAS_OPTIMIZED_V1 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        cmake_push_check_state(RESET)
+        check_cxx_source_compiles("
+#include <immintrin.h>
+__attribute__((target(\"amx-tile,amx-int8\")))
+void check_amx(void * p) {
+    _tile_zero(4);
+    _tile_loadd(0, p, 64);
+    _tile_loadd(2, p, 64);
+    _tile_dpbssd(4, 2, 0);
+    _tile_stored(4, p, 64);
+}
+int main() { return 0; }
+" GGML_CPU_HAS_OPTIMIZED_V1_AMX)
+        cmake_pop_check_state()
+        if (GGML_CPU_HAS_OPTIMIZED_V1_AMX)
+            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_CPU_OPTIMIZED_V1_AMX)
+        endif()
+    endif()
+
     # Optional system SIMD math; other toolchains retain native unary kernels.
     if (GGML_CPU_HAS_OPTIMIZED_V1 AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
             AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
