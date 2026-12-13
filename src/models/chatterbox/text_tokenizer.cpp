@@ -326,7 +326,7 @@ std::string normalize_chatterbox_tts_text(const std::string & text) {
     }
 
     auto normalized = prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse,
-                                                prep::LetterCase::UpperFirst, prep::Quotes::Ascii});
+                                                prep::LetterCase::UpperFirstAscii, prep::Quotes::Ascii});
     static constexpr std::pair<const char *, const char *> replacements[] = {
         {"...", ", "}, {"…", ", "}, {":", ","}, {" - ", ", "}, {";", ", "},
         {"—", "-"}, {"–", "-"}, {" ,", ","},

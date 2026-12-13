@@ -85,6 +85,9 @@ std::string format_text(std::string_view input, const PreparationOptions & optio
         if (casing == LetterCase::UpperFirst) {
             cp = utf8proc_toupper(cp);
             casing = LetterCase::Preserve;
+        } else if (casing == LetterCase::UpperFirstAscii) {
+            if (start == 0 && cp >= 'a' && cp <= 'z') cp -= 'a' - 'A';
+            casing = LetterCase::Preserve;
         } else if (casing == LetterCase::Lower) {
             cp = cp < 128 ? (cp >= 'A' && cp <= 'Z' ? cp + 32 : cp) : utf8proc_tolower(cp);
         } else if (casing == LetterCase::Upper) {

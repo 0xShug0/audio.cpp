@@ -14,7 +14,8 @@ namespace engine::text::normalization {
 // replaces an entire whitespace run containing any non-space character by one space.
 enum class Whitespace { Preserve, Collapse, PreserveLines, CollapseBreaks, Trim, CollapseWithoutTrim, TrimEnd };
 // UpperFirst uppercases only the first non-whitespace codepoint.
-enum class LetterCase { Preserve, Lower, Upper, UpperFirst };
+// UpperFirstAscii uppercases only an ASCII a-z at offset zero, before trimming.
+enum class LetterCase { Preserve, Lower, Upper, UpperFirst, UpperFirstAscii };
 // Space separates quoted text while retaining ASCII apostrophes in contractions.
 enum class Quotes { Preserve, Ascii, Space };
 
