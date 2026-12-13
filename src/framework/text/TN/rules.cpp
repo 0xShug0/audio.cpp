@@ -1081,7 +1081,7 @@ std::vector<Rule> numeric_rules(NumericSyntax syntax, std::vector<NumericClass> 
                     utf8proc_int32_t cp = 0;
                     utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(c.text.data() + pos),
                         static_cast<utf8proc_ssize_t>(c.text.size() - pos), &cp);
-                    if (!is_python_space(cp)) width = std::max(width, group);
+                    if (!is_extended_whitespace(cp)) width = std::max(width, group);
                 }
                 if (!width || !identifier_width(pos + width)) break;
                 pos += width;

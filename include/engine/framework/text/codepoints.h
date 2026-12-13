@@ -25,7 +25,7 @@ constexpr bool is_unicode_whitespace(uint32_t cp) noexcept {
 }
 
 // Python str.isspace() also recognizes the four ASCII separators U+001C through U+001F.
-constexpr bool is_python_space(uint32_t cp) noexcept {
+constexpr bool is_extended_whitespace(uint32_t cp) noexcept {
     return is_unicode_whitespace(cp) || (cp >= 0x1C && cp <= 0x1F);
 }
 

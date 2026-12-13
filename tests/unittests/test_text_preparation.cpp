@@ -90,6 +90,14 @@ int main() try {
     }
 
     options.unicode = UnicodeForm::Preserve;
+    const PreparationOptions untrimmed{UnicodeForm::Preserve, Whitespace::CollapseWithoutTrim,
+                                       LetterCase::Lower, Quotes::Space};
+    require_eq(prepare_text("“Hello\t  世界”", untrimmed), std::string(" hello 世界 "), "keep quote boundaries");
+    require_eq(prepare_text("\u3000 \n", untrimmed), std::string(" "), "collapse whitespace-only input");
+    require_eq(prepare_text("Hello", untrimmed), std::string("hello"), "no added boundaries");
+    options.whitespace = Whitespace::TrimEnd;
+    require_eq(prepare_text("  中  文\u001c\u3000", options), std::string("  中  文"), "trim only trailing separators");
+    require_eq(prepare_text("\t\u00a0", options), std::string(), "trim whitespace-only input from the right");
     options.whitespace = Whitespace::CollapseBreaks;
     require_eq(prepare_text("  a  b \n\t c  ", options), std::string("  a  b c  "), "keep plain spaces");
     options.whitespace = Whitespace::Preserve;

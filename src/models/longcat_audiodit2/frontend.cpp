@@ -41,7 +41,7 @@ std::string normalize_text(const std::string &text, bool text_normalization, std
         }
         input = &expanded;
     }
-    return tn::prepare_text(*input, {tn::UnicodeForm::Preserve, tn::Whitespace::Collapse,
+    return tn::prepare_text(*input, {tn::UnicodeForm::Preserve, tn::Whitespace::CollapseWithoutTrim,
                                      tn::LetterCase::Lower, tn::Quotes::Space});
 }
 double estimate_seconds(const std::string &text) {

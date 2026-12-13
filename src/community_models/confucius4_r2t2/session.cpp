@@ -70,9 +70,16 @@ int64_t audio_frame_count(const runtime::AudioBuffer & audio) {
     return static_cast<int64_t>(audio.samples.size() / static_cast<size_t>(audio.channels));
 }
 
-bool language_is_supported(const R2T2ASRAssets & assets, const std::string & language) {
+std::string request_language(const R2T2ASRAssets & assets, const runtime::TaskRequest & request) {
+    const auto option = runtime::find_option(request.options, {"language"});
+    const auto raw = option.value_or(request.text_input ? request.text_input->language : std::string());
+    if (raw.empty() || raw == "Auto" || raw == "auto") return {};
+    const auto language = resolve_language(raw);
     const auto & supported = assets.config.supported_languages;
-    return std::find(supported.begin(), supported.end(), language) != supported.end();
+    if (std::find(supported.begin(), supported.end(), language) == supported.end()) {
+        throw std::runtime_error("R2T2 ASR language is not supported by this model: " + raw);
+    }
+    return language;
 }
 
 // Log-mel values are mel-major ([mel_bins][frames]); slice frames [begin, end).
@@ -218,10 +225,6 @@ R2T2ASRRequest R2T2ASRSession::make_request(const runtime::TaskRequest & request
     out.generation.max_new_tokens = assets_->config.max_new_tokens;
     if (request.text_input.has_value()) {
         out.context = request.text_input->text;
-        out.language = request.text_input->language;
-    }
-    if (const auto value = runtime::find_option(request.options, {"language"})) {
-        out.language = *value == "Auto" ? std::string() : *value;
     }
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         out.generation.max_new_tokens = *value;
@@ -229,12 +232,7 @@ R2T2ASRRequest R2T2ASRSession::make_request(const runtime::TaskRequest & request
             throw std::runtime_error("R2T2 ASR max_tokens must be positive");
         }
     }
-    if (!out.language.empty()) {
-        out.language = resolve_language(out.language);
-        if (!language_is_supported(*assets_, out.language)) {
-            throw std::runtime_error("R2T2 ASR language is not supported by this model: " + out.language);
-        }
-    }
+    out.language = request_language(*assets_, request);
     return out;
 }
 
@@ -543,16 +541,7 @@ void R2T2ASRSession::start_stream(const runtime::TaskRequest & request) {
         streaming_request_.audio_input->samples.clear();
     }
     context_ = streaming_request_.text_input.has_value() ? streaming_request_.text_input->text : std::string();
-    force_language_ = streaming_request_.text_input.has_value() ? streaming_request_.text_input->language : std::string();
-    if (const auto value = runtime::find_option(streaming_request_.options, {"language"})) {
-        force_language_ = *value == "Auto" ? std::string() : *value;
-    }
-    if (!force_language_.empty()) {
-        force_language_ = resolve_language(force_language_);
-        if (!language_is_supported(*assets_, force_language_)) {
-            throw std::runtime_error("R2T2 ASR language is not supported by this model: " + force_language_);
-        }
-    }
+    force_language_ = request_language(*assets_, streaming_request_);
     prompt_raw_ = tokenizer_.build_prompt_text(context_, force_language_);
     stream_started_ = true;
     stream_wall_start_ = Clock::now();

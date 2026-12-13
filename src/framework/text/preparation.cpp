@@ -20,7 +20,7 @@ size_t content_end(std::string_view text) {
         if (utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + start),
                              static_cast<utf8proc_ssize_t>(end - start), &cp) < 0)
             throw std::invalid_argument("text preparation: invalid UTF-8 ending");
-        if (!is_python_space(cp)) break;
+        if (!is_extended_whitespace(cp)) break;
         end = start;
     }
     return end;
@@ -49,7 +49,11 @@ std::string format_text(std::string_view input, const PreparationOptions & optio
             if (single || cp == '"' || cp == 0x201c || cp == 0x201d)
                 cp = options.quotes == Quotes::Space ? ' ' : (single ? '\'' : '"');
         }
-        if (is_python_space(cp)) {
+        if (is_extended_whitespace(cp)) {
+            if (whitespace == Whitespace::CollapseWithoutTrim) {
+                if (out.empty() || out.back() != ' ') out += ' ';
+                continue;
+            }
             if (whitespace == Whitespace::CollapseBreaks) {
                 // Keep ordinary spaces until a break replaces the entire run.
                 if (cp != ' ' && !pending) {
@@ -95,7 +99,7 @@ std::string format_text(std::string_view input, const PreparationOptions & optio
         }
         content = out.size();
     }
-    if (whitespace == Whitespace::Trim) out.resize(content);
+    if (whitespace == Whitespace::Trim || whitespace == Whitespace::TrimEnd) out.resize(content);
     if (whitespace == Whitespace::CollapseBreaks && pending) out += ' ';
     return out;
 }

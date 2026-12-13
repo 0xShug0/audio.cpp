@@ -1,16 +1,22 @@
 #include "engine/community_models/confucius4_r2t2/text_postprocess.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 namespace engine::community_models::confucius4_r2t2 {
+namespace prep = engine::text::normalization;
 namespace {
+
+const prep::PreparationOptions kTrim{prep::UnicodeForm::Preserve, prep::Whitespace::Trim};
+const prep::PreparationOptions kTrimEnd{prep::UnicodeForm::Preserve, prep::Whitespace::TrimEnd};
 
 /// The punctuation set matched by _ALL_PUNCT_PAT in the reference code.
 bool is_normalized_punctuation(uint32_t codepoint) {
@@ -160,20 +166,6 @@ std::vector<uint32_t> fix_pattern_repeats(const std::vector<uint32_t> & s, int t
     return result;
 }
 
-/// str.strip() semantics over the Python whitespace set.
-std::string strip_python(const std::string & text) {
-    const auto codepoints = engine::text::utf8_to_utf32(text);
-    size_t begin = 0;
-    size_t end = codepoints.size();
-    while (begin < end && engine::text::is_python_space(codepoints[begin])) {
-        ++begin;
-    }
-    while (end > begin && engine::text::is_python_space(codepoints[end - 1])) {
-        --end;
-    }
-    return engine::text::utf32_to_utf8(std::u32string_view(codepoints).substr(begin, end - begin));
-}
-
 bool contains_ascii_needle(const std::string & text, const char * needle) {
     return text.find(needle) != std::string::npos;
 }
@@ -187,56 +179,34 @@ bool starts_with_ascii(const std::string & text, const char * prefix) {
 }
 
 R2T2ParsedOutput parse_tagged_output(const std::string & raw, const std::string & user_language, bool apply_repetition_fix) {
-    if (user_language.empty()) {
-        std::string s = strip_python(raw);
-        if (s.empty()) {
-            return {};
-        }
-        if (apply_repetition_fix) {
-            s = detect_and_fix_repetitions(s);
-        }
-        if (!contains_asr_text_tag(s)) {
-            return {std::string(), strip_python(s)};
-        }
-        const std::string meta_part = text_before_asr_tag(s);
-        const std::string text_part = text_after_asr_tag(s);
-        const std::string meta_lower = engine::io::lowercase_ascii(meta_part);
-        if (meta_lower.find("language none") != std::string::npos) {
-            const std::string t = strip_python(text_part);
-            if (t.empty()) {
-                return {};
-            }
-            return {std::string(), t};
-        }
-        std::string language;
-        size_t line_begin = 0;
-        while (line_begin <= meta_part.size()) {
-            const size_t line_end = meta_part.find('\n', line_begin);
-            const std::string line = strip_python(meta_part.substr(
-                line_begin,
-                line_end == std::string::npos ? std::string::npos : line_end - line_begin));
-            if (!line.empty()) {
-                if (starts_with_ascii(line, kLanguagePrefix)) {
-                    const std::string value = strip_python(line.substr(std::char_traits<char>::length(kLanguagePrefix)));
-                    if (!value.empty()) {
-                        language = normalize_language_name(value);
-                    }
-                    break;
-                }
-            }
-            if (line_end == std::string::npos) {
-                break;
-            }
-            line_begin = line_end + 1;
-        }
-        return {language, strip_python(text_part)};
-    }
-    // Forced language: the model output is treated as pure transcription text.
-    std::string s = strip_python(raw);
+    auto s = prep::prepare_text(raw, kTrim);
     if (!s.empty() && apply_repetition_fix) {
         s = detect_and_fix_repetitions(s);
     }
-    return {user_language, s};
+    if (!user_language.empty()) {
+        return {user_language, std::move(s)};
+    }
+    if (!contains_asr_text_tag(s)) {
+        return {{}, apply_repetition_fix ? prep::prepare_text(s, kTrim) : std::move(s)};
+    }
+    const std::string meta_part = text_before_asr_tag(s);
+    auto text_part = prep::prepare_text(text_after_asr_tag(s), kTrim);
+    if (engine::io::lowercase_ascii(meta_part).find("language none") != std::string::npos) {
+        return {{}, std::move(text_part)};
+    }
+    std::string language;
+    std::string_view lines(meta_part);
+    while (!lines.empty()) {
+        const auto end = lines.find('\n');
+        const auto line = prep::prepare_text(lines.substr(0, end), kTrim);
+        if (starts_with_ascii(line, kLanguagePrefix)) {
+            language = normalize_language_name(line.substr(std::char_traits<char>::length(kLanguagePrefix)));
+            break;
+        }
+        if (end == std::string_view::npos) break;
+        lines.remove_prefix(end + 1);
+    }
+    return {std::move(language), std::move(text_part)};
 }
 
 }  // namespace
@@ -255,7 +225,7 @@ std::string normalize_punct_by_context(const std::string & text) {
         uint32_t previous = 0;
         bool has_previous = false;
         for (size_t back = pos; back-- > 0;) {
-            if (!engine::text::is_python_space(codepoints[back])) {
+            if (!engine::text::is_extended_whitespace(codepoints[back])) {
                 previous = codepoints[back];
                 has_previous = true;
                 break;
@@ -289,9 +259,9 @@ std::string remove_spaces_between_chinese(const std::string & text) {
     out.reserve(codepoints.size());
     size_t i = 0;
     while (i < codepoints.size()) {
-        if (engine::text::is_python_space(codepoints[i])) {
+        if (engine::text::is_extended_whitespace(codepoints[i])) {
             size_t j = i;
-            while (j < codepoints.size() && engine::text::is_python_space(codepoints[j])) {
+            while (j < codepoints.size() && engine::text::is_extended_whitespace(codepoints[j])) {
                 ++j;
             }
             const bool between_chinese = i > 0 && j < codepoints.size() &&
@@ -309,33 +279,16 @@ std::string remove_spaces_between_chinese(const std::string & text) {
 }
 
 std::string normalize_language_name(const std::string & language) {
-    auto codepoints = engine::text::utf8_to_utf32(language);
-    size_t begin = 0;
-    size_t end = codepoints.size();
-    while (begin < end && engine::text::is_python_space(codepoints[begin])) {
-        ++begin;
-    }
-    while (end > begin && engine::text::is_python_space(codepoints[end - 1])) {
-        --end;
-    }
-    if (begin >= end) {
+    auto name = engine::io::lowercase_ascii(prep::prepare_text(language, kTrim));
+    if (name.empty()) {
         throw std::runtime_error("language is empty");
     }
-    for (size_t i = begin; i < end; ++i) {
-        auto & codepoint = codepoints[i];
-        if (i == begin) {
-            if (codepoint >= 'a' && codepoint <= 'z') {
-                codepoint -= 'a' - 'A';
-            }
-        } else if (codepoint >= 'A' && codepoint <= 'Z') {
-            codepoint += 'a' - 'A';
-        }
-    }
-    return engine::text::utf32_to_utf8(std::u32string_view(codepoints).substr(begin, end - begin));
+    if (name.front() >= 'a' && name.front() <= 'z') name.front() -= 'a' - 'A';
+    return name;
 }
 
 std::string resolve_language(const std::string & language) {
-    const std::string trimmed = strip_python(language);
+    const auto trimmed = prep::prepare_text(language, kTrim);
     if (trimmed.empty()) {
         return {};
     }
@@ -363,26 +316,14 @@ std::string resolve_language(const std::string & language) {
     return normalize_language_name(trimmed);
 }
 
-R2T2ParsedOutput parse_language_output(const std::string & raw, const std::string & user_language) {    // The reference strips only the right side when the forced language is
-    // exactly "English", and both sides otherwise.
-    std::string s;
-    if (user_language == "English") {
-        const auto codepoints = engine::text::utf8_to_utf32(raw);
-        size_t end = codepoints.size();
-        while (end > 0 && engine::text::is_python_space(codepoints[end - 1])) {
-            --end;
-        }
-        s = engine::text::utf32_to_utf8(std::u32string_view(codepoints).substr(0, end));
-    } else {
-        s = strip_python(raw);
+R2T2ParsedOutput parse_language_output(const std::string & raw, const std::string & user_language) {
+    if (user_language.empty()) {
+        return parse_tagged_output(raw, {}, /*apply_repetition_fix=*/false);
     }
-    if (s.empty()) {
-        return {};
-    }
-    if (!user_language.empty()) {
-        return {user_language, s};
-    }
-    return parse_tagged_output(s, std::string(), /*apply_repetition_fix=*/false);
+    // Forced English preserves leading whitespace.
+    auto s = prep::prepare_text(raw, user_language == "English" ? kTrimEnd : kTrim);
+    if (s.empty()) return {};
+    return {user_language, std::move(s)};
 }
 
 R2T2ParsedOutput parse_asr_output(const std::string & raw, const std::string & user_language) {
