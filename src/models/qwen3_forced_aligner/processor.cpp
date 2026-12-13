@@ -1,4 +1,5 @@
 #include "engine/models/qwen3_forced_aligner/processor.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/models/qwen3_forced_aligner/nagisa_segmenter.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/text.h"
@@ -66,12 +67,6 @@ bool is_cjk(uint32_t codepoint) {
         (codepoint >= 0xF900 && codepoint <= 0xFAFF);
 }
 
-bool is_ascii_alnum(uint32_t codepoint) {
-    return (codepoint >= 'A' && codepoint <= 'Z') ||
-        (codepoint >= 'a' && codepoint <= 'z') ||
-        (codepoint >= '0' && codepoint <= '9');
-}
-
 bool is_kept_non_ascii_letter_or_number(uint32_t codepoint) {
     return (codepoint >= 0x00C0 && codepoint <= 0x02AF) ||
         (codepoint >= 0x0370 && codepoint <= 0x03FF) ||
@@ -82,7 +77,7 @@ bool is_kept_non_ascii_letter_or_number(uint32_t codepoint) {
 }
 
 bool is_kept_char(uint32_t codepoint) {
-    return codepoint == '\'' || is_ascii_alnum(codepoint) || is_cjk(codepoint) ||
+    return codepoint == '\'' || text::is_ascii_alnum(codepoint) || is_cjk(codepoint) ||
         is_kept_non_ascii_letter_or_number(codepoint);
 }
 
@@ -352,8 +347,7 @@ std::vector<std::string> Qwen3ForcedAlignProcessor::tokenize_words(
         };
         for (const auto & ch : utf8_chars(text)) {
             const auto cp = ch.codepoint;
-            const auto category = utf8proc_category(static_cast<int32_t>(cp));
-            if (category == UTF8PROC_CATEGORY_ZS || category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP || cp == 0x85 || (cp >= 9 && cp <= 13) || (cp >= 0x1c && cp <= 0x1f)) flush();
+            if (text::is_extended_whitespace(cp)) flush();
             else token += ch.text;
         }
         flush();

@@ -1,4 +1,5 @@
 #include "engine/models/vibevoice_asr/postprocess.h"
+#include "engine/framework/io/text.h"
 
 #include "engine/framework/io/json.h"
 
@@ -13,16 +14,6 @@
 
 namespace engine::models::vibevoice_asr {
 namespace {
-
-std::string trim(std::string value) {
-    value.erase(value.begin(), std::find_if(value.begin(), value.end(), [](unsigned char ch) {
-        return std::isspace(ch) == 0;
-    }));
-    value.erase(std::find_if(value.rbegin(), value.rend(), [](unsigned char ch) {
-        return std::isspace(ch) == 0;
-    }).base(), value.end());
-    return value;
-}
 
 std::string extract_json_payload(const std::string & text) {
     const size_t start = text.find('[') != std::string::npos ? text.find('[') : text.find('{');
@@ -132,7 +123,7 @@ VibeVoiceASRDecoded VibeVoiceASRPostprocessor::decode(const VibeVoiceASRGenerate
             segment.start_time = optional_f64_any_key(item, {"Start time", "Start", "start_time"});
             segment.end_time = optional_f64_any_key(item, {"End time", "End", "end_time"});
             segment.speaker_id = optional_string_any_key(item, {"Speaker ID", "Speaker", "speaker_id"});
-            segment.text = trim(optional_string_any_key(item, {"Content", "text"}));
+            segment.text = io::trim_ascii_whitespace(optional_string_any_key(item, {"Content", "text"}));
             if (!segment.text.empty()) {
                 out.segments.push_back(std::move(segment));
             }
@@ -152,7 +143,7 @@ VibeVoiceASRDecoded VibeVoiceASRPostprocessor::decode(const VibeVoiceASRGenerate
         out.text += segment.text;
     }
     if (out.text.empty()) {
-        out.text = trim(out.raw_text);
+        out.text = io::trim_ascii_whitespace(out.raw_text);
     }
     return out;
 }
@@ -169,7 +160,7 @@ std::vector<VibeVoiceASRSegment> VibeVoiceASRPostprocessor::decode_speaker_attri
         const size_t next_label_pos = find_speaker_label(text, label_end, &next_label_end, &next_speaker_id);
         VibeVoiceASRSegment segment;
         segment.speaker_id = std::move(speaker_id);
-        segment.text = trim(text.substr(
+        segment.text = io::trim_ascii_whitespace(text.substr(
             label_end,
             next_label_pos == std::string::npos ? std::string::npos : next_label_pos - label_end));
         if (!segment.text.empty()) {

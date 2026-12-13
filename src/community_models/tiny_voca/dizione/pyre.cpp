@@ -1,4 +1,5 @@
 #include "pyre.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <mutex>
@@ -23,7 +24,7 @@ bool ascii_space(char32_t c) {
 }
 
 bool ascii_word(char32_t c) {
-    return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') || (c >= U'0' && c <= U'9') || c == U'_';
+    return engine::text::is_ascii_alnum(c) || c == U'_';
 }
 
 char32_t ascii_lower(char32_t c) {

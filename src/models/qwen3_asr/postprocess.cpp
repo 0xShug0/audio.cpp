@@ -1,4 +1,5 @@
 #include "engine/models/qwen3_asr/postprocess.h"
+#include "engine/framework/io/text.h"
 
 #include <utf8proc.h>
 
@@ -9,19 +10,6 @@
 
 namespace engine::models::qwen3_asr {
 namespace {
-
-std::string trim(std::string value) {
-    const auto first = std::find_if_not(value.begin(), value.end(), [](unsigned char ch) {
-        return std::isspace(ch) != 0;
-    });
-    const auto last = std::find_if_not(value.rbegin(), value.rend(), [](unsigned char ch) {
-        return std::isspace(ch) != 0;
-    }).base();
-    if (first >= last) {
-        return {};
-    }
-    return std::string(first, last);
-}
 
 bool starts_with_language(const std::string & value) {
     constexpr const char * kPrefix = "language ";
@@ -105,7 +93,7 @@ std::string trim_chunk_text(
         }
     }
     if (selected != kept_count) throw std::runtime_error("Qwen3 ASR overlap word selection mismatch");
-    return trim(text.substr(begin, end - begin));
+    return io::trim_ascii_whitespace(text.substr(begin, end - begin));
 }
 
 Qwen3ASRPostprocessor::Qwen3ASRPostprocessor(const Qwen3ASRTextTokenizer & tokenizer)
@@ -115,7 +103,7 @@ Qwen3ASRResult Qwen3ASRPostprocessor::decode(
     const Qwen3ASRGeneratedTokens & tokens,
     const Qwen3ASRRequest & request) const {
     Qwen3ASRResult result;
-    const std::string raw = trim(tokenizer_.decode(tokens.token_ids));
+    const std::string raw = io::trim_ascii_whitespace(tokenizer_.decode(tokens.token_ids));
     result.language = request.language;
     if (!request.language.empty()) {
         result.text = raw;
@@ -127,10 +115,10 @@ Qwen3ASRResult Qwen3ASRPostprocessor::decode(
         result.text = raw;
         return result;
     }
-    const std::string meta = trim(raw.substr(0, tag));
-    result.text = trim(raw.substr(tag + std::char_traits<char>::length(kTag)));
+    const std::string meta = io::trim_ascii_whitespace(raw.substr(0, tag));
+    result.text = io::trim_ascii_whitespace(raw.substr(tag + std::char_traits<char>::length(kTag)));
     if (starts_with_language(meta)) {
-        result.language = trim(meta.substr(std::char_traits<char>::length("language ")));
+        result.language = io::trim_ascii_whitespace(meta.substr(std::char_traits<char>::length("language ")));
         if (result.language == "None") {
             result.language.clear();
             if (result.text.empty()) {

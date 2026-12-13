@@ -1,8 +1,10 @@
 #include "engine/community_models/echo_tts/tokenizer.h"
+#include "engine/framework/text/text_normalization.h"
 
 #include <algorithm>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace engine::models::echo_tts {
 namespace {
@@ -15,33 +17,22 @@ constexpr std::string_view kRightSingleQuote = "\xE2\x80\x99"; // U+2019
 constexpr std::string_view kRightDoubleQuote = "\xE2\x80\x9D"; // U+201D
 constexpr std::string_view kEmDash = "\xE2\x80\x94";           // U+2014
 
-void replace_all(std::string & text, std::string_view needle, std::string_view replacement) {
-    if (needle.empty()) {
-        return;
-    }
-    size_t pos = 0;
-    while ((pos = text.find(needle, pos)) != std::string::npos) {
-        text.replace(pos, needle.size(), replacement);
-        pos += replacement.size();
-    }
-}
-
 }  // namespace
 
 std::string normalize_echo_text(const std::string & text) {
     std::string out = text;
 
-    replace_all(out, kEllipsis, "...");
-    replace_all(out, kRightSingleQuote, "'");
+    out = text::replace_all(std::move(out), kEllipsis, "...");
+    out = text::replace_all(std::move(out), kRightSingleQuote, "'");
     // Upstream applies the right-double-quote rewrite twice and never rewrites
     // the *left* double quote (U+201C). Reproduced verbatim so token streams
     // match the reference implementation; see inference.py::tokenizer_encode.
-    replace_all(out, kRightDoubleQuote, "\"");
-    replace_all(out, kRightDoubleQuote, "\"");
-    replace_all(out, "\n", " ");
-    replace_all(out, ":", ",");
-    replace_all(out, ";", ",");
-    replace_all(out, kEmDash, ", ");
+    out = text::replace_all(std::move(out), kRightDoubleQuote, "\"");
+    out = text::replace_all(std::move(out), kRightDoubleQuote, "\"");
+    out = text::replace_all(std::move(out), "\n", " ");
+    out = text::replace_all(std::move(out), ":", ",");
+    out = text::replace_all(std::move(out), ";", ",");
+    out = text::replace_all(std::move(out), kEmDash, ", ");
 
     const bool has_bracket = !out.empty() && (out.front() == '[' || out.front() == '(');
     const bool has_speaker_tag =

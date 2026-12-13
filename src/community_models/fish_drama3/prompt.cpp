@@ -1,4 +1,5 @@
 #include "engine/community_models/fish_drama3/prompt.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/debug/trace.h"
@@ -23,9 +24,7 @@ size_t leading_space_bytes(const std::string & text) {
         const auto width = utf8proc_iterate(
             reinterpret_cast<const utf8proc_uint8_t *>(text.data() + offset), text.size() - offset, &cp);
         if (width < 0) throw runtime::InvalidRequestError("Drama3: invalid UTF-8 in prompt");
-        const auto category = utf8proc_category(cp);
-        if (cp != 0x85 && !(cp >= 9 && cp <= 13) &&
-            (category < UTF8PROC_CATEGORY_ZS || category > UTF8PROC_CATEGORY_ZP)) break;
+        if (!text::is_unicode_whitespace(cp)) break;
         offset += width;
     }
     return offset;

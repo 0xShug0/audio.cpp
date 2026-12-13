@@ -1,4 +1,5 @@
 #include "engine/models/stable_audio/request.h"
+#include "engine/framework/io/text.h"
 
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -10,23 +11,17 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace engine::models::stable_audio {
 namespace {
-
-std::string trim(std::string value) {
-    auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
-    value.erase(value.begin(), std::find_if(value.begin(), value.end(), [&](char ch) { return !is_space(static_cast<unsigned char>(ch)); }));
-    value.erase(std::find_if(value.rbegin(), value.rend(), [&](char ch) { return !is_space(static_cast<unsigned char>(ch)); }).base(), value.end());
-    return value;
-}
 
 std::vector<std::string> split_pipe(const std::string & value) {
     std::vector<std::string> out;
     std::stringstream stream(value);
     std::string item;
     while (std::getline(stream, item, '|')) {
-        out.push_back(trim(item));
+        out.push_back(io::trim_ascii_whitespace(item));
     }
     return out;
 }
@@ -36,7 +31,7 @@ std::vector<float> split_float_list(const std::string & value, const char * opti
     std::stringstream stream(value);
     std::string item;
     while (std::getline(stream, item, ',')) {
-        item = trim(item);
+        item = io::trim_ascii_whitespace(std::move(item));
         if (item.empty()) {
             throw std::runtime_error(std::string(option_name) + " contains an empty value");
         }

@@ -1,4 +1,5 @@
 #include "engine/models/neutts/prompt.h"
+#include "engine/framework/text/text_normalization.h"
 
 #include "engine/framework/tokenizers/llama_bpe.h"
 
@@ -30,14 +31,6 @@ int32_t require_token_id(
 
 bool contains(const std::vector<std::string> & values, const std::string & value) {
     return std::find(values.begin(), values.end(), value) != values.end();
-}
-
-void replace_all(std::string & text, const std::string & from, const std::string & to) {
-    size_t pos = 0;
-    while ((pos = text.find(from, pos)) != std::string::npos) {
-        text.replace(pos, from.size(), to);
-        pos += to.size();
-    }
 }
 
 std::string checked_emotion(const NeuTTSAssets & assets, std::string emotion) {
@@ -80,11 +73,11 @@ struct NeuTTSPromptBuilder::Impl {
 };
 
 std::string normalize_neutts_text(std::string text) {
-    replace_all(text, u8"‘", "'");
-    replace_all(text, u8"’", "'");
-    replace_all(text, u8"“", "\"");
-    replace_all(text, u8"”", "\"");
-    replace_all(text, u8"　", " ");
+    text = text::replace_all(std::move(text), u8"‘", "'");
+    text = text::replace_all(std::move(text), u8"’", "'");
+    text = text::replace_all(std::move(text), u8"“", "\"");
+    text = text::replace_all(std::move(text), u8"”", "\"");
+    text = text::replace_all(std::move(text), u8"　", " ");
     return text;
 }
 

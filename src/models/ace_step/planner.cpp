@@ -1,4 +1,5 @@
 #include "engine/models/ace_step/planner.h"
+#include "engine/framework/io/text.h"
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
@@ -1380,7 +1381,7 @@ public:
             caption_after_newline_ = token_text.find('\n') != std::string::npos;
             if (caption_ending_) {
                 pending_field_name_ += token_text;
-                if (token_text.find(':') != std::string::npos || trim_ascii(token_text) == ":") {
+                if (token_text.find(':') != std::string::npos) {
                     const std::string field_name = normalize_field_name(pending_field_name_);
                     caption_ending_ = false;
                     pending_field_name_.clear();
@@ -1405,24 +1406,12 @@ public:
     }
 
 private:
-    static std::string trim_ascii(std::string_view text) {
-        size_t begin = 0;
-        while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin])) != 0) {
-            ++begin;
-        }
-        size_t end = text.size();
-        while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1])) != 0) {
-            --end;
-        }
-        return std::string(text.substr(begin, end - begin));
-    }
-
     static std::string normalize_field_name(std::string value) {
-        value = trim_ascii(value);
+        value = io::trim_ascii_whitespace(std::move(value));
         while (!value.empty() && value.back() == ':') {
             value.pop_back();
         }
-        value = trim_ascii(value);
+        value = io::trim_ascii_whitespace(std::move(value));
         std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
             return static_cast<char>(std::tolower(ch));
         });

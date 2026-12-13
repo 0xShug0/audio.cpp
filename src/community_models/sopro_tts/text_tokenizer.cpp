@@ -1,4 +1,5 @@
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/text_normalization.h"
 #include "engine/community_models/sopro_tts/text_tokenizer.h"
 
 #include "sentencepiece_processor.h"
@@ -101,17 +102,6 @@ std::string capitalize_first(const std::string & text) {
     if (!codepoint_is_lower(points.front())) return text;
     points.front() = codepoint_to_upper(points.front());
     return text::utf32_to_utf8(points);
-}
-
-void replace_all(std::string & text, const std::string & from, const std::string & to) {
-    if (from.empty()) {
-        return;
-    }
-    size_t position = 0;
-    while ((position = text.find(from, position)) != std::string::npos) {
-        text.replace(position, from.size(), to);
-        position += to.size();
-    }
 }
 
 // sopro.text._TERMINALS
@@ -249,7 +239,7 @@ std::string normalize_text(const std::string & text) {
     }
     body = capitalize_first(body);
     body = collapse_whitespace(body);
-    replace_all(body, "\xE2\x80\xA6", "...");  // U+2026 HORIZONTAL ELLIPSIS
+    body = text::replace_all(std::move(body), "\xE2\x80\xA6", "...");  // U+2026 HORIZONTAL ELLIPSIS
     static const std::pair<const char *, const char *> kReplacements[] = {
         {" ,", ","}, {" .", "."}, {" !", "!"}, {" ?", "?"}, {" ;", ";"}, {" :", ":"},
         {"\xE2\x80\x9C", "\""},   // U+201C
@@ -258,7 +248,7 @@ std::string normalize_text(const std::string & text) {
         {"\xE2\x80\x99", "'"},    // U+2019
     };
     for (const auto & [from, to] : kReplacements) {
-        replace_all(body, from, to);
+        body = text::replace_all(std::move(body), from, to);
     }
     body = trim(collapse_whitespace(body));
     if (!ends_with_terminal(body)) {

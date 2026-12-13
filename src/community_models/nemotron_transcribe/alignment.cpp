@@ -6,6 +6,7 @@
 // numpy_log, pairwise_sum and torch_linspace reproduce NumPy and PyTorch routines, and
 // linear_sum_assignment ports SciPy's (BSD 3-Clause; THIRD_PARTY_NOTICES.md).
 #include "engine/community_models/nemotron_transcribe/alignment.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/decoders/ctc_host_decoder.h"
 
 #include <sentencepiece_processor.h>
@@ -80,13 +81,6 @@ code_point_at(const std::string& text, size_t i, size_t& length) {
 }
 
 // Python str.isspace().
-bool
-python_space(uint32_t cp) {
-    return (cp >= 0x09 && cp <= 0x0d) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 || cp == 0xa0 ||
-           cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029 ||
-           cp == 0x202f || cp == 0x205f || cp == 0x3000;
-}
-
 // The digit zeros of Unicode 15.0 general category Nd (Python's \d and int()); each starts a run of
 // ten digits.
 constexpr uint32_t kDigitZeros[] = {
@@ -188,7 +182,7 @@ split_whitespace(const std::string& text) {
     for (size_t i = 0; i < text.size();) {
         size_t length = 1;
         const uint32_t cp = code_point_at(text, i, length);
-        if (python_space(cp)) {
+        if (text::is_extended_whitespace(cp)) {
             if (!current.empty())
                 words.push_back(std::move(current)), current.clear();
         } else {

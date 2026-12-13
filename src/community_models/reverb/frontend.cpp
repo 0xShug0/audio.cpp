@@ -11,15 +11,6 @@
 namespace engine::community_models::reverb {
 namespace {
 
-// Python's str.isspace() for str.split().
-bool is_space(int32_t cp) {
-    if (cp == ' ' || (cp >= 0x09 && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x1F) || cp == 0x85) {
-        return true;
-    }
-    const auto category = utf8proc_category(cp);
-    return category == UTF8PROC_CATEGORY_ZS || category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP;
-}
-
 double char_weight(int32_t cp) {
     switch (utf8proc_category(cp)) {
         case UTF8PROC_CATEGORY_ZS:
@@ -114,7 +105,7 @@ std::string prepare_text(std::string_view text) {
         if (cp == '(' || cp == ')' || cp == '[' || cp == ']' || cp == '{' || cp == '}') {
             continue;
         }
-        if (is_space(cp)) {
+        if (text::is_extended_whitespace(cp)) {
             pending_space = !out.empty();
             continue;
         }
@@ -158,9 +149,9 @@ std::vector<std::string> split_text(
     const std::u32string_view cps(decoded);
     size_t start = 0;
     for (size_t i = 0; i < cps.size();) {
-        if (is_space(cps[i]) && i > 0 && (cps[i - 1] == '.' || cps[i - 1] == '!' || cps[i - 1] == '?')) {
+        if (text::is_extended_whitespace(cps[i]) && i > 0 && (cps[i - 1] == '.' || cps[i - 1] == '!' || cps[i - 1] == '?')) {
             sentences.push_back(text::utf32_to_utf8(cps.substr(start, i - start)));
-            while (i < cps.size() && is_space(cps[i])) {
+            while (i < cps.size() && text::is_extended_whitespace(cps[i])) {
                 ++i;
             }
             start = i;

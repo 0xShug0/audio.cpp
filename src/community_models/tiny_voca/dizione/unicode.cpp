@@ -2,6 +2,7 @@
 // from Python (see tools/models/tiny_voca_tables_generate.py), so every
 // function here answers as the Python build that made them.
 #include "text.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 
@@ -212,7 +213,7 @@ bool is_numeric(char32_t c) {
 
 bool is_alnum(char32_t c) {
     if (c < 0x80) {
-        return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') || (c >= U'0' && c <= U'9');
+        return engine::text::is_ascii_alnum(c);
     }
     return is_alpha(c) || is_decimal(c) || is_digit(c) || is_numeric(c);
 }

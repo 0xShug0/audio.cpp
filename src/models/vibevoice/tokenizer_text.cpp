@@ -1,4 +1,5 @@
 #include "engine/models/vibevoice/tokenizer_text.h"
+#include "engine/framework/io/text.h"
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/resampling.h"
@@ -36,16 +37,6 @@ int32_t require_token_id(const engine::tokenizers::LlamaBpeTokenizer & tokenizer
     return *id;
 }
 
-std::string trim_ascii(std::string text) {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
-        text.erase(text.begin());
-    }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0) {
-        text.pop_back();
-    }
-    return text;
-}
-
 std::vector<VibeVoicePromptLine> parse_script(const std::string & script) {
     static const std::regex line_regex(R"(^Speaker\s+(\d+)\s*:\s*(.*)$)", std::regex::icase);
     std::vector<VibeVoicePromptLine> lines;
@@ -55,13 +46,13 @@ std::vector<VibeVoicePromptLine> parse_script(const std::string & script) {
         const std::string raw_line = end == std::string::npos
             ? script.substr(start)
             : script.substr(start, end - start);
-        const std::string line = trim_ascii(raw_line);
+        const std::string line = io::trim_ascii_whitespace(raw_line);
         if (!line.empty()) {
             std::smatch match;
             if (std::regex_match(line, match, line_regex)) {
                 VibeVoicePromptLine parsed;
                 parsed.speaker_id = std::stoi(match[1].str());
-                parsed.text = " " + trim_ascii(match[2].str());
+                parsed.text = " " + io::trim_ascii_whitespace(match[2].str());
                 lines.push_back(std::move(parsed));
             }
         }

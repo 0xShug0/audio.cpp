@@ -1,4 +1,5 @@
 #include "engine/models/cohere_asr2/model.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/decoders/ctc_host_decoder.h"
 #include "engine/framework/io/binary.h"
 #include "engine/framework/io/text.h"
@@ -193,8 +194,7 @@ struct AlignmentProcessor::Impl {
             bool space = false;
             for (size_t i = 0; i < chars.size(); ++i) {
                 const auto & c = chars[i];
-                if ((c.value >= 9 && c.value <= 13) || (c.value >= 0x1c && c.value <= 0x20) ||
-                    c.value == 0x85 || c.category == UTF8PROC_CATEGORY_ZS || c.category == UTF8PROC_CATEGORY_ZL || c.category == UTF8PROC_CATEGORY_ZP) {
+                if (text::is_extended_whitespace(c.value)) {
                     if (!space) cleaned += ' ';
                     space = true;
                     continue;
