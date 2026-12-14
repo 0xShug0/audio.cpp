@@ -92,6 +92,7 @@ const exposeAllGgufPackageFamilies = new Set([
   'firered_audio',
   'fireredtts3',
   'irodori_tts',
+  'irodori_tts_v5',
   'kitten_tts2',
   'kokoro_tts',
   'libra_tts',

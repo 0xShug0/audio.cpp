@@ -2468,6 +2468,20 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(src/models/irodori_tts/noise.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
+audiocpp_add_model(irodori_tts_v5
+    SOURCES
+        src/models/irodori_tts_v5/assets.cpp
+        src/models/irodori_tts_v5/condition_encoder.cpp
+        src/models/irodori_tts_v5/dit.cpp
+        src/models/irodori_tts_v5/duration.cpp
+        src/models/irodori_tts_v5/session.cpp
+        src/models/irodori_tts_v5/text.cpp
+    INCLUDES
+        engine/models/irodori_tts_v5/session.h
+    LOADERS
+        engine::models::irodori_tts_v5::make_irodori_tts_v5_loader
+)
+
 audiocpp_add_model(index_tts2
     SOURCES
         src/models/index_tts2/assets.cpp

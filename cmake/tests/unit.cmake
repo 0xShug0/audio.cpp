@@ -242,6 +242,13 @@ if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(irodori_duration_noise_test tests/irodori_tts/test_duration_noise.cpp)
 endif()
 
+# irodori_tts_v5
+if (irodori_tts_v5 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(irodori_tts_v5_text_test tests/irodori_tts_v5/test_text.cpp)
+    add_engine_test(irodori_tts_v5_duration_test tests/irodori_tts_v5/test_duration.cpp)
+    add_engine_test(irodori_tts_v5_guidance_test tests/irodori_tts_v5/test_guidance.cpp)
+endif()
+
 # kaldi_fbank_sparse
 add_engine_test(kaldi_fbank_sparse_test tests/unittests/test_kaldi_fbank_sparse.cpp)
 
