@@ -5351,6 +5351,13 @@ struct ggml_tensor * ggml_conv_2d_direct(
     return result;
 }
 
+void ggml_conv_3d_direct_set_cuda_implicit(struct ggml_tensor * tensor) {
+    GGML_ASSERT(tensor && tensor->op == GGML_OP_CONV_3D && tensor->op_params[12] == 0);
+    GGML_ASSERT(tensor->src[0]->type == GGML_TYPE_F16 && tensor->src[1]->type == GGML_TYPE_F32);
+    GGML_ASSERT(tensor->type == GGML_TYPE_F32 && ggml_is_contiguous(tensor->src[0]) && ggml_is_contiguous(tensor->src[1]));
+    ggml_set_op_params_i32(tensor, 12, 2);
+}
+
 void ggml_conv_3d_direct_set_cudnn(struct ggml_tensor * tensor, struct ggml_tensor * bias, bool round_bf16, bool prepacked_weights, int replicate_depth_left) {
     GGML_ASSERT(tensor && tensor->op == GGML_OP_CONV_3D);
     GGML_ASSERT(ggml_get_op_params_i32(tensor, 14) == 0 || ggml_get_op_params_i32(tensor, 14) == 1);

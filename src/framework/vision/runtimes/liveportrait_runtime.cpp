@@ -80,6 +80,7 @@ class LivePortraitRuntime::Impl {
             // Converter packs O,I,D,H,W as (O*I),D,H,W, preserving storage order.
             const auto channels = input.shape.dims[0];
             Conv3dConfig c;
+            c.implicit_gemm = config.implicit_gemm;
             c.in_channels = channels;
             c.out_channels = w.shape.dims[0] / channels;
             c.kernel_depth = w.shape.dims[1];

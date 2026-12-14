@@ -25,6 +25,13 @@
     "load": [],
     "session": [
       {
+        "name": "renderer_implicit_gemm",
+        "type": "bool",
+        "default": true,
+        "required": false,
+        "description": "Use implicit GEMM for eligible 2D and 3D convolutions in the CUDA GGML renderer. Requires F16 convolution weights."
+      },
+      {
         "name": "exec_plan",
         "type": "string",
         "default": "{}",

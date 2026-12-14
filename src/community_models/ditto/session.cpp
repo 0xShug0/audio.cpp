@@ -27,6 +27,13 @@ RendererConfig renderer_config(const runtime::SessionOptions & options) {
     auto & config = selection.ggml;
     selection.ane = renderer.impl == "ane";
     config.implicit_gemm = options.backend.type == core::BackendType::Metal;
+#ifndef GGML_USE_MUSA
+    if (renderer.impl == "ggml" && options.backend.type == core::BackendType::Cuda) {
+        config.implicit_gemm = runtime::parse_bool_option(
+            runtime::find_option(options.options, {"ditto.renderer_implicit_gemm"}).value_or("true"),
+            "ditto.renderer_implicit_gemm");
+    }
+#endif
     config.cudnn = renderer.impl == "cudnn";
     if (renderer.backend && *renderer.backend != options.backend.type)
         throw runtime::InvalidRequestError("DITTO renderer must use the session backend");

@@ -34,6 +34,11 @@ The default motion sampler uses 50 DDIM steps and guidance scale 2. `conditionin
 
 The renderer uses GGML except for ANE-enabled Metal sessions described below. CUDA builds with cuDNN convolution support can select `--session-option 'ditto.exec_plan={"renderer":{"impl":"cudnn"}}'`. This selects F16 renderer weights/activations, corresponding to the official Python renderer's CUDA autocast; audio and motion weight precision follows the package and its component loaders. Controlled F32 checkpoint comparisons use the explicit GGML route.
 
+The CUDA GGML renderer uses implicit GEMM by default for eligible Conv2D and
+stride-one, same-padded 3×3×3 and 7×7×7 Conv3D layers with F16 weights.
+Set `--session-option ditto.renderer_implicit_gemm=false` to disable both.
+This option does not change renderer selection.
+
 On Apple Silicon, an experimental DITTO-local ANE renderer is selected automatically
 for Metal sessions when both `ENGINE_ENABLE_ANE` and `ENGINE_ENABLE_METAL` are enabled.
 It can also be selected explicitly with

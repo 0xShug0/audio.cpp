@@ -150,6 +150,8 @@ struct Conv3dConfig {
     // Replicate depth borders while packing for cuDNN. Right = 2*padding_depth-left.
     // -1 keeps ordinary zero padding. Requires cuda_cudnn.
     int cuda_replicate_depth_left = -1;
+    // CUDA F16 weights, F32 activations, stride-one 3x3x3 or 7x7x7 with same padding.
+    bool implicit_gemm = false;
 };
 
 struct Conv3dWeights {
