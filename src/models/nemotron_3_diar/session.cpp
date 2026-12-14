@@ -20,8 +20,9 @@ namespace {
 constexpr const char * kFamily = "nemotron_3_diar";
 constexpr int64_t kSampleRate = 16000;
 constexpr int64_t kOutputHopSamples = 160;
-constexpr size_t kDefaultGraphArenaBytes = 1024ull * 1024ull * 1024ull;
-constexpr size_t kDefaultWeightContextBytes = 1024ull * 1024ull * 1024ull;
+// Metadata only; weights and activation buffers are allocated separately.
+constexpr size_t kDefaultGraphArenaBytes = 64ull * 1024ull * 1024ull;
+constexpr size_t kDefaultWeightContextBytes = 8ull * 1024ull * 1024ull;
 
 template <typename T>
 std::shared_ptr<const T> require_value(std::shared_ptr<const T> value, const char * label) {

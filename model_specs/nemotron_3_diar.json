@@ -139,7 +139,7 @@
         "description": "Inference graph arena size in MiB.",
         "required": false,
         "min": 1,
-        "default": 1024
+        "default": 64
       },
       {
         "name": "weight_context_mb",
@@ -147,7 +147,7 @@
         "description": "Weight context size in MiB.",
         "required": false,
         "min": 1,
-        "default": 1024
+        "default": 8
       },
       {
         "name": "weight_type",
