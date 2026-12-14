@@ -112,8 +112,9 @@ std::vector<float> Model::enhance(const std::vector<float> & wav_stereo, const S
     if (wav_stereo.size() % 2 != 0 || wav_stereo.empty()) {
         throw std::runtime_error("Overtone needs interleaved stereo samples");
     }
-    auto wav = wav_stereo;
-    const float gain = spectral::rms_normalize(wav);
+    // The reference normalizes each window independently inside enhance_wav;
+    // the waveform stays raw here and each window is normalized below.
+    const auto & wav = wav_stereo;
     const int64_t samples = static_cast<int64_t>(wav.size()) / 2;
     if (samples < spectral::kNfft) {
         throw std::runtime_error("Overtone needs at least one FFT window of input");
@@ -175,7 +176,9 @@ std::vector<float> Model::enhance(const std::vector<float> & wav_stereo, const S
 
     std::vector<float> out(static_cast<size_t>(2 * samples));
     if (samples <= chunk_len) {
-        const auto rendered = render_window(wav, samples, request.seed);
+        auto normalized = wav;
+        const float gain = spectral::rms_normalize(normalized);
+        const auto rendered = render_window(normalized, samples, request.seed);
         for (size_t i = 0; i < out.size(); ++i) {
             out[i] = rendered[i] / gain;
         }
@@ -212,6 +215,9 @@ std::vector<float> Model::enhance(const std::vector<float> & wav_stereo, const S
                 segment[static_cast<size_t>(2 * i + 1)] = wav[static_cast<size_t>(2 * (position + source) + 1)];
             }
         }
+        // Per-window normalization over the reflect-padded segment, exactly
+        // like the reference, whose enhance_wav receives the padded segment.
+        const float window_gain = spectral::rms_normalize(segment);
         const auto rendered = render_window(segment, chunk_len, request.seed + static_cast<uint64_t>(chunk_index));
         for (int64_t i = 0; i < valid; ++i) {
             double weight = window[static_cast<size_t>(i)];
@@ -224,7 +230,7 @@ std::vector<float> Model::enhance(const std::vector<float> & wav_stereo, const S
             }
             for (int64_t channel = 0; channel < 2; ++channel) {
                 accumulated[static_cast<size_t>(2 * (position + i) + channel)] +=
-                    rendered[static_cast<size_t>(2 * i + channel)] * weight;
+                    rendered[static_cast<size_t>(2 * i + channel)] * weight / window_gain;
             }
             weight_sum[static_cast<size_t>(position + i)] += weight;
         }
@@ -235,7 +241,7 @@ std::vector<float> Model::enhance(const std::vector<float> & wav_stereo, const S
         ++chunk_index;
     }
     for (size_t i = 0; i < out.size(); ++i) {
-        out[i] = static_cast<float>(accumulated[i] / std::max(weight_sum[i / 2], 1.0e-8) / gain);
+        out[i] = static_cast<float>(accumulated[i] / std::max(weight_sum[i / 2], 1.0e-8));
     }
     return out;
 }
