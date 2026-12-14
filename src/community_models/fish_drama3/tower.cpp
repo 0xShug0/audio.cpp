@@ -1,6 +1,6 @@
 #include "engine/community_models/fish_drama3/tower.h"
 #include "prefill_snapshot.h"
-#include "unitts_lora.h"
+#include "lora.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/prepared_graph.h"
@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <list>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -112,6 +113,12 @@ public:
             static_cast<int64_t>(c.head_dim * c.rotary_fraction) % 2) {
             throw std::runtime_error("invalid Drama 3 tower configuration");
         }
+        std::optional<LoraUpdate> fixed;
+        if (!c.lora.empty()) {
+            fixed = LoraUpdate::from_directory(c.lora, c.lora_scale);
+            if (fixed->rank() > c.lora_max_rank)
+                throw std::runtime_error("Drama 3 adapter exceeds fish_drama3.lora_max_rank");
+        }
         code_embeddings_ = source->require_f32("audio_decoder.codebook_embeddings.weight",
                                                {10 * c.codebook_size, c.hidden_size});
         store_ = std::make_unique<core::BackendWeightStore>(execution.backend(), execution.backend_type(),
@@ -150,13 +157,15 @@ public:
             w.down = load(transformer + ".feed_forward.w2.weight", {c.hidden_size, c.intermediate_size});
             if (!shared) w.head = load("audio_decoder_mtp.heads." + std::to_string(local_index) + ".weight",
                                       {c.codebook_size, c.hidden_size});
-            if (!c.lora_root.empty()) {
-                w.qkv_lora.allocate(*store_, w.qkv);
-                w.output_lora.allocate(*store_, w.output);
+            if (fixed || !c.lora_root.empty()) {
+                const auto rank = fixed ? fixed->rank() : c.lora_max_rank;
+                w.qkv_lora.allocate(*store_, w.qkv, rank);
+                w.output_lora.allocate(*store_, w.output, rank);
             }
             layers_.push_back(w);
         }
         store_->upload();
+        if (fixed) apply_lora(*fixed);
         ggml_init_params params{1024 * 1024, nullptr, true};
         cache_context_.reset(ggml_init(params));
         for (auto & layer : layers_) {
@@ -180,7 +189,12 @@ public:
 
     void select_lora(const std::string & id) {
         if (active_lora_ == id) return;
-        LoraUpdate update(config_.lora_root, id);
+        LoraUpdate update(config_.lora_root, id, config_.lora_scale);
+        apply_lora(update);
+        active_lora_ = id;
+    }
+
+    void apply_lora(LoraUpdate & update) {
         for (int64_t i = 0; i < static_cast<int64_t>(layers_.size()); ++i) {
             const auto local = i - config_.shared_layers;
             const std::string prefix = (local < 0 ? "shared_layers." : "residual_layers.") +
@@ -189,7 +203,6 @@ public:
             update.prepare(layers_[i].output_lora, prefix + "wo");
         }
         update.commit();
-        active_lora_ = id;
     }
 
     void reset() { ggml_backend_buffer_clear(cache_buffer_, 0); }

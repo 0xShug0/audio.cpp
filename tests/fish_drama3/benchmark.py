@@ -21,6 +21,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--base-url', default='http://127.0.0.1:8035')
 parser.add_argument('--output-directory', type=Path, required=True)
 parser.add_argument('--count', type=int, default=100)
+parser.add_argument('--lora-id', help='Use this installed tower adapter for warmup and measured PCM streams.')
 args = parser.parse_args()
 if args.count <= 0:
     parser.error('--count must be positive')
@@ -65,6 +66,9 @@ texts = ['Hello there.', 'The careful narrator paused, then spoke clearly.',
 bodies = [{'model': 'drama-3', 'input': text, 'stream': True, 'response_format': 'pcm', 'stream_format': 'audio',
            'max_tokens': 500, 'seed': 123, 'temperature': 1.0, 'top_p': .9, 'top_k': 30,
            'options': {'references': json.dumps([reference])}} for text in texts]
+if args.lora_id:
+    for body in bodies:
+        body['options']['lora_id'] = args.lora_id
 (args.output_directory / 'requests.json').write_text(json.dumps(bodies, indent=2))
 parsed = urlparse(args.base_url)
 assert parsed.scheme == 'http', 'This localhost benchmark expects HTTP'

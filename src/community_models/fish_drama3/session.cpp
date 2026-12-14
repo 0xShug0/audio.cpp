@@ -182,7 +182,7 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
     }
     // The request mutex covers both switching and all chunks of this turn.
     try {
-        generator_->select_lora(runtime::find_option(effective.options, {"unitts_lora"}).value_or(""));
+        generator_->select_lora(runtime::find_option(effective.options, {"lora_id"}).value_or(""));
     } catch (const std::exception & error) {
         throw runtime::InvalidRequestError(error.what());
     }

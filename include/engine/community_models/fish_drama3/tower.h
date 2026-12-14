@@ -16,6 +16,8 @@ namespace engine::models::fish_drama3 {
 
 using Drama3Frame = std::array<int32_t, 11>;
 
+inline constexpr int64_t kMaxLoraRank = 64;  // drama3-tower-qkv-o-v1
+
 struct Drama3TowerConfig {
     int64_t hidden_size = 2048;
     int64_t intermediate_size = 6144;
@@ -30,7 +32,10 @@ struct Drama3TowerConfig {
     float norm_eps = 1e-6F;
     float rope_theta = 1e7F;
     float rotary_fraction = 0.25F;
+    std::filesystem::path lora;
     std::filesystem::path lora_root;
+    int64_t lora_max_rank = kMaxLoraRank;
+    float lora_scale = 1.0F;
 };
 
 struct Drama3TowerOutput {

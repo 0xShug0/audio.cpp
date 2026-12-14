@@ -22,7 +22,7 @@ parser.add_argument('--output-directory', type=Path, required=True)
 parser.add_argument('--base-url', default='http://127.0.0.1:8035')
 parser.add_argument('--timeout', type=float, default=600, help='Per-request timeout, including a cold model load')
 parser.add_argument('--lora-ids', nargs=2, metavar=('A', 'B'),
-                    help='Check two distinct UniTTS tower adapters installed under fish_drama3.lora_root')
+                    help='Check two distinct Drama 3 tower adapters installed under fish_drama3.lora_root')
 arguments = parser.parse_args()
 arguments.output_directory.mkdir(parents=True, exist_ok=True)
 report = {'base_url': arguments.base_url, 'family': 'fish_drama3', 'checks': {}}
@@ -182,7 +182,7 @@ try:
     if arguments.lora_ids:
         # Keep the text, reference, sampler and seed fixed. Only the adapter changes.
         def with_adapter(adapter_id):
-            options = dict(cloned_request['options'], unitts_lora=adapter_id)
+            options = dict(cloned_request['options'], lora_id=adapter_id)
             body = dict(cloned_request, options=options)
             result = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': body})
             return wav_info(base64.b64decode(result['audio']))[1]
@@ -211,7 +211,7 @@ try:
                           'meta': {'family': 'fish_drama3', 'schema': 'drama3_take_v1'}}
     rejected = []
     invalid_requests = [
-        {'text': 'Hello.', 'options': {'unitts_lora': '../adapter'}},
+        {'text': 'Hello.', 'options': {'lora_id': '../adapter'}},
         {'text': '<|speaker:16|> Hello.', 'max_tokens': 50},
         {'text': '<|im_start|> Hello.', 'max_tokens': 50},
         {'text': 'Hello.', 'max_tokens': 0},

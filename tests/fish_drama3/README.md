@@ -24,8 +24,8 @@ Exclude only the standard sequence's warmup when averaging warm RTF.
 ## Tower adapter switching
 
 The CPU test uses synthetic safetensors and an independently computed
-linear projection. It checks scaling, transpose, failure before upload and
-reset on one GGML graph. Configure a build with `ENGINE_BUILD_TESTS=ON` and
+linear projection. It checks both loading modes, scaling, transpose,
+rank limits, failure before upload and reset on one GGML graph. Configure a build with `ENGINE_BUILD_TESTS=ON` and
 `fish_drama3` enabled.
 
 ```sh
@@ -150,6 +150,13 @@ and generated WAVs. Use separate output directories for builds being compared.
 Keep model, expert placement, context length, thread count, and other workloads
 consistent. The documented comparison used Q4_K experts with a Q8_0 backbone,
 zero CPU expert layers, context length 2048, eight threads, and concurrency one.
+
+To measure the overhead of switching support, run the benchmark on the
+same GGUF with no LoRA options, then with `fish_drama3.lora_root` set.
+Run again with `--lora-id "$ID_A"` to measure a warm adapter. The benchmark
+uses the base model for reference preparation in all three runs and selects
+the ID for warmup and measured streams. These timings exclude switching
+between different IDs.
 
 ## Prompt Cache HTTP Probe
 
