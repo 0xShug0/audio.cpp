@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,7 +25,10 @@ struct SampleRequest {
     std::string solver = "euler";
     uint64_t seed = 42;
     double chunk_seconds = 2.72;
-    double overlap_seconds = 0.25;
+    // Crossfade overlap in seconds; empty defaults to a quarter of the
+    // window, which is the reference's 0.25 overlap ratio at the default
+    // window length.
+    std::optional<double> overlap_seconds;
 };
 
 // The full enhance pipeline: RMS normalize, cubic-compressed M/S STFT encode,

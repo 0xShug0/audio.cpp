@@ -125,8 +125,16 @@ std::vector<float> Model::enhance(const std::vector<float> & wav_stereo, const S
     const int64_t chunk_frames =
         std::max<int64_t>(64, std::llround(request.chunk_seconds * spectral::kSampleRate / spectral::kHopLength));
     const int64_t chunk_len = (chunk_frames - 1) * spectral::kHopLength;
-    const int64_t hop = std::max<int64_t>(spectral::kHopLength * 8,
-        static_cast<int64_t>(static_cast<double>(chunk_len) * (1.0 - request.overlap_seconds)));
+    // The overlap option is in seconds like the rest of the framework; an
+    // unset overlap is a quarter of the window, the reference's default 0.25
+    // ratio at the default window length.
+    const int64_t overlap_samples = request.overlap_seconds
+        ? static_cast<int64_t>(std::llround(*request.overlap_seconds * spectral::kSampleRate))
+        : chunk_len / 4;
+    if (overlap_samples >= chunk_len) {
+        throw std::runtime_error("Overtone audio_chunk_overlap_sec must be smaller than the window length");
+    }
+    const int64_t hop = std::max<int64_t>(spectral::kHopLength * 8, chunk_len - overlap_samples);
     const int64_t fade = chunk_len - hop;
 
     // One window: encode, sample, decode back to `length` samples.

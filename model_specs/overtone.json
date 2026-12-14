@@ -66,10 +66,8 @@
       {
         "name": "audio_chunk_overlap_sec",
         "type": "float",
-        "description": "Overlap between render windows in seconds, crossfaded with a raised cosine.",
+        "description": "Overlap between render windows in seconds, crossfaded with a raised cosine; must be nonnegative and smaller than the window. Defaults to a quarter of the window, which is the reference's 0.25 overlap ratio at the default window length.",
         "min": 0,
-        "max": 2,
-        "default": 0.25,
         "required": false
       }
     ],

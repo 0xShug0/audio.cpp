@@ -142,8 +142,9 @@ public:
         }
         if (const auto overlap =
                 runtime::parse_finite_float_option(request.options, {"audio_chunk_overlap_sec"})) {
-            if (*overlap < 0.0 || *overlap > 2.0) {
-                throw std::runtime_error("Overtone audio_chunk_overlap_sec must be within 0..2");
+            if (*overlap < 0.0 || *overlap >= sampling.chunk_seconds) {
+                throw std::runtime_error(
+                    "Overtone audio_chunk_overlap_sec must be nonnegative and smaller than the chunk duration");
             }
             sampling.overlap_seconds = *overlap;
         }

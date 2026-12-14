@@ -57,7 +57,7 @@ build/vulkan/bin/audiocpp_cli --task s2s --family overtone \
 | `solver` | `euler` | `euler` (one network call per step) or `midpoint` (two) |
 | `seed` | 42 | Prior-noise seed; chunk *i* draws with `seed + i` |
 | `audio_chunk_duration_sec` | 2.72 | Overlap-add window for long inputs |
-| `audio_chunk_overlap_sec` | 0.25 | Raised-cosine crossfade overlap |
+| `audio_chunk_overlap_sec` | quarter of the window | Crossfade overlap in seconds, raised cosine; must be smaller than the window |
 
 ## Session Options (use with `--session-option`)
 
