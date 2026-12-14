@@ -165,7 +165,9 @@ struct NagisaSegmenter::Impl {
             input = ggml_new_tensor_2d(ctx.ggml, GGML_TYPE_F32, input_width, length);
             ggml_set_input(input);
             const auto x = core::wrap_tensor(input, core::TensorShape::from_dims({length, input_width}), GGML_TYPE_F32);
-            const auto h = modules::BidirectionalLSTMModule({input_width, hidden}).build(ctx, x, zero, zero, zero, zero, lstm);
+            modules::LSTMSequenceConfig recurrent{input_width, hidden};
+            recurrent.assembly = modules::LSTMSequenceAssembly::DirectWrite;
+            const auto h = modules::BidirectionalLSTMModule(recurrent).build(ctx, x, zero, zero, zero, zero, lstm);
             output = modules::LinearModule({2 * hidden, 6, true}).build(ctx, h.sequence, projection).tensor;
             ggml_set_output(output);
             ggml_build_forward_expand(graph->graph(), output);

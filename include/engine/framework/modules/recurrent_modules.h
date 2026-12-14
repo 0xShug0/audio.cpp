@@ -23,6 +23,8 @@ struct LSTMCellOutputs {
     core::TensorValue cell;
 };
 
+enum class LSTMSequenceAssembly { Concat, DirectWrite };
+
 struct LSTMSequenceConfig {
     int64_t input_size = 0;
     int64_t hidden_size = 0;
@@ -32,6 +34,7 @@ struct LSTMSequenceConfig {
     // Put the non-activation operand first in commutative gate multiplies so
     // backends can fuse a following sigmoid with the multiply.
     bool fusion_friendly_gate_mul = false;
+    LSTMSequenceAssembly assembly = LSTMSequenceAssembly::Concat;
 };
 
 struct LSTMSequenceWeights {

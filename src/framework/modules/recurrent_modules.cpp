@@ -183,7 +183,11 @@ LSTMSequenceOutputs build_lstm_sequence(
         ctx,
         input,
         {weights.weight_ih, weights.bias_ih});
-    std::vector<core::TensorValue> steps(static_cast<size_t>(frames));
+    const bool direct = config.assembly == LSTMSequenceAssembly::DirectWrite;
+    auto * sequence_buffer = direct
+        ? ggml_new_tensor_2d(ctx.ggml, GGML_TYPE_F32, config.hidden_size, frames * batch)
+        : nullptr;
+    std::vector<core::TensorValue> steps(direct ? 0 : static_cast<size_t>(frames));
     auto hidden = initial_hidden;
     auto cell = initial_cell;
     const ConcatModule concat_rows({0});
@@ -204,9 +208,24 @@ LSTMSequenceOutputs build_lstm_sequence(
             config.fusion_friendly_gate_mul);
         hidden = outputs.hidden;
         cell = outputs.cell;
+        if (direct) {
+            // Consume each state in recurrence order, even when writing the sequence backwards.
+            sequence_buffer = ggml_set_2d_inplace(ctx.ggml, sequence_buffer, hidden.tensor,
+                sequence_buffer->nb[1], static_cast<size_t>(t * batch) * sequence_buffer->nb[1]);
+            continue;
+        }
         steps[static_cast<size_t>(t)] = config.batched
             ? core::reshape_tensor(ctx, hidden, core::TensorShape::from_dims({1, batch, config.hidden_size}))
             : hidden;
+    }
+
+    if (direct) {
+        auto sequence = core::wrap_tensor(sequence_buffer,
+            core::TensorShape::from_dims({frames * batch, config.hidden_size}), GGML_TYPE_F32);
+        if (config.batched) {
+            sequence = core::reshape_tensor(ctx, sequence, core::TensorShape::from_dims({frames, batch, config.hidden_size}));
+        }
+        return {sequence, hidden, cell};
     }
 
     if (config.batched) {
