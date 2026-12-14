@@ -10,6 +10,7 @@
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/norm_modules.h"
+#include "engine/framework/modules/positional_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -93,8 +95,16 @@ std::vector<int64_t> audio_attention_window_lengths(int64_t tokens, int64_t wind
     return lengths;
 }
 
-std::vector<float> audio_attention_mask(int64_t tokens, const std::vector<int64_t> & window_lengths) {
+std::vector<float> audio_attention_mask(int64_t tokens, const std::vector<int64_t> & window_lengths,
+    int64_t causal_window) {
     std::vector<float> values(static_cast<size_t>(tokens * tokens), -INFINITY);
+    if (causal_window > 0) {
+        for (int64_t row = 0; row < tokens; ++row) {
+            auto start = values.begin() + row * tokens;
+            std::fill(start + std::max<int64_t>(0, row + 1 - causal_window), start + row + 1, 0.0F);
+        }
+        return values;
+    }
     int64_t offset = 0;
     for (const int64_t length : window_lengths) {
         for (int64_t row = 0; row < length; ++row) {
@@ -144,7 +154,8 @@ core::TensorValue audio_self_attention(
     const modules::AttentionWeights & weights,
     int64_t hidden_size,
     int64_t heads,
-    const core::TensorValue & attention_mask) {
+    const core::TensorValue & attention_mask,
+    const core::TensorValue & positions) {
     const int64_t dim = hidden_size / heads;
     const modules::LinearModule q_proj({hidden_size, hidden_size, true});
     const modules::LinearModule k_proj({hidden_size, hidden_size, true});
@@ -154,6 +165,11 @@ core::TensorValue audio_self_attention(
     auto q = reshape_audio_heads(ctx, q_proj.build(ctx, input, {weights.q_weight, weights.q_bias}), heads, dim);
     auto k = reshape_audio_heads(ctx, k_proj.build(ctx, input, {weights.k_weight, weights.k_bias}), heads, dim);
     auto v = reshape_audio_heads(ctx, v_proj.build(ctx, input, {weights.v_weight, weights.v_bias}), heads, dim);
+    if (positions.valid()) {
+        const modules::RoPEModule rope({dim});
+        q = rope.build(ctx, q, positions);
+        k = rope.build(ctx, k, positions);
+    }
     auto q_heads = modules::TransposeModule({{0, 2, 1, 3}, q.shape.rank}).build(ctx, q);
     auto k_heads = modules::TransposeModule({{0, 2, 1, 3}, k.shape.rank}).build(ctx, k);
     auto v_heads = modules::TransposeModule({{0, 2, 1, 3}, v.shape.rank}).build(ctx, v);
@@ -172,7 +188,8 @@ core::TensorValue audio_encoder_layer(
     const core::TensorValue & input,
     const modules::TransformerEncoderBlockWeights & weights,
     const Qwen3AudioEncoderConfig & config,
-    const core::TensorValue & attention_mask) {
+    const core::TensorValue & attention_mask,
+    const core::TensorValue & positions) {
     const modules::LayerNormModule norm({config.d_model, 1.0e-5F, true, true});
     auto attn_in = norm.build(ctx, input, weights.norm1);
     auto attn = audio_self_attention(
@@ -181,7 +198,8 @@ core::TensorValue audio_encoder_layer(
         weights.self_attention,
         config.d_model,
         config.encoder_attention_heads,
-        attention_mask);
+        attention_mask,
+        positions);
     auto x = modules::AddModule().build(ctx, input, attn);
     auto ff_in = norm.build(ctx, x, weights.norm2);
     auto ff = modules::FeedForwardModule({config.d_model, config.encoder_ffn_dim, true, modules::GeluApproximation::ExactErf})
@@ -329,9 +347,11 @@ std::shared_ptr<const Qwen3AudioEncoderWeights> load_weights(
         store->load_tensor(source, projector_prefix + proj2 + ".weight", storage_type, {config.output_dim, config.d_model}),
         store->load_f32_tensor(source, projector_prefix + proj2 + ".bias", {config.output_dim}),
     };
-    weights->positional_embedding = store->make_f32(
-        core::TensorShape::from_dims({config.max_source_positions, config.d_model}),
-        sinusoidal_positions(config.max_source_positions, config.d_model));
+    if (!config.causal_rope_window) {
+        weights->positional_embedding = store->make_f32(
+            core::TensorShape::from_dims({config.max_source_positions, config.d_model}),
+            sinusoidal_positions(config.max_source_positions, config.d_model));
+    }
     store->upload();
     return weights;
 }
@@ -461,14 +481,20 @@ public:
             x,
             {weights_->conv_out_weight, std::nullopt});
         const int64_t tokens = x.shape.dims[1];
-        auto pos = weights_->positional_embedding;
-        pos = modules::SliceModule({0, 0, tokens}).build(ctx, pos);
-        pos = core::reshape_tensor(ctx, pos, core::TensorShape::from_dims({1, tokens, config.d_model}));
-        if (chunk_count_ > 1) {
-            pos = modules::RepeatModule({core::TensorShape::from_dims({chunk_count_, tokens, config.d_model})})
-                      .build(ctx, pos);
+        core::TensorValue positions;
+        if (config.causal_rope_window) {
+            positions = core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({output_tokens_}));
+            positions_ = positions.tensor;
+            ggml_set_input(positions_);
+        } else {
+            auto pos = modules::SliceModule({0, 0, tokens}).build(ctx, weights_->positional_embedding);
+            pos = core::reshape_tensor(ctx, pos, core::TensorShape::from_dims({1, tokens, config.d_model}));
+            if (chunk_count_ > 1) {
+                pos = modules::RepeatModule({core::TensorShape::from_dims({chunk_count_, tokens, config.d_model})})
+                          .build(ctx, pos);
+            }
+            x = modules::AddModule().build(ctx, x, pos);
         }
-        x = modules::AddModule().build(ctx, x, pos);
         core::TensorValue compacted;
         for (int64_t chunk = 0; chunk < chunk_count_; ++chunk) {
             auto chunk_value = modules::SliceModule({0, chunk, 1}).build(ctx, x);
@@ -481,14 +507,14 @@ public:
                 : chunk_value;
         }
         x = compacted;
-        attention_mask_values_ = audio_attention_mask(output_tokens_, attention_window_lengths_);
+        attention_mask_values_ = audio_attention_mask(output_tokens_, attention_window_lengths_, config.causal_rope_window);
         auto attention_mask = core::make_tensor(
             ctx,
             GGML_TYPE_F32,
             core::TensorShape::from_dims({1, 1, output_tokens_, output_tokens_}));
         attention_mask_ = attention_mask.tensor;
         for (const auto & layer : weights_->layers) {
-            x = audio_encoder_layer(ctx, x, bind_layer(layer), config, attention_mask);
+            x = audio_encoder_layer(ctx, x, bind_layer(layer), config, attention_mask, positions);
         }
         x = modules::LayerNormModule({config.d_model, 1.0e-5F, true, true})
                 .build(ctx, x, {weights_->ln_post_weight, weights_->ln_post_bias});
@@ -553,6 +579,11 @@ public:
             source_frame += chunk_length;
         }
         auto timing_start = Clock::now();
+        if (positions_) {
+            std::vector<int32_t> ids(static_cast<size_t>(output_tokens_));
+            std::iota(ids.begin(), ids.end(), 0);
+            ggml_backend_tensor_set(positions_, ids.data(), 0, ids.size() * sizeof(int32_t));
+        }
         ggml_backend_tensor_set(input_, padded_features.data(), 0, padded_features.size() * sizeof(float));
         ggml_backend_tensor_set(attention_mask_, attention_mask_values_.data(), 0, attention_mask_values_.size() * sizeof(float));
         debug::timing_log_scalar(trace_name_ + ".input_upload_ms", engine::debug::elapsed_ms(timing_start, Clock::now()));
@@ -595,6 +626,7 @@ private:
     std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * attention_mask_ = nullptr;
+    ggml_tensor * positions_ = nullptr;
     ggml_tensor * output_ = nullptr;
     ggml_cgraph * graph_ = nullptr;
     std::unique_ptr<std::remove_pointer_t<ggml_gallocr_t>, GgmlGallocrDeleter> gallocr_;
@@ -614,6 +646,9 @@ Qwen3AudioEncoderRuntime::Qwen3AudioEncoderRuntime(
     }
     if (options_.graph_arena_bytes == 0) {
         throw std::runtime_error("Qwen3 audio encoder graph arena must be non-zero");
+    }
+    if (config_.causal_rope_window < 0) {
+        throw std::invalid_argument("Qwen3 audio encoder causal window must be non-negative");
     }
     if (config_.activation_function != "gelu") {
         throw std::runtime_error("Qwen3 audio encoder requires GELU activation");

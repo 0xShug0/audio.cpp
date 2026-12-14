@@ -2102,6 +2102,28 @@ audiocpp_add_model(voxtral_realtime
         engine::models::voxtral_realtime::make_voxtral_realtime_loader
 )
 
+# Realtime Thinker uses the Drama 3 backbone without its speech decoder.
+add_library(engine_fish_backbone OBJECT EXCLUDE_FROM_ALL
+    src/community_models/fish_drama3/backbone.cpp)
+audiocpp_configure_runtime_object(engine_fish_backbone)
+
+audiocpp_add_model(fish_realtime
+    SOURCES
+        src/community_models/fish_realtime/atd.cpp
+        src/community_models/fish_realtime/model.cpp
+        src/community_models/fish_realtime/thinker.cpp
+        src/community_models/fish_realtime/turn_decoder.cpp
+    INCLUDES
+        engine/community_models/fish_realtime/session.h
+    LOADERS
+        engine::community_models::fish_realtime::make_fish_atd_loader
+        engine::community_models::fish_realtime::make_fish_realtime_loader
+    OBJECT_LIBRARIES
+        engine_fish_backbone
+    ALIASES
+        fish_atd
+)
+
 audiocpp_add_model(fish_audio
     SOURCES
         src/models/fish_audio/ar.cpp
@@ -2170,7 +2192,6 @@ audiocpp_add_model(plapre
 audiocpp_add_model(fish_drama3
     SOURCES
         src/community_models/fish_drama3/assets.cpp
-        src/community_models/fish_drama3/backbone.cpp
         src/community_models/fish_drama3/generator.cpp
         src/community_models/fish_drama3/loader.cpp
         src/community_models/fish_drama3/prompt.cpp
@@ -2183,6 +2204,7 @@ audiocpp_add_model(fish_drama3
     LOADERS
         engine::models::fish_drama3::make_fish_drama3_loader
     OBJECT_LIBRARIES
+        engine_fish_backbone
         utf8proc_vendor
 )
 
