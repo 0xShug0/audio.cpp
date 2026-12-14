@@ -525,7 +525,7 @@ int main(int argc, char ** argv) {
         const bool cuda = argc == 5 && std::string(argv[4]) == "cuda";
         const bool vulkan = argc == 5 && std::string(argv[4]) == "vulkan";
         core::ExecutionContext execution({cuda ? core::BackendType::Cuda :
-            vulkan ? core::BackendType::Vulkan : core::BackendType::Cpu, 0, 8});
+            vulkan ? core::BackendType::Vulkan : core::BackendType::Cpu, 0, 2});
         check_device_denoiser(execution);
         check_denoiser_phases(execution);
         check_private_view_preparation(execution);

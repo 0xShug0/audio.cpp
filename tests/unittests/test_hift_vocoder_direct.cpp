@@ -115,7 +115,7 @@ HiftVocoderConfig config(cd::Policy policy) {
 
 std::vector<float> synthesize(cd::Policy policy, const std::vector<float> & mel, int64_t frames) {
     engine::core::BackendConfig backend;
-    backend.threads = 4;
+    backend.threads = 2;
     const auto vocoder = HiftVocoderComponent::load_from_tensor_source(std::make_shared<GeneratedSource>(), backend,
                                                                        config(policy));
     return vocoder.synthesize(mel, frames, 1234).waveform;

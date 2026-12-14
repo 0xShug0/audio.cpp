@@ -441,7 +441,7 @@ void cpu_placement_precedence(core::ExecutionContext & execution, const assets::
     std::unique_ptr<core::ExecutionContext> auxiliary;
     auto * host = &execution;
     if (!core::is_host_backend(execution.backend())) {
-        core::BackendConfig config; config.threads = 8;
+        core::BackendConfig config; config.threads = 2;
         auxiliary = std::make_unique<core::ExecutionContext>(config); host = auxiliary.get();
     }
     moe::PolicyConfig selection;
@@ -628,7 +628,7 @@ int main(int argc, char ** argv) {
     const auto start = std::chrono::steady_clock::now();
     try {
         engine::debug::configure_logging({true, std::nullopt});
-        core::BackendConfig config; config.threads = 8;
+        core::BackendConfig config; config.threads = 2;
         if (argc > 1 && std::string(argv[1]) == "cuda") config.type = core::BackendType::Cuda;
         if (argc > 1 && std::string(argv[1]) == "vulkan") config.type = core::BackendType::Vulkan;
         if (argc > 1 && std::string(argv[1]) == "metal") config.type = core::BackendType::Metal;

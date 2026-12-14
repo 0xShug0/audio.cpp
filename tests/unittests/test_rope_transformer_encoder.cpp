@@ -245,7 +245,7 @@ void check(core::ExecutionContext & execution, bool tables, bool flash, int64_t 
 int main(int argc, char ** argv) {
     const auto started = std::chrono::steady_clock::now();
     try {
-        core::BackendConfig backend; backend.type = core::BackendType::Cpu; backend.threads = 8;
+        core::BackendConfig backend; backend.type = core::BackendType::Cpu; backend.threads = 2;
         debug::LoggingConfig logging;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
