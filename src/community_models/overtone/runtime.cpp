@@ -23,6 +23,8 @@ struct Model::State {
 
 namespace {
 
+constexpr double kPi = 3.141592653589793238462643383279502884;
+
 // torch/np reflect padding: index bounces without repeating the edge sample.
 int64_t reflect_index(int64_t index, int64_t length) {
     while (index < 0 || index >= length) {
@@ -189,7 +191,7 @@ std::vector<float> Model::enhance(const std::vector<float> & wav_stereo, const S
         for (int64_t i = 0; i < fade; ++i) {
             // np.linspace(0, pi, fade): a single-sample fade is a zero sample.
             const double ramp = fade > 1
-                ? 0.5 * (1.0 - std::cos(M_PI * static_cast<double>(i) / (fade - 1)))
+                ? 0.5 * (1.0 - std::cos(kPi * static_cast<double>(i) / (fade - 1)))
                 : 0.0;
             window[static_cast<size_t>(i)] = ramp;
             window[static_cast<size_t>(chunk_len - 1 - i)] = ramp;
