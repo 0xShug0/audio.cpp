@@ -725,6 +725,7 @@ add_library(engine_core OBJECT
     src/framework/modules/transformers/gemma_decoder.cpp
     src/framework/modules/optimizations/fast_kv_modules.cpp
     src/framework/tokenizers/hf_tokenizer_json.cpp
+    src/framework/tokenizers/hf_unigram.cpp
     src/framework/tokenizers/llama_bpe.cpp
     src/framework/tokenizers/qwen_bpe_bundle.cpp
     external/llama_tokenizer/bpe-core.cpp

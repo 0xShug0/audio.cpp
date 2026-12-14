@@ -85,6 +85,19 @@ explicit source/timestamp sample rates. `append_chunk_speech_metadata()` handles
 speech metadata under the same retained-region contract. Context removal must use
 the correct source and timestamp clocks, especially after resampling.
 
+### Hugging Face Unigram tokenizer
+
+[HuggingFaceUnigramTokenizer](../../include/engine/framework/tokenizers/hf_unigram.h)
+encodes text with the Unigram model of a `tokenizer.json` exactly as Hugging Face
+`tokenizers` does with `add_special_tokens=False`: added tokens are cut out of
+the raw text first (leftmost, then longest), the rest goes through the Metaspace
+pre-tokenizer and the Unigram lattice, including its tie-breaking, unknown-run
+fusion and byte fallback. It does not apply the post-processor: BOS/EOS framing
+and padding stay with the caller. Configurations it cannot reproduce (a
+normalizer, another pre-tokenizer, `lstrip`/`rstrip`/`single_word`/`normalized`
+added tokens)
+are rejected at construction, not approximated.
+
 ### Cache slots and runtime caches
 
 [CacheSlots](../../include/engine/framework/runtime/cache_slots.h) is a bounded,
@@ -185,3 +198,7 @@ implementation is header-only and its recency/eviction logic is visible beside
 the API. Validate chunk tails, non-aligned lengths, context clipping and clock
 conversion separately from model inference. Resampling quality requires an
 independent algorithm reference, not a cache-hit versus cache-miss comparison.
+
+The [Unigram tokenizer tests](../../tests/unittests/test_hf_unigram_tokenizer.cpp)
+compare token ids with `tokenizers`, using synthetic `tokenizer.json` files from
+[their generator](../../tests/unittests/hf_unigram_tokenizer_reference.py).
