@@ -11,7 +11,6 @@
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
-#include "engine/framework/sampling/torch_cpu_random.h"
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/tokenizers/hf_unigram.h"
@@ -248,16 +247,6 @@ int64_t find_flattening_point(const std::vector<float> & latent, int64_t frames,
         }
     }
     return frames;
-}
-
-// The initial latent. The Python runtime draws it with a generator on the
-// model device, so the values follow the backend: torch's CPU generator on the
-// CPU, the framework's reproduction of the torch CUDA generator otherwise.
-std::vector<float> initial_noise(size_t count, uint32_t seed, core::BackendType backend_type) {
-    if (backend_type == core::BackendType::Cpu) {
-        return sampling::generate_torch_cpu_randn(count, seed);
-    }
-    return sampling::generate_torch_cuda_randn(count, seed, sampling::TorchRandnPrecision::Float32);
 }
 
 // Everything of a request that is settled before any model work.
@@ -740,7 +729,7 @@ private:
         sample_request.t_schedule_mode = plan.t_schedule_mode;
         sample_request.sway_coeff = plan.sway_coeff;
         sample_request.initial_noise =
-            initial_noise(static_cast<size_t>(length.frames * latent_dim), plan.seed, backend_type_);
+            sampling::generate_torch_randn(static_cast<size_t>(length.frames * latent_dim), plan.seed, backend_type_);
         IrodoriV5SampleTiming timing;
         const auto latent = sampler_->sample(sample_request, &timing);
         const double sample_ms = debug::elapsed_ms(sample_start);
