@@ -1,6 +1,6 @@
 #include "engine/models/irodori_tts/rf_dit.h"
 #include "engine/models/irodori_tts/duration.h"
-#include "engine/models/irodori_tts/noise.h"
+#include "engine/framework/sampling/torch_random.h"
 #include "engine/framework/runtime/model_routing.h"
 #include "engine/models/irodori_tts/schedule.h"
 #include "mf_dit.h"
@@ -1508,7 +1508,7 @@ public:
     const auto &config = assets_->config;
     const int64_t hop_length = assets_->codec.hop_length;
     const SampleShape shape = resolve_sample_shape(request);
-    std::vector<float> x_t = generate_irodori_initial_noise(
+    std::vector<float> x_t = sampling::generate_torch_randn(
         static_cast<size_t>(shape.patched_steps * shape.patched_dim),
         request.generation.seed, backend_type_);
 

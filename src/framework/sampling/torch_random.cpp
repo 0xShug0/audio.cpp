@@ -3,6 +3,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/dynamic_library.h"
+#include "engine/framework/sampling/torch_cpu_random.h"
 #ifdef ENGINE_HAS_CUDA_TORCH_RANDOM
 #include "torch_random_cuda_runtime.h"
 #endif
@@ -175,6 +176,13 @@ void fill_torch_cuda_randn(
         }
         output[index] = value;
     }
+}
+
+std::vector<float> generate_torch_randn(size_t count, uint32_t seed, core::BackendType backend_type) {
+    if (backend_type == core::BackendType::Cpu) {
+        return generate_torch_cpu_randn(count, seed);
+    }
+    return generate_torch_cuda_randn(count, seed, TorchRandnPrecision::Float32);
 }
 
 std::vector<float> generate_torch_cuda_randn(

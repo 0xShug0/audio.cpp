@@ -2463,7 +2463,6 @@ audiocpp_add_model(irodori_tts
         src/models/irodori_tts/condition_encoder.cpp
         src/models/irodori_tts/duration.cpp
         src/models/irodori_tts/mf_dit.cpp
-        src/models/irodori_tts/noise.cpp
         src/models/irodori_tts/rf_dit.cpp
         src/models/irodori_tts/session.cpp
         src/models/irodori_tts/tokenizer_text.cpp
@@ -2474,10 +2473,6 @@ audiocpp_add_model(irodori_tts
     OBJECT_LIBRARIES
         utf8proc_vendor
 )
-if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # Keep multiply-add rounding identical to torch's CPU noise kernel.
-    set_source_files_properties(src/models/irodori_tts/noise.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
-endif()
 
 audiocpp_add_model(irodori_tts_v5
     SOURCES

@@ -1,6 +1,5 @@
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/models/irodori_tts/duration.h"
-#include "engine/models/irodori_tts/noise.h"
 
 #include "test_assert.h"
 
@@ -107,7 +106,7 @@ void check_noise(
     size_t count,
     uint64_t checksum,
     const std::vector<std::pair<size_t, float>> & spots) {
-    const auto noise = generate_irodori_initial_noise(count, seed, BackendType::Cpu);
+    const auto noise = engine::sampling::generate_torch_randn(count, seed, BackendType::Cpu);
     const std::string label = "noise seed " + std::to_string(seed) + " count " + std::to_string(count);
     require(noise.size() == count, label + ": size");
     for (const auto & [index, expected] : spots) {
@@ -138,11 +137,11 @@ void test_cpu_initial_noise() {
 // The CUDA backend draws from the framework's torch CUDA generator.
 void test_cuda_initial_noise() {
     for (const uint32_t seed : {0U, 1234U, 4294967295U}) {
-        const auto noise = generate_irodori_initial_noise(3200, seed, BackendType::Cuda);
+        const auto noise = engine::sampling::generate_torch_randn(3200, seed, BackendType::Cuda);
         const auto expected = engine::sampling::generate_torch_cuda_randn(
             3200, seed, engine::sampling::TorchRandnPrecision::Float32);
         require(noise == expected, "CUDA noise seed " + std::to_string(seed));
-        require(noise != generate_irodori_initial_noise(3200, seed, BackendType::Cpu),
+        require(noise != engine::sampling::generate_torch_randn(3200, seed, BackendType::Cpu),
                 "CUDA and CPU noise must differ for seed " + std::to_string(seed));
     }
 }

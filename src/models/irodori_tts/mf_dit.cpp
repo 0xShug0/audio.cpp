@@ -4,7 +4,7 @@
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/weight_binding.h"
-#include "engine/models/irodori_tts/noise.h"
+#include "engine/framework/sampling/torch_random.h"
 #include "engine/models/irodori_tts/schedule.h"
 
 #include <utility>
@@ -34,7 +34,7 @@ std::vector<float> sample_irodori_meanflow(
     const IrodoriGenerationOptions &options, int64_t patched_steps,
     int64_t patched_dim, bool mem_saver, core::BackendType backend_type,
     modules::FlowSamplerSingleBranchDenoiserConfig denoiser) {
-  auto latent = generate_irodori_initial_noise(
+  auto latent = sampling::generate_torch_randn(
       static_cast<size_t>(patched_steps * patched_dim), options.seed,
       backend_type);
 

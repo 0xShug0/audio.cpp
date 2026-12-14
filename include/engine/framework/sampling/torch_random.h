@@ -44,6 +44,9 @@ void fill_torch_cuda_randn(
     TorchRandnPrecision precision = TorchRandnPrecision::Float32,
     uint64_t start_index = 0);
 
+// Float32 noise uses the CPU sequence on CPU (at least 16 values) and the CUDA sequence elsewhere.
+std::vector<float> generate_torch_randn(size_t count, uint32_t seed, core::BackendType backend_type);
+
 std::vector<float> generate_torch_cuda_randn(
     size_t count,
     uint64_t seed,
