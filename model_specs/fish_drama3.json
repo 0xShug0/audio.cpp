@@ -31,6 +31,12 @@
   "options": {
     "request": [
       {
+        "name": "lora_id",
+        "type": "string",
+        "description": "SHA-256 of the Drama 3 tower adapter descriptor in lora_root. Omit to use the session default.",
+        "required": false
+      },
+      {
         "name": "encode_reference_only",
         "type": "bool",
         "description": "Prepare reference VQ codes without generating speech. Use the task API to receive drama3_reference_v1 acoustic-token artifacts.",
@@ -132,6 +138,35 @@
       }
     ],
     "session": [
+      {
+        "name": "lora",
+        "type": "path",
+        "description": "Directory containing a fixed tower adapter for this session. Mutually exclusive with lora_root.",
+        "required": false
+      },
+      {
+        "name": "lora_scale",
+        "type": "float",
+        "description": "Multiplier for the tower adapter's alpha/r scaling.",
+        "required": false,
+        "min": 0,
+        "default": 1.0
+      },
+      {
+        "name": "lora_root",
+        "type": "path",
+        "description": "Trusted directory for per-request tower adapters in streaming sessions. Mutually exclusive with lora.",
+        "required": false
+      },
+      {
+        "name": "lora_max_rank",
+        "type": "int",
+        "description": "Maximum accepted rank. With lora_root this sets the size of the reusable adapter buffers.",
+        "required": false,
+        "min": 1,
+        "max": 64,
+        "default": 64
+      },
       {
         "name": "perf_mode",
         "type": "enum",

@@ -180,6 +180,12 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
         }
         return result;
     }
+    // The request mutex covers both switching and all chunks of this turn.
+    try {
+        generator_->select_lora(runtime::find_option(effective.options, {"lora_id"}).value_or(""));
+    } catch (const std::exception & error) {
+        throw runtime::InvalidRequestError(error.what());
+    }
     std::vector<Drama3Take> history;
     for (const auto & artifact : effective.input_artifacts) {
         if (artifact.kind != runtime::ArtifactKind::AcousticTokens) continue;

@@ -142,6 +142,22 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.reuse_reference_prefill"})) {
         reuse_reference_prefill_ = runtime::parse_bool_option(*value, "fish_drama3.reuse_reference_prefill");
     }
+    auto tower_config = assets_->tower;
+    tower_config.lora = runtime::find_option(options.options, {"fish_drama3.lora"}).value_or("");
+    tower_config.lora_root = runtime::find_option(options.options, {"fish_drama3.lora_root"}).value_or("");
+    tower_config.lora_max_rank = runtime::parse_positive_i64_option(
+        options.options, {"fish_drama3.lora_max_rank"}, kMaxLoraRank);
+    tower_config.lora_scale = runtime::parse_finite_float_option(options.options, {"fish_drama3.lora_scale"}).value_or(1.0F);
+    if (tower_config.lora_max_rank > kMaxLoraRank || tower_config.lora_scale < 0)
+        throw std::runtime_error("Drama 3 requires lora_max_rank in [1, 64] and nonnegative lora_scale");
+    if (!tower_config.lora.empty() && !tower_config.lora_root.empty())
+        throw std::runtime_error("Choose either fish_drama3.lora or fish_drama3.lora_root");
+    if (!tower_config.lora_root.empty()) {
+        if (!streaming || !std::filesystem::is_directory(tower_config.lora_root))
+            throw std::runtime_error("Dynamic Drama 3 LoRA requires a streaming session and an adapter directory");
+        tower_config.lora_root = std::filesystem::canonical(tower_config.lora_root);
+    }
+
     auto backbone_config = assets_->backbone;
     backbone_config.decode_cache_steps = cache_steps_;
     const auto perf_mode = runtime::find_option(options.options, {"fish_drama3.perf_mode"}).value_or("off");
@@ -188,7 +204,7 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     decoder_ = backbone_->create_decode_session(cache_steps_);
     const auto tower_prefill_cache_mb = runtime::parse_i64_option(options.options, {"fish_drama3.tower_prefill_cache_mb"}).value_or(256);
     if (tower_prefill_cache_mb < 0 || tower_prefill_cache_mb > 4096) throw std::runtime_error("Drama 3 tower_prefill_cache_mb must be between 0 and 4096");
-    tower_ = std::make_unique<Drama3Tower>(assets_->model_weights, assets_->tower, execution, cache_steps_,
+    tower_ = std::make_unique<Drama3Tower>(assets_->model_weights, tower_config, execution, cache_steps_,
         static_cast<size_t>(tower_prefill_cache_mb) * 1024u * 1024u);
     auto codec_backend = options.backend;
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_backend"})) {
@@ -242,6 +258,8 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
                     if (assets_->model_weights->source_path() != assets_->codec_weights->source_path()) {
                         io::cache_file_identity(identity, assets_->model_weights->source_path());
                     }
+                    // A fixed adapter can change in place between offline sessions.
+                    if (!tower_config.lora.empty()) io::cache_file_identity(identity, tower_config.lora / "adapter.json");
                     cache_backend_identity(identity, execution);
                     const std::map<std::string, std::string> sorted_options(options.options.begin(), options.options.end());
                     for (const auto & [key, value] : sorted_options) {

@@ -12,7 +12,9 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_fish_drama3_loader() {
         auto validation_options = options;
         // Published standalone contracts predate these opt-in controls.
         // Their values are checked by the generator and backbone constructors.
-        for (const auto * key : {"fish_drama3.disk_experts", "fish_drama3.expert_cache_size", "fish_drama3.disk_expert_read_threads", "fish_drama3.pin_experts",
+        for (const auto * key : {"fish_drama3.lora", "fish_drama3.lora_scale",
+                                 "fish_drama3.lora_root", "fish_drama3.lora_max_rank",
+                                 "fish_drama3.disk_experts", "fish_drama3.expert_cache_size", "fish_drama3.disk_expert_read_threads", "fish_drama3.pin_experts",
                                  "fish_drama3.codec_encoder_f32_accumulation", "fish_drama3.codec_encoder_bf16_compute",
                                  "fish_drama3.codec_encoder_chunk_samples", "fish_drama3.device_sampling",
                                  "fish_drama3.codec_batch_frames", "fish_drama3.codec_async_decode", "fish_drama3.codec_window_frames", "fish_drama3.codec_overlap",

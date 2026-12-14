@@ -7,12 +7,16 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace engine::models::fish_drama3 {
 
 using Drama3Frame = std::array<int32_t, 11>;
+
+inline constexpr int64_t kMaxLoraRank = 64;  // drama3-tower-qkv-o-v1
 
 struct Drama3TowerConfig {
     int64_t hidden_size = 2048;
@@ -28,6 +32,10 @@ struct Drama3TowerConfig {
     float norm_eps = 1e-6F;
     float rope_theta = 1e7F;
     float rotary_fraction = 0.25F;
+    std::filesystem::path lora;
+    std::filesystem::path lora_root;
+    int64_t lora_max_rank = kMaxLoraRank;
+    float lora_scale = 1.0F;
 };
 
 struct Drama3TowerOutput {
@@ -46,6 +54,7 @@ public:
     Drama3Tower(const Drama3Tower &) = delete;
     Drama3Tower & operator=(const Drama3Tower &) = delete;
 
+    void select_lora(const std::string & id);
     void reset();
     void release_prefill_graphs();
     void mix_backbone_embeddings(std::vector<float> & embeddings,

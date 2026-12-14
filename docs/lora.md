@@ -13,6 +13,7 @@ automatically compatible.
 | Qwen3-ASR | `qwen3_asr` | `qwen3_asr.lora`, `qwen3_asr.lora_scale` | PEFT encoder/decoder adapters; both original and Transformers weight layouts are supported. |
 | VoxCPM2 | `voxcpm2` | `voxcpm2.lora`, `voxcpm2.lora_scale` | Native `lora_weights.safetensors` with adjacent `lora_config.json`; generator only, not AudioVAE. |
 | VoxCPM-0.5B | `voxcpm1` | `voxcpm1.lora`, `voxcpm1.lora_scale` | Native VoxCPM adapter and `lora_config.json`; upstream tensor names are mapped to the GGUF layout. |
+| Fish Audio Drama 3 | `fish_drama3` | `fish_drama3.lora` or `fish_drama3.lora_root`, `fish_drama3.lora_scale`, `fish_drama3.lora_max_rank` | [Tower adapters](models/fish_drama3.md#switch-tower-adapters) fixed per session or selected per streaming request. |
 | Fish Audio S2 Pro | `fish_audio` | `fish_audio.lora`, `fish_audio.lora_scale` | Prepared Fish Speech adapters for slow/fast decoder projections and embeddings; codec weights are unchanged. |
 | CosyVoice3 | `cosyvoice3` | `cosyvoice3.lora`, `cosyvoice3.lora_scale` | PEFT LLM adapters, or a native checkpoint with `lora_weights.pt`, `config.json`, `speech_embedding.pt`, and `llm_decoder.pt`. |
 | F5-TTS | `f5_tts` | `f5_tts.lora`, `f5_tts.lora_scale` | PEFT DiT adapters. Reconvert the matching original checkpoint with the current converter; do not use the currently published GGUF packages as the base. Vocos is unchanged. |
@@ -23,7 +24,13 @@ automatically compatible.
 
 ## Session Loading
 
-Container format and adapter layout are independent. Shared tensor I/O accepts
+Fish Audio Drama 3 uses a separate runtime path. Its tower reads
+`adapter.json` and `adapter.safetensors` and runs low-rank projections
+alongside the base weights. See the [Drama 3 guide](models/fish_drama3.md#switch-tower-adapters)
+for the supported layout, buffer sizes and request options.
+
+For the other families, container format and adapter layout are independent.
+Shared tensor I/O accepts
 safetensors and PyTorch checkpoints (`.pt`, `.pth`, `.bin`, `.ckpt`); the suffix
 does not select PEFT, native LoRA, or LoKr semantics. Runtime loading expects a
 tensor state dictionary, not an arbitrary training checkpoint.
@@ -41,8 +48,9 @@ package. An explicit file selects that file; `lora_weights` retains native
 configuration and required sidecars, while `adapter_model` uses PEFT metadata.
 
 Use `--session-option` on the CLI, or the same keys in a server model's
-`session_options`. Adapters are applied once while loading session weights;
-they do not add inference graph operations or modify the base files.
+`session_options`. For families other than Drama 3, the loader applies adapters
+once when loading session weights. This keeps the inference graph and base
+files unchanged.
 Pre-v1 GGUF packages still require a current external or compiled model spec.
 
 In Studio, the **LoRA adapter** group provides a server-side adapter path and
@@ -96,7 +104,7 @@ requires unit strength.
 
 ## Merged GGUF
 
-Use the shared model-aware merge tool for every family in the table:
+The shared model-aware merge tool supports the families above except Drama 3.
 
 The tool requires PyTorch, `safetensors`, `gguf`, and a built `audiocpp_gguf`.
 Fish Lightning preparation also requires `omegaconf`.

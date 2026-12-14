@@ -232,6 +232,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 
 | Option | Type / values | Default | Description |
 |---|---|---|---|
+| `lora_id` | `string` | Session default | SHA-256 of the installed adapter descriptor in `fish_drama3.lora_root`. See [Switch tower adapters](#switch-tower-adapters). |
 | `encode_reference_only` | `bool` | `false` | Prepare reference VQ codes without generating speech. Use the task API to receive drama3_reference_v1 acoustic-token artifacts. |
 | `reference_text` | `string` | Model/session default | Transcript of inline reference audio. |
 | `multi_reference_cond` | `string` | Model/session default | Ordered references as JSON: [{text, audio_path or vq_codes}]. Speaker tags 0..15 select voices. |
@@ -276,6 +277,10 @@ are rejected without staging, preserving alias equivalence.
 | `fish_drama3.device_sampling` | `bool` | `false` | Enable tower decode and codebook sampling in one cached backend graph. Disabled by default; enabled by cuda_perf unless explicitly overridden. Uses F32 probabilities; sampled outputs may differ from the host sampler. |
 | `fish_drama3.reuse_prefill` | `bool` | `false` | Reuse the most recent complete tokenized prompt and its prefill state in an offline session with resident experts. |
 | `fish_drama3.reuse_reference_prefill` | `bool` | `false` | Prefill the reference prefix separately and reuse its state in an offline session with resident experts. Changes sampled output relative to monolithic prefill. |
+| `fish_drama3.lora` | `path` | Disabled | One tower adapter directory, loaded at session creation. |
+| `fish_drama3.lora_scale` | `float` | `1.0` | Nonnegative multiplier for the adapter's alpha/rank coefficient. |
+| `fish_drama3.lora_root` | `path` | Disabled | Trusted directory of adapters for per-request selection in streaming sessions. |
+| `fish_drama3.lora_max_rank` | `int` | `64` | Maximum accepted rank (1–64). Sets the buffer capacity for per-request selection. |
 | `fish_drama3.reference_cache_dir` | `string` | Empty | Optional cache root for encoded reference and history audio. An empty path disables persistence. |
 | `fish_drama3.prefill_cache_dir` | `string` | Empty | Optional cache root for reference-prefix snapshots. Requires reuse_reference_prefill. An empty path disables persistence. |
 | `fish_drama3.reference_cache_slots` | `int` | `8` | Encoded reference voices kept in host memory (0 to 64), least recently used evicted first. A hit needs the exact same waveform. Zero disables the in-memory cache. Each slot keeps its waveform (up to 5.3 MB). |
@@ -445,6 +450,83 @@ Save the following as `drama3-server.json` in the repository root:
 
 The server exposes `POST /v1/audio/speech` and the task APIs, including streaming
 events and continuation artifacts. See the [server guide](../../app/server/README.md).
+
+## Switch tower adapters
+
+For one voice, use a directory containing `adapter.json` and
+`adapter.safetensors`. The session loads the adapter once, allocates its
+actual rank and applies it to every synthesis request. For example, add
+these fields to the server model's `session_options`.
+
+```json
+{
+  "fish_drama3.lora": "/models/voice-a",
+  "fish_drama3.lora_scale": 1.0
+}
+```
+
+To switch voices in a streaming session, set `fish_drama3.lora_root` to a
+directory controlled by the operator. Choose a capacity that covers the
+largest adapter you plan to use. For example, the following settings
+support ranks 1 through 16.
+
+```json
+{
+  "fish_drama3.lora_root": "/models/drama3-adapters",
+  "fish_drama3.lora_max_rank": 16
+}
+```
+
+Choose only one of `lora` and `lora_root`. Omitting both keeps the original
+graph and allocates no adapter buffers. Both modes leave the GGUF unchanged.
+
+Under `lora_root`, each subdirectory name is the lowercase SHA-256
+of the exact descriptor bytes, including any trailing newline. This shell
+example installs a trusted pair before starting the server.
+
+```sh
+root="$PWD/models/drama3-adapters"
+src=/path/to/trained/epoch
+id=$(shasum -a 256 "$src/adapter.json" | cut -d ' ' -f 1)
+mkdir -p "$root"
+mkdir "$root/$id" && cp "$src/adapter.json" "$src/adapter.safetensors" "$root/$id/"
+```
+
+Set `fish_drama3.lora_root` to the absolute path in `$root`. Keep
+published directories immutable. Send the ID in the existing options map
+on each request that uses the adapter.
+
+```sh
+curl --fail http://127.0.0.1:8035/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"drama-3","input":"Systems are ready.","seed":42,"options":{"lora_id":"'"$id"'"}}' \
+  -o speech.wav
+```
+
+In this mode the session holds one adapter for all chunks of a request.
+Repeating an ID reuses the loaded weights. Omit `lora_id` to clear the
+adapter, or send an empty string to override an explicit request default. Supply voice references
+and transcripts separately. The caller chooses an adapter compatible with the
+checkpoint and speaker. For raw PCM streaming, treat an empty response as
+a failed generation. The server can send headers before adapter validation
+finishes. Use the task API for structured error responses.
+
+The descriptor requires `format` equal to `drama3-tower-qkv-o-v1`, an integer
+`rank` from 1 to 64, `alpha` in (0, 256], and the lowercase `sha256` of the
+weights. Each shared and residual layer supplies F32 matrices named
+`{shared_layers,residual_layers}.<index>.transformer_layer.attention.{wqkv,wo}.{lora_a,lora_b}`.
+Indices are zero-based within each layer group. A has shape
+`[input, rank]` and B has shape `[rank, output]`. The projection adds
+`lora_scale * (alpha / rank) * (x @ A @ B)` to the base output.
+A scale of zero suppresses the contribution and still validates the files.
+
+For the 13-layer tower, F32 adapter matrices occupy 3.45 MiB at rank 4,
+13.81 MiB at rank 16 and 55.25 MiB at rank 64. In switching mode the
+capacity determines this cost. Even base requests run the extra projections.
+Changing ranks reuses the same graphs. Each switch temporarily stages the
+replacement in host memory and validates all matrices before uploading them.
+An oversized or invalid adapter leaves the previous buffers intact.
+See the [regression checks](../../tests/fish_drama3/README.md#tower-adapter-switching).
 
 ## Voice references
 

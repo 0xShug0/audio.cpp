@@ -21,6 +21,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--output-directory', type=Path, required=True)
 parser.add_argument('--base-url', default='http://127.0.0.1:8035')
 parser.add_argument('--timeout', type=float, default=600, help='Per-request timeout, including a cold model load')
+parser.add_argument('--lora-ids', nargs=2, metavar=('A', 'B'),
+                    help='Check two distinct Drama 3 tower adapters installed under fish_drama3.lora_root')
 arguments = parser.parse_args()
 arguments.output_directory.mkdir(parents=True, exist_ok=True)
 report = {'base_url': arguments.base_url, 'family': 'fish_drama3', 'checks': {}}
@@ -177,6 +179,31 @@ try:
     info['per_chunk_max_tokens'] = 150
     report['checks']['long_form_chunking'] = info
 
+    if arguments.lora_ids:
+        # Keep the text, reference, sampler and seed fixed. Only the adapter changes.
+        def with_adapter(adapter_id):
+            options = dict(cloned_request['options'], lora_id=adapter_id)
+            body = dict(cloned_request, options=options)
+            result = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': body})
+            return wav_info(base64.b64decode(result['audio']))[1]
+
+        a, b = arguments.lora_ids
+        first_a = with_adapter(a)
+        first_b = with_adapter(b)
+        assert len({first_a, first_b, wav_info(cloned_audio)[1]}) == 3, 'Use two distinct, nonzero adapters.'
+        assert with_adapter(a) == first_a, 'Switching back to A changed seeded PCM.'
+        reset = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': cloned_request})
+        assert base64.b64decode(reset['audio']) == cloned_audio, 'Omitting the adapter failed to restore base audio.'
+        report['checks']['tower_lora'] = {'distinct': True, 'restored_a': True, 'restored_base': True}
+
+    # A positive request budget larger than the maximum context is capped after prefill.
+    oversized = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': {
+        'text': 'Hello.', 'max_tokens': 262145, 'seed': 123}})
+    info, _ = wav_info(base64.b64decode(oversized['audio']))
+    frames = oversized['custom_schema_output']['data']['frames']
+    assert 0 < frames < 262145, 'Speech exceeded the available context.'
+    report['checks']['oversized_frame_budget'] = dict(info, frames=frames)
+
     malformed_history = (arguments.output_directory / 'malformed-history.json').resolve()
     malformed_history.write_text('[', encoding='utf-8')
     malformed_artifact = {'id': 'drama3_take', 'kind': 'acoustic_tokens',
@@ -184,10 +211,10 @@ try:
                           'meta': {'family': 'fish_drama3', 'schema': 'drama3_take_v1'}}
     rejected = []
     invalid_requests = [
+        {'text': 'Hello.', 'options': {'lora_id': '../adapter'}},
         {'text': '<|speaker:16|> Hello.', 'max_tokens': 50},
         {'text': '<|im_start|> Hello.', 'max_tokens': 50},
         {'text': 'Hello.', 'max_tokens': 0},
-        {'text': 'Hello.', 'max_tokens': 262145},
         {'text': 'Hello.', 'voice_ref': str(reference_path), 'max_tokens': 50},
         {'text': 'Hello.', 'max_tokens': 50,
          'options': {'references': json.dumps([{'text': 'Hello.', 'vq_codes': [[0]] * 9}])}},
