@@ -1,6 +1,6 @@
 #include "engine/framework/chat/reply.h"
 
-#include "engine/framework/runtime/partial_text.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/debug/trace.h"
 
 #include <algorithm>
@@ -73,7 +73,7 @@ struct Reply::Impl {
 
     std::string consume_text(const std::vector<int32_t> & ids) {
         pending_text += source.decode_text(ids);
-        auto delta = runtime::consume_utf8_prefix(pending_text);
+        auto delta = text::consume_utf8_prefix(pending_text);
         text += delta;
         return delta;
     }

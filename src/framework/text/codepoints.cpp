@@ -5,9 +5,80 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <stdexcept>
 
 namespace engine::text {
+namespace {
+// The well-formed UTF-8 byte sequences (Unicode Table 3-7) by the range of
+// their first byte: the range of the second byte, and the length. Any further
+// bytes are 80..BF.
+struct Utf8Sequence {
+    unsigned char first_low;
+    unsigned char first_high;
+    unsigned char second_low;
+    unsigned char second_high;
+    size_t length;
+};
+
+constexpr Utf8Sequence kWellFormedUtf8[] = {
+    {0x00, 0x7F, 0x00, 0x00, 1}, {0xC2, 0xDF, 0x80, 0xBF, 2}, {0xE0, 0xE0, 0xA0, 0xBF, 3},
+    {0xE1, 0xEC, 0x80, 0xBF, 3}, {0xED, 0xED, 0x80, 0x9F, 3}, {0xEE, 0xEF, 0x80, 0xBF, 3},
+    {0xF0, 0xF0, 0x90, 0xBF, 4}, {0xF1, 0xF3, 0x80, 0xBF, 4}, {0xF4, 0xF4, 0x80, 0x8F, 4},
+};
+
+std::string repair_prefix(std::string_view & bytes) {
+    std::string text;
+    size_t pos = 0;
+    while (pos < bytes.size()) {
+        const auto first = static_cast<unsigned char>(bytes[pos]);
+        const auto * sequence = std::find_if(std::begin(kWellFormedUtf8), std::end(kWellFormedUtf8),
+            [&](const Utf8Sequence & row) { return first >= row.first_low && first <= row.first_high; });
+        const size_t needed = sequence == std::end(kWellFormedUtf8) ? 0 : sequence->length;
+
+        // How much of a well-formed sequence starts here: at least this byte,
+        // which is the maximal subpart when no sequence starts with it.
+        size_t length = 1;
+        while (length < needed && pos + length < bytes.size()) {
+            const auto byte = static_cast<unsigned char>(bytes[pos + length]);
+            const bool fits = length == 1 ? byte >= sequence->second_low && byte <= sequence->second_high : (byte & 0xC0) == 0x80;
+            if (!fits) {
+                break;
+            }
+
+            ++length;
+        }
+
+        if (length == needed) {
+            text.append(bytes, pos, length);
+        } else if (needed != 0 && pos + length == bytes.size()) {
+            break;  // the next bytes may finish it
+        } else {
+            text += "\xEF\xBF\xBD";
+        }
+
+        pos += length;
+    }
+
+    bytes.remove_prefix(pos);
+    return text;
+}
+
+}  // namespace
+
+std::string consume_utf8_prefix(std::string & bytes) {
+    std::string_view remaining(bytes);
+    auto text = repair_prefix(remaining);
+    bytes.erase(0, bytes.size() - remaining.size());
+    return text;
+}
+
+std::string repair_utf8(std::string_view input) {
+    auto text = repair_prefix(input);
+    if (!input.empty()) text += "\xEF\xBF\xBD";
+    return text;
+}
+
 namespace {
 
 // Private cursor: callers consume complete operations, never decoding machinery.
@@ -67,7 +138,7 @@ std::string encode(const Input & input) {
     return result;
 }
 
-// Capacity estimate only. read() still validates every scalar.
+// Also used to reserve capacity before strict decoding.
 size_t leading_bytes(std::string_view input) {
     return std::count_if(input.begin(), input.end(),
         [](unsigned char byte) { return (byte & 0xC0) != 0x80; });
@@ -140,7 +211,8 @@ std::vector<std::string> split_codepoints(std::string_view input, const std::vec
     return pieces;
 }
 
-size_t count_codepoints(std::string_view input) {
+size_t count_codepoints(std::string_view input, CodepointCountMode mode) {
+    if (mode == CodepointCountMode::LeadingBytes) return leading_bytes(input);
     size_t count = 0;
     for (size_t offset = 0; offset < input.size(); ++count) offset += read(input, offset).width;
     return count;

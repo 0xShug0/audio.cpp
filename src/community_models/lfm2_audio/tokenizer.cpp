@@ -1,4 +1,5 @@
 #include "engine/community_models/lfm2_audio/tokenizer.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "bpe-core.h"
 
@@ -116,7 +117,7 @@ bool Lfm2TextTokenizer::is_control_token(int32_t token_id) const {
 }
 
 std::string lfm2_take_text(std::string & bytes) {
-    return runtime::consume_utf8_prefix(bytes);
+    return text::consume_utf8_prefix(bytes);
 }
 
 std::string Lfm2StreamedText::add(const std::string & bytes) {

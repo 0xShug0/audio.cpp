@@ -71,7 +71,7 @@ struct CodepointSpan {
 
 // Stateless UTF-8 processing backed by utf8proc. High-level operations return
 // final decisions, text or segments; bulk conversions serve numeric grammars.
-// All overloads validate the complete input and throw std::invalid_argument
+// By default, operations validate the complete input and throw std::invalid_argument
 // with the offending byte offset on malformed UTF-8. Empty input does not match.
 // SingleRange requires every character to lie in the same configured range.
 bool process_codepoints(std::string_view input, const CodepointMatchOptions & options);
@@ -82,8 +82,17 @@ std::vector<std::string> split_codepoints(
     std::string_view input, const std::vector<CodepointRange> & ranges = {});
 // Half-open byte offsets and borrowed views. The input must outlive the spans.
 std::vector<CodepointSpan> codepoint_spans(std::string_view input);
-// Count validated Unicode scalars without allocating character strings.
-size_t count_codepoints(std::string_view input);
+// Consume complete UTF-8 characters, replacing malformed maximal subparts with
+// U+FFFD. An incomplete trailing character remains in bytes for the next update.
+std::string consume_utf8_prefix(std::string & bytes);
+
+// For a complete decode, replace malformed UTF-8 including an incomplete tail with U+FFFD.
+std::string repair_utf8(std::string_view input);
+
+// LeadingBytes counts non-continuation bytes without validation. Use for known
+// valid text or approximate diagnostic counts.
+enum class CodepointCountMode { Strict, LeadingBytes };
+size_t count_codepoints(std::string_view input, CodepointCountMode mode = CodepointCountMode::Strict);
 // Count independent range unions while validating UTF-8 in one pass, without
 // allocating a decoded sequence. Uses the same grouping rules as decoded input.
 std::vector<size_t> count_codepoints(std::string_view input,

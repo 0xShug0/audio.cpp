@@ -75,8 +75,14 @@ void test_boundaries() {
 }
 
 void test_invalid_tail() {
+    require(count_codepoints("A\xe4\xb8", CodepointCountMode::LeadingBytes) == 2, "truncated leading byte counts once");
+    require(count_codepoints("\xad", CodepointCountMode::LeadingBytes) == 0, "stray continuation has no leading byte");
+    require(count_codepoints("é今𠀀", CodepointCountMode::LeadingBytes) == 3, "valid multilingual display width");
     for (const auto * tail : {"\x80", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xE4\xB8"}) {
         const auto input = std::string(256, 'A') + tail;
+        bool strict_rejected = false;
+        try { (void)count_codepoints(input); } catch (const std::invalid_argument &) { strict_rejected = true; }
+        require(strict_rejected, "default count rejects malformed input");
         bool count_rejected = false, split_rejected = false;
         try { (void)count_codepoints(input, groups); }
         catch (const std::invalid_argument &) { count_rejected = true; }
