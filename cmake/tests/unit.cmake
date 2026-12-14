@@ -368,7 +368,7 @@ add_executable(moss_tts_v15_text_normalization_test
     tests/moss_tts_v15/text_normalization_test.cpp
     src/community_models/moss_tts_v15/text_normalization.cpp
 )
-target_link_libraries(moss_tts_v15_text_normalization_test PRIVATE engine_runtime ggml utf8proc_vendor)
+target_link_libraries(moss_tts_v15_text_normalization_test PRIVATE engine_runtime ggml)
 add_test(NAME moss_tts_v15_text_normalization
     COMMAND moss_tts_v15_text_normalization_test --vectors
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/moss_tts_v15/reference/text_normalization_vectors.json")

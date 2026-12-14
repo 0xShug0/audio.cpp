@@ -1,5 +1,6 @@
 #include "engine/models/longcat_audiodit2/frontend.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/lookup_modules.h"
@@ -27,7 +28,7 @@ std::string normalize_text(const std::string &text, bool text_normalization, std
         if (language.empty() || language == "auto") {
             const auto points = unicode_cpts_from_utf8(prepared);
             language = std::any_of(points.begin(), points.end(), [](uint32_t cp) {
-                return cp >= 0x4e00 && cp <= 0x9fff;
+                return text::cjk_unified_ideographs_block.contains(cp);
             }) ? "zh" : "en";
         }
         if (language == "zh") {
@@ -49,7 +50,7 @@ double estimate_seconds(const std::string &text) {
     for (const auto cp : unicode_cpts_from_utf8(text)) {
         if (unicode_cpt_flags_from_cpt(cp).is_whitespace)
             continue;
-        if (cp >= 0x4e00 && cp <= 0x9fff)
+        if (text::cjk_unified_ideographs_block.contains(cp))
             ++chinese;
         else if (unicode_cpt_flags_from_cpt(cp).is_letter)
             ++letters;

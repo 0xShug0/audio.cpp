@@ -6,6 +6,7 @@
 #include "talker.h"
 
 #include "engine/framework/io/text.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
@@ -186,22 +187,22 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     return m;
 }
 
-bool han(uint32_t c) { return (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || c == 0x3005; }
+bool han(uint32_t c) { return (c >= 0x3400 && c <= 0x9fff) || text::cjk_compatibility_ideographs_block.contains(c) || c == 0x3005; }
 
 std::string detect_language(const std::vector<uint32_t> & chars) {
-    const auto in = [&](uint32_t lo, uint32_t hi) {
-        return std::any_of(chars.begin(), chars.end(), [=](uint32_t c) { return c >= lo && c <= hi; });
+    const auto in = [&](text::CodepointRange range) {
+        return std::any_of(chars.begin(), chars.end(), [range](uint32_t c) { return range.contains(c); });
     };
-    if (in(0x3040, 0x30ff) || in(0x31f0, 0x31ff)) return "ja";
-    if (in(0xac00, 0xd7af) || in(0x1100, 0x11ff)) return "ko";
+    if (in(text::kana) || in(text::katakana_phonetic_extensions_block)) return "ja";
+    if (in(text::hangul_syllables_block) || in(text::hangul_jamo_block)) return "ko";
     if (std::any_of(chars.begin(), chars.end(), han)) return "zh";
-    if (in(0x0900, 0x097f)) return "hi";
-    if (in(0x0a00, 0x0a7f)) return "pa";
-    if (in(0x0980, 0x09ff)) return "bn";
+    if (in(text::devanagari_block)) return "hi";
+    if (in(text::gurmukhi_block)) return "pa";
+    if (in(text::bengali_block)) return "bn";
     constexpr std::u32string_view urdu = U"\u0679\u0688\u0691\u06ba\u06d2\u06d3\u06c1\u06be";
     if (std::any_of(chars.begin(), chars.end(), [&](uint32_t c) { return urdu.find(c) != urdu.npos; })) return "ur";
-    if (in(0x0600, 0x06ff)) return "ar";
-    if (in(0x0400, 0x04ff)) return "ru";
+    if (in(text::arabic_block)) return "ar";
+    if (in(text::cyrillic_block)) return "ru";
     return "en";
 }
 

@@ -60,7 +60,7 @@ constexpr int64_t kCjkTextChunkCodepoints = 120;
 // chunk of it needs more than that and its end was cut; 120 codepoints leave room. Callers have validated the UTF-8.
 int64_t default_text_chunk_size(std::string_view text) {
     static const std::vector<std::vector<text::CodepointRange>> groups{
-        {text::kana, text::cjk_extension_a, text::cjk_unified_ideographs, text::hangul_syllables},
+        {text::kana, text::cjk_extension_a_block, text::cjk_unified_ideographs_block, text::hangul_syllables},
         {text::ascii_digits, text::ascii_upper, text::ascii_lower, {0x80, 0x7FF}},
     };
     const auto counts = text::count_codepoints(text, groups);
@@ -279,7 +279,7 @@ std::string detect_best_of_n_language(const std::string & text) {
     // These groups implement the existing best-of-N policy, not language identification.
     static const std::vector<std::vector<text::CodepointRange>> groups{
         {{0, 0x10FFFF}},
-        {text::kana, text::cjk_unified_ideographs, text::cjk_extension_a, text::cjk_compatibility_ideographs},
+        {text::kana, text::cjk_unified_ideographs_block, text::cjk_extension_a_block, text::cjk_compatibility_ideographs_block},
         {text::ascii_upper, text::ascii_lower},
         {{' ', ' '}, {'\n', '\n'}, {'\r', '\r'}, {'\t', '\t'}},
     };
@@ -462,8 +462,8 @@ std::vector<std::string> normalize_for_wer(const std::string & text) {
 
 std::u32string normalize_for_cer(const std::string & text) {
     static const std::vector<text::CodepointRange> ranges{
-        text::ascii_lower, text::ascii_digits, text::kana, text::cjk_unified_ideographs,
-        text::cjk_extension_a, text::cjk_compatibility_ideographs,
+        text::ascii_lower, text::ascii_digits, text::kana, text::cjk_unified_ideographs_block,
+        text::cjk_extension_a_block, text::cjk_compatibility_ideographs_block,
     };
     return text::filter_codepoints(engine::io::lowercase_ascii(text), ranges);
 }

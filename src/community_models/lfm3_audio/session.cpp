@@ -199,7 +199,7 @@ uint64_t parse_seed(const runtime::TaskRequest & request) {
 
 // Chinese and Japanese put no spaces between words: CJK ideographs, kana, CJK punctuation and full-width forms.
 bool is_unspaced(char32_t value) {
-    return (value >= 0x2E80 && value <= 0x9FFF) || (value >= 0xF900 && value <= 0xFAFF) || (value >= 0xFF00 && value <= 0xFFEF) ||
+    return (value >= 0x2E80 && value <= 0x9FFF) || text::cjk_compatibility_ideographs_block.contains(value) || text::halfwidth_and_fullwidth_forms_block.contains(value) ||
            (value >= 0x20000 && value <= 0x3FFFF);
 }
 

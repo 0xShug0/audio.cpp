@@ -299,7 +299,7 @@ std::string expand_dollars(const std::string & amount) {
     const auto digits_only = [](const std::string & value) {
         std::string digits;
         for (const char ch : value) {
-            if (ch >= '0' && ch <= '9') {
+            if (text::is_ascii_digit(ch)) {
                 digits.push_back(ch);
             }
         }
@@ -421,7 +421,7 @@ std::string normalize_numbers(const std::string & text) {
     out = regex_expand_all(std::move(out), phone_number_re, [](const std::smatch & m) {
         std::string digits;
         for (const char ch : m[1].str()) {
-            if (ch >= '0' && ch <= '9') {
+            if (text::is_ascii_digit(ch)) {
                 digits.push_back(ch);
             }
         }

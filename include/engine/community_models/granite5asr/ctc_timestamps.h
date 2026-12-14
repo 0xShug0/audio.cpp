@@ -2,6 +2,7 @@
 
 #include "engine/community_models/granite5asr/encoder.h"
 #include "engine/framework/decoders/ctc_host_decoder.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/runtime/session.h"
 
@@ -140,7 +141,7 @@ inline bool leading_symbol(uint32_t code) {
         return true;
     }
     return (code >= 0x2018 && code <= 0x201F) ||
-        (code >= 0x20A0 && code <= 0x20CF) ||
+        text::currency_symbols_block.contains(code) ||
         (code >= 0x300C && code <= 0x300F);
 }
 
@@ -182,12 +183,12 @@ inline bool punctuation_only_piece(const std::string & text) {
             (std::isalnum(static_cast<unsigned char>(code)) || code == '\'');
         const bool letter =
             (code >= 0x00C0 && code <= 0x024F) ||
-            (code >= 0x3040 && code <= 0x30FF) ||
+            text::kana.contains(code) ||
             (code >= 0x3400 && code <= 0x9FFF) ||
-            (code >= 0xAC00 && code <= 0xD7AF) ||
-            (code >= 0xFF10 && code <= 0xFF19) ||
-            (code >= 0xFF21 && code <= 0xFF3A) ||
-            (code >= 0xFF41 && code <= 0xFF5A);
+            text::hangul_syllables_block.contains(code) ||
+            text::fullwidth_digits.contains(code) ||
+            text::fullwidth_upper.contains(code) ||
+            text::fullwidth_lower.contains(code);
         if (ascii_word || letter) {
             return false;
         }

@@ -9,6 +9,13 @@
 #include <stdexcept>
 
 namespace engine::text {
+
+bool is_unicode_other(uint32_t cp) noexcept {
+    if (cp < 0x80) return cp < 0x20 || cp == 0x7F;
+    const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(cp));
+    return category == UTF8PROC_CATEGORY_CN || category >= UTF8PROC_CATEGORY_CC;
+}
+
 namespace {
 // The well-formed UTF-8 byte sequences (Unicode Table 3-7) by the range of
 // their first byte: the range of the second byte, and the length. Any further

@@ -44,11 +44,11 @@ bool is_alpha(char32_t c) {
     // Python str.isalpha() over the characters SEA-G2P emits: ASCII letters, Latin-1 /
     // Latin Extended, IPA extensions, phonetic extensions and spacing modifiers that
     // are letters (ˈ ˌ ː are modifier letters in Unicode and count as alphabetic).
-    return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') ||
+    return text::is_ascii_alpha(c) ||
            (c >= 0x00C0 && c <= 0x024F && c != 0x00D7 && c != 0x00F7) ||
-           (c >= 0x0250 && c <= 0x02AF) || (c >= 0x02B0 && c <= 0x02C1) ||
+           text::ipa_extensions_block.contains(c) || (c >= 0x02B0 && c <= 0x02C1) ||
            (c >= 0x02C6 && c <= 0x02D1) || (c >= 0x02E0 && c <= 0x02E4) ||
-           (c >= 0x1D00 && c <= 0x1DBF) || (c >= 0x1E00 && c <= 0x1EFF);
+           (c >= 0x1D00 && c <= 0x1DBF) || text::latin_extended_additional_block.contains(c);
 }
 
 bool is_ipa_vowel(char32_t c) {
@@ -79,7 +79,7 @@ int64_t count_syllables(std::u32string_view stripped) {
                 }
                 in_vowel = true;
                 consonant_seen = false;
-            } else if (ch == U'ː' || ch == U'ˈ' || ch == U'ˌ' || (ch >= U'0' && ch <= U'9')) {
+            } else if (ch == U'ː' || ch == U'ˈ' || ch == U'ˌ' || text::is_ascii_digit(ch)) {
                 // A stress mark after the token already has a vowel cluster starts a new
                 // syllable (English: kɹiːˈeɪt -> 2). Vietnamese tokens carry exactly one
                 // stress mark before their first vowel, so groups is still 0 there.

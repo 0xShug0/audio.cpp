@@ -174,7 +174,7 @@ std::shared_ptr<const CangjieTable> load_cangjie_table(const std::filesystem::pa
         // letters are three bopomofo tone marks (Lm, in the Spacing Modifier Letters
         // block); its symbols, digits and punctuation are not letters at all.
         const auto flags = unicode_cpt_flags_from_cpt(cp);
-        if (!flags.is_letter || flags.is_lowercase || flags.is_uppercase || (cp >= 0x02B0U && cp <= 0x02FFU)) {
+        if (!flags.is_letter || flags.is_lowercase || flags.is_uppercase || text::spacing_modifier_letters_block.contains(cp)) {
             continue;
         }
         const auto & glyphs = code_glyphs.at(code);
@@ -230,7 +230,7 @@ std::string normalize_nfkc(const std::string & text) {
 
 bool has_kanji(const std::string & text) {
     for (const uint32_t cp : unicode_cpts_from_utf8(text)) {
-        if (cp >= 0x4E00U && cp <= 0x9FFFU) {
+        if (text::cjk_unified_ideographs_block.contains(cp)) {
             return true;
         }
     }

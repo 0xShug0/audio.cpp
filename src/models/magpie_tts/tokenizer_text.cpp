@@ -52,8 +52,8 @@ std::string read_file(const fs::path & path) {
 
 // The Mandarin dictionary's accepted character ranges, including its PUA readings.
 const text::CodepointMatchOptions kMandarinCharacters{{
-    {0x3007, 0x3007}, {0xE815, 0xE864}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF},
-    {0xF900, 0xFAFF}, {0x20000, 0x2A6DF}, {0x2A703, 0x2B73F}, {0x2B740, 0x2B81D},
+    {0x3007, 0x3007}, {0xE815, 0xE864}, text::cjk_extension_a_block, text::cjk_unified_ideographs_block,
+    text::cjk_compatibility_ideographs_block, text::cjk_extension_b_block, {0x2A703, 0x2B73F}, {0x2B740, 0x2B81D},
     {0x2B825, 0x2BF6E}, {0x2C029, 0x2CE93}, {0x2D016, 0x2D016}, {0x2D11B, 0x2EBD9},
     {0x2F80A, 0x2FA1F}, {0x30000, 0x3134A}, {0x31350, 0x32389}}};
 
@@ -62,7 +62,7 @@ std::string ascii_upper(std::string text) {
     for (const auto & ch : text::split_codepoints(text)) {
         if (ch.size() == 1) {
             const auto c = static_cast<unsigned char>(ch[0]);
-            out.push_back(c >= 'a' && c <= 'z' ? static_cast<char>(c - 32U) : static_cast<char>(c));
+            out.push_back(text::ascii_lower.contains(c) ? static_cast<char>(c - 32U) : static_cast<char>(c));
         } else if (ch == "ä") {
             out += "Ä";
         } else if (ch == "ö") {

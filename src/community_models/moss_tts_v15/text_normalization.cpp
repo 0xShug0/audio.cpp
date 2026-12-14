@@ -17,8 +17,6 @@
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
 
-#include <utf8proc.h>
-
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -36,7 +34,7 @@ using engine::text::is_extended_whitespace;
 
 // Scripts that do not use spaces to separate words: Han plus kana.
 bool is_cjk(char32_t c) {
-    return text::cjk_extension_a.contains(c) || text::is_cjk_unified_ideograph(c)
+    return text::cjk_extension_a_block.contains(c) || text::is_cjk_unified_ideograph(c)
         || text::kana.contains(c);
 }
 
@@ -65,10 +63,7 @@ U32 base_cleanup(const U32 & text) {
         if (c == 0x3000) c = U' ';                 // ideographic space
         if (c == 0x2028 || c == 0x2029) c = U'\n';
         // Upstream drops Unicode category C except tab and line feed.
-        if (c != U'\n' && c != U'\t' && (c < 0x20 || c >= 0x7F)) {
-            const auto category = utf8proc_category(c);
-            if (category == UTF8PROC_CATEGORY_CN || category >= UTF8PROC_CATEGORY_CC) continue;
-        }
+        if (c != U'\n' && c != U'\t' && text::is_unicode_other(c)) continue;
         out.push_back(c);
     }
     return out;

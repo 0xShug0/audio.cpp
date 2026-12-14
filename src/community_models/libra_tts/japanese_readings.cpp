@@ -1,6 +1,7 @@
 #include "japanese_readings.h"
 
 #include "engine/framework/io/dynamic_library.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/text/transliteration/japanese_kanji.h"
 #include "unicode.h"
@@ -18,13 +19,13 @@ namespace engine::community_models::libra_tts {
 namespace {
 
 bool kanji(uint32_t cp) {
-    return (cp >= 0x3400 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) || cp == 0x3005;
+    return (cp >= 0x3400 && cp <= 0x9fff) || text::cjk_compatibility_ideographs_block.contains(cp) || cp == 0x3005;
 }
 
 std::string hiragana(const std::string & reading) {
     std::string result;
     for (auto cp : unicode_cpts_from_utf8(reading)) {
-        result += unicode_cpt_to_utf8(cp >= 0x30a1 && cp <= 0x30f6 ? cp - 0x60 : cp);
+        result += unicode_cpt_to_utf8(text::katakana_with_hiragana_offset.contains(cp) ? cp - 0x60 : cp);
     }
     return result;
 }

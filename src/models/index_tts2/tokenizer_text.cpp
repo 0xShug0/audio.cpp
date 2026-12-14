@@ -30,12 +30,12 @@ namespace vendor = llama_tokenizer_vendor;
 // Shared UTF-8 / text helpers
 // ---------------------------------------------------------------------------
 
-const text::CodepointMatchOptions kHanCharacters{{text::cjk_unified_ideographs}};
+const text::CodepointMatchOptions kHanCharacters{{text::cjk_unified_ideographs_block}};
 const text::CodepointMatchOptions kKanaCharacters{
-    {text::hiragana, text::katakana}, text::CodepointMatch::SingleRange};
+    {text::hiragana_block, text::katakana_block}, text::CodepointMatch::SingleRange};
 const text::CodepointSpacingOptions kCjkSpacing{
-    {{0x1100U, 0x11FFU}, {0x2E80U, 0xA4CFU}, {0xA840U, 0xD7AFU},
-     text::cjk_compatibility_ideographs, {0xFE30U, 0xFE4FU}, {0xFF65U, 0xFFDCU}, {0x20000U, 0x2FFFFU}},
+    {text::hangul_jamo_block, {0x2E80U, 0xA4CFU}, {0xA840U, 0xD7AFU},
+     text::cjk_compatibility_ideographs_block, text::cjk_compatibility_forms_block, {0xFF65U, 0xFFDCU}, {0x20000U, 0x2FFFFU}},
     text::CodepointRunCase::AsciiUpper};
 
 std::string uppercase_ascii(std::string text) {

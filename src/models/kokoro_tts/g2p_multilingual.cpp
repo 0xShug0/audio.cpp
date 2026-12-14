@@ -34,7 +34,6 @@ std::string spaces(const std::string & s) {
     auto start = out.find_first_not_of(' ');
     return start == std::string::npos ? "" : out.substr(start, out.find_last_not_of(' ') - start + 1);
 }
-bool han(char32_t c) { return c >= 0x4e00 && c <= 0x9fff; }
 
 class Library {
 #ifdef _WIN32
@@ -235,11 +234,11 @@ std::string normalize_numbers(const std::string & text, bool ja) {
     const auto s = engine::text::utf8_to_utf32(text);
     for (size_t i = 0; i < s.size();) {
         char32_t c = s[i];
-        if (c >= 0xff01 && c <= 0xff5e) c -= 0xfee0;
+        if (text::fullwidth_ascii_graphics.contains(c)) c -= 0xfee0;
         if (c < U'0' || c > U'9') { out.push_back(c); ++i; continue; }
         std::string number;
         while (i < s.size()) {
-            c = s[i]; if (c >= 0xff10 && c <= 0xff19) c -= 0xfee0;
+            c = s[i]; if (text::fullwidth_digits.contains(c)) c -= 0xfee0;
             if (c < U'0' || c > U'9') break;
             number += static_cast<char>(c); ++i;
         }
@@ -314,7 +313,7 @@ struct MultilingualG2P::Impl {
             if (pron.empty()) pron = surface;
             if (pron == "*") continue; // UniDic's no-pronunciation marker, as in Misaki.
             U reading = engine::text::utf8_to_utf32(pron);
-            for (auto & c : reading) if (c >= 0x30a1 && c <= 0x30f6) c -= 0x60;
+            for (auto & c : reading) if (text::katakana_with_hiragana_offset.contains(c)) c -= 0x60;
             int type = node->char_type;
             words.push_back({surface, std::move(reading), type == 7 || node->stat == 0 ? 6 : type});
         }
@@ -389,7 +388,7 @@ struct MultilingualG2P::Impl {
         U text32 = engine::text::utf8_to_utf32(normalize_numbers(text, false));
         std::string out;
         for (size_t start = 0; start < text32.size();) {
-            if (!han(text32[start])) {
+            if (!text::is_cjk_unified_ideograph(text32[start])) {
                 const U punct = U"、，。．！：；？《》「」（）";
                 const U mapped = U",,..!:;?“”“”()";
                 auto p = punct.find(text32[start]);
@@ -397,7 +396,7 @@ struct MultilingualG2P::Impl {
                 if (p != U::npos || U(U",.!?:;").find(text32[start]) != U::npos) out += ' ';
                 ++start; continue;
             }
-            size_t end = start; while (end < text32.size() && han(text32[end])) ++end;
+            size_t end = start; while (end < text32.size() && text::is_cjk_unified_ideograph(text32[end])) ++end;
             U span = text32.substr(start, end - start);
             // Jieba's maximum-probability dictionary segmentation.
             std::vector<double> score(span.size() + 1, 0);

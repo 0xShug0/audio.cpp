@@ -1,5 +1,6 @@
 #include "engine/models/yingmusic_singer_plus/frontend.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/text_normalization.h"
 #include <algorithm>
 #include <codecvt>
@@ -93,7 +94,7 @@ std::vector<int32_t> TextFrontend::tokenize(const std::string & input) const {
     int language = 0;
     for (auto ch : utf8.from_bytes(input)) {
         const int type = ch >= 0x4e00 && ch <= 0x9fa5 ? 1 :
-            ((ch >= U'A' && ch <= U'Z') || (ch >= U'a' && ch <= U'z') ? 2 : 0);
+            (text::is_ascii_alpha(ch) ? 2 : 0);
         if (!current.empty() && language && type && language != type) {
             segments.emplace_back(std::move(current), language); current.clear();
             language = type;

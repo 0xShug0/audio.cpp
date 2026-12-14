@@ -35,7 +35,7 @@ int64_t default_text_chunk_size(const runtime::TaskRequest & request) {
     const std::string_view text = request.text_input->text;
     // Keep the checkpoint's budget heuristic as data, not a framework script policy.
     static const std::vector<std::vector<text::CodepointRange>> groups{
-        {text::kana, text::cjk_extension_a, text::cjk_unified_ideographs, text::hangul_syllables},
+        {text::kana, text::cjk_extension_a_block, text::cjk_unified_ideographs_block, text::hangul_syllables},
         {text::ascii_digits, text::ascii_upper, text::ascii_lower, {0x80, 0x7FF}},
     };
     try {

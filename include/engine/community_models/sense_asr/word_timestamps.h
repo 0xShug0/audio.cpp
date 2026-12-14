@@ -2,6 +2,7 @@
 
 #include "engine/community_models/sense_asr/types.h"
 #include "engine/framework/decoders/ctc_host_decoder.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/runtime/session.h"
 
 #include <algorithm>
@@ -54,12 +55,12 @@ inline uint32_t first_code_point(const std::string &text) {
 // Scripts written without spaces between words: every token is its own
 // timed unit, as SenseVoice's tokens there are single characters.
 inline bool unspaced_script(uint32_t cp) {
-  return (cp >= 0x3040 && cp <= 0x30FF) ||   // Hiragana, Katakana
-         (cp >= 0x3400 && cp <= 0x4DBF) ||   // CJK Extension A
-         (cp >= 0x4E00 && cp <= 0x9FFF) ||   // CJK Unified Ideographs
-         (cp >= 0xF900 && cp <= 0xFAFF) ||   // CJK Compatibility Ideographs
+  return text::kana.contains(cp) ||
+         text::cjk_extension_a_block.contains(cp) ||
+         text::cjk_unified_ideographs_block.contains(cp) ||
+         text::cjk_compatibility_ideographs_block.contains(cp) ||
          (cp >= 0x20000 && cp <= 0x3134F) || // CJK Extensions B-G
-         (cp >= 0x0E00 && cp <= 0x0E7F);     // Thai
+         text::thai_block.contains(cp);     // Thai
 }
 
 // Punctuation carries no timing of its own; it joins the preceding word.
@@ -67,7 +68,7 @@ inline bool punctuation(uint32_t cp) {
   return (cp >= 0x21 && cp <= 0x2F) || (cp >= 0x3A && cp <= 0x40) ||
          (cp >= 0x5B && cp <= 0x60) || (cp >= 0x7B && cp <= 0x7E) ||
          (cp >= 0x2010 && cp <= 0x205E) || // General Punctuation
-         (cp >= 0x3000 && cp <= 0x303F) || // CJK Symbols and Punctuation
+         text::cjk_symbols_and_punctuation_block.contains(cp) ||
          (cp >= 0xFF01 && cp <= 0xFF0F) || (cp >= 0xFF1A && cp <= 0xFF20) ||
          (cp >= 0xFF3B && cp <= 0xFF40) || (cp >= 0xFF5B && cp <= 0xFF65);
 }

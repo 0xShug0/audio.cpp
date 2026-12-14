@@ -58,22 +58,22 @@ std::vector<Utf8Char> utf8_chars(const std::string & text) {
 }
 
 bool is_cjk(uint32_t codepoint) {
-    return text::cjk_unified_ideographs.contains(codepoint) ||
-        text::cjk_extension_a.contains(codepoint) ||
-        (codepoint >= 0x20000 && codepoint <= 0x2A6DF) ||
-        (codepoint >= 0x2A700 && codepoint <= 0x2B73F) ||
-        (codepoint >= 0x2B740 && codepoint <= 0x2B81F) ||
-        (codepoint >= 0x2B820 && codepoint <= 0x2CEAF) ||
-        text::cjk_compatibility_ideographs.contains(codepoint);
+    return text::cjk_unified_ideographs_block.contains(codepoint) ||
+        text::cjk_extension_a_block.contains(codepoint) ||
+        text::cjk_extension_b_block.contains(codepoint) ||
+        text::cjk_extension_c_block.contains(codepoint) ||
+        text::cjk_extension_d_block.contains(codepoint) ||
+        text::cjk_extension_e_block.contains(codepoint) ||
+        text::cjk_compatibility_ideographs_block.contains(codepoint);
 }
 
 bool is_kept_non_ascii_letter_or_number(uint32_t codepoint) {
     return (codepoint >= 0x00C0 && codepoint <= 0x02AF) ||
-        (codepoint >= 0x0370 && codepoint <= 0x03FF) ||
+        text::greek_and_coptic_block.contains(codepoint) ||
         (codepoint >= 0x0400 && codepoint <= 0x052F) ||
-        (codepoint >= 0x0E00 && codepoint <= 0x0E7F) ||
+        text::thai_block.contains(codepoint) ||
         text::kana.contains(codepoint) ||
-        (codepoint >= 0xAC00 && codepoint <= 0xD7AF);
+        text::hangul_syllables_block.contains(codepoint);
 }
 
 bool is_kept_char(uint32_t codepoint) {
