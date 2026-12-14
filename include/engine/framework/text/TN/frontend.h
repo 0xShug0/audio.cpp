@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
 
 #include <array>
 #include <cstddef>

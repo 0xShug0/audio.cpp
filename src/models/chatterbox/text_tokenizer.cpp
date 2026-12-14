@@ -4,7 +4,7 @@
 #include "engine/framework/text/transliteration/japanese_kanji.h"
 #include "engine/framework/text/transliteration/korean_hangul.h"
 #include "engine/framework/io/json.h"
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
 #include "unicode.h"
 #include "utf8proc.h"
 #include "engine/framework/io/text.h"

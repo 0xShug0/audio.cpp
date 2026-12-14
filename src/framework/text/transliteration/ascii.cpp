@@ -1,7 +1,7 @@
 #include "engine/framework/text/transliteration/ascii.h"
 
 #include "engine/framework/text/codepoints.h"
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
 
 #include <utf8proc.h>
 

@@ -1441,6 +1441,8 @@ add_engine_test(streaming_asr_session_test tests/unittests/test_streaming_asr_se
 
 # supertonic
 if (supertonic IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(supertonic_tokenizer_test tests/supertonic/tokenizer_test.cpp)
+    target_sources(supertonic_tokenizer_test PRIVATE src/models/supertonic/tokenizer_text.cpp)
     add_engine_test_target(supertonic_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
     target_compile_definitions(supertonic_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_SUPERTONIC=1)
 endif()

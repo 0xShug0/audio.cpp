@@ -637,7 +637,6 @@ add_library(engine_core OBJECT
     src/framework/text/TN/hindi.cpp
     src/framework/text/TN/korean.cpp
     src/framework/text/TN/russian.cpp
-    src/framework/text/unicode_normalization.cpp
     src/framework/io/yaml.cpp
     src/framework/io/binary.cpp
     src/framework/io/safetensors.cpp

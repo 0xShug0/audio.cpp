@@ -1,6 +1,6 @@
 #include "engine/community_models/kale_tts/ettin_tokenizer.h"
 #include "engine/framework/text/codepoints.h"
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
 
 #include "engine/framework/io/json.h"
 

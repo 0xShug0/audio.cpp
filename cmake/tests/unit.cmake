@@ -728,11 +728,7 @@ add_engine_test(transformer_kv_ring_test tests/unittests/test_transformer_kv_rin
 add_engine_test(transpose_module_test tests/unittests/test_transpose_module.cpp)
 
 # unicode_normalization
-if (supertonic IN_LIST AUDIOCPP_LINKED_MODELS)
-    add_engine_test(unicode_normalization_test tests/unittests/test_unicode_normalization.cpp)
-    target_sources(unicode_normalization_test PRIVATE
-        src/models/supertonic/tokenizer_text.cpp)
-endif()
+add_engine_test(unicode_normalization_test tests/unittests/test_unicode_normalization.cpp)
 
 # vad_loader
 add_engine_test(vad_loader_test tests/unittests/test_vad_loader.cpp)
