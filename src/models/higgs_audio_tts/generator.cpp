@@ -22,6 +22,11 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+class TokenLimitError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 void validate_generation_options(const HiggsGenerationOptions & options) {
     if (options.max_tokens <= 0) {
         throw std::runtime_error("Higgs TTS max_tokens must be positive after default resolution");
@@ -129,7 +134,8 @@ HiggsPreparedPrompt make_prepared_prompt(const HiggsPromptEncoding & prompt,
 HiggsGenerator::HiggsGenerator(std::shared_ptr<const HiggsAssets> assets,
                                std::shared_ptr<HiggsQwen3ARRuntime> ar,
                                std::shared_ptr<HiggsCodecRuntime> codec,
-                               size_t ar_decode_graph_arena_bytes)
+                               size_t ar_decode_graph_arena_bytes,
+                               bool reuse_reference_kv)
     : assets_([&]() {
           if (assets == nullptr) {
               throw std::runtime_error("Higgs TTS generator requires assets");
@@ -149,7 +155,8 @@ HiggsGenerator::HiggsGenerator(std::shared_ptr<const HiggsAssets> assets,
           return std::move(codec);
       }()),
       tokenizer_(assets_),
-      ar_decode_graph_arena_bytes_(ar_decode_graph_arena_bytes) {
+      ar_decode_graph_arena_bytes_(ar_decode_graph_arena_bytes),
+      reuse_reference_kv_(reuse_reference_kv) {
     if (ar_decode_graph_arena_bytes_ == 0) {
         throw std::runtime_error("Higgs TTS generator graph arena bytes must be non-zero");
     }
@@ -259,6 +266,27 @@ void HiggsGenerator::prepare(const HiggsGenerationRequest & request) {
 }
 
 HiggsGenerationResult HiggsGenerator::generate(
+    const HiggsGenerationRequest & request,
+    runtime::StreamingAudioController<int32_t> * stream) {
+    if (stream != nullptr || !request.options.retry_on_token_limit) {
+        return generate_once(request, stream);
+    }
+
+    try {
+        return generate_once(request, nullptr);
+    } catch (const TokenLimitError &) {
+        auto retry_request = request;
+        if (retry_request.options.seed.has_value()) {
+            *retry_request.options.seed += 1;
+        }
+        // The failed attempt may have used cached suffix prefill.
+        reference_kv_ready_ = false;
+        engine::debug::trace_log_scalar("higgs_audio_tts.generator.retry_on_token_limit", true);
+        return generate_once(retry_request, nullptr);
+    }
+}
+
+HiggsGenerationResult HiggsGenerator::generate_once(
     const HiggsGenerationRequest & request,
     runtime::StreamingAudioController<int32_t> * stream) {
     const auto & config = assets_->config;
@@ -382,13 +410,13 @@ HiggsGenerationResult HiggsGenerator::generate(
     const bool cache_rebuild =
         ar_kv_cache_ == nullptr || !ar_kv_cache_->can_run(*ar_, initial_cache_steps) ||
         ar_kv_cache_->cache_steps() != initial_cache_steps;
+    const bool reference_kv_cache_hit =
+        !cache_rebuild && reference_cache_hit && reference_kv_ready_ &&
+        ar_kv_cache_->valid_steps() >= prepared.prefix_steps;
+    reference_kv_ready_ = false;
     if (cache_rebuild) {
         replace_kv_cache(initial_cache_steps, false);
-        reference_kv_ready_ = false;
     }
-    const bool reference_kv_cache_hit =
-        reference_cache_hit && reference_kv_ready_ &&
-        ar_kv_cache_->valid_steps() >= prepared.prefix_steps;
     const int64_t prefill_start_step = reference_kv_cache_hit ? prepared.prefix_steps : 0;
     if (reference_kv_cache_hit) {
         ar_kv_cache_->retain_prefix(prefill_start_step);
@@ -410,8 +438,6 @@ HiggsGenerationResult HiggsGenerator::generate(
     if (stream == nullptr) {
         prefill_graph_.reset();
     }
-    reference_kv_ready_ = reference_cache_hit;
-
     if (decode_graph_ == nullptr || !decode_graph_->can_run(*ar_, ar_kv_cache_->cache_steps())) {
         decode_graph_ = std::make_unique<HiggsQwen3DecodeGraph>(
             ar_, ar_kv_cache_->cache_steps(), *ar_kv_cache_, ar_decode_graph_arena_bytes_);
@@ -419,6 +445,7 @@ HiggsGenerationResult HiggsGenerator::generate(
     if (!prefill_output.wrote_cache) {
         decode_graph_->import_prefill_state(prefill_output.kv_state);
     }
+    reference_kv_ready_ = reuse_reference_kv_ && reference_cache_hit;
     HiggsARDecodeOutput prefill = std::move(prefill_output.output);
     engine::debug::timing_log_scalar("higgs_audio_tts.generator.prefill_ms",
                                      engine::debug::elapsed_ms(prefill_start, Clock::now()));
@@ -494,7 +521,10 @@ HiggsGenerationResult HiggsGenerator::generate(
             if (grown_cache_steps <= ar_kv_cache_->cache_steps()) {
                 throw std::runtime_error("Higgs TTS AR cache cannot grow");
             }
+            // A failed state import can leave the grown cache partially populated.
+            const bool reference_kv_ready = std::exchange(reference_kv_ready_, false);
             replace_kv_cache(grown_cache_steps, true);
+            reference_kv_ready_ = reference_kv_ready;
             engine::debug::trace_log_scalar("higgs_audio_tts.generator.kv_cache_grown_steps", grown_cache_steps);
             if (decode_graph_ == nullptr) {
                 decode_graph_ = std::make_unique<HiggsQwen3DecodeGraph>(
@@ -548,7 +578,7 @@ HiggsGenerationResult HiggsGenerator::generate(
                                      engine::debug::elapsed_ms(decode_start, Clock::now()));
     if (!state.generation_done) {
         if (!request.options.allow_incomplete_generation) {
-            throw std::runtime_error(
+            throw TokenLimitError(
                 "Higgs TTS generation reached max_tokens (" + std::to_string(request.options.max_tokens) +
                 ") before EOC for this text chunk; raise it with --max-tokens on the CLI or "
                 "the \"max_tokens\" request option on the server, or lower --text-chunk-size / "

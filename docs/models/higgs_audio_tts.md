@@ -54,6 +54,7 @@ audiocpp_cli --task clon --family higgs_audio_tts --model models/Higgs-Audio-v3-
 |---|---|---:|---|
 | `max_tokens` | integer >= 0 | `2048` | Maximum generated AR tokens; zero uses the default. Must not exceed the configured context length. |
 | `allow_incomplete_generation` | boolean | `false` | Return generated audio with a warning instead of failing when `max_tokens` is reached before EOC. Audio may be truncated or contain silence/noise. |
+| `retry_on_token_limit` | boolean | `false` | Retry an offline chunk once with full prefill and a fresh seed if it reaches `max_tokens` before EOC. |
 | `temperature` | float | `0.8` | AR sampling temperature. Must be positive. |
 | `top_p` | float | `0.8` | AR nucleus sampling probability. Must be positive. |
 | `top_k` | integer | `30` | AR top-k sampling limit. |
@@ -74,8 +75,16 @@ finite logit. It does not repair invalid model output; all-invalid logits still 
 For best-effort output when the model does not finish within the token budget, use
 `--request-option allow_incomplete_generation=true`. On the server, set
 `"allow_incomplete_generation": true` in the request's `options` object.
-This applies to offline and streaming generation. Normal EOC stopping is unchanged;
-without the option, reaching the limit before EOC still fails.
+This applies to offline and streaming generation.
+
+For offline synthesis with a short token budget, set
+`--request-option retry_on_token_limit=true` or `"retry_on_token_limit": true`
+in the server request's `options`. Each chunk gets at most two attempts with
+the same `max_tokens` limit. A retry recomputes prompt KV and uses `seed + 1`
+when a seed was supplied, or draws another random seed. With
+`allow_incomplete_generation=true`, the first attempt follows the best-effort
+path at the limit. Streaming uses a single attempt because audio can already
+have been emitted.
 
 ## Streaming
 
@@ -99,15 +108,16 @@ the request's `options` object. They are not applied to offline generation.
 
 Try `--session-option higgs_audio_tts.reference_prefill_mode=exact` for excessive
 repetition or unexpectedly long, mostly silent output on repeated voice-cloning
-requests. In server configuration, set
-`"session_options": {"higgs_audio_tts.reference_prefill_mode": "exact"}` on the model entry.
-This preserves reference-KV reuse and leaves full-prompt prefill and AR decoding
-unchanged. It may increase prefill time and is not a general generation-quality fix.
+requests. If the problem persists with `exact`, use `full` to recompute the
+autoregressive prompt KV for each chunk. Full prefill costs more time per chunk
+and keeps the encoded voice reference cached according to `reference_cache_slots`.
+In server configuration, set
+`"session_options": {"higgs_audio_tts.reference_prefill_mode": "full"}` on the model entry.
 The mode is fixed for the session and applies to offline and streaming generation.
 
 | Option | Values | Default | Meaning |
 |---|---|---:|---|
-| `higgs_audio_tts.reference_prefill_mode` | `auto`, `exact` | `auto` | Cached-reference prefill attention; `auto` preserves existing behavior, `exact` enables the workaround described above. |
+| `higgs_audio_tts.reference_prefill_mode` | `auto`, `exact`, `full` | `auto` | `auto` uses the default cached-suffix attention. `exact` uses exact attention for the cached suffix. `full` recomputes prompt KV on each chunk. |
 | `higgs_audio_tts.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Shared AR and codec weight storage type. |
 | `higgs_audio_tts.ar_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | shared setting | Autoregressive decoder weight storage override. |
 | `higgs_audio_tts.codec_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | shared setting | Audio codec weight storage override. |

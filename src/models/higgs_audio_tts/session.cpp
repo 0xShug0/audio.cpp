@@ -116,6 +116,9 @@ HiggsGenerationOptions generation_options_from_request(
     if (const auto value = runtime::find_option(request.options, {"allow_incomplete_generation"})) {
         options.allow_incomplete_generation = runtime::parse_bool_option(*value, "allow_incomplete_generation");
     }
+    if (const auto value = runtime::find_option(request.options, {"retry_on_token_limit"})) {
+        options.retry_on_token_limit = runtime::parse_bool_option(*value, "retry_on_token_limit");
+    }
     if (const auto value = runtime::parse_float_option(request.options, {"temperature"})) {
         options.temperature = *value;
     }
@@ -208,8 +211,9 @@ HiggsTTSSession::HiggsTTSSession(
     const auto attention_preference = resolve_attention_preference(options);
     const auto reference_prefill_mode =
         runtime::find_option(options.options, {"higgs_audio_tts.reference_prefill_mode"}).value_or("auto");
-    if (reference_prefill_mode != "auto" && reference_prefill_mode != "exact") {
-        throw std::runtime_error("higgs_audio_tts.reference_prefill_mode must be auto or exact");
+    if (reference_prefill_mode != "auto" && reference_prefill_mode != "exact" &&
+        reference_prefill_mode != "full") {
+        throw std::runtime_error("higgs_audio_tts.reference_prefill_mode must be auto, exact, or full");
     }
     trace_attention_preference(attention_preference);
     ar_ = std::make_shared<HiggsQwen3ARRuntime>(
@@ -230,7 +234,8 @@ HiggsTTSSession::HiggsTTSSession(
         assets_,
         ar_,
         codec_,
-        ar_decode_graph_arena_bytes_);
+        ar_decode_graph_arena_bytes_,
+        reference_prefill_mode != "full");
 }
 
 std::string HiggsTTSSession::family() const {
