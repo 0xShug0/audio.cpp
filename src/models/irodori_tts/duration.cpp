@@ -95,9 +95,9 @@ std::vector<float> build_irodori_duration_features(
     };
     // Preserve the checkpoint's duration feature ranges as model data.
     static const std::vector<std::vector<engine::text::CodepointRange>> kFeatureRanges{
-        {{0x3040, 0x309F}, {0x30A0, 0x30FF}},
-        {{0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xF900, 0xFAFF}, {0x20000, 0x2FA1F}},
-        {{'0', '9'}, {'A', 'Z'}, {'a', 'z'}},
+        {text::hiragana_block, text::katakana_block},
+        {text::cjk_extension_a_block, text::cjk_unified_ideographs_block, text::cjk_compatibility_ideographs_block, {0x20000, 0x2FA1F}},
+        {text::ascii_digits, text::ascii_upper, text::ascii_lower},
     };
     const auto codepoints = engine::text::utf8_to_utf32(text);
     const auto counts = engine::text::count_codepoints(codepoints, kFeatureRanges);

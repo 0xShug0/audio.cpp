@@ -43,5 +43,70 @@
   "name": "mixed_dots_ellipsis",
   "input": "a..…b",
   "expected": "a..…b"
+ },
+ {
+  "name": "nbsp_edges",
+  "input": "\u00a0Bonjour\u00a0",
+  "expected": "Bonjour"
+ },
+ {
+  "name": "em_space_edges",
+  "input": "\u2003\u4e2d\u6587\u2003",
+  "expected": "\u4e2d\u6587"
+ },
+ {
+  "name": "interior_nbsp",
+  "input": "a\u00a0b",
+  "expected": "a\u00a0b"
+ },
+ {
+  "name": "line_separator",
+  "input": "a\u2028b",
+  "expected": "a\u3002b"
+ },
+ {
+  "name": "paragraph_separator",
+  "input": "\u65e5\u672c\u2029\u8a9e",
+  "expected": "\u65e5\u672c\u3002\u8a9e"
+ },
+ {
+  "name": "word_joiner",
+  "input": "a\u2060b",
+  "expected": "ab"
+ },
+ {
+  "name": "private_use",
+  "input": "a\ue000b",
+  "expected": "ab"
+ },
+ {
+  "name": "crlf_multilingual",
+  "input": "\u0442\u0435\u0441\u0442\r\n\u0645\u0631\u062d\u0628\u0627",
+  "expected": "\u0442\u0435\u0441\u0442\u3002\u0645\u0631\u062d\u0628\u0627"
+ },
+ {
+  "name": "audio_label",
+  "input": "[\u97f3\u697d] abc  \u4f60\u597d",
+  "expected": "[\u97f3\u697d] abc \u4f60\u597d"
+ },
+ {
+  "name": "url_boundary",
+  "input": "check https://a.org/foo",
+  "expected": "check https://a.org/foo"
+ },
+ {
+  "name": "combining_emoji",
+  "input": "e\u0301 \ud83d\udc4b\ud83c\udffd",
+  "expected": "e\u0301 \ud83d\udc4b\ud83c\udffd"
+ },
+ {
+  "name": "heading_whitespace",
+  "input": "\u00a0#\u2003Heading",
+  "expected": "Heading"
+ },
+ {
+  "name": "multilingual_tabs",
+  "input": "\u0915\u093f\u0924\u093e\u092c\t\t \u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac",
+  "expected": "\u0915\u093f\u0924\u093e\u092c \u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac"
  }
 ]

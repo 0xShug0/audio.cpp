@@ -46,7 +46,7 @@ const std::unordered_set<std::string> & abbreviations() {
     return items;
 }
 
-const text::CodepointMatchOptions kChineseCharacters{{{0x4E00, 0x9FFF}}};
+const text::CodepointMatchOptions kChineseCharacters{{text::cjk_unified_ideographs_block}};
 
 bool ends_with(std::string_view text, std::string_view suffix) {
     return text.size() >= suffix.size() &&
@@ -109,11 +109,11 @@ std::string combine_text(const std::string & text, const std::string & ref_text)
     char32_t previous = 0;
     for (size_t i = 0; i < codepoints.size(); ++i) {
         const char32_t current = codepoints[i];
-        const bool chinese_left = previous >= 0x4E00 && previous <= 0x9FFF;
+        const bool chinese_left = text::cjk_unified_ideographs_block.contains(previous);
         previous = current;
         if (current == U' ') {
             const bool chinese_right = i + 1 < codepoints.size() &&
-                codepoints[i + 1] >= 0x4E00 && codepoints[i + 1] <= 0x9FFF;
+                text::cjk_unified_ideographs_block.contains(codepoints[i + 1]);
             if (chinese_left || chinese_right || (written > 0 && codepoints[written - 1] == U' ')) {
                 continue;
             }
@@ -454,7 +454,7 @@ private:
                     break;
             }
         }
-        if ((codepoint >= 'A' && codepoint <= 'Z') || (codepoint >= 'a' && codepoint <= 'z')) {
+        if (text::is_ascii_alpha(codepoint)) {
             return weights_.at("latin");
         }
         if (codepoint == 32) {
@@ -463,7 +463,7 @@ private:
         if (codepoint == 0x0640) {
             return weights_.at("mark");
         }
-        if ((codepoint >= '0' && codepoint <= '9')) {
+        if (text::is_ascii_digit(codepoint)) {
             return weights_.at("digit");
         }
         if (codepoint == 0x3000U ||
@@ -472,16 +472,16 @@ private:
             (codepoint >= 0x2000U && codepoint <= 0x200AU)) {
             return weights_.at("space");
         }
-        if ((codepoint >= 0x0300 && codepoint <= 0x036F) ||
-            (codepoint >= 0x1AB0 && codepoint <= 0x1AFF) ||
-            (codepoint >= 0x1DC0 && codepoint <= 0x1DFF) ||
-            (codepoint >= 0x20D0 && codepoint <= 0x20FF) ||
-            (codepoint >= 0xFE20 && codepoint <= 0xFE2F)) {
+        if (text::combining_diacritical_marks_block.contains(codepoint) ||
+            text::combining_diacritical_marks_extended_block.contains(codepoint) ||
+            text::combining_diacritical_marks_supplement_block.contains(codepoint) ||
+            text::combining_diacritical_marks_for_symbols_block.contains(codepoint) ||
+            text::combining_half_marks_block.contains(codepoint)) {
             return weights_.at("mark");
         }
         if ((codepoint >= 33 && codepoint <= 47) || (codepoint >= 58 && codepoint <= 64) ||
             (codepoint >= 91 && codepoint <= 96) || (codepoint >= 123 && codepoint <= 126) ||
-            (codepoint >= 0x2000 && codepoint <= 0x206F) ||
+            text::general_punctuation_block.contains(codepoint) ||
             (codepoint >= 0x3001 && codepoint <= 0x303F) ||
             (codepoint >= 0xFF01 && codepoint <= 0xFF0F) ||
             (codepoint >= 0xFF1A && codepoint <= 0xFF20) ||

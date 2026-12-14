@@ -84,7 +84,7 @@ std::string speaker_separator(const std::string &text) {
   const auto chars = text::utf8_to_utf32(text);
   if (std::any_of(chars.begin(), chars.end(), [](char32_t cp) {
         return text::is_cjk_unified_ideograph(cp) ||
-               (cp >= 0x3040 && cp <= 0x30ff);
+               text::kana.contains(cp);
       })) {
     const auto last = chars.back();
     return std::u32string_view(U"。？！?!").find(last) ==

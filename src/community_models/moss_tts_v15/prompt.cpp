@@ -1,6 +1,6 @@
 #include "engine/community_models/moss_tts_v15/prompt.h"
 
-#include "engine/framework/text/moss_tts_normalization.h"
+#include "engine/community_models/moss_tts_v15/text_normalization.h"
 
 #include <string>
 
@@ -39,7 +39,7 @@ std::string render_user_inst(const PromptFields & fields) {
     // with str(), and MOSS-TTSD in particular carries speaker tags that a
     // normaliser has no business touching -- which is why the rendering stays
     // per-model while the assembly is shared.
-    const std::string text = engine::text::normalize_moss_tts_text(fields.text);
+    const std::string text = normalize_moss_tts_text(fields.text);
     return std::string(kUserInstPrefix) + render_references(fields.references)
         + "\n- Instruction:\n" + decoders::moss_prompt_field(fields.instruction)
         + "\n- Tokens:\n" + decoders::moss_prompt_field(fields.tokens)

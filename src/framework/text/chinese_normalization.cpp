@@ -1,7 +1,7 @@
 #include "engine/framework/text/chinese_normalization.h"
 
 #include "engine/framework/text/text_normalization.h"
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <cctype>
@@ -14,14 +14,6 @@
 
 namespace engine::text {
 namespace {
-
-bool is_ascii_digit(char ch) {
-    return ch >= '0' && ch <= '9';
-}
-
-bool is_ascii_alpha(char ch) {
-    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
-}
 
 bool starts_with_at(const std::string & text, size_t offset, const std::string & needle) {
     return offset + needle.size() <= text.size() && text.compare(offset, needle.size(), needle) == 0;
@@ -380,35 +372,6 @@ std::string normalize_index_tts_chinese_text(std::string_view text) {
     return apply_index_tts_punctuation_map(std::move(out));
 }
 
-struct CodepointSpan {
-    size_t start = 0;
-    size_t end = 0;
-    std::string_view text;
-};
-
-std::vector<CodepointSpan> split_codepoints(std::string_view text, std::string_view label) {
-    std::vector<CodepointSpan> spans;
-    spans.reserve(engine::text::utf8_codepoint_count(text, label));
-    for (size_t pos = 0; pos < text.size();) {
-        const auto ch = static_cast<unsigned char>(text[pos]);
-        size_t width = 0;
-        if (ch <= 0x7FU) {
-            width = 1;
-        } else if ((ch & 0xE0U) == 0xC0U) {
-            width = 2;
-        } else if ((ch & 0xF0U) == 0xE0U) {
-            width = 3;
-        } else if ((ch & 0xF8U) == 0xF0U) {
-            width = 4;
-        } else {
-            throw std::runtime_error(std::string(label) + " contains invalid UTF-8");
-        }
-        spans.push_back({pos, pos + width, text.substr(pos, width)});
-        pos += width;
-    }
-    return spans;
-}
-
 std::string substring_codepoints(const std::string & text, const std::vector<CodepointSpan> & spans, size_t start, size_t end) {
     if (start >= end) {
         return {};
@@ -421,7 +384,7 @@ bool is_ascii_non_space(std::string_view ch) noexcept {
 }
 
 std::string remove_blank_between_chinese(const std::string & text) {
-    const auto spans = split_codepoints(text, "Confucius4-TTS text");
+    const auto spans = codepoint_spans(text);
     std::string out;
     out.reserve(text.size());
     for (size_t i = 0; i < spans.size(); ++i) {
@@ -449,7 +412,7 @@ std::string normalize_confucius4_chinese_text(std::string_view text) {
     out = replace_all(std::move(out), "`", "");
     out = replace_all(std::move(out), "——", " ");
 
-    const auto spans = split_codepoints(out, "Confucius4-TTS Chinese text");
+    const auto spans = codepoint_spans(out);
     size_t trim_pos = spans.size();
     while (trim_pos > 0 &&
            (spans[trim_pos - 1].text == "，" || spans[trim_pos - 1].text == "," || spans[trim_pos - 1].text == "、")) {

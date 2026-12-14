@@ -2,7 +2,7 @@
 
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <chrono>
@@ -391,7 +391,9 @@ runtime::AudioBuffer ConfuciusSession::synthesize(
     debug::trace_log_scalar("confucius4_tts.text.max_tokens_per_segment", request.generation.max_text_tokens_per_segment);
     for (size_t i = 0; i < segments.size(); ++i) {
         const std::string prefix = "confucius4_tts.text.segment." + std::to_string(i);
-        debug::trace_log_scalar(prefix + ".codepoints", engine::text::utf8_codepoint_count(segments[i].text, "Confucius4-TTS segment trace"));
+        debug::trace_log_scalar(
+            prefix + ".codepoints",
+            engine::text::count_codepoints(segments[i].text, engine::text::CodepointCountMode::LeadingBytes));
         debug::trace_log_scalar(prefix + ".token_ids", static_cast<int64_t>(segments[i].token_ids.size()));
     }
     timing_start = Clock::now();
@@ -460,7 +462,7 @@ void ConfuciusSession::start_stream(const runtime::TaskRequest & request) {
         const std::string prefix = "confucius4_tts.streaming.text.segment." + std::to_string(i);
         debug::trace_log_scalar(
             prefix + ".codepoints",
-            engine::text::utf8_codepoint_count(streaming_segments_[i].text, "Confucius4-TTS streaming segment trace"));
+            engine::text::count_codepoints(streaming_segments_[i].text, engine::text::CodepointCountMode::LeadingBytes));
         debug::trace_log_scalar(prefix + ".token_ids", static_cast<int64_t>(streaming_segments_[i].token_ids.size()));
     }
 }

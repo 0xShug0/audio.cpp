@@ -19,7 +19,7 @@ std::string normalize_text(std::string_view input) {
         return out.size() >= mark.size() && out.compare(out.size() - mark.size(), mark.size(), mark) == 0;
     };
     if (out.empty() || ends_with("?") || ends_with("？")) return out;
-    static const text::CodepointMatchOptions han{{{0x4e00, 0x9fff}}};
+    static const text::CodepointMatchOptions han{{text::cjk_unified_ideographs_block}};
     for (;;) {
         const auto size = out.size();
         out.erase(out.find_last_not_of(" .?!;:,") + 1);

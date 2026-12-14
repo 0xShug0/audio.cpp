@@ -1,13 +1,14 @@
 #pragma once
 
-#include "engine/framework/text/unicode_normalization.h"
-
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace engine::text::normalization {
+
+enum class UnicodeForm { Preserve, NFC, NFD, NFKC, NFKD };
+std::string normalize_unicode(std::string_view text, UnicodeForm form);
 
 // Collapse trims both edges. CollapseWithoutTrim keeps one space per run, including at the edges.
 // CollapseBreaks preserves plain-space runs, including at document edges, but

@@ -1,7 +1,7 @@
 #include "engine/community_models/fish_drama3/tokenizer_text.h"
 
 #include "engine/framework/runtime/errors.h"
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
 
 #include <cstddef>
 #include <limits>

@@ -5,9 +5,87 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <stdexcept>
 
 namespace engine::text {
+
+bool is_unicode_other(uint32_t cp) noexcept {
+    if (cp < 0x80) return cp < 0x20 || cp == 0x7F;
+    const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(cp));
+    return category == UTF8PROC_CATEGORY_CN || category >= UTF8PROC_CATEGORY_CC;
+}
+
+namespace {
+// The well-formed UTF-8 byte sequences (Unicode Table 3-7) by the range of
+// their first byte: the range of the second byte, and the length. Any further
+// bytes are 80..BF.
+struct Utf8Sequence {
+    unsigned char first_low;
+    unsigned char first_high;
+    unsigned char second_low;
+    unsigned char second_high;
+    size_t length;
+};
+
+constexpr Utf8Sequence kWellFormedUtf8[] = {
+    {0x00, 0x7F, 0x00, 0x00, 1}, {0xC2, 0xDF, 0x80, 0xBF, 2}, {0xE0, 0xE0, 0xA0, 0xBF, 3},
+    {0xE1, 0xEC, 0x80, 0xBF, 3}, {0xED, 0xED, 0x80, 0x9F, 3}, {0xEE, 0xEF, 0x80, 0xBF, 3},
+    {0xF0, 0xF0, 0x90, 0xBF, 4}, {0xF1, 0xF3, 0x80, 0xBF, 4}, {0xF4, 0xF4, 0x80, 0x8F, 4},
+};
+
+std::string repair_prefix(std::string_view & bytes) {
+    std::string text;
+    size_t pos = 0;
+    while (pos < bytes.size()) {
+        const auto first = static_cast<unsigned char>(bytes[pos]);
+        const auto * sequence = std::find_if(std::begin(kWellFormedUtf8), std::end(kWellFormedUtf8),
+            [&](const Utf8Sequence & row) { return first >= row.first_low && first <= row.first_high; });
+        const size_t needed = sequence == std::end(kWellFormedUtf8) ? 0 : sequence->length;
+
+        // How much of a well-formed sequence starts here: at least this byte,
+        // which is the maximal subpart when no sequence starts with it.
+        size_t length = 1;
+        while (length < needed && pos + length < bytes.size()) {
+            const auto byte = static_cast<unsigned char>(bytes[pos + length]);
+            const bool fits = length == 1 ? byte >= sequence->second_low && byte <= sequence->second_high : (byte & 0xC0) == 0x80;
+            if (!fits) {
+                break;
+            }
+
+            ++length;
+        }
+
+        if (length == needed) {
+            text.append(bytes, pos, length);
+        } else if (needed != 0 && pos + length == bytes.size()) {
+            break;  // the next bytes may finish it
+        } else {
+            text += "\xEF\xBF\xBD";
+        }
+
+        pos += length;
+    }
+
+    bytes.remove_prefix(pos);
+    return text;
+}
+
+}  // namespace
+
+std::string consume_utf8_prefix(std::string & bytes) {
+    std::string_view remaining(bytes);
+    auto text = repair_prefix(remaining);
+    bytes.erase(0, bytes.size() - remaining.size());
+    return text;
+}
+
+std::string repair_utf8(std::string_view input) {
+    auto text = repair_prefix(input);
+    if (!input.empty()) text += "\xEF\xBF\xBD";
+    return text;
+}
+
 namespace {
 
 // Private cursor: callers consume complete operations, never decoding machinery.
@@ -15,6 +93,11 @@ struct Character {
     uint32_t value;
     size_t width;
 };
+
+[[noreturn]] void invalid_utf8(size_t offset) {
+    throw std::invalid_argument("Strict UTF-8 validation failed at byte offset " + std::to_string(offset) +
+                                ". The input contains an invalid or incomplete UTF-8 sequence.");
+}
 
 Character read(std::string_view input, size_t offset) {
     const auto first = static_cast<unsigned char>(input[offset]);
@@ -24,14 +107,8 @@ Character read(std::string_view input, size_t offset) {
     const auto width = utf8proc_iterate(
         reinterpret_cast<const utf8proc_uint8_t *>(input.data() + offset),
         static_cast<utf8proc_ssize_t>(remaining < 4 ? remaining : 4), &value);
-    if (width < 0) {
-        throw std::invalid_argument("invalid UTF-8 at byte " + std::to_string(offset) + ": " + utf8proc_errmsg(width));
-    }
+    if (width < 0) invalid_utf8(offset);
     return {static_cast<uint32_t>(value), static_cast<size_t>(width)};
-}
-
-bool contains(uint32_t value, const CodepointRange & range) {
-    return value >= range.first && value <= range.last;
 }
 
 template<typename Output>
@@ -64,7 +141,42 @@ std::string encode(const Input & input) {
     return result;
 }
 
+// Also used to reserve capacity before strict decoding.
+size_t leading_bytes(std::string_view input) {
+    return std::count_if(input.begin(), input.end(),
+        [](unsigned char byte) { return (byte & 0xC0) != 0x80; });
+}
+
 }  // namespace
+
+char32_t first_codepoint(std::string_view input) {
+    if (input.empty()) throw std::invalid_argument("empty input has no first codepoint");
+    return read(input, 0).value;
+}
+
+char32_t last_codepoint(std::string_view input) {
+    if (input.empty()) throw std::invalid_argument("empty input has no last codepoint");
+    size_t start = input.size() - 1;
+    while (start && input.size() - start < 4 && (static_cast<unsigned char>(input[start]) & 0xc0) == 0x80)
+        --start;
+    const auto cp = read(input, start);
+    if (start + cp.width != input.size()) invalid_utf8(start + cp.width);
+    return cp.value;
+}
+
+std::vector<CodepointSpan> codepoint_spans(std::string_view input) {
+    std::vector<CodepointSpan> spans;
+    spans.reserve(leading_bytes(input));
+    for (size_t offset = 0; offset < input.size();) {
+        const auto width = read(input, offset).width;
+        auto & span = spans.emplace_back();
+        span.start = offset;
+        span.end = offset + width;
+        span.text = std::string_view(input.data() + offset, width);
+        offset += width;
+    }
+    return spans;
+}
 
 bool process_codepoints(std::string_view input, const CodepointMatchOptions & options) {
     bool any = false;
@@ -73,7 +185,7 @@ bool process_codepoints(std::string_view input, const CodepointMatchOptions & op
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
         for (size_t i = 0; i < options.ranges.size(); ++i) {
-            const bool matched = contains(cp.value, options.ranges[i]);
+            const bool matched = options.ranges[i].contains(cp.value);
             any = any || matched;
             if (options.match == CodepointMatch::SingleRange) uniform[i] = uniform[i] && matched;
         }
@@ -86,16 +198,14 @@ bool process_codepoints(std::string_view input, const CodepointMatchOptions & op
 std::vector<std::string> split_codepoints(std::string_view input, const std::vector<CodepointRange> & ranges) {
     std::vector<std::string> pieces;
     if (ranges.empty()) {
-        // Count leading bytes for capacity only. read() still validates each scalar.
-        pieces.reserve(std::count_if(input.begin(), input.end(),
-            [](unsigned char byte) { return (byte & 0xC0) != 0x80; }));
+        pieces.reserve(leading_bytes(input));
     }
     bool selected = true;
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
         if (!ranges.empty()) {
             selected = selected && std::any_of(ranges.begin(), ranges.end(),
-                [&](const CodepointRange & range) { return contains(cp.value, range); });
+                [&](const CodepointRange & range) { return range.contains(cp.value); });
         }
         if (selected) pieces.emplace_back(input.data() + offset, cp.width);
         offset += cp.width;
@@ -104,7 +214,8 @@ std::vector<std::string> split_codepoints(std::string_view input, const std::vec
     return pieces;
 }
 
-size_t count_codepoints(std::string_view input) {
+size_t count_codepoints(std::string_view input, CodepointCountMode mode) {
+    if (mode == CodepointCountMode::LeadingBytes) return leading_bytes(input);
     size_t count = 0;
     for (size_t offset = 0; offset < input.size(); ++count) offset += read(input, offset).width;
     return count;
@@ -119,7 +230,7 @@ std::vector<size_t> count_codepoints(std::u32string_view input,
         }
         for (size_t i = 0; i < groups.size(); ++i) {
             for (const auto & range : groups[i]) {
-                if (contains(cp, range)) {
+                if (range.contains(cp)) {
                     ++counts[i];
                     break;
                 }
@@ -135,7 +246,7 @@ std::vector<size_t> count_codepoints(std::string_view input,
     const auto tally = [&](uint32_t value, size_t frequency) {
         for (size_t i = 0; i < groups.size(); ++i) {
             for (const auto & range : groups[i]) {
-                if (contains(value, range)) {
+                if (range.contains(value)) {
                     counts[i] += frequency;
                     break;
                 }
@@ -164,6 +275,26 @@ std::vector<size_t> count_codepoints(std::string_view input,
     return counts;
 }
 
+std::string replace_codepoints(std::string_view input, const std::vector<CodepointReplacement> & rules) {
+    for (const auto & rule : rules) count_codepoints(rule.replacement);
+    std::string out;
+    out.reserve(input.size());
+    size_t start = 0;
+    for (size_t offset = 0; offset < input.size();) {
+        const auto cp = read(input, offset);
+        for (const auto & rule : rules) {
+            if (!rule.range.contains(cp.value)) continue;
+            out.append(input.substr(start, offset - start));
+            out += rule.replacement;
+            start = offset + cp.width;
+            break;
+        }
+        offset += cp.width;
+    }
+    out.append(input.substr(start));
+    return out;
+}
+
 std::u32string filter_codepoints(std::string_view input,
     const std::vector<CodepointRange> & ranges, CodepointFilter mode) {
     std::u32string result;
@@ -171,7 +302,7 @@ std::u32string filter_codepoints(std::string_view input,
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
         const bool matched = std::any_of(ranges.begin(), ranges.end(),
-            [&](const CodepointRange & range) { return contains(cp.value, range); });
+            [&](const CodepointRange & range) { return range.contains(cp.value); });
         if (matched == (mode == CodepointFilter::Include)) result.push_back(cp.value);
         offset += cp.width;
     }
@@ -255,7 +386,7 @@ std::string process_codepoints(std::string_view input, const CodepointSpacingOpt
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
         if (std::any_of(options.separate.begin(), options.separate.end(),
-                [&](const CodepointRange & range) { return contains(cp.value, range); })) {
+                [&](const CodepointRange & range) { return range.contains(cp.value); })) {
             flush(offset);
             append(input.substr(offset, cp.width));
             run_begin = offset + cp.width;

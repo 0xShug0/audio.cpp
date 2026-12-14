@@ -7,7 +7,6 @@
 #include "engine/framework/rknn/engine_resources.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
-#include "engine/framework/text/utf8.h"
 
 #include <algorithm>
 #include <cmath>

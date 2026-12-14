@@ -1,7 +1,6 @@
 #include "engine/framework/text/chinese_variant.h"
 
 #include "engine/framework/io/text.h"
-#include "engine/framework/text/utf8.h"
 
 #include <algorithm>
 #include <cctype>

@@ -54,7 +54,7 @@ std::string apply_terms(std::string text, const std::unordered_map<std::string, 
         if (end == at + 2 && end < text.size() && is_word_char(static_cast<unsigned char>(text[end]))) continue;
         size_t next = end;
         while (next < text.size() && std::isspace(static_cast<unsigned char>(text[next]))) ++next;
-        if ((next < text.size() && text[next] >= 'A' && text[next] <= 'Z') ||
+        if ((next < text.size() && text::ascii_upper.contains(text[next])) ||
             (next == text.size() && end > at + 2)) {
             text.replace(at, end - at, next == end && next < text.size() ? "Doctor " : "Doctor");
             at += 5;

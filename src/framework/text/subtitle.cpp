@@ -1,10 +1,11 @@
 #include "engine/framework/text/subtitle.h"
 
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 
@@ -51,14 +52,9 @@ int64_t seconds_to_samples(double seconds, int sample_rate) {
     return static_cast<int64_t>(std::llround(seconds * static_cast<double>(sample_rate)));
 }
 
-size_t char_count(const std::string & word) {
-    return static_cast<size_t>(std::count_if(word.begin(), word.end(), [](char ch) {
-        return !is_utf8_continuation(static_cast<unsigned char>(ch));
-    }));
-}
-
 std::vector<std::string> wrap_words(
     const std::vector<runtime::WordTimestamp> & words,
+    const std::vector<size_t> & widths,
     size_t begin,
     size_t end,
     int max_chars_per_line) {
@@ -67,7 +63,7 @@ std::vector<std::string> wrap_words(
     size_t line_chars = 0;
     for (size_t i = begin; i < end; ++i) {
         const std::string & word = words[i].word;
-        const size_t word_chars = char_count(word);
+        const size_t word_chars = widths[i];
         if (line.empty()) {
             line = word;
             line_chars = word_chars;
@@ -89,10 +85,11 @@ std::vector<std::string> wrap_words(
 
 bool would_exceed_text_limit(
     const std::vector<runtime::WordTimestamp> & words,
+    const std::vector<size_t> & widths,
     size_t begin,
     size_t candidate_end,
     const SubtitleFormatOptions & options) {
-    const auto lines = wrap_words(words, begin, candidate_end, options.max_chars_per_line);
+    const auto lines = wrap_words(words, widths, begin, candidate_end, options.max_chars_per_line);
     return static_cast<int>(lines.size()) > options.max_lines;
 }
 
@@ -125,12 +122,25 @@ std::vector<SubtitleBlock> build_subtitle_blocks(
     const int64_t max_block_samples = seconds_to_samples(options.max_block_seconds, options.sample_rate);
     const int64_t max_gap_samples = seconds_to_samples(options.max_gap_seconds, options.sample_rate);
     std::vector<SubtitleBlock> blocks;
+    // Candidate lines are wrapped repeatedly. Measure and diagnose each word once.
+    std::vector<runtime::WordTimestamp> repaired;
+    std::vector<size_t> widths;
+    widths.reserve(words.size());
     size_t block_begin = 0;
     int64_t previous_start = 0;
 
     for (size_t i = 0; i < words.size(); ++i) {
         validate_word(words[i], previous_start);
         previous_start = words[i].span.start_sample;
+        try {
+            widths.push_back(count_codepoints(words[i].word));
+        } catch (const std::invalid_argument & error) {
+            std::cerr << "[warning][subtitle] Word " << i + 1 << " at sample " << previous_start
+                      << ": " << error.what() << " Replacing malformed UTF-8 with U+FFFD.\n";
+            if (repaired.empty()) repaired = words;
+            repaired[i].word = repair_utf8(words[i].word);
+            widths.push_back(count_codepoints(repaired[i].word, CodepointCountMode::LeadingBytes));
+        }
 
         if (i == block_begin) {
             continue;
@@ -138,7 +148,7 @@ std::vector<SubtitleBlock> build_subtitle_blocks(
 
         const bool gap_break = words[i].span.start_sample - words[i - 1].span.end_sample > max_gap_samples;
         const bool duration_break = words[i].span.end_sample - words[block_begin].span.start_sample > max_block_samples;
-        const bool text_break = would_exceed_text_limit(words, block_begin, i + 1, options);
+        const bool text_break = would_exceed_text_limit(repaired.empty() ? words : repaired, widths, block_begin, i + 1, options);
         if (!gap_break && !duration_break && !text_break) {
             continue;
         }
@@ -147,7 +157,7 @@ std::vector<SubtitleBlock> build_subtitle_blocks(
         block.index = static_cast<int>(blocks.size()) + 1;
         block.span.start_sample = words[block_begin].span.start_sample;
         block.span.end_sample = words[i - 1].span.end_sample;
-        block.lines = wrap_words(words, block_begin, i, options.max_chars_per_line);
+        block.lines = wrap_words(repaired.empty() ? words : repaired, widths, block_begin, i, options.max_chars_per_line);
         blocks.push_back(std::move(block));
         block_begin = i;
     }
@@ -156,7 +166,7 @@ std::vector<SubtitleBlock> build_subtitle_blocks(
     block.index = static_cast<int>(blocks.size()) + 1;
     block.span.start_sample = words[block_begin].span.start_sample;
     block.span.end_sample = words.back().span.end_sample;
-    block.lines = wrap_words(words, block_begin, words.size(), options.max_chars_per_line);
+    block.lines = wrap_words(repaired.empty() ? words : repaired, widths, block_begin, words.size(), options.max_chars_per_line);
     blocks.push_back(std::move(block));
     return blocks;
 }

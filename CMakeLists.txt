@@ -601,14 +601,14 @@ add_library(engine_core OBJECT
     src/framework/io/text.cpp
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
-    src/framework/text/korean_hangul.cpp
-    src/framework/text/japanese_kanji_reader.cpp
-    src/framework/text/mandarin_pinyin_reader.cpp
+    src/framework/text/transliteration/ascii.cpp
+    src/framework/text/transliteration/korean_hangul.cpp
+    src/framework/text/transliteration/japanese_kanji.cpp
+    src/framework/text/transliteration/mandarin_pinyin.cpp
     src/framework/text/chunking.cpp
     src/framework/text/codepoints.cpp
     src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
-    src/framework/text/moss_tts_normalization.cpp
     src/framework/text/text_normalization.cpp
     src/framework/text/preparation.cpp
     src/framework/text/TN/frontend.cpp
@@ -636,7 +636,6 @@ add_library(engine_core OBJECT
     src/framework/text/TN/hindi.cpp
     src/framework/text/TN/korean.cpp
     src/framework/text/TN/russian.cpp
-    src/framework/text/unicode_normalization.cpp
     src/framework/io/yaml.cpp
     src/framework/io/binary.cpp
     src/framework/io/safetensors.cpp
@@ -1869,6 +1868,7 @@ audiocpp_add_model(moss_tts_v15
     SOURCES
         src/community_models/moss_tts_v15/assets.cpp
         src/community_models/moss_tts_v15/prompt.cpp
+        src/community_models/moss_tts_v15/text_normalization.cpp
         src/community_models/moss_tts_v15/session.cpp
         src/community_models/moss_tts_v15/loader.cpp
     INCLUDES
@@ -2240,7 +2240,6 @@ audiocpp_add_model(audio8_tts
         engine/community_models/audio8_tts/session.h
     LOADERS
         engine::models::audio8_tts::make_audio8_tts_loader
-    OBJECT_LIBRARIES utf8proc_vendor
 )
 
 audiocpp_add_model(magpie_tts

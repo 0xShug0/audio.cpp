@@ -2,16 +2,8 @@
 
 #include "engine/framework/text/TN/rules.h"
 
-#include <map>
-
 namespace engine::text::normalization {
 
-enum class UnmappedCharacter { Preserve, Remove, Error };
-struct AsciiTransliteration {
-    UnmappedCharacter unmapped = UnmappedCharacter::Preserve;
-    std::map<uint32_t, std::string> overrides;
-};
-Rule ascii_transliteration_rule(std::string name, int priority, AsciiTransliteration options = {});
 // Explicit cleanup of assigned Unicode extended-pictographic and regional-indicator
 // grapheme sequences, including attached modifiers/ZWJ tails. Text-style
 // pictographs are included; this does not infer spoken meaning or validate RGI.

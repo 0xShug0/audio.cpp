@@ -93,7 +93,7 @@ void load_special_tokens(
 }
 
 const std::vector<engine::text::CodepointRange> kCjkRanges{
-    {0x4E00, 0x9FFF}, {0x3400, 0x4DBF}, {0xF900, 0xFAFF}, {0x20000, 0x2A6DF}};
+    text::cjk_unified_ideographs_block, text::cjk_extension_a_block, text::cjk_compatibility_ideographs_block, text::cjk_extension_b_block};
 
 std::string normalize_text(std::string_view text) {
     const std::string space = "\xE2\x96\x81";

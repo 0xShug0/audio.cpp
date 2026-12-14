@@ -71,6 +71,9 @@ endif()
 add_engine_test(chinese_normalization_test tests/unittests/test_chinese_normalization.cpp)
 
 # Dictionary lookup and phrase matching, without model packages.
+add_engine_test(ascii_transliteration_test tests/unittests/test_ascii_transliteration.cpp --log)
+audiocpp_use_utf8_codepage(ascii_transliteration_test)
+
 add_engine_test(mandarin_pinyin_test tests/unittests/test_mandarin_pinyin.cpp --log)
 audiocpp_use_utf8_codepage(mandarin_pinyin_test)
 target_link_libraries(mandarin_pinyin_test PRIVATE Threads::Threads)
@@ -363,6 +366,7 @@ endif()
 # Text-normalization reference vectors (MOSS-TTS v1.5)
 add_executable(moss_tts_v15_text_normalization_test
     tests/moss_tts_v15/text_normalization_test.cpp
+    src/community_models/moss_tts_v15/text_normalization.cpp
 )
 target_link_libraries(moss_tts_v15_text_normalization_test PRIVATE engine_runtime ggml)
 add_test(NAME moss_tts_v15_text_normalization
@@ -725,11 +729,7 @@ add_engine_test(transformer_kv_ring_test tests/unittests/test_transformer_kv_rin
 add_engine_test(transpose_module_test tests/unittests/test_transpose_module.cpp)
 
 # unicode_normalization
-if (supertonic IN_LIST AUDIOCPP_LINKED_MODELS)
-    add_engine_test(unicode_normalization_test tests/unittests/test_unicode_normalization.cpp)
-    target_sources(unicode_normalization_test PRIVATE
-        src/models/supertonic/tokenizer_text.cpp)
-endif()
+add_engine_test(unicode_normalization_test tests/unittests/test_unicode_normalization.cpp)
 
 # vad_loader
 add_engine_test(vad_loader_test tests/unittests/test_vad_loader.cpp)

@@ -33,11 +33,11 @@ std::vector<Character> characters(const std::string & text) {
     return result;
 }
 bool cjk(int32_t cp) {
-    return (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x3400 && cp <= 0x4dbf) ||
-        (cp >= 0x20000 && cp <= 0x2a6df) || (cp >= 0x2a700 && cp <= 0x2b73f) ||
-        (cp >= 0x2b740 && cp <= 0x2b81f) || (cp >= 0x2b820 && cp <= 0x2ceaf) ||
-        (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x2f800 && cp <= 0x2fa1f) ||
-        (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff) || (cp >= 0xff66 && cp <= 0xff9f);
+    return text::cjk_unified_ideographs_block.contains(cp) || text::cjk_extension_a_block.contains(cp) ||
+        text::cjk_extension_b_block.contains(cp) || text::cjk_extension_c_block.contains(cp) ||
+        text::cjk_extension_d_block.contains(cp) || text::cjk_extension_e_block.contains(cp) ||
+        text::cjk_compatibility_ideographs_block.contains(cp) || text::cjk_compatibility_ideographs_supplement_block.contains(cp) ||
+        text::kana.contains(cp) || text::katakana_phonetic_extensions_block.contains(cp) || (cp >= 0xff66 && cp <= 0xff9f);
 }
 std::string unicode_map(const std::string & text, utf8proc_option_t options) {
     uint8_t * raw = nullptr;

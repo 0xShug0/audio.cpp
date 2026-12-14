@@ -1,4 +1,5 @@
 #include "engine/framework/runtime/partial_text.h"
+#include "engine/framework/text/codepoints.h"
 
 #include "test_assert.h"
 
@@ -24,15 +25,24 @@ std::string appended(const std::vector<std::string> & decodes) {
 }
 
 void test_complete_decode_replaces_invalid_utf8() {
-    using engine::runtime::replace_invalid_utf8;
+    using engine::text::repair_utf8;
     const std::string replacement = "\xEF\xBF\xBD";
-    require_eq(replace_invalid_utf8("A\xE4\xB8\xAD"), std::string("A\xE4\xB8\xAD"), "valid UTF-8");
-    require_eq(replace_invalid_utf8("A\xE4\xB8"), "A" + replacement, "incomplete suffix");
-    require_eq(replace_invalid_utf8("\xE4\xB8!"), replacement + "!", "retain following punctuation");
-    require_eq(replace_invalid_utf8("\xC0\x80"), replacement + replacement, "overlong encoding");
-    require_eq(replace_invalid_utf8("\xED\xA0\x80"), replacement + replacement + replacement, "surrogate");
-    require_eq(replace_invalid_utf8("\xF4\x90\x80\x80"), replacement + replacement + replacement + replacement,
+    require_eq(repair_utf8("A\xE4\xB8\xAD"), std::string("A\xE4\xB8\xAD"), "valid UTF-8");
+    require_eq(repair_utf8("A\xE4\xB8"), "A" + replacement, "incomplete suffix");
+    require_eq(repair_utf8("\xE4\xB8!"), replacement + "!", "retain following punctuation");
+    require_eq(repair_utf8("\xC0\x80"), replacement + replacement, "overlong encoding");
+    require_eq(repair_utf8("\xED\xA0\x80"), replacement + replacement + replacement, "surrogate");
+    require_eq(repair_utf8("\xF4\x90\x80\x80"), replacement + replacement + replacement + replacement,
                "above Unicode maximum");
+}
+
+void test_split_utf8_sequence() {
+    std::string pending = "A\xe4\xb8";
+    require_eq(engine::text::consume_utf8_prefix(pending), std::string("A"), "hold incomplete suffix");
+    require_eq(pending, std::string("\xe4\xb8"), "pending bytes");
+    pending += "\xad!";
+    require_eq(engine::text::consume_utf8_prefix(pending), std::string("\xe4\xb8\xad!"), "complete split character");
+    require_eq(pending, std::string(), "pending bytes consumed");
 }
 
 void test_growing_transcript_yields_increments() {
@@ -160,6 +170,7 @@ void test_publishable_end_stops_before_an_incomplete_tail() {
 int main() {
     try {
         test_complete_decode_replaces_invalid_utf8();
+        test_split_utf8_sequence();
         test_growing_transcript_yields_increments();
         test_partial_character_is_held_until_complete();
         test_two_byte_characters_are_held_too();

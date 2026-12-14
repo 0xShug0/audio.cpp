@@ -2,7 +2,7 @@
 
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
 
 #include <cstddef>
 #include <limits>

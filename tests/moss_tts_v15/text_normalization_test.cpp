@@ -9,7 +9,7 @@
  */
 
 #include "engine/framework/io/json.h"
-#include "engine/framework/text/moss_tts_normalization.h"
+#include "engine/community_models/moss_tts_v15/text_normalization.h"
 
 #include <exception>
 #include <iostream>
@@ -43,7 +43,7 @@ int main(int argc, char ** argv) {
             const auto name = json::require_string(entry, "name");
             const auto input = json::require_string(entry, "input");
             const auto expected = json::require_string(entry, "expected");
-            const auto actual = engine::text::normalize_moss_tts_text(input);
+            const auto actual = engine::models::moss_tts_v15::normalize_moss_tts_text(input);
             if (actual == expected) {
                 ++passed;
                 continue;
@@ -60,11 +60,11 @@ int main(int argc, char ** argv) {
         int64_t non_idempotent = 0;
         for (const auto & entry : vectors.as_array()) {
             const auto expected = json::require_string(entry, "expected");
-            if (engine::text::normalize_moss_tts_text(expected) != expected) {
+            if (engine::models::moss_tts_v15::normalize_moss_tts_text(expected) != expected) {
                 ++non_idempotent;
                 if (non_idempotent <= 4) {
                     std::cout << "NOT IDEMPOTENT: " << expected << "\n             -> "
-                              << engine::text::normalize_moss_tts_text(expected) << "\n";
+                              << engine::models::moss_tts_v15::normalize_moss_tts_text(expected) << "\n";
                 }
             }
         }

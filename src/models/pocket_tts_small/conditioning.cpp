@@ -163,9 +163,9 @@ bool ends_with_decimal_number(const std::string & text) {
     size_t end = characters.size();
     while (end > 0 && !is_word_char(characters[end - 1])) --end;
     size_t digits = end;
-    while (digits > 0 && characters[digits - 1] >= U'0' && characters[digits - 1] <= U'9') --digits;
+    while (digits > 0 && text::is_ascii_digit(characters[digits - 1])) --digits;
     return digits < end && digits >= 2 && characters[digits - 1] == U'.' &&
-        characters[digits - 2] >= U'0' && characters[digits - 2] <= U'9';
+        text::is_ascii_digit(characters[digits - 2]);
 }
 
 // A segment starts at the first token that is not a boundary token after a run of boundary

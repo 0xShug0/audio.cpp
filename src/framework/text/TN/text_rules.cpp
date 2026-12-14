@@ -4,6 +4,7 @@
 #include <utf8proc.h>
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <stdexcept>
 
@@ -25,36 +26,6 @@ std::string encoded(uint32_t cp) {
 bool alpha(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
 bool upper(char c) { return c >= 'A' && c <= 'Z'; }
 }  // namespace
-
-Rule ascii_transliteration_rule(std::string name, int priority, AsciiTransliteration options) {
-    return {std::move(name), priority, [options = std::move(options)](const Context & context) -> std::optional<Match> {
-        const auto source = character(context.text, context.offset);
-        const auto override = options.overrides.find(source.value);
-        if (override != options.overrides.end()) return Match{source.width, Expansion{override->second}};
-        if (source.value < 128) return std::nullopt;
-        const auto decomposed = normalize_unicode(context.text.substr(context.offset, source.width), UnicodeForm::NFKD);
-        std::string ascii;
-        bool unmapped = false;
-        for (size_t pos = 0; pos < decomposed.size();) {
-            const auto cp = character(decomposed, pos);
-            const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(cp.value));
-            if (cp.value < 128) ascii += static_cast<char>(cp.value);
-            else if (category != UTF8PROC_CATEGORY_MN && category != UTF8PROC_CATEGORY_MC && category != UTF8PROC_CATEGORY_ME) unmapped = true;
-            pos += cp.width;
-        }
-        // Do not erase a detached combining mark from a non-Latin word when
-        // the caller requested preservation of unmapped characters.
-        const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(source.value));
-        if (category == UTF8PROC_CATEGORY_MN || category == UTF8PROC_CATEGORY_MC || category == UTF8PROC_CATEGORY_ME) {
-            if (context.offset == 0 || !alpha(context.text[context.offset - 1])) unmapped = true;
-        }
-        if (unmapped) {
-            if (options.unmapped == UnmappedCharacter::Preserve) return std::nullopt;
-            if (options.unmapped == UnmappedCharacter::Error) throw std::invalid_argument("no ASCII transliteration for codepoint " + std::to_string(source.value));
-        }
-        return Match{source.width, Expansion{std::move(ascii)}};
-    }};
-}
 
 Rule pictograph_rule(std::string name, int priority, std::string replacement) {
     return {std::move(name), priority, [replacement = std::move(replacement)](const Context & context) -> std::optional<Match> {

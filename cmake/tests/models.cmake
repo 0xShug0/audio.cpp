@@ -1055,6 +1055,7 @@ endif()
 add_executable(moss_tts_v15_prompt_parity
     tests/moss_tts_v15/prompt_parity.cpp
     src/community_models/moss_tts_v15/prompt.cpp
+    src/community_models/moss_tts_v15/text_normalization.cpp
 )
 target_link_libraries(moss_tts_v15_prompt_parity PRIVATE engine_runtime ggml)
 if (ENGINE_ENABLE_OPENMP)
@@ -1441,6 +1442,8 @@ add_engine_test(streaming_asr_session_test tests/unittests/test_streaming_asr_se
 
 # supertonic
 if (supertonic IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(supertonic_tokenizer_test tests/supertonic/tokenizer_test.cpp)
+    target_sources(supertonic_tokenizer_test PRIVATE src/models/supertonic/tokenizer_text.cpp)
     add_engine_test_target(supertonic_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
     target_compile_definitions(supertonic_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_SUPERTONIC=1)
 endif()

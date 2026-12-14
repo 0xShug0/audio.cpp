@@ -3,7 +3,7 @@
 
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/text/codepoints.h"
-#include "engine/framework/text/unicode_normalization.h"
+#include "engine/framework/text/preparation.h"
 
 #include <algorithm>
 #include <array>
@@ -409,14 +409,11 @@ SanoTtsFrontend::SanoTtsFrontend(
 SanoTtsFrontend::~SanoTtsFrontend() = default;
 
 std::string SanoTtsFrontend::keep_contractions(const std::string & text) {
-    const auto is_letter = [](char ch) {
-        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-    };
     std::string out;
     out.reserve(text.size());
     for (size_t i = 0; i < text.size(); ++i) {
         if (text[i] == '\'' && i > 0 && i + 1 < text.size() &&
-            is_letter(text[i - 1]) && is_letter(text[i + 1])) {
+            text::is_ascii_alpha(text[i - 1]) && text::is_ascii_alpha(text[i + 1])) {
             out += "\xE2\x80\x99";
         } else {
             out += text[i];

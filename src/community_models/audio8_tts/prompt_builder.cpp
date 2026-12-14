@@ -2,8 +2,6 @@
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
 
-#include <utf8proc.h>
-
 #include <regex>
 #include <stdexcept>
 #include <utility>
@@ -23,12 +21,12 @@ struct CodeSpan {
 // Audio8 joins soft wraps across these blocks, including kana and Hangul.
 bool is_cjk(char32_t cp) {
     static constexpr text::CodepointRange ranges[] = {
-        {0x1100, 0x11FF}, {0x2E80, 0x2FDF}, {0x3000, 0x303F}, {0x3040, 0x30FF},
-        {0x3100, 0x31FF}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xA960, 0xA97F},
-        {0xAC00, 0xD7A3}, {0xD7B0, 0xD7FF}, {0xF900, 0xFAFF}, {0xFE30, 0xFE4F},
+        text::hangul_jamo_block, {0x2E80, 0x2FDF}, text::cjk_symbols_and_punctuation_block, text::kana,
+        {0x3100, 0x31FF}, text::cjk_extension_a_block, text::cjk_unified_ideographs_block, text::hangul_jamo_extended_a_block,
+        text::hangul_syllables, text::hangul_jamo_extended_b_block, text::cjk_compatibility_ideographs_block, text::cjk_compatibility_forms_block,
         {0xFF01, 0xFF9F}, {0x20000, 0x2FA1F}};
     for (const auto & range : ranges) {
-        if (cp >= range.first && cp <= range.last) return true;
+        if (range.contains(cp)) return true;
     }
     return false;
 }
@@ -44,8 +42,7 @@ std::string clean_text(const std::string & value, const char * field_name = "tex
                           cp == 0x85 || cp == 0x2028 || cp == 0x2029;
         } else {
             // Upstream excludes Unicode category C except whitespace.
-            const auto category = utf8proc_category(cp);
-            if (category == UTF8PROC_CATEGORY_CN || category >= UTF8PROC_CATEGORY_CC) continue;
+            if (text::is_unicode_other(cp)) continue;
             if (line_break && content_end && is_cjk(chars[content_end - 1]) && is_cjk(cp))
                 written = content_end;
             content_end = written + 1;

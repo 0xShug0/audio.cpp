@@ -1,6 +1,6 @@
 #include "engine/community_models/haru/conversation.h"
 
-#include "engine/framework/runtime/partial_text.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <cmath>
@@ -217,7 +217,7 @@ std::string Conversation::text_delta(int32_t token) {
     }
     in_text_gap_ = false;
     pending_text_ += model_.tokenizer_->decode({token}, false);
-    return runtime::consume_utf8_prefix(pending_text_);
+    return text::consume_utf8_prefix(pending_text_);
 }
 
 Frame Conversation::emit(const std::vector<float> & hidden) {

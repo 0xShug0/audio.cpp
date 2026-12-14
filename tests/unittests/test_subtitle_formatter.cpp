@@ -50,6 +50,16 @@ void test_formats_srt_timecodes_and_text() {
     engine::test::require_eq(srt, expected, "srt output");
 }
 
+void test_repairs_malformed_word_bytes() {
+    engine::text::SubtitleFormatOptions options;
+    options.sample_rate = 1000;
+    options.max_chars_per_line = 3;
+    const auto srt = engine::text::format_srt(
+        {word("A", 0, 100), word("\xe4\xb8", 100, 200), word("B", 200, 300)}, options);
+    engine::test::require_eq(srt, std::string("1\n00:00:00,000 --> 00:00:00,300\nA \xef\xbf\xbd\nB\n\n"),
+                             "repaired word wraps as one character");
+}
+
 void test_splits_on_large_gap() {
     engine::text::SubtitleFormatOptions options;
     options.sample_rate = 1000;
@@ -171,6 +181,7 @@ void test_rejects_invalid_inputs() {
 int main() {
     try {
         test_formats_srt_timecodes_and_text();
+        test_repairs_malformed_word_bytes();
         test_splits_on_large_gap();
         test_splits_on_duration();
         test_wraps_and_splits_by_line_budget();

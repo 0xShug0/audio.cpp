@@ -60,7 +60,7 @@ std::string trim(const std::string & text) {
 // use (ASCII, Latin-1 supplement, Latin Extended-A). Anything else is left as
 // it is, which matches Python for scripts without case.
 bool codepoint_is_lower(uint32_t cp) noexcept {
-    if (cp >= 'a' && cp <= 'z') {
+    if (text::ascii_lower.contains(cp)) {
         return true;
     }
     if (cp == 0xDFU) {  // sharp s has no single-codepoint uppercase
@@ -69,20 +69,20 @@ bool codepoint_is_lower(uint32_t cp) noexcept {
     if (cp >= 0xE0U && cp <= 0xFEU && cp != 0xF7U) {
         return true;
     }
-    if (cp >= 0x100U && cp <= 0x17FU) {
+    if (text::latin_extended_a_block.contains(cp)) {
         return (cp % 2U) == 1U;  // Latin Extended-A alternates upper/lower
     }
     return false;
 }
 
 uint32_t codepoint_to_upper(uint32_t cp) noexcept {
-    if (cp >= 'a' && cp <= 'z') {
+    if (text::ascii_lower.contains(cp)) {
         return cp - 32U;
     }
     if (cp >= 0xE0U && cp <= 0xFEU && cp != 0xF7U) {
         return cp - 32U;
     }
-    if (cp >= 0x100U && cp <= 0x17FU && (cp % 2U) == 1U) {
+    if (text::latin_extended_a_block.contains(cp) && (cp % 2U) == 1U) {
         return cp - 1U;
     }
     return cp;

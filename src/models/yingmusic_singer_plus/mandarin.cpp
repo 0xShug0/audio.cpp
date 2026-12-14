@@ -2,7 +2,8 @@
 // using its exported pronunciation rules and Jieba dictionary/HMM data (MIT).
 #include "engine/models/yingmusic_singer_plus/mandarin.h"
 #include "engine/models/yingmusic_singer_plus/mandarin_encoder.h"
-#include "engine/framework/text/mandarin_pinyin_reader.h"
+#include "engine/framework/text/transliteration/mandarin_pinyin.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/chinese_normalization.h"
 #include "engine/framework/text/text_normalization.h"
@@ -170,7 +171,7 @@ public:
             text = text::replace_all(std::move(text), mapping.first, mapping.second);
         U normalized;
         for (auto ch : utf8_.from_bytes(text))
-            if ((ch >= 0x4e00 && ch <= 0x9fff) || std::u32string_view(U"_,.?!;:'…").find(ch) != U::npos) normalized += ch;
+            if (text::cjk_unified_ideographs_block.contains(ch) || std::u32string_view(U"_,.?!;:'…").find(ch) != U::npos) normalized += ch;
         if (normalized.empty()) return {};
         const auto words = segment(normalized);
         const bool needs_model = std::any_of(normalized.begin(), normalized.end(), [&](char32_t c) { return polyphones_.count(c); });

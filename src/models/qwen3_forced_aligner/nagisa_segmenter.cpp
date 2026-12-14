@@ -98,7 +98,7 @@ struct NagisaSegmenter::Impl {
             cp = utf8proc_tolower(cp);
             size = utf8proc_encode_char(cp, encoded);
             lower.emplace_back(reinterpret_cast<char *>(encoded), size);
-            types.push_back(cp >= 0x3040 && cp <= 0x309f ? 0 : cp >= 0x30a1 && cp <= 0x30fa ? 1 : cp >= 0x4e00 && cp <= 0x9fa5 ? 2 : cp >= 'a' && cp <= 'z' ? 3 : cp >= '0' && cp <= '9' ? 4 : 5);
+            types.push_back(text::hiragana_block.contains(cp) ? 0 : cp >= 0x30a1 && cp <= 0x30fa ? 1 : cp >= 0x4e00 && cp <= 0x9fa5 ? 2 : text::ascii_lower.contains(cp) ? 3 : text::is_ascii_digit(cp) ? 4 : 5);
         }
         const int64_t length = static_cast<int64_t>(surface.size());
         if (length == 0) return {};
