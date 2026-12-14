@@ -49,6 +49,8 @@ struct Qwen35DecoderConfig {
     // already passed the decoder's post-attention norm.
     std::function<core::TensorValue(moe::MoePreparedGraph &, size_t, const core::TensorValue &)> prepared_feed_forward;
     bool mixed_expert_backends = false;
+    // Only for untied tables. The alternate context must outlive the runtime.
+    core::ExecutionContext * embedding_execution = nullptr;
 };
 
 struct Qwen35DecoderForwardResult {

@@ -93,6 +93,21 @@
         "required": false
       },
       {
+        "name": "kv_cache_alignment",
+        "type": "int",
+        "description": "AR KV cache capacity alignment in tokens. Defaults to 256 on CUDA for grouped flash attention and 1 elsewhere. Set 1 to disable padding. Padding can change generated tokens.",
+        "required": false,
+        "min": 1,
+        "max": 24576
+      },
+      {
+        "name": "decoder_implicit_gemm",
+        "type": "bool",
+        "description": "Use implicit GEMM for GGML decoder convolutions on Vulkan and on CUDA with FP16 weights. decoder_direct_output_conv takes precedence for the final layer.",
+        "default": true,
+        "required": false
+      },
+      {
         "name": "decoder_direct_output_conv",
         "type": "bool",
         "description": "Use direct convolution for the waveform decoder output layer. Requires CUDA and exec_plan.decoder.impl=ggml. Reduces decoding time with a small increase in peak VRAM.",
@@ -143,7 +158,7 @@
       {
         "name": "exec_plan",
         "type": "string",
-        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
+        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. text_embedding.backend defaults to cpu on CUDA and follows the text encoder elsewhere. It may be cpu or match the text encoder backend. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
         "default": "{}",
         "required": false
       }

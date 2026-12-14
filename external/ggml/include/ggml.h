@@ -2434,6 +2434,8 @@ extern "C" {
             int                   d0,  // dilation dimension 0
             int                   d1); // dilation dimension 1
 
+    // Explicit CUDA implicit GEMM with F16 weights, F16 input rounding and F32 accumulation.
+    GGML_API void ggml_conv_2d_direct_set_cuda_implicit(struct ggml_tensor * tensor);
     GGML_API void ggml_conv_2d_direct_set_cudnn(struct ggml_tensor * tensor);
     GGML_API void ggml_conv_2d_direct_set_cudnn_bias(struct ggml_tensor * tensor, struct ggml_tensor * bias);
 

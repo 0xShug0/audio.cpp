@@ -214,6 +214,7 @@ struct Qwen35Weights {
     modules::GatedFeedForwardModule feed_forward;
     decltype(Qwen35DecoderConfig::prepared_feed_forward) prepared_feed_forward;
     std::shared_ptr<core::BackendWeightStore> store;
+    std::unique_ptr<core::BackendWeightStore> embedding_store;
     core::TensorValue token_embedding;
     std::vector<Qwen35LayerWeights> layers;
     modules::NormWeights final_norm;
@@ -304,11 +305,21 @@ std::shared_ptr<Qwen35Weights> load_qwen35_weights(
         weight_context_bytes);
     const auto & c = config;
     const std::string & root = c.weight_prefix;
-    weights->token_embedding = weights->store->load_tensor(
+    auto * table_store = weights->store.get();
+    if (c.embedding_execution) {
+        if (c.tie_word_embeddings)
+            throw std::invalid_argument("Qwen3.5 cannot separate a tied embedding from its output head");
+        weights->embedding_store = std::make_unique<core::BackendWeightStore>(
+            c.embedding_execution->backend(), c.embedding_execution->backend_type(),
+            "qwen35_decoder.embedding", ggml_tensor_overhead() + 1024);
+        table_store = weights->embedding_store.get();
+    }
+    weights->token_embedding = table_store->load_tensor(
         source,
         root + ".embed_tokens.weight",
         storage_type,
         {c.vocab_size, c.hidden_size});
+    if (weights->embedding_store) table_store->upload();
     weights->layers.reserve(static_cast<size_t>(c.layers));
     for (int64_t layer = 0; layer < c.layers; ++layer) {
         const std::string prefix = root + ".layers." + std::to_string(layer);
@@ -1135,7 +1146,7 @@ public:
           weights_(load_qwen35_weights(*source, config_, execution, weight_context_bytes, storage_type)),
           execution_(execution),
           graph_arena_bytes_(graph_arena_bytes),
-          token_embedding_(execution, weights_, config_, graph_arena_bytes),
+          token_embedding_(config_.embedding_execution ? *config_.embedding_execution : execution, weights_, config_, graph_arena_bytes),
           forward_(execution, weights_, config_, graph_arena_bytes),
           lm_head_(execution, weights_, config_, graph_arena_bytes) {
         if (config_.decode_cache_steps <= 0) {

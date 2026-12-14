@@ -81,7 +81,7 @@ struct Conv2dConfig {
     bool cuda_f16_output = false;
     // Metal: FP32 per-tap GEMMs avoid materializing large im2col buffers.
     bool metal_per_tap = false;
-    // Opt-in Metal F32 implicit MMA, IC divisible by 32; other cases retain the existing path.
+    // Opt-in implicit GEMM for Vulkan, CUDA with F16 weights, or Metal with IC divisible by 32.
     bool implicit_gemm = false;
     // Channel-fast lowering for ChannelsLast activations, where supported.
     Conv2dImpl impl = Conv2dImpl::Default;
