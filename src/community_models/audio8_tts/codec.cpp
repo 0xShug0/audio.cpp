@@ -1246,7 +1246,10 @@ public:
 
     runtime::AudioBuffer decode(const Audio8TtsCodes & codes) {
         if (decode_graph_ == nullptr || !decode_graph_->matches(codes.frames, execution_.backend(), threads_)) {
-            decode_graph_ = std::make_unique<DecodeGraph>(assets_, weights_, execution_, graph_arena_bytes_, codes.frames);
+            // One row trips Metal view and CPU im2col shape checks. The causal
+            // decoder already right-pads to capacity and crops to the requested length.
+            const auto capacity = std::max<int64_t>(2, codes.frames);
+            decode_graph_ = std::make_unique<DecodeGraph>(assets_, weights_, execution_, graph_arena_bytes_, capacity);
         }
         return decode_graph_->run(codes);
     }

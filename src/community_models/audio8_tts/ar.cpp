@@ -2630,6 +2630,10 @@ private:
                 throw std::runtime_error("failed to allocate Audio8 TTS AR step state tensors");
             }
 
+            // Masked cache rows can still enter the value product as 0 * NaN
+            // when a recycled backend buffer contains non-finite values.
+            ggml_backend_buffer_clear(state_buffer_, 0);
+
             core::ModuleBuildContext ctx{graph_ctx_.get(), "audio8_tts.ar.step", runtime_->backend_type()};
             auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config.dim}));
             input = core::wrap_tensor(ggml_cpy(ctx.ggml, input_, input.tensor), input.shape, input.type);
