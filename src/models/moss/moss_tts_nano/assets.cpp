@@ -104,8 +104,10 @@ std::shared_ptr<const MossTTSNanoAssets> load_moss_tts_nano_assets(const std::fi
         model_path,
         engine::model_spec::default_spec_path("moss_tts_nano"));
     assets.config = parse_config(assets.resources);
-    assets.model_weights = assets.resources.open_tensor_source("model_weights");
-    assets.audio_tokenizer_weights = assets.resources.open_tensor_source("audio_tokenizer_weights");
+    assets.model_weights = assets.resources.open_tensor_source(
+        "model_weights", engine::assets::TensorSourceOptions{true});
+    assets.audio_tokenizer_weights = assets.resources.open_tensor_source(
+        "audio_tokenizer_weights", engine::assets::TensorSourceOptions{true});
     return std::make_shared<MossTTSNanoAssets>(std::move(assets));
 }
 
