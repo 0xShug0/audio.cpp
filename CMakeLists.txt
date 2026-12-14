@@ -601,6 +601,7 @@ add_library(engine_core OBJECT
     src/framework/io/text.cpp
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
+    src/framework/text/transliteration/ascii.cpp
     src/framework/text/transliteration/korean_hangul.cpp
     src/framework/text/transliteration/japanese_kanji.cpp
     src/framework/text/transliteration/mandarin_pinyin.cpp

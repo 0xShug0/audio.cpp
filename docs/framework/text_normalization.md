@@ -266,8 +266,8 @@ of the amount. For example, `$0.27` can read “twenty-seven cents”, while
 `$-0.27` and `$0.27 million` must retain their sign and qualifier. These are
 semantic conditions on the parsed amount, not guesses from surrounding prose.
 - [`text_rules.h`](../../include/engine/framework/text/TN/text_rules.h):
-  Unicode-to-ASCII transliteration, sentence-line formatting, opt-in capital-word
-  splitting, balanced inline-link reading and configurable punctuation-run reduction.
+  Pictograph cleanup, label sequences, uppercase spelling, capital-word splitting
+  and configurable punctuation-run reduction.
 - [`layout.h`](../../include/engine/framework/text/TN/layout.h):
   ordered token-boundary spacing with explicit script/token classes and protected-token classification.
 
@@ -623,9 +623,8 @@ described below; inferred year-style endpoints remain outside this grammar.
 
 Explicit text transformations use the same `Rule` contract as language grammar.
 Install them explicitly by priority. Their output is final and is not fed back
-through other rules. ASCII transliteration preserves characters
-without a mapping by default; removal or rejection must be selected explicitly.
-It is not a general pronunciation system for non-Latin scripts.
+through other rules. Call [`transliterate_ascii()`](../../include/engine/framework/text/transliteration/ascii.h)
+separately when a model requires ASCII folding.
 
 Label-sequence interpretation is a contextual heuristic; a caller supplies
 delimiter pairs, their output endings

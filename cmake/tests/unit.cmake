@@ -71,6 +71,9 @@ endif()
 add_engine_test(chinese_normalization_test tests/unittests/test_chinese_normalization.cpp)
 
 # Dictionary lookup and phrase matching, without model packages.
+add_engine_test(ascii_transliteration_test tests/unittests/test_ascii_transliteration.cpp --log)
+audiocpp_use_utf8_codepage(ascii_transliteration_test)
+
 add_engine_test(mandarin_pinyin_test tests/unittests/test_mandarin_pinyin.cpp --log)
 audiocpp_use_utf8_codepage(mandarin_pinyin_test)
 target_link_libraries(mandarin_pinyin_test PRIVATE Threads::Threads)

@@ -2259,15 +2259,6 @@ void test_script_spacing() {
 }
 
 void test_structural_rules() {
-    auto ascii = n::ascii_transliteration_rule("ascii", 0);
-    n::Frontend transliteration(literal_language({ascii}));
-    require_eq(transliteration.normalize("Café naïve 中文"), std::string("Cafe naive 中文"), "Latin decomposition preserves unmapped scripts");
-    n::AsciiTransliteration strict;
-    strict.unmapped = n::UnmappedCharacter::Error;
-    bool rejected = false;
-    try { n::Frontend(literal_language({n::ascii_transliteration_rule("strict", 0, strict)})).normalize("中"); }
-    catch (const std::invalid_argument &) { rejected = true; }
-    require_eq(rejected, true, "unmapped transliteration can fail explicitly");
     auto capitals = n::capital_words_rule("capitals", 0);
     require_eq(n::Frontend(literal_language({capitals})).normalize("HTMLParser CamelCase"), std::string("HTMLParser CamelCase"), "capital interpretation is opt in");
     n::Options heuristic;
