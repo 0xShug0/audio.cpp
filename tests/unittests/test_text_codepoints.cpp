@@ -74,6 +74,43 @@ void test_boundaries() {
     }
 }
 
+void test_named_ranges_and_replacements() {
+    const auto check_range = [](CodepointRange range, uint32_t first, uint32_t last) {
+        require(!range.contains(first - 1) && range.contains(first) &&
+                range.contains(last) && !range.contains(last + 1), "inclusive range boundaries");
+    };
+    check_range(ascii_lower, 97, 122);
+    check_range(ascii_upper, 65, 90);
+    check_range(ascii_digits, 48, 57);
+    check_range(hiragana, 0x3040, 0x309F);
+    check_range(katakana, 0x30A0, 0x30FF);
+    check_range(kana, 0x3040, 0x30FF);
+    check_range(cjk_extension_a, 0x3400, 0x4DBF);
+    check_range(cjk_unified_ideographs, 0x4E00, 0x9FFF);
+    check_range(cjk_compatibility_ideographs, 0xF900, 0xFAFF);
+    check_range(hangul_syllables, 0xAC00, 0xD7A3);
+    const std::vector<CodepointReplacement> rules{
+        {hiragana, "A"}, {kana, ""}, {ascii_upper, "12"}, {ascii_digits, "#"}};
+    require(replace_codepoints(u8"あカA9中한🙂", rules) == u8"A12#中한🙂", "first match without cascading");
+    require(replace_codepoints(std::string("a\0b", 3), {}) == std::string("a\0b", 3), "retain embedded NUL");
+    for (int length : {512, 1024, 2048}) {
+        std::string input, expected;
+        for (int i = 0; i < length / 8; ++i) {
+            input += u8"あカA9中한🙂z";
+            expected += u8"A12#中한🙂z";
+        }
+        require(replace_codepoints(input, rules) == expected, "mixed-language replacements");
+    }
+    bool invalid = false;
+    try { (void)replace_codepoints("A\x80", rules); }
+    catch (const std::invalid_argument &) { invalid = true; }
+    require(invalid, "reject malformed input after a match");
+    invalid = false;
+    try { (void)replace_codepoints("a", {{ascii_lower, "\x80"}}); }
+    catch (const std::invalid_argument &) { invalid = true; }
+    require(invalid, "reject malformed replacement");
+}
+
 void test_invalid_tail() {
     require(count_codepoints("A\xe4\xb8", CodepointCountMode::LeadingBytes) == 2, "truncated leading byte counts once");
     require(count_codepoints("\xad", CodepointCountMode::LeadingBytes) == 0, "stray continuation has no leading byte");
@@ -108,6 +145,7 @@ int main() try {
     test_text();
     test_boundaries();
     test_filter();
+    test_named_ranges_and_replacements();
     test_invalid_tail();
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(start));
     return 0;

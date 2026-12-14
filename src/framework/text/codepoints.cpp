@@ -104,10 +104,6 @@ Character read(std::string_view input, size_t offset) {
     return {static_cast<uint32_t>(value), static_cast<size_t>(width)};
 }
 
-bool contains(uint32_t value, const CodepointRange & range) {
-    return value >= range.first && value <= range.last;
-}
-
 template<typename Output>
 Output decode(std::string_view input) {
     Output result;
@@ -182,7 +178,7 @@ bool process_codepoints(std::string_view input, const CodepointMatchOptions & op
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
         for (size_t i = 0; i < options.ranges.size(); ++i) {
-            const bool matched = contains(cp.value, options.ranges[i]);
+            const bool matched = options.ranges[i].contains(cp.value);
             any = any || matched;
             if (options.match == CodepointMatch::SingleRange) uniform[i] = uniform[i] && matched;
         }
@@ -202,7 +198,7 @@ std::vector<std::string> split_codepoints(std::string_view input, const std::vec
         const auto cp = read(input, offset);
         if (!ranges.empty()) {
             selected = selected && std::any_of(ranges.begin(), ranges.end(),
-                [&](const CodepointRange & range) { return contains(cp.value, range); });
+                [&](const CodepointRange & range) { return range.contains(cp.value); });
         }
         if (selected) pieces.emplace_back(input.data() + offset, cp.width);
         offset += cp.width;
@@ -227,7 +223,7 @@ std::vector<size_t> count_codepoints(std::u32string_view input,
         }
         for (size_t i = 0; i < groups.size(); ++i) {
             for (const auto & range : groups[i]) {
-                if (contains(cp, range)) {
+                if (range.contains(cp)) {
                     ++counts[i];
                     break;
                 }
@@ -243,7 +239,7 @@ std::vector<size_t> count_codepoints(std::string_view input,
     const auto tally = [&](uint32_t value, size_t frequency) {
         for (size_t i = 0; i < groups.size(); ++i) {
             for (const auto & range : groups[i]) {
-                if (contains(value, range)) {
+                if (range.contains(value)) {
                     counts[i] += frequency;
                     break;
                 }
@@ -272,6 +268,26 @@ std::vector<size_t> count_codepoints(std::string_view input,
     return counts;
 }
 
+std::string replace_codepoints(std::string_view input, const std::vector<CodepointReplacement> & rules) {
+    for (const auto & rule : rules) count_codepoints(rule.replacement);
+    std::string out;
+    out.reserve(input.size());
+    size_t start = 0;
+    for (size_t offset = 0; offset < input.size();) {
+        const auto cp = read(input, offset);
+        for (const auto & rule : rules) {
+            if (!rule.range.contains(cp.value)) continue;
+            out.append(input.substr(start, offset - start));
+            out += rule.replacement;
+            start = offset + cp.width;
+            break;
+        }
+        offset += cp.width;
+    }
+    out.append(input.substr(start));
+    return out;
+}
+
 std::u32string filter_codepoints(std::string_view input,
     const std::vector<CodepointRange> & ranges, CodepointFilter mode) {
     std::u32string result;
@@ -279,7 +295,7 @@ std::u32string filter_codepoints(std::string_view input,
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
         const bool matched = std::any_of(ranges.begin(), ranges.end(),
-            [&](const CodepointRange & range) { return contains(cp.value, range); });
+            [&](const CodepointRange & range) { return range.contains(cp.value); });
         if (matched == (mode == CodepointFilter::Include)) result.push_back(cp.value);
         offset += cp.width;
     }
@@ -363,7 +379,7 @@ std::string process_codepoints(std::string_view input, const CodepointSpacingOpt
     for (size_t offset = 0; offset < input.size();) {
         const auto cp = read(input, offset);
         if (std::any_of(options.separate.begin(), options.separate.end(),
-                [&](const CodepointRange & range) { return contains(cp.value, range); })) {
+                [&](const CodepointRange & range) { return range.contains(cp.value); })) {
             flush(offset);
             append(input.substr(offset, cp.width));
             run_begin = offset + cp.width;

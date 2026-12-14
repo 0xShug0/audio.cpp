@@ -36,8 +36,8 @@ using engine::text::is_extended_whitespace;
 
 // Scripts that do not use spaces to separate words: Han plus kana.
 bool is_cjk(char32_t c) {
-    return (c >= 0x3400 && c <= 0x4DBF) || text::is_cjk_unified_ideograph(c)
-        || (c >= 0x3040 && c <= 0x30FF);
+    return text::cjk_extension_a.contains(c) || text::is_cjk_unified_ideograph(c)
+        || text::kana.contains(c);
 }
 
 // The character set a "latinish" token may contain: a run that carries at least

@@ -13,9 +13,9 @@ namespace engine::models::moss_tts_nano::detail {
 // chunk. CJK characters use substantially more tokens than Latin text, so
 // CJK-dominant input gets the smaller framework chunk budget.
 inline bool is_cjk_codepoint(uint32_t cp) noexcept {
-    return (cp >= 0x3040U && cp <= 0x30FFU) || (cp >= 0x3400U && cp <= 0x4DBFU) ||
-           (cp >= 0x4E00U && cp <= 0x9FFFU) || (cp >= 0xAC00U && cp <= 0xD7A3U) ||
-           (cp >= 0xF900U && cp <= 0xFAFFU) || (cp >= 0x20000U && cp <= 0x2EE5FU) ||
+    return text::kana.contains(cp) || text::cjk_extension_a.contains(cp) ||
+           text::cjk_unified_ideographs.contains(cp) || text::hangul_syllables.contains(cp) ||
+           text::cjk_compatibility_ideographs.contains(cp) || (cp >= 0x20000U && cp <= 0x2EE5FU) ||
            (cp >= 0x2F800U && cp <= 0x2FA1FU) || (cp >= 0x30000U && cp <= 0x323AFU);
 }
 

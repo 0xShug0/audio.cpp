@@ -9,17 +9,38 @@
 
 namespace engine::text {
 
+struct CodepointRange {
+    uint32_t first;
+    uint32_t last;
+
+    constexpr bool contains(uint32_t cp) const noexcept {
+        return cp >= first && cp <= last;
+    }
+};
+
+inline constexpr CodepointRange ascii_digits{'0', '9'};
+inline constexpr CodepointRange ascii_upper{'A', 'Z'};
+inline constexpr CodepointRange ascii_lower{'a', 'z'};
+// Inclusive blocks, including punctuation and unassigned positions within each block.
+inline constexpr CodepointRange hiragana{0x3040, 0x309F};
+inline constexpr CodepointRange katakana{0x30A0, 0x30FF};
+inline constexpr CodepointRange kana{hiragana.first, katakana.last};
+inline constexpr CodepointRange cjk_extension_a{0x3400, 0x4DBF};
+inline constexpr CodepointRange cjk_unified_ideographs{0x4E00, 0x9FFF};
+inline constexpr CodepointRange cjk_compatibility_ideographs{0xF900, 0xFAFF};
+inline constexpr CodepointRange hangul_syllables{0xAC00, 0xD7A3};
+
 // CJK Unified Ideographs block only, excluding extensions and compatibility forms.
 constexpr bool is_cjk_unified_ideograph(uint32_t cp) noexcept {
-    return cp >= 0x4E00 && cp <= 0x9FFF;
+    return cjk_unified_ideographs.contains(cp);
 }
 
 constexpr bool is_ascii_alpha(uint32_t cp) noexcept {
-    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+    return ascii_upper.contains(cp) || ascii_lower.contains(cp);
 }
 
 constexpr bool is_ascii_digit(uint32_t cp) noexcept {
-    return cp >= '0' && cp <= '9';
+    return ascii_digits.contains(cp);
 }
 
 constexpr bool is_ascii_alnum(uint32_t cp) noexcept {
@@ -36,11 +57,6 @@ constexpr bool is_unicode_whitespace(uint32_t cp) noexcept {
 constexpr bool is_extended_whitespace(uint32_t cp) noexcept {
     return is_unicode_whitespace(cp) || (cp >= 0x1C && cp <= 0x1F);
 }
-
-struct CodepointRange {
-    uint32_t first;
-    uint32_t last;
-};
 
 enum class CodepointFilter { Include, Exclude };
 enum class CodepointMatch { Any, SingleRange };
@@ -115,6 +131,14 @@ std::vector<size_t> count_codepoints(std::u32string_view input,
 // Empty pattern lists count zero; empty patterns and invalid scalars are errors.
 size_t count_codepoint_sequences(std::u32string_view input,
     const std::vector<std::u32string_view> & sequences);
+struct CodepointReplacement {
+    CodepointRange range;
+    std::string replacement;
+};
+
+// First matching range wins. Empty replacements delete. Inserted text is never rescanned.
+std::string replace_codepoints(std::string_view input, const std::vector<CodepointReplacement> & rules);
+
 // Keep or exclude the union of ranges in input order. Empty ranges match nothing.
 // Validate the entire input, including excluded text.
 std::u32string filter_codepoints(std::string_view input,

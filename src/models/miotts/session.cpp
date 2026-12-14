@@ -60,8 +60,8 @@ constexpr int64_t kCjkTextChunkCodepoints = 120;
 // chunk of it needs more than that and its end was cut; 120 codepoints leave room. Callers have validated the UTF-8.
 int64_t default_text_chunk_size(std::string_view text) {
     static const std::vector<std::vector<text::CodepointRange>> groups{
-        {{0x3040, 0x30FF}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xAC00, 0xD7A3}},
-        {{'0', '9'}, {'A', 'Z'}, {'a', 'z'}, {0x80, 0x7FF}},
+        {text::kana, text::cjk_extension_a, text::cjk_unified_ideographs, text::hangul_syllables},
+        {text::ascii_digits, text::ascii_upper, text::ascii_lower, {0x80, 0x7FF}},
     };
     const auto counts = text::count_codepoints(text, groups);
     return counts[0] > counts[1] ? kCjkTextChunkCodepoints : kReferenceTextChunkCodepoints;
@@ -279,8 +279,8 @@ std::string detect_best_of_n_language(const std::string & text) {
     // These groups implement the existing best-of-N policy, not language identification.
     static const std::vector<std::vector<text::CodepointRange>> groups{
         {{0, 0x10FFFF}},
-        {{0x3040, 0x30FF}, {0x4E00, 0x9FFF}, {0x3400, 0x4DBF}, {0xF900, 0xFAFF}},
-        {{'A', 'Z'}, {'a', 'z'}},
+        {text::kana, text::cjk_unified_ideographs, text::cjk_extension_a, text::cjk_compatibility_ideographs},
+        {text::ascii_upper, text::ascii_lower},
         {{' ', ' '}, {'\n', '\n'}, {'\r', '\r'}, {'\t', '\t'}},
     };
     const auto counts = text::count_codepoints(text, groups);
@@ -332,7 +332,7 @@ double repeat_penalty(const std::vector<int32_t> & tokens) {
 int64_t approximate_phoneme_count(const std::string & text, const std::string & language) {
     if (language == "en") {
         static const std::vector<std::vector<text::CodepointRange>> groups{
-            {{'A', 'Z'}, {'a', 'z'}, {'0', '9'}},
+            {text::ascii_upper, text::ascii_lower, text::ascii_digits},
         };
         return std::max<int64_t>(static_cast<int64_t>(text::count_codepoints(text, groups)[0]), 1);
     }
@@ -462,8 +462,8 @@ std::vector<std::string> normalize_for_wer(const std::string & text) {
 
 std::u32string normalize_for_cer(const std::string & text) {
     static const std::vector<text::CodepointRange> ranges{
-        {'a', 'z'}, {'0', '9'}, {0x3040, 0x30FF}, {0x4E00, 0x9FFF},
-        {0x3400, 0x4DBF}, {0xF900, 0xFAFF},
+        text::ascii_lower, text::ascii_digits, text::kana, text::cjk_unified_ideographs,
+        text::cjk_extension_a, text::cjk_compatibility_ideographs,
     };
     return text::filter_codepoints(engine::io::lowercase_ascii(text), ranges);
 }
