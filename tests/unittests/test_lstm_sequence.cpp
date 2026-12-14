@@ -16,7 +16,8 @@ namespace {
 using namespace engine;
 
 std::vector<float> check(int64_t frames, int64_t batch, bool reverse,
-    core::BackendType backend = core::BackendType::Cpu, int64_t features = 3, int64_t width = 4, bool reuse = false) {
+    core::BackendType backend = core::BackendType::Cpu, int64_t features = 3, int64_t width = 4, bool reuse = false,
+    modules::LSTMSequenceAssembly assembly = modules::LSTMSequenceAssembly::Concat) {
     core::ExecutionContext execution({backend, 0, 1});
     std::unique_ptr<ggml_context, decltype(&ggml_free)> context(
         ggml_init({32 * 1024 * 1024, nullptr, true}), ggml_free);
@@ -35,7 +36,7 @@ std::vector<float> check(int64_t frames, int64_t batch, bool reverse,
     const modules::LSTMSequenceWeights weights{{
         tensor(Shape::from_dims({4 * width, features})), tensor(Shape::from_dims({4 * width, width})),
         tensor(Shape::from_dims({4 * width})), tensor(Shape::from_dims({4 * width}))}};
-    const auto batched = modules::LSTMSequenceModule({features, width, reverse, true}).build(ctx, input, hidden, cell, weights);
+    const auto batched = modules::LSTMSequenceModule({features, width, reverse, true, false, assembly}).build(ctx, input, hidden, cell, weights);
     const auto fusion_friendly = modules::LSTMSequenceModule({features, width, reverse, true, true})
         .build(ctx, input, hidden, cell, weights);
     const auto bidirectional = modules::BidirectionalLSTMModule({features, width, false, true}).build(
@@ -124,7 +125,12 @@ int main(int argc, char ** argv) {
         }
         for (const auto frames : {1, 5, 6})
             for (const auto batch : {1, 3})
-                for (const bool reverse : {false, true}) check(frames, batch, reverse);
+                for (const bool reverse : {false, true}) {
+                    const auto expected = check(frames, batch, reverse);
+                    const auto direct = check(frames, batch, reverse, core::BackendType::Cpu, 3, 4, true,
+                        modules::LSTMSequenceAssembly::DirectWrite);
+                    test::require(direct == expected, "direct writes must preserve LSTM row order and values");
+                }
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
         std::cout << "Batched LSTM matches independent sequences in all 12 cases\n";
         return 0;
