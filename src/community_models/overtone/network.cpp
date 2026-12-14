@@ -301,7 +301,6 @@ TensorValue DenoiseGraph::timestep_embedding() const {
     // args = t * 1000 * exp(-log(10000) * arange(128) / 128); emb = [cos, sin].
     // ggml broadcast keeps the first operand's shape: freqs is the target.
     auto * args = ggml_mul(g, weights_.t_freqs.tensor, t_in_);
-    auto args_value = wrap(args, {config_.t_emb_dim / 2});
     auto * emb = ggml_concat(g, ggml_cos(g, args), ggml_sin(g, args), 0);
     auto emb_value = wrap(emb, {config_.t_emb_dim});
     auto h = modules::LinearModule({config_.t_emb_dim, config_.t_emb_dim, true})
@@ -689,8 +688,10 @@ void Network::State::ensure_graph(int64_t frames) {
     graph.reset();
     core::PreparedGraphConfig graph_config;
     graph_config.label = "overtone";
-    graph_config.metadata_bytes =
-        kGraphNodes * (ggml_tensor_overhead() + ggml_graph_overhead_custom(kGraphNodes, false));
+    // Per-node tensor overhead plus one graph overhead for the whole graph;
+    // multiplying the whole overhead by the node count overshoots quadratically.
+    graph_config.metadata_bytes = kGraphNodes * ggml_tensor_overhead() +
+        ggml_graph_overhead_custom(kGraphNodes, false);
     graph_config.graph_nodes = kGraphNodes;
     graph_config.persistent_metadata_bytes = ggml_tensor_overhead();
     prepared = std::make_unique<core::PreparedGraph>(execution, graph_config);
