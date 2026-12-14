@@ -736,6 +736,7 @@ add_library(engine_core OBJECT
     src/framework/modules/transformers/gemma_decoder.cpp
     src/framework/modules/optimizations/fast_kv_modules.cpp
     src/framework/tokenizers/hf_tokenizer_json.cpp
+    src/framework/tokenizers/hf_unigram.cpp
     src/framework/tokenizers/llama_bpe.cpp
     src/framework/tokenizers/qwen_bpe_bundle.cpp
     external/llama_tokenizer/bpe-core.cpp
@@ -744,6 +745,7 @@ add_library(engine_core OBJECT
     src/framework/tokenizers/sentencepiece.cpp
     src/framework/audio/fft.cpp
     src/framework/audio/kaldi_fbank.cpp
+    src/framework/audio/loudness.cpp
     src/framework/audio/activity.cpp
     src/framework/audio/probability_segmenter.cpp
     src/framework/audio/activity_graph.cpp
@@ -797,8 +799,17 @@ add_library(engine_core OBJECT
     src/framework/sampling/hf_sampler.cpp
     src/framework/sampling/noise.cpp
     src/framework/sampling/torch_random.cpp
+    src/framework/sampling/torch_cpu_random.cpp
 )
 audiocpp_configure_runtime_object(engine_core)
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # Keep multiply-add rounding identical to torch's CPU normal kernel.
+    set_source_files_properties(src/framework/sampling/torch_cpu_random.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    # Keep the float32 filter rounding identical to torchaudio's lfilter.
+    set_source_files_properties(src/framework/audio/loudness.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 
 # These two small built-in model paths are kept outside the selectable composite list for now.
 add_library(engine_model_silero_vad OBJECT
@@ -2467,6 +2478,20 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # Keep multiply-add rounding identical to torch's CPU noise kernel.
     set_source_files_properties(src/models/irodori_tts/noise.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
+
+audiocpp_add_model(irodori_tts_v5
+    SOURCES
+        src/models/irodori_tts_v5/assets.cpp
+        src/models/irodori_tts_v5/condition_encoder.cpp
+        src/models/irodori_tts_v5/dit.cpp
+        src/models/irodori_tts_v5/duration.cpp
+        src/models/irodori_tts_v5/session.cpp
+        src/models/irodori_tts_v5/text.cpp
+    INCLUDES
+        engine/models/irodori_tts_v5/session.h
+    LOADERS
+        engine::models::irodori_tts_v5::make_irodori_tts_v5_loader
+)
 
 audiocpp_add_model(index_tts2
     SOURCES

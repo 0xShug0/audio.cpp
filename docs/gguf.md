@@ -105,6 +105,7 @@ Status labels:
 | `index_tts2` | Done (v2 + v2.5 variant) | Pass | Pass | Pass (drift) | Pass (ASR match, drift) |
 | `inflect_v2` | Done | Pass | Pass | --- | --- |
 | `irodori_tts` | Done | Pass | --- | Pass | Pass (ASR match, drift) |
+| `irodori_tts_v5` | Done | --- | Pass | --- | Pass (drift) |
 | `kitten_tts` | Done | --- | Pass (drift) | --- | --- |
 | `kroko_asr` | Done | Pass | --- | --- | Pass |
 | `kugelaudio` | Done | --- | --- | Pass (ASR match, drift) | --- |

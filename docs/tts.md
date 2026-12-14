@@ -26,6 +26,7 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | IndexTTS2.5 | `index_tts2` (variant `2.5`) | `tts` | [IndexTTS](models/index_tts2.md) |
 | Inflect Micro v2 | `inflect_v2` | `tts` | [Inflect v2](#inflect-v2) |
 | Irodori-TTS | `irodori_tts` | `tts`, `vdes` | [Irodori-TTS](#irodori-tts) |
+| Irodori-TTS v5 | `irodori_tts_v5` | `tts`, `clon`, `vdes` | [Irodori-TTS v5](models/irodori_tts_v5.md) |
 | Kitten TTS 2 | `kitten_tts2` | `tts`, `clon` | [Kitten TTS 2](models/kitten_tts2.md) |
 | kale-tts-1 (tiny, nano) | `kale_tts` | `tts` | [kale-tts-1](models/kale_tts.md) |
 | KittenTTS Mini 0.8 / TTS2 Mini | `kitten_tts` | `tts` | [KittenTTS](models/kitten_tts.md) |
@@ -508,7 +509,7 @@ limitations.
 
 ## Irodori-TTS
 
-Irodori-TTS is Japanese TTS under `--family irodori_tts`. v4 Small is the preferred GGUF-first package and supports no-reference speech, reference-conditioned speech, and instruction-based voice design in one checkpoint. The older 500M v3 and 600M v3 VoiceDesign packages remain supported for existing users. See [Irodori-TTS](models/irodori_tts.md) for v3/v4 differences, GGUF variants, options, and compatibility aliases.
+Irodori-TTS is Japanese TTS under `--family irodori_tts`. v4 Small is the preferred GGUF-first package and supports no-reference speech, reference-conditioned speech, and instruction-based voice design in one checkpoint. The older 500M v3 and 600M v3 VoiceDesign packages remain supported for existing users. See [Irodori-TTS](models/irodori_tts.md) for v3/v4 differences, GGUF variants, options, and compatibility aliases. v5 checkpoints run under `--family irodori_tts_v5`; see [Irodori-TTS v5](models/irodori_tts_v5.md).
 
 ## MagpieTTS
 

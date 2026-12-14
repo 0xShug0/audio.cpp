@@ -10,6 +10,16 @@ Reuse a frontend only when its waveform-to-feature mathematics matches the check
 - [NeMo mel frontend](../../include/engine/framework/audio/nemo_mel_frontend.h): NeMo-specific extraction contracts.
 - [Reference audio frontend](../../include/engine/framework/audio/reference_audio_frontend.h)
 - [Resampling](../../include/engine/framework/audio/resampling.h): SOXR, linear and sinc-Hann APIs.
+- [Loudness](../../include/engine/framework/audio/loudness.h): audiotools-compatible BS.1770 integrated loudness and loudness normalization.
+
+`audiotools_loudness()` measures mono audio at any sample rate the way
+audiotools does on the CPU: K-weighting in float32 as torchaudio's `lfilter`
+runs it, gating blocks that cover the whole clip with a zero-padded last block,
+and clips shorter than 0.5 s padded to 0.5 s. Use it where a reference normalizes
+audio with audiotools (`AudioSignal.normalize`, then `ensure_max_of_audio`, which
+`audiotools_normalize_loudness()` reproduces); a float64 BS.1770 meter differs by
+up to about 0.1 LU on speech because the high-pass pole lies close to 1. The
+caller chooses when to normalize and to which target.
 
 ## Integration example
 
@@ -57,4 +67,4 @@ Fallback can produce numerical/quality drift; do not silently describe it as par
 
 ## Callers and validation
 
-Examples include [ROSVOT](../../src/models/rosvot), [Parakeet](../../src/community_models/parakeet_tdt) and [SoulX-Singer](../../src/models/soulx_singer). [Mel frontend tests](../../tests/unittests/test_mel_spectrogram_frontend.cpp) provide focused coverage. Compare feature arrays against an independent upstream implementation before end-to-end ASR or waveform checks; a matching transcript alone cannot prove frontend math.
+Examples include [ROSVOT](../../src/models/rosvot), [Parakeet](../../src/community_models/parakeet_tdt) and [SoulX-Singer](../../src/models/soulx_singer). [Mel frontend tests](../../tests/unittests/test_mel_spectrogram_frontend.cpp) provide focused coverage. [Loudness tests](../../tests/unittests/test_audiotools_loudness.cpp) compare loudness, gain and peak with [audiotools](../../tests/unittests/audiotools_loudness_reference.py) at 48, 44.1 and 16 kHz. Compare feature arrays against an independent upstream implementation before end-to-end ASR or waveform checks; a matching transcript alone cannot prove frontend math.
