@@ -374,6 +374,10 @@ Audio8TtsSession::Audio8TtsSession(
       contract_(require_contract(std::move(contract))),
       reference_cache_(resolve_reference_cache_slots(this->options())) {
     runtime::validate_spec_backed_session_options(this->options(), *contract_, kFamily, "Audio8 TTS");
+    if (const auto value = runtime::find_option(
+            options.options, {"audio8_tts.incremental_streaming", "incremental_streaming"})) {
+        incremental_streaming_ = runtime::parse_bool_option(*value, "audio8_tts.incremental_streaming");
+    }
     // Voice cloning reuses the TTS path; references only switch the prompt form
     // (processing_arktts.py:_prompt_segments).
     if ((task_.task != runtime::VoiceTaskKind::Tts &&
@@ -600,6 +604,9 @@ void Audio8TtsSession::start_stream(const runtime::TaskRequest & request) {
         throw std::runtime_error("Audio8 TTS start_stream requires a streaming session");
     }
     reset();
+    if (incremental_streaming_) {
+        stream_mem_saver_ = mem_saver_from_options(options());
+    }
     initialize_streaming_request(request);
     stream_started_ = true;
 }
@@ -607,6 +614,9 @@ void Audio8TtsSession::start_stream(const runtime::TaskRequest & request) {
 std::optional<runtime::StreamEvent> Audio8TtsSession::next_stream_event() {
     if (!stream_started_) {
         throw std::runtime_error("Audio8 TTS streaming has not been started");
+    }
+    if (incremental_streaming_) {
+        return next_incremental_event();
     }
     if (stream_chunk_index_ >= stream_text_chunks_.size()) {
         return std::nullopt;
@@ -622,6 +632,48 @@ std::optional<runtime::StreamEvent> Audio8TtsSession::next_stream_event() {
         {},
     });
     return event;
+}
+
+std::optional<runtime::StreamEvent> Audio8TtsSession::next_incremental_event() {
+    try {
+        while (stream_chunk_index_ < stream_text_chunks_.size()) {
+            const bool first = !segment_started_;
+            if (first) {
+                stream_request_->text = stream_text_chunks_[stream_chunk_index_];
+                segment_started_ = true;
+                generator_->begin_segment(*stream_request_, stream_reference_codes_, stream_previous_turn_);
+            }
+            auto audio = generator_->next_audio();
+            if (!audio) {
+                finish_segment();
+                continue;
+            }
+            // Named events carry raw PCM. The first block contains the entire
+            // fade-in (or all samples of a short segment).
+            if (first) {
+                append_cross_faded_chunk(stream_merged_audio_, *audio);
+            } else {
+                runtime::append_audio_buffer(stream_merged_audio_, *audio);
+            }
+            runtime::StreamEvent event;
+            event.named_audio_outputs.push_back({
+                "chunk_" + std::to_string(stream_event_index_++), std::move(*audio), {},
+            });
+            return event;
+        }
+        return std::nullopt;
+    } catch (...) {
+        reset();
+        throw;
+    }
+}
+
+void Audio8TtsSession::finish_segment() {
+    if (++stream_chunk_index_ < stream_text_chunks_.size()) {
+        stream_previous_turn_ = Audio8TtsConversationTurn{stream_request_->text, generator_->segment_codes()};
+    }
+    generator_->reset_segment(stream_mem_saver_);
+    segment_started_ = false;
 }
 
 void Audio8TtsSession::set_stream_event_sink(runtime::StreamEventCallback sink) {
@@ -642,6 +694,11 @@ runtime::TaskResult Audio8TtsSession::finish_stream() {
 }
 
 void Audio8TtsSession::reset() {
+    if (segment_started_) {
+        generator_->reset_segment(stream_mem_saver_);
+        segment_started_ = false;
+    }
+    stream_event_index_ = 0;
     stream_request_.reset();
     stream_text_chunks_.clear();
     stream_reference_codes_.clear();

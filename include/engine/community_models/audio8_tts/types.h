@@ -34,6 +34,17 @@ struct Audio8TtsCodes {
     std::vector<int32_t> codes;
     int64_t codebooks = 0;
     int64_t frames = 0;
+
+    static Audio8TtsCodes from_frames(const int32_t * data, int64_t count, int64_t width) {
+        Audio8TtsCodes out{{}, width, count};
+        out.codes.resize(static_cast<size_t>(count * width));
+        for (int64_t frame = 0; frame < count; ++frame) {
+            for (int64_t book = 0; book < width; ++book) {
+                out.codes[book * count + frame] = data[frame * width + book];
+            }
+        }
+        return out;
+    }
 };
 
 struct Audio8TtsConversationTurn {

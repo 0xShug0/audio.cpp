@@ -95,6 +95,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 
 | Option | Type / values | Default | Description |
 |---|---|---|---|
+| `audio8_tts.incremental_streaming` | `bool` | `false` | Emit PCM within each text segment in streaming mode. |
 | `audio8_tts.mem_saver` | `bool` | `false` | Release cached AR runtime graphs after each request; default false. |
 | `audio8_tts.reference_cache_slots` | `int` | `1` | Prepared reference-audio cache slots; default 1. Declared range: minimum 0. |
 | `audio8_tts.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | AR matmul weight storage type; default native. |
@@ -142,6 +143,33 @@ temperature, and re-sampled with a high-stability fallback distribution when
 the drawn token repeats within a sliding window, which suppresses the
 looping artifacts typical of small AR speech models. Long inputs are split
 into word-budget chunks (default 200 characters) and concatenated.
+
+## Streaming
+
+Use `--mode streaming --out-dir chunks --out speech.wav` with the synthesis
+command above. By default, Audio8 emits one PCM event per text segment.
+To receive audio before a segment is complete, add
+`--session-option audio8_tts.incremental_streaming=true`. On the server, set
+`"session_options": {"audio8_tts.incremental_streaming": true}` on the
+streaming model entry. This setting has no effect on offline synthesis.
+
+An older GGUF works with the current runtime catalog. If the selected
+model spec predates this option, it will reject the key. Use
+`--model-spec-override /path/to/model_specs/audio8_tts.json` with the updated
+file, or set `model_spec_override` on the server model entry.
+
+With this option enabled, each pull advances DualAR by up to 12 codec frames (about
+557 ms of speech) within the current text segment. A short segment may fit
+in one event. The decoder keeps each layer's attention and convolution
+history until the segment ends. The last event excludes graph padding.
+
+As before, named chunk files and the server's PCM stream contain raw speech.
+The final streaming WAV also fades and inserts silence between **text**
+segments. There are no added pauses between codec blocks. Playback may
+need buffering on slower devices.
+
+See Edge0's [Realistic-Air streaming reference](https://github.com/Edge0-AI/Audio8_TTS/blob/7ccb2fa2f306de79077d1372d9ab18ab65dbe4cd/guides/llama-cpp.md)
+for the incremental decoding approach.
 
 ## Architecture
 
