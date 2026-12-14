@@ -6,8 +6,9 @@ namespace engine::models::ace_music {
 namespace {
 
 modules::Qwen35DecoderConfig encoder_config(const Assets & assets, const std::string & prefix,
-                                           assets::TensorStorageType storage) {
+                                           assets::TensorStorageType storage, core::ExecutionContext * lookup) {
     auto config = assets.text_encoder;
+    config.embedding_execution = lookup;
     config.weight_prefix = prefix;
     config.lm_head_prefix.clear();
     config.tie_word_embeddings = false;
@@ -20,11 +21,11 @@ modules::Qwen35DecoderConfig encoder_config(const Assets & assets, const std::st
 } // namespace
 
 TextEncoders::TextEncoders(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
-                           assets::TensorStorageType storage)
+                           assets::TensorStorageType storage, core::ExecutionContext * lookup)
     : assets_(std::move(assets)),
-      prompt_(assets_->dit, encoder_config(*assets_, "prompt_encoder", storage), execution,
+      prompt_(assets_->dit, encoder_config(*assets_, "prompt_encoder", storage, lookup), execution,
               256 * 1024 * 1024, 8 * 1024 * 1024, storage),
-      lyrics_(assets_->dit, encoder_config(*assets_, "lyrics_encoder", storage), execution,
+      lyrics_(assets_->dit, encoder_config(*assets_, "lyrics_encoder", storage, lookup), execution,
               256 * 1024 * 1024, 8 * 1024 * 1024, storage) {}
 
 TextConditioning TextEncoders::encode(const std::string & prompt, const std::string & lyrics) {

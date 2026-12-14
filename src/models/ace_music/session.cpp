@@ -20,6 +20,7 @@
 #include <random>
 #include <regex>
 #include <sstream>
+#include <string_view>
 
 namespace engine::models::ace_music {
 namespace {
@@ -32,6 +33,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::unique_ptr<core::ExecutionContext> encoder_execution_;
+    int64_t kv_cache_alignment_ = 1;
     std::unique_ptr<LanguageModel> lm_;
     std::unique_ptr<TextEncoders> encoders_;
     std::unique_ptr<Denoiser> dit_;
@@ -56,7 +58,12 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             throw runtime::InvalidRequestError("ACE Music prompt and generation exceed the 24576-token context");
         const auto offset = stage == "music" ? std::min({music_first_, eos_, im_end_}) : 0;
         const auto count = stage == "music" ? std::max({music_last_, eos_, im_end_}) - offset + 1 : 0;
-        auto scores = lm_->prefill(ids, depth, static_cast<int64_t>(ids.size()) + maximum, offset, count);
+        const auto required = static_cast<int64_t>(ids.size()) + maximum;
+        // Align only storage. The attention mask and generation limit exclude padding.
+        const auto capacity = (required + kv_cache_alignment_ - 1) / kv_cache_alignment_ * kv_cache_alignment_;
+        if (capacity > 24576)
+            throw runtime::InvalidRequestError("ACE Music kv_cache_alignment exceeds the 24576-token context after padding");
+        auto scores = lm_->prefill(ids, depth, capacity, offset, count);
         std::vector<int32_t> generated;
         std::mt19937 random(static_cast<uint32_t>(seed));
         sampling::HfSamplingOptions options;
@@ -122,6 +129,16 @@ public:
     void prepare(const runtime::SessionPreparationRequest &) override {
         if (!lm_) {
             auto & execution = execution_context();
+            // BackendType::Cuda also covers MUSA, which does not build the CUDA kernels.
+            const bool cuda_hip = execution.backend_type() == core::BackendType::Hip ||
+                (execution.backend_type() == core::BackendType::Cuda &&
+                 std::string_view(ggml_backend_name(execution.backend())).rfind("CUDA", 0) == 0);
+            const int default_alignment = (cuda_hip || execution.backend_type() == core::BackendType::Vulkan) ? 256 :
+                execution.backend_type() == core::BackendType::Metal ? 64 : 1;
+            kv_cache_alignment_ = runtime::parse_positive_i64_option(
+                options().options, {"kv_cache_alignment"}, default_alignment);
+            if (kv_cache_alignment_ > 24576)
+                throw std::invalid_argument("ACE Music kv_cache_alignment must not exceed 24576");
             const auto llm_storage = assets::parse_tensor_storage_type(
                 runtime::find_option(options().options, {"llm_weight_type"}).value_or("native"));
             const auto dit_storage = assets::parse_tensor_storage_type(
@@ -143,9 +160,13 @@ public:
                                                {"ane", {core::BackendType::Metal}, {}, {}, {}},
 #endif
                                                }},
+                 {"text_embedding", "ggml", {{"ggml", {core::BackendType::Cpu, execution.backend_type()}, {}, {}, {}}}},
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
             const auto mem_saver = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"mem_saver"}).value_or("false"), "mem_saver");
+            const bool implicit_gemm = runtime::parse_bool_option(
+                runtime::find_option(options().options, {"decoder_implicit_gemm"}).value_or("true"),
+                "decoder_implicit_gemm");
             const auto direct_output_conv = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"decoder_direct_output_conv"}).value_or("false"),
                 "decoder_direct_output_conv");
@@ -156,17 +177,24 @@ public:
             std::unique_ptr<core::ExecutionContext> encoder_execution;
             const auto encoder_backend = mem_saver ? core::BackendType::Cpu :
                 plan.at("text_encoder").backend.value_or(execution.backend_type());
-            if (encoder_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
+            const auto embedding_backend = plan.at("text_embedding").backend.value_or(
+                cuda_hip ? core::BackendType::Cpu : encoder_backend);
+            if (embedding_backend != encoder_backend && embedding_backend != core::BackendType::Cpu)
+                throw std::invalid_argument("ACE Music text_embedding.backend must match the text encoder or be cpu");
+            if (embedding_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
                 encoder_execution = std::make_unique<core::ExecutionContext>(
                     core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});
             if (mem_saver)
                 tile_frames = std::min<int64_t>(tile_frames, 64);
             auto lm = std::make_unique<LanguageModel>(execution, assets_, llm_storage);
-            auto encoders = std::make_unique<TextEncoders>(encoder_execution ? *encoder_execution : execution, assets_, encoder_storage);
+            auto & tower = encoder_execution && encoder_backend == core::BackendType::Cpu ? *encoder_execution : execution;
+            auto encoders = std::make_unique<TextEncoders>(tower, assets_, encoder_storage,
+                embedding_backend != encoder_backend ? encoder_execution.get() : nullptr);
             auto dit = std::make_unique<Denoiser>(execution, assets_, dit_storage);
             auto decoder = std::make_unique<Decoder>(execution, assets_,
                 plan.at("decoder").impl == "ane" ? DecoderImpl::Ane :
-                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames, direct_output_conv, vae_storage);
+                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml,
+                tile_frames, direct_output_conv, vae_storage, implicit_gemm);
             silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
             sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),
                 execution.config().device, "ace_music.rng", "ACE Music",

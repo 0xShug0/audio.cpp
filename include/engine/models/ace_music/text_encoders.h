@@ -14,7 +14,7 @@ struct TextConditioning {
 class TextEncoders {
 public:
     TextEncoders(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
-                 assets::TensorStorageType storage);
+                 assets::TensorStorageType storage, core::ExecutionContext * lookup = nullptr);
     TextConditioning encode(const std::string & prompt, const std::string & lyrics);
 
 private:
