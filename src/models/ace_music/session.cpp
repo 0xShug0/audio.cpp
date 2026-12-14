@@ -133,9 +133,10 @@ public:
             const bool cuda_hip = execution.backend_type() == core::BackendType::Hip ||
                 (execution.backend_type() == core::BackendType::Cuda &&
                  std::string_view(ggml_backend_name(execution.backend())).rfind("CUDA", 0) == 0);
+            const int default_alignment = (cuda_hip || execution.backend_type() == core::BackendType::Vulkan) ? 256 :
+                execution.backend_type() == core::BackendType::Metal ? 64 : 1;
             kv_cache_alignment_ = runtime::parse_positive_i64_option(
-                options().options, {"kv_cache_alignment"},
-                (cuda_hip || execution.backend_type() == core::BackendType::Vulkan) ? 256 : 1);
+                options().options, {"kv_cache_alignment"}, default_alignment);
             if (kv_cache_alignment_ > 24576)
                 throw std::invalid_argument("ACE Music kv_cache_alignment must not exceed 24576");
             const auto llm_storage = assets::parse_tensor_storage_type(
