@@ -188,7 +188,13 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     decoder_ = backbone_->create_decode_session(cache_steps_);
     const auto tower_prefill_cache_mb = runtime::parse_i64_option(options.options, {"fish_drama3.tower_prefill_cache_mb"}).value_or(256);
     if (tower_prefill_cache_mb < 0 || tower_prefill_cache_mb > 4096) throw std::runtime_error("Drama 3 tower_prefill_cache_mb must be between 0 and 4096");
-    tower_ = std::make_unique<Drama3Tower>(assets_->model_weights, assets_->tower, execution, cache_steps_,
+    auto tower_config = assets_->tower;
+    if (const auto root = runtime::find_option(options.options, {"fish_drama3.lora_root"}); root && !root->empty()) {
+        if (!streaming || !std::filesystem::is_directory(*root))
+            throw std::runtime_error("Dynamic Drama 3 LoRA requires a streaming session and an adapter directory");
+        tower_config.lora_root = std::filesystem::canonical(*root);
+    }
+    tower_ = std::make_unique<Drama3Tower>(assets_->model_weights, tower_config, execution, cache_steps_,
         static_cast<size_t>(tower_prefill_cache_mb) * 1024u * 1024u);
     auto codec_backend = options.backend;
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_backend"})) {

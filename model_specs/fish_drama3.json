@@ -31,6 +31,12 @@
   "options": {
     "request": [
       {
+        "name": "unitts_lora",
+        "type": "string",
+        "description": "SHA-256 of the UniTTS tower adapter descriptor in lora_root. Omit for the base model.",
+        "required": false
+      },
+      {
         "name": "encode_reference_only",
         "type": "bool",
         "description": "Prepare reference VQ codes without generating speech. Use the task API to receive drama3_reference_v1 acoustic-token artifacts.",
@@ -132,6 +138,12 @@
       }
     ],
     "session": [
+      {
+        "name": "lora_root",
+        "type": "string",
+        "description": "Trusted directory for per-request UniTTS tower adapters in streaming sessions. Empty disables LoRA.",
+        "required": false
+      },
       {
         "name": "perf_mode",
         "type": "enum",

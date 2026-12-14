@@ -193,10 +193,11 @@ if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(fish_audio_text_chunk_mode_test tests/fish_audio/text_chunk_mode_test.cpp)
 endif()
 
-# Expert quantization, reference caching and sampling (Drama3)
+# Expert quantization, LoRA switching, reference caching and sampling (Drama3)
 if (fish_drama3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(fish_drama3_expert_quantization_test
         tests/fish_drama3/expert_quantization_test.cpp)
+    add_engine_test(fish_drama3_lora_test tests/fish_drama3/lora_test.cpp)
     add_engine_test(fish_drama3_reference_cache_test tests/fish_drama3/reference_cache_test.cpp)
     add_engine_test(fish_drama3_sampler_test tests/fish_drama3/sampler_test.cpp --log)
 endif()

@@ -7,7 +7,9 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace engine::models::fish_drama3 {
@@ -28,6 +30,7 @@ struct Drama3TowerConfig {
     float norm_eps = 1e-6F;
     float rope_theta = 1e7F;
     float rotary_fraction = 0.25F;
+    std::filesystem::path lora_root;
 };
 
 struct Drama3TowerOutput {
@@ -46,6 +49,7 @@ public:
     Drama3Tower(const Drama3Tower &) = delete;
     Drama3Tower & operator=(const Drama3Tower &) = delete;
 
+    void select_lora(const std::string & id);
     void reset();
     void release_prefill_graphs();
     void mix_backbone_embeddings(std::vector<float> & embeddings,

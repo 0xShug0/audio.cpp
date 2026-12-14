@@ -232,6 +232,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 
 | Option | Type / values | Default | Description |
 |---|---|---|---|
+| `unitts_lora` | `string` | Base weights | SHA-256 of the installed adapter descriptor. See [Switch tower adapters](#switch-tower-adapters). |
 | `encode_reference_only` | `bool` | `false` | Prepare reference VQ codes without generating speech. Use the task API to receive drama3_reference_v1 acoustic-token artifacts. |
 | `reference_text` | `string` | Model/session default | Transcript of inline reference audio. |
 | `multi_reference_cond` | `string` | Model/session default | Ordered references as JSON: [{text, audio_path or vq_codes}]. Speaker tags 0..15 select voices. |
@@ -276,6 +277,7 @@ are rejected without staging, preserving alias equivalence.
 | `fish_drama3.device_sampling` | `bool` | `false` | Enable tower decode and codebook sampling in one cached backend graph. Disabled by default; enabled by cuda_perf unless explicitly overridden. Uses F32 probabilities; sampled outputs may differ from the host sampler. |
 | `fish_drama3.reuse_prefill` | `bool` | `false` | Reuse the most recent complete tokenized prompt and its prefill state in an offline session with resident experts. |
 | `fish_drama3.reuse_reference_prefill` | `bool` | `false` | Prefill the reference prefix separately and reuse its state in an offline session with resident experts. Changes sampled output relative to monolithic prefill. |
+| `fish_drama3.lora_root` | `string` | Disabled | Directory of trusted UniTTS tower adapters. Requires a streaming session. |
 | `fish_drama3.reference_cache_dir` | `string` | Empty | Optional cache root for encoded reference and history audio. An empty path disables persistence. |
 | `fish_drama3.prefill_cache_dir` | `string` | Empty | Optional cache root for reference-prefix snapshots. Requires reuse_reference_prefill. An empty path disables persistence. |
 | `fish_drama3.reference_cache_slots` | `int` | `8` | Encoded reference voices kept in host memory (0 to 64), least recently used evicted first. A hit needs the exact same waveform. Zero disables the in-memory cache. Each slot keeps its waveform (up to 5.3 MB). |
@@ -445,6 +447,59 @@ Save the following as `drama3-server.json` in the repository root:
 
 The server exposes `POST /v1/audio/speech` and the task APIs, including streaming
 events and continuation artifacts. See the [server guide](../../app/server/README.md).
+
+## Switch tower adapters
+
+A streaming session can switch between UniTTS tower adapters on the same
+GGUF. Set `fish_drama3.lora_root` in the server model's `session_options` to
+an existing directory controlled by the operator. Leave the option unset to
+keep the original graph and memory footprint.
+
+Each adapter consists of an `adapter.json` descriptor and an
+`adapter.safetensors` file. The directory name is the lowercase SHA-256
+of the exact descriptor bytes, including any trailing newline. This shell
+example installs a trusted pair before starting the server.
+
+```sh
+root="$PWD/models/drama3-adapters"
+src=/path/to/trained/epoch
+id=$(shasum -a 256 "$src/adapter.json" | cut -d ' ' -f 1)
+mkdir -p "$root"
+mkdir "$root/$id" && cp "$src/adapter.json" "$src/adapter.safetensors" "$root/$id/"
+```
+
+Use the absolute value of `$root` in the server configuration above. Keep
+published directories immutable. Send the ID in the existing options map
+on each request that uses the adapter.
+
+```sh
+curl --fail http://127.0.0.1:8035/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"drama-3","input":"Systems are ready.","seed":42,"options":{"unitts_lora":"'"$id"'"}}' \
+  -o speech.wav
+```
+
+The session holds one adapter for all chunks of a request. Repeating an ID
+reuses the loaded weights. Omit `unitts_lora` to clear the adapter, or send an
+empty string to override an explicit request default. Supply voice references
+and transcripts separately. The caller chooses an adapter compatible with the
+checkpoint and speaker. For raw PCM streaming, treat an empty response as
+a failed generation. The server can send headers before adapter validation
+finishes. Use the task API for structured error responses.
+
+The descriptor requires `format` equal to `drama3-tower-qkv-o-v1`, an integer
+`rank` from 1 to 64, `alpha` in (0, 256], and the lowercase `sha256` of the
+weights. Each shared and residual layer supplies F32 matrices named
+`{shared_layers,residual_layers}.<index>.transformer_layer.attention.{wqkv,wo}.{lora_a,lora_b}`.
+Indices are zero-based within each layer group. A has shape
+`[input, rank]` and B has shape `[rank, output]`. The projection adds
+`(alpha / rank) * (x @ A @ B)` to the base output.
+
+Enabling the option reserves fixed rank-64 buffers (55.25 MiB for the
+13-layer tower) and adds projection operations even for base requests.
+Changing ranks reuses the same graphs. Each switch temporarily stages the
+replacement in host memory and validates all matrices before uploading them.
+See the [regression checks](../../tests/fish_drama3/README.md#tower-adapter-switching).
 
 ## Voice references
 

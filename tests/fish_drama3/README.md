@@ -21,6 +21,32 @@ Run the whole group sequentially and preserve the baseline. Check repeat hashes,
 noise and transcript quality, baseline parity, peak VRAM, and end-to-end RTF.
 Exclude only the standard sequence's warmup when averaging warm RTF.
 
+## Tower adapter switching
+
+The CPU test uses synthetic safetensors and an independently computed
+linear projection. It checks scaling, transpose, failure before upload and
+reset on one GGML graph. Configure a build with `ENGINE_BUILD_TESTS=ON` and
+`fish_drama3` enabled.
+
+```sh
+cmake --build "$BUILD_DIR" --target fish_drama3_lora_test
+ctest --test-dir "$BUILD_DIR" -R '^fish_drama3_lora_test$' --output-on-failure
+```
+
+For an end-to-end check, start the streaming server with model ID `drama-3`
+and [install two compatible adapters](../../docs/models/fish_drama3.md#switch-tower-adapters).
+Choose distinct, nonzero adapters that change the seeded sample. Set
+`ID_A` and `ID_B` to their descriptor hashes.
+
+```sh
+python tests/fish_drama3/server_smoke.py --base-url http://127.0.0.1:8035 \
+  --output-directory build/drama3-lora-smoke --lora-ids "$ID_A" "$ID_B"
+```
+
+The probe uses its own generated reference for the sequence
+base → A → B → A → base. It verifies that the three outputs differ and both
+repeated outputs match exactly. Omit `--lora-ids` for ordinary server checks.
+
 ## Unit and HTTP Tests
 
 `fish_drama3_backbone_allocation_test` injects failures during persistent-buffer

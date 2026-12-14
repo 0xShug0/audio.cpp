@@ -28,6 +28,7 @@ public:
     Drama3Generator(std::shared_ptr<const Drama3Assets> assets, core::ExecutionContext & execution,
                     const runtime::SessionOptions & options, bool streaming);
     ~Drama3Generator();
+    void select_lora(const std::string & id) { tower_->select_lora(id); }
     codecs::FishDacCodes encode_reference(const runtime::AudioBuffer & audio);
     void warm_streaming_codec(const codecs::FishDacCodes & reference);
     Drama3Generation generate(const std::string & text, const std::vector<Drama3Take> & references,
