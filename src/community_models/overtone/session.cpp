@@ -50,6 +50,9 @@ std::vector<float> to_stereo_48k(const runtime::AudioBuffer & audio) {
     }
     // Keep the first two channels of wider inputs.
     const int channels = std::min(audio.channels, 2);
+    if (channels < audio.channels) {
+        planar.resize(static_cast<size_t>(channels) * static_cast<size_t>(frames));
+    }
     return audio::interleave_planar_channels(planar, channels, frames);
 }
 
