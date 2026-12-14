@@ -734,6 +734,7 @@ add_library(engine_core OBJECT
     src/framework/tokenizers/sentencepiece.cpp
     src/framework/audio/fft.cpp
     src/framework/audio/kaldi_fbank.cpp
+    src/framework/audio/loudness.cpp
     src/framework/audio/activity.cpp
     src/framework/audio/probability_segmenter.cpp
     src/framework/audio/activity_graph.cpp
@@ -793,6 +794,9 @@ audiocpp_configure_runtime_object(engine_core)
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # Keep multiply-add rounding identical to torch's CPU normal kernel.
     set_source_files_properties(src/framework/sampling/torch_cpu_random.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    # Keep the float32 filter rounding identical to torchaudio's lfilter.
+    set_source_files_properties(src/framework/audio/loudness.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 

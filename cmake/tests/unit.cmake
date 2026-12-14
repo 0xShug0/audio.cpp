@@ -26,6 +26,9 @@ add_engine_test(audio_chunking_test tests/unittests/test_audio_chunking.cpp)
 # audio_dsp
 add_engine_test(audio_dsp_test tests/unittests/test_audio_dsp.cpp)
 
+# audiotools_loudness
+add_engine_test(audiotools_loudness_test tests/unittests/test_audiotools_loudness.cpp)
+
 # backend_device_resolution
 add_engine_test(backend_device_resolution_test tests/unittests/test_backend_device_resolution.cpp)
 
