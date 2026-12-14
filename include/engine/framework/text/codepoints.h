@@ -59,6 +59,16 @@ struct CodepointSplitOptions {
     std::function<int64_t(const std::string &)> measure;
 };
 
+// Boundary access validates only the requested scalar. Empty input throws.
+char32_t first_codepoint(std::string_view input);
+char32_t last_codepoint(std::string_view input);
+
+struct CodepointSpan {
+    size_t start;
+    size_t end;
+    std::string_view text;
+};
+
 // Stateless UTF-8 processing backed by utf8proc. High-level operations return
 // final decisions, text or segments; bulk conversions serve numeric grammars.
 // All overloads validate the complete input and throw std::invalid_argument
@@ -70,6 +80,8 @@ bool process_codepoints(std::string_view input, const CodepointMatchOptions & op
 // Validate the entire input even when it does not match the requested ranges.
 std::vector<std::string> split_codepoints(
     std::string_view input, const std::vector<CodepointRange> & ranges = {});
+// Half-open byte offsets and borrowed views. The input must outlive the spans.
+std::vector<CodepointSpan> codepoint_spans(std::string_view input);
 // Count validated Unicode scalars without allocating character strings.
 size_t count_codepoints(std::string_view input);
 // Count independent range unions while validating UTF-8 in one pass, without

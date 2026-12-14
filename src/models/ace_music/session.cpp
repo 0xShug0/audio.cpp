@@ -10,7 +10,7 @@
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/streaming_tts_session.h"
 #include "engine/framework/sampling/hf_sampler.h"
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <chrono>
@@ -216,7 +216,7 @@ private:
         if (lyrics.empty())
             lyrics = "[Instrumental]";
         const std::string user = "# Caption\n" + request.text_input->text + "\n\n# Lyric\n" + lyrics + "\n";
-        if (text::utf8_codepoint_count(user, "ACE Music prompt") > 4096)
+        if (text::count_codepoints(user) > 4096)
             throw runtime::InvalidRequestError("ACE Music caption and lyrics must fit a 4096-character prompt");
         const auto chat = "<|im_start|>system\n# Instruction\nGenerate audio semantic tokens based on the given conditions:<|im_end|>\n"
             "<|im_start|>user\n" + user + "\n\n# Reference\nnone\nuse_abc: " + (score ? "true" : "false") +

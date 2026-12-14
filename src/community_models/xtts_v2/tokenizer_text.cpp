@@ -1,6 +1,6 @@
 #include "engine/community_models/xtts_v2/tokenizer_text.h"
 #include "engine/community_models/xtts_v2/assets.h"
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/text_normalization.h"
 
 #include <algorithm>
@@ -8,6 +8,7 @@
 #include <cstring>
 #include <climits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <cstdio>
 
@@ -238,14 +239,10 @@ static std::vector<int32_t> bpe_encode(const XttSv2BpeVocab* tok, const std::str
             // linked-list symbols
             struct sym { std::string text; int next = -1; };
             std::vector<sym> symbols;
-            symbols.reserve(seg.text.size());
-            engine::text::utf8_codepoint_count(seg.text, "XTTS v2 text");
-            for (size_t i = 0; i < seg.text.size();) {
-                size_t end = i + 1;
-                while (end < seg.text.size() && engine::text::is_utf8_continuation(static_cast<unsigned char>(seg.text[end]))) ++end;
-                symbols.push_back({seg.text.substr(i, end - i),
-                    end < seg.text.size() ? static_cast<int>(symbols.size() + 1) : -1});
-                i = end;
+            const auto pieces = engine::text::codepoint_spans(seg.text);
+            symbols.reserve(pieces.size());
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                symbols.push_back({std::string(pieces[i].text), i + 1 < pieces.size() ? static_cast<int>(i + 1) : -1});
             }
 
             bool changed = true;

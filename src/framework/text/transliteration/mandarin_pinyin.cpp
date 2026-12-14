@@ -1,6 +1,6 @@
 #include "engine/framework/text/transliteration/mandarin_pinyin.h"
 
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <utf8proc.h>
 
@@ -47,7 +47,7 @@ std::vector<std::string> MandarinPinyinReader::lookup_word(
 std::vector<std::string> MandarinPinyinReader::read_word(const io::json::Value::Object & phrases,
     const io::json::Value::Object & characters, const std::string & word) {
     std::vector<std::string> result;
-    const auto length = utf8_codepoint_count(word, "Mandarin word");
+    const auto length = count_codepoints(word);
     result.reserve(length);
     if (const auto phrase = phrases.find(word); phrase != phrases.end()) {
         append_pronunciation(phrase->second, word, result);
@@ -105,7 +105,7 @@ MandarinPinyinReader::MandarinPinyinReader(const std::filesystem::path & charact
         std::istringstream input(line.substr(tab + 1));
         std::string syllable;
         while (input >> syllable) syllables.push_back(std::move(syllable));
-        const auto length = utf8_codepoint_count(phrase, "Mandarin phrase");
+        const auto length = count_codepoints(phrase);
         if (length == 0 || length != syllables.size())
             throw std::runtime_error("Mandarin pinyin: one pronunciation per character required for " + phrase);
         max_phrase_chars_ = (std::max)(max_phrase_chars_, length);

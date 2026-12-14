@@ -1,6 +1,6 @@
 #include "engine/framework/text/subtitle.h"
 
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <cmath>
@@ -51,12 +51,6 @@ int64_t seconds_to_samples(double seconds, int sample_rate) {
     return static_cast<int64_t>(std::llround(seconds * static_cast<double>(sample_rate)));
 }
 
-size_t char_count(const std::string & word) {
-    return static_cast<size_t>(std::count_if(word.begin(), word.end(), [](char ch) {
-        return !is_utf8_continuation(static_cast<unsigned char>(ch));
-    }));
-}
-
 std::vector<std::string> wrap_words(
     const std::vector<runtime::WordTimestamp> & words,
     size_t begin,
@@ -67,7 +61,7 @@ std::vector<std::string> wrap_words(
     size_t line_chars = 0;
     for (size_t i = begin; i < end; ++i) {
         const std::string & word = words[i].word;
-        const size_t word_chars = char_count(word);
+        const size_t word_chars = count_codepoints(word);
         if (line.empty()) {
             line = word;
             line_chars = word_chars;

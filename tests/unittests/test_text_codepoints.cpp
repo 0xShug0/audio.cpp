@@ -20,6 +20,15 @@ const std::vector<std::vector<CodepointRange>> groups{
 void check(const std::string & input, const std::vector<size_t> & counts,
            const std::vector<std::string> & pieces) {
     const auto label = std::to_string(input.size()) + " bytes";
+    const auto spans = codepoint_spans(input);
+    require(spans.size() == pieces.size() && count_codepoints(input) == pieces.size(), "scalar count for " + label);
+    size_t offset = 0;
+    for (size_t i = 0; i < spans.size(); ++i) {
+        require(spans[i].start == offset && spans[i].text == pieces[i] &&
+                spans[i].text.data() == input.data() + offset, "borrowed UTF-8 span for " + label);
+        offset += pieces[i].size();
+        require(spans[i].end == offset, "exclusive byte end for " + label);
+    }
     require(count_codepoints(input, groups) == counts, "group counts for " + label);
     require(split_codepoints(input) == pieces, "split pieces for " + label);
 }
@@ -31,7 +40,7 @@ void test_text() {
     for (size_t n : {32, 63, 64, 65, 128, 256, 512, 1024}) {
         check(std::string(n, 'A'), {n, n, 0, 0, 0, 0}, std::vector<std::string>(n, "A"));
     }
-    for (size_t copies : {4, 8, 16, 32, 64, 128}) {
+    for (size_t copies : {4, 8, 16, 32, 64, 128, 256}) {
         std::string mixed, chinese;
         std::vector<std::string> mixed_pieces, chinese_pieces;
         for (size_t i = 0; i < copies; ++i) {
@@ -54,6 +63,17 @@ void test_filter() {
     require(filter_codepoints("中😀", {}, CodepointFilter::Exclude) == U"中😀", "empty exclusion keeps all");
 }
 
+void test_boundaries() {
+    require(first_codepoint("𠀀a") == U'𠀀' && last_codepoint("a𠀀") == U'𠀀', "supplementary boundaries");
+    require(first_codepoint("é中") == U'é' && last_codepoint("é中") == U'中', "multibyte boundaries");
+    require(last_codepoint("e\u0301") == 0x301, "combining mark stays separate");
+    for (auto operation : {first_codepoint, last_codepoint}) {
+        bool rejected = false;
+        try { (void)operation(""); } catch (const std::invalid_argument &) { rejected = true; }
+        require(rejected, "empty text has no boundary scalar");
+    }
+}
+
 void test_invalid_tail() {
     for (const auto * tail : {"\x80", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xE4\xB8"}) {
         const auto input = std::string(256, 'A') + tail;
@@ -62,6 +82,11 @@ void test_invalid_tail() {
         catch (const std::invalid_argument &) { count_rejected = true; }
         try { (void)split_codepoints(input); }
         catch (const std::invalid_argument &) { split_rejected = true; }
+        bool span_rejected = false, last_rejected = false, first_rejected = false;
+        try { (void)codepoint_spans(input); } catch (const std::invalid_argument &) { span_rejected = true; }
+        try { (void)last_codepoint(input); } catch (const std::invalid_argument &) { last_rejected = true; }
+        try { (void)first_codepoint(tail); } catch (const std::invalid_argument &) { first_rejected = true; }
+        require(span_rejected && last_rejected && first_rejected, "invalid scalar at a span boundary");
         bool filter_rejected = false;
         try { (void)filter_codepoints(input, {{0, 0x10FFFF}}, CodepointFilter::Exclude); }
         catch (const std::invalid_argument &) { filter_rejected = true; }
@@ -75,6 +100,7 @@ int main() try {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     test_text();
+    test_boundaries();
     test_filter();
     test_invalid_tail();
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(start));

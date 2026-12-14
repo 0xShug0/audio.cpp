@@ -16,6 +16,11 @@ struct Character {
     size_t width;
 };
 
+[[noreturn]] void invalid_utf8(size_t offset) {
+    throw std::invalid_argument("Strict UTF-8 validation failed at byte offset " + std::to_string(offset) +
+                                ". The input contains an invalid or incomplete UTF-8 sequence.");
+}
+
 Character read(std::string_view input, size_t offset) {
     const auto first = static_cast<unsigned char>(input[offset]);
     if (first < 0x80) return {first, 1};
@@ -24,9 +29,7 @@ Character read(std::string_view input, size_t offset) {
     const auto width = utf8proc_iterate(
         reinterpret_cast<const utf8proc_uint8_t *>(input.data() + offset),
         static_cast<utf8proc_ssize_t>(remaining < 4 ? remaining : 4), &value);
-    if (width < 0) {
-        throw std::invalid_argument("invalid UTF-8 at byte " + std::to_string(offset) + ": " + utf8proc_errmsg(width));
-    }
+    if (width < 0) invalid_utf8(offset);
     return {static_cast<uint32_t>(value), static_cast<size_t>(width)};
 }
 
@@ -64,7 +67,42 @@ std::string encode(const Input & input) {
     return result;
 }
 
+// Capacity estimate only. read() still validates every scalar.
+size_t leading_bytes(std::string_view input) {
+    return std::count_if(input.begin(), input.end(),
+        [](unsigned char byte) { return (byte & 0xC0) != 0x80; });
+}
+
 }  // namespace
+
+char32_t first_codepoint(std::string_view input) {
+    if (input.empty()) throw std::invalid_argument("empty input has no first codepoint");
+    return read(input, 0).value;
+}
+
+char32_t last_codepoint(std::string_view input) {
+    if (input.empty()) throw std::invalid_argument("empty input has no last codepoint");
+    size_t start = input.size() - 1;
+    while (start && input.size() - start < 4 && (static_cast<unsigned char>(input[start]) & 0xc0) == 0x80)
+        --start;
+    const auto cp = read(input, start);
+    if (start + cp.width != input.size()) invalid_utf8(start + cp.width);
+    return cp.value;
+}
+
+std::vector<CodepointSpan> codepoint_spans(std::string_view input) {
+    std::vector<CodepointSpan> spans;
+    spans.reserve(leading_bytes(input));
+    for (size_t offset = 0; offset < input.size();) {
+        const auto width = read(input, offset).width;
+        auto & span = spans.emplace_back();
+        span.start = offset;
+        span.end = offset + width;
+        span.text = std::string_view(input.data() + offset, width);
+        offset += width;
+    }
+    return spans;
+}
 
 bool process_codepoints(std::string_view input, const CodepointMatchOptions & options) {
     bool any = false;
@@ -86,9 +124,7 @@ bool process_codepoints(std::string_view input, const CodepointMatchOptions & op
 std::vector<std::string> split_codepoints(std::string_view input, const std::vector<CodepointRange> & ranges) {
     std::vector<std::string> pieces;
     if (ranges.empty()) {
-        // Count leading bytes for capacity only. read() still validates each scalar.
-        pieces.reserve(std::count_if(input.begin(), input.end(),
-            [](unsigned char byte) { return (byte & 0xC0) != 0x80; }));
+        pieces.reserve(leading_bytes(input));
     }
     bool selected = true;
     for (size_t offset = 0; offset < input.size();) {
