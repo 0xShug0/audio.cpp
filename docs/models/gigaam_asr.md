@@ -166,6 +166,21 @@ After `endpoint_silence_ms` of silence the rest of the current chunk is decoded 
 text of each segment equals what `GigaAMStreaming` gives for that stretch of audio. The cost is the left context
 (1.28 s) at each cut, so keep the pause long enough not to split phrases.
 
+Text without speech: GigaAM-v4 often decodes a short word (`Да.`, `Okay.`) from near-silence, music or background
+noise, and the checkpoint's own PyTorch code does the same. With an endpoint VAD, `--request-option vad_gate=true`
+publishes a segment's text only once the VAD has reported speech in it: until the speech start the segment's text is
+held back, then all of it is published, and a segment that ends without the VAD hearing speech in it (typically the
+audio after the last endpoint) gives no text and no segment. The trade-off: speech the VAD does not detect is dropped
+as well. With the bundled Silero VAD this happens to very quiet speech: 30 dB below a normal level, a short phrase can
+lose words or give no text at all. The gate is off by default, so every decoded token is kept.
+
+When to turn it on: live dictation or captions from a microphone, where the client shows or types the text as it
+arrives, has no filter of its own for stray words, and the stream can end or idle on silence or noise (dictation
+stopped after a pause, an open microphone in a quiet room, music before the first word). On 60 s streams without
+speech, 5 of 14 runs ended with a stray word, 1 with the gate. Leave it off when quiet or distant speech matters more
+than a stray word (short replies such as `Да.` go first), when the client already judges the end of a phrase itself
+(word confidence, its own VAD), and for files transcribed offline, where it does nothing.
+
 GGUFs that embed a model spec older than these options reject them; pass `--model-spec-override model_specs`
 or use re-converted files.
 
@@ -194,6 +209,7 @@ JSON request above to select timestamp or chunking options.
 | `return_timestamps` | `false` | Include word start/end times; enabled automatically by CLI `--words-out`. |
 | `audio_chunk_mode` | `auto` | `auto` and `quiet_energy` split near quiet points; `fixed` uses equal-duration chunks; `vad` uses the selected VAD; `none` processes the whole recording at once. |
 | `endpoint_silence_ms` | `0` | Streaming only: end the segment after this much silence, detected by the streaming VAD in `gigaam_asr.vad_model_path`; `0` disables. |
+| `vad_gate` | `false` | Streaming with `endpoint_silence_ms`: hold a segment's text until the VAD's speech start; a segment without speech gives no text. Speech the VAD misses (very quiet) is lost too; see Streaming for when to use it. |
 | `audio_chunk_duration_sec` | `25` | Maximum chunk duration, from 0.02 to 25 seconds. Ignored by `none`; disabling chunking increases memory use on long recordings. |
 
 ## Session Options (use with `--session-option`)

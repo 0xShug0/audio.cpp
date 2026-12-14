@@ -8,7 +8,9 @@
 // context; drift would move them all).
 //
 // Requires models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-f16.gguf (see docs/models/gigaam_asr.md); without it the test
-// SKIPs via SKIP_RETURN_CODE. Pass --model to use another file and --spec for a model spec directory.
+// SKIPs via SKIP_RETURN_CODE. Pass --model to use another file and --spec for a model spec directory. The vad_gate
+// checks need the bundled Silero VAD; the check with a VAD that caps speech length runs when
+// models/FireRedVAD-GGUF/firered-stream-vad-f32.gguf is there (see docs/models/firered_vad.md).
 
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/audio/wav_reader.h"
@@ -17,6 +19,7 @@
 #include "engine/framework/runtime/session.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -80,6 +83,23 @@ StreamResult run_stream(engine::runtime::IStreamingVoiceTaskSession & session, c
 
 bool same_word(const engine::runtime::WordTimestamp & a, const engine::runtime::WordTimestamp & b) {
     return a.word == b.word && a.span.start_sample == b.span.start_sample && a.span.end_sample == b.span.end_sample;
+}
+
+bool same_stream(const StreamResult & a, const StreamResult & b) {
+    if (a.text != b.text || a.deltas != b.deltas || a.words.size() != b.words.size() ||
+        a.segments.size() != b.segments.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.words.size(); ++i) {
+        if (!same_word(a.words[i], b.words[i])) return false;
+    }
+    for (size_t i = 0; i < a.segments.size(); ++i) {
+        if (a.segments[i].span.start_sample != b.segments[i].span.start_sample ||
+            a.segments[i].span.end_sample != b.segments[i].span.end_sample || a.segments[i].text != b.segments[i].text) {
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -236,6 +256,66 @@ int main(int argc, char ** argv) {
             check(same, "endpoints: the same endpoint_silence_ms again gives the same segments");
             std::printf("endpoints: %zu segments at 300 ms, %zu at 700 ms, then 300 ms again\n", first.segments.size(),
                 longer.segments.size());
+            // vad_gate is off by default: without the option the stream is the same as with vad_gate=false (text,
+            // deltas, words, segments). With vad_gate=true a segment's text is held until the VAD hears speech: speech
+            // keeps all its text, 20 s of near-silence (+-1 LSB of noise; GigaAM-v4 decodes "Да." from it) gives none.
+            const auto ungated = run_stream(*vad_streaming, paused, 16000, 1, 320,
+                {{"endpoint_silence_ms", "300"}, {"vad_gate", "false"}});
+            const auto gated = run_stream(*vad_streaming, paused, 16000, 1, 320,
+                {{"endpoint_silence_ms", "300"}, {"vad_gate", "true"}});
+            check(same_stream(first, ungated), "vad_gate: the default differs from vad_gate=false");
+            check(gated.text == first.text && gated.deltas == gated.text,
+                "vad_gate: speech text \"" + gated.text + "\" with the gate, \"" + first.text + "\" without");
+            std::vector<float> hiss(static_cast<size_t>(20 * 16000));  // the word comes after 10-20 s of it
+            uint32_t state = 1;
+            for (auto & x : hiss) {
+                state = state * 1664525u + 1013904223u;
+                x = static_cast<float>(static_cast<int>((state >> 16) % 3u) - 1) / 32768.0f;
+            }
+            const auto hiss_default = run_stream(*vad_streaming, hiss, 16000, 1, 320, {{"endpoint_silence_ms", "300"}});
+            const auto hiss_ungated = run_stream(*vad_streaming, hiss, 16000, 1, 320,
+                {{"endpoint_silence_ms", "300"}, {"vad_gate", "false"}});
+            const auto hiss_gated = run_stream(*vad_streaming, hiss, 16000, 1, 320,
+                {{"endpoint_silence_ms", "300"}, {"vad_gate", "true"}});
+            check(same_stream(hiss_default, hiss_ungated), "vad_gate: near-silence, the default differs from false");
+            check(hiss_gated.text.empty() && hiss_gated.deltas.empty() && hiss_gated.segments.empty() &&
+                      hiss_gated.words.empty(),
+                "vad_gate: near-silence gave \"" + hiss_gated.text + "\" with the gate");
+            if (hiss_ungated.text.empty()) {
+                std::printf("note: without the gate the near-silence gives no text here either, so the near-silence "
+                            "check proves nothing on this build\n");
+            }
+            std::printf("vad_gate: default = false; speech text kept with the gate; near-silence \"%s\" without the "
+                        "gate, \"\" with it\n", hiss_ungated.text.c_str());
+        }
+        // A VAD that caps speech length ends a segment and starts the next one in the same window (FireRed Stream-VAD,
+        // max_speech_duration_sec 20 by default): the gate must keep the speech after the cut. Three shifted copies
+        // of the 42 s stream mixed leave no pause, so the VAD stays in speech until the cap.
+        const auto firered = root / "models/FireRedVAD-GGUF/firered-stream-vad-f32.gguf";
+        if (std::filesystem::exists(firered)) {
+            std::vector<float> babble(joined.size(), 0.0f);
+            for (const size_t shift : {size_t{0}, size_t{84800}, size_t{177600}}) {
+                for (size_t i = 0; i < joined.size(); ++i) babble[i] += 0.5f * joined[(i + shift) % joined.size()];
+            }
+            auto capped_options = options;
+            capped_options.options["gigaam_asr.vad_model_path"] = firered.string();
+            auto capped_session = model->create_task_session(
+                {engine::runtime::VoiceTaskKind::Asr, engine::runtime::RunMode::Streaming}, capped_options);
+            auto * capped = dynamic_cast<engine::runtime::IStreamingVoiceTaskSession *>(capped_session.get());
+            capped_session->prepare(engine::runtime::build_preparation_request(contract));
+            const auto gated = run_stream(*capped, babble, 16000, 1, 320,
+                {{"endpoint_silence_ms", "300"}, {"vad_gate", "true"}});
+            const auto ungated = run_stream(*capped, babble, 16000, 1, 320,
+                {{"endpoint_silence_ms", "300"}, {"vad_gate", "false"}});
+            const bool cap = std::any_of(ungated.segments.begin(), ungated.segments.end(),
+                [](const engine::runtime::SpeechSegment & s) {
+                    return s.span.end_sample - s.span.start_sample >= 19 * 16000;
+                });
+            check(cap, "vad_gate, capped speech: no segment reached the 20 s cap");
+            check(gated.text == ungated.text && gated.segments.size() == ungated.segments.size(),
+                "vad_gate, capped speech: \"" + gated.text + "\" with the gate, \"" + ungated.text + "\" without");
+            std::printf("vad_gate, capped speech: %zu segments with the gate, %zu without\n", gated.segments.size(),
+                ungated.segments.size());
         }
         if (failures == 0) std::printf("gigaam_asr streaming session test passed\n");
         return failures == 0 ? 0 : 1;
