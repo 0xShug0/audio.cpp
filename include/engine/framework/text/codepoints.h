@@ -14,8 +14,16 @@ constexpr bool is_cjk_unified_ideograph(uint32_t cp) noexcept {
     return cp >= 0x4E00 && cp <= 0x9FFF;
 }
 
+constexpr bool is_ascii_alpha(uint32_t cp) noexcept {
+    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+}
+
+constexpr bool is_ascii_digit(uint32_t cp) noexcept {
+    return cp >= '0' && cp <= '9';
+}
+
 constexpr bool is_ascii_alnum(uint32_t cp) noexcept {
-    return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+    return is_ascii_alpha(cp) || is_ascii_digit(cp);
 }
 
 constexpr bool is_unicode_whitespace(uint32_t cp) noexcept {

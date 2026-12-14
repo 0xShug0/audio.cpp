@@ -1875,6 +1875,7 @@ audiocpp_add_model(moss_tts_v15
         engine/community_models/moss_tts_v15/loader.h
     LOADERS
         engine::models::moss_tts_v15::make_moss_tts_v15_loader
+    OBJECT_LIBRARIES utf8proc_vendor
 )
 
 audiocpp_add_model(moss_voicegen

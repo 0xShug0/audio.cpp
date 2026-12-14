@@ -1057,7 +1057,7 @@ add_executable(moss_tts_v15_prompt_parity
     src/community_models/moss_tts_v15/prompt.cpp
     src/community_models/moss_tts_v15/text_normalization.cpp
 )
-target_link_libraries(moss_tts_v15_prompt_parity PRIVATE engine_runtime ggml)
+target_link_libraries(moss_tts_v15_prompt_parity PRIVATE engine_runtime ggml utf8proc_vendor)
 if (ENGINE_ENABLE_OPENMP)
     target_link_libraries(moss_tts_v15_prompt_parity PRIVATE OpenMP::OpenMP_CXX)
 endif()

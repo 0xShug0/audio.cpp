@@ -15,14 +15,6 @@
 namespace engine::text {
 namespace {
 
-bool is_ascii_digit(char ch) {
-    return ch >= '0' && ch <= '9';
-}
-
-bool is_ascii_alpha(char ch) {
-    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
-}
-
 bool starts_with_at(const std::string & text, size_t offset, const std::string & needle) {
     return offset + needle.size() <= text.size() && text.compare(offset, needle.size(), needle) == 0;
 }

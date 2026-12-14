@@ -14,6 +14,11 @@
 
 #include "engine/community_models/moss_tts_v15/text_normalization.h"
 
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
+
+#include <utf8proc.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -24,80 +29,22 @@ namespace {
 
 using U32 = std::u32string;
 
-U32 to_codepoints(const std::string & text) {
-    U32 out;
-    out.reserve(text.size());
-    for (size_t i = 0; i < text.size();) {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        uint32_t cp = lead;
-        size_t extra = 0;
-        if (lead >= 0xF0) { cp = lead & 0x07u; extra = 3; }
-        else if (lead >= 0xE0) { cp = lead & 0x0Fu; extra = 2; }
-        else if (lead >= 0xC0) { cp = lead & 0x1Fu; extra = 1; }
-        if (i + extra >= text.size()) { extra = 0; cp = lead; }
-        for (size_t k = 1; k <= extra; ++k) {
-            cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
-        }
-        out.push_back(static_cast<char32_t>(cp));
-        i += extra + 1;
-    }
-    return out;
-}
-
-std::string to_utf8(const U32 & text) {
-    std::string out;
-    out.reserve(text.size() * 2);
-    for (const char32_t ch : text) {
-        const auto cp = static_cast<uint32_t>(ch);
-        if (cp < 0x80) {
-            out.push_back(static_cast<char>(cp));
-        } else if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        } else if (cp < 0x10000) {
-            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        } else {
-            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        }
-    }
-    return out;
-}
+using engine::text::is_ascii_alnum;
+using engine::text::is_ascii_alpha;
+using engine::text::is_ascii_digit;
+using engine::text::is_extended_whitespace;
 
 // Scripts that do not use spaces to separate words: Han plus kana.
 bool is_cjk(char32_t c) {
-    return (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF)
+    return (c >= 0x3400 && c <= 0x4DBF) || text::is_cjk_unified_ideograph(c)
         || (c >= 0x3040 && c <= 0x30FF);
 }
-
-bool is_ascii_alpha(char32_t c) {
-    return (c >= U'A' && c <= U'Z') || (c >= U'a' && c <= U'z');
-}
-bool is_ascii_digit(char32_t c) { return c >= U'0' && c <= U'9'; }
-bool is_ascii_alnum(char32_t c) { return is_ascii_alpha(c) || is_ascii_digit(c); }
-bool is_space(char32_t c) { return c == U' ' || c == U'\t' || c == U'\r' || c == U'\f' || c == U'\v'; }
 
 // The character set a "latinish" token may contain: a run that carries at least
 // one Latin letter, which is what earns a space against neighbouring CJK.
 bool is_token_char(char32_t c) {
     return is_ascii_alnum(c) || c == U'.' || c == U'_' || c == U'/' || c == U'+'
         || c == U':' || c == U'-';
-}
-
-bool is_zero_width(char32_t c) {
-    return (c >= 0x200B && c <= 0x200D) || c == 0xFEFF;
-}
-
-// Unicode general category C*, minus the whitespace the reference keeps.
-bool is_dropped_control(char32_t c) {
-    if (c == U'\n' || c == U'\t' || c == U' ') {
-        return false;
-    }
-    return c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F);
 }
 
 const U32 kCjkClosers = U"，。！？；：、”’」』】）》";
@@ -116,7 +63,12 @@ U32 base_cleanup(const U32 & text) {
             c = U'\n';
         }
         if (c == 0x3000) c = U' ';                 // ideographic space
-        if (is_zero_width(c) || is_dropped_control(c)) continue;
+        if (c == 0x2028 || c == 0x2029) c = U'\n';
+        // Upstream drops Unicode category C except tab and line feed.
+        if (c != U'\n' && c != U'\t' && (c < 0x20 || c >= 0x7F)) {
+            const auto category = utf8proc_category(c);
+            if (category == UTF8PROC_CATEGORY_CN || category >= UTF8PROC_CATEGORY_CC) continue;
+        }
         out.push_back(c);
     }
     return out;
@@ -162,8 +114,8 @@ U32 normalize_markdown_and_lines(const U32 & text) {
         U32 line = linked.substr(start, end - start);
         size_t a = 0;
         size_t b = line.size();
-        while (a < b && (is_space(line[a]) || line[a] == U'\n')) ++a;
-        while (b > a && (is_space(line[b - 1]) || line[b - 1] == U'\n')) --b;
+        while (a < b && is_extended_whitespace(line[a])) ++a;
+        while (b > a && is_extended_whitespace(line[b - 1])) --b;
         line = line.substr(a, b - a);
         start = end + 1;
         if (line.empty()) continue;
@@ -172,27 +124,27 @@ U32 normalize_markdown_and_lines(const U32 & text) {
         if (line[0] == U'#') {                                  // heading
             size_t h = 0;
             while (h < line.size() && h < 6 && line[h] == U'#') ++h;
-            if (h < line.size() && is_space(line[h])) {
+            if (h < line.size() && is_extended_whitespace(line[h])) {
                 cut = h;
-                while (cut < line.size() && is_space(line[cut])) ++cut;
+                while (cut < line.size() && is_extended_whitespace(line[cut])) ++cut;
             }
         } else if (line[0] == U'>') {                           // quote
-            if (line.size() > 1 && is_space(line[1])) {
+            if (line.size() > 1 && is_extended_whitespace(line[1])) {
                 cut = 1;
-                while (cut < line.size() && is_space(line[cut])) ++cut;
+                while (cut < line.size() && is_extended_whitespace(line[cut])) ++cut;
             }
         } else if (line[0] == U'-' || line[0] == U'*' || line[0] == U'+') {  // bullet
-            if (line.size() > 1 && is_space(line[1])) {
+            if (line.size() > 1 && is_extended_whitespace(line[1])) {
                 cut = 1;
-                while (cut < line.size() && is_space(line[cut])) ++cut;
+                while (cut < line.size() && is_extended_whitespace(line[cut])) ++cut;
             }
         } else if (is_ascii_digit(line[0])) {                   // ordered list
             size_t d = 0;
             while (d < line.size() && is_ascii_digit(line[d])) ++d;
             if (d < line.size() && (line[d] == U'.' || line[d] == U')')
-                && d + 1 < line.size() && is_space(line[d + 1])) {
+                && d + 1 < line.size() && is_extended_whitespace(line[d + 1])) {
                 cut = d + 1;
-                while (cut < line.size() && is_space(line[cut])) ++cut;
+                while (cut < line.size() && is_extended_whitespace(line[cut])) ++cut;
             }
         }
         lines.push_back(line.substr(cut));
@@ -220,7 +172,7 @@ bool prev_is_wordish(const U32 & t, size_t i) {
 size_t scan_url(const U32 & t, size_t i) {
     if (t.compare(i, 7, U"http://") != 0 && t.compare(i, 8, U"https://") != 0) return 0;
     size_t j = i;
-    while (j < t.size() && !is_space(t[j]) && t[j] != U'\n' && t[j] != 0x3000
+    while (j < t.size() && !is_extended_whitespace(t[j])
            && !contains(U"，。！？；、）】》〉」』", t[j])) {
         ++j;
     }
@@ -259,9 +211,9 @@ size_t scan_reddit(const U32 & t, size_t i) {
 
 size_t scan_hashtag(const U32 & t, size_t i) {
     if (t[i] != U'#' || prev_is_wordish(t, i)) return 0;
-    if (i + 1 >= t.size() || is_space(t[i + 1]) || t[i + 1] == U'\n') return 0;
+    if (i + 1 >= t.size() || is_extended_whitespace(t[i + 1])) return 0;
     size_t j = i + 1;
-    while (j < t.size() && !is_space(t[j]) && t[j] != U'\n' && t[j] != U'#') ++j;
+    while (j < t.size() && !is_extended_whitespace(t[j]) && t[j] != U'#') ++j;
     return j - i;
 }
 
@@ -398,7 +350,7 @@ U32 normalize_spaces(const U32 & text) {
     U32 collapsed;
     collapsed.reserve(text.size());
     for (size_t i = 0; i < text.size(); ++i) {
-        if (is_space(text[i])) {
+        if (text[i] == U' ' || text[i] == U'\t') {
             if (!collapsed.empty() && collapsed.back() == U' ') continue;
             collapsed.push_back(U' ');
             continue;
@@ -485,7 +437,7 @@ bool at_sentence_boundary(const U32 & t, size_t i, size_t & lead) {
     lead = 0;
     if (i == 0) return true;
     size_t j = i;
-    while (j > 0 && is_space(t[j - 1])) { --j; ++lead; }
+    while (j > 0 && is_extended_whitespace(t[j - 1])) { --j; ++lead; }
     if (j == 0) return false;
     const char32_t prev = t[j - 1];
     return contains(U"。！？；", prev) || prev == U'!' || prev == U'?' || prev == U';';
@@ -507,7 +459,7 @@ U32 normalize_structural_punctuation(const U32 & text) {
                     out += work.substr(i + 1, end - i - 1);
                     out += U'。';
                     i = end + 1;
-                    while (i < work.size() && is_space(work[i])) ++i;
+                    while (i < work.size() && is_extended_whitespace(work[i])) ++i;
                     continue;
                 }
             }
@@ -515,7 +467,7 @@ U32 normalize_structural_punctuation(const U32 & text) {
                 const auto end = work.find(U'》', i + 1);
                 if (end != U32::npos) {
                     size_t after = end + 1;
-                    while (after < work.size() && is_space(work[after])) ++after;
+                    while (after < work.size() && is_extended_whitespace(work[after])) ++after;
                     const bool standalone = after >= work.size()
                         || contains(U"。！？；，", work[after]) || work[after] == U'!'
                         || work[after] == U'?' || work[after] == U';' || work[after] == U','
@@ -553,10 +505,10 @@ U32 normalize_structural_punctuation(const U32 & text) {
             }
         }
         if (len > 0) {
-            while (!arrows.empty() && is_space(arrows.back())) arrows.pop_back();
+            while (!arrows.empty() && is_extended_whitespace(arrows.back())) arrows.pop_back();
             arrows += U'，';
             i += len;
-            while (i < work.size() && is_space(work[i])) ++i;
+            while (i < work.size() && is_extended_whitespace(work[i])) ++i;
             continue;
         }
         arrows.push_back(work[i]);
@@ -573,10 +525,10 @@ U32 normalize_structural_punctuation(const U32 & text) {
                 ++j;
             }
             if (j - i >= 2) {
-                while (!dashed.empty() && is_space(dashed.back())) dashed.pop_back();
+                while (!dashed.empty() && is_extended_whitespace(dashed.back())) dashed.pop_back();
                 dashed += U'。';
                 i = j;
-                while (i < arrows.size() && is_space(arrows[i])) ++i;
+                while (i < arrows.size() && is_extended_whitespace(arrows[i])) ++i;
                 continue;
             }
         }
@@ -630,7 +582,7 @@ U32 normalize_repeated_punctuation(const U32 & text) {
 }  // namespace
 
 std::string normalize_moss_tts_text(const std::string & text) {
-    U32 work = base_cleanup(to_codepoints(text));
+    U32 work = base_cleanup(engine::text::utf8_to_utf32(text));
     work = normalize_markdown_and_lines(work);
 
     std::vector<U32> spans;
@@ -643,11 +595,8 @@ std::string normalize_moss_tts_text(const std::string & text) {
 
     work = restore_spans(work, spans);
 
-    size_t a = 0;
-    size_t b = work.size();
-    while (a < b && (is_space(work[a]) || work[a] == U'\n')) ++a;
-    while (b > a && (is_space(work[b - 1]) || work[b - 1] == U'\n')) --b;
-    return to_utf8(work.substr(a, b - a));
+    namespace prep = engine::text::normalization;
+    return prep::prepare_text(engine::text::utf32_to_utf8(work), {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
 }
 
 }  // namespace engine::models::moss_tts_v15
