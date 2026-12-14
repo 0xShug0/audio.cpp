@@ -177,6 +177,14 @@ try:
     info['per_chunk_max_tokens'] = 150
     report['checks']['long_form_chunking'] = info
 
+    # A positive request budget larger than the maximum context is capped after prefill.
+    oversized = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': {
+        'text': 'Hello.', 'max_tokens': 262145, 'seed': 123}})
+    info, _ = wav_info(base64.b64decode(oversized['audio']))
+    frames = oversized['custom_schema_output']['data']['frames']
+    assert 0 < frames < 262145, 'Speech exceeded the available context.'
+    report['checks']['oversized_frame_budget'] = dict(info, frames=frames)
+
     malformed_history = (arguments.output_directory / 'malformed-history.json').resolve()
     malformed_history.write_text('[', encoding='utf-8')
     malformed_artifact = {'id': 'drama3_take', 'kind': 'acoustic_tokens',
@@ -187,7 +195,6 @@ try:
         {'text': '<|speaker:16|> Hello.', 'max_tokens': 50},
         {'text': '<|im_start|> Hello.', 'max_tokens': 50},
         {'text': 'Hello.', 'max_tokens': 0},
-        {'text': 'Hello.', 'max_tokens': 262145},
         {'text': 'Hello.', 'voice_ref': str(reference_path), 'max_tokens': 50},
         {'text': 'Hello.', 'max_tokens': 50,
          'options': {'references': json.dumps([{'text': 'Hello.', 'vq_codes': [[0]] * 9}])}},
