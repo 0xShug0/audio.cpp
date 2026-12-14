@@ -1,5 +1,6 @@
 #include "engine/models/qwen3_forced_aligner/nagisa_segmenter.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -14,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstdlib>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -79,28 +79,11 @@ struct NagisaSegmenter::Impl {
         // Nagisa: rstrip, NFKC, Turkish capital I replacement, then ASCII-space
         // to ideographic-space replacement. Preserve normalized case in words;
         // only the feature lookup uses lowercase characters.
-        std::vector<int32_t> original;
-        for (size_t offset = 0; offset < text.size();) {
-            int32_t cp = 0;
-            const auto n = utf8proc_iterate(reinterpret_cast<const uint8_t *>(text.data() + offset), text.size() - offset, &cp);
-            if (n <= 0) throw std::runtime_error("Nagisa input contains invalid UTF-8");
-            original.push_back(cp);
-            offset += static_cast<size_t>(n);
-        }
-        while (!original.empty()) {
-            const auto c = original.back();
-            if (!text::is_extended_whitespace(c)) break;
-            original.pop_back();
-        }
-        std::string stripped;
+        namespace prep = engine::text::normalization;
+        static const prep::PreparationOptions rstrip{prep::UnicodeForm::Preserve, prep::Whitespace::TrimEnd};
+        const auto stripped = prep::prepare_text(text, rstrip);
+        const auto normalized_text = prep::normalize_unicode(stripped, prep::UnicodeForm::NFKC);
         uint8_t encoded[4];
-        for (auto cp : original) {
-            const auto n = utf8proc_encode_char(cp, encoded);
-            stripped.append(reinterpret_cast<char *>(encoded), n);
-        }
-        std::unique_ptr<uint8_t, decltype(&std::free)> normalized(utf8proc_NFKC(reinterpret_cast<const uint8_t *>(stripped.c_str())), &std::free);
-        if (!normalized) throw std::runtime_error("Nagisa NFKC normalization failed");
-        const std::string normalized_text(reinterpret_cast<char *>(normalized.get()));
         std::vector<std::string> surface, lower;
         std::vector<int64_t> types;
         for (size_t offset = 0; offset < normalized_text.size();) {

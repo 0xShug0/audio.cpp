@@ -2,10 +2,9 @@
 
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
+#include "engine/framework/text/unicode_normalization.h"
 
-#include <utf8proc.h>
-
-#include <cstdlib>
+#include <cstddef>
 #include <limits>
 #include <memory>
 #include <regex>
@@ -47,21 +46,16 @@ std::string OmniVoiceTextTokenizer::normalize_nfc(std::string_view text) {
     if (text.empty()) {
         return {};
     }
-    if (text.size() > static_cast<size_t>(std::numeric_limits<utf8proc_ssize_t>::max())) {
+    if (text.size() > static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max())) {
         throw runtime::InvalidRequestError("OmniVoice text is too large to normalize");
     }
     // tokenizer.json declares an NFC normalizer; apply it like Hugging Face tokenizers does.
-    utf8proc_uint8_t * output = nullptr;
-    const auto size = utf8proc_map(
-        reinterpret_cast<const utf8proc_uint8_t *>(text.data()),
-        static_cast<utf8proc_ssize_t>(text.size()), &output,
-        static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPOSE));
-    const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> normalized(output, &std::free);
-    if (size < 0) {
-        throw runtime::InvalidRequestError(
-            "OmniVoice text normalization: " + std::string(utf8proc_errmsg(size)));
+    namespace tn = engine::text::normalization;
+    try {
+        return tn::normalize_unicode(text, tn::UnicodeForm::NFC);
+    } catch (const std::invalid_argument & error) {
+        throw runtime::InvalidRequestError(std::string("OmniVoice ") + error.what());
     }
-    return std::string(reinterpret_cast<const char *>(normalized.get()), static_cast<size_t>(size));
 }
 
 std::vector<int32_t> OmniVoiceTextTokenizer::encode(const std::string & text) const {

@@ -18,6 +18,7 @@ public:
         std::vector<std::pair<int64_t, int64_t>> offsets;   // [start, end) in code points; [0, 0] for [CLS] and [SEP]
     };
     Encoded encode(const std::string & text) const;
+    Encoded encode_normalized(const std::u32string & text) const;
 
 private:
     std::vector<std::string> bpe(const std::string & word) const;
