@@ -721,6 +721,9 @@ add_engine_test(t5_encoder_runtime_test tests/unittests/test_t5_encoder_runtime.
 # torch_random
 add_engine_test(torch_random_test tests/unittests/test_torch_random.cpp)
 
+# torch_cpu_random
+add_engine_test(torch_cpu_random_test tests/unittests/test_torch_cpu_random.cpp)
+
 # tq2_1
 add_engine_test(tq2_1_test tests/unittests/test_tq2_1.cpp)
 target_include_directories(tq2_1_test PRIVATE external/ggml/src)

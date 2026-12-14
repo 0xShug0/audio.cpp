@@ -787,8 +787,14 @@ add_library(engine_core OBJECT
     src/framework/sampling/hf_sampler.cpp
     src/framework/sampling/noise.cpp
     src/framework/sampling/torch_random.cpp
+    src/framework/sampling/torch_cpu_random.cpp
 )
 audiocpp_configure_runtime_object(engine_core)
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # Keep multiply-add rounding identical to torch's CPU normal kernel.
+    set_source_files_properties(src/framework/sampling/torch_cpu_random.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 
 # These two small built-in model paths are kept outside the selectable composite list for now.
 add_library(engine_model_silero_vad OBJECT

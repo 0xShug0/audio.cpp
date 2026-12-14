@@ -98,6 +98,17 @@ normalizer, another pre-tokenizer, `lstrip`/`rstrip`/`single_word`/`normalized`
 added tokens)
 are rejected at construction, not approximated.
 
+### Torch CPU normal noise
+
+[generate_torch_cpu_randn](../../include/engine/framework/sampling/torch_cpu_random.h)
+reproduces `torch.randn` on a seeded CPU generator in float32 bit for bit, as
+x86-64 torch draws it with its AVX2 kernel (AVX2 and AVX-512 hosts). Use it when
+a reference draws initial noise on the CPU; [torch_random.h](../../include/engine/framework/sampling/torch_random.h)
+reproduces the CUDA generator, which gives different values for the same seed.
+Below 16 values torch takes a scalar path that this does not reproduce, so such
+counts are rejected. Its source is built without floating-point contraction on
+GCC and Clang; keep it that way.
+
 ### Cache slots and runtime caches
 
 [CacheSlots](../../include/engine/framework/runtime/cache_slots.h) is a bounded,
@@ -202,3 +213,5 @@ independent algorithm reference, not a cache-hit versus cache-miss comparison.
 The [Unigram tokenizer tests](../../tests/unittests/test_hf_unigram_tokenizer.cpp)
 compare token ids with `tokenizers`, using synthetic `tokenizer.json` files from
 [their generator](../../tests/unittests/hf_unigram_tokenizer_reference.py).
+The [torch CPU noise tests](../../tests/unittests/test_torch_cpu_random.cpp) check
+values and checksums from [torch](../../tests/unittests/torch_cpu_randn_reference.py).
