@@ -38,6 +38,14 @@ int main() try {
   engine::test::require_eq(unicode.recommended_max_new_tokens, int64_t{384},
                            "UTF-8 minimum budget");
 
+  const auto mixed = estimate_text_generation_budget(
+      u8"\u3000你\u00a0한\u202fя\u2003é\t𠀀\n");
+  engine::test::require_eq(mixed.words, int64_t{5}, "Unicode separators");
+  engine::test::require_eq(mixed.non_whitespace_codepoints, int64_t{5},
+                           "supplementary character counts once");
+  engine::test::require_eq(mixed.recommended_max_new_tokens, int64_t{488},
+                           "multilingual word budget");
+
   std::cout << "outetts_generation_budget_test passed\n";
   return 0;
 } catch (const std::exception &error) {
