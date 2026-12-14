@@ -77,6 +77,7 @@ void ensure_pre_encode_graph(
     ggml_set_output(next->output.tensor);
     next->graph = ggml_new_graph_custom(next->ggml, kGraphNodes, false);
     ggml_build_forward_expand(next->graph, next->output.tensor);
+    debug::timing_log_context_reservation("nemotron_3_diar.pre_encode.graph", next->ggml);
     allocate_graph(execution, next->graph, next->allocator, next->plan);
     graph = std::move(next);
 }

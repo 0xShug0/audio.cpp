@@ -138,8 +138,8 @@ Use these with `--session-option nemotron_3_diar.<name>=<value>`.
 | `chunk_right_context` | integer >= 0 | checkpoint value | Future context for `custom`. |
 | `spkcache_update_period` | integer >= 1 | checkpoint value | FIFO-to-cache update period for `custom`. |
 | `pre_encode_block_frames` | integer >= 0 | `0` | Offline feature and pre-encode block size in 80 ms encoder frames. Bounds memory on long inputs; `0` processes the whole input at once. |
-| `graph_arena_mb` | integer >= 1 | `1024` | GGML graph metadata arena size. |
-| `weight_context_mb` | integer >= 1 | `1024` | GGML weight metadata arena size. |
+| `graph_arena_mb` | integer >= 1 | `64` | GGML graph metadata arena size. |
+| `weight_context_mb` | integer >= 1 | `8` | GGML weight metadata arena size. |
 | `weight_type` | storage type | `native` | Runtime weight storage type. |
 | `attention` | `auto`, `flash`, `eager` | `auto` | Encoder attention lowering. `auto` uses flash attention on GPUs that support it and eager attention on others, such as Volta and Turing. |
 
