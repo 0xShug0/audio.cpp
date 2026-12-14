@@ -21,6 +21,7 @@ struct Case {
 // on the same inputs.
 const std::vector<Case> & reference_cases() {
     static const std::vector<Case> cases = {
+        {"Hello\n \t \nWorld", "hello. world.", "ignore whitespace-only lines"},
         // Punctuation canonicalization (regression cases).
         {"Hello world.", "hello world.", "plain sentence"},
         {"Hello world .", "hello world.", "space before period"},

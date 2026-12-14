@@ -30,120 +30,13 @@ bool is_letter_or_digit(uint32_t value) {
     return value >= 0x00C0 && value <= 0x024F && value != 0x00D7 && value != 0x00F7;
 }
 
-// str.upper() of a lowercase modern (monotonic) Greek letter, or an empty sequence when it has none.
-// ΐ and ΰ have no precomposed capital: Python spells them as three code points.
-std::u32string greek_uppercase(uint32_t value) {
-    if (value == 0x0390) {
-        return {0x0399, 0x0308, 0x0301};
-    }
-    if (value == 0x03B0) {
-        return {0x03A5, 0x0308, 0x0301};
-    }
-    if (value == 0x03C2) {
-        return std::u32string(1, static_cast<char32_t>(0x03A3));
-    }
-    if ((value >= 0x03B1 && value <= 0x03C1) || (value >= 0x03C3 && value <= 0x03CB)) {
-        return std::u32string(1, static_cast<char32_t>(value - 0x20));
-    }
-    if (value == 0x03AC) {
-        return std::u32string(1, static_cast<char32_t>(0x0386));
-    }
-    if (value >= 0x03AD && value <= 0x03AF) {
-        return std::u32string(1, static_cast<char32_t>(value - 0x25));
-    }
-    if (value == 0x03CC) {
-        return std::u32string(1, static_cast<char32_t>(0x038C));
-    }
-    if (value == 0x03CD || value == 0x03CE) {
-        return std::u32string(1, static_cast<char32_t>(value - 0x3F));
-    }
-    return {};
-}
-
-// The reference's replace_characters step (pocket_tts prepare_text_prompt):
-//     text = " ".join(text.translate(str.maketrans(replace_characters)).split())
-//     text = re.sub(r"([.!?…])\s*[,;:]", r"\1", text)
-// Each character is replaced once, in a single pass. Deleted quotes leave '"Hi?", she said' as
-// 'Hi?, she said', which reads as a sentence end followed by a stray comma; the second step keeps
-// only the sentence mark.
-std::u32string translate_replace_characters(
-    const std::u32string & text,
-    const std::vector<std::pair<std::string, std::string>> & replace_characters) {
-    std::vector<std::pair<std::u32string, std::u32string>> replacements;
-    replacements.reserve(replace_characters.size());
-    for (const auto & entry : replace_characters) {
-        replacements.emplace_back(text::utf8_to_utf32(entry.first), text::utf8_to_utf32(entry.second));
-    }
-    std::u32string translated;
-    translated.reserve(text.size());
-    for (const auto character : text) {
-        const auto replacement = std::find_if(replacements.begin(), replacements.end(), [&](const auto & entry) {
-            return entry.first.size() == 1 && entry.first.front() == character;
-        });
-        if (replacement == replacements.end()) translated.push_back(character);
-        else translated += replacement->second;
-    }
-    size_t written = 0;
-    bool pending_space = false;
-    for (const auto character : translated) {
-        if (text::is_extended_whitespace(character)) {
-            pending_space = written != 0;
-        } else {
-            if (pending_space) translated[written++] = U' ';
-            translated[written++] = character;
-            pending_space = false;
-        }
-    }
-    translated.resize(written);
-    written = 0;
-    for (size_t pos = 0; pos < translated.size();) {
-        const auto mark = translated[pos++];
-        translated[written++] = mark;
-        if (mark == U'.' || mark == U'!' || mark == U'?' || mark == U'…') {
-            size_t next = pos;
-            while (next < translated.size() && translated[next] == U' ') ++next;
-            if (next < translated.size() &&
-                (translated[next] == U',' || translated[next] == U';' || translated[next] == U':')) {
-                pos = next + 1;
-            }
-        }
-    }
-    translated.resize(written);
-    return translated;
-}
-
-}  // namespace
-
-std::string prepare_prompt_text(
+std::u32string prepare_unpadded_prompt(
     const PocketTTSModelConfig & config,
-    std::string text,
+    const std::string & text,
     PromptPunctuation punctuation) {
-    auto prepared = text::utf8_to_utf32(io::trim_ascii_whitespace(text));
-    if (!config.replace_characters.empty()) {
-        prepared = translate_replace_characters(prepared, config.replace_characters);
-    }
-    if (prepared.empty()) {
-        throw std::runtime_error("PocketTTS text prompt cannot be empty");
-    }
-    size_t written = 0;
-    for (auto character : prepared) {
-        if (character == U'\n' || character == U'\r') character = U' ';
-        if (character == U' ' && written > 0 && prepared[written - 1] == U' ') continue;
-        prepared[written++] = config.remove_semicolons && character == U';' ? U',' : character;
-    }
-    prepared.resize(written);
+    auto prepared = prompt_text::prepare_prompt(text, config.replace_characters, config.remove_semicolons);
     if (config.capitalize_first_letter) {
-        size_t start = 0;
-        while (punctuation == PromptPunctuation::PocketTTS && start + 1 < prepared.size() &&
-               (prepared[start] == U'"' || prepared[start] == U'\'' || prepared[start] == U'“' ||
-                prepared[start] == U'‘' || prepared[start] == U'(' || prepared[start] == U'[' || prepared[start] == U'«')) {
-            ++start;
-        }
-        if (const auto upper = prompt_text::latin_uppercase(prepared[start]); upper != 0) {
-            prepared[start] = upper;
-        } else if (const auto greek = greek_uppercase(prepared[start]); !greek.empty()) {
-            prepared.replace(start, 1, greek);
-        }
+        prompt_text::capitalize(prepared, punctuation == PromptPunctuation::PocketTTS);
     }
     if (config.append_terminal_punctuation) {
         if (punctuation == PromptPunctuation::PocketTTS) {
@@ -152,28 +45,18 @@ std::string prepare_prompt_text(
             prepared.push_back(U'.');
         }
     }
-    text = text::utf32_to_utf8(prepared);
-    if (config.pad_with_spaces_for_short_inputs) {
-        int words = 0;
-        bool in_word = false;
-        for (const char ch : text) {
-            if (std::isspace(static_cast<unsigned char>(ch))) {
-                if (in_word) {
-                    ++words;
-                    in_word = false;
-                }
-            } else {
-                in_word = true;
-            }
-        }
-        if (in_word) {
-            ++words;
-        }
-        if (words < 5) {
-            text = "        " + text;
-        }
-    }
-    return text;
+    return prepared;
+}
+
+}  // namespace
+
+std::string prepare_prompt_text(
+    const PocketTTSModelConfig & config,
+    const std::string & text,
+    PromptPunctuation punctuation,
+    bool * short_prompt) {
+    const auto prepared = prepare_unpadded_prompt(config, text, punctuation);
+    return prompt_text::finish_prompt(prepared, config.pad_with_spaces_for_short_inputs, short_prompt);
 }
 
 namespace {
@@ -400,7 +283,7 @@ TextConditioningResult TextConditioner::prepare(
     const std::string & text) const {
     TextConditioningResult result;
     const double prepare_ms = engine::debug::measure_ms([&]() {
-        result.prepared_text = prepare_prompt_text(manifest.model_config, text, prompt_punctuation(manifest));
+        result.prepared_text = prepare_prompt_text(manifest.model_config, text, prompt_punctuation(manifest), &result.short_prompt);
         if (manifest.tokenizer_pieces.empty()) {
             throw std::runtime_error("PocketTTS tokenizer pieces are not loaded");
         }
@@ -416,7 +299,8 @@ std::string TextConditioner::apply_replace_characters(
     const models::pocket_tts::PocketTTSAssets & manifest,
     const std::string & text) const {
     const auto & replace_characters = manifest.model_config.replace_characters;
-    return replace_characters.empty() ? text : text::utf32_to_utf8(translate_replace_characters(text::utf8_to_utf32(text), replace_characters));
+    if (replace_characters.empty()) return text;
+    return text::utf32_to_utf8(prompt_text::prepare_prompt(text, replace_characters, false));
 }
 
 std::vector<std::string> TextConditioner::split_into_sentence_chunks(
@@ -430,10 +314,8 @@ std::vector<std::string> TextConditioner::split_into_sentence_chunks(
         throw std::runtime_error("PocketTTS max_tokens must be positive");
     }
     const auto & pieces = manifest.tokenizer_pieces;
-    // Same normalization as the prompt the model will see, then stripped: the reference drops
-    // the short-input padding here and adds it back chunk by chunk in prepare().
-    const std::string prepared =
-        io::trim_ascii_whitespace(prepare_prompt_text(manifest.model_config, text, prompt_punctuation(manifest)));
+    const auto prepared = text::utf32_to_utf8(prepare_unpadded_prompt(
+        manifest.model_config, text, prompt_punctuation(manifest)));
     // PocketTTS follows the reference chunker. Gradium Phonon keeps the older rules: only a
     // period between two digits stays inside a sentence.
     const bool pocket_tts = prompt_punctuation(manifest) == PromptPunctuation::PocketTTS;

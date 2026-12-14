@@ -1,59 +1,34 @@
 #include "engine/community_models/glm_tts/prompt.h"
 
-#include <cctype>
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
+
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 namespace engine::models::glm_tts {
 namespace {
 
-bool ends_with_sentence_punctuation(const std::string & text) {
-    if (text.empty()) return false;
-    const unsigned char last =
-        static_cast<unsigned char>(text.back());
-    if (last == '.' || last == '?' || last == '!' ||
-        last == ';' || last == ':') {
-        return true;
-    }
-    static constexpr const char * kUtf8Punctuation[] = {
-        "\xE3\x80\x82",  // 。
-        "\xEF\xBC\x9F",  // ？
-        "\xEF\xBC\x81",  // ！
-        "\xEF\xBC\x9B",  // ；
-        "\xEF\xBC\x9A",  // ：
+std::string normalize_text(std::string_view input) {
+    namespace prep = engine::text::normalization;
+    auto out = prep::prepare_text(input, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse,
+                                          prep::LetterCase::Lower});
+    // GLM preserves questions and ends other prompts with a language-specific full stop.
+    const auto ends_with = [&](std::string_view mark) {
+        return out.size() >= mark.size() && out.compare(out.size() - mark.size(), mark.size(), mark) == 0;
     };
-    for (const char * punctuation : kUtf8Punctuation) {
-        const size_t length = std::char_traits<char>::length(punctuation);
-        if (text.size() >= length &&
-            text.compare(text.size() - length, length, punctuation) == 0) {
-            return true;
+    if (out.empty() || ends_with("?") || ends_with("？")) return out;
+    static const text::CodepointMatchOptions han{{{0x4e00, 0x9fff}}};
+    for (;;) {
+        const auto size = out.size();
+        out.erase(out.find_last_not_of(" .?!;:,") + 1);
+        for (std::string_view mark : {"。", "？", "！", "；", "：", "、", "，"}) {
+            if (ends_with(mark)) out.resize(out.size() - mark.size());
         }
+        if (out.size() == size) break;
     }
-    return false;
-}
-
-std::string normalize_text(std::string text) {
-    std::string out;
-    out.reserve(text.size() + 1);
-    bool pending_space = false;
-    for (unsigned char value : text) {
-        if (std::isspace(value)) {
-            pending_space = !out.empty();
-            continue;
-        }
-        if (pending_space) {
-            out.push_back(' ');
-            pending_space = false;
-        }
-        out.push_back(
-            value < 128
-                ? static_cast<char>(std::tolower(value))
-                : static_cast<char>(value));
-    }
-    while (!out.empty() && out.back() == ' ') out.pop_back();
-    if (!out.empty() && !ends_with_sentence_punctuation(out)) {
-        out.push_back('.');
-    }
+    out += text::process_codepoints(out, han) ? "。" : ".";
     return out;
 }
 

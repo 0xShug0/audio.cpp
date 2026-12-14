@@ -1,17 +1,17 @@
 #include "engine/community_models/outetts/tokenizer.h"
-#include "engine/framework/io/text.h"
-
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
 
 #include <algorithm>
-#include <cctype>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
 namespace engine::models::outetts {
 namespace {
+namespace prep = engine::text::normalization;
+const prep::PreparationOptions kTrim{prep::UnicodeForm::Preserve, prep::Whitespace::Trim};
 
 int32_t require_id(const engine::tokenizers::LlamaBpeTokenizer &tokenizer,
                    const std::string &token) {
@@ -22,54 +22,76 @@ int32_t require_id(const engine::tokenizers::LlamaBpeTokenizer &tokenizer,
   return *id;
 }
 
-bool is_punctuation(char value) {
-  return value == ',' || value == '.' || value == '?' || value == '!' ||
-         value == ':' || value == ';';
-}
-
 std::string normalize_text(const std::string &input) {
-  std::string text;
-  text.reserve(input.size());
-  bool pending_space = false;
-  for (const unsigned char value : input) {
-    if (value < 0x20 || value == 0x7f || value == '"')
+  using namespace std::literals;
+  // OuteTTS removes controls (including tabs and newlines) before collapsing
+  // spaces.
+  static const std::vector<text::CodepointRange> controls{
+      {0, 0x1f},        {0x7f, 0x9f},     {0xad, 0xad},
+      {0x200b, 0x200d}, {0x2028, 0x2029}, {0xfeff, 0xfeff}};
+  auto chars =
+      text::filter_codepoints(input, controls, text::CodepointFilter::Exclude);
+  for (auto &cp : chars) {
+    if (cp < 0x80 && cp != '`')
       continue;
-    if (std::isspace(value)) {
-      pending_space = !text.empty();
-      continue;
-    }
-    const char character = static_cast<char>(value);
-    if (is_punctuation(character)) {
-      while (!text.empty() && text.back() == ' ')
-        text.pop_back();
-      if ((character == '?' || character == '!') && !text.empty() &&
-          text.back() == character) {
-        pending_space = true;
-        continue;
-      }
-      if (character == '.' && text.size() >= 3 &&
-          text[text.size() - 1] == '.' && text[text.size() - 2] == '.' &&
-          text[text.size() - 3] == '.') {
-        pending_space = true;
-        continue;
-      }
-      text.push_back(character);
-      pending_space = true;
-      continue;
-    }
-    if (pending_space && !text.empty())
-      text.push_back(' ');
-    text.push_back(character);
-    pending_space = false;
+    if (U"“”„‟«»"sv.find(cp) != std::u32string_view::npos)
+      cp = '"';
+    else if (U"‘’‛‹›`"sv.find(cp) != std::u32string_view::npos)
+      cp = '\'';
+    else if (U"–—―−‐"sv.find(cp) != std::u32string_view::npos)
+      cp = '-';
   }
-  while (!text.empty() && text.back() == ' ')
-    text.pop_back();
-  return text;
+  const auto prepared =
+      prep::prepare_text(text::utf32_to_utf8(chars), {prep::UnicodeForm::NFKC});
+  std::string out;
+  out.reserve(prepared.size());
+  bool pending_space = false;
+  for (size_t i = 0; i < prepared.size(); ++i) {
+    const char c = prepared[i];
+    if (c == '"')
+      continue;
+    if (c == ' ') {
+      pending_space = true;
+    } else if (c == '\'' && pending_space && !out.empty() &&
+               text::is_ascii_alnum(static_cast<unsigned char>(out.back()))) {
+      out += c;
+      pending_space = false;
+      if (i + 1 < prepared.size() && prepared[i + 1] == ' ')
+        ++i;
+    } else if (std::string_view(",.?!:;").find(c) != std::string_view::npos) {
+      if (c == '.' && i + 1 < prepared.size() && prepared[i + 1] == '.') {
+        out += "...";
+        while (i + 1 < prepared.size() && prepared[i + 1] == '.')
+          ++i;
+      } else if ((c != '?' && c != '!') || out.empty() || out.back() != c) {
+        out += c;
+      }
+      pending_space = true;
+    } else {
+      if (pending_space && !out.empty())
+        out += ' ';
+      if (c != '-' || i == 0 || prepared[i - 1] != '-')
+        out += c;
+      pending_space = false;
+    }
+  }
+  return out;
 }
 
 std::string speaker_separator(const std::string &text) {
   if (text.empty())
     return {};
+  const auto chars = text::utf8_to_utf32(text);
+  if (std::any_of(chars.begin(), chars.end(), [](char32_t cp) {
+        return text::is_cjk_unified_ideograph(cp) ||
+               (cp >= 0x3040 && cp <= 0x30ff);
+      })) {
+    const auto last = chars.back();
+    return std::u32string_view(U"。？！?!").find(last) ==
+                   std::u32string_view::npos
+               ? "。"
+               : "";
+  }
   const char last = text.back();
   return last == '.' || last == '?' || last == '!' ? " " : ". ";
 }
@@ -79,9 +101,9 @@ std::string profile_codes(const OuteTTSVoiceProfile &profile,
   std::ostringstream out;
   for (size_t word_index = 0; word_index < profile.words.size(); ++word_index) {
     const auto &word = profile.words[word_index];
-    std::string word_text = io::trim_ascii_whitespace(word.text);
+    std::string word_text = prep::prepare_text(word.text, kTrim);
     if (word_index + 1 == profile.words.size())
-      word_text += io::trim_ascii_whitespace(separator);
+      word_text += prep::prepare_text(separator, kTrim);
     out << "<|word_start|>" << word_text << "<|features|><|t_" << std::fixed
         << std::setprecision(2) << word.duration << "|>"
         << "<|energy_" << word.features.energy << "|>"
@@ -106,23 +128,15 @@ std::string profile_codes(const OuteTTSVoiceProfile &profile,
 OuteTTSTextGenerationBudget
 estimate_text_generation_budget(std::string_view text) {
   OuteTTSTextGenerationBudget out;
-  size_t position = 0;
-  while (position < text.size()) {
-    while (position < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[position])) != 0) {
-      ++position;
+  bool in_word = false;
+  for (const auto cp : engine::text::utf8_to_utf32(text)) {
+    if (engine::text::is_extended_whitespace(cp)) {
+      in_word = false;
+    } else {
+      if (!in_word) ++out.words;
+      ++out.non_whitespace_codepoints;
+      in_word = true;
     }
-    if (position >= text.size())
-      break;
-    const size_t begin = position;
-    while (position < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[position])) == 0) {
-      ++position;
-    }
-    ++out.words;
-    out.non_whitespace_codepoints += static_cast<int64_t>(
-        engine::text::utf8_codepoint_count(text.substr(begin, position - begin),
-                                           "OuteTTS text"));
   }
   const int64_t by_words = out.words * 72;
   const int64_t by_characters = out.non_whitespace_codepoints * 12;
@@ -169,10 +183,10 @@ OuteTTSTokenizer::OuteTTSTokenizer(
 
 std::vector<int32_t>
 OuteTTSTokenizer::build_prompt(const std::string &text) const {
-  if (text.empty()) {
+  const std::string prompt_text = normalize_text(text);
+  if (prompt_text.empty()) {
     throw std::runtime_error("OuteTTS requires non-empty text");
   }
-  const std::string prompt_text = normalize_text(text);
   const std::string prompt = "<|im_start|>\n<|text_start|>" + prompt_text +
                              "<|text_end|>\n<|audio_start|>\n";
   return impl_->tokenizer.encode(prompt, true);
@@ -182,7 +196,7 @@ std::vector<int32_t>
 OuteTTSTokenizer::build_clone_prompt(const std::string &text,
                                      const OuteTTSVoiceProfile &profile) const {
   const std::string prompt_text = normalize_text(text);
-  const std::string reference_text = io::trim_ascii_whitespace(profile.text);
+  const std::string reference_text = prep::prepare_text(profile.text, kTrim);
   if (prompt_text.empty() || reference_text.empty() || profile.words.empty()) {
     throw std::runtime_error("OuteTTS voice cloning requires text, "
                              "reference_text, and reference codec frames");

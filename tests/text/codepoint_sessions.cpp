@@ -147,8 +147,13 @@ int main(int argc, char ** argv) {
         chain_config.replace_characters = {{"x", "é"}, {"é", "e"}};
         engine::test::require(pocket::prepare_prompt_text(chain_config, "x", pocket::PromptPunctuation::PocketTTS) == "É.",
             "PocketTTS translates each original character only once");
-        engine::test::require(small::prepare_pocket_tts_small_text("x", false, false, chain_config.replace_characters) == "E.",
-            "PocketTTS Small retains ordered replacement semantics");
+        engine::test::require(small::prepare_pocket_tts_small_text("x", false, false, chain_config.replace_characters) == "É.",
+            "PocketTTS Small translates each original character only once");
+        const std::vector<std::pair<std::string, std::string>> english_small{
+            {"–", ","}, {"—", ","}, {"’", "'"}, {"‘", "'"}};
+        engine::test::require(small::prepare_pocket_tts_small_text(
+            "“it’s ready” — go!", false, false, english_small) == "“It's ready” , go!",
+            "Small capitalizes past opening quotes and applies its own English dash mappings");
         for (const auto & invalid : {std::string("x\x80"), std::string("\xC0\xAF"),
                  std::string("\xED\xA0\x80"), std::string("\xF4\x90\x80\x80")}) {
             for (bool use_small : {false, true}) {

@@ -26,6 +26,7 @@ struct TextConditioningResult {
     std::string prepared_text;
     std::vector<int32_t> tokens;
     std::vector<float> text_embeddings;
+    bool short_prompt = false;
 };
 
 class TextConditioner {

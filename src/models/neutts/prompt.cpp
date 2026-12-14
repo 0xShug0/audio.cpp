@@ -1,5 +1,5 @@
 #include "engine/models/neutts/prompt.h"
-#include "engine/framework/text/text_normalization.h"
+#include "engine/framework/text/preparation.h"
 
 #include "engine/framework/tokenizers/llama_bpe.h"
 
@@ -73,12 +73,9 @@ struct NeuTTSPromptBuilder::Impl {
 };
 
 std::string normalize_neutts_text(std::string text) {
-    text = text::replace_all(std::move(text), u8"‘", "'");
-    text = text::replace_all(std::move(text), u8"’", "'");
-    text = text::replace_all(std::move(text), u8"“", "\"");
-    text = text::replace_all(std::move(text), u8"”", "\"");
-    text = text::replace_all(std::move(text), u8"　", " ");
-    return text;
+    namespace prep = engine::text::normalization;
+    return prep::prepare_text(text, {prep::UnicodeForm::NFKC, prep::Whitespace::Preserve,
+                                     prep::LetterCase::Preserve, prep::Quotes::Ascii});
 }
 
 NeuTTSPromptBuilder::NeuTTSPromptBuilder(std::shared_ptr<const NeuTTSAssets> assets)

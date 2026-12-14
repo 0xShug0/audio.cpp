@@ -87,6 +87,9 @@ SopranoTextTokenizer::SopranoTextTokenizer(const std::filesystem::path & path) {
 }
 std::vector<int32_t> SopranoTextTokenizer::encode_text(const std::string & raw) const {
     const std::string text = clean_soprano_text(raw);
+    if (text.empty()) {
+        throw std::invalid_argument("Soprano text is empty after normalization");
+    }
     std::vector<int32_t> tokens;
     const auto pieces = pre_tokenize(text);
     for (const auto & piece : pieces) {

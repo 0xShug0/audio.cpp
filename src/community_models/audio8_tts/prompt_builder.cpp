@@ -1,5 +1,8 @@
 #include "engine/community_models/audio8_tts/prompt_builder.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
+
+#include <utf8proc.h>
 
 #include <regex>
 #include <stdexcept>
@@ -17,69 +20,41 @@ struct CodeSpan {
     const Audio8TtsCodes * codes = nullptr;
 };
 
-// Character sets from Audio8_TTS/audio8_tts_data.py and arktts_runtime/prompt.py.
-const text::CodepointMatchOptions kCjk{{
-    {0x1100, 0x11FF}, {0x2E80, 0x2FDF}, {0x3000, 0x303F}, {0x3040, 0x30FF},
-    {0x3100, 0x31FF}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xA960, 0xA97F},
-    {0xAC00, 0xD7A3}, {0xD7B0, 0xD7FF}, {0xF900, 0xFAFF}, {0xFE30, 0xFE4F},
-    {0xFF01, 0xFF9F}, {0x20000, 0x2FA1F}}};
-const text::CodepointMatchOptions kLineBreaks{{
-    {0x0A, 0x0D}, {0x1C, 0x1E}, {0x85, 0x85}, {0x2028, 0x2029}}};
-const text::CodepointMatchOptions kSpaces{{
-    {0x09, 0x0D}, {0x1C, 0x1E}, {0x20, 0x20}, {0x85, 0x85}, {0xA0, 0xA0},
-    {0x1680, 0x1680}, {0x2000, 0x200A}, {0x2028, 0x2029}, {0x202F, 0x202F},
-    {0x205F, 0x205F}, {0x3000, 0x3000}}};
-// Whitespace is retained before considering the control set.
-const text::CodepointMatchOptions kControls{{
-    {0, 0x1F}, {0x7F, 0x9F}, {0x200B, 0x200F}, {0x202A, 0x202E},
-    {0x2060, 0x206F}, {0xFEFF, 0xFEFF}}};
-
-std::string normalize_whitespace(const std::string & text) {
-    const auto cps = text::split_codepoints(text);
-    std::vector<std::string> out;
-    out.reserve(cps.size());
-    size_t i = 0;
-    while (i < cps.size()) {
-        if (text::process_codepoints(cps[i], kSpaces)) {
-            size_t j = i;
-            bool has_line_break = false;
-            while (j < cps.size() && text::process_codepoints(cps[j], kSpaces)) {
-                if (text::process_codepoints(cps[j], kLineBreaks)) {
-                    has_line_break = true;
-                }
-                ++j;
-            }
-            const bool left_cjk = i > 0 && text::process_codepoints(cps[i - 1], kCjk);
-            const bool right_cjk = j < cps.size() && text::process_codepoints(cps[j], kCjk);
-            if (!(has_line_break && left_cjk && right_cjk)) {
-                out.emplace_back(" ");
-            }
-            i = j;
-        } else {
-            out.push_back(cps[i]);
-            ++i;
-        }
+// Audio8 joins soft wraps across these blocks, including kana and Hangul.
+bool is_cjk(char32_t cp) {
+    static constexpr text::CodepointRange ranges[] = {
+        {0x1100, 0x11FF}, {0x2E80, 0x2FDF}, {0x3000, 0x303F}, {0x3040, 0x30FF},
+        {0x3100, 0x31FF}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xA960, 0xA97F},
+        {0xAC00, 0xD7A3}, {0xD7B0, 0xD7FF}, {0xF900, 0xFAFF}, {0xFE30, 0xFE4F},
+        {0xFF01, 0xFF9F}, {0x20000, 0x2FA1F}};
+    for (const auto & range : ranges) {
+        if (cp >= range.first && cp <= range.last) return true;
     }
-    size_t start = 0;
-    while (start < out.size() && out[start] == " ") {
-        ++start;
-    }
-    size_t end = out.size();
-    while (end > start && out[end - 1] == " ") {
-        --end;
-    }
-    return text::slice_codepoints(out, start, end - start);
+    return false;
 }
 
 std::string clean_text(const std::string & value, const char * field_name = "text") {
-    std::string filtered;
-    filtered.reserve(value.size());
-    for (const auto & cp : text::split_codepoints(value)) {
-        if (text::process_codepoints(cp, kSpaces) || !text::process_codepoints(cp, kControls)) {
-            filtered += cp;
+    namespace prep = text::normalization;
+    auto chars = text::utf8_to_utf32(value);
+    size_t written = 0, content_end = 0;
+    bool line_break = false;
+    for (const auto cp : chars) {
+        if (text::is_extended_whitespace(cp)) {
+            line_break |= (cp >= 0x0A && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x1E) ||
+                          cp == 0x85 || cp == 0x2028 || cp == 0x2029;
+        } else {
+            // Upstream excludes Unicode category C except whitespace.
+            const auto category = utf8proc_category(cp);
+            if (category == UTF8PROC_CATEGORY_CN || category >= UTF8PROC_CATEGORY_CC) continue;
+            if (line_break && content_end && is_cjk(chars[content_end - 1]) && is_cjk(cp))
+                written = content_end;
+            content_end = written + 1;
+            line_break = false;
         }
+        chars[written++] = cp;
     }
-    std::string cleaned = normalize_whitespace(filtered);
+    chars.resize(written);
+    auto cleaned = prep::prepare_text(text::utf32_to_utf8(chars), {prep::UnicodeForm::Preserve});
     if (cleaned.empty()) {
         throw std::runtime_error(std::string(field_name) + " must not be empty");
     }

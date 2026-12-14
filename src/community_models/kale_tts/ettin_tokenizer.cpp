@@ -1,5 +1,6 @@
 #include "engine/community_models/kale_tts/ettin_tokenizer.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/unicode_normalization.h"
 
 #include "engine/framework/io/json.h"
 
@@ -7,22 +8,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 
 namespace engine::models::kale_tts {
 namespace {
-
-std::string nfc(const std::string & text) {
-    utf8proc_uint8_t * mapped = utf8proc_NFC(reinterpret_cast<const utf8proc_uint8_t *>(text.c_str()));
-    if (mapped == nullptr) {
-        throw std::runtime_error("kale-tts: the text is not valid UTF-8");
-    }
-    std::string out(reinterpret_cast<const char *>(mapped));
-    std::free(mapped);
-    return out;
-}
 
 bool is_letter(char32_t c) {
     const auto k = utf8proc_category(static_cast<utf8proc_int32_t>(c));
@@ -173,7 +163,11 @@ std::vector<std::string> EttinTokenizer::bpe(const std::string & word) const {
 }
 
 EttinTokenizer::Encoded EttinTokenizer::encode(const std::string & text) const {
-    const std::u32string t = engine::text::utf8_to_utf32(nfc(text));
+    namespace tn = engine::text::normalization;
+    return encode_normalized(engine::text::utf8_to_utf32(tn::normalize_unicode(text, tn::UnicodeForm::NFC)));
+}
+
+EttinTokenizer::Encoded EttinTokenizer::encode_normalized(const std::u32string & t) const {
     Encoded out;
     out.ids.push_back(cls_);
     out.offsets.emplace_back(0, 0);
@@ -255,14 +249,18 @@ std::u32string trim(const std::u32string & text) {
 }  // namespace
 
 EttinInputs ettin_inputs(const EttinTokenizer & tokenizer, const std::string & text, const std::string & previous) {
-    const auto words = split_words(engine::text::utf8_to_utf32(text));
-    const std::u32string before = trim(engine::text::utf8_to_utf32(previous));
+    // Compute word spans and BPE offsets in NFC, including the previous sentence.
+    // In "e\u0301 x", NFC combines the first two codepoints into é. Using the
+    // original offsets puts x one position too far right, leaving it with zero token weight.
+    namespace prep = engine::text::normalization;
+    const auto words = split_words(engine::text::utf8_to_utf32(prep::normalize_unicode(text, prep::UnicodeForm::NFC)));
+    const auto before = trim(engine::text::utf8_to_utf32(prep::normalize_unicode(previous, prep::UnicodeForm::NFC)));
     const std::u32string prefix = before.empty() ? U"" : before + U" ";
     std::u32string full = prefix;
     for (size_t w = 0; w < words.size(); ++w) {
         full += (w ? U" " : U"") + words[w];
     }
-    const auto encoded = tokenizer.encode(engine::text::utf32_to_utf8(full));
+    const auto encoded = tokenizer.encode_normalized(full);
     EttinInputs out;
     out.ids = encoded.ids;
     out.tokens = static_cast<int64_t>(encoded.ids.size());
