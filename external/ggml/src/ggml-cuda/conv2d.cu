@@ -252,7 +252,7 @@ static void conv2d_cudnn(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 }
 #endif
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
 // Adapted from ServeurpersoCom/ggml 9b044a1, ggml-cuda/conv2d.cu.
 // Copyright (c) 2023-2026 The ggml authors. MIT, see LICENSE.
 #include "mma.cuh"
@@ -522,7 +522,7 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const int64_t total  = B * OC * OH * OW;
     conv_params   params = { IW, IH, OW, OH, KW, KH, ST_X, ST_Y, PD_X, PD_Y, DL_X, DL_Y, IC, OC, B, total };
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
     if (p[9] == 1) {
         const auto & device = ggml_cuda_info().devices[ctx.device];
         const bool use_mma = turing_mma_available(device.cc);

@@ -9,6 +9,38 @@
 #include <vector>
 
 namespace {
+void check_opt_in() {
+    using namespace engine;
+    auto * ctx = ggml_init({4 * 1024 * 1024, nullptr, true});
+    for (auto backend : {core::BackendType::Metal, core::BackendType::Cpu,
+                         core::BackendType::Cuda, core::BackendType::Hip, core::BackendType::Vulkan}) {
+        for (auto type : {GGML_TYPE_F16, GGML_TYPE_F32}) for (int channels : {31, 32}) for (bool enabled : {false, true}) {
+            core::ModuleBuildContext build{ctx, nullptr, backend};
+            auto config = modules::Conv2dConfig{channels, 17, 3, 3, 1, 1, 1, 1, 1, 1, false};
+            config.implicit_gemm = enabled;
+            auto * x = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 9, 7, channels, 1);
+            auto * w = ggml_new_tensor_4d(ctx, type, 3, 3, channels, 17);
+            auto * output = modules::Conv2dModule(config).build(build,
+                core::wrap_tensor(x, core::TensorShape::from_dims({1, channels, 7, 9})),
+                {core::wrap_tensor(w, core::TensorShape::from_dims({17, channels, 3, 3}), type), std::nullopt}).tensor;
+            const bool metal = enabled && backend == core::BackendType::Metal && channels == 32;
+            const bool vulkan = enabled && backend == core::BackendType::Vulkan;
+#ifdef GGML_USE_MUSA
+            const bool cuda = false;
+#else
+            const bool cuda = enabled && type == GGML_TYPE_F16 &&
+                (backend == core::BackendType::Cuda || backend == core::BackendType::Hip);
+#endif
+            if (output->op != (metal || vulkan || cuda ? GGML_OP_CONV_2D : GGML_OP_CONT) ||
+                (output->op == GGML_OP_CONV_2D && (output->op_params[8] != metal || output->op_params[9] != cuda))) {
+                ggml_free(ctx);
+                throw std::runtime_error("unexpected implicit convolution dispatch");
+            }
+        }
+    }
+    ggml_free(ctx);
+}
+
 
 struct Shape {
     int batch, channels, outputs, height, width, kh, kw, sh, sw, ph, pw, dh, dw;
@@ -99,7 +131,7 @@ void check(const Shape & s, bool depthwise, bool bias_enabled,
                 test::require(std::isfinite(actual[oi]), "convolution produced non-finite output");
                 test::require_close(actual[oi], static_cast<float>(expected), 2e-5F,
                     std::string(depthwise ? "depthwise" : "conv2d") + (last ? " ChannelsLast" : " ChannelsFirst") +
-                    (implicit_gemm ? " CUDA implicit GEMM" : impl == modules::Conv2dImpl::Direct ? " Direct" :
+                    (implicit_gemm ? " implicit GEMM" : impl == modules::Conv2dImpl::Direct ? " Direct" :
                         impl == modules::Conv2dImpl::Default ? " Default" : " ChannelFast"));
             }
     }
@@ -108,6 +140,7 @@ void check(const Shape & s, bool depthwise, bool bias_enabled,
 }  // namespace
 
 int main() try {
+    check_opt_in();
     using namespace engine::modules;
     const Shape cases[] = {
         {1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1},
@@ -124,16 +157,17 @@ int main() try {
                 ++count;
             }
     for (const auto & device : engine::core::list_backend_devices()) {
-        if (device.backend != "CUDA") continue;
-        const Shape cuda_cases[] = {
+        if (device.backend != "CUDA" && device.backend != "ROCm") continue;
+        const auto backend = device.backend == "ROCm" ? engine::core::BackendType::Hip : engine::core::BackendType::Cuda;
+        const Shape gpu_cases[] = {
             {2, 16, 9, 8, 13, 1, 1, 1, 1, 0, 0, 1, 1},
             {2, 17, 67, 9, 11, 3, 3, 1, 1, 1, 1, 1, 1},
             {1, 8, 2, 13, 17, 7, 7, 1, 1, 3, 3, 1, 1},
             {1, 11, 7, 12, 9, 2, 3, 1, 2, 0, 2, 2, 2},
         };
-        for (const auto & shape : cuda_cases) {
-            check(shape, false, true, Conv2dLayout::ChannelsFirst, Conv2dImpl::Direct, engine::core::BackendType::Cuda);
-            check(shape, false, true, Conv2dLayout::ChannelsFirst, Conv2dImpl::Default, engine::core::BackendType::Cuda, true);
+        for (const auto & shape : gpu_cases) {
+            check(shape, false, true, Conv2dLayout::ChannelsFirst, Conv2dImpl::Direct, backend);
+            check(shape, false, true, Conv2dLayout::ChannelsFirst, Conv2dImpl::Default, backend, true);
             count += 2;
         }
         break;

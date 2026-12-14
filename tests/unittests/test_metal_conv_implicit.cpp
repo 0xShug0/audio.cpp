@@ -13,34 +13,6 @@
 namespace {
 struct Shape { int width, height, channels, outputs, kw, kh, sw, sh, pw, ph, dw, dh, batch; };
 
-void check_opt_in() {
-    using namespace engine;
-    auto * ctx = ggml_init({4*1024*1024, nullptr, true});
-    for (auto backend : {core::BackendType::Metal, core::BackendType::Cpu,
-                         core::BackendType::Cuda, core::BackendType::Vulkan}) {
-        for (int channels : {31, 32}) for (bool enabled : {false, true}) {
-            core::ModuleBuildContext build{ctx, nullptr, backend};
-            auto config = modules::Conv2dConfig{channels, 17, 3, 3, 1, 1, 1, 1, 1, 1, false};
-            config.implicit_gemm = enabled;
-            auto * x = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 9, 7, channels, 1);
-            auto * w = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 3, 3, channels, 17);
-            auto * output = modules::Conv2dModule(config).build(build,
-                core::wrap_tensor(x, core::TensorShape::from_dims({1, channels, 7, 9})),
-                {core::wrap_tensor(w, core::TensorShape::from_dims({17, channels, 3, 3})), std::nullopt}).tensor;
-            const bool selected = output->op == GGML_OP_CONV_2D && output->op_params[8] == 1;
-            if (selected != (enabled && backend == core::BackendType::Metal && channels == 32)) {
-                ggml_free(ctx);
-                throw std::runtime_error("implicit convolution escaped its opt-in/backend/shape gate");
-            }
-            if (!selected && output->op != GGML_OP_CONT) {
-                ggml_free(ctx);
-                throw std::runtime_error("ordinary convolution graph changed");
-            }
-        }
-    }
-    ggml_free(ctx);
-}
-
 void check(ggml_backend_t backend, const Shape & shape) {
     auto * ctx = ggml_init({4*1024*1024, nullptr, true});
     ggml_backend_buffer_t buffer = nullptr;
@@ -143,7 +115,6 @@ void check(ggml_backend_t backend, const Shape & shape) {
 }
 
 int main() {
-    check_opt_in();
     auto backend = ggml_backend_metal_init();
     if (!backend) return 77;
     int status = 0;

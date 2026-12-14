@@ -146,7 +146,7 @@ public:
         config.padding_height = config.padding_width = padding;
         config.use_bias = weights.bias.has_value();
         config.cuda_cudnn = implementation == DecoderImpl::Cudnn;
-        config.implicit_gemm = ctx.backend_type == core::BackendType::Metal;
+        config.implicit_gemm = implicit_gemm;
         if (direct_output_conv && weights.weight.tensor == output.weight.tensor) {
             config.impl = modules::Conv2dImpl::Direct;
             // Match the standard im2col path's activation rounding to weight precision.
@@ -154,13 +154,10 @@ public:
                 weights.weight.type), GGML_TYPE_F32), x.shape, GGML_TYPE_F32);
             return modules::Conv2dModule(config).build(ctx, x, weights);
         }
-        if (implicit_gemm && (ctx.backend_type == core::BackendType::Vulkan ||
-                              (weights.weight.type == GGML_TYPE_F16 && x.type == GGML_TYPE_F32))) {
-            config.implicit_gemm = true;
-            return modules::Conv2dModule(config).build(ctx, x, weights);
-        }
-        if ((ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Hip ||
-             ctx.backend_type == core::BackendType::Vulkan) && !config.cuda_cudnn) {
+        const modules::Conv2dModule convolution(config);
+        if (!config.cuda_cudnn && !convolution.uses_implicit_gemm(ctx.backend_type, x.type, weights.weight.type) &&
+            (core::uses_ggml_cuda_or_hip_backend(ctx.backend_type) || ctx.backend_type == core::BackendType::Vulkan ||
+             ctx.backend_type == core::BackendType::Metal)) {
             // Bound im2col storage without changing the decoder's audio windows.
             constexpr int64_t column_budget = 256 * 1024 * 1024;
             const auto row_bytes = x.shape.dims[3] * config.in_channels *
@@ -168,6 +165,7 @@ public:
             const auto rows = std::max<int64_t>(1, column_budget / row_bytes);
             if (rows < x.shape.dims[2]) {
                 config.padding_height = 0;
+                const modules::Conv2dModule tiled(config);
                 TensorValue result;
                 for (int64_t start = 0; start < x.shape.dims[2]; start += rows) {
                     const auto end = std::min(start + rows, x.shape.dims[2]);
@@ -181,13 +179,13 @@ public:
                         tile = core::wrap_tensor(ggml_pad_ext(ctx.ggml, tile.tensor, 0, 0,
                             before, after, 0, 0, 0, 0), tile.shape, tile.type);
                     }
-                    tile = modules::Conv2dModule(config).build(ctx, tile, weights);
+                    tile = tiled.build(ctx, tile, weights);
                     result = result.valid() ? modules::ConcatModule({2}).build(ctx, result, tile) : tile;
                 }
                 return result;
             }
         }
-        return modules::Conv2dModule(config).build(ctx, x, weights);
+        return convolution.build(ctx, x, weights);
     }
 
     // The release stores the already-folded Snake factors, including inverse

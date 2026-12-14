@@ -60,11 +60,11 @@ lines from Q4_0 and all eight from Q8_0.
 | `text_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Caption and lyric encoder storage, independently of the LLM and DiT. |
 | `vae_weight_type` | `native`, `f16`, `f32` | `native` | Waveform decoder matrix and convolution storage. F32 requires `exec_plan.decoder.impl=ggml`; cuDNN and ANE require FP16. |
 | `mem_saver` | bool | `false` | Shortcut for CPU text encoding and decoder tiles capped at 64 latent frames. |
-| `kv_cache_alignment` | integer, 1–24576 | `256` on CUDA, `1` elsewhere | Aligns AR KV capacity in tokens for grouped flash attention. Set `1` to disable padding. Padding can change generated tokens and must fit the context. |
-| `decoder_implicit_gemm` | bool | `true` | Enables implicit GEMM for the GGML decoder on Vulkan and on CUDA with FP16 weights. Set `false` to use tiled im2col. `decoder_direct_output_conv` takes precedence for the final layer. |
+| `kv_cache_alignment` | integer, 1–24576 | `256` on CUDA/HIP, `1` elsewhere | Aligns AR KV capacity in tokens for grouped flash attention. Set `1` to disable padding. Padding can change generated tokens and must fit the context. |
+| `decoder_implicit_gemm` | bool | `true` | Enables implicit GEMM for the GGML decoder on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. Set `false` to use tiled im2col. `decoder_direct_output_conv` takes precedence for the final layer. |
 | `decoder_direct_output_conv` | bool | `false` | Uses direct convolution for the final 7×7 layer only. Requires CUDA and `exec_plan.decoder.impl=ggml`. |
 | `decoder_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `mem_saver`. |
-| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `text_embedding.backend` defaults to `cpu` on CUDA and follows the text encoder elsewhere. `decoder.impl` is `ggml`, `cudnn`, or `ane`. |
+| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `text_embedding.backend` defaults to `cpu` on CUDA/HIP and follows the text encoder elsewhere. `decoder.impl` is `ggml`, `cudnn`, or `ane`. |
 
 Weight controls do not change activation or accumulation precision. Biases, normalization
 and other control tensors keep their existing loading rules. Expanding a quantized or
@@ -79,7 +79,7 @@ For example, keep the LLM and DiT at package precision and use F32 VAE weights:
 --session-option 'exec_plan={"decoder":{"impl":"ggml"}}'
 ```
 
-On CUDA, the GGML decoder uses implicit GEMM for FP16 weights by default. The prompt and lyrics embedding tables default to CPU memory while the encoder layers stay on CUDA. To keep the tables on the GPU as well, use the following option.
+On CUDA and HIP, the GGML decoder uses implicit GEMM for FP16 weights by default. The prompt and lyrics embedding tables default to CPU memory while the encoder layers stay on the GPU. To keep the tables on the GPU as well, use the following option on CUDA or replace `cuda` with `hip` on HIP.
 
 ```bash
 --session-option 'exec_plan={"text_embedding":{"backend":"cuda"}}'

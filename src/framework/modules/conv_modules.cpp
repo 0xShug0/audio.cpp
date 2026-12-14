@@ -671,6 +671,17 @@ const core::ModuleSchema & Conv2dModule::schema() const noexcept {
     return static_schema();
 }
 
+bool Conv2dModule::uses_implicit_gemm(core::BackendType backend, ggml_type input, ggml_type weight) const noexcept {
+    if (!config_.implicit_gemm || config_.cuda_cudnn || config_.impl == Conv2dImpl::Direct) return false;
+    if (weight != GGML_TYPE_F16 && weight != GGML_TYPE_F32) return false;
+    if (backend == core::BackendType::Vulkan) return true;
+    if (backend == core::BackendType::Metal) return input == GGML_TYPE_F32 && config_.in_channels % 32 == 0;
+#ifndef GGML_USE_MUSA
+    if (core::uses_ggml_cuda_or_hip_backend(backend)) return input == GGML_TYPE_F32 && weight == GGML_TYPE_F16;
+#endif
+    return false;
+}
+
 core::TensorValue Conv2dModule::build(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -706,20 +717,15 @@ core::TensorValue Conv2dModule::build(
     });
     const auto height = output_shape.dims[2];
     const auto width = output_shape.dims[3];
-    const bool cuda_implicit = config_.implicit_gemm && ctx.backend_type == core::BackendType::Cuda;
-    if (cuda_implicit && (config_.cuda_cudnn || input.type != GGML_TYPE_F32 || weights.weight.type != GGML_TYPE_F16)) {
-        throw std::invalid_argument("CUDA implicit GEMM requires F32 activations and F16 weights");
-    }
-    if (cuda_implicit || (config_.implicit_gemm && ctx.backend_type == core::BackendType::Metal &&
-        input.type == GGML_TYPE_F32 &&
-        (weights.weight.type == GGML_TYPE_F32 || weights.weight.type == GGML_TYPE_F16) &&
-        config_.in_channels % 32 == 0 && !config_.cuda_cudnn)) {
+    const bool implicit = uses_implicit_gemm(ctx.backend_type, input.type, weights.weight.type);
+    if (implicit && ctx.backend_type != core::BackendType::Vulkan) {
+        const bool cuda_hip = core::uses_ggml_cuda_or_hip_backend(ctx.backend_type);
         auto * w = regular_conv_weight(ctx, weights.weight, "Conv2dModule").tensor;
-        auto * x = cuda_implicit ? tensor_layout::ensure_contiguous_layout_if_needed(ctx, input).tensor : input.tensor;
+        auto * x = cuda_hip ? tensor_layout::ensure_contiguous_layout_if_needed(ctx, input).tensor : input.tensor;
         auto * result = ggml_conv_2d_direct(ctx.ggml, w, x,
             config_.stride_width, config_.stride_height, config_.padding_width, config_.padding_height,
             config_.dilation_width, config_.dilation_height);
-        if (cuda_implicit)
+        if (cuda_hip)
             ggml_conv_2d_direct_set_cuda_implicit(result);
         else
             ggml_conv_2d_direct_set_metal_implicit(ctx.ggml, result);
@@ -802,8 +808,7 @@ core::TensorValue Conv2dModule::build(
     const auto input_contiguous = ensure_f32(ctx, tensor_layout::ensure_contiguous_layout_if_needed(ctx, input));
     const auto weight_contiguous = regular_conv_weight(ctx, weights.weight, "Conv2dModule");
     // Vulkan implements GGML_OP_CONV_2D as tiled implicit GEMM.
-    const bool direct = config_.impl == Conv2dImpl::Direct ||
-        (config_.implicit_gemm && ctx.backend_type == core::BackendType::Vulkan);
+    const bool direct = config_.impl == Conv2dImpl::Direct || implicit;
     auto output = core::wrap_tensor(
         (direct ? ggml_conv_2d_direct : ggml_conv_2d)(
             ctx.ggml,
