@@ -7,7 +7,7 @@ prepare text; they do not perform Korean pronunciation inference or tokenization
 
 ## Public API
 
-Header: `engine/framework/text/korean_hangul.h`.
+Header: `engine/framework/text/transliteration/korean_hangul.h`.
 
 - `hangul_to_jamo(text, form)`: modern syllables to conjoining Jamo by default,
   or compatibility Jamo with `HangulJamoForm::Compatibility`.
@@ -16,7 +16,7 @@ Header: `engine/framework/text/korean_hangul.h`.
 ## Integration example
 
 ```cpp
-#include "engine/framework/text/korean_hangul.h"
+#include "engine/framework/text/transliteration/korean_hangul.h"
 
 auto jamo = engine::text::hangul_to_jamo("한글");
 auto latin = engine::text::hangul_to_latin("한글"); // hangeul

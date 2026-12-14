@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Prepare chatterbox-ja.dict, the dictionary the Chatterbox multilingual tokenizer
-reads Japanese kanji with (src/framework/text/japanese_kanji_reader.cpp).
+reads Japanese kanji with (src/framework/text/transliteration/japanese_kanji.cpp).
 
 Input: the source files of IPAdic as distributed with MeCab
 (github.com/taku910/mecab, folder mecab-ipadic: the *.csv word lists, matrix.def,

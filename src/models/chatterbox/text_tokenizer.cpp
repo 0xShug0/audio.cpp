@@ -1,8 +1,8 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
 #include "engine/framework/text/codepoints.h"
 
-#include "engine/framework/text/japanese_kanji_reader.h"
-#include "engine/framework/text/korean_hangul.h"
+#include "engine/framework/text/transliteration/japanese_kanji.h"
+#include "engine/framework/text/transliteration/korean_hangul.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/unicode_normalization.h"
 #include "unicode.h"

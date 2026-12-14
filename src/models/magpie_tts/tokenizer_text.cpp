@@ -3,7 +3,7 @@
 
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/text/codepoints.h"
-#include "engine/framework/text/mandarin_pinyin_reader.h"
+#include "engine/framework/text/transliteration/mandarin_pinyin.h"
 
 #include <algorithm>
 #include <array>

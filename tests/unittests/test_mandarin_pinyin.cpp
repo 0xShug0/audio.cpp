@@ -1,4 +1,4 @@
-#include "engine/framework/text/mandarin_pinyin_reader.h"
+#include "engine/framework/text/transliteration/mandarin_pinyin.h"
 #include "engine/framework/debug/profiler.h"
 #include "test_assert.h"
 

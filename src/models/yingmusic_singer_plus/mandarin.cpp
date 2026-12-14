@@ -2,7 +2,7 @@
 // using its exported pronunciation rules and Jieba dictionary/HMM data (MIT).
 #include "engine/models/yingmusic_singer_plus/mandarin.h"
 #include "engine/models/yingmusic_singer_plus/mandarin_encoder.h"
-#include "engine/framework/text/mandarin_pinyin_reader.h"
+#include "engine/framework/text/transliteration/mandarin_pinyin.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/chinese_normalization.h"
 #include "engine/framework/text/text_normalization.h"
