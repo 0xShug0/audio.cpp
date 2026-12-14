@@ -95,7 +95,7 @@
       {
         "name": "kv_cache_alignment",
         "type": "int",
-        "description": "AR KV cache capacity alignment in tokens. Defaults to 256 on CUDA/HIP for grouped flash attention and 1 elsewhere. Set 1 to disable padding. Padding can change generated tokens.",
+        "description": "AR KV cache capacity alignment in tokens. Defaults to 256 on CUDA, HIP and Vulkan for grouped flash attention and 1 elsewhere. Set 1 to disable padding. Padding can change generated tokens.",
         "required": false,
         "min": 1,
         "max": 24576
