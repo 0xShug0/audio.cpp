@@ -95,9 +95,9 @@
       {
         "name": "vad_model_path",
         "type": "path",
-        "description": "VAD model used with audio_chunk_mode=vad (offline) and with endpoint_silence_ms (streaming; the model must support streaming, e.g. the bundled Silero VAD).",
+        "description": "VAD model used with audio_chunk_mode=vad (offline) and with endpoint_silence_ms (streaming; the model must support streaming). Defaults to the bundled Silero VAD.",
         "required": false,
-        "default": ""
+        "default": "assets/framework/models/silero_vad"
       },
       {
         "name": "head",

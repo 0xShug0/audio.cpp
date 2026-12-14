@@ -21,6 +21,17 @@ official GigaAM Russian example matched this reference byte for byte for both
 heads. The official example is not committed; download it to an ignored
 directory such as `build/logs/gigaam_asr/inputs/`.
 
+`gigaam_asr_offline_vad_session_test` checks that the default
+`audio_chunk_mode=auto` is quiet-energy chunking (same text, word timestamps
+and segments as `quiet_energy`), and the opt-in `audio_chunk_mode=vad` with the
+bundled Silero VAD: 3 s of pink noise at -40 dBFS, which GigaAM-v4 transcribes
+as "Okay." without a VAD, gives no text and no segments, and `sample_16k.wav`
+(its quiet start and end are shorter than a second and stay in its one chunk)
+gives the same text and word timestamps as with `quiet_energy`. If the noise
+gives no text without the VAD either, the test prints a note: its noise check
+then proves nothing on that build. It also prints what `vad` gives for
+`sample_16k.wav` 30 dB quieter, the case the VAD may lose.
+
 `gigaam_v4_streaming_160_e2e` and `gigaam_v4_streaming_640_raw` run the same
 input through `--mode streaming` (160 ms chunks with word timestamps, and the
 default 640 ms with the raw head). Their reference is the checkpoint's own
