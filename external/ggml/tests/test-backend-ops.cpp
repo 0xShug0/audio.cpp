@@ -10805,6 +10805,7 @@ int main(int argc, char ** argv) {
     bool optimized_v1_suite = false;
     bool log_impl = false;
     int backend_threads = N_THREADS;
+    ggml_time_init(); // before the first ggml_time_us(): on Windows it divides by the timer frequency set here
     const auto session_started = ggml_time_us();
 
     for (int i = 1; i < argc; i++) {
