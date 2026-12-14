@@ -78,8 +78,8 @@ XTX (Vulkan/RADV), 14 s of input, base variant, FP16 weights:
 
 | Backend | RTF | Parity vs PyTorch reference |
 |---|---|---|
-| Vulkan (RX 7900 XTX) | 0.21 (small: 0.12) | max sample diff 7.2e-4 |
-| CPU (F32 weights) | 6.3 (small: 2.7) | max sample diff 1.1e-3 |
+| Vulkan (RX 7900 XTX) | 0.21 (small: 0.12) | max sample diff 2.6e-4 |
+| CPU (F32 weights) | 6.3 (small: 2.7) | max sample diff 4.2e-7 |
 
 Repeated requests in one session keep RTF within ±1% and RSS stable (237 MB
 peak for the whole sequence, including a 120 s long-form request).
