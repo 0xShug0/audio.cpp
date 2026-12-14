@@ -5,21 +5,21 @@
 // not support at all, and on Unicode classes that byte-oriented matching gets
 // wrong. So this works on codepoints and scans by hand. It is longer than the
 // Python but it is the same algorithm, stage for stage, and the upstream test
-// vectors are kept as the contract (see tests/unittests).
+// vectors are kept as the contract (see tests/moss_tts_v15).
 //
 // It is a no-op on already-clean text -- the five prompts used to bring the
 // model up pass through unchanged, Chinese included. What it is for is text
 // that arrives as markdown, with URLs, with CJK and Latin jammed together, or
 // with punctuation repeated for emphasis.
 
-#include "engine/framework/text/moss_tts_normalization.h"
+#include "engine/community_models/moss_tts_v15/text_normalization.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace engine::text {
+namespace engine::models::moss_tts_v15 {
 namespace {
 
 using U32 = std::u32string;
@@ -650,4 +650,4 @@ std::string normalize_moss_tts_text(const std::string & text) {
     return to_utf8(work.substr(a, b - a));
 }
 
-}  // namespace engine::text
+}  // namespace engine::models::moss_tts_v15

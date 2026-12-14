@@ -609,7 +609,6 @@ add_library(engine_core OBJECT
     src/framework/text/codepoints.cpp
     src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
-    src/framework/text/moss_tts_normalization.cpp
     src/framework/text/text_normalization.cpp
     src/framework/text/preparation.cpp
     src/framework/text/TN/frontend.cpp
@@ -1869,6 +1868,7 @@ audiocpp_add_model(moss_tts_v15
     SOURCES
         src/community_models/moss_tts_v15/assets.cpp
         src/community_models/moss_tts_v15/prompt.cpp
+        src/community_models/moss_tts_v15/text_normalization.cpp
         src/community_models/moss_tts_v15/session.cpp
         src/community_models/moss_tts_v15/loader.cpp
     INCLUDES

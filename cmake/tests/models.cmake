@@ -1055,6 +1055,7 @@ endif()
 add_executable(moss_tts_v15_prompt_parity
     tests/moss_tts_v15/prompt_parity.cpp
     src/community_models/moss_tts_v15/prompt.cpp
+    src/community_models/moss_tts_v15/text_normalization.cpp
 )
 target_link_libraries(moss_tts_v15_prompt_parity PRIVATE engine_runtime ggml)
 if (ENGINE_ENABLE_OPENMP)

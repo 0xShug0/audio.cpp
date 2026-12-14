@@ -10,8 +10,8 @@
 
 #include <string>
 
-namespace engine::text {
+namespace engine::models::moss_tts_v15 {
 
 std::string normalize_moss_tts_text(const std::string & text);
 
-}  // namespace engine::text
+}  // namespace engine::models::moss_tts_v15

@@ -5,7 +5,6 @@
 #include "engine/framework/text/TN/languages.h"
 #include "engine/framework/text/TN/text_rules.h"
 #include "engine/framework/text/TN/layout.h"
-#include "engine/framework/text/moss_tts_normalization.h"
 #include "engine/framework/debug/trace.h"
 #include "test_assert.h"
 
@@ -2226,8 +2225,6 @@ void test_prose_controls() {
     auto chinese_labels = n::label_sequence_rule("labels", 0, {{"【", "】", "。"}}, {"。"});
     const auto improved = n::Frontend(literal_language({chinese_labels}), enabled).normalize(chain);
     require_eq(improved, std::string("一。二。三。四。"), "arbitrary label chains use one recognition pass");
-    std::cout << "label_chain.existing=" << engine::text::normalize_moss_tts_text(chain) << '\n';
-    std::cout << "label_chain.frontend=" << improved << '\n';
     using T = n::TokenClass;
     n::Spacing spacing({{"punctuation", {T::Any}, {T::Punctuation}, ""}});
     require_eq(spacing.format({{"see _identifier - note !", ""}}, n::RuleSelection::ExplicitOnly), std::string("see _identifier - note!"), "connector and dash classes are not sentence punctuation");
