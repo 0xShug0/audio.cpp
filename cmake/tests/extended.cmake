@@ -46,6 +46,8 @@ add_engine_test(conv_transpose_fast_path_test tests/unittests/test_conv_transpos
 
 # cuda
 if (ENGINE_ENABLE_CUDA)
+    add_engine_test(cuda_implicit_conv3d_test tests/unittests/test_cuda_implicit_conv3d.cpp)
+    set_tests_properties(cuda_implicit_conv3d_test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(cuda_conv_transpose_1d_test tests/unittests/test_cuda_conv_transpose_1d.cu)
     set_target_properties(cuda_conv_transpose_1d_test PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
     target_compile_options(cuda_conv_transpose_1d_test PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-use_fast_math>)

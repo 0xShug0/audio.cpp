@@ -101,6 +101,11 @@ full package uses the larger decoder and a full-resolution distilled warp.
 Renderer variants are selected by the package configuration, not by changing
 backend behavior globally. Learned graphs and weights are session-owned.
 
+The CUDA GGML renderer uses implicit GEMM by default for eligible Conv2D and
+stride-one, same-padded 3×3×3 and 7×7×7 Conv3D layers with F16 weights.
+Set `--session-option talkinghead.renderer_implicit_gemm=false` to disable both.
+This option does not change renderer selection.
+
 CUDA automatically uses the cuDNN renderer when the build enables both
 `GGML_CUDA_CUDNN_CONV2D` and `GGML_CUDA_CUDNN_CONV3D`. This selects F16
 renderer weights and activations. To explicitly require it, use:

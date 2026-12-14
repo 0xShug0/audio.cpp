@@ -33,6 +33,13 @@ RendererConfig renderer_config(const runtime::SessionOptions & options, const io
     result.ane = renderer.impl == "ane";
     config.cudnn = renderer.impl == "cudnn";
     config.implicit_gemm = options.backend.type == core::BackendType::Metal;
+#ifndef GGML_USE_MUSA
+    if (renderer.impl == "ggml" && options.backend.type == core::BackendType::Cuda) {
+        config.implicit_gemm = runtime::parse_bool_option(
+            runtime::find_option(options.options, {"talkinghead.renderer_implicit_gemm"}).value_or("true"),
+            "talkinghead.renderer_implicit_gemm");
+    }
+#endif
     config.hourglass_blocks = static_cast<int>(io::json::require_i64(model, "hourglass_blocks"));
     config.motion_down = static_cast<int>(io::json::require_i64(model, "motion_down"));
     if (renderer.backend && *renderer.backend != options.backend.type)

@@ -19,7 +19,7 @@ struct LivePortraitRuntimeConfig {
     // spectral normalization must already be folded by conversion.
     int hourglass_blocks = 5;
     int motion_down = 1;
-    // Opt-in to the existing Metal implicit-GEMM convolution lowering.
+    // Opt in to eligible implicit GEMM convolutions (Metal 2D, CUDA 2D and 3D).
     bool implicit_gemm = false;
 };
 

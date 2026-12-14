@@ -78,7 +78,263 @@ static __global__ void conv3d_transpose_cast(
 }
 #endif
 
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+// Adapted from ServeurpersoCom/ggml 9b044a1, ggml-cuda/conv2d.cu.
+// Copyright (c) 2023-2026 The ggml authors. MIT, see LICENSE.
+#include "mma.cuh"
+
+template <int K, bool use_mma>
+static __global__ void conv3d_implicit_gemm_f16(const half * __restrict__ input,
+                                                const half * __restrict__ weight,
+                                                float * __restrict__ output,
+                                                int ow, int oh, int depth, int ic, int oc, int split_k) {
+    using namespace ggml_cuda_mma;
+    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+    constexpr int nthreads  = 4 * warp_size;
+    constexpr int BM = 64, BN = 64, BK = 64;
+    constexpr int AS = BK / 2 + 4;
+    constexpr int BS = BN / 2 + 4;
+    __shared__ __align__(16) half2 a_s[BM][AS];
+    __shared__ __align__(16) half2 b_s[BK][BS];
+
+    const int tid = threadIdx.y * warp_size + threadIdx.x;
+    const int iw = ow + K - 1, ih = oh + K - 1;
+    const int n = blockIdx.z / split_k, split = blockIdx.z % split_k;
+    const int m0 = blockIdx.y * BM, n0 = blockIdx.x * BN;
+
+    const int k_total   = ic * K * K * K;
+    const int load_lane = warp_size == 32 ? threadIdx.x : threadIdx.x % (BN / 2);
+    const int load_row  = threadIdx.y * (warp_size / (BN / 2)) + (warp_size == 32 ? 0 : threadIdx.x / (BN / 2));
+    const int spatial   = n0 + 2 * load_lane;
+    const int positions = ow * oh * depth;
+    const int spatial0 = min(spatial, positions - 1), spatial1 = min(spatial + 1, positions - 1);
+    const int y0 = spatial0 / ow, x0 = spatial0 % ow;
+    const int y1 = spatial1 / ow, x1 = spatial1 % ow;
+    // In 3D the padded input has extra rows between consecutive depth planes.
+    const int pos0 = (y0 + y0 / oh * (K - 1)) * iw + x0;
+    const int pos1 = (y1 + y1 / oh * (K - 1)) * iw + x1;
+
+    [[maybe_unused]] const int wm = threadIdx.y / 2 * 32, wn = threadIdx.y % 2 * 32;
+#if defined(TURING_MMA_AVAILABLE)
+    using tile_ab = tile<16, 8, half2, get_input_data_layout()>;
+    using tile_c = tile<16, 16, float>;
+    [[maybe_unused]] tile_c c[2][2];
+#else
+    if constexpr (use_mma) {
+        NO_DEVICE_CODE;
+        return;
+    }
+#endif
+    constexpr int              RM = 4, RN = BM * BN / (nthreads * RM);
+    [[maybe_unused]] const int simt_m = tid / (BN / RN) * RM, simt_n = tid % (BN / RN) * RN;
+    [[maybe_unused]] float     c_simt[RM][RN] = {};
+    const int                  tiles          = (k_total + BK - 1) / BK;
+    const int                  begin          = int(int64_t(tiles) * split / split_k) * BK;
+    const int                  end            = int(int64_t(tiles) * (split + 1) / split_k) * BK;
+    for (int k0 = begin; k0 < end; k0 += BK) {
+        if (k_total % 8 == 0 && uintptr_t(weight) % 16 == 0) {
+            for (int i = tid; i < BM * BK / 8; i += nthreads) {
+                const int  row = i / (BK / 8), col = 8 * (i % (BK / 8));
+                const int4 v                 = m0 + row < oc && k0 + col < k_total ?
+                                                   ((const int4 *) weight)[((m0 + row) * k_total + k0 + col) / 8] :
+                                                   make_int4(0, 0, 0, 0);
+                *(int4 *) &a_s[row][col / 2] = v;
+            }
+        } else {
+            for (int i = tid; i < BM * BK / 2; i += nthreads) {
+                const int row = i / (BK / 2), col = 2 * (i % (BK / 2));
+                half      lo = __float2half(0.0f), hi = lo;
+                if (m0 + row < oc && k0 + col < k_total) {
+                    lo = weight[(m0 + row) * k_total + k0 + col];
+                    if (k0 + col + 1 < k_total) {
+                        hi = weight[(m0 + row) * k_total + k0 + col + 1];
+                    }
+                }
+                a_s[row][col / 2] = __halves2half2(lo, hi);
+            }
+        }
+        for (int k = load_row; k < BK; k += nthreads / (BN / 2)) {
+            const int ki = k0 + k;
+            const int ci = ki / (K * K * K);
+            const int kz = ki / (K * K) % K;
+            const int ky = ki / K % K;
+            const int kx = ki % K;
+            const int offset = ki < k_total
+                ? (((n * ic + ci) * (depth + K - 1) + kz) * ih + ky) * iw + kx
+                : 0;
+            half      lo = __float2half(0.0f), hi = lo;
+            if (ki < k_total && spatial < positions) {
+                lo = input[offset + pos0];
+            }
+            if (ki < k_total && spatial + 1 < positions) {
+                hi = input[offset + pos1];
+            }
+            b_s[k][load_lane] = __halves2half2(lo, hi);
+        }
+        __syncthreads();
+        if constexpr (use_mma) {
+#if defined(TURING_MMA_AVAILABLE)
+#    pragma unroll
+            for (int k = 0; k < BK; k += 16) {
+                tile_ab a[2], b[2];
+#    pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    load_ldmatrix(a[i], &a_s[wm + 16 * i][k / 2], AS);
+                    load_ldmatrix_trans(b[i], &b_s[k][(wn + 16 * i) / 2], BS);
+                }
+#    pragma unroll
+                for (int i = 0; i < 2; ++i) {
+#    pragma unroll
+                    for (int j = 0; j < 2; ++j) {
+                        mma(c[i][j], a[i], b[j]);
+                    }
+                }
+            }
+#endif
+        } else {
+#pragma unroll 4
+            for (int k = 0; k < BK; ++k) {
+                float a[RM], b[RN];
+#pragma unroll
+                for (int i = 0; i < RM; ++i) {
+                    a[i] = __half2float(((const half *) a_s[simt_m + i])[k]);
+                }
+#pragma unroll
+                for (int j = 0; j < RN; ++j) {
+                    b[j] = __half2float(((const half *) b_s[k])[simt_n + j]);
+                }
+#pragma unroll
+                for (int i = 0; i < RM; ++i) {
+#pragma unroll
+                    for (int j = 0; j < RN; ++j) {
+                        c_simt[i][j] += a[i] * b[j];
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+    if constexpr (use_mma) {
+#if defined(TURING_MMA_AVAILABLE)
+#    pragma unroll
+        for (int i = 0; i < 2; ++i) {
+#    pragma unroll
+            for (int j = 0; j < 2; ++j) {
+#    pragma unroll
+                for (int l = 0; l < c[i][j].ne; ++l) {
+                    const int co  = m0 + wm + 16 * i + c[i][j].get_i(l);
+                    const int pos = n0 + wn + 16 * j + c[i][j].get_j(l);
+                    if (co < oc && pos < positions) {
+                        output[(int64_t(blockIdx.z) * oc + co) * positions + pos] = c[i][j].x[l];
+                    }
+                }
+            }
+        }
+#endif
+    } else {
+#pragma unroll
+        for (int i = 0; i < RM; ++i) {
+#pragma unroll
+            for (int j = 0; j < RN; ++j) {
+                const int co = m0 + simt_m + i, pos = n0 + simt_n + j;
+                if (co < oc && pos < positions) {
+                    output[(int64_t(blockIdx.z) * oc + co) * positions + pos] = c_simt[i][j];
+                }
+            }
+        }
+    }
+}
+
+static __global__ void conv3d_reduce_split_k(const float * __restrict__ partial,
+                                             float * __restrict__ output,
+                                             const int total,
+                                             const int per_batch,
+                                             const int split_k) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= total) {
+        return;
+    }
+    const int     n   = i / per_batch;
+    const float * src = partial + int64_t(n) * (split_k - 1) * per_batch + i;
+    float         sum = 0.0f;
+    for (int k = 0; k < split_k; ++k) {
+        sum += src[int64_t(k) * per_batch];
+    }
+    output[i] = sum;
+}
+
+static __global__ void conv3d_pad_f16(const float * input, half * output, int w, int h, int d, int pad, int total) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= total) return;
+    const int pw = w + 2 * pad, ph = h + 2 * pad, pd = d + 2 * pad;
+    const int x = i % pw - pad, y = i / pw % ph - pad, z = i / (pw * ph) % pd - pad;
+    const int nc = i / (pw * ph * pd);
+    output[i] = __float2half((unsigned)x < (unsigned)w && (unsigned)y < (unsigned)h && (unsigned)z < (unsigned)d
+        ? input[((nc * d + z) * h + y) * w + x] : 0.0f);
+}
+
+template <int K, bool use_mma>
+static void launch_conv3d_implicit(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const auto * x = dst->src[1];
+    const int w = x->ne[0], h = x->ne[1], d = x->ne[2];
+    const int ic = dst->op_params[9], batch = dst->op_params[10], oc = dst->op_params[11];
+    const int pw = w + K - 1, ph = h + K - 1, pd = d + K - 1;
+    const int padded = pw * ph * pd * ic * batch;
+    const int positions = w * h * d, total = positions * oc * batch;
+    const auto stream = ctx.stream();
+    ggml_cuda_pool_alloc<half> input(ctx.pool(), padded);
+    conv3d_pad_f16<<<(padded + 255) / 256, 256, 0, stream>>>(
+        (const float *) x->data, input.get(), w, h, d, K / 2, padded);
+
+    const int blocks = ((positions + 63) / 64) * ((oc + 63) / 64) * batch;
+    const int target = 8 * ggml_cuda_info().devices[ctx.device].nsm;
+    const int split = std::min<int>({32, 65535 / batch, (ic * K * K * K + 63) / 64, 1 + (target - 1) / blocks});
+    ggml_cuda_pool_alloc<float> partial(ctx.pool());
+    auto * out = (float *) dst->data;
+    auto * result = split == 1 ? out : partial.alloc(int64_t(total) * split);
+    const dim3 grid((positions + 63) / 64, (oc + 63) / 64, batch * split);
+    conv3d_implicit_gemm_f16<K, use_mma><<<grid, dim3(32, 4), 0, stream>>>(
+        input.get(), (const half *) dst->src[0]->data, result, w, h, d, ic, oc, split);
+    if (split > 1) {
+        conv3d_reduce_split_k<<<(total + 255) / 256, 256, 0, stream>>>(result, out, total, positions * oc, split);
+    }
+}
+
+static void ggml_cuda_conv3d_implicit(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const bool mma = turing_mma_available(ggml_cuda_info().devices[ctx.device].cc);
+    if (dst->src[0]->ne[0] == 3) {
+        if (mma) launch_conv3d_implicit<3, true>(ctx, dst);
+        else launch_conv3d_implicit<3, false>(ctx, dst);
+    } else {
+        if (mma) launch_conv3d_implicit<7, true>(ctx, dst);
+        else launch_conv3d_implicit<7, false>(ctx, dst);
+    }
+}
+#endif
+
 bool ggml_cuda_supports_conv3d(const ggml_tensor * op) {
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (op->op == GGML_OP_CONV_3D && op->op_params[12] == 2) {
+        const auto * w = op->src[0];
+        const auto * x = op->src[1];
+        const auto * p = op->op_params;
+        if (!w || !x || w->type != GGML_TYPE_F16 || x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
+            !ggml_is_contiguous(w) || !ggml_is_contiguous(x) || !ggml_is_contiguous(op) ||
+            p[13] || p[14] || p[15] || p[9] < 1 || p[10] < 1 || p[10] > 65535 || p[11] < 1 || p[11] > 65535 * 64 ||
+            w->ne[3] != int64_t(p[9]) * p[11] || x->ne[3] != int64_t(p[9]) * p[10] ||
+            op->ne[3] != int64_t(p[11]) * p[10]) return false;
+        for (int i = 2; i < GGML_MAX_SRC; ++i) if (op->src[i]) return false;
+        const int64_t k = w->ne[0], limit = INT_MAX - 256;
+        if (k != 3 && k != 7) return false;
+        int64_t padded = x->ne[3];
+        for (int i = 0; i < 3; ++i) {
+            if (w->ne[i] != k || p[i] != 1 || p[i+3] != k / 2 || p[i+6] != 1 ||
+                op->ne[i] != x->ne[i] || x->ne[i] < 1 || x->ne[i] > limit / padded - (k - 1)) return false;
+            padded *= x->ne[i] + k - 1;
+        }
+        return ggml_nelements(w) <= limit && ggml_nelements(op) <= limit;
+    }
+#endif
 #ifdef GGML_CUDA_CUDNN_CONV3D
     if (op->op != GGML_OP_CONV_3D || op->op_params[12] != 1 ||
         !op->src[0] || !op->src[1] ||
@@ -144,6 +400,13 @@ bool ggml_cuda_supports_conv3d(const ggml_tensor * op) {
 }
 
 void ggml_cuda_op_conv3d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (dst->op_params[12] == 2) {
+        GGML_ASSERT(ggml_cuda_supports_conv3d(dst));
+        ggml_cuda_conv3d_implicit(ctx, dst);
+        return;
+    }
+#endif
 #ifdef GGML_CUDA_CUDNN_CONV3D
     GGML_ASSERT(ggml_cuda_supports_conv3d(dst));
     const auto checked = [](cudnnStatus_t status) {

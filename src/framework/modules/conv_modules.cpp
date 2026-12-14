@@ -970,8 +970,15 @@ core::TensorValue Conv3dModule::build(
         ? tensor_layout::ensure_contiguous_layout_if_needed(ctx, input)
         : ensure_f32(ctx, tensor_layout::ensure_contiguous_layout_if_needed(ctx, input));
     const auto weight_contiguous = regular_conv_weight(ctx, weights.weight, "Conv3dModule");
+    const auto k = config_.kernel_width;
+    const bool implicit = config_.implicit_gemm && !config_.cuda_cudnn && ctx.backend_type == core::BackendType::Cuda &&
+        weights.weight.type == GGML_TYPE_F16 && input.type == GGML_TYPE_F32 &&
+        (k == 3 || k == 7) && config_.kernel_height == k && config_.kernel_depth == k &&
+        config_.padding_width == k / 2 && config_.padding_height == k / 2 && config_.padding_depth == k / 2 &&
+        config_.stride_width == 1 && config_.stride_height == 1 && config_.stride_depth == 1 &&
+        config_.dilation_width == 1 && config_.dilation_height == 1 && config_.dilation_depth == 1;
     auto output = core::wrap_tensor(
-        config_.cuda_cudnn ? (config_.cuda_f16_output ? ggml_conv_3d_direct_f16 : ggml_conv_3d_direct)(
+        (config_.cuda_cudnn || implicit) ? (config_.cuda_f16_output ? ggml_conv_3d_direct_f16 : ggml_conv_3d_direct)(
             ctx.ggml, weight_contiguous.tensor, input_contiguous.tensor,
             config_.stride_width, config_.stride_height, config_.stride_depth,
             config_.padding_width, config_.padding_height, config_.padding_depth,
@@ -993,6 +1000,7 @@ core::TensorValue Conv3dModule::build(
             config_.dilation_depth),
         output_shape,
         config_.cuda_f16_output ? GGML_TYPE_F16 : GGML_TYPE_F32);
+    if (implicit) ggml_conv_3d_direct_set_cuda_implicit(output.tensor);
     if (config_.cuda_cudnn) {
         ggml_tensor * bias = nullptr;
         if (config_.use_bias) {
