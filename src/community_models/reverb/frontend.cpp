@@ -1,3 +1,4 @@
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/community_models/reverb/frontend.h"
 
@@ -98,24 +99,12 @@ bool is_supported_language(std::string_view language) {
 }
 
 std::string prepare_text(std::string_view text) {
-    std::u32string out;
-    out.reserve(text.size());
-    bool pending_space = false;
-    for (const int32_t cp : text::utf8_to_utf32(text)) {
-        if (cp == '(' || cp == ')' || cp == '[' || cp == ']' || cp == '{' || cp == '}') {
-            continue;
-        }
-        if (text::is_extended_whitespace(cp)) {
-            pending_space = !out.empty();
-            continue;
-        }
-        if (pending_space) {
-            out.push_back(' ');
-            pending_space = false;
-        }
-        out.push_back(cp);
-    }
-    return text::utf32_to_utf8(out);
+    namespace prep = engine::text::normalization;
+    std::string unbracketed(text);
+    unbracketed.erase(std::remove_if(unbracketed.begin(), unbracketed.end(), [](char ch) {
+        return ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}';
+    }), unbracketed.end());
+    return prep::prepare_text(unbracketed, {prep::UnicodeForm::Preserve});
 }
 
 int64_t round_half_even(double value) {

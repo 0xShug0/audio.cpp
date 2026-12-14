@@ -10,7 +10,6 @@
 #include "engine/framework/text/chunking.h"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -283,47 +282,11 @@ int estimate_max_steps(const Assets & manifest, int64_t token_count) {
     return static_cast<int>(std::ceil(generation_seconds * frame_rate));
 }
 
-int estimate_default_frames_after_eos(const Assets & manifest, std::string text) {
+int estimate_default_frames_after_eos(const Assets & manifest, bool short_prompt) {
     if (manifest.model_config.model_recommended_frames_after_eos.has_value()) {
         return *manifest.model_config.model_recommended_frames_after_eos;
     }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
-        text.erase(text.begin());
-    }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
-        text.pop_back();
-    }
-    for (char & ch : text) {
-        if (ch == '\n' || ch == '\r') {
-            ch = ' ';
-        }
-    }
-    for (size_t i = 1; i < text.size();) {
-        if (text[i] == ' ' && text[i - 1] == ' ') {
-            text.erase(text.begin() + static_cast<ptrdiff_t>(i));
-        } else {
-            ++i;
-        }
-    }
-    if (manifest.model_config.remove_semicolons) {
-        std::replace(text.begin(), text.end(), ';', ',');
-    }
-    int words = 0;
-    bool in_word = false;
-    for (char ch : text) {
-        if (std::isspace(static_cast<unsigned char>(ch))) {
-            if (in_word) {
-                ++words;
-                in_word = false;
-            }
-        } else {
-            in_word = true;
-        }
-    }
-    if (in_word) {
-        ++words;
-    }
-    const int guess = words <= 4 ? 3 : 1;
+    const int guess = short_prompt ? 3 : 1;
     return guess + manifest.model_config.frames_after_eos_offset;
 }
 
@@ -458,7 +421,7 @@ AcousticGenerationConfig resolve_acoustic_generation_config(
     acoustic_config.max_steps =
         request.max_steps > 0 ? request.max_steps : estimate_max_steps(manifest, static_cast<int64_t>(text_state.tokens.size()));
     acoustic_config.frames_after_eos =
-        request.frames_after_eos >= 0 ? request.frames_after_eos : estimate_default_frames_after_eos(manifest, text_state.prepared_text);
+        request.frames_after_eos >= 0 ? request.frames_after_eos : estimate_default_frames_after_eos(manifest, text_state.short_prompt);
     acoustic_config.temperature = request.temperature;
     acoustic_config.noise_clamp = request.noise_clamp;
     acoustic_config.eos_threshold = request.eos_threshold;

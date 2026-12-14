@@ -69,82 +69,15 @@ auto run_graph_with_backend(
 }
 
 std::string prepare_pocket_tts_small_text(
-    std::string text,
+    const std::string & text,
     bool pad_with_spaces_for_short_inputs,
     bool remove_semicolons,
-    const std::vector<std::pair<std::string, std::string>> & replacements) {
-    auto prepared = text::utf8_to_utf32(io::trim_ascii_whitespace(text));
-    // Small applies replacements sequentially; PocketTTS translates each input
-    // character once. Preserve that checkpoint-specific difference.
-    for (const auto & [from, to] : replacements) {
-        const auto source = text::utf8_to_utf32(from);
-        const auto replacement = text::utf8_to_utf32(to);
-        if (source.empty()) throw std::invalid_argument("PocketTTS Small replacement key cannot be empty");
-        size_t offset = 0;
-        while ((offset = prepared.find(source, offset)) != std::u32string::npos) {
-            prepared.replace(offset, source.size(), replacement);
-            offset += replacement.size();
-        }
-    }
-    if (!replacements.empty()) {
-        size_t written = 0;
-        bool space = false;
-        for (const auto character : prepared) {
-            if (character < 0x80 && std::isspace(static_cast<unsigned char>(character))) {
-                space = written > 0;
-            } else {
-                if (space) prepared[written++] = U' ';
-                prepared[written++] = character;
-                space = false;
-            }
-        }
-        prepared.resize(written);
-        written = 0;
-        for (size_t i = 0; i < prepared.size();) {
-            const auto mark = prepared[i++];
-            prepared[written++] = mark;
-            if (mark != U'.' && mark != U'!' && mark != U'?') continue;
-            size_t next = i;
-            while (next < prepared.size() && prepared[next] == U' ') ++next;
-            if (next < prepared.size() &&
-                (prepared[next] == U',' || prepared[next] == U';' || prepared[next] == U':')) i = next + 1;
-        }
-        prepared.resize(written);
-    }
-    if (prepared.empty()) throw std::runtime_error("PocketTTS text prompt cannot be empty");
-    size_t written = 0;
-    for (auto character : prepared) {
-        if (character == U'\n' || character == U'\r') character = U' ';
-        if (character == U' ' && written > 0 && prepared[written - 1] == U' ') continue;
-        prepared[written++] = remove_semicolons && character == U';' ? U',' : character;
-    }
-    prepared.resize(written);
-    if (const auto upper = pocket_tts::prompt_text::latin_uppercase(prepared.front()); upper != 0) {
-        prepared.front() = upper;
-    }
+    const std::vector<std::pair<std::string, std::string>> & replacements,
+    bool * short_prompt = nullptr) {
+    auto prepared = pocket_tts::prompt_text::prepare_prompt(text, replacements, remove_semicolons);
+    pocket_tts::prompt_text::capitalize(prepared, true);
     pocket_tts::prompt_text::ensure_terminal_punctuation(prepared);
-    text = text::utf32_to_utf8(prepared);
-    if (pad_with_spaces_for_short_inputs) {
-        int words = 0;
-        bool in_word = false;
-        for (const char ch : text) {
-            if (std::isspace(static_cast<unsigned char>(ch))) {
-                if (in_word) {
-                    ++words;
-                    in_word = false;
-                }
-            } else {
-                in_word = true;
-            }
-        }
-        if (in_word) {
-            ++words;
-        }
-        if (words < 5) {
-            text = "        " + text;
-        }
-    }
-    return text;
+    return pocket_tts::prompt_text::finish_prompt(prepared, pad_with_spaces_for_short_inputs, short_prompt);
 }
 
 std::vector<float> gather_token_embeddings(
@@ -294,7 +227,7 @@ TextConditioningResult TextConditioner::prepare(
             text,
             manifest.model_config.pad_with_spaces_for_short_inputs,
             manifest.model_config.remove_semicolons,
-            manifest.model_config.replace_characters);
+            manifest.model_config.replace_characters, &result.short_prompt);
         if (manifest.tokenizer_pieces.empty()) {
             throw std::runtime_error("PocketTTS tokenizer pieces are not loaded");
         }
@@ -337,13 +270,9 @@ std::vector<std::string> TextConditioner::split_into_sentence_chunks(
         throw std::runtime_error("PocketTTS max_tokens must be positive");
     }
     const auto & pieces = manifest.tokenizer_pieces;
-    // Same normalization as the prompt the model will see, then stripped: the reference drops
-    // the short-input padding here and adds it back chunk by chunk in prepare().
-    const std::string prepared = io::trim_ascii_whitespace(prepare_pocket_tts_small_text(
-        text,
-        manifest.model_config.pad_with_spaces_for_short_inputs,
-        manifest.model_config.remove_semicolons,
-        manifest.model_config.replace_characters));
+    // Padding belongs to the final chunk, not the tokenizer budget.
+    const auto prepared = prepare_pocket_tts_small_text(text, false, manifest.model_config.remove_semicolons,
+        manifest.model_config.replace_characters);
     const std::vector<int32_t> tokens = tokenizers::tokenize_sentencepiece(pieces, prepared);
     const std::vector<TextSegment> sentences = segments_from_boundaries(
         pieces,

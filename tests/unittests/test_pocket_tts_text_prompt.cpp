@@ -54,6 +54,8 @@ void test_default_prompt_unchanged() {
     const pocket_tts::PocketTTSModelConfig config;
     const Case cases[] = {
         {"hello there", "Hello there."},
+        {"hello    there", "Hello  there."},
+        {"\u3000hello\tthere\u00a0", "Hello\tthere."},
         {"état", "État."},
         {"wait,", "Wait."},
         {"Τι κάνεις;", "Τι κάνεις."},

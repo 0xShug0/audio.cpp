@@ -1,3 +1,4 @@
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/community_models/soprano_tts/text_normalizer.h"
 
@@ -198,17 +199,9 @@ std::string normalize_newlines(const std::string & text) {
     for (;;) {
         const size_t end = text.find('\n', start);
         const size_t stop = end == std::string::npos ? text.size() : end;
-        std::string line = text.substr(start, stop - start);
-        size_t begin = 0;
-        while (begin < line.size() &&
-               std::isspace(static_cast<unsigned char>(line[begin])) != 0) {
-            ++begin;
-        }
-        while (!line.empty() &&
-               std::isspace(static_cast<unsigned char>(line.back())) != 0) {
-            line.pop_back();
-        }
-        line = line.substr(begin);
+        namespace prep = engine::text::normalization;
+        auto line = prep::prepare_text(std::string_view(text).substr(start, stop - start),
+                                       {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
         if (!line.empty()) {
             if (line.back() != '.' && line.back() != '!' && line.back() != '?') {
                 line.push_back('.');
@@ -748,27 +741,7 @@ std::string remove_unknown_characters(const std::string & text) {
     return out;
 }
 
-// `collapse_whitespace()`: collapse whitespace runs to one space, trim the
-// ends, and drop a space directly before sentence punctuation
-// ("word ." -> "word.").
-std::string collapse_whitespace(const std::string & text) {
-    std::string collapsed;
-    collapsed.reserve(text.size());
-    bool prev_space = false;
-    for (const char ch : text) {
-        if (std::isspace(static_cast<unsigned char>(ch)) != 0) {
-            if (!prev_space && !collapsed.empty()) {
-                collapsed.push_back(' ');
-            }
-            prev_space = true;
-        } else {
-            collapsed.push_back(ch);
-            prev_space = false;
-        }
-    }
-    while (!collapsed.empty() && collapsed.back() == ' ') {
-        collapsed.pop_back();
-    }
+std::string remove_spaces_before_punctuation(const std::string & collapsed) {
     std::string out;
     out.reserve(collapsed.size());
     for (size_t i = 0; i < collapsed.size(); ++i) {
@@ -914,11 +887,10 @@ std::string clean_soprano_text(const std::string & text) {
     out = expand_abbreviations(std::move(out));
     out = normalize_mixedcase(std::move(out));
     out = expand_special_characters(std::move(out));
-    for (char & ch : out) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-    out = remove_unknown_characters(std::move(out));
-    out = collapse_whitespace(std::move(out));
+    namespace prep = engine::text::normalization;
+    out = prep::prepare_text(remove_unknown_characters(out),
+                             {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse, prep::LetterCase::Lower});
+    out = remove_spaces_before_punctuation(out);
     out = dedup_punctuation(std::move(out));
     out = collapse_triple_letters(std::move(out));
     return out;
