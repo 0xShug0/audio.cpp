@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "family": "fish_realtime",
+  "display_name": "Fish Audio Realtime1-Mini Thinker",
+  "description": "Answer spoken questions and generate text or tool calls from speech.",
+  "category": "asr",
+  "status": "experimental",
+  "tasks": ["asr"],
+  "modes": ["offline", "streaming"],
+  "languages": ["auto"],
+  "capabilities": {},
+  "runtime": {"tags": ["gguf", "stream"]},
+  "options": {
+    "request": [
+      {"name": "system_prompt", "type": "string", "required": false, "description": "Optional system message."},
+      {"name": "instruct", "type": "string", "required": false, "description": "Instruction before the user's audio."},
+      {"name": "enable_thinking", "type": "bool", "required": false, "default": true, "description": "Allow reasoning before the reply."},
+      {"name": "max_tokens", "type": "int", "required": false, "default": 512, "min": 1, "max": 2048, "description": "Generation budget including reasoning."},
+      {"name": "temperature", "type": "float", "required": false, "default": 0.6, "min": 0, "max": 2, "description": "Sampling temperature. Zero selects greedy decoding."},
+      {"name": "top_p", "type": "float", "required": false, "default": 0.9, "min": 0, "max": 1, "description": "Cumulative probability cutoff."},
+      {"name": "top_k", "type": "int", "required": false, "default": 30, "min": 0, "description": "Candidate count. Zero disables the cutoff."},
+      {"name": "seed", "type": "int", "required": false, "min": 0, "max": 4294967295, "description": "Sampling seed."}
+    ],
+    "session": [],
+    "load": []
+  },
+  "packages": [],
+  "dependencies": [],
+  "ui": {"tags": ["GGUF", "Stream"], "docs": ["docs/community_models/fish_realtime.md"]},
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {"model": ".", "weights": "$gguf"},
+      "files": {
+        "config": "model:config.json",
+        "tokenizer_json": "model:tokenizer.json",
+        "tokenizer_config": "model:tokenizer_config.json",
+        "license": "model:LICENSE",
+        "notice": "model:NOTICE"
+      },
+      "tensors": {"weights": {"source": "weights:", "prefix": "model_weights"}}
+    }
+  ]
+}

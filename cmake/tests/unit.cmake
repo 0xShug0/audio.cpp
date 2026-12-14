@@ -194,6 +194,13 @@ if (firered_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     add_test(NAME firered_vad_rules_test COMMAND firered_vad_rules_test)
 endif()
 
+# Fish Realtime turn aggregation and context reset
+if (fish_realtime IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(fish_realtime_turn_decoder_test tests/fish_realtime/turn_decoder.cpp)
+    target_include_directories(fish_realtime_turn_decoder_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/community_models/fish_realtime)
+endif()
+
 # Request options: default text chunk mode (Fish Audio S2)
 if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(fish_audio_text_chunk_mode_test tests/fish_audio/text_chunk_mode_test.cpp)

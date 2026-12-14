@@ -24,6 +24,9 @@ struct Qwen3AudioEncoderConfig {
     int64_t downsample_hidden_size = 0;
     int64_t output_dim = 0;
     std::string activation_function = "gelu";
+    // A positive window selects causal rotary attention across CNN blocks,
+    // counting the current token. Zero keeps blockwise sinusoidal attention.
+    int64_t causal_rope_window = 0;
 };
 
 struct Qwen3AudioFeatures {

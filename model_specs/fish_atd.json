@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "family": "fish_atd",
+  "display_name": "Fish Audio Realtime1-Mini ATD",
+  "description": "Detect speech, interruptions, backchannels and turn endings in 320 ms chunks.",
+  "category": "audio_tools",
+  "status": "experimental",
+  "tasks": ["turn"],
+  "modes": ["offline", "streaming"],
+  "languages": ["auto"],
+  "capabilities": {"turn": ["turn_decision"]},
+  "runtime": {"tags": ["gguf", "stream"]},
+  "options": {
+    "request": [
+      {"name": "playing", "type": "bool", "default": false, "required": false, "description": "Assistant playback state for the input audio."},
+      {"name": "reply_spans", "type": "string", "required": false, "description": "JSON list of assistant playback intervals in seconds, e.g. [[2.0,5.5]]."},
+      {"name": "soft_reset_chunks", "type": "int", "default": 906, "min": 1, "max": 1999, "required": false, "description": "Allow a context reset at a quiet turn boundary after this many chunks."},
+      {"name": "hard_reset_chunks", "type": "int", "default": 2000, "min": 2, "max": 2000, "required": false, "description": "Reset the model context after this many chunks, including preroll."},
+      {"name": "preroll_chunks", "type": "int", "default": 4, "min": 0, "max": 32, "required": false, "description": "Leading 320 ms silence chunks used to prime the decoder."}
+    ],
+    "session": [],
+    "load": []
+  },
+  "packages": [],
+  "dependencies": [],
+  "ui": {"tags": ["GGUF", "Stream"], "docs": ["docs/community_models/fish_realtime.md"]},
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {"model": ".", "weights": "$gguf"},
+      "files": {"config": "model:config.json", "license": "model:LICENSE", "notice": "model:NOTICE"},
+      "tensors": {"weights": "weights:"}
+    }
+  ]
+}
