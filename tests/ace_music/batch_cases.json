@@ -1,0 +1,8 @@
+[
+  {"id":"guitar","text":"A folk song with fingerpicked guitar and clear vocals.","options":{"lyrics":"Over the hill we go","duration_sec":8,"seed":7},"frames":200},
+  {"id":"piano","text":"A gentle piano solo.","options":{"duration_sec":3.2,"seed":42},"frames":80},
+  {"id":"depth3","text":"A slow jazz ballad.","options":{"duration_sec":2,"loop_depth":3,"seed":1},"frames":50},
+  {"id":"depth1","text":"A fast rock song.","options":{"duration_sec":4,"loop_depth":1,"seed":8},"frames":100},
+  {"id":"piano_again","text":"A gentle piano solo.","options":{"duration_sec":3.2,"seed":42},"frames":80,"expect":"piano"},
+  {"id":"guitar_again","text":"A folk song with fingerpicked guitar and clear vocals.","options":{"lyrics":"Over the hill we go","duration_sec":8,"seed":7},"frames":200,"expect":"guitar"}
+]

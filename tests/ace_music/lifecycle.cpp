@@ -18,6 +18,7 @@ int main(int argc, char ** argv) {
         const auto log = minitts::cli::find_arg(argc, argv, "--log-file").value();
         const auto output_directory = minitts::cli::find_arg(argc, argv, "--out-dir");
         const auto backend = minitts::cli::find_arg(argc, argv, "--backend").value_or("cuda");
+        const auto width = std::stoul(minitts::cli::find_arg(argc, argv, "--batch-size").value_or("1"));
         const auto decoder = minitts::cli::find_arg(argc, argv, "--decoder-impl");
         const bool direct_output_conv = minitts::cli::has_arg(argc, argv, "--decoder-direct-output-conv");
         const bool mem_saver = minitts::cli::has_arg(argc, argv, "--mem-saver");
@@ -53,14 +54,22 @@ int main(int argc, char ** argv) {
         rt::RunMode active_mode = rt::RunMode::Offline;
         std::unordered_map<std::string, std::vector<float>> outputs;
         const auto cases = json::parse_file(cases_path);
-        for (const auto & item : cases.as_array()) {
-            const auto id = item.require("id").as_string();
-            const auto mode = item.find("streaming") && item.require("streaming").as_bool()
-                                  ? rt::RunMode::Streaming : rt::RunMode::Offline;
+        const auto make_request = [](const json::Value & item) {
             rt::TaskRequest request;
             request.text_input = rt::Transcript{item.require("text").as_string(), "auto"};
             for (const auto & [key, value] : item.require("options").as_object())
                 request.options[key] = value.is_string() ? value.as_string() : json::stringify(value);
+            return request;
+        };
+        std::vector<rt::TaskResult> results;
+        size_t lane = 0;
+        const auto & items = cases.as_array();
+        for (size_t index = 0; index < items.size(); ++index) {
+            const auto & item = items[index];
+            const auto id = item.require("id").as_string();
+            const auto mode = item.find("streaming") && item.require("streaming").as_bool()
+                                  ? rt::RunMode::Streaming : rt::RunMode::Offline;
+            auto request = make_request(item);
             if (!base || mode != active_mode || (item.find("new_session") && item.require("new_session").as_bool())) {
                 base.reset();
                 base = model->create_task_session({rt::VoiceTaskKind::AudioGeneration, mode}, options);
@@ -74,7 +83,21 @@ int main(int argc, char ** argv) {
             size_t events = 0, final_events = 0;
             double first_ms = 0;
             try {
-                if (mode == rt::RunMode::Offline) {
+                if (width > 1) {
+                    if (lane == results.size()) {
+                        std::vector<rt::TaskRequest> requests;
+                        for (size_t i = index; i < items.size() && requests.size() < width; ++i) {
+                            if (items[i].find("streaming") || (i != index && items[i].find("new_session")))
+                                throw std::invalid_argument("batch requires offline cases in one session");
+                            requests.push_back(make_request(items[i]));
+                        }
+                        results = dynamic_cast<rt::IBatchedOfflineVoiceTaskSession &>(*base).run_batch(requests);
+                        std::cout << "batch_size=" << requests.size() << " wall_ms=" << debug::elapsed_ms(started) << '\n';
+                        if (results.size() != requests.size()) throw std::runtime_error("incorrect batch size");
+                        lane = 0;
+                    }
+                    result = std::move(results[lane++]);
+                } else if (mode == rt::RunMode::Offline) {
                     result = dynamic_cast<rt::IOfflineVoiceTaskSession &>(*base).run(request);
                 } else {
                     auto & stream = dynamic_cast<rt::IStreamingVoiceTaskSession &>(*base);
@@ -131,8 +154,10 @@ int main(int argc, char ** argv) {
             const auto memory = engine::core::query_backend_memory(options.backend);
             if (memory.available)
                 debug::timing_log_scalar("ace_music.lifecycle.retained_device_mb", double(memory.used_bytes) / (1024 * 1024));
-            std::cout << id << " wall_ms=" << wall << " seconds=" << double(samples.size()) / 96000
-                      << " events=" << events << " first_audio_ms=" << first_ms << '\n';
+            std::cout << id << " seconds=" << double(samples.size()) / 96000;
+            if (width == 1)
+                std::cout << " wall_ms=" << wall << " events=" << events << " first_audio_ms=" << first_ms;
+            std::cout << '\n';
             debug::log_message(debug::LogLevel::Info, "ace_music.lifecycle", "pass " + id);
         }
         return 0;

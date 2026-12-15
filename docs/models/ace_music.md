@@ -16,6 +16,26 @@ build/debug/bin/audiocpp_cli --task gen --family ace_music \
 For vocals, supply lyrics with `--request-option 'lyrics=...'`. Section labels
 such as `[Verse]` and `[Chorus]` may be included.
 
+## Offline batching
+
+Send multiple songs to an offline ACE Music session with `POST /v1/tasks/batch`.
+Use the configured server model ID in `model`.
+
+```json
+{
+  "model": "ace",
+  "requests": [
+    {"text": "Acoustic folk duet", "options": {"lyrics": "We follow the river home", "duration_sec": 30, "seed": 7}},
+    {"text": "Instrumental jazz trio", "options": {"duration_sec": 30, "seed": 42}}
+  ]
+}
+```
+
+Songs with the same `loop_depth` share a music-token generation graph in groups
+of up to four. Planning, text encoding and rendering run per song. Group songs
+of similar length for best throughput. Each result carries its original request
+index. A fixed seed can produce different music at different batch sizes.
+
 ## Model
 
 | Field | Value |
