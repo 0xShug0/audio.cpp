@@ -504,6 +504,106 @@ void dequantize_row_q8_0(const block_q8_0 * GGML_RESTRICT x, float * GGML_RESTRI
     }
 }
 
+static inline float ggml_fp8_e4m3_to_f32(uint8_t x) {
+    const uint32_t sign = (uint32_t)(x & 0x80u) << 24;
+    const uint32_t exp  = ((uint32_t)x >> 3) & 0x0fu;
+    const uint32_t man  = (uint32_t)x & 0x07u;
+    if (exp == 0) {
+        const float v = (float) man * (1.0f/512.0f);
+        return sign ? -v : v;
+    }
+    uint32_t bits = sign | ((exp + 120u) << 23) | (man << 20);
+    if (exp == 15 && man == 7) {
+        bits = sign | 0x7fc00000u;
+    }
+    float out;
+    memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+static inline uint8_t ggml_fp8_e4m3_from_f32(float v) {
+    uint32_t f;
+    memcpy(&f, &v, sizeof(f));
+    const uint8_t sign = (uint8_t)((f >> 24) & 0x80u);
+    if ((f & 0x7fffffffu) > 0x7f800000u) {
+        return sign | 0x7fu;
+    }
+    const float a = fabsf(v);
+    if (a > 448.0f) {
+        return sign | 0x7eu;
+    }
+    if (a < 0.015625f) {
+        const int q = (int) lrintf(a * 512.0f);
+        return sign | (uint8_t)(q > 8 ? 8 : q);
+    }
+    uint32_t af;
+    memcpy(&af, &a, sizeof(af));
+    int exp = (int)((af >> 23) & 0xffu) - 127 + 7;
+    uint32_t man = (af >> 20) & 0x07u;
+    const uint32_t rem = af & 0xfffffu;
+    if (rem > 0x80000u || (rem == 0x80000u && (man & 1u))) {
+        man++;
+        if (man == 8) {
+            man = 0;
+            exp++;
+        }
+    }
+    if (exp > 15 || (exp == 15 && man > 6)) {
+        exp = 15;
+        man = 6;
+    }
+    return sign | (uint8_t)((exp << 3) | man);
+}
+
+void dequantize_row_fp8_e4m3(const block_fp8 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_FP8 == 0);
+    const int nb = k / QK_FP8;
+    for (int i = 0; i < nb; i++) {
+        const float d = x[i].d;
+        for (int j = 0; j < QK_FP8; j++) {
+            y[i*QK_FP8 + j] = ggml_fp8_e4m3_to_f32(x[i].qs[j]) * d;
+        }
+    }
+}
+
+void quantize_row_fp8_e4m3_ref(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    assert(k % QK_FP8 == 0);
+    const int nb = k / QK_FP8;
+    block_fp8 * GGML_RESTRICT y = (block_fp8 *) vy;
+    for (int i = 0; i < nb; i++) {
+        float amax = 0.0f;
+        for (int j = 0; j < QK_FP8; j++) {
+            amax = MAX(amax, fabsf(x[i*QK_FP8 + j]));
+        }
+        const float d = amax / 448.0f;
+        const float id = d > 0.0f ? 1.0f/d : 0.0f;
+        y[i].d = d;
+        for (int j = 0; j < QK_FP8; j++) {
+            y[i].qs[j] = ggml_fp8_e4m3_from_f32(x[i*QK_FP8 + j]*id);
+        }
+    }
+}
+
+void ggml_vec_dot_fp8_e4m3_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    assert(n % QK_FP8 == 0);
+    assert(nrc == 1);
+    GGML_UNUSED(bs);
+    GGML_UNUSED(bx);
+    GGML_UNUSED(by);
+    const int nb = n / QK_FP8;
+    const block_fp8 * x = (const block_fp8 *) vx;
+    const float * y = (const float *) vy;
+    float sumf = 0.0f;
+    for (int i = 0; i < nb; i++) {
+        float sum = 0.0f;
+        for (int j = 0; j < QK_FP8; j++) {
+            sum += ggml_fp8_e4m3_to_f32(x[i].qs[j]) * y[i*QK_FP8 + j];
+        }
+        sumf += sum * x[i].d;
+    }
+    *s = sumf;
+}
+
 void dequantize_row_mxfp4(const block_mxfp4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
     static const int qk = QK_MXFP4;
 
@@ -2227,6 +2327,12 @@ size_t quantize_mxfp4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
     GGML_UNUSED(quant_weights);
     quantize_row_mxfp4_ref(src, dst, (int64_t)nrow*n_per_row);
     return nrow * ggml_row_size(GGML_TYPE_MXFP4, n_per_row);
+}
+
+size_t quantize_fp8_e4m3(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
+    GGML_UNUSED(quant_weights);
+    quantize_row_fp8_e4m3_ref(src, dst, nrow*n_per_row);
+    return nrow * ggml_row_size(GGML_TYPE_FP8_E4M3, n_per_row);
 }
 
 size_t quantize_nvfp4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
