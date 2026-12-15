@@ -478,7 +478,8 @@ them. The server does not automatically prefix arbitrary keys or translate every
 CLI flag. A key accepted by one family may be rejected or unused by another.
 Use [model-specific docs](../../docs/usage.md#model-docs) and
 [`GET /v1/models?include_params=true`](api.md#get-v1models) for declared request
-controls. That endpoint does not list load/session options.
+controls. Add `include_session_params=true` for declared session options or
+`include_session_options=true` for configured values.
 
 For example, this is the options portion of a BreezeTTS model entry, not a full
 server config:

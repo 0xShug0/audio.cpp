@@ -60,8 +60,8 @@
     "/v1/models": {
       "get": {
         "operationId": "get_v1_models",
-        "summary": "List models and declared request options",
-        "description": "Returns OpenAI-style model entries for the configured audio.cpp model ids.\nEach entry's `configured` is `true` for an id the server config defines and\n`false` for a model loaded later through `POST /v1/models/load`.\nEach entry includes `device`, the effective backend device index after applying\nan optional per-model override to the server default.\n\nTwo opt-in query flags add to each entry:\n\n- `include_session_options=true` echoes the model's configured `session_options`.\n- `include_params=true` adds `params`: the request options the model's spec\n  declares under `options.request`, as the spec writes them (`name`, `type`,\n  `required`, `description`, and `default`/`min`/`max` where given). An enum row\n  that names a `preset` also carries the preset's `values`. A model whose spec\n  declares no request options returns `\"params\": []`.\n\n```bash\ncurl 'http://127.0.0.1:8080/v1/models?include_params=true'\n```\n\nThe list describes options; it does not validate them. Requests are still checked\nper model as before.",
+        "summary": "List models and declared options",
+        "description": "Returns OpenAI-style model entries for the configured audio.cpp model ids.\nEach entry's `configured` is `true` for an id the server config defines and\n`false` for a model loaded later through `POST /v1/models/load`.\nEach entry includes `device`, the effective backend device index after applying\nan optional per-model override to the server default.\n\nThree independent query flags add fields to each entry.\n\n- `include_session_options=true` echoes the model's configured `session_options`.\n- `include_params=true` adds `params`: the request options the model's spec\n  declares under `options.request`, as the spec writes them (`name`, `type`,\n  `required`, `description`, and `default`/`min`/`max` where given). An enum row\n  that names a `preset` also carries the preset's `values`. A model whose spec\n  declares no request options returns `\"params\": []`.\n- `include_session_params=true` adds `session_params` from `options.session`\n  with the same metadata and preset expansion. If none are declared, the\n  server returns `\"session_params\": []`.\n\n```bash\ncurl 'http://127.0.0.1:8080/v1/models?include_params=true&include_session_params=true'\n```\n\nThe list describes options; it does not validate them. Requests are still checked\nper model as before.",
         "responses": {
           "200": {
             "description": "Successful response.",
@@ -118,6 +118,19 @@
               ]
             },
             "description": "Set true or 1 to include declared request option metadata."
+          },
+          {
+            "name": "include_session_params",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "1"
+              ]
+            },
+            "description": "Set true or 1 to include declared session option metadata."
           }
         ]
       }
@@ -3614,6 +3627,9 @@
                 }
               }
             }
+          },
+          "session_params": {
+            "$ref": "#/components/schemas/Model/properties/params"
           }
         },
         "required": [

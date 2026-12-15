@@ -54,9 +54,12 @@ struct RequestDispatcher {
             query_param(request.query, "include_session_options");
         const auto include_params =
             query_param(request.query, "include_params");
+        const auto include_session_params =
+            query_param(request.query, "include_session_params");
         response = json_response(state.models_json(
             include_session_options == "true" || include_session_options == "1",
-            include_params == "true" || include_params == "1"));
+            include_params == "true" || include_params == "1",
+            include_session_params == "true" || include_session_params == "1"));
       } else if (request.method == "GET" &&
                  request.path == "/v1/audio/voices") {
         response = state.handle_voices(request);

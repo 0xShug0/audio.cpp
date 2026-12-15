@@ -98,7 +98,7 @@ Each entry's `configured` is `true` for an id the server config defines and
 Each entry includes `device`, the effective backend device index after applying
 an optional per-model override to the server default.
 
-Two opt-in query flags add to each entry:
+Three independent query flags add fields to each entry.
 
 - `include_session_options=true` echoes the model's configured `session_options`.
 - `include_params=true` adds `params`: the request options the model's spec
@@ -106,9 +106,12 @@ Two opt-in query flags add to each entry:
   `required`, `description`, and `default`/`min`/`max` where given). An enum row
   that names a `preset` also carries the preset's `values`. A model whose spec
   declares no request options returns `"params": []`.
+- `include_session_params=true` adds `session_params` from `options.session`
+  with the same metadata and preset expansion. If none are declared, the
+  server returns `"session_params": []`.
 
 ```bash
-curl 'http://127.0.0.1:8080/v1/models?include_params=true'
+curl 'http://127.0.0.1:8080/v1/models?include_params=true&include_session_params=true'
 ```
 
 The list describes options; it does not validate them. Requests are still checked
@@ -120,6 +123,7 @@ per model as before.
 |---|---|---|---|---|
 | `include_session_options` | query | No | string | Set true or 1 to include configured session options. Values: `["true", "1"]`. |
 | `include_params` | query | No | string | Set true or 1 to include declared request option metadata. Values: `["true", "1"]`. |
+| `include_session_params` | query | No | string | Set true or 1 to include declared session option metadata. Values: `["true", "1"]`. |
 
 ### Responses
 
@@ -2273,6 +2277,7 @@ Type: object.
 | `path` | string | Yes | Server-local model path. |
 | `session_options` | object | No |  |
 | `params` | array of object | No |  |
+| `session_params` | [params](#schema-params) | No |  |
 
 <a id="schema-health"></a>
 
