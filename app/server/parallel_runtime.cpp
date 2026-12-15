@@ -2491,7 +2491,7 @@ HttpResponse ParallelServerState::handle_voices(const HttpRequest & request) con
             (void) preset;
             voices.push_back(name);
         }
-        const auto embeddings_dir = model.config.path / "embeddings";
+        const auto embeddings_dir = resolve_model_embeddings_dir(model.config.path);
         std::error_code ec;
         if (std::filesystem::is_directory(embeddings_dir, ec)) {
             for (const auto & entry : std::filesystem::directory_iterator(embeddings_dir, ec)) {

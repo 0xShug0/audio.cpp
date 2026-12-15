@@ -606,6 +606,18 @@ if (WIN32)
 endif()
 add_test(NAME server_multipart_detail_options_test COMMAND server_multipart_detail_options_test)
 set_tests_properties(server_multipart_detail_options_test PROPERTIES TIMEOUT 60)
+add_executable(server_voices_test
+    tests/unittests/test_server_voices.cpp ${server_multipart_detail_sources})
+target_include_directories(server_voices_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_voices_test PRIVATE engine_runtime ggml Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_voices_test PRIVATE ws2_32)
+endif()
+add_test(NAME server_voices_test COMMAND server_voices_test)
+set_tests_properties(server_voices_test PROPERTIES TIMEOUT 60)
 set(AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/generated/server_omp_threads_test")
 file(MAKE_DIRECTORY "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}")
