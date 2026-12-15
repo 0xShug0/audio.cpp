@@ -285,7 +285,7 @@ void ParallelServerState::refresh_model_option_flags(LoadedModel & model) {
         model.accepts_speaking_rate = model_accepts_request_option(
             model.config.family, "speaking_rate", effective_override, model.config.path);
     }
-    model.request_params_json = model_request_params_json(
+    model.discovery = model_discovery_json(
         model.config.family, effective_override, model.config.path);
 }
 
@@ -452,7 +452,7 @@ HttpResponse ParallelServerState::handle_model_load(const std::string & body_tex
             existing->accepts_language = candidate->accepts_language;
             existing->accepts_speed = candidate->accepts_speed;
             existing->accepts_speaking_rate = candidate->accepts_speaking_rate;
-            existing->request_params_json.swap(candidate->request_params_json);
+            std::swap(existing->discovery, candidate->discovery);
         }
         // On a backend/load failure the complete new configuration remains
         // registered but unloaded, ready for retry; no partial pool is published.
@@ -2526,7 +2526,8 @@ HttpResponse ParallelServerState::handle_voices(const HttpRequest & request) con
     return json_response(out.str());
 }
 
-std::string ParallelServerState::models_json(bool include_session_options, bool include_params) const {
+std::string ParallelServerState::models_json(bool include_session_options, bool include_params,
+    bool include_session_params, bool include_spec) const {
     std::vector<LoadedModel *> registered;
     {
         std::lock_guard<std::mutex> state_lock(models_mutex_);
@@ -2560,7 +2561,13 @@ std::string ParallelServerState::models_json(bool include_session_options, bool 
             out << ",\"session_options\":" << options_json(model.config.session_options);
         }
         if (include_params) {
-            out << ",\"params\":" << model.request_params_json;
+            out << ",\"params\":" << model.discovery.request;
+        }
+        if (include_session_params) {
+            out << ",\"session_params\":" << model.discovery.session;
+        }
+        if (include_spec && !model.discovery.spec.empty()) {
+            out << ",\"spec\":" << model.discovery.spec;
         }
         out << "}";
     }
