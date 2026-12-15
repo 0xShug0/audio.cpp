@@ -126,17 +126,19 @@ against the bundled Silero VAD (v6.2) and against the default chunking without a
 VAD. CPU only, Xeon Gold 5412U, 8 threads. Quiet speech was made by attenuating
 the clips with ffmpeg (`volume`), so it is quiet but without extra noise.
 
-| Test | No VAD | Silero VAD | GigaAM VAD |
+| Test (lower is better in every row) | No VAD | Silero VAD | GigaAM VAD |
 |---|---|---|---|
-| 17 short pieces of Russian conversation at -30 dB (219 words without a VAD): words lost, empty outputs | 0, 0 | 20, 3 | 1, 0 |
-| The same at -20 dB | 0, 0 | 3, 1 | 2, 0 |
-| 142 clips without speech (music, room noise, pauses in videos): clips with text | 80 | 3 | 1 |
-| White noise, 1.65 s, at three levels: clips with text | 3 | 0 | 0 |
-| FLEURS ru test, first 200 clips: WER against `transcription` (Whisper basic normalizer, `ё` folded to `е`) | 3.35 % | 3.47 % | 3.45 % |
-| FLEURS, 200 clips (38.6 min): time, model load included | 55.1 s | 55.8 s | 51.1 s |
-| The 159 clips above with and without speech (17 min): time | 24.4 s | 5.3 s | 3.5 s |
+| 17 short pieces of Russian conversation at -30 dB (219 words without a VAD): words lost, empty outputs | 0, 0 | 20, 3 | **1, 0** |
+| The same at -20 dB | 0, 0 | 3, 1 | **2, 0** |
+| 142 clips without speech (music, room noise, pauses in videos): clips with text | 80 | 3 | **1** |
+| White noise, 1.65 s, at three levels: clips with text | 3 | **0** | **0** |
+| FLEURS ru test, first 200 clips: WER against `transcription` (Whisper basic normalizer, `ё` folded to `е`) | **3.35 %** | 3.47 % | 3.45 % |
+| FLEURS, 200 clips (38.6 min): time, model load included | 55.1 s | 55.8 s | **51.1 s** |
+| The 159 clips above with and without speech (17 min): time | 24.4 s | 5.3 s | **3.5 s** |
 
-Lost words are counted against the output without a VAD on the same clip. The one
+Lost words are counted against the output without a VAD on the same clip, so No VAD
+is the reference in those rows; bold there marks the better VAD, elsewhere the best
+value. The one
 word GigaAM VAD loses at -30 dB is a short `Ага.` that both VADs turn into
 `Ohh. Ohh.`; Silero's losses at -30 dB are whole short replies and the start of a
 long phrase. On the same pieces without attenuation, GigaAM VAD adds 6 words
@@ -146,30 +148,41 @@ seems to hold a sound. Times are the mean of two runs.
 
 ### Other ASR families
 
-The same Russian sets with Parakeet-TDT-0.6B-v3 Q8_0 (`audio_chunk_duration_sec=30`),
-Qwen3-ASR-1.7B Q8_0 (`language=Russian`) and TheWhisper large-v3-turbo Q8_0
+The same Russian sets with GigaAM-v4 (from the table above), Parakeet-TDT-0.6B-v3 Q8_0
+(`audio_chunk_duration_sec=30`), Qwen3-ASR-1.7B Q8_0 (`language=Russian`) and TheWhisper large-v3-turbo Q8_0
 (`crisperwhisper`, `language=ru`), CPU, one run each. Parakeet and Qwen3 use
 `audio_chunk_mode=vad` with the VAD in `<family>.vad_model_path`. Whisper has no VAD
 chunk mode, so its chunks were cut with the framework chunker
 (`--task vad --vad-chunks-out`: 0.25 s padding, pauses up to 0.5 s merged, at most
-30 s), transcribed one by one and joined. Cells: words lost / empty outputs on the
-17 pieces at -30 dB; clips with text out of the 142 without speech; WER on the 200
-FLEURS clips (raw reference / normalized, `ё` folded to `е`).
+30 s), transcribed one by one and joined. WER is on the 200 FLEURS clips against the
+raw reference and against the normalized one (`ё` folded to `е`). Lower is better in every column. Lost words and empty outputs are counted against the output without a VAD, so the No VAD rows are the reference there (0 by definition); bold marks the better VAD in those two columns and the best value for that ASR in the others.
 
-| ASR | No VAD | Silero VAD | GigaAM VAD |
-|---|---|---|---|
-| Parakeet-TDT-0.6B-v3 | 0 / 0; 4; 6.26 / 4.91 % | 27 / 3; 3; 6.18 / 4.81 % | 6 / 0; 1; 6.13 / 4.78 % |
-| Qwen3-ASR-1.7B | 0 / 0; 142; 5.34 / 4.45 % | 22 / 3; 3; 5.93 / 4.78 % | 2 / 0; 1; 6.03 / 4.88 % |
-| TheWhisper large-v3-turbo | 0 / 0; 42; 4.88 / 3.65 % | 19 / 3; 1; 5.24 / 3.95 % | 2 / 0; 1; 5.08 / 3.80 % |
+| ASR | VAD | Words lost at −30 dB ↓ | Empty outputs at −30 dB ↓ | Clips with text, of 142 without speech ↓ | FLEURS WER, raw / normalized ↓ |
+|---|---|---|---|---|---|
+| GigaAM-v4 RNN-T Q8_0 | No VAD | 0 | 0 | 80 | **4.78** / **3.35** % |
+|  | Silero VAD | 20 | 3 | 3 | 4.85 / 3.47 % |
+|  | GigaAM VAD | **1** | **0** | **1** | 4.83 / 3.45 % |
+| Parakeet-TDT-0.6B-v3 Q8_0 (`audio_chunk_duration_sec=30`) | No VAD | 0 | 0 | 4 | 6.26 / 4.91 % |
+|  | Silero VAD | 27 | 3 | 3 | 6.18 / 4.81 % |
+|  | GigaAM VAD | **6** | **0** | **1** | **6.13** / **4.78** % |
+| Qwen3-ASR-1.7B Q8_0 | No VAD | 0 | 0 | 142 | **5.34** / **4.45** % |
+|  | Silero VAD | 22 | 3 | 3 | 5.93 / 4.78 % |
+|  | GigaAM VAD | **2** | **0** | **1** | 6.03 / 4.88 % |
+| TheWhisper large-v3-turbo Q8_0 | No VAD | 0 | 0 | 42 | **4.88** / **3.65** % |
+|  | Silero VAD | 19 | 3 | **1** | 5.24 / 3.95 % |
+|  | GigaAM VAD | **2** | **0** | **1** | 5.08 / 3.80 % |
 
 Without a VAD, Qwen3-ASR writes text on all 142 clips without speech and Whisper on
-42 (12 of them loops of one phrase on dither); with either VAD one clip is left, and
+42 (12 of them loops of one phrase on dither); with GigaAM VAD one clip is left (with
+Silero 3 and 1), and
 Whisper gets through those clips 7 to 8 times faster (908 s, against 121 s with
 Silero and 109 s with GigaAM VAD). On English (LibriSpeech test-clean, 200
 utterances, `language=en` for Whisper) the two VADs are even: WER 1.95 % with GigaAM
 VAD, 2.00 % with Silero and 1.97 % without a VAD for Whisper; 2.27 %, 2.35 % and
 2.22 % for Parakeet; one clip of 142 with text with either VAD. The gain of GigaAM
-VAD is on quiet Russian speech.
+VAD is on quiet Russian speech and on audio without speech; on loud read speech
+(FLEURS) neither VAD lowers the WER except with Parakeet, and GigaAM VAD stays
+within +0.7 points of no VAD, close to Silero.
 
 ### Backends
 
