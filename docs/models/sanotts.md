@@ -161,7 +161,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
   phonemizes past the voice's token limit is bisected at whitespace.
 - `sanotts.exec_plan` (session, JSON object of component plans encoded as a string, default `{}`) —
   for nano voices, the default selects NEON when the resolved backend is CPU and
-  the build supports AArch64 NEON; otherwise it uses GGML. Set
+  the CPU supports AArch64 NEON or x86-64 AVX; otherwise it uses GGML. Set
   `decoder.impl` to `ggml` to explicitly retain the original graph.
   `{"decoder":{"impl":"neon"}}` runs the frame stage and decoder
   with hand-written AArch64 NEON kernels instead of the GGML graph (see
@@ -169,7 +169,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
   duration and token stages in NEON when both are on the CPU backend, and, when
   the NEON iSTFT is selected, computes decoder, iSTFT and DC block in one pass
   on a persistent thread pool. Output does not depend on the thread count. With
-  `ENGINE_ENABLE_NEON=ON` those stages are unchanged. Explicit `neon` requires CPU and an AArch64 NEON build; failures
+  `ENGINE_ENABLE_NEON=ON` those stages are unchanged. Explicit `neon` requires CPU and an AArch64 NEON or x86-64 AVX build; failures
   are not retried with GGML. Explicit NEON is rejected for Piperlite voices.
   No artifact files or implementation-specific `params` are used. An optional `decoder.backend` must match the session
   backend; NEON only supports CPU. See [component execution plans](../build/rockchip-npu.md#component-execution-plans).
@@ -282,6 +282,18 @@ Select it with `--session-option 'sanotts.exec_plan={"decoder":{"impl":"neon"}}'
 The host iSTFT that follows the decoder has its own NEON implementation, selected the same way
 (`{"istft":{"impl":"neon"}}`; `host` keeps the framework iSTFT). It matches the host iSTFT to
 float rounding (about 1 LSB in 16-bit audio), not bit-exactly.
+
+On x86-64 the same two implementations run with SSE4.1 (iSTFT) and AVX (decoder) instructions, checked
+at run time; the kernels use no FMA, so any AVX CPU qualifies. Output matches the GGML path to about
+1 LSB (89 dB SNR). Intel Core i5-2500 (4 cores, no FMA/AVX2), FreeBSD, whole `audiocpp_cli` process,
+4 threads, median of 15 interleaved runs:
+
+| Text (audio) | GGML decoder + host iSTFT | AVX decoder + SSE4.1 iSTFT | Speed-up |
+|---|---:|---:|---:|
+| short (3.3 s) | 42 ms | 29 ms | 1.45× |
+| sentence (6.9 s) | 70 ms | 41 ms | 1.71× |
+| paragraph (15.5 s) | 135 ms | 74 ms | 1.82× |
+| email (42.6 s) | 339 ms | 166 ms | 2.04× |
 
 Raspberry Pi 400 (Cortex-A72, 4 GB), CPU backend, `--threads 3` pinned to
 three cores, whole `audiocpp_cli` process, best of 3. Same build for both

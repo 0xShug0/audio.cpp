@@ -3,8 +3,28 @@
 #include <stdexcept>
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
+#define SANOTTS_DEC_NEON 1
+#elif defined(__AVX__) && defined(__SSE4_1__)
+#define SANOTTS_DEC_X86 1
+#endif
 
+#if defined(SANOTTS_DEC_NEON) || defined(SANOTTS_DEC_X86)
+
+#if defined(SANOTTS_DEC_NEON)
 #include <arm_neon.h>
+#define SANOTTS_CPU_RELAX() __asm__ __volatile__("yield")
+#else
+#include <immintrin.h>
+#include "engine/community_models/sanotts/x86_neon_shim.h"
+#define SANOTTS_CPU_RELAX() _mm_pause()
+#if defined(__clang__)
+#define SANOTTS_UNROLL_12 _Pragma("clang loop unroll(full)")
+#elif defined(__GNUC__)
+#define SANOTTS_UNROLL_12 _Pragma("GCC unroll 12")
+#else
+#define SANOTTS_UNROLL_12
+#endif
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -117,7 +137,7 @@ public:
         }
         for (int spin = 0; generation_.load(std::memory_order_acquire) == generation; ++spin) {
             if (spin < 4096) {
-                __asm__ __volatile__("yield");
+                SANOTTS_CPU_RELAX();
             } else {
                 std::this_thread::yield();
             }
@@ -174,7 +194,7 @@ public:
         fn(0, nt);
         for (int spin = 0; done_.load(std::memory_order_acquire) < nw; ++spin) {
             if (spin < 8192) {
-                __asm__ __volatile__("yield");
+                SANOTTS_CPU_RELAX();
             } else {
                 std::this_thread::yield();
             }
@@ -199,7 +219,7 @@ private:
                     if (g != my_gen) {
                         break;
                     }
-                    __asm__ __volatile__("yield");
+                    SANOTTS_CPU_RELAX();
                 }
                 if (g == my_gen) {
                     sleeping_.fetch_add(1, std::memory_order_seq_cst);
@@ -494,6 +514,7 @@ void dc_block_4way(float * out, size_t n) {
     }
 }
 
+#if defined(SANOTTS_DEC_NEON)
 // ============================================================================
 // Exact FP32 8x12 NEON Microkernels
 // ============================================================================
@@ -704,6 +725,146 @@ __attribute__((noinline)) void head_group_8x12_f32(
     store_tile_8x12(out8x12[0], 0, a00,a01,a02,a10,a11,a12,a20,a21,a22,a30,a31,a32,a40,a41,a42,a50,a51,a52,a60,a61,a62,a70,a71,a72);
 }
 
+#else
+// ============================================================================
+// Exact FP32 8x12 AVX Microkernels (x86-64)
+// One accumulator per frame holds all 8 output channels (12 ymm); each (input channel, tap) step
+// is one 8-weight load plus 12 broadcast-multiply-adds. No FMA, so every step rounds twice.
+// ============================================================================
+struct Acc12 { __m256 a[12]; };
+
+__attribute__((always_inline)) inline void acc_init(Acc12 & c, const float * bias8) {
+    const __m256 b = _mm256_loadu_ps(bias8);
+    for (int f = 0; f < 12; ++f) c.a[f] = b;
+}
+
+__attribute__((always_inline)) inline void acc_step(Acc12 & c, const float * x, const float * w8) {
+    const __m256 w = _mm256_loadu_ps(w8);
+    SANOTTS_UNROLL_12
+    for (int f = 0; f < 12; ++f) c.a[f] = _mm256_add_ps(c.a[f], _mm256_mul_ps(w, _mm256_broadcast_ss(x + f)));
+}
+
+__attribute__((always_inline)) inline void transpose8x8(__m256 & r0, __m256 & r1, __m256 & r2, __m256 & r3,
+                                                       __m256 & r4, __m256 & r5, __m256 & r6, __m256 & r7) {
+    const __m256 t0 = _mm256_unpacklo_ps(r0, r1), t1 = _mm256_unpackhi_ps(r0, r1);
+    const __m256 t2 = _mm256_unpacklo_ps(r2, r3), t3 = _mm256_unpackhi_ps(r2, r3);
+    const __m256 t4 = _mm256_unpacklo_ps(r4, r5), t5 = _mm256_unpackhi_ps(r4, r5);
+    const __m256 t6 = _mm256_unpacklo_ps(r6, r7), t7 = _mm256_unpackhi_ps(r6, r7);
+    const __m256 s0 = _mm256_shuffle_ps(t0, t2, 0x44), s1 = _mm256_shuffle_ps(t0, t2, 0xEE);
+    const __m256 s2 = _mm256_shuffle_ps(t1, t3, 0x44), s3 = _mm256_shuffle_ps(t1, t3, 0xEE);
+    const __m256 s4 = _mm256_shuffle_ps(t4, t6, 0x44), s5 = _mm256_shuffle_ps(t4, t6, 0xEE);
+    const __m256 s6 = _mm256_shuffle_ps(t5, t7, 0x44), s7 = _mm256_shuffle_ps(t5, t7, 0xEE);
+    r0 = _mm256_permute2f128_ps(s0, s4, 0x20); r1 = _mm256_permute2f128_ps(s1, s5, 0x20);
+    r2 = _mm256_permute2f128_ps(s2, s6, 0x20); r3 = _mm256_permute2f128_ps(s3, s7, 0x20);
+    r4 = _mm256_permute2f128_ps(s0, s4, 0x31); r5 = _mm256_permute2f128_ps(s1, s5, 0x31);
+    r6 = _mm256_permute2f128_ps(s2, s6, 0x31); r7 = _mm256_permute2f128_ps(s3, s7, 0x31);
+}
+
+/** Channel-major tile out[8][12] (row stride 12) from the frame-major accumulators. */
+__attribute__((always_inline)) inline void acc_to_tile(const Acc12 & c, float * tile) {
+    __m256 r0 = c.a[0], r1 = c.a[1], r2 = c.a[2], r3 = c.a[3], r4 = c.a[4], r5 = c.a[5], r6 = c.a[6], r7 = c.a[7];
+    transpose8x8(r0, r1, r2, r3, r4, r5, r6, r7);
+    _mm256_storeu_ps(tile + 0 * 12, r0); _mm256_storeu_ps(tile + 1 * 12, r1);
+    _mm256_storeu_ps(tile + 2 * 12, r2); _mm256_storeu_ps(tile + 3 * 12, r3);
+    _mm256_storeu_ps(tile + 4 * 12, r4); _mm256_storeu_ps(tile + 5 * 12, r5);
+    _mm256_storeu_ps(tile + 6 * 12, r6); _mm256_storeu_ps(tile + 7 * 12, r7);
+    const __m256 z = _mm256_setzero_ps();
+    __m256 q0 = c.a[8], q1 = c.a[9], q2 = c.a[10], q3 = c.a[11], q4 = z, q5 = z, q6 = z, q7 = z;
+    transpose8x8(q0, q1, q2, q3, q4, q5, q6, q7);
+    _mm_storeu_ps(tile + 0 * 12 + 8, _mm256_castps256_ps128(q0)); _mm_storeu_ps(tile + 1 * 12 + 8, _mm256_castps256_ps128(q1));
+    _mm_storeu_ps(tile + 2 * 12 + 8, _mm256_castps256_ps128(q2)); _mm_storeu_ps(tile + 3 * 12 + 8, _mm256_castps256_ps128(q3));
+    _mm_storeu_ps(tile + 4 * 12 + 8, _mm256_castps256_ps128(q4)); _mm_storeu_ps(tile + 5 * 12 + 8, _mm256_castps256_ps128(q5));
+    _mm_storeu_ps(tile + 6 * 12 + 8, _mm256_castps256_ps128(q6)); _mm_storeu_ps(tile + 7 * 12 + 8, _mm256_castps256_ps128(q7));
+}
+
+__attribute__((always_inline)) inline void store_tile_8x12(float * dst_tile, int o0, const Acc12 & c) {
+    acc_to_tile(c, dst_tile + static_cast<size_t>(o0) * 12);
+}
+
+__attribute__((always_inline)) inline void store_cm_8x12(float * out, int T, int t0, int m, int o0, int no, const Acc12 & c) {
+    alignas(32) float tmp[8][12];
+    acc_to_tile(c, tmp[0]);
+    for (int j = 0; j < no; ++j) {
+        float * q = out + static_cast<size_t>(o0 + j) * T + t0;
+        if (m == 12) { _mm256_storeu_ps(q, _mm256_loadu_ps(tmp[j])); _mm_storeu_ps(q + 8, _mm_loadu_ps(tmp[j] + 8)); }
+        else std::memcpy(q, tmp[j], sizeof(float) * m);
+    }
+}
+
+__attribute__((always_inline)) inline void add_store_cm_8x12(float * out, int T, int t0, int m, int o0, int no, const Acc12 & c) {
+    alignas(32) float tmp[8][12];
+    acc_to_tile(c, tmp[0]);
+    for (int j = 0; j < no; ++j) {
+        float * q = out + static_cast<size_t>(o0 + j) * T + t0;
+        if (m == 12) {
+            _mm256_storeu_ps(q, _mm256_add_ps(_mm256_loadu_ps(q), _mm256_loadu_ps(tmp[j])));
+            _mm_storeu_ps(q + 8, _mm_add_ps(_mm_loadu_ps(q + 8), _mm_loadu_ps(tmp[j] + 8)));
+        } else for (int t = 0; t < m; ++t) q[t] += tmp[j][t];
+    }
+}
+
+/** Frame-major rows: out[(t0 + f) * rows_ld + o0 + co]; the accumulators already have that shape. */
+__attribute__((always_inline)) inline void store_rows_8x12(float * out, int rows_ld, int t0, int m, int o0, int no, const Acc12 & c) {
+    if (no == 8) {
+        for (int f = 0; f < m; ++f) _mm256_storeu_ps(out + static_cast<size_t>(t0 + f) * rows_ld + o0, c.a[f]);
+        return;
+    }
+    alignas(32) float row[8];
+    for (int f = 0; f < m; ++f) {
+        _mm256_storeu_ps(row, c.a[f]);
+        std::memcpy(out + static_cast<size_t>(t0 + f) * rows_ld + o0, row, sizeof(float) * no);
+    }
+}
+
+__attribute__((noinline)) void gemm_8x12_cm(const float * xblk, int cin, const PackedConv & c, float * out, int T, int t0, int m, bool add_res) {
+    for (int ob = 0; ob < c.co8 / 8; ++ob) {
+        const int o0 = ob * 8, no = std::min(8, c.cout - o0);
+        Acc12 acc;
+        acc_init(acc, c.bias.data() + o0);
+        const float * wp = c.wf32.data() + static_cast<size_t>(ob) * cin * 8, * xp = xblk;
+        for (int ci = 0; ci < cin; ++ci, xp += 12, wp += 8) acc_step(acc, xp, wp);
+        if (add_res) add_store_cm_8x12(out, T, t0, m, o0, no, acc);
+        else store_cm_8x12(out, T, t0, m, o0, no, acc);
+    }
+}
+
+__attribute__((noinline)) void gemm_8x12_to_tile_gelu(const float * xblk, int cin, const PackedConv & c, float * dst_tile) {
+    for (int ob = 0; ob < c.co8 / 8; ++ob) {
+        const int o0 = ob * 8;
+        Acc12 acc;
+        acc_init(acc, c.bias.data() + o0);
+        const float * wp = c.wf32.data() + static_cast<size_t>(ob) * cin * 8, * xp = xblk;
+        for (int ci = 0; ci < cin; ++ci, xp += 12, wp += 8) acc_step(acc, xp, wp);
+        store_tile_8x12(dst_tile, o0, acc);
+    }
+    const int total = c.cout * 12;
+    int i = 0;
+    for (; i + 8 <= total; i += 8) { vst1q_f32(dst_tile+i, gelu4(vld1q_f32(dst_tile+i))); vst1q_f32(dst_tile+i+4, gelu4(vld1q_f32(dst_tile+i+4))); }
+    for (; i < total; i += 4) vst1q_f32(dst_tile+i, gelu4(vld1q_f32(dst_tile+i)));
+}
+
+__attribute__((noinline)) void gemm_8x12_rows(const float * xblk, int cin, const PackedConv & c, float * out, int rows_ld, int t0, int m) {
+    for (int ob = 0; ob < c.co8 / 8; ++ob) {
+        const int o0 = ob * 8, no = std::min(8, c.cout - o0);
+        Acc12 acc;
+        acc_init(acc, c.bias.data() + o0);
+        const float * wp = c.wf32.data() + static_cast<size_t>(ob) * cin * 8, * xp = xblk;
+        for (int ci = 0; ci < cin; ++ci, xp += 12, wp += 8) acc_step(acc, xp, wp);
+        store_rows_8x12(out, rows_ld, t0, m, o0, no, acc);
+    }
+}
+
+__attribute__((noinline)) void head_group_8x12_f32(
+    const float * ln_blk, int cin, const float * wp, const float * bp, float out8x12[8][12]) {
+    Acc12 acc;
+    acc_init(acc, bp);
+    const float * xp = ln_blk;
+    for (int ci = 0; ci < cin; ++ci, xp += 12, wp += 8) acc_step(acc, xp, wp);
+    acc_to_tile(acc, out8x12[0]);
+}
+
+#endif
+
 inline void pack_win_k5(const float * src, int cin, int T, int t0, float * win) {
     if (t0 >= 2 && t0 + 14 <= T) {
         for (int ci = 0; ci < cin; ++ci) {
@@ -741,6 +902,7 @@ inline void pack_win_general(const float * src, int cin, int K, int stride, int 
     }
 }
 
+#if defined(SANOTTS_DEC_NEON)
 __attribute__((noinline)) void conv_k5_tile(const PackedConv & c, const float * win, float * out, int T, int t0, int m, int mode) {
     const int cin = c.cin;
     for (int ob = 0; ob < c.co8 / 8; ++ob) {
@@ -810,6 +972,69 @@ __attribute__((noinline)) void conv_k_general_tile(const PackedConv & c, const f
         else store_cm_8x12(out, T, t0, m, o0, no, a00,a01,a02,a10,a11,a12,a20,a21,a22,a30,a31,a32,a40,a41,a42,a50,a51,a52,a60,a61,a62,a70,a71,a72);
     }
 }
+
+#else
+// Mode 1: SiLU into out; mode 2: add into out; mode 0: store into out.
+__attribute__((always_inline)) inline void conv_store(Acc12 & acc, float * out, float * dst_tile, int T, int t0, int m,
+                                                      int o0, int no, int mode) {
+    if (dst_tile != nullptr) { store_tile_8x12(dst_tile, o0, acc); return; }
+    if (mode == 1) {
+        alignas(32) float tmp[8][12];
+        acc_to_tile(acc, tmp[0]);
+        for (int j = 0; j < no; ++j) {
+            const float32x4_t v0 = silu4(vld1q_f32(tmp[j])), v1 = silu4(vld1q_f32(tmp[j]+4)), v2 = silu4(vld1q_f32(tmp[j]+8));
+            float * dst = out + static_cast<size_t>(o0 + j) * T + t0;
+            if (m == 12) { vst1q_f32(dst, v0); vst1q_f32(dst+4, v1); vst1q_f32(dst+8, v2); }
+            else { float row[12]; vst1q_f32(row, v0); vst1q_f32(row+4, v1); vst1q_f32(row+8, v2); std::memcpy(dst, row, sizeof(float) * m); }
+        }
+    } else if (mode == 2) add_store_cm_8x12(out, T, t0, m, o0, no, acc);
+    else store_cm_8x12(out, T, t0, m, o0, no, acc);
+}
+
+__attribute__((noinline)) void conv_k5_tile(const PackedConv & c, const float * win, float * out, int T, int t0, int m, int mode) {
+    const int cin = c.cin;
+    for (int ob = 0; ob < c.co8 / 8; ++ob) {
+        const int o0 = ob * 8, no = std::min(8, c.cout - o0);
+        Acc12 acc;
+        acc_init(acc, c.bias.data() + o0);
+        const float * wp = c.wf32.data() + static_cast<size_t>(ob) * cin * 5 * 8, * xp = win;
+        for (int ci = 0; ci < cin; ++ci, xp += 16) {
+            for (int kk = 0; kk < 5; ++kk, wp += 8) acc_step(acc, xp + kk, wp);
+        }
+        conv_store(acc, out, nullptr, T, t0, m, o0, no, mode);
+    }
+}
+
+__attribute__((noinline)) void conv_k7_to_tile(const PackedConv & c, const float * win7, float * dst_tile) {
+    const int cin = c.cin;
+    for (int ob = 0; ob < c.co8 / 8; ++ob) {
+        const int o0 = ob * 8;
+        Acc12 acc;
+        acc_init(acc, c.bias.data() + o0);
+        const float * wp = c.wf32.data() + static_cast<size_t>(ob) * cin * 7 * 8, * xp = win7;
+        for (int ci = 0; ci < cin; ++ci, xp += 20) {
+            for (int kk = 0; kk < 7; ++kk, wp += 8) acc_step(acc, xp + kk, wp);
+        }
+        store_tile_8x12(dst_tile, o0, acc);
+    }
+}
+
+__attribute__((noinline)) void conv_k_general_tile(const PackedConv & c, const float * win, int stride, float * out, float * dst_tile, int T, int t0, int m, int mode) {
+    const int cin = c.cin, K = c.kernel;
+    for (int ob = 0; ob < c.co8 / 8; ++ob) {
+        const int o0 = ob * 8, no = std::min(8, c.cout - o0);
+        Acc12 acc;
+        acc_init(acc, c.bias.data() + o0);
+        const float * wp = c.wf32.data() + static_cast<size_t>(ob) * cin * K * 8;
+        for (int ci = 0; ci < cin; ++ci) {
+            const float * xp = win + static_cast<size_t>(ci) * stride;
+            for (int kk = 0; kk < K; ++kk, wp += 8) acc_step(acc, xp + kk, wp);
+        }
+        conv_store(acc, out, dst_tile, T, t0, m, o0, no, mode);
+    }
+}
+
+#endif
 
 inline void ln_to_tile12(const float * src, int C, int T, int t0, int m, const float * g, const float * b, float * out_blk) {
     const float inv_c = 1.0F / static_cast<float>(C);
@@ -1231,7 +1456,13 @@ void SanoTtsNeonDecoder::Impl::worker(const float * context, const float * feats
     }
 }
 
-bool SanoTtsNeonDecoder::available() { return true; }
+bool SanoTtsNeonDecoder::available() {
+#if defined(SANOTTS_DEC_X86)
+    return __builtin_cpu_supports("avx") != 0;
+#else
+    return true;
+#endif
+}
 
 SanoTtsNeonDecoder::SanoTtsNeonDecoder(const SanoTtsConfig & config, const WeightReader & read,
                                        int threads)
@@ -1496,7 +1727,7 @@ std::vector<float> SanoTtsNeonDecoder::decode_audio(const std::vector<float> & c
 
 }  // namespace engine::models::sanotts
 
-#else  // no AArch64 NEON
+#else  // no AArch64 NEON and no x86-64 AVX
 
 namespace engine::models::sanotts {
 struct SanoTtsNeonDecoder::Impl {};

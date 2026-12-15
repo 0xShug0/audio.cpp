@@ -486,7 +486,7 @@ SanoTtsNativeRuntime::SanoTtsNativeRuntime(
         const bool neon_istft_ok = SanoTtsNeonIstft::available(cfg.n_fft, cfg.hop_length);
         if (istft == SanoTtsIstft::Neon && !neon_istft_ok) {
             throw std::runtime_error(
-                "sanotts.exec_plan.istft: impl neon needs an AArch64 build with NEON, n_fft 1024 and hop 256; select host instead");
+                "sanotts.exec_plan.istft: impl neon needs an AArch64 NEON or x86-64 SSE4.1 build, n_fft 1024 and hop 256; select host instead");
         }
         if (istft == SanoTtsIstft::Neon || (istft == SanoTtsIstft::Auto && neon_istft_ok)) {
             state_->neon_istft = std::make_unique<SanoTtsNeonIstft>();
@@ -505,7 +505,7 @@ SanoTtsNativeRuntime::SanoTtsNativeRuntime(
         }
         if (!SanoTtsNeonDecoder::available()) {
             throw std::runtime_error(
-                "sanotts.exec_plan.decoder: impl neon needs an AArch64 build with NEON; select ggml instead");
+                "sanotts.exec_plan.decoder: impl neon needs an AArch64 NEON or x86-64 AVX build; select ggml instead");
         }
         // The weights already live in host memory on the CPU backend; copy them out once.
         const auto setup_start = std::chrono::steady_clock::now();
