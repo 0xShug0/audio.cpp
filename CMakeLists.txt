@@ -4158,6 +4158,9 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
         add_engine_test_target(${target} ${source})
         target_include_directories(${target} PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests")
+        if (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND AUDIOCPP_BUILD_BACKENDS STREQUAL "cpu")
+            target_compile_definitions(${target} PRIVATE AUDIOCPP_TEST_MACOS_CPU_ONLY)
+        endif()
         add_test(NAME ${target} COMMAND ${target} ${ARGN})
     endfunction()
 

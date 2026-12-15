@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/core/graph_workspace.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
@@ -214,7 +215,7 @@ void check_regions(core::ExecutionContext & execution) {
         if (mode == 1) {
             std::vector<ggml_backend_t> backends{execution.backend()};
             if (!core::is_host_backend(execution.backend())) {
-                host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, 2});
+                host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, engine::test::cpu_threads(8)});
                 backends.push_back(host->backend());
             }
             auto * scheduler = owner.create_scheduler(std::move(backends));
@@ -342,7 +343,7 @@ void check_region_contracts(core::ExecutionContext & execution) {
             owner.replace_region(0, {{second, result}, {result}, {}}, std::make_unique<TestRegion>(second_stats));
             std::vector<ggml_backend_t> backends{execution.backend()};
             if (!core::is_host_backend(execution.backend())) {
-                host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, 2});
+                host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, engine::test::cpu_threads(8)});
                 backends.push_back(host->backend());
             }
             owner.create_scheduler(std::move(backends));
@@ -417,7 +418,7 @@ void check_region_optimizer_barriers(core::ExecutionContext & execution) {
         ggml_build_forward_expand(owner.graph(), advance);
         std::vector<ggml_backend_t> backends{execution.backend()};
         if (!core::is_host_backend(execution.backend())) {
-            host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, 2});
+            host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, engine::test::cpu_threads(8)});
             backends.push_back(host->backend());
         }
         owner.create_scheduler(std::move(backends));
@@ -469,7 +470,7 @@ void check_region_optimizer_barriers(core::ExecutionContext & execution) {
         if (scheduler) {
             std::vector<ggml_backend_t> backends{execution.backend()};
             if (!core::is_host_backend(execution.backend())) {
-                host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, 2});
+                host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, engine::test::cpu_threads(8)});
                 backends.push_back(host->backend());
             }
             owner.create_scheduler(std::move(backends));
@@ -484,7 +485,7 @@ void check_scheduler_region_contracts(core::ExecutionContext & execution) {
     std::unique_ptr<core::ExecutionContext> host;
     auto * cpu = execution.backend();
     if (!core::is_host_backend(cpu)) {
-        host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, 2});
+        host = std::make_unique<core::ExecutionContext>(core::BackendConfig{core::BackendType::Cpu, 0, engine::test::cpu_threads(8)});
         cpu = host->backend();
     }
     const auto callback = [](ggml_backend_t, ggml_cgraph *, void *) { return GGML_STATUS_FAILED; };
@@ -1419,7 +1420,7 @@ void check_entry_point_contracts(core::ExecutionContext & execution) {
 }
 
 void check_scheduler(core::ExecutionContext & execution) {
-    core::ExecutionContext cpu({core::BackendType::Cpu, 0, 2});
+    core::ExecutionContext cpu({core::BackendType::Cpu, 0, engine::test::cpu_threads(8)});
     struct Evaluation { ggml_tensor * watched = nullptr; int completed = 0; } evaluation;
     core::PreparedGraph owner(execution, {"test.scheduled", 256 * 1024, 128, 64 * 1024});
     auto & state = owner.persistent_build_context();
@@ -1544,7 +1545,7 @@ int main(int argc, char ** argv) {
             else if (backend == "vulkan") type = core::BackendType::Vulkan;
             else if (backend != "cpu") throw std::runtime_error("Unsupported test backend: " + backend);
         }
-        core::ExecutionContext execution({type, 0, 2});
+        core::ExecutionContext execution({type, 0, engine::test::cpu_threads(8)});
         for (int lifetime = 0; lifetime < 2; ++lifetime) {
             check_owned_graph(execution);
             check_buffer_release(execution);

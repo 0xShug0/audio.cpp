@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
@@ -108,7 +109,7 @@ std::vector<float> project_sequence(
 }
 
 struct CpuModuleRunner {
-    engine::core::BackendConfig backend_config{engine::core::BackendType::Cpu, 0, 2};
+    engine::core::BackendConfig backend_config{engine::core::BackendType::Cpu, 0, engine::test::cpu_threads(4)};
     ggml_backend_t backend = nullptr;
     ggml_backend_buffer_t buffer = nullptr;
     ggml_context * ggml = nullptr;
@@ -1660,7 +1661,7 @@ void test_batched_rope_matches_independent_rows() {
 
 void test_selu_reference(engine::core::BackendType backend) {
     using namespace engine;
-    core::ExecutionContext execution({backend, 0, 2});
+    core::ExecutionContext execution({backend, 0, engine::test::cpu_threads(8)});
     core::PreparedGraph graph(execution, {"selu_test", 2u << 20, 128, 0});
     auto & ctx = graph.build_context();
     const auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({8,512}));
