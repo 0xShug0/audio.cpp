@@ -157,8 +157,10 @@ int main(int argc, char ** argv) {
             if (boundaries && boundary != boundaries->as_array().size())
                 throw std::runtime_error(id + ": missing packet boundary");
             const bool grow = request.options.count("stream_chunk_policy") && request.options.at("stream_chunk_policy") == "grow";
+            const auto * window = item.require("options").find("stream_frames_per_event");
+            const auto first_render = grow ? 32 : (window ? window->as_i64() : 768);
             if (mode == rt::RunMode::Streaming && (samples != streamed || final_events != 1 ||
-                (samples.size() > (grow ? 32 : 768) * 3840 && events < 2) ||
+                (samples.size() > static_cast<size_t>(first_render) * 3840 && events < 2) ||
                 (samples.size() > 768 * 3840 && first_ms >= .95 * wall)))
                 throw std::runtime_error(id + ": streaming lost/duplicated audio or deferred all output");
             if (const auto * expected = item.find("expect"))

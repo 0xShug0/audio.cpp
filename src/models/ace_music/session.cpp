@@ -33,6 +33,7 @@ namespace engine::models::ace_music {
 namespace {
 
 constexpr const char * kFamily = "ace_music";
+constexpr int64_t kMaxWindowFrames = 768;
 
 // One renderer, with at most one outstanding window per song.
 class RenderWorker {
@@ -346,8 +347,13 @@ private:
             ? runtime::parse_streaming_audio_chunk_policy(
                   runtime::find_option(request.options, {"stream_chunk_policy"}).value_or("fixed"))
             : runtime::StreamingAudioChunkPolicy::Fixed;
+        const auto frames = streaming
+            ? runtime::parse_int_option(request.options, {"stream_frames_per_event"}).value_or(kMaxWindowFrames)
+            : kMaxWindowFrames;
+        if (frames < 32 || frames > kMaxWindowFrames)
+            throw runtime::InvalidRequestError("ACE Music stream_frames_per_event must be between 32 and 768");
         songs.push_back(plan_song(request));
-        generate_music(songs, streaming, started, policy);
+        generate_music(songs, streaming, started, policy, frames);
         return std::move(songs.front().result);
     }
 
@@ -440,7 +446,9 @@ private:
     }
 
     void generate_music(std::vector<Song> & songs, bool streaming, std::chrono::steady_clock::time_point started,
-                        runtime::StreamingAudioChunkPolicy policy = runtime::StreamingAudioChunkPolicy::Fixed) {
+                        runtime::StreamingAudioChunkPolicy policy = runtime::StreamingAudioChunkPolicy::Fixed,
+                        int64_t window_frames = kMaxWindowFrames) {
+        const auto max_overlap = std::min<int64_t>(256, window_frames / 2);
         bool first_audio = true;
         const auto publish = [&](Song & song, std::vector<float> samples, bool final) {
             if (samples.empty())
@@ -464,7 +472,7 @@ private:
             auto & retained = song.retained;
             const auto latent = render_latents(*dit_, song.text, silence_, window);
             // Keep half of a short window for the next crossfade.
-            const auto holdback = std::min<int64_t>(256, (end - start) / 2);
+            const auto holdback = std::min(max_overlap, (end - start) / 2);
             const auto stable_end = final ? end : end - holdback;
             const auto stable_samples = static_cast<size_t>((stable_end * 1920 - committed) * 2);
             const auto fade = pending.size() / 2;
@@ -505,12 +513,12 @@ private:
             if (final && codes.size() < 2)
                 throw std::runtime_error("ACE Music language model generated fewer than two music frames");
             const auto previous = song.rendered;
-            const auto overlap = std::min<int64_t>(previous, 256);
+            const auto overlap = std::min(previous, max_overlap);
             const auto start = previous - overlap;
-            // Grow cumulative render boundaries, then resume the normal 512-frame stride.
-            const auto target = policy == runtime::StreamingAudioChunkPolicy::Grow && previous < 768
-                ? std::min<int64_t>(768, previous == 0 ? 32 : previous * 2)
-                : start + 768;
+            // Grow cumulative render boundaries, then advance by the window minus its overlap.
+            const auto target = policy == runtime::StreamingAudioChunkPolicy::Grow && previous < window_frames
+                ? std::min(window_frames, previous == 0 ? 32 : previous * 2)
+                : start + window_frames;
             if (!final && static_cast<int64_t>(codes.size()) < target)
                 return;
             auto & done = pending_renders[&song - songs.data()].done;

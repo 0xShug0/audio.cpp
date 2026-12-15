@@ -10,6 +10,10 @@
   {"id":"stream_A","streaming":true,"text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":42},"frames":800,"expect":"A"},
   {"id":"stream_exact32","streaming":true,"text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":1.28,"seed":42,"stream_chunk_policy":"grow"},"frames":32,"first_packet_frames":32},
   {"id":"stream_A_grow","streaming":true,"text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":42,"stream_chunk_policy":"grow"},"frames":800,"first_packet_frames":16,"packet_boundaries":[16,32,64,128,256,512]},
+  {"id":"stream_fixed_min","streaming":true,"text":"A gentle piano solo.","options":{"duration_sec":2.6,"stream_frames_per_event":32},"frames":65,"first_packet_frames":16,"packet_boundaries":[16,32,48]},
+  {"id":"stream_grow_odd","streaming":true,"text":"A gentle piano solo.","options":{"duration_sec":5.76,"stream_chunk_policy":"grow","stream_frames_per_event":95},"frames":144,"first_packet_frames":16,"packet_boundaries":[16,32,56,96]},
+  {"id":"stream_too_small","streaming":true,"text":"A gentle piano solo.","options":{"stream_frames_per_event":31},"error_contains":"stream_frames_per_event"},
+  {"id":"stream_too_large","streaming":true,"text":"A gentle piano solo.","options":{"stream_frames_per_event":769},"error_contains":"stream_frames_per_event"},
   {"id":"stream_B","streaming":true,"text":"An instrumental guitar trio with warm upright bass, brushed drums and a clear flowing guitar melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":7},"frames":800,"expect":"B_fresh"},
   {"id":"stream_A_return","streaming":true,"text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":42},"frames":800,"expect":"A"}
 ]
