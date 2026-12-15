@@ -115,12 +115,24 @@ Add `--words-out words.json` to enable and save word timestamps. Add
 `--segments-out segments.json` to save the longform chunk boundaries and text.
 Word timestamps come from decoder token emission frames, not forced alignment.
 
-For VAD-based segmentation, set `--request-option audio_chunk_mode=vad` and
-`--session-option gigaam_asr.vad_model_path=/path/to/vad-model`. The selected
-VAD must support the input sample rate. For example, the bundled Silero weights
-are in `assets/framework/models/silero_vad` and require 16 kHz input. The VAD is
-loaded only when requested. This uses the framework VAD chunker; it does not
-reproduce the official Python pipeline's external Pyannote segment boundaries.
+For VAD-based segmentation, set `--request-option audio_chunk_mode=vad`. The
+audio is then cut into chunks at the speech segments of a VAD, and stretches
+without speech longer than about a second are not transcribed; a shorter quiet
+start or end of the input stays in its chunk. This is a trade-off, so it is not
+the default. Without a VAD, GigaAM-v4 (both heads, and the CTC revision even
+more) often turns music, street noise or a room's background into a short word
+such as `Да.` or `Okay.`; the checkpoint's own PyTorch code does the same, and
+its long-form pipeline segments with a VAD as well. With the VAD that text is
+gone, but so is speech the VAD does not detect: with the bundled Silero VAD,
+very quiet speech (30 dB below a normal level) can lose words or give an empty
+transcript. The VAD is `gigaam_asr.vad_model_path`, by default the bundled
+Silero VAD (`assets/framework/models/silero_vad`, looked up in the working
+directory and then beside the library, like the other families' default);
+another VAD must support the input sample rate. With the VAD, `--segments-out`
+(the result's speech segments) lists the VAD chunks, and an input in which the
+VAD hears no speech gives an empty transcript and no segments. The VAD is loaded
+only when requested. This uses the framework VAD chunker; it does not reproduce
+the official Python pipeline's segment boundaries.
 
 Use `--session-option weight_type=<type>` only to override the packaged tensor
 storage type at load time.
@@ -203,7 +215,7 @@ JSON request above to select timestamp or chunking options.
 | `weight_type` | `native` | Weight storage override. |
 | `gigaam_asr.head` | `e2e` | Zapformer head: `e2e` or `raw`. Single-head v3 and Multilingual packages ignore it. |
 | `gigaam_asr.future_context_ms` | `640` | Zapformer streaming future context in milliseconds (160, 320, 640). |
-| `gigaam_asr.vad_model_path` | Empty | VAD model path, required for `audio_chunk_mode=vad` and for `endpoint_silence_ms` (the model must support streaming, e.g. Silero). Legacy unprefixed `vad_model_path` remains accepted. |
+| `gigaam_asr.vad_model_path` | `assets/framework/models/silero_vad` | VAD model for `audio_chunk_mode=vad` and for `endpoint_silence_ms` (the model must support streaming, e.g. Silero). Defaults to the bundled Silero VAD; the default chunking (`auto`) does not use it. Legacy unprefixed `vad_model_path` remains accepted. |
 
 ## Validation
 
