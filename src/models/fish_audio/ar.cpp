@@ -897,7 +897,7 @@ public:
         slow_step_constants_.reset();
         weights_.reset();
         if (backend_ != nullptr) {
-            ggml_backend_free(backend_);
+            core::free_backend(backend_);
         }
     }
 

@@ -101,6 +101,7 @@ void print_backend_devices_json(std::ostream & out, const std::vector<BackendDev
 void ensure_backends_loaded();
 
 ggml_backend_t init_backend(const BackendConfig & config);
+void free_backend(ggml_backend_t backend);
 void set_backend_threads(ggml_backend_t backend, int threads);
 // The CPU backend's extra weight buffer types, in ggml's order of preference
 // (AMX and KleidiAI when built, then CPU_REPACK). Their weights are laid out

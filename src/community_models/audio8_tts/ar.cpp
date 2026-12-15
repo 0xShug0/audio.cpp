@@ -2044,10 +2044,10 @@ public:
         }
         fast_weight_ctx_.reset();
         if (fast_backend_ != nullptr) {
-            ggml_backend_free(fast_backend_);
+            core::free_backend(fast_backend_);
         }
         if (backend_ != nullptr) {
-            ggml_backend_free(backend_);
+            core::free_backend(backend_);
         }
     }
 

@@ -98,7 +98,7 @@ public:
             ggml_backend_sched_free(scheduler_);
         }
         if (cpu_backend_ != nullptr) {
-            ggml_backend_free(cpu_backend_);
+            engine::core::free_backend(cpu_backend_);
         }
     }
 

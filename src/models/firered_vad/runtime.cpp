@@ -34,7 +34,7 @@ constexpr int64_t kLayers = 8;
 
 struct ContextDeleter { void operator()(ggml_context * value) const { ggml_free(value); } };
 struct AllocatorDeleter { void operator()(ggml_gallocr_t value) const { ggml_gallocr_free(value); } };
-struct BackendDeleter { void operator()(ggml_backend_t value) const { ggml_backend_free(value); } };
+struct BackendDeleter { void operator()(ggml_backend_t value) const { core::free_backend(value); } };
 struct SchedulerDeleter { void operator()(ggml_backend_sched_t value) const { ggml_backend_sched_free(value); } };
 
 void validate_audio(int rate, int channels, const std::vector<float> & samples) {

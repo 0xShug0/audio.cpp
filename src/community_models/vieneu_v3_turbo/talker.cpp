@@ -1124,10 +1124,10 @@ public:
         talker_constants_.reset();
         weights_.reset();
         if (owns_code_predictor_backend_ && code_predictor_backend_ != nullptr) {
-            ggml_backend_free(code_predictor_backend_);
+            engine::core::free_backend(code_predictor_backend_);
         }
         if (backend_ != nullptr) {
-            ggml_backend_free(backend_);
+            engine::core::free_backend(backend_);
         }
     }
 

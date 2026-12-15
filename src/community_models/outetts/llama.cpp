@@ -567,7 +567,7 @@ struct OuteTTSLlamaRuntime::Impl {
         constants.reset();
         weights.store.reset();
         if (backend != nullptr) {
-            ggml_backend_free(backend);
+            core::free_backend(backend);
         }
     }
 
