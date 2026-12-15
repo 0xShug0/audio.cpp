@@ -25,16 +25,14 @@ namespace {
 
 constexpr double kPi = 3.141592653589793238462643383279502884;
 
-// torch/np reflect padding: index bounces without repeating the edge sample.
+// Right padding repeats 0..length-1..1. A single frame repeats indefinitely.
 int64_t reflect_index(int64_t index, int64_t length) {
-    while (index < 0 || index >= length) {
-        if (index < 0) {
-            index = -index;
-        } else {
-            index = 2 * length - index - 2;
-        }
+    if (length == 1) {
+        return 0;
     }
-    return index;
+    const int64_t period = 2 * (length - 1);
+    const int64_t offset = index % period;
+    return offset < length ? offset : period - offset;
 }
 
 }  // namespace
