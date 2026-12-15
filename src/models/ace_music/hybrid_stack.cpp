@@ -48,7 +48,7 @@ public:
 
     Impl(core::ExecutionContext & execution, const assets::TensorSource & source,
          modules::Qwen35DecoderConfig c, const std::string & prefix,
-         const std::string & norm_name, StackKind k, assets::TensorStorageType storage)
+         const std::string & norm_name, StackKind k, assets::TensorStorageType storage, bool packed_projections)
         : config(std::move(c)), kind(k),
           store(execution.backend(), execution.backend_type(), "ace_music." + prefix + ".weights", 8 * 1024 * 1024),
           delta_net({config.hidden_size, config.linear_key_head_dim, config.linear_num_key_heads,
@@ -75,8 +75,14 @@ public:
             LayerWeights w;
             w.input_norm = norm(p + ".input_layernorm", config.hidden_size);
             w.post_norm = norm(p + ".post_attention_layernorm", config.hidden_size);
-            w.feed_forward.gate_proj = linear(p + ".mlp.gate_proj", config.intermediate_size, config.hidden_size);
-            w.feed_forward.up_proj = linear(p + ".mlp.up_proj", config.intermediate_size, config.hidden_size);
+            if (packed_projections) {
+                w.feed_forward.up_gate_proj = {store.load_tensor(source, {
+                    {p + ".mlp.up_proj.weight", {config.intermediate_size, config.hidden_size}},
+                    {p + ".mlp.gate_proj.weight", {config.intermediate_size, config.hidden_size}}}, storage), std::nullopt};
+            } else {
+                w.feed_forward.gate_proj = linear(p + ".mlp.gate_proj", config.intermediate_size, config.hidden_size);
+                w.feed_forward.up_proj = linear(p + ".mlp.up_proj", config.intermediate_size, config.hidden_size);
+            }
             w.feed_forward.down_proj = linear(p + ".mlp.down_proj", config.hidden_size, config.intermediate_size);
             if ((i + 1) % config.full_attention_interval == 0) {
                 const auto a = p + ".self_attn";
@@ -91,10 +97,18 @@ public:
             } else {
                 const auto a = p + ".linear_attn";
                 modules::GatedDeltaNetWeights delta;
-                delta.in_proj_qkv = linear(a + ".in_proj_qkv", channels, config.hidden_size);
-                delta.in_proj_z = linear(a + ".in_proj_z", values, config.hidden_size);
-                delta.in_proj_a = linear(a + ".in_proj_a", config.linear_num_value_heads, config.hidden_size);
-                delta.in_proj_b = linear(a + ".in_proj_b", config.linear_num_value_heads, config.hidden_size);
+                if (packed_projections) {
+                    delta.in_proj = {store.load_tensor(source, {
+                        {a + ".in_proj_qkv.weight", {channels, config.hidden_size}},
+                        {a + ".in_proj_z.weight", {values, config.hidden_size}},
+                        {a + ".in_proj_a.weight", {config.linear_num_value_heads, config.hidden_size}},
+                        {a + ".in_proj_b.weight", {config.linear_num_value_heads, config.hidden_size}}}, storage), std::nullopt};
+                } else {
+                    delta.in_proj_qkv = linear(a + ".in_proj_qkv", channels, config.hidden_size);
+                    delta.in_proj_z = linear(a + ".in_proj_z", values, config.hidden_size);
+                    delta.in_proj_a = linear(a + ".in_proj_a", config.linear_num_value_heads, config.hidden_size);
+                    delta.in_proj_b = linear(a + ".in_proj_b", config.linear_num_value_heads, config.hidden_size);
+                }
                 delta.out_proj = linear(a + ".out_proj", config.hidden_size, values);
                 delta.conv_weight = store.load_tensor(source, a + ".conv1d.weight", assets::TensorStorageType::F32,
                                                        {channels, 1, config.linear_conv_kernel_dim});
@@ -252,8 +266,8 @@ public:
 
 HybridStack::HybridStack(core::ExecutionContext & execution, const assets::TensorSource & source,
                          modules::Qwen35DecoderConfig config, std::string prefix,
-                         std::string final_norm, StackKind kind, assets::TensorStorageType storage)
-    : impl_(std::make_unique<Impl>(execution, source, std::move(config), prefix, final_norm, kind, storage)) {}
+                         std::string final_norm, StackKind kind, assets::TensorStorageType storage, bool packed_projections)
+    : impl_(std::make_unique<Impl>(execution, source, std::move(config), prefix, final_norm, kind, storage, packed_projections)) {}
 HybridStack::~HybridStack() = default;
 LayerOutput HybridStack::layer(core::ModuleBuildContext & ctx, int64_t physical_layer,
     const TensorValue & hidden, const TensorValue & positions, const TensorValue & mask,

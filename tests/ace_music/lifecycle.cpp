@@ -25,9 +25,10 @@ int main(int argc, char ** argv) {
         const auto encoder_backend = minitts::cli::find_arg(argc, argv, "--text-encoder-backend");
         if (!minitts::cli::has_arg(argc, argv, "--log"))
             throw std::invalid_argument("--log required");
+        rt::SessionOptions options;
+        options.options = minitts::cli::collect_key_value_args(argc, argv, "--session-option");
         minitts::cli::require_known_args(argc, argv);
         debug::configure_logging({true, log});
-        rt::SessionOptions options;
         options.backend = {minitts::cli::parse_backend(backend), 0, 8};
         if (direct_output_conv)
             options.options["decoder_direct_output_conv"] = "true";
