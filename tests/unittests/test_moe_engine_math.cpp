@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/debug/trace.h"
@@ -178,7 +179,7 @@ int main(int argc, char ** argv) {
     try {
         engine::debug::configure_logging({true, std::nullopt});
         const auto start = std::chrono::steady_clock::now();
-        core::BackendConfig config; config.threads = 8;
+        core::BackendConfig config; config.threads = engine::test::cpu_threads(8);
         if (argc > 1 && std::string(argv[1]) == "cuda") config.type = core::BackendType::Cuda;
         if (argc > 1 && std::string(argv[1]) == "vulkan") config.type = core::BackendType::Vulkan;
         core::ExecutionContext execution(config);

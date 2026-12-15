@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
@@ -245,7 +246,7 @@ void check(core::ExecutionContext & execution, bool tables, bool flash, int64_t 
 int main(int argc, char ** argv) {
     const auto started = std::chrono::steady_clock::now();
     try {
-        core::BackendConfig backend; backend.type = core::BackendType::Cpu; backend.threads = 8;
+        core::BackendConfig backend; backend.type = core::BackendType::Cpu; backend.threads = engine::test::cpu_threads(8);
         debug::LoggingConfig logging;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];

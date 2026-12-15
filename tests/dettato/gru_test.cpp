@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
@@ -18,7 +19,7 @@ namespace dettato = engine::community_models::dettato::detail;
 namespace {
 using namespace engine;
 void check(core::BackendType backend, int64_t frames, int64_t batch, int64_t features, int64_t width, bool reverse, dettato::GRURecurrenceLowering lowering) {
-    core::ExecutionContext execution({backend, 0, 8});
+    core::ExecutionContext execution({backend, 0, engine::test::cpu_threads(8)});
     core::PreparedGraph graph(execution, {"dettato_gru_test", 8 * 1024 * 1024, 8192});
     auto &ctx = graph.build_context();
     std::array<core::TensorValue, 10> operands{
@@ -119,7 +120,7 @@ void check(core::BackendType backend, int64_t frames, int64_t batch, int64_t fea
 }
 // Independent double-precision reference for chronological scan output.
 void check_scan(core::BackendType backend, int64_t width, int64_t frames, int64_t directions, int64_t batches = 3) {
-    core::ExecutionContext execution({backend, 0, 8});
+    core::ExecutionContext execution({backend, 0, engine::test::cpu_threads(8)});
     core::PreparedGraph graph(execution, {"dettato_gru_scan_test", 1024 * 1024, 128});
     auto & ctx = graph.build_context();
     auto * x = ggml_new_tensor_4d(ctx.ggml, GGML_TYPE_F32, 3*width, batches, frames, directions);

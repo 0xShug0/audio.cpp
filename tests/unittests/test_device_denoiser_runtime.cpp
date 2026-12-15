@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/sampling/device_denoiser_runtime.h"
 #include "engine/framework/core/graph_workspace.h"
 #include "engine/framework/debug/profiler.h"
@@ -525,7 +526,7 @@ int main(int argc, char ** argv) {
         const bool cuda = argc == 5 && std::string(argv[4]) == "cuda";
         const bool vulkan = argc == 5 && std::string(argv[4]) == "vulkan";
         core::ExecutionContext execution({cuda ? core::BackendType::Cuda :
-            vulkan ? core::BackendType::Vulkan : core::BackendType::Cpu, 0, 8});
+            vulkan ? core::BackendType::Vulkan : core::BackendType::Cpu, 0, engine::test::cpu_threads(8)});
         check_device_denoiser(execution);
         check_denoiser_phases(execution);
         check_private_view_preparation(execution);

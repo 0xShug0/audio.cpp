@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/modules/text_encoders/t5_encoder_runtime.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
@@ -284,7 +285,7 @@ void check_batch(core::ExecutionContext & execution, bool gemma, bool release) {
 int main(int argc, char ** argv) {
     try {
         core::BackendConfig config;
-        config.threads = 8;
+        config.threads = engine::test::cpu_threads(8);
         for (int i = 1; i < argc; ++i) {
             const std::string flag = argv[i];
             if (++i >= argc) throw std::runtime_error("Missing argument");

@@ -2,6 +2,7 @@
 // convolutions, nearest upsampling, causal SineGen2 source, weight-norm checkpoint layout) with narrow channels and
 // generated weights, synthesized with Policy::Off and with every kernel this CPU supports. The waveforms must agree
 // within float rounding; a kernel the CPU lacks must be rejected at load.
+#include "test_cpu_threads.h"
 #include "test_assert.h"
 
 #include "engine/framework/assets/tensor_source.h"
@@ -115,7 +116,7 @@ HiftVocoderConfig config(cd::Policy policy) {
 
 std::vector<float> synthesize(cd::Policy policy, const std::vector<float> & mel, int64_t frames) {
     engine::core::BackendConfig backend;
-    backend.threads = 4;
+    backend.threads = engine::test::cpu_threads(4);
     const auto vocoder = HiftVocoderComponent::load_from_tensor_source(std::make_shared<GeneratedSource>(), backend,
                                                                        config(policy));
     return vocoder.synthesize(mel, frames, 1234).waveform;

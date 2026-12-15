@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "../../src/models/yue2/nar_conditioning.h"
 #include "ggml-cpu.h"
 #include "ggml-alloc.h"
@@ -54,7 +55,7 @@ Result run(int64_t frames, int64_t hidden_size, int64_t batches, BackendType pol
     check(policy != BackendType::Sycl || sum->src[1] == time, "broadcast must use the original time vector");
     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> cpu(ggml_backend_cpu_init(), ggml_backend_free);
     check(cpu != nullptr, "CPU backend initialization failed");
-    ggml_backend_cpu_set_n_threads(cpu.get(), 4);
+    ggml_backend_cpu_set_n_threads(cpu.get(), engine::test::cpu_threads(4));
     std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> alloc(
         ggml_gallocr_new(ggml_backend_get_default_buffer_type(cpu.get())), ggml_gallocr_free);
     check(ggml_gallocr_alloc_graph(alloc.get(), graph), "graph allocation failed");

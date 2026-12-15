@@ -9,6 +9,7 @@
 // so running them on the CPU checks the decomposition itself without needing a GPU, and
 // the Metal kernels for those ops are covered by their own tests.
 
+#include "test_cpu_threads.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/conv_modules.h"
@@ -62,7 +63,7 @@ std::vector<float> make_patterned_f32(size_t count, float phase, float scale) {
 // the compute backend is separate so a case can be timed on the GPU while the reference
 // build context stays the default one.
 struct GraphRunner {
-    engine::core::BackendConfig backend_config{engine::core::BackendType::Cpu, 0, 4};
+    engine::core::BackendConfig backend_config{engine::core::BackendType::Cpu, 0, engine::test::cpu_threads(4)};
     ggml_backend_t backend = nullptr;
     ggml_backend_buffer_t buffer = nullptr;
     ggml_context * ggml = nullptr;
@@ -370,7 +371,7 @@ namespace {
 
 bool backend_available(engine::core::BackendType backend_type) {
     try {
-        engine::core::BackendConfig config{backend_type, 0, 4};
+        engine::core::BackendConfig config{backend_type, 0, engine::test::cpu_threads(4)};
         ggml_backend_t backend = engine::core::init_backend(config);
         if (backend == nullptr) {
             return false;

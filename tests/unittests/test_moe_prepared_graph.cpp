@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/moe_engine/moe_prepared_graph.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
@@ -557,7 +558,7 @@ int main(int argc, char ** argv) {
     const auto start = std::chrono::steady_clock::now();
     try {
         engine::debug::configure_logging({true, std::nullopt});
-        core::BackendConfig backend; backend.threads = 8;
+        core::BackendConfig backend; backend.threads = engine::test::cpu_threads(8);
         if (argc > 1 && std::string(argv[1]) == "cuda") backend.type = core::BackendType::Cuda;
         if (argc > 1 && std::string(argv[1]) == "vulkan") backend.type = core::BackendType::Vulkan;
         Weights fixture;

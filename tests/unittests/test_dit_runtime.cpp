@@ -1,3 +1,4 @@
+#include "test_cpu_threads.h"
 #include "engine/framework/modules/transformers/dit_runtime.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/safetensors.h"
@@ -786,7 +787,7 @@ int main(int argc, char **argv) {
         io::write_safetensors_file(path, tensors);
         {
             const auto source = assets::open_tensor_source(path);
-            core::ExecutionContext execution({core::BackendType::Cpu, 0, 8});
+            core::ExecutionContext execution({core::BackendType::Cpu, 0, engine::test::cpu_threads(8)});
             check_cross_normalization_binding(execution, *source);
             check_cross_sequence(execution, *source);
             check_condition_prefix(execution, *source);
