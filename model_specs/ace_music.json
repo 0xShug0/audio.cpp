@@ -101,6 +101,26 @@
         "max": 24576
       },
       {
+        "name": "perf_mode",
+        "type": "enum",
+        "values": ["off", "cuda_perf"],
+        "description": "CUDA preset enabling packed_projections and, for offline generation, pipeline_overlap. Explicit session options override the preset.",
+        "default": "off",
+        "required": false
+      },
+      {
+        "name": "packed_projections",
+        "type": "bool",
+        "description": "Pack language-model feed-forward and Gated DeltaNet input projections at load time. Can change generated tokens. Off unless enabled by cuda_perf.",
+        "required": false
+      },
+      {
+        "name": "pipeline_overlap",
+        "type": "bool",
+        "description": "Generate music tokens while rendering the previous window on a worker thread. Requires offline CUDA inference. Off unless enabled by cuda_perf.",
+        "required": false
+      },
+      {
         "name": "decoder_implicit_gemm",
         "type": "bool",
         "description": "Use implicit GEMM for GGML decoder convolutions on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. decoder_direct_output_conv takes precedence for the final layer.",

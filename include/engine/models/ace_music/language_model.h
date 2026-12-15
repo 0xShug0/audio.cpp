@@ -7,7 +7,7 @@ namespace engine::models::ace_music {
 class LanguageModel {
 public:
     LanguageModel(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
-                  assets::TensorStorageType storage);
+                  assets::TensorStorageType storage, bool packed_projections = false);
     ~LanguageModel();
     std::vector<float> prefill(const std::vector<int32_t> & tokens, int64_t loop_depth, int64_t capacity,
                                int64_t logits_offset = 0, int64_t logits_count = 0);

@@ -36,10 +36,10 @@ public:
     Inputs prefill_inputs, step_inputs;
     int64_t depth = 0, capacity = 0, prompt_steps = 0, valid = 0, logits_offset = 0, logits_count = 0;
 
-    Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, assets::TensorStorageType storage)
+    Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, assets::TensorStorageType storage, bool packed_projections)
         : execution(e), assets(std::move(a)),
           stack(e, *assets->lm, assets->language_model, "model.language_model", "model.language_model.norm",
-                StackKind::Causal, storage),
+                StackKind::Causal, storage, packed_projections),
           store(e.backend(), e.backend_type(), "ace_music.lm.embedding.weights", 2 * 1024 * 1024) {
         const auto width = assets->language_model.hidden_size;
         embedding = store.load_tensor(*assets->lm, "model.language_model.embed_tokens.weight", storage,
@@ -168,8 +168,8 @@ public:
 };
 
 LanguageModel::LanguageModel(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
-                             assets::TensorStorageType storage)
-    : impl_(std::make_unique<Impl>(execution, std::move(assets), storage)) {}
+                             assets::TensorStorageType storage, bool packed_projections)
+    : impl_(std::make_unique<Impl>(execution, std::move(assets), storage, packed_projections)) {}
 LanguageModel::~LanguageModel() = default;
 std::vector<float> LanguageModel::prefill(const std::vector<int32_t> & tokens, int64_t depth, int64_t capacity,
                                           int64_t logits_offset, int64_t logits_count) {
