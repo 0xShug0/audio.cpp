@@ -178,7 +178,7 @@ int main() try {
             const auto check = [&](const auto & prompt, const std::string & expected) {
                 const auto decoded = decoder.decode(prompt.ids);
                 test::require(expected.empty() ? decoded.find("Target language:") == std::string::npos
-                    : decoded.find("Target language: " + expected + ".\n") != std::string::npos, "Ming hint " + hint);
+                    : decoded.find("Target language: " + expected + ".\n") != std::string::npos, "Ming hint " + options.language);
             };
             check(tts.build("Read the last line again.", options), tts_name);
             check(talker.build("Read the last line again.", "", hint, true), audio_name);
