@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "family": "overtone",
+  "display_name": "Overtone",
+  "description": "Overtone: 48 kHz stereo audio bandwidth extension and codec restoration. Restores compressed or band-limited stereo audio (low-bitrate MP3/AAC/OGG/Opus, lowpass-filtered tracks) to full 48 kHz bandwidth in 2 flow-matching steps, operating in cubic-compressed Mid/Side complex STFT space with a 2D Conv U-Net and Axial DiT bottleneck.",
+  "category": "audio_tools",
+  "status": "experimental",
+  "tasks": [
+    "s2s"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "s2s": [
+      "audio_enhancement"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "steps",
+        "type": "int",
+        "description": "Number of flow-matching solver steps. The model is designed for 2; more steps trade quality of the ODE solve for runtime.",
+        "min": 1,
+        "max": 16,
+        "default": 2,
+        "required": false
+      },
+      {
+        "name": "solver",
+        "type": "enum",
+        "description": "Flow ODE solver: 'euler' (default, one network evaluation per step) or 'midpoint' (two evaluations per step).",
+        "values": [
+          "euler",
+          "midpoint"
+        ],
+        "default": "euler",
+        "required": false
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Seed of the prior noise added to the encoded input before sampling. Each overlap-add chunk draws with seed + chunk index.",
+        "min": 0,
+        "default": 42,
+        "required": false
+      },
+      {
+        "name": "audio_chunk_duration_sec",
+        "type": "float",
+        "description": "Render window in seconds for long-form overlap-add processing; inputs no longer than one window are processed whole.",
+        "min": 0.5,
+        "max": 30,
+        "default": 2.72,
+        "required": false
+      },
+      {
+        "name": "audio_chunk_overlap_sec",
+        "type": "float",
+        "description": "Overlap between render windows in seconds, crossfaded with a raised cosine; must be nonnegative and smaller than the window. Defaults to a quarter of the window, which is the reference's 0.25 overlap ratio at the default window length.",
+        "min": 0,
+        "required": false
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Storage of the conv and linear weights. native takes BF16 on CPUs with AVX512-BF16 and F32 elsewhere; norms and biases stay F32.",
+        "values": [
+          "native",
+          "f32",
+          "f16",
+          "bf16"
+        ],
+        "default": "native",
+        "required": false
+      }
+    ],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "mrfakename/overtone",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "overtone_base_f32",
+      "display_name": "Overtone base F32 GGUF",
+      "description": "base variant (30.8M parameters, dual-scale 0-9 / 9-24 kHz bottleneck, gated residual). Convert locally with tools/gguf/overtone_convert.py.",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "overtone-GGUF",
+      "files": [
+        "overtone-base-f32.gguf"
+      ]
+    },
+    {
+      "id": "overtone_base_f16",
+      "display_name": "Overtone base F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "overtone-GGUF",
+      "files": [
+        "overtone-base-f16.gguf"
+      ]
+    },
+    {
+      "id": "overtone_small_f32",
+      "display_name": "Overtone small F32 GGUF",
+      "description": "small variant (18.7M parameters, uniform 32-band bottleneck, no gate). Convert locally with tools/gguf/overtone_convert.py.",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "overtone-GGUF",
+      "files": [
+        "overtone-small-f32.gguf"
+      ]
+    },
+    {
+      "id": "overtone_small_f16",
+      "display_name": "Overtone small F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "overtone-GGUF",
+      "files": [
+        "overtone-small-f16.gguf"
+      ]
+    },
+    {
+      "id": "overtone_safetensors",
+      "display_name": "Overtone safetensors (base + small)",
+      "default": false,
+      "format": "safetensors",
+      "precision": "f32",
+      "target_directory": "overtone",
+      "files": [
+        "overtone-base.safetensors",
+        "overtone-base.json",
+        "overtone-small.safetensors",
+        "overtone-small.json",
+        "LICENSE"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "weights"
+        }
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "optional_files": {
+        "base_checkpoint": "model:overtone-base.safetensors",
+        "small_checkpoint": "model:overtone-small.safetensors"
+      },
+      "optional_tensors": {
+        "base": "model:overtone-base.safetensors",
+        "small": "model:overtone-small.safetensors"
+      }
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "overtone_base_f32",
+    "tags": [
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/overtone.md"
+    ]
+  }
+}
