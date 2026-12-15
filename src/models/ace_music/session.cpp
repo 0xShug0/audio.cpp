@@ -8,6 +8,7 @@
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
+#include "engine/framework/runtime/streaming_audio.h"
 #include "engine/framework/runtime/streaming_tts_session.h"
 #include "engine/framework/sampling/hf_sampler.h"
 #include "engine/framework/text/codepoints.h"
@@ -341,8 +342,12 @@ private:
     runtime::TaskResult generate(const runtime::TaskRequest & request, bool streaming) {
         const auto started = std::chrono::steady_clock::now();
         std::vector<Song> songs;
+        const auto policy = streaming
+            ? runtime::parse_streaming_audio_chunk_policy(
+                  runtime::find_option(request.options, {"stream_chunk_policy"}).value_or("fixed"))
+            : runtime::StreamingAudioChunkPolicy::Fixed;
         songs.push_back(plan_song(request));
-        generate_music(songs, streaming, started);
+        generate_music(songs, streaming, started, policy);
         return std::move(songs.front().result);
     }
 
@@ -434,7 +439,8 @@ private:
         return song;
     }
 
-    void generate_music(std::vector<Song> & songs, bool streaming, std::chrono::steady_clock::time_point started) {
+    void generate_music(std::vector<Song> & songs, bool streaming, std::chrono::steady_clock::time_point started,
+                        runtime::StreamingAudioChunkPolicy policy = runtime::StreamingAudioChunkPolicy::Fixed) {
         bool first_audio = true;
         const auto publish = [&](Song & song, std::vector<float> samples, bool final) {
             if (samples.empty())
@@ -457,7 +463,9 @@ private:
             auto & pending = song.pending;
             auto & retained = song.retained;
             const auto latent = render_latents(*dit_, song.text, silence_, window);
-            const auto stable_end = final ? end : end - 256;
+            // Keep half of a short window for the next crossfade.
+            const auto holdback = std::min<int64_t>(256, (end - start) / 2);
+            const auto stable_end = final ? end : end - holdback;
             const auto stable_samples = static_cast<size_t>((stable_end * 1920 - committed) * 2);
             const auto fade = pending.size() / 2;
             size_t offset = 0;
@@ -499,7 +507,11 @@ private:
             const auto previous = song.rendered;
             const auto overlap = std::min<int64_t>(previous, 256);
             const auto start = previous - overlap;
-            if (!final && static_cast<int64_t>(codes.size()) < start + 768)
+            // Grow cumulative render boundaries, then resume the normal 512-frame stride.
+            const auto target = policy == runtime::StreamingAudioChunkPolicy::Grow && previous < 768
+                ? std::min<int64_t>(768, previous == 0 ? 32 : previous * 2)
+                : start + 768;
+            if (!final && static_cast<int64_t>(codes.size()) < target)
                 return;
             auto & done = pending_renders[&song - songs.data()].done;
             if (done.valid()) done.get();
@@ -510,7 +522,7 @@ private:
                 }
                 return;
             }
-            const auto end = std::min<int64_t>(static_cast<int64_t>(codes.size()), start + 768);
+            const auto end = std::min<int64_t>(static_cast<int64_t>(codes.size()), target);
             RenderRequest window;
             window.music_tokens.assign(codes.begin() + start, codes.begin() + end);
             for (auto & token : window.music_tokens) token -= music_first_;

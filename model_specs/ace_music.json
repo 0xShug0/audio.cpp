@@ -47,6 +47,17 @@
         "required": false
       },
       {
+        "name": "stream_chunk_policy",
+        "type": "enum",
+        "description": "Streaming only. Grow renders after 32 music tokens and doubles the threshold up to 768. Fixed waits for 768 tokens or the end of the song.",
+        "values": [
+          "fixed",
+          "grow"
+        ],
+        "default": "fixed",
+        "required": false
+      },
+      {
         "name": "seed",
         "type": "int",
         "description": "Generation seed.",

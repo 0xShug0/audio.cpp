@@ -8,6 +8,8 @@
   {"id":"invalid_steps","text":"An instrumental piano trio.","options":{"num_inference_steps":0},"error_contains":"num_inference_steps"},
   {"id":"A_after_resize_error","text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":42},"frames":800,"expect":"A"},
   {"id":"stream_A","streaming":true,"text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":42},"frames":800,"expect":"A"},
+  {"id":"stream_exact32","streaming":true,"text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":1.28,"seed":42,"stream_chunk_policy":"grow"},"frames":32,"first_packet_frames":32},
+  {"id":"stream_A_grow","streaming":true,"text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":42,"stream_chunk_policy":"grow"},"frames":800,"first_packet_frames":16,"packet_boundaries":[16,32,64,128,256,512]},
   {"id":"stream_B","streaming":true,"text":"An instrumental guitar trio with warm upright bass, brushed drums and a clear flowing guitar melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":7},"frames":800,"expect":"B_fresh"},
   {"id":"stream_A_return","streaming":true,"text":"An instrumental piano trio with warm upright bass, brushed drums and a clear flowing piano melody, relaxed jazz, studio recording.","options":{"duration_sec":32,"seed":42},"frames":800,"expect":"A"}
 ]
