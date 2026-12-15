@@ -594,24 +594,11 @@ void dequantize_q8_0_t4(device const block_q8_0 *xb, short il, thread type4 & re
     }
 }
 
-static inline float fp8_e4m3_to_f32(uint8_t x) {
-    const uint32_t sign = (uint32_t)(x & 0x80u) << 24;
-    const uint32_t exp  = ((uint32_t)x >> 3) & 0x0fu;
-    const uint32_t man  = (uint32_t)x & 0x07u;
-    if (exp == 0) {
-        const float v = float(man) * (1.0f/512.0f);
-        return sign ? -v : v;
-    }
-    if (exp == 15 && man == 7) {
-        return as_type<float>(sign | 0x7fc00000u);
-    }
-    return as_type<float>(sign | ((exp + 120u) << 23) | (man << 20));
-}
-
-static inline float4 fp8x4_e4m3_to_f32_scaled(uint32_t p) {
+static inline float4 fp8x4_e4m3_to_f32(uint32_t p) {
     // Decode two bytes at a time through fp16 bit patterns: shifting an E4M3
     // code into an fp16 encoding yields code_value * 2^-8 for normal and
     // subnormal codes alike; multiplying by 256 recovers the exact value.
+    // The NaN codes 0x7f/0xff decode to +-480; ggml_validate_row_data rejects them.
     const float2 lo = float2(as_type<half2>(((p & 0x00800080u) << 8) | ((p & 0x007F007Fu) << 7)));
     const uint q = p >> 8;
     const float2 hi = float2(as_type<half2>(((q & 0x00800080u) << 8) | ((q & 0x007F007Fu) << 7)));
@@ -624,10 +611,10 @@ void dequantize_fp8_e4m3(device const block_fp8 *xb, short il, thread type4x4 & 
     const float d = xb->d;
 
     float4x4 reg_f;
-    reg_f[0] = fp8x4_e4m3_to_f32_scaled(words[0]) * d;
-    reg_f[1] = fp8x4_e4m3_to_f32_scaled(words[1]) * d;
-    reg_f[2] = fp8x4_e4m3_to_f32_scaled(words[2]) * d;
-    reg_f[3] = fp8x4_e4m3_to_f32_scaled(words[3]) * d;
+    reg_f[0] = fp8x4_e4m3_to_f32(words[0]) * d;
+    reg_f[1] = fp8x4_e4m3_to_f32(words[1]) * d;
+    reg_f[2] = fp8x4_e4m3_to_f32(words[2]) * d;
+    reg_f[3] = fp8x4_e4m3_to_f32(words[3]) * d;
 
     reg = (type4x4) reg_f;
 }
@@ -4177,7 +4164,7 @@ void kernel_mul_mv_fp8_f32_impl(
         for (short row = 0; row < NR0; ++row) {
             device const block_fp8 * xb = ax[row] + ib;
             const uint32_t q4 = *(device const uint32_t *)(xb->qs + 4*tiisg);
-            const float4 qv = fp8x4_e4m3_to_f32_scaled(q4);
+            const float4 qv = fp8x4_e4m3_to_f32(q4);
             const float dot = qv.x*yv.x + qv.y*yv.y + qv.z*yv.z + qv.w*yv.w;
             sumf[row] += dot * xb->d;
         }
@@ -11906,6 +11893,7 @@ template [[host_name("kernel_get_rows_q4_1")]]    kernel get_rows_q_t kernel_get
 template [[host_name("kernel_get_rows_q5_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_q5_0,    2, dequantize_q5_0>;
 template [[host_name("kernel_get_rows_q5_1")]]    kernel get_rows_q_t kernel_get_rows_q<block_q5_1,    2, dequantize_q5_1>;
 template [[host_name("kernel_get_rows_q8_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_q8_0,    2, dequantize_q8_0>;
+template [[host_name("kernel_get_rows_fp8_e4m3")]] kernel get_rows_q_t kernel_get_rows_q<block_fp8,   8, dequantize_fp8_e4m3>;
 template [[host_name("kernel_get_rows_mxfp4")]]   kernel get_rows_q_t kernel_get_rows_q<block_mxfp4,   2, dequantize_mxfp4>;
 template [[host_name("kernel_get_rows_q2_K")]]    kernel get_rows_q_t kernel_get_rows_q<block_q2_K,    QK_NL, dequantize_q2_K>;
 template [[host_name("kernel_get_rows_q3_K")]]    kernel get_rows_q_t kernel_get_rows_q<block_q3_K,    QK_NL, dequantize_q3_K>;

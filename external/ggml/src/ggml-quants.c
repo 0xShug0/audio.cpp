@@ -504,18 +504,16 @@ void dequantize_row_q8_0(const block_q8_0 * GGML_RESTRICT x, float * GGML_RESTRI
     }
 }
 
+// Branch-free so that dequantize_row_fp8_e4m3 vectorizes.
 static inline float ggml_fp8_e4m3_to_f32(uint8_t x) {
     const uint32_t sign = (uint32_t)(x & 0x80u) << 24;
-    const uint32_t exp  = ((uint32_t)x >> 3) & 0x0fu;
-    const uint32_t man  = (uint32_t)x & 0x07u;
-    if (exp == 0) {
-        const float v = (float) man * (1.0f/512.0f);
-        return sign ? -v : v;
-    }
-    uint32_t bits = sign | ((exp + 120u) << 23) | (man << 20);
-    if (exp == 15 && man == 7) {
-        bits = sign | 0x7fc00000u;
-    }
+    const uint32_t mag  = (uint32_t)(x & 0x7fu);
+    const float    sub  = (float)(int32_t) mag * (1.0f/512.0f); // exponent 0
+    uint32_t sub_bits;
+    memcpy(&sub_bits, &sub, sizeof(sub_bits));
+    uint32_t bits = mag < 8 ? sub_bits : (mag << 20) + (120u << 23);
+    bits = mag == 0x7fu ? 0x7fc00000u : bits;
+    bits |= sign;
     float out;
     memcpy(&out, &bits, sizeof(out));
     return out;
@@ -566,42 +564,21 @@ void dequantize_row_fp8_e4m3(const block_fp8 * GGML_RESTRICT x, float * GGML_RES
     }
 }
 
-void quantize_row_fp8_e4m3_ref(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+void quantize_row_fp8_e4m3_ref(const float * GGML_RESTRICT x, block_fp8 * GGML_RESTRICT y, int64_t k) {
     assert(k % QK_FP8 == 0);
     const int nb = k / QK_FP8;
-    block_fp8 * GGML_RESTRICT y = (block_fp8 *) vy;
     for (int i = 0; i < nb; i++) {
         float amax = 0.0f;
         for (int j = 0; j < QK_FP8; j++) {
             amax = MAX(amax, fabsf(x[i*QK_FP8 + j]));
         }
         const float d = amax / 448.0f;
-        const float id = d > 0.0f ? 1.0f/d : 0.0f;
         y[i].d = d;
         for (int j = 0; j < QK_FP8; j++) {
-            y[i].qs[j] = ggml_fp8_e4m3_from_f32(x[i*QK_FP8 + j]*id);
+            // divide directly: 1/d overflows when d is subnormal
+            y[i].qs[j] = d > 0.0f ? ggml_fp8_e4m3_from_f32(x[i*QK_FP8 + j]/d) : 0;
         }
     }
-}
-
-void ggml_vec_dot_fp8_e4m3_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
-    assert(n % QK_FP8 == 0);
-    assert(nrc == 1);
-    GGML_UNUSED(bs);
-    GGML_UNUSED(bx);
-    GGML_UNUSED(by);
-    const int nb = n / QK_FP8;
-    const block_fp8 * x = (const block_fp8 *) vx;
-    const float * y = (const float *) vy;
-    float sumf = 0.0f;
-    for (int i = 0; i < nb; i++) {
-        float sum = 0.0f;
-        for (int j = 0; j < QK_FP8; j++) {
-            sum += ggml_fp8_e4m3_to_f32(x[i].qs[j]) * y[i*QK_FP8 + j];
-        }
-        sumf += sum * x[i].d;
-    }
-    *s = sumf;
 }
 
 void dequantize_row_mxfp4(const block_mxfp4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
@@ -5745,6 +5722,21 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
                             if (((q[i].qs[j] >> shift) & 3) == 3) {
                                 return false;
                             }
+                        }
+                    }
+                }
+            } break;
+        case GGML_TYPE_FP8_E4M3:
+            {
+                const block_fp8 * q = (const block_fp8 *) data;
+                for (size_t i = 0; i < nb; ++i) {
+                    if (!validate_float(q[i].d, i)) {
+                        return false;
+                    }
+                    for (size_t j = 0; j < QK_FP8; ++j) {
+                        if ((q[i].qs[j] & 0x7f) == 0x7f) {
+                            fprintf(stderr, "ggml_validate_row_data: found nan code at block %zu\n", i);
+                            return false;
                         }
                     }
                 }

@@ -29,11 +29,12 @@ from safetensors import safe_open
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", type=Path, required=True)
-parser.add_argument("--output", type=Path, help="Intermediate FP16 GGUF (about 68 GiB)")
+parser.add_argument("--output", type=Path, help="Intermediate GGUF: FP16 (about 68 GiB), or with FP8 experts for --expert-type fp8_e4m3")
 parser.add_argument("--input-gguf", type=Path, help="Reuse a prepared FP16 GGUF instead of exporting again")
 parser.add_argument("--quantized-output", type=Path, help="Standalone mixed-quantization GGUF")
 parser.add_argument("--gguf-tool", type=Path, help="Path to the native audiocpp_gguf executable")
-parser.add_argument("--expert-type", choices=("q2_k", "q3_k", "q4_k", "q5_k", "q6_k", "q8_0", "fp8_e4m3"), default="q4_k")
+parser.add_argument("--expert-type", choices=("q2_k", "q3_k", "q4_k", "q5_k", "q6_k", "q8_0", "fp8_e4m3"), default="q4_k",
+                    help="Routed expert storage; fp8_e4m3 copies the checkpoint's FP8 codes and scales without requantizing")
 parser.add_argument("--backbone-type", choices=("q2_k", "q3_k", "q4_k", "q5_k", "q6_k", "q8_0"), default="q8_0",
                     help="Dense backbone matrix quantization; audio tower and codec retain their preparation types")
 parser.add_argument("--embedding-type", choices=("f16", "q4_0", "q4_1", "q5_0", "q5_1", "q8_0"), default="q8_0",
@@ -48,6 +49,9 @@ if not arguments.input_gguf and not arguments.output:
     parser.error("provide --output or --input-gguf")
 if arguments.input_gguf and not arguments.quantized_output:
     parser.error("--input-gguf requires --quantized-output")
+if arguments.input_gguf and arguments.expert_type == "fp8_e4m3":
+    # An FP16 archive no longer holds the checkpoint's codes; requantizing it would silently lose them.
+    parser.error("--expert-type fp8_e4m3 copies experts from the checkpoint; use --output instead of --input-gguf")
 if arguments.quantized_output and (not arguments.gguf_tool or not arguments.gguf_tool.is_file()):
     parser.error("--quantized-output requires an existing --gguf-tool executable")
 if arguments.output and arguments.quantized_output and arguments.output.resolve() == arguments.quantized_output.resolve():
@@ -110,6 +114,7 @@ def load_tensor(tensor_name):
     return tensor.to(torch.float32 if tensor.ndim <= 1 or tensor.dtype == torch.float32 else torch.float16).numpy()
 
 
+# GGML_TYPE_FP8_E4M3 and block_fp8 in external/ggml: 128 codes, then one little-endian F32 scale.
 FP8_E4M3_TYPE_ID = 45
 FP8_E4M3_BLOCK_BYTES = 132
 fp8_experts = arguments.expert_type == "fp8_e4m3"

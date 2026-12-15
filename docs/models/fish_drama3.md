@@ -363,6 +363,27 @@ backbone matrices; `--embedding-type` selects the text embedding format. Keep th
 embedding at a CUDA-supported lookup type such as Q8_0 or Q4_0. Conversion uses
 CPU PyTorch dependencies managed by uv and does not load weights onto a GPU.
 
+### Native FP8 experts
+
+`--expert-type fp8_e4m3` stores the routed experts as the checkpoint's own FP8
+E4M3 codes and FP32 scales instead of requantizing them. It needs a checkpoint
+whose experts are FP8 with `_scale_inv` tensors, and it must export from that
+checkpoint: use `--output`, not `--input-gguf`.
+
+```bash
+uv run --python 3.12 tools/gguf/fish_drama3_convert.py \
+  --checkpoint models/drama-3-original \
+  --output models/drama3-fp8-intermediate.gguf \
+  --expert-type fp8_e4m3 --embedding-type f16 \
+  --quantized-output models/drama-3-backbone-8bit-experts-FP8.gguf \
+  --gguf-tool build/bin/audiocpp_gguf
+```
+
+The package is about 37 GB. Metal has FP8 kernels. The CPU backend can run the
+format, but decodes it to F32 on the fly and is many times slower than Q8_0.
+CUDA, Vulkan and other backends have no FP8 kernels, so use a K-quant or Q8_0
+package there.
+
 ## Disk-backed experts
 
 Set `moe_disk_experts=true` to keep the full routed expert banks in the
