@@ -80,7 +80,8 @@ int main(int argc, char ** argv) {
             const auto started = std::chrono::steady_clock::now();
             rt::TaskResult result;
             std::vector<float> streamed;
-            size_t events = 0, final_events = 0;
+            size_t events = 0, final_events = 0, boundary = 0;
+            const auto * boundaries = item.find("packet_boundaries");
             double first_ms = 0;
             try {
                 if (width > 1) {
@@ -104,8 +105,22 @@ int main(int argc, char ** argv) {
                     stream.set_stream_event_sink([&](const rt::StreamEvent & event) {
                         if (!event.audio_output || event.audio_output->samples.empty())
                             throw std::runtime_error(id + ": empty audio event");
-                        if (events++ == 0)
+                        if (final_events)
+                            throw std::runtime_error(id + ": audio after final event");
+                        if (events++ == 0) {
                             first_ms = debug::elapsed_ms(started);
+                            if (const auto * frames = item.find("first_packet_frames"))
+                                if (event.audio_output->samples.size() != static_cast<size_t>(frames->as_i64()) * 3840)
+                                    throw std::runtime_error(id + ": unexpected first packet length");
+                        }
+                        // Decoder tiles may split a render into several packets.
+                        if (boundaries && boundary < boundaries->as_array().size()) {
+                            const auto expected = static_cast<size_t>(boundaries->as_array()[boundary].as_i64()) * 3840;
+                            const auto end = streamed.size() + event.audio_output->samples.size();
+                            if (end > expected)
+                                throw std::runtime_error(id + ": skipped packet boundary at frame " + std::to_string(expected / 3840));
+                            if (end == expected) ++boundary;
+                        }
                         final_events += event.is_final;
                         streamed.insert(streamed.end(), event.audio_output->samples.begin(), event.audio_output->samples.end());
                     });
@@ -139,7 +154,13 @@ int main(int argc, char ** argv) {
             if (item.find("max_frames") && samples.size() > static_cast<size_t>(item.require("max_frames").as_i64()) * 3840)
                 throw std::runtime_error(id + ": output exceeds the requested duration");
             const auto wall = debug::elapsed_ms(started);
-            if (mode == rt::RunMode::Streaming && (samples != streamed || final_events != 1 || events < 2 ||
+            if (boundaries && boundary != boundaries->as_array().size())
+                throw std::runtime_error(id + ": missing packet boundary");
+            const bool grow = request.options.count("stream_chunk_policy") && request.options.at("stream_chunk_policy") == "grow";
+            const auto * window = item.require("options").find("stream_frames_per_event");
+            const auto first_render = grow ? 32 : (window ? window->as_i64() : 768);
+            if (mode == rt::RunMode::Streaming && (samples != streamed || final_events != 1 ||
+                (samples.size() > static_cast<size_t>(first_render) * 3840 && events < 2) ||
                 (samples.size() > 768 * 3840 && first_ms >= .95 * wall)))
                 throw std::runtime_error(id + ": streaming lost/duplicated audio or deferred all output");
             if (const auto * expected = item.find("expect"))

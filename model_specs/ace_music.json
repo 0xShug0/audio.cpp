@@ -47,6 +47,26 @@
         "required": false
       },
       {
+        "name": "stream_chunk_policy",
+        "type": "enum",
+        "description": "Streaming only. Fixed uses stream_frames_per_event throughout. Grow starts at 32 music tokens and doubles up to that limit.",
+        "values": [
+          "fixed",
+          "grow"
+        ],
+        "default": "fixed",
+        "required": false
+      },
+      {
+        "name": "stream_frames_per_event",
+        "type": "int",
+        "description": "Streaming render window in music frames, including overlap. One frame is 40 ms. Audio packets may be smaller.",
+        "min": 32,
+        "max": 768,
+        "default": 768,
+        "required": false
+      },
+      {
         "name": "seed",
         "type": "int",
         "description": "Generation seed.",
