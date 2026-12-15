@@ -15,9 +15,22 @@ required in that mode. Existing explicit library/data session options still work
 
 ## Docker
 
-The published CPU, CUDA and Vulkan images do not install eSpeak-ng. A host
-installation is not visible inside the container. Install the runtime packages
-in a derived image so they remain available when containers are recreated:
+The default `full-cpu`, `full-cuda12`, `full-cuda13`, and `full-vulkan` images do
+not install eSpeak-ng so GPL-3.0 runtime packages remain opt-in. Separate opt-in
+tags include `libespeak-ng1` and `espeak-ng-data` directly:
+
+- `ghcr.io/0xshug0/audio.cpp:full-cpu-espeak`
+- `ghcr.io/0xshug0/audio.cpp:full-cuda12-espeak`
+- `ghcr.io/0xshug0/audio.cpp:full-cuda13-espeak`
+- `ghcr.io/0xshug0/audio.cpp:full-vulkan-espeak`
+
+The Rockchip image already includes eSpeak-ng and its data. You can also build an
+eSpeak-ng image locally with `--target full-espeak` against `.devops/cpu.Dockerfile`,
+`.devops/cuda.Dockerfile`, or `.devops/vulkan.Dockerfile`.
+
+If you prefer to layer eSpeak-ng onto one of the default images yourself (a host
+installation is not visible inside the container), build a derived image so the
+packages remain available when containers are recreated:
 
 ```dockerfile
 FROM ghcr.io/0xshug0/audio.cpp:full-cuda12
