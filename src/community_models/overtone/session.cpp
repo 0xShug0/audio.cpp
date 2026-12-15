@@ -19,41 +19,48 @@ namespace {
 
 constexpr int kSampleRate = 48000;
 
-// The release configs, for a local safetensors checkpoint whose sibling JSON
-// is not installed next to it; the converter and the safetensors package both
-// ship one, and the release defaults match these.
-constexpr const char * kBaseConfig = R"({"arch": "base"})";
-constexpr const char * kSmallConfig = R"({"arch": "small"})";
-
 // Stereo interleaved 48 kHz from whatever the request carries.
 std::vector<float> to_stereo_48k(const runtime::AudioBuffer & audio) {
     if (audio.channels < 1 || audio.samples.empty() || audio.samples.size() % audio.channels != 0) {
         throw std::runtime_error("Overtone input audio shape mismatch");
     }
-    auto planar = audio::deinterleave_to_planar_channels(audio.samples, audio.channels);
-    int64_t frames = static_cast<int64_t>(audio.samples.size()) / audio.channels;
+    // AudioBuffer has no channel mask. Assume standard 3.0, 4.0, 5.0, 5.1,
+    // 6.1 and 7.1 order. Match PyAV's floating-point stereo mix, omitting LFE.
+    const int channels = audio.channels;
+    if (channels > 8) {
+        throw std::runtime_error("Overtone supports up to 8 input channels");
+    }
+    int64_t frames = static_cast<int64_t>(audio.samples.size()) / channels;
+    std::vector<float> stereo(static_cast<size_t>(2 * frames));
+    constexpr float kMix = 0.7071067811865475F;
+    for (int64_t i = 0; i < frames; ++i) {
+        const float * in = audio.samples.data() + i * channels;
+        for (int side = 0; side < 2; ++side) {
+            float value = channels == 1 ? kMix * in[0] : in[side];
+            if (channels >= 3) value += kMix * in[2];
+            if (channels == 4) value += 0.5F * in[3];
+            if (channels == 5) value += kMix * in[3 + side];
+            if (channels == 6 || channels == 8) value += kMix * in[4 + side];
+            if (channels == 7) {
+                value += 0.5F * in[4];
+                value += kMix * in[5 + side];
+            }
+            if (channels == 8) value += kMix * in[6 + side];
+            stereo[2 * i + side] = value;
+        }
+    }
     if (audio.sample_rate != kSampleRate) {
+        const auto planar = audio::deinterleave_to_planar_channels(stereo, 2);
         std::vector<float> resampled;
-        for (int channel = 0; channel < audio.channels; ++channel) {
+        for (int channel = 0; channel < 2; ++channel) {
             const std::vector<float> lane(planar.begin() + channel * frames, planar.begin() + (channel + 1) * frames);
             auto out = audio::resample_mono_soxr_or_linear(lane, audio.sample_rate, kSampleRate, {});
-            if (resampled.empty()) {
-                resampled.resize(out.size() * audio.channels);
-            }
-            std::copy(out.begin(), out.end(), resampled.begin() + channel * out.size());
+            resampled.insert(resampled.end(), out.begin(), out.end());
         }
-        planar = std::move(resampled);
-        frames = static_cast<int64_t>(planar.size()) / audio.channels;
+        stereo = audio::interleave_planar_channels(resampled, 2, resampled.size() / 2);
     }
-    if (audio.channels == 1) {
-        return audio::duplicate_mono_to_interleaved_channels(planar, 2);
-    }
-    // Keep the first two channels of wider inputs.
-    const int channels = std::min(audio.channels, 2);
-    if (channels < audio.channels) {
-        planar.resize(static_cast<size_t>(channels) * static_cast<size_t>(frames));
-    }
-    return audio::interleave_planar_channels(planar, channels, frames);
+    for (auto & sample : stereo) sample = std::clamp(sample, -1.0F, 1.0F);
+    return stereo;
 }
 
 }  // namespace
@@ -62,7 +69,7 @@ std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
     auto assets = std::make_shared<Assets>();
     assets->resources = model_spec::load_resource_bundle(path, model_spec::default_spec_path("overtone"));
     if (path.extension() == ".safetensors") {
-        assets->selected_file = std::filesystem::weakly_canonical(path);
+        assets->selected_file = std::filesystem::absolute(path);
     }
     return assets;
 }
@@ -73,16 +80,9 @@ Checkpoint open_checkpoint(const Assets & assets) {
         return {resources.read_text("config"), resources.open_tensor_source("weights")};
     }
     if (!assets.selected_file.empty()) {
-        // A local overtone-base/-small.safetensors: its config comes from the
-        // sibling JSON when installed, else the release defaults.
-        const std::string name = assets.selected_file.filename().string();
-        const bool small = name.find("small") != std::string::npos;
-        std::string config_json = small ? kSmallConfig : kBaseConfig;
-        const auto sidecar = assets::checkpoint_sidecar_config_path(assets.selected_file);
-        if (std::filesystem::exists(sidecar)) {
-            config_json = engine::io::read_text_file(sidecar);
-        }
-        return {config_json, assets::open_tensor_source(assets.selected_file)};
+        auto config = assets.selected_file;
+        config.replace_extension(".json");
+        return {engine::io::read_text_file(config), assets::open_tensor_source(assets.selected_file)};
     }
     throw std::runtime_error("Overtone expects an overtone GGUF or a local overtone-base/-small.safetensors in " +
         resources.model_root().string());

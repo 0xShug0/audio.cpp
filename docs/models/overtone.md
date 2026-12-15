@@ -35,13 +35,16 @@ python tools/gguf/overtone_convert.py \
 ```
 
 The converter embeds the model spec and the release config JSON, so the GGUF
-is self-describing.
+is self-describing. For direct safetensors loading, keep the matching release
+JSON beside the checkpoint, e.g. `overtone-small.json` with `overtone-small.safetensors`.
 
 ## Run
 
-Select the `s2s` task. Input may be any sample rate and channel count; it is
-mixed down to (at most) stereo and resampled to 48 kHz, and the output is
-48 kHz stereo.
+Select the `s2s` task. Output is 48 kHz stereo. The runtime accepts mono,
+stereo and standard 3.0, 4.0, 5.0, 5.1, 6.1 and 7.1 channel order. It mixes
+center and surround channels into stereo and omits LFE. The input buffer
+does not carry a channel mask, so downmix other layouts such as quad to
+stereo before inference.
 
 ```bash
 build/vulkan/bin/audiocpp_cli --task s2s --family overtone \
