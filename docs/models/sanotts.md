@@ -142,7 +142,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 |---|---|---|---|
 | `sanotts.espeak_library_path` | `path` | Model/session default | Optional explicit path to the eSpeak-ng shared library. |
 | `sanotts.espeak_data_path` | `path` | Model/session default | Optional explicit path to the directory containing espeak-ng-data. |
-| `sanotts.exec_plan` | `string` | `{}` | JSON object of component execution plans. Components: decoder, istft. Each plan accepts impl, backend, artifacts, and params. decoder impl is default/ggml/neon; istft impl is default/host/neon; no artifacts or params are used. The istft default uses the NEON iSTFT on AArch64 NEON builds (n_fft 1024, hop 256) and the framework host iSTFT elsewhere; explicit neon requires that build. Default retains automatic NEON selection on supported Nano-lineage AArch64 CPU sessions. GGML supports the session backend; explicit NEON requires a Nano-lineage model, AArch64 NEON, and a CPU session. |
+| `sanotts.exec_plan` | `string` | `{}` | JSON object of component execution plans. Components: decoder, istft. Each plan accepts impl, backend, artifacts, and params. decoder impl is default/ggml/native/neon; istft impl is default/host/native/neon; no artifacts or params are used. `native` is the SIMD implementation (AArch64 NEON or x86-64 AVX decoder / SSE4.1 iSTFT); `neon` selects the same code but only on AArch64 and is kept for backward compatibility (an error on x86-64). The istft default uses the native iSTFT where available (n_fft 1024, hop 256) and the framework host iSTFT elsewhere; explicit native requires that build. Default retains automatic native selection on supported Nano-lineage CPU sessions. GGML supports the session backend; explicit native requires a Nano-lineage model, a supported CPU and a CPU session. |
 
 ## Usage Notes
 
@@ -163,8 +163,8 @@ checkpoint or session setting, or leaves the optional value unset as described.
   for nano voices, the default selects NEON when the resolved backend is CPU and
   the CPU supports AArch64 NEON or x86-64 AVX; otherwise it uses GGML. Set
   `decoder.impl` to `ggml` to explicitly retain the original graph.
-  `{"decoder":{"impl":"neon"}}` runs the frame stage and decoder
-  with hand-written AArch64 NEON kernels instead of the GGML graph (see
+  `{"decoder":{"impl":"native"}}` runs the frame stage and decoder
+  with hand-written SIMD kernels (AArch64 NEON or x86-64 AVX; `neon` is the AArch64-only spelling of the same thing) instead of the GGML graph (see
   Performance). In default builds (`ENGINE_ENABLE_NEON=OFF`) it also runs the
   duration and token stages in NEON when both are on the CPU backend, and, when
   the NEON iSTFT is selected, computes decoder, iSTFT and DC block in one pass
@@ -278,9 +278,9 @@ The existing local NEON implementation remains the default build. Opt in to the
 shared NEON library with `-DENGINE_ENABLE_NEON=ON`; this preserves the same
 decoder selection contract.
 
-Select it with `--session-option 'sanotts.exec_plan={"decoder":{"impl":"neon"}}'`.
+Select it with `--session-option 'sanotts.exec_plan={"decoder":{"impl":"native"}}'` (`neon` still works on AArch64).
 The host iSTFT that follows the decoder has its own NEON implementation, selected the same way
-(`{"istft":{"impl":"neon"}}`; `host` keeps the framework iSTFT). It matches the host iSTFT to
+(`{"istft":{"impl":"native"}}`; `host` keeps the framework iSTFT). It matches the host iSTFT to
 float rounding (about 1 LSB in 16-bit audio), not bit-exactly.
 
 On x86-64 the same two implementations run with SSE4.1 (iSTFT) and AVX (decoder) instructions, checked
