@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <deque>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <map>
 #include <numeric>
