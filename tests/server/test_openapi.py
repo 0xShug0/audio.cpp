@@ -188,7 +188,7 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
             json.loads('{"paths": {}, "paths": {}}', object_pairs_hook=generator.unique_keys)
 
-    def test_session_params(self):
+    def test_model_discovery(self):
         if SERVER is None:
             self.skipTest('pass --server to run real HTTP checks')
         model = {'id': 'kitten', 'family': 'kitten_tts', 'task': 'tts', 'mode': 'offline',
@@ -209,13 +209,19 @@ class ContractTests(unittest.TestCase):
                 base = entry('')
                 self.assertFalse(base['loaded'])
                 self.assertFalse({'params', 'session_options', 'session_params'} & base.keys())
+                self.assertNotIn('spec', base)
+                self.assertEqual(entry('?include_spec=false'), base)
+                spec = json.loads(Path(model['model_spec_override']).read_text(encoding='utf-8'))
+                self.assertEqual(entry('?include_spec=true'), dict(base, spec=spec))
                 session = entry('?include_session_params=true')
                 declared = session.pop('session_params')
                 self.assertEqual(session, base)
                 weight = next(item for item in declared if item['name'] == 'weight_type')
                 self.assertEqual(weight['default'], 'native')
                 self.assertIn('f16', weight['values'])
-                combined = entry('?include_session_params=1&include_params=true&include_session_options=1')
+                combined = entry('?include_session_params=1&include_params=true&include_session_options=1'
+                                 '&include_spec=1')
+                self.assertEqual(combined['spec'], spec)
                 self.assertEqual(combined['session_params'], declared)
                 self.assertEqual(combined['session_options']['weight_type'], 'f16')
                 self.assertEqual(combined['params'], entry('?include_params=1')['params'])

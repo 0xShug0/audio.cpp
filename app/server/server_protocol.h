@@ -33,11 +33,12 @@ bool model_accepts_request_option(
     std::string_view family, std::string_view option,
     const std::optional<std::filesystem::path> &model_spec_override,
     const std::filesystem::path &model_path);
-struct ModelParamsJson {
+struct ModelDiscoveryJson {
     std::string request = "[]";
     std::string session = "[]";
+    std::string spec;  // Empty when no contract is available.
 };
-ModelParamsJson model_params_json(
+ModelDiscoveryJson model_discovery_json(
     std::string_view family,
     const std::optional<std::filesystem::path> &model_spec_override,
     const std::filesystem::path &model_path);

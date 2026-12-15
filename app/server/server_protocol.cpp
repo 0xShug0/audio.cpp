@@ -367,7 +367,7 @@ static std::string option_rows_json(const engine::io::json::Value *options,
   return json::stringify(json::Value::make_array(std::move(rows)));
 }
 
-ModelParamsJson model_params_json(
+ModelDiscoveryJson model_discovery_json(
     std::string_view family,
     const std::optional<std::filesystem::path> &model_spec_override,
     const std::filesystem::path &model_path) {
@@ -391,7 +391,8 @@ ModelParamsJson model_params_json(
     }
   }
   const auto *options = spec.find("options");
-  return {option_rows_json(options, "request"), option_rows_json(options, "session")};
+  return {option_rows_json(options, "request"), option_rows_json(options, "session"),
+          json::stringify(spec)};
 }
 
 std::string json_quote(std::string_view value) {

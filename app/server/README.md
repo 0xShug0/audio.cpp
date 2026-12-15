@@ -841,7 +841,8 @@ server HTTP API. The generated [API reference](api.md) includes request fields,
 responses, examples and streaming event formats. `GET /openapi.json` returns the
 source JSON embedded in the running binary, even without `--ui`.
 Use `/health` for build identity and `/v1/models?include_params=true` for the
-selected models' declared request options.
+selected models' declared request options. Add `include_spec=true` for
+the complete resolved model spec, including tasks, languages and capabilities.
 
 When adding or changing an endpoint, update its JSON definition and descriptions,
 then regenerate the checked-in Markdown reference:

@@ -87,8 +87,8 @@ private:
         bool accepts_language = true;
         bool accepts_speed = true;
         bool accepts_speaking_rate = true;
-        // Cache both option lists at registration so GET /v1/models never reopens the spec.
-        ModelParamsJson params;
+        // Cache discovery metadata at registration so GET /v1/models never reopens the spec.
+        ModelDiscoveryJson discovery;
         // Leases isolated sessions to requests; management requires all slots idle.
         ModelSlots busy;
         std::mutex initialization_mutex;
@@ -250,7 +250,7 @@ private:
     void idle_unload_loop();
     void unload_idle_models();
     std::string models_json(bool include_session_options = false, bool include_params = false,
-                            bool include_session_params = false) const;
+                            bool include_session_params = false, bool include_spec = false) const;
     std::string get_allowed_origin(const HttpRequest & request) const;
     bool cors_enabled() const noexcept;
 

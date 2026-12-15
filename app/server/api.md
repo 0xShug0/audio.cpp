@@ -98,7 +98,7 @@ Each entry's `configured` is `true` for an id the server config defines and
 Each entry includes `device`, the effective backend device index after applying
 an optional per-model override to the server default.
 
-Three independent query flags add fields to each entry.
+Four independent query flags add fields to each entry.
 
 - `include_session_options=true` echoes the model's configured `session_options`.
 - `include_params=true` adds `params`: the request options the model's spec
@@ -109,9 +109,13 @@ Three independent query flags add fields to each entry.
 - `include_session_params=true` adds `session_params` from `options.session`
   with the same metadata and preset expansion. If none are declared, the
   server returns `"session_params": []`.
+- `include_spec=true` adds the complete resolved model spec as `spec` when available.
+  This uses the same spec as `params` and `session_params` and preserves preset
+  references without expanding them. The entry's `task` and `mode` still describe
+  the configured session.
 
 ```bash
-curl 'http://127.0.0.1:8080/v1/models?include_params=true&include_session_params=true'
+curl 'http://127.0.0.1:8080/v1/models?include_spec=true'
 ```
 
 The list describes options; it does not validate them. Requests are still checked
@@ -124,6 +128,7 @@ per model as before.
 | `include_session_options` | query | No | string | Set true or 1 to include configured session options. Values: `["true", "1"]`. |
 | `include_params` | query | No | string | Set true or 1 to include declared request option metadata. Values: `["true", "1"]`. |
 | `include_session_params` | query | No | string | Set true or 1 to include declared session option metadata. Values: `["true", "1"]`. |
+| `include_spec` | query | No | string | Set true or 1 to include the complete resolved model spec when available. Values: `["true", "1"]`. |
 
 ### Responses
 
@@ -2278,6 +2283,7 @@ Type: object.
 | `session_options` | object | No |  |
 | `params` | array of object | No |  |
 | `session_params` | [params](#schema-params) | No |  |
+| `spec` | object | No |  |
 
 <a id="schema-health"></a>
 
