@@ -24,9 +24,43 @@
     "session": [],
     "load": []
   },
-  "packages": [],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "Jmica/Fish-Realtime1-Mini-Thinker-GGUF-audiocpp",
+      "revision": "fcc70a8b1c21afdcd8c33b59fc40ed4428602a7d",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "fish_realtime_q8_0",
+      "display_name": "Fish Realtime1-Mini Thinker Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": true,
+      "target_directory": "Fish-Realtime1-Mini-Thinker-GGUF",
+      "files": ["Fish-Realtime1-Mini-Thinker-Q8_0.gguf"]
+    },
+    {
+      "id": "fish_realtime_q4_experts_q8_backbone",
+      "display_name": "Fish Realtime1-Mini Thinker Q4_K experts / Q8_0 backbone",
+      "format": "gguf",
+      "precision": "q4_k",
+      "target_directory": "Fish-Realtime1-Mini-Thinker-GGUF",
+      "files": ["Fish-Realtime1-Mini-Thinker-Q8_0-experts-Q4_K.gguf"]
+    },
+    {
+      "id": "fish_realtime_q3_experts_q8_backbone",
+      "display_name": "Fish Realtime1-Mini Thinker Q3_K experts / Q8_0 backbone",
+      "format": "gguf",
+      "precision": "q3_k",
+      "target_directory": "Fish-Realtime1-Mini-Thinker-GGUF",
+      "files": ["Fish-Realtime1-Mini-Thinker-Q8_0-experts-Q3_K.gguf"]
+    }
+  ],
   "dependencies": [],
-  "ui": {"tags": ["GGUF", "Stream"], "docs": ["docs/community_models/fish_realtime.md"]},
+  "ui": {"recommended_package": "fish_realtime_q8_0", "tags": ["GGUF", "Stream"], "docs": ["docs/community_models/fish_realtime.md"]},
   "sources": [
     {
       "format": "gguf",

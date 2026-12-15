@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 
-def replay(args, fixture, wav, options):
+def run_chunks(args, wav, options):
     samples = args.source / "examples"
     command = [str(args.cli.resolve()), "--model", str(args.model.resolve()), "--family", "fish_atd",
                "--task", "turn", "--backend", args.backend, "--audio", str(samples / wav)]
@@ -23,7 +23,12 @@ def replay(args, fixture, wav, options):
     result = json.loads(rows[0])
     if result["schema"] != "fish_atd.v1":
         raise ValueError("unexpected ATD schema")
-    actual = result["data"]["chunks"]
+    return result["data"]["chunks"]
+
+
+def replay(args, fixture, wav, options):
+    actual = run_chunks(args, wav, options)
+    samples = args.source / "examples"
     expected = [json.loads(line) for line in (samples / fixture).read_text(encoding="utf-8").splitlines()]
     if not expected or len(actual) != len(expected):
         raise ValueError(f"{fixture}: expected {len(expected)} chunks, got {len(actual)}")
@@ -58,6 +63,12 @@ def main():
     parser.add_argument("--probability-tolerance", type=float, default=0.05,
                         help="Absolute difference, default from Fish quickstart.py")
     args = parser.parse_args()
+    # Half a chunk, one sample below, one sample above, and a trailing half.
+    chunks = run_chunks(args, "sample_speech.wav", [
+        "reply_spans=[[1.28,1.44],[1.60,1.7599375],[1.92,2.0800625],[2.4,2.56]]"])
+    playing = [i for i, chunk in enumerate(chunks) if chunk["state"] == "<|asst_playing|>"]
+    if playing != [4, 6, 7]:
+        raise ValueError(f"unexpected playback at the 160 ms boundary: {playing}")
     results = [replay(args, f"reference_chunks_preroll{n}.jsonl", "sample_speech.wav",
                       [f"preroll_chunks={n}"]) for n in (0, 4)]
     results.append(replay(args, "reference_chunks_multiturn_reset.jsonl", "sample_multiturn.wav",

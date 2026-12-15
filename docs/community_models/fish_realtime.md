@@ -6,6 +6,20 @@
 checkpoints. Build both with `-DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=fish_realtime`.
 Both take 16 kHz mono audio. Spoken replies require a separate text-to-speech model.
 
+## Install GGUFs
+
+[ATD](https://huggingface.co/Jmica/Fish-Realtime1-Mini-ATD-GGUF-audiocpp)
+and [Thinker](https://huggingface.co/Jmica/Fish-Realtime1-Mini-Thinker-GGUF-audiocpp)
+default to Q8_0. Install either model independently.
+
+```bash
+uv run --no-project python tools/model_manager_v2.py install fish_atd --models-root models
+uv run --no-project python tools/model_manager_v2.py install fish_realtime --models-root models
+```
+
+For a smaller Thinker, add `--precision q4_k` or `--precision q3_k` to the
+second command. These variants change only the routed expert weights.
+
 ## Turn detection
 
 [ATD](https://huggingface.co/fishaudio/realtime1-mini-atd) tracks the caller's

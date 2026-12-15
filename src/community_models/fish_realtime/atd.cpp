@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -47,8 +48,10 @@ struct TurnSequence {
         if (remaining_preroll) return false;
         const double start = chunks.size() * 0.32;
         const double end = (chunks.size() + 1) * 0.32;
+        // Both endpoints can round when subtracting timestamps exactly 160 ms apart.
+        const double tolerance = 2 * std::numeric_limits<double>::epsilon() * end;
         for (const auto & span : playback) {
-            if (std::min(span.second, end) - std::max(span.first, start) >= 0.16) return true;
+            if (std::min(span.second, end) - std::max(span.first, start) >= 0.16 - tolerance) return true;
         }
         return false;
     }
