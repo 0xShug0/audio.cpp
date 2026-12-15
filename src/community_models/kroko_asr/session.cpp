@@ -1,4 +1,6 @@
 #include "engine/community_models/kroko_asr/session.h"
+#include "engine/framework/io/text.h"
+#include "engine/framework/text/language.h"
 
 #include "engine/community_models/kroko_asr/frontend.h"
 #include "engine/framework/audio/conversion.h"
@@ -43,53 +45,13 @@ std::shared_ptr<const engine::model_spec::ModelContract> require_contract(
     return contract;
 }
 
-std::string normalized_language(std::string value) {
-    const size_t separator = value.find_first_of("-_");
-    if (separator != std::string::npos) {
-        value.resize(separator);
-    }
-    std::string result = value;
-    std::transform(
-        result.begin(),
-        result.end(),
-        result.begin(),
-        [](unsigned char character) {
-            return static_cast<char>(std::tolower(character));
-        });
-    if (result == "iw") {
-        return "he";
-    }
-    if (result == "eng") {
-        return "en";
-    }
-    if (result == "deu" || result == "ger") {
-        return "de";
-    }
-    if (result == "spa") {
-        return "es";
-    }
-    if (result == "fra" || result == "fre") {
-        return "fr";
-    }
-    if (result == "ita") {
-        return "it";
-    }
-    if (result == "heb") {
-        return "he";
-    }
-    if (result == "nld" || result == "dut") {
-        return "nl";
-    }
-    if (result == "por") {
-        return "pt";
-    }
-    if (result == "swe") {
-        return "sv";
-    }
-    if (result == "tur") {
-        return "tr";
-    }
-    return result;
+std::string normalized_language(std::string_view value) {
+    static const auto aliases = text::LanguageMap::exact({
+        {"en", "en", {"eng"}}, {"de", "de", {"deu", "ger"}}, {"es", "es", {"spa"}},
+        {"fr", "fr", {"fra", "fre"}}, {"it", "it", {"ita"}}, {"he", "he", {"iw", "heb"}},
+        {"nl", "nl", {"nld", "dut"}}, {"pt", "pt", {"por"}}, {"sv", "sv", {"swe"}}, {"tr", "tr", {"tur"}}});
+    const auto key = io::lowercase_ascii(text::base_language(value));
+    return std::string(aliases.find(key).value_or(key));
 }
 
 bool starts_word(const std::string & piece) {

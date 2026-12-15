@@ -238,6 +238,13 @@ typedef struct {
 } block_q5_1;
 static_assert(sizeof(block_q5_1) == 2 * sizeof(ggml_half) + sizeof(uint32_t) + QK5_1 / 2, "wrong q5_1 block size/padding");
 
+#define QK_FP8 128
+typedef struct {
+    uint8_t qs[QK_FP8]; // E4M3 bytes
+    float   d;          // F32 scale
+} block_fp8;
+static_assert(sizeof(block_fp8) == QK_FP8 + sizeof(float), "wrong fp8 block size/padding");
+
 #define QK8_0 32
 typedef struct {
     ggml_half d;       // delta

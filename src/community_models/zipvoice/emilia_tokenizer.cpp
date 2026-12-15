@@ -4,6 +4,7 @@
 
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/text/chinese_normalization.h"
 
 #include <algorithm>
@@ -17,8 +18,8 @@ namespace engine::models::zipvoice {
 namespace {
 
 // Reference EmiliaTokenizer checks U+4E00..U+9FA5, not the full Han script.
-const text::CodepointMatchOptions kHan{{{0x4E00, 0x9FA5}}};
-const text::CodepointMatchOptions kAsciiLetters{{{U'A', U'Z'}, {U'a', U'z'}}};
+constexpr text::CodepointRange kHan{0x4E00, 0x9FA5};
+const text::CodepointMatchOptions kContainsHan{{kHan}};
 
 // ---------------------------------------------------------------------------
 // Table loading
@@ -103,6 +104,30 @@ void apply_tone_sandhi(std::vector<std::string> & tokens, const std::string & ha
 
 }  // namespace
 
+std::string phonemize_clauses(const audio::EspeakPhonemizer & phonemizer, const std::string & input) {
+    // Stock eSpeak lacks Piper's clause terminator API. Keep punctuation inside
+    // words (including decimal points) in context for eSpeak to interpret.
+    static constexpr audio::EspeakOptions options{};
+    std::string phones;
+    size_t begin = 0;
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (std::string_view(".,!?;:").find(input[i]) == std::string_view::npos) continue;
+        size_t end = input.find_first_not_of(".,!?;:", i);
+        if (end == std::string::npos) end = input.size();
+        if (end < input.size() && !text::is_unicode_whitespace(text::first_codepoint(std::string_view(input).substr(end)))) {
+            i = end - 1;
+            continue;
+        }
+        if (i > begin) phones += phonemizer.phonemize(input.substr(begin, i - begin), options);
+        if (input[i] != '.' || end == i + 1) phones += input[i];
+        if (input[i] == ',' || input[i] == ':' || input[i] == ';') phones += ' ';
+        begin = end;
+        i = end - 1;
+    }
+    if (begin < input.size()) phones += phonemizer.phonemize(input.substr(begin), options);
+    return text::normalization::normalize_unicode(phones, text::normalization::UnicodeForm::NFD);
+}
+
 // ---------------------------------------------------------------------------
 // EmiliaTokenizer
 
@@ -134,27 +159,21 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
     struct Segment { std::string text; char lang; };
     std::vector<Segment> segments;
     {
-        const auto chars = text::split_codepoints(raw_text);
+        const auto chars = text::utf8_to_utf32(raw_text);
+        const std::u32string_view input(chars);
         char lang = 'o';
-        std::string current;
-        for (const auto & ch : chars) {
-            const char type = text::process_codepoints(ch, kHan) ? 'z' :
-                (text::process_codepoints(ch, kAsciiLetters) ? 'e' : 'o');
-            if (current.empty()) {
-                current = ch;
-                lang = type;
-            } else if (lang == 'o') {
-                current += ch;
-                lang = type;
-            } else if (type == lang || type == 'o') {
-                current += ch;
-            } else {
-                segments.push_back({current, lang});
-                current = ch;
-                lang = type;
+        size_t begin = 0;
+        for (size_t i = 0; i < chars.size(); ++i) {
+            const auto cp = chars[i];
+            const char type = kHan.contains(cp) ? 'z' : (text::is_ascii_alpha(cp) ? 'e' : 'o');
+            if (type == 'o' || type == lang) continue;
+            if (lang != 'o') {
+                segments.push_back({text::utf32_to_utf8(input.substr(begin, i - begin)), lang});
+                begin = i;
             }
+            lang = type;
         }
-        if (!current.empty()) segments.push_back({current, lang});
+        if (begin < chars.size()) segments.push_back({text::utf32_to_utf8(input.substr(begin)), lang});
     }
 
     // Split <pinyin> / [tag] parts out of every segment.
@@ -189,7 +208,7 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
             if (part.text.front() == '<' && part.text.back() == '>') {
                 // Inline pinyin override, e.g. <wo3> -> "w0 o3".
                 const std::string syllable = part.text.substr(1, part.text.size() - 2);
-                if (!syllable.empty() && std::isalpha(static_cast<unsigned char>(syllable.front())) &&
+                if (!syllable.empty() && text::is_ascii_alpha(syllable.front()) &&
                     syllable.back() >= '1' && syllable.back() <= '5') {
                     if (const auto it = syllables_.find(syllable); it != syllables_.end()) {
                         emit(it->second, ids);
@@ -202,36 +221,13 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
             continue;
         }
         if (part.lang == 'e') {
-            // English segment: eSpeak-ng phonemization, one phone per
-            // codepoint (matches the audio.cpp espeak frontend convention).
-            // eSpeak treats sentence punctuation as clause markers and drops
-            // it from the phoneme stream, but the reference keeps it as
-            // tokens, so re-append trailing punctuation here.
-            static const std::string kTrailingPunct = ".,!?;:";
-            std::string text = part.text;
-            std::string trailing;
-            while (!text.empty() && kTrailingPunct.find(text.back()) != std::string::npos) {
-                trailing.insert(trailing.begin(), text.back());
-                text.pop_back();
-            }
             if (!phonemizer_) {
                 phonemizer_ = std::make_unique<audio::EspeakPhonemizer>(
                     std::filesystem::path{espeak_.library_path},
                     std::filesystem::path{espeak_.data_path},
                     std::vector<std::string>{espeak_.lang.empty() ? "en-us" : espeak_.lang});
             }
-            if (!text.empty()) {
-                bool all_space = true;
-                for (const char c : text) {
-                    if (c != ' ') { all_space = false; break; }
-                }
-                if (all_space) {
-                    for (const auto & ch : text::split_codepoints(text)) emit({ch}, ids);
-                } else {
-                    emit(text::split_codepoints(phonemizer_->phonemize(text, 2)), ids);
-                }
-            }
-            for (const auto & ch : text::split_codepoints(trailing)) emit({ch}, ids);
+            emit(text::split_codepoints(phonemize_clauses(*phonemizer_, part.text)), ids);
             continue;
         }
         if (part.lang != 'z') continue;  // "other"-only segments are dropped
@@ -258,10 +254,8 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
             words = segmenter_->cut(normalized);
         }
         for (const auto & word : words) {
-            const auto word_chars = text::split_codepoints(word);
-            const bool has_han = text::process_codepoints(word, kHan);
-            if (!has_han) {
-                for (const auto & ch : word_chars) emit({ch}, ids);
+            if (!text::process_codepoints(word, kContainsHan)) {
+                emit(text::split_codepoints(word), ids);
                 continue;
             }
             std::vector<std::string> tokens;
@@ -270,7 +264,7 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
             } else {
                 // Unknown word: per-character default readings; characters
                 // without a pinyin entry are skipped, like the reference.
-                for (const auto & ch : word_chars) {
+                for (const auto & ch : text::split_codepoints(word)) {
                     if (const auto cit = chars_.find(ch); cit != chars_.end()) {
                         tokens.insert(tokens.end(), cit->second.begin(), cit->second.end());
                     }

@@ -132,13 +132,13 @@ private:
     std::string verbalize(const Money & value) const {
         const auto name = currency_name(value.currency);
         const bool invariant = value.currency == "JPY" || value.currency == "CNY";
-        const auto major = [&](const Number & n) { return words_.number(n) + " " + name + (!invariant && (!one(n) || !value.scale.empty()) ? "s" : ""); };
+        const auto read_major = [&](const Number & n) { return words_.number(n) + " " + name + (!invariant && (!one(n) || !value.scale.empty()) ? "s" : ""); };
         if (!value.scale.empty()) return words_.number(value.amount) + " " + value.scale + " " + name + (invariant ? "" : "s");
-        if (options_.money == EnglishMoneyReading::Decimal || value.amount.fraction.empty() || value.amount.fraction.size() > 2 || invariant) return major(value.amount);
+        if (options_.money == EnglishMoneyReading::Decimal || value.amount.fraction.empty() || value.amount.fraction.size() > 2 || invariant) return read_major(value.amount);
         Number whole = value.amount;
         whole.fraction.clear();
         Number minor{value.amount.fraction.size() == 1 ? value.amount.fraction + "0" : value.amount.fraction, ""};
-        std::string out = major(whole);
+        std::string out = read_major(whole);
         if (minor.integer.find_first_not_of('0') != std::string::npos) out += " and " + words_.number(minor) + " " +
             (value.currency == "GBP" ? (one(minor) ? "penny" : "pence") : (one(minor) ? "cent" : "cents"));
         return out;

@@ -484,11 +484,18 @@ SanoTtsNativeRuntime::SanoTtsNativeRuntime(
     {
         const auto & cfg = state_->assets->config;
         const bool neon_istft_ok = SanoTtsNeonIstft::available(cfg.n_fft, cfg.hop_length);
-        if (istft == SanoTtsIstft::Neon && !neon_istft_ok) {
+#if !defined(__aarch64__) && !defined(_M_ARM64)
+        if (istft == SanoTtsIstft::Neon) {
             throw std::runtime_error(
-                "sanotts.exec_plan.istft: impl neon needs an AArch64 build with NEON, n_fft 1024 and hop 256; select host instead");
+                "sanotts.exec_plan.istft: impl neon is ARM-only; select native (or host) instead");
         }
-        if (istft == SanoTtsIstft::Neon || (istft == SanoTtsIstft::Auto && neon_istft_ok)) {
+#endif
+        const bool explicit_istft = istft == SanoTtsIstft::Neon || istft == SanoTtsIstft::Native;
+        if (explicit_istft && !neon_istft_ok) {
+            throw std::runtime_error(
+                "sanotts.exec_plan.istft: impl native needs an AArch64 NEON or x86-64 SSE4.1 build, n_fft 1024 and hop 256; select host instead");
+        }
+        if (explicit_istft || (istft == SanoTtsIstft::Auto && neon_istft_ok)) {
             state_->neon_istft = std::make_unique<SanoTtsNeonIstft>();
         }
     }
@@ -496,8 +503,24 @@ SanoTtsNativeRuntime::SanoTtsNativeRuntime(
     if (auto_selected) {
         cpu_decoder = state_->backend_type == core::BackendType::Cpu &&
                 SanoTtsNeonDecoder::available()
-            ? SanoTtsCpuDecoder::Neon
+            ? SanoTtsCpuDecoder::Native
             : SanoTtsCpuDecoder::Ggml;
+    }
+#if !defined(__aarch64__) && !defined(_M_ARM64)
+    if (cpu_decoder == SanoTtsCpuDecoder::Neon) {
+        throw std::runtime_error(
+            "sanotts.exec_plan.decoder: impl neon is ARM-only; select native (or ggml) instead");
+    }
+#endif
+    if (cpu_decoder == SanoTtsCpuDecoder::Native) {
+        cpu_decoder = SanoTtsCpuDecoder::Neon;  // the shared SIMD implementation
+        if (state_->backend_type != core::BackendType::Cpu) {
+            throw std::runtime_error("sanotts.exec_plan.decoder: impl native needs the CPU backend");
+        }
+        if (!SanoTtsNeonDecoder::available()) {
+            throw std::runtime_error(
+                "sanotts.exec_plan.decoder: impl native needs an AArch64 NEON or x86-64 AVX build; select ggml instead");
+        }
     }
     if (cpu_decoder == SanoTtsCpuDecoder::Neon) {
         if (state_->backend_type != core::BackendType::Cpu) {
@@ -505,7 +528,7 @@ SanoTtsNativeRuntime::SanoTtsNativeRuntime(
         }
         if (!SanoTtsNeonDecoder::available()) {
             throw std::runtime_error(
-                "sanotts.exec_plan.decoder: impl neon needs an AArch64 build with NEON; select ggml instead");
+                "sanotts.exec_plan.decoder: impl neon needs an AArch64 NEON build; select ggml instead");
         }
         // The weights already live in host memory on the CPU backend; copy them out once.
         const auto setup_start = std::chrono::steady_clock::now();

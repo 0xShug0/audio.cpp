@@ -268,6 +268,27 @@ int main(int argc, char ** argv) {
         namespace model = engine::models::kale_tts;
         const auto assets = model::load_kale_assets(argv[3]);
         const model::KaleFrontend frontend(*assets, {}, {});
+        for (const auto * accent : {"en-us", "en-gb"}) {
+            engine::test::require(frontend.sentences(u8"🎵 🎵", accent).empty(),
+                "Kale skips emoji-only sentences");
+            const auto number = frontend.sentences(u8"12!€", accent);
+            const auto twelve = frontend.sentences("12!", accent);
+            engine::test::require(number.size() == 1 && twelve.size() == 1 && number[0].ids == twelve[0].ids,
+                "Kale keeps the exclamation after twelve without splitting the euro sign");
+            const auto dog = frontend.sentences(u8"The dog\u2019s ball.", accent);
+            const auto plain = frontend.sentences("The dog's ball.", accent);
+            engine::test::require(dog.size() == 1 && plain.size() == 1 && dog.front().ids == plain.front().ids,
+                "Curly possessives use the same pronunciation as ASCII possessives");
+            for (const auto * input : {u8"Hello\u00a0world.", u8"Hello\u3000world.", u8"Hello\ufeffworld.", u8"Hello🎵world.", u8"Hello 🎵 world.", u8"Hello € world."}) {
+                const auto sentences = frontend.sentences(input, accent);
+                engine::test::require(sentences.size() == 1 && sentences.front().text == "Hello world." &&
+                    sentences.front().word_ids.size() == 2, "Unicode spaces separate two spoken words");
+                if (const auto * ettin = frontend.ettin()) {
+                    const auto e = model::ettin_inputs(*ettin, sentences.front().text, "");
+                    engine::test::require(e.words == 2, "Ettin sees two words");
+                }
+            }
+        }
         check("kale_ids", std::vector<std::string>{"həlˈəʊ wˈɜːld", "kɹiːˈeɪt ðə nˈɛkst θˈɪŋ"},
             [&](const auto & text) { return frontend.phoneme_ids(text); }, repeats);
         if (const auto * ettin = frontend.ettin()) {

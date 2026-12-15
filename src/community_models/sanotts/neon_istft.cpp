@@ -3,8 +3,18 @@
 #include <stdexcept>
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
+#define SANOTTS_ISTFT_NEON 1
+#elif defined(__SSE4_1__)
+#define SANOTTS_ISTFT_SSE 1
+#endif
 
+#if defined(SANOTTS_ISTFT_NEON) || defined(SANOTTS_ISTFT_SSE)
+
+#if defined(SANOTTS_ISTFT_NEON)
 #include <arm_neon.h>
+#else
+#include "engine/community_models/sanotts/x86_neon_shim.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +23,7 @@
 
 namespace engine::models::sanotts {
 namespace {
+
 
 constexpr int kFft = 1024;
 constexpr int kHop = 256;
@@ -274,6 +285,9 @@ struct SanoTtsNeonIstft::Impl {
 };
 
 bool SanoTtsNeonIstft::available(int64_t n_fft, int64_t hop_length) {
+#if defined(SANOTTS_ISTFT_SSE)
+    if (!__builtin_cpu_supports("sse4.1")) return false;
+#endif
     return n_fft == kFft && hop_length == kHop;
 }
 
@@ -356,7 +370,7 @@ std::vector<float> SanoTtsNeonIstft::compute(
 
 }  // namespace engine::models::sanotts
 
-#else  // no AArch64 NEON
+#else  // no AArch64 NEON and no x86-64 SSE4.1
 
 namespace engine::models::sanotts {
 

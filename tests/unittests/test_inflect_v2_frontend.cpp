@@ -16,6 +16,10 @@ int main() try {
     using engine::models::inflect_v2::apply_inflect_v2_edge_fade;
 
     engine::test::require_eq(
+        InflectV2Frontend::normalize("When the train arrived... everyone on the platform began to cheer."),
+        std::string("When the train arrived. . . everyone on the platform began to cheer."),
+        "Inflect inserts a space after each adjacent punctuation mark");
+    engine::test::require_eq(
         InflectV2Frontend::normalize(
             "Dr. Smith paid $12.50 on 3/4/2026 at 9:05 PM."),
         std::string(

@@ -438,7 +438,8 @@ extern "C" {
         GGML_TYPE_I8_S    = 42,
         GGML_TYPE_I2_S    = 43,
         GGML_TYPE_TQ2_1   = 44, // ternary, independent scales per 128 weights
-        GGML_TYPE_COUNT   = 45,
+        GGML_TYPE_FP8_E4M3 = 45, // FP8 E4M3 with one F32 scale per 128 weights
+        GGML_TYPE_COUNT   = 46,
     };
 
     // precision

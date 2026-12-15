@@ -24,6 +24,9 @@ namespace engine::models::zipvoice {
 
 class JiebaSegmenter;
 
+// Both tokenizers use the same Piper clause punctuation and NFD alphabet.
+std::string phonemize_clauses(const audio::EspeakPhonemizer & phonemizer, const std::string & input);
+
 class EmiliaTokenizer {
 public:
     struct EspeakConfig {

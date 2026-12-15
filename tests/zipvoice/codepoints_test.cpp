@@ -1,5 +1,6 @@
 #include "engine/community_models/zipvoice/emilia_tokenizer.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/text/codepoints.h"
 #include "../unittests/test_assert.h"
 #include "../../src/community_models/zipvoice/jieba_segmenter.h"
 
@@ -26,6 +27,20 @@ int main(int argc, char ** argv) {
             if (tab != std::string::npos) vocab.emplace(line.substr(0, tab), std::stoi(line.substr(tab + 1)));
         }
         EmiliaTokenizer tokenizer(tables, vocab, {});
+        // en-us, piper_phonemize 1.5.9, flattened as in ZipVoice.tokenize_EN.
+        for (const auto & [input, ipa] : std::vector<std::pair<std::string, std::string>>{
+                {"Hello, world!", "həlˈoʊ, wˈɜːld!"},
+                {"Hello... world", "həlˈoʊwˈɜːld"},
+                {"When the train arrived... everyone on the platform began to cheer.",
+                 "wˌɛn ðə tɹˈeɪn ɚɹˈaɪvdˈɛvɹɪwˌʌn ɔnðə plˈætfɔːɹm bɪɡˈæn tə tʃˈɪɹ."},
+                {"Hello! World.", "həlˈoʊ!wˈɜːld."},
+                {"Hello world! ", "həlˈoʊ wˈɜːld!"},
+                {"Hi,there", "hˈaɪ ðˈɛɹ"},
+                {"Hi?!", "hˈaɪ?"}}) {
+            std::vector<int32_t> expected;
+            for (const auto & phone : engine::text::split_codepoints(ipa)) expected.push_back(vocab.at(phone));
+            engine::test::require(tokenizer.encode(input) == expected, "ZipVoice clause mismatch for " + input);
+        }
         JiebaSegmenter segmenter(tables.jieba_dict, tables.hmm_model);
         const std::vector<std::string> cases = {
             "今天我们一起去公园散步，然后回家吃饭。",

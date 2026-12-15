@@ -1,4 +1,5 @@
 #include "engine/models/qwen3_tts/loader.h"
+#include "engine/models/qwen3_tts/conditioning.h"
 
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/io/json.h"
@@ -12,18 +13,6 @@
 
 namespace engine::models::qwen3_tts {
 namespace {
-
-std::vector<std::string> supported_languages(const Qwen3TTSConfig & config) {
-    std::vector<std::string> languages;
-    languages.reserve(config.talker.codec_language_id.size() + 1);
-    languages.push_back("Auto");
-    for (const auto & [language, id] : config.talker.codec_language_id) {
-        (void) id;
-        languages.push_back(language);
-    }
-    std::sort(languages.begin() + 1, languages.end());
-    return languages;
-}
 
 runtime::ModelMetadata metadata(const Qwen3TTSAssets & assets) {
     runtime::ModelMetadata out;
@@ -53,7 +42,7 @@ runtime::CapabilitySet capabilities(const Qwen3TTSAssets & assets) {
         };
         out.supports_style_condition = true;
     }
-    out.languages = supported_languages(assets.config);
+    out.languages = engine::models::qwen3_tts::codec_languages(assets.config.talker.codec_language_id);
     return out;
 }
 

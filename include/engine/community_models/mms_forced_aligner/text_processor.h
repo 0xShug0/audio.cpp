@@ -2,6 +2,8 @@
 
 #include "engine/community_models/mms_forced_aligner/assets.h"
 
+#include "engine/framework/text/language.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -35,6 +37,8 @@ struct MmsPreparedText {
     // Per target id: original word index, or -1 for the virtual <star>.
     std::vector<int32_t> target_to_word;
 };
+
+extern const text::LanguageMap kLanguages;
 
 // Canonicalizes nl/nld -> nld and en/eng -> eng; rejects any other code.
 std::string mms_canonical_language(const std::string & language);

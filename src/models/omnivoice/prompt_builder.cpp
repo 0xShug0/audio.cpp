@@ -1,4 +1,5 @@
 #include "engine/models/omnivoice/prompt_builder.h"
+#include "engine/framework/text/language.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/text/codepoints.h"
 
@@ -124,11 +125,6 @@ std::string combine_text(const std::string & text, const std::string & ref_text)
     return text::utf32_to_utf8(codepoints);
 }
 
-struct LanguageMap {
-    std::unordered_map<std::string, std::string> name_to_id;
-    std::unordered_set<std::string> ids;
-};
-
 struct LanguageMapEntry {
     std::string_view id;
     std::string_view name;
@@ -138,41 +134,18 @@ constexpr LanguageMapEntry kLanguageMapEntries[] = {
 #include "language_map.inc"
 };
 
-const LanguageMap & load_language_map() {
-    static const LanguageMap map = [] {
-        LanguageMap out;
+std::string resolve_language(const std::string & language) {
+    const auto id = io::trim_ascii_whitespace(language);
+    const auto name = io::lowercase_ascii(id);
+    if (name.empty() || name == "none" || name == "auto") return {};
+    static const auto languages = [] {
+        text::LanguageInventory result;
         for (const auto & entry : kLanguageMapEntries) {
-            const std::string id = io::trim_ascii_whitespace(std::string(entry.id));
-            const std::string name = engine::io::lowercase_ascii(io::trim_ascii_whitespace(std::string(entry.name)));
-            if (id.empty() || name.empty()) {
-                continue;
-            }
-            out.ids.insert(id);
-            out.name_to_id.emplace(name, id);
+            result.add(io::trim_ascii_whitespace(std::string(entry.id)), text::language_key(entry.name));
         }
-        return out;
+        return result;
     }();
-    return map;
-}
-
-std::optional<std::string> resolve_language(const OmniVoiceAssets & assets, const std::string & language) {
-    (void) assets;
-    const std::string trimmed = io::trim_ascii_whitespace(language);
-    if (trimmed.empty()) {
-        return std::nullopt;
-    }
-    const std::string lowered = engine::io::lowercase_ascii(trimmed);
-    if (lowered == "none" || lowered == "auto") {
-        return std::nullopt;
-    }
-    const auto & map = load_language_map();
-    if (map.ids.find(trimmed) != map.ids.end()) {
-        return trimmed;
-    }
-    const auto name_it = map.name_to_id.find(lowered);
-    if (name_it != map.name_to_id.end()) {
-        return name_it->second;
-    }
+    if (auto match = languages.find(name, id)) return *match;
     throw std::runtime_error(
         "unsupported OmniVoice language '" + language +
         "'; use an ISO language id like 'en' or a built-in OmniVoice language name");
@@ -672,8 +645,7 @@ OmniVoicePrompt OmniVoicePromptBuilder::build(const OmniVoiceRequest & request) 
 
     prompt.reference_rms = request.reference_rms;
 
-    const auto resolved_language = resolve_language(*assets_, request.language);
-    prompt.language = resolved_language.has_value() ? *resolved_language : std::string();
+    prompt.language = resolve_language(request.language);
 
     const auto instruct = io::trim_ascii_whitespace(request.instruct);
     if (request.reference_audio_tokens.has_value()) {

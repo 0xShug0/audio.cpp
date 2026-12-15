@@ -98,6 +98,8 @@ std::string tensor_storage_type_name(assets::TensorStorageType storage_type) {
         return "i8";
     case assets::TensorStorageType::TQ2_1:
         return "tq2_1";
+    case assets::TensorStorageType::FP8_E4M3:
+        return "fp8_e4m3";
     case assets::TensorStorageType::Q4_0:
         return "q4_0";
     case assets::TensorStorageType::Q4_1:

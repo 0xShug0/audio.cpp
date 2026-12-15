@@ -328,7 +328,7 @@ void ServerState::refresh_model_option_flags(LoadedModel & model) {
         model.accepts_speaking_rate = model_accepts_request_option(
             model.config.family, "speaking_rate", effective_override, model.config.path);
     }
-    model.request_params_json = model_request_params_json(
+    model.discovery = model_discovery_json(
         model.config.family, effective_override, model.config.path);
 }
 
@@ -2501,7 +2501,7 @@ HttpResponse ServerState::handle_voices(const HttpRequest & request) const {
             (void) preset;
             voices.push_back(name);
         }
-        const auto embeddings_dir = model.config.path / "embeddings";
+        const auto embeddings_dir = resolve_model_embeddings_dir(model.config.path);
         std::error_code ec;
         if (std::filesystem::is_directory(embeddings_dir, ec)) {
             for (const auto & entry : std::filesystem::directory_iterator(embeddings_dir, ec)) {
@@ -2536,7 +2536,8 @@ HttpResponse ServerState::handle_voices(const HttpRequest & request) const {
     return json_response(out.str());
 }
 
-std::string ServerState::models_json(bool include_session_options, bool include_params) const {
+std::string ServerState::models_json(bool include_session_options, bool include_params,
+    bool include_session_params, bool include_spec) const {
     std::lock_guard<std::mutex> state_lock(models_mutex_);
     std::ostringstream out;
     out << "{\"object\":\"list\",\"data\":[";
@@ -2560,7 +2561,13 @@ std::string ServerState::models_json(bool include_session_options, bool include_
             out << ",\"session_options\":" << options_json(model.config.session_options);
         }
         if (include_params) {
-            out << ",\"params\":" << model.request_params_json;
+            out << ",\"params\":" << model.discovery.request;
+        }
+        if (include_session_params) {
+            out << ",\"session_params\":" << model.discovery.session;
+        }
+        if (include_spec && !model.discovery.spec.empty()) {
+            out << ",\"spec\":" << model.discovery.spec;
         }
         out << "}";
     }

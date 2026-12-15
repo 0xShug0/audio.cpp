@@ -10,9 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <codecvt>
 #include <limits>
-#include <locale>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,18 +24,18 @@ public:
     Impl(core::ExecutionContext & execution, const assets::TensorSource & source, const std::filesystem::path & resources)
         : encoder_(execution, source), resources_(io::json::parse_file(resources)) {
         for (const auto & item : resources_.require("jieba_frequencies").as_object()) {
-            auto word = utf8_.from_bytes(item.first);
+            auto word = text::utf8_to_utf32(item.first);
             max_word_length_ = std::max(max_word_length_, word.size());
             frequencies_.emplace(std::move(word), item.second.as_number());
         }
         log_total_ = std::log(resources_.require("jieba_total").as_number());
         for (const auto & item : resources_.require("poly_chars").as_array())
-            polyphones_.insert(utf8_.from_bytes(item.as_string()).at(0));
+            polyphones_.insert(text::utf8_to_utf32(item.as_string()).at(0));
         const auto & vocabulary = resources_.require("bert_vocabulary").as_array();
         for (size_t i = 0; i < vocabulary.size(); ++i) vocabulary_.emplace(vocabulary[i].as_string(), int32_t(i));
-        numeric_chars_ = utf8_.from_bytes(resources_.require("numeric_chars").as_string());
+        numeric_chars_ = text::utf8_to_utf32(resources_.require("numeric_chars").as_string());
         for (const auto & rule : resources_.require("bopomofo_ipa").as_array())
-            ipa_rules_.emplace_back(utf8_.from_bytes(rule.as_array().at(0).as_string()), utf8_.from_bytes(rule.as_array().at(1).as_string()));
+            ipa_rules_.emplace_back(text::utf8_to_utf32(rule.as_array().at(0).as_string()), text::utf8_to_utf32(rule.as_array().at(1).as_string()));
         const auto & start = resources_.require("hmm_start");
         const auto & trans = resources_.require("hmm_trans");
         const auto & emit = resources_.require("hmm_emit");
@@ -49,7 +47,7 @@ public:
                 transitions_[i][j] = value ? value->as_number() : minimum_probability;
             }
             for (const auto & item : emit.require(state).as_object())
-                emissions_[i].emplace(utf8_.from_bytes(item.first).at(0), item.second.as_number());
+                emissions_[i].emplace(text::utf8_to_utf32(item.first).at(0), item.second.as_number());
         }
     }
 
@@ -170,7 +168,7 @@ public:
         for (const auto & mapping : std::vector<std::pair<std::string, std::string>>{{"，", ","}, {"。", "."}, {"！", "!"}, {"？", "?"}, {"；", ";"}, {"：", ":"}, {"、", ","}, {"‘", "'"}, {"’", "'"}, {"⋯", "…"}, {"···", "…"}, {"・・・", "…"}, {"...", "…"}})
             text = text::replace_all(std::move(text), mapping.first, mapping.second);
         U normalized;
-        for (auto ch : utf8_.from_bytes(text))
+        for (auto ch : text::utf8_to_utf32(text))
             if (text::cjk_unified_ideographs_block.contains(ch) || std::u32string_view(U"_,.?!;:'…").find(ch) != U::npos) normalized += ch;
         if (normalized.empty()) return {};
         const auto words = segment(normalized);
@@ -179,7 +177,7 @@ public:
         if (needs_model) {
             std::vector<int32_t> tokens{vocabulary_.at("[CLS]")};
             for (auto ch : normalized) {
-                const auto found = vocabulary_.find(utf8_.to_bytes(ch));
+                const auto found = vocabulary_.find(text::utf32_to_utf8({&ch, 1}));
                 tokens.push_back(found == vocabulary_.end() ? vocabulary_.at("[UNK]") : found->second);
             }
             logits = encoder_.encode(tokens);
@@ -189,10 +187,10 @@ public:
         size_t character = 0;
         for (const auto & word : words) {
             std::vector<U> syllables;
-            const auto word_entry = engine::text::MandarinPinyinReader::lookup_word(dictionary, utf8_.to_bytes(word));
+            const auto word_entry = engine::text::MandarinPinyinReader::lookup_word(dictionary, text::utf32_to_utf8(word));
             const auto append_pinyin = [&](const std::string & pinyin) {
                 const auto & base = resources_.require("pinyin_bopomofo").require(pinyin.substr(0, pinyin.size() - 1)).as_string();
-                auto syllable = utf8_.from_bytes(base);
+                auto syllable = text::utf8_to_utf32(base);
                 const char32_t tones[] = {U'˙', 0, U'ˊ', U'ˇ', U'ˋ', U'˙'};
                 const auto tone = tones[static_cast<size_t>(pinyin.back() - '0')];
                 if (tone) syllable += tone;
@@ -201,7 +199,7 @@ public:
             if (!word_entry.empty() && !(word.size() == 1 && polyphones_.count(word[0]))) {
                 for (const auto & pinyin : word_entry) {
                     if (resources_.require("pinyin_bopomofo").find(pinyin.substr(0, pinyin.size() - 1))) append_pinyin(pinyin);
-                    else for (const auto & fallback : resources_.require("fallback_bopomofo").require(utf8_.to_bytes(word)).as_array()) syllables.push_back(utf8_.from_bytes(fallback.as_string()));
+                    else for (const auto & fallback : resources_.require("fallback_bopomofo").require(text::utf32_to_utf8(word)).as_array()) syllables.push_back(text::utf8_to_utf32(fallback.as_string()));
                 }
             } else for (size_t i = 0; i < word.size(); ++i) {
                 if (polyphones_.count(word[i])) {
@@ -211,7 +209,7 @@ public:
                     const auto open = label.find('{');
                     append_pinyin(label.substr(open + 1, label.size() - open - 2));
                 } else {
-                    const auto entry = engine::text::MandarinPinyinReader::lookup_word(dictionary, utf8_.to_bytes(word[i]));
+                    const auto entry = engine::text::MandarinPinyinReader::lookup_word(dictionary, text::utf32_to_utf8({&word[i], 1}));
                     if (!entry.empty()) append_pinyin(entry.front());
                     else syllables.push_back(U(1, word[i]));
                 }
@@ -263,12 +261,11 @@ public:
             else if (ch != U'|' || (!phones.empty() && phones.back() != U'|')) phones += ch;
         }
         while (!phones.empty() && phones.back() == U'|') phones.pop_back();
-        return utf8_.to_bytes(phones);
+        return text::utf32_to_utf8(phones);
     }
 private:
     MandarinEncoder encoder_;
     io::json::Value resources_;
-    std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> utf8_;
     std::unordered_map<U, double> frequencies_;
     std::unordered_map<std::string, int32_t> vocabulary_;
     std::unordered_set<char32_t> polyphones_;

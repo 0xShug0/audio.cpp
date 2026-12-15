@@ -2,12 +2,31 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace engine::audio {
 
-// Raw eSpeak-ng phonemization only. Normalization, voice fallback policy,
-// punctuation restoration and token mapping belong to each model frontend.
+enum class EspeakIpa { Plain, Tied };
+
+enum class EspeakSpacing { Preserve, SeparateFollowing };
+
+struct EspeakOptions {
+    std::string_view punctuation;  // UTF-8 marks to preserve with their surrounding whitespace.
+    EspeakIpa ipa = EspeakIpa::Plain;
+    bool remove_language_flags = true;
+    char32_t tie = U'\u0361';
+    EspeakSpacing spacing = EspeakSpacing::Preserve;
+    std::string_view attached_initial_marks{};
+    // A phone separator also delimits preserved punctuation as individual tokens.
+    std::string_view phone_separator{};
+    std::string_view word_separator = " ";
+    bool keep_stress = true;
+};
+
+// Convert IPA syllabic consonants to the Misaki alphabet after model-specific substitutions.
+std::string syllabic_to_schwa(std::string ipa);
+
 class EspeakPhonemizer {
 public:
     // data_directory accepts espeak-ng-data itself or an eSpeak data package.
@@ -18,6 +37,8 @@ public:
                      std::vector<std::string> voices);
     std::string phonemize(const std::string & text, int phonemes_mode,
                           const std::string & clause_separator = " ") const;
+    // Return word-separated IPA. Text normalization and vocabulary mapping stay with the caller.
+    std::string phonemize(const std::string & text, const EspeakOptions & options) const;
 private:
     std::filesystem::path library_;
     std::filesystem::path data_;

@@ -453,6 +453,12 @@ add_engine_test(phonon_hotwords_test tests/parakeet_tdt/test_hotwords.cpp)
 target_sources(phonon_hotwords_test PRIVATE src/community_models/parakeet_tdt/hotwords.cpp)
 target_include_directories(phonon_hotwords_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/llama_tokenizer)
 
+# Overtone domain checks without a checkpoint: config parsing, the spectral
+# round trip and the prior envelope.
+if (overtone IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(overtone_domain_test tests/overtone/test_domain.cpp)
+endif()
+
 # partial_text
 add_engine_test(partial_text_test tests/unittests/test_partial_text.cpp)
 
@@ -600,6 +606,18 @@ if (WIN32)
 endif()
 add_test(NAME server_multipart_detail_options_test COMMAND server_multipart_detail_options_test)
 set_tests_properties(server_multipart_detail_options_test PROPERTIES TIMEOUT 60)
+add_executable(server_voices_test
+    tests/unittests/test_server_voices.cpp ${server_multipart_detail_sources})
+target_include_directories(server_voices_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_voices_test PRIVATE engine_runtime ggml Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_voices_test PRIVATE ws2_32)
+endif()
+add_test(NAME server_voices_test COMMAND server_voices_test)
+set_tests_properties(server_voices_test PROPERTIES TIMEOUT 60)
 set(AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/generated/server_omp_threads_test")
 file(MAKE_DIRECTORY "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}")
@@ -716,6 +734,17 @@ add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
 # text_normalization
 add_engine_test(text_normalization_test tests/unittests/test_text_normalization.cpp)
 add_engine_test(text_normalization_frontend_test tests/unittests/test_text_normalization_frontend.cpp --log)
+add_engine_test(text_language_test tests/unittests/test_text_language.cpp --log)
+if (confucius4_r2t2 IN_LIST AUDIOCPP_LINKED_MODELS AND kitten_tts IN_LIST AUDIOCPP_LINKED_MODELS AND mms_forced_aligner IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(model_language_mapping_test tests/unittests/test_model_language_mapping.cpp --log)
+    foreach(family IN ITEMS ming3_tts ming3_audio owsm owsm_ctc magpie_tts xtts_v2)
+        if (family IN_LIST AUDIOCPP_LINKED_MODELS)
+            string(TOUPPER "${family}" family_define)
+            target_compile_definitions(model_language_mapping_test PRIVATE "TEST_${family_define}")
+        endif()
+    endforeach()
+endif()
+audiocpp_use_utf8_codepage(text_language_test)
 add_engine_test(text_preparation_test tests/unittests/test_text_preparation.cpp --log)
 audiocpp_use_utf8_codepage(text_preparation_test)
 
@@ -740,6 +769,10 @@ add_engine_test(torch_random_test tests/unittests/test_torch_random.cpp)
 
 # torch_cpu_random
 add_engine_test(torch_cpu_random_test tests/unittests/test_torch_cpu_random.cpp)
+
+# fp8_e4m3
+add_engine_test(fp8_e4m3_test tests/unittests/test_fp8_e4m3.cpp)
+target_include_directories(fp8_e4m3_test PRIVATE external/ggml/src)
 
 # tq2_1
 add_engine_test(tq2_1_test tests/unittests/test_tq2_1.cpp)
