@@ -4280,6 +4280,18 @@ int ggml_metal_op_conv_2d_dw(ggml_metal_op_t ctx, int idx) {
 int ggml_metal_op_conv_3d(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
+    if (op->op_params[12] == 3) {
+        auto pipeline = ggml_metal_library_get_pipeline_conv_3d(ctx->lib, op);
+        ggml_metal_encoder_set_pipeline(ctx->enc, pipeline);
+        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op->src[1]), 0);
+        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op), 2);
+        ggml_metal_encoder_set_threadgroup_memory_size(ctx->enc, pipeline.smem, 0);
+        ggml_metal_encoder_dispatch_threadgroups(ctx->enc, (op->op_params[11] + 31)/32,
+            (op->ne[0]*op->ne[1]*op->ne[2] + 63)/64, op->op_params[10], 128, 1, 1);
+        return 1;
+    }
+
     ggml_metal_library_t lib = ctx->lib;
     ggml_metal_encoder_t enc = ctx->enc;
 

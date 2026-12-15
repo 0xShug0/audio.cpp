@@ -2446,10 +2446,12 @@ extern "C" {
 
     // CUDA implicit GEMM, F16 weights and F32 activations. No cuDNN dependency.
     GGML_API void ggml_conv_3d_direct_set_cuda_implicit(struct ggml_tensor * tensor);
+    // Metal implicit GEMM, F16 weights/input rounding and F32 accumulation.
+    GGML_API void ggml_conv_3d_direct_set_metal_implicit(struct ggml_tensor * tensor);
 
     // Explicit CUDA-only F16/F32 input, F16 weight, F16/F32 output lowering. Requires
     // GGML_CUDA_CUDNN_CONV3D; unmarked direct Conv3D retains its existing semantics.
-    // op_params[12] selects the lowering (0 = default, 1 = cuDNN, 2 = CUDA implicit GEMM).
+    // op_params[12]: 0 = default, 1 = cuDNN, 2 = CUDA implicit GEMM, 3 = Metal implicit GEMM.
     // src[2] optionally supplies contiguous F32 channel bias; op_params[13]
     // optionally rounds the F32 sum to BF16, retaining F32 output storage.
     // Convolution accumulates in F32 and returns F16 before the optional F32 bias.

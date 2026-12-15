@@ -6058,6 +6058,95 @@ kernel void kernel_upscale_bilinear_f32(
     }
 }
 
+constant int c3_iw [[function_constant(FC_CONV_3D_IMPLICIT + 0)]];
+constant int c3_ih [[function_constant(FC_CONV_3D_IMPLICIT + 1)]];
+constant int c3_id [[function_constant(FC_CONV_3D_IMPLICIT + 2)]];
+constant int c3_kw [[function_constant(FC_CONV_3D_IMPLICIT + 3)]];
+constant int c3_kh [[function_constant(FC_CONV_3D_IMPLICIT + 4)]];
+constant int c3_kd [[function_constant(FC_CONV_3D_IMPLICIT + 5)]];
+constant int c3_ow [[function_constant(FC_CONV_3D_IMPLICIT + 6)]];
+constant int c3_oh [[function_constant(FC_CONV_3D_IMPLICIT + 7)]];
+constant int c3_od [[function_constant(FC_CONV_3D_IMPLICIT + 8)]];
+constant int c3_ic [[function_constant(FC_CONV_3D_IMPLICIT + 9)]];
+constant int c3_oc [[function_constant(FC_CONV_3D_IMPLICIT + 10)]];
+constant int c3_sw [[function_constant(FC_CONV_3D_IMPLICIT + 11)]];
+constant int c3_sh [[function_constant(FC_CONV_3D_IMPLICIT + 12)]];
+constant int c3_sd [[function_constant(FC_CONV_3D_IMPLICIT + 13)]];
+constant int c3_pw [[function_constant(FC_CONV_3D_IMPLICIT + 14)]];
+constant int c3_ph [[function_constant(FC_CONV_3D_IMPLICIT + 15)]];
+constant int c3_pd [[function_constant(FC_CONV_3D_IMPLICIT + 16)]];
+constant int c3_dw [[function_constant(FC_CONV_3D_IMPLICIT + 17)]];
+constant int c3_dh [[function_constant(FC_CONV_3D_IMPLICIT + 18)]];
+constant int c3_dd [[function_constant(FC_CONV_3D_IMPLICIT + 19)]];
+
+// The Conv2D 64x32x32 MMA tile, gathering NCDHW patches without an im2col volume.
+// Match the existing F16-weight lowering's input rounding and F32 accumulation.
+kernel void kernel_conv_3d_implicit_f16(
+        device const float * input,
+        device const half * weights,
+        device float * output,
+        threadgroup half * shared [[threadgroup(0)]],
+        uint3 group [[threadgroup_position_in_grid]],
+        ushort tid [[thread_index_in_threadgroup]],
+        ushort sg [[simdgroup_index_in_threadgroup]]) {
+    const int taps = c3_kw*c3_kh*c3_kd, depth = taps*c3_ic;
+    const int positions = c3_ow*c3_oh*c3_od;
+    input += ulong(group.z)*c3_iw*c3_ih*c3_id*c3_ic;
+    output += ulong(group.z)*positions*c3_oc;
+    threadgroup half * sa = shared, * sb = shared + 2048;
+    const int r0 = group.y*64, r1 = group.x*32;
+    const int n0 = min(64, positions - r0), n1 = min(32, c3_oc - r1);
+    const int row = r0 + min(int(tid/2), n0 - 1);
+    const int ox = row%c3_ow, oy = row/c3_ow%c3_oh, oz = row/(c3_ow*c3_oh);
+    const int weight_row = r1 + min(int(tid/4), n1 - 1);
+    simdgroup_half8x8 ma[4], mb[2];
+    simdgroup_float8x8 mc[8];
+    for (short i = 0; i < 8; ++i) mc[i] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+    for (int base = 0; base < depth; base += 32) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (short i = 0; i < 16; ++i) {
+            const int k = base + 16*(tid%2) + i;
+            const int tap = k%taps, channel = k/taps;
+            const int ix = ox*c3_sw + (tap%c3_kw)*c3_dw - c3_pw;
+            const int iy = oy*c3_sh + (tap/c3_kw%c3_kh)*c3_dh - c3_ph;
+            const int iz = oz*c3_sd + (tap/(c3_kw*c3_kh))*c3_dd - c3_pd;
+            half value = 0;
+            if (k < depth && ix >= 0 && ix < c3_iw && iy >= 0 && iy < c3_ih && iz >= 0 && iz < c3_id)
+                value = half(input[((ulong(channel)*c3_id + iz)*c3_ih + iy)*c3_iw + ix]);
+            const short sx = 2*(tid%2) + i/8, sy = (tid/2)/8;
+            sa[64*(8*sx + sy) + 8*(i%8) + (tid/2)%8] = value;
+        }
+        for (short i = 0; i < 8; ++i) {
+            const int k = base + 8*(tid%4) + i;
+            const short sx = tid%4, sy = (tid/4)/8;
+            sb[64*(4*sx + sy) + 8*((tid/4)%8) + i] =
+                k < depth ? weights[ulong(weight_row)*depth + k] : half(0);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup const half * a = sa + 4*64*(sg%2), * b = sb + 2*64*(sg/2);
+        for (short k = 0; k < 4; ++k) {
+            simdgroup_barrier(mem_flags::mem_none);
+            for (short i = 0; i < 4; ++i) simdgroup_load(ma[i], a + 64*i, 8, 0, false);
+            simdgroup_barrier(mem_flags::mem_none);
+            for (short i = 0; i < 2; ++i) simdgroup_load(mb[i], b + 64*i, 8, 0, false);
+            simdgroup_barrier(mem_flags::mem_none);
+            for (short i = 0; i < 8; ++i) simdgroup_multiply_accumulate(mc[i], mb[i/4], ma[i%4], mc[i]);
+            a += 8*64; b += 4*64;
+        }
+    }
+    if (n0 == 64 && n1 == 32) {
+        device float * dst = output + r0 + 32*(sg&1) + (r1 + 16*(sg>>1))*positions;
+        for (short i = 0; i < 8; ++i) simdgroup_store(mc[i], dst + 8*(i%4) + 8*positions*(i/4), positions, 0, false);
+    } else {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup float * temp = (threadgroup float *)shared + 32*(sg&1) + 16*(sg>>1)*64;
+        for (short i = 0; i < 8; ++i) simdgroup_store(mc[i], temp + 8*(i%4) + 8*64*(i/4), 64, 0, false);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int i = tid; i < n0*n1; i += 128)
+            output[r0 + i%n0 + (r1 + i/n0)*positions] = ((threadgroup float *)shared)[(i/n0)*64 + i%n0];
+    }
+}
+
 template <typename T>
 kernel void kernel_conv_3d(
         constant ggml_metal_kargs_conv_3d & args,

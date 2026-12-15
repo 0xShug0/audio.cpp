@@ -152,6 +152,8 @@ struct Conv3dConfig {
     int cuda_replicate_depth_left = -1;
     // CUDA F16 weights, F32 activations, stride-one 3x3x3 or 7x7x7 with same padding.
     bool implicit_gemm = false;
+    // Metal equivalent; separate opt-in so existing renderer selections stay unchanged.
+    bool metal_implicit_gemm = false;
 };
 
 struct Conv3dWeights {
