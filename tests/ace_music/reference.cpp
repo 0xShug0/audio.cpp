@@ -78,6 +78,52 @@ int main(int argc, char ** argv) {
             const auto restored = model.prefill(tokens, 2, tokens.size() + 4);
             if (restored != full[0])
                 throw std::runtime_error("ACE Music LM full projection changed after restricted reuse");
+            auto prompt = tokens;
+            prompt.resize(269, first + 45);
+            std::vector<std::vector<float>> single{model.prefill(prompt, 2, 512, offset, count)};
+            for (int i = 0; i < 3; ++i) single.push_back(model.step(first + i));
+            // Teacher-force distinct histories and compare every lane to independent inference.
+            auto other = prompt;
+            other[other.size() / 2] = first + 11;
+            std::vector<std::vector<float>> second{model.prefill(other, 2, 512, offset, count)};
+            for (int i = 0; i < 3; ++i) second.push_back(model.step(first + 20 + i));
+            auto batch = prompt;
+            batch.insert(batch.end(), other.begin(), other.end());
+            auto scores = model.prefill(batch, 2, 512, offset, count, 2);
+            std::vector<std::vector<float>> history;
+            for (int i = 0; i < 4; ++i) {
+                if (scores.size() != size_t(2 * count)) throw std::runtime_error("wrong batch size");
+                double error = 0, squared = 0, norm = 0;
+                for (int j = 0; j < count; ++j) {
+                    for (int lane = 0; lane < 2; ++lane) {
+                        const auto expected = lane ? second[i][j] : single[i][j];
+                        const auto diff = std::abs(scores[lane * count + j] - expected);
+                        if (!std::isfinite(diff)) throw std::runtime_error("nonfinite batch logits");
+                        error = std::max(error, double(diff)); squared += diff * diff; norm += expected * expected;
+                    }
+                }
+                debug::trace_log_scalar("ace_music.reference.batch.max_abs", error);
+                debug::trace_log_scalar("ace_music.reference.batch.relative_l2", std::sqrt(squared/norm));
+                history.push_back(scores);
+                if (i < 3) scores = model.step({first + i, first + 20 + i});
+            }
+            std::rotate(batch.begin(), batch.begin() + prompt.size(), batch.end());
+            scores = model.prefill(batch, 2, 512, offset, count, 2);
+            for (int i = 0; i < 4; ++i) {
+                for (int lane = 0; lane < 2; ++lane)
+                    if (!std::equal(scores.begin() + lane * count, scores.begin() + (lane + 1) * count,
+                                    history[i].begin() + (1 - lane) * count))
+                        throw std::runtime_error("ACE Music logits changed when swapping lanes at " + std::to_string(i));
+                if (i < 3) scores = model.step({first + 20 + i, first + i});
+            }
+            std::copy(prompt.begin(), prompt.end(), batch.begin());
+            scores = model.prefill(batch, 2, 512, offset, count, 2);
+            for (int i = 0; i < 4; ++i) {
+                for (int lane = 0; lane < 2; ++lane)
+                    if (!std::equal(scores.begin() + lane * count, scores.begin() + (lane + 1) * count, history[i].begin()))
+                        throw std::runtime_error("ACE Music lane depends on another song");
+                if (i < 3) scores = model.step({first + i, first + i});
+            }
             debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
             std::cout << "ACE Music LM restricted projection reference passed\n";
             return 0;
