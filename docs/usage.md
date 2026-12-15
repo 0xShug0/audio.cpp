@@ -250,6 +250,7 @@ An explicit zero share is disabled. Active placement policies require staged exp
 | `moe_disk_experts` | `--moe-disk-experts` | Stage native expert banks through bounded caches instead of keeping full banks resident. |
 | `moe_pin_experts` | `--moe-pin-experts` | Retain complete staged expert banks in pinned host RAM; requires backend support. |
 | `moe_expert_cache_size` | `--moe-expert-cache-size` | Slots per staged layer; at least top-k (twice top-k for Zonos2/3) and at most the expert count. |
+| `moe_host_expert_cache_size` | (session option only) | RAM slots per staged layer. A positive value also enables direct SSD reads on Linux. Zero (default) disables both. Use at least the backend slot count and at most the layer's expert count. |
 | `moe_disk_expert_read_threads` | `--moe-disk-expert-read-threads` | Host staging readers, 1–64; parallel reads require OpenMP or Apple dispatch. |
 | `moe_cpu_expert_layers` | `--moe-cpu-expert-layers` | First N routed MoE layers execute on CPU. |
 | `moe_cpu_expert_mmap` | (session option only) | Resident CPU layers read their native expert banks straight from the GGUF's read-only mapping instead of copying them into memory: no anonymous RAM for the banks and no copy at load, the pages come from (and are shared with) the page cache. Default false. A bank the file does not hold as native storage of the bound shape is copied as before. |
@@ -268,6 +269,21 @@ The CPU-layer count selects MoE ordinals `0..N-1`, not backbone indices;
 dense-only layers do not count. CPU-selected layers take precedence over
 `moe_cpu_share`. They retain full CPU banks in resident mode and bounded CPU
 caches in staged mode; selecting CPU does not implicitly pin full banks.
+
+**Bounded RAM cache and direct SSD reads**
+
+For a bounded RAM cache, set `moe_disk_experts=true`, `moe_expert_cache_size=16`
+and `moe_host_expert_cache_size=64` on a model with at least 64 experts per layer.
+The engine reads missing experts from the GGUF into native-format host slots
+and evicts the least recently used entries. Hybrid CPU execution and backend
+uploads share those slots. Leave the RAM cache disabled when the file fits in
+memory. Do not combine it with `moe_pin_experts=true`.
+
+On Linux, enabling the RAM cache automatically enables direct SSD reads
+(`O_DIRECT` with `pread`). This avoids caching the same expert weights in both
+the RAM slots and the OS page cache. The filesystem must support direct I/O.
+macOS and Windows use buffered reads.
+
 Positive `moe_cpu_share` requires `moe_disk_experts=true`.
 Ming3 Audio and Nemotron accept pinning as inactive in resident mode. Drama 3
 rejects `pin=true` without staging for both `moe_pin_experts` and

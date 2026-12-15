@@ -60,6 +60,11 @@ moe::EngineConfig resolve_moe_options(
         policy.pin_host_weights = parse_bool_option(*value, "moe_pin_experts");
     const auto cache = alias("moe_expert_cache_size", "expert_cache_size");
     policy.cache_slots = parse_positive_i64_option(options, {"moe_expert_cache_size", cache}, policy.cache_slots);
+    if (const auto slots = parse_i64_option(options, {"moe_host_expert_cache_size"}))
+        policy.host_cache_slots = *slots;
+    if (policy.host_cache_slots < 0 || (policy.host_cache_slots &&
+        (policy.residency != moe::Residency::Staged || policy.pin_host_weights)))
+        throw std::invalid_argument("moe_host_expert_cache_size must be nonnegative and requires unpinned staged experts when enabled");
     const auto readers = alias("moe_disk_expert_read_threads", "disk_expert_read_threads");
     policy.read_threads = parse_positive_i64_option(options,
         {"moe_disk_expert_read_threads", readers}, policy.read_threads);

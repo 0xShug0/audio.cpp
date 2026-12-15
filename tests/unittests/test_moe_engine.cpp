@@ -667,6 +667,32 @@ int main(int argc, char ** argv) {
                 check_host_bank_failures(path, execution, names, reference, pinned);
             }
             cache_assignment_order(execution, *source);
+            {
+                detail::ExpertStorage store(path, false, 1, execution.backend(), moe::prepare_policy({}).eviction, 3);
+                const auto group = store.add_group(names, execution.backend(), 2);
+                store.stage(group, {0, 1});
+                store.stage(group, {2, 3});
+                store.stage_host(group, {3});
+                store.stage(group, {2, 4});
+                store.stage(group, {3, 4});
+                const auto stats = store.statistics();
+                require(stats.host_hits == 2 && stats.host_misses == 5 && stats.host_evictions == 2 &&
+                    stats.bytes_read == 5 * store.expert_bytes(group), "host cache reuse or eviction mismatch");
+                store.invalidate_cache();
+                store.stage(group, {3, 4});
+                require(store.statistics().host_misses == 7, "host cache survived explicit invalidation");
+            }
+            moe::EngineConfig bounded;
+            bounded.residency = moe::Residency::Staged;
+            bounded.host_cache_slots = bounded.cache_slots = 4;
+            compare(execution, *source, bounded, 1, false);
+            compare(execution, *source, bounded, 7, true);
+            if (!core::is_host_backend(execution.backend())) {
+                bounded.policies.placement = {"placement_cpu_share", {{"share", "0.5"}}};
+                compare(execution, *source, bounded, 7, false);
+                bounded.policies.placement.parameters["share"] = "1";
+                compare(execution, *source, bounded, 7, true);
+            }
             if (type == assets::TensorStorageType::F32) policy_observations(execution, *source);
             for (bool staged : {false, true}) for (bool cpu_layer : {false, true}) {
                 moe::EngineConfig mode;
