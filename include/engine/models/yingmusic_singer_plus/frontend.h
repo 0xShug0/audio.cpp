@@ -28,7 +28,6 @@ private:
     mutable std::unique_ptr<audio::EspeakPhonemizer> english_;
     std::unordered_map<std::string, int32_t> vocabulary_;
     std::vector<std::pair<char32_t, char32_t>> word_ranges_;
-    std::vector<char32_t> whitespace_;
     int32_t separator_ = 0;
 };
 }

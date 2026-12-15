@@ -18,6 +18,10 @@ struct EspeakOptions {
     char32_t tie = U'\u0361';
     EspeakSpacing spacing = EspeakSpacing::Preserve;
     std::string_view attached_initial_marks{};
+    // A phone separator also delimits preserved punctuation as individual tokens.
+    std::string_view phone_separator{};
+    std::string_view word_separator = " ";
+    bool keep_stress = true;
 };
 
 // Convert IPA syllabic consonants to the Misaki alphabet after model-specific substitutions.

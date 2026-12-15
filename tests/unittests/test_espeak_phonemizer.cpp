@@ -41,6 +41,12 @@ int main(int argc, char ** argv) try {
         "restore leading, inner and trailing punctuation");
     require(english.phonemize("a__b_  (fr)c|d", plain) == "en-us:24322:ab c en-us:24322:d",
         "phone separators, language flags and clause boundaries");
+    EspeakOptions separated{u8",!…"};
+    separated.phone_separator = "|";
+    separated.word_separator = "|_|";
+    separated.keep_stress = false;
+    require(english.phonemize(u8"ˈa__b_  (fr)ˌc , … d!", separated) ==
+        u8"en-us:24322:a|b|_|c|,|…|en-us:24322:d|!", "unstressed IPA with phone and word boundaries");
     require(english.phonemize("a(fr)b", {"!", EspeakIpa::Plain, false}) == "en-us:24322:a(fr)b",
         "preserve language flags");
     require(english.phonemize("a-b", {"-", EspeakIpa::Tied}) == "en-us:221570:a-en-us:221570:b",
