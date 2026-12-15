@@ -1,4 +1,5 @@
 #include "engine/community_models/confucius4_r2t2/text_postprocess.h"
+#include "engine/models/qwen3_asr/languages.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
@@ -278,13 +279,18 @@ std::string remove_spaces_between_chinese(const std::string & text) {
     return engine::text::encode_codepoints(out);
 }
 
-std::string normalize_language_name(const std::string & language) {
-    auto name = engine::io::lowercase_ascii(prep::prepare_text(language, kTrim));
+namespace {
+std::string capitalize_language(std::string name) {
     if (name.empty()) {
         throw std::runtime_error("language is empty");
     }
     if (name.front() >= 'a' && name.front() <= 'z') name.front() -= 'a' - 'A';
     return name;
+}
+}  // namespace
+
+std::string normalize_language_name(const std::string & language) {
+    return capitalize_language(engine::io::lowercase_ascii(prep::prepare_text(language, kTrim)));
 }
 
 std::string resolve_language(const std::string & language) {
@@ -294,26 +300,10 @@ std::string resolve_language(const std::string & language) {
     }
     // The model spec and the WebUI speak ISO-639 style codes; the R2T2 prompt
     // wants the canonical names from config.json.
-    static constexpr std::pair<const char *, const char *> kIsoToName[] = {
-        {"zh", "Chinese"},      {"en", "English"},     {"yue", "Cantonese"},
-        {"ar", "Arabic"},       {"de", "German"},      {"fr", "French"},
-        {"es", "Spanish"},      {"pt", "Portuguese"},  {"id", "Indonesian"},
-        {"it", "Italian"},      {"ko", "Korean"},      {"ru", "Russian"},
-        {"th", "Thai"},         {"vi", "Vietnamese"},  {"ja", "Japanese"},
-        {"tr", "Turkish"},      {"hi", "Hindi"},       {"ms", "Malay"},
-        {"nl", "Dutch"},        {"sv", "Swedish"},     {"da", "Danish"},
-        {"fi", "Finnish"},      {"pl", "Polish"},      {"cs", "Czech"},
-        {"fil", "Filipino"},    {"fa", "Persian"},     {"el", "Greek"},
-        {"hu", "Hungarian"},    {"mk", "Macedonian"},  {"ro", "Romanian"},
-        {"auto", ""},           {"none", ""},
-    };
-    const std::string lowered = engine::io::lowercase_ascii(trimmed);
-    for (const auto & [code, name] : kIsoToName) {
-        if (lowered == code) {
-            return name;
-        }
-    }
-    return normalize_language_name(trimmed);
+    auto lowered = engine::io::lowercase_ascii(trimmed);
+    if (lowered == "auto" || lowered == "none") return {};
+    if (auto name = engine::models::qwen3_asr::prompt_languages.find(lowered)) return std::string(*name);
+    return capitalize_language(std::move(lowered));
 }
 
 R2T2ParsedOutput parse_language_output(const std::string & raw, const std::string & user_language) {

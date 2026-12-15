@@ -1,4 +1,5 @@
 #include "engine/models/qwen3_asr/assets.h"
+#include "engine/models/qwen3_asr/languages.h"
 
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/io/json.h"
@@ -78,26 +79,6 @@ int64_t require_added_token_id(const assets::ResourceBundle & resources, std::st
     throw std::runtime_error("Qwen3 ASR tokenizer.json is missing token: " + std::string(content));
 }
 
-void add_supported_languages(Qwen3ASRConfig & config, const json::Value & root) {
-    static constexpr const char * kLanguages[] = {
-        "Chinese", "English", "Cantonese", "Arabic", "German", "French", "Spanish", "Portuguese",
-        "Indonesian", "Italian", "Korean", "Russian", "Thai", "Vietnamese", "Japanese", "Turkish",
-        "Hindi", "Malay", "Dutch", "Swedish", "Danish", "Finnish", "Polish", "Czech", "Filipino",
-        "Persian", "Greek", "Romanian", "Hungarian", "Macedonian",
-    };
-    config.supported_languages = {"Auto"};
-    const auto * languages = root.find("support_languages");
-    if (languages != nullptr && languages->is_array()) {
-        for (const auto & language : languages->as_array()) {
-            config.supported_languages.push_back(language.as_string());
-        }
-        return;
-    }
-    for (const char * language : kLanguages) {
-        config.supported_languages.emplace_back(language);
-    }
-}
-
 Qwen3ASRConfig parse_config(const assets::ResourceBundle & resources) {
     const auto root = resources.parse_json("config");
     const auto * legacy_thinker = root.find("thinker_config");
@@ -148,7 +129,7 @@ Qwen3ASRConfig parse_config(const assets::ResourceBundle & resources) {
         throw std::runtime_error("Qwen3 ASR frontend feature size does not match audio encoder config");
     }
 
-    add_supported_languages(config, root);
+    config.supported_languages = engine::models::qwen3_asr::supported_languages(root);
     return config;
 }
 

@@ -1,4 +1,6 @@
 #include "engine/models/kokoro_tts/frontend.h"
+#include "engine/framework/runtime/language.h"
+#include "engine/framework/text/language.h"
 
 #include "engine/models/kokoro_tts/g2p_multilingual.h"
 
@@ -25,30 +27,18 @@ std::string default_voice_id() {
 }
 
 std::string resolve_language_code_alias(const std::string & value) {
-    const std::string normalized = engine::io::lowercase_ascii(io::trim_ascii_whitespace(value));
+    const std::string normalized = text::language_key(value);
     if (normalized.empty()) {
         return {};
     }
-    if (normalized == "a" || normalized == "en" || normalized == "en-us" || normalized == "us" || normalized == "american" || normalized == "american english") {
-        return "a";
-    }
-    if (normalized == "b" || normalized == "en-gb" || normalized == "gb" || normalized == "uk" || normalized == "british" || normalized == "british english") {
-        return "b";
-    }
-    for (const auto & pair : std::vector<std::pair<std::string, std::string>>{
-        {"e", "e"}, {"es", "e"}, {"es-es", "e"}, {"f", "f"}, {"fr", "f"}, {"fr-fr", "f"},
-        {"h", "h"}, {"hi", "h"}, {"hi-in", "h"}, {"i", "i"}, {"it", "i"}, {"it-it", "i"},
-        {"j", "j"}, {"ja", "j"}, {"ja-jp", "j"}, {"p", "p"}, {"pt", "p"}, {"pt-br", "p"},
-        {"z", "z"}, {"zh", "z"}, {"zh-cn", "z"}, {"cmn", "z"}})
-        if (normalized == pair.first) return pair.second;
+    static const auto codes = text::LanguageMap::exact({
+        {"en-us", "a", {"a", "en", "us", "american", "american english"}},
+        {"en-gb", "b", {"b", "gb", "uk", "british", "british english"}},
+        {"es", "e", {"e", "es-es"}}, {"fr", "f", {"f", "fr-fr"}}, {"hi", "h", {"h", "hi-in"}},
+        {"it", "i", {"i", "it-it"}}, {"ja", "j", {"j", "ja-jp"}}, {"pt", "p", {"p", "pt-br"}},
+        {"zh", "z", {"z", "zh-cn", "cmn"}}});
+    if (auto code = codes.find(normalized)) return std::string(*code);
     throw std::runtime_error("unsupported Kokoro language: " + value);
-}
-
-std::string voice_language_code(const std::string & voice_id) {
-    if (voice_id.size() < 2 || (voice_id[1] != 'f' && voice_id[1] != 'm')) {
-        throw std::runtime_error("invalid Kokoro voice id: " + voice_id);
-    }
-    return std::string(1, voice_id[0]);
 }
 
 std::string resolve_voice_id(
@@ -103,19 +93,10 @@ std::vector<std::pair<const KokoroVoicePack *, double>> resolve_voice_blend(
     return voices;
 }
 
-std::string resolve_language_code(
-    const runtime::Transcript & text,
-    const std::optional<runtime::VoiceCondition> & voice,
-    const std::string & voice_id) {
-    std::string language_code;
-    if (voice.has_value() && voice->style.has_value() && voice->style->language.has_value()) {
-        language_code = resolve_language_code_alias(*voice->style->language);
-    } else if (!text.language.empty()) {
-        language_code = resolve_language_code_alias(text.language);
-    } else {
-        language_code = voice_language_code(voice_id);
-    }
-    const std::string expected = voice_language_code(voice_id);
+std::string resolve_language_code(const std::optional<std::string> & hint, const std::string & voice_id) {
+    if (!hint) return language_code_from_voice_id(voice_id);
+    const auto language_code = resolve_language_code_alias(*hint);
+    const auto expected = language_code_from_voice_id(voice_id);
     if (language_code != expected) {
         throw std::runtime_error(
             "Kokoro voice/language mismatch: voice " + voice_id +
@@ -232,14 +213,12 @@ KokoroFrontendSessionState resolve_kokoro_frontend_session_state(
     const std::optional<runtime::VoiceCondition> & voice,
     const KokoroAssets & assets,
     const std::unordered_map<std::string, std::string> & options) {
-    runtime::Transcript transcript;
-    if (text.has_value()) {
-        transcript = *text;
-    }
+    auto hint = runtime::voice_language(voice);
+    if (!hint) hint = runtime::text_language(text);
     KokoroFrontendSessionState state;
     state.voice_id = resolve_voice_id(voice);
     state.voices = resolve_voice_blend(state.voice_id, assets);
-    state.language_code = resolve_language_code(transcript, voice, state.voices.front().first->id);
+    state.language_code = resolve_language_code(hint, state.voices.front().first->id);
     state.speaking_rate = resolve_speaking_rate(voice);
     const auto rules = options.find("phoneme_rules");
     if (rules != options.end()) {

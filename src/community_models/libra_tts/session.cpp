@@ -1,4 +1,6 @@
 #include "engine/community_models/libra_tts/loader.h"
+#include "engine/framework/runtime/language.h"
+#include "engine/framework/text/language.h"
 
 #include "codec.h"
 #include "english_pronunciation.h"
@@ -50,7 +52,7 @@ struct ModelAssets {
     std::shared_ptr<const tokenizers::LlamaBpeTokenizer> tokenizer;
     std::unordered_map<std::string, Language> languages;
     std::unordered_map<std::string, int32_t> voices;
-    std::unordered_map<std::string, std::string> language_names;
+    text::LanguageInventory language_names;
     std::unordered_map<std::string, std::string> styles;
     std::unordered_map<std::string, std::string> paces;
     std::set<int32_t> chinese_rare;
@@ -143,7 +145,7 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
         const auto cps = lang.require("chars_per_second").as_f32();
         if (!std::isfinite(cps) || cps <= 0) throw std::runtime_error("Invalid Libra-TTS language speed");
         m->languages.emplace(key, Language{token_id(lang.require("id")), cps});
-        m->language_names.emplace(lang.require("name").as_string(), key);
+        m->language_names.add(key, lang.require("name").as_string());
     }
     for (const auto & voice : config.require("voices").as_array())
         m->voices.emplace(voice.require("name").as_string(), token_id(voice.require("id")));
@@ -377,10 +379,10 @@ private:
         const auto speaker = m.voices.find(voice_name);
         if (speaker == m.voices.end()) throw runtime::InvalidRequestError("Unknown Libra-TTS voice " + voice_name);
 
-        auto language = runtime::find_option(request.options, {"language"}).value_or(request.text_input->language);
-        if (voice && voice->style && voice->style->language) language = *voice->style->language;
-        language = engine::io::lowercase_ascii(std::move(language));
-        if (const auto found = m.language_names.find(language); found != m.language_names.end()) language = found->second;
+        const auto hint = runtime::voice_language(voice).value_or(
+            runtime::find_option(request.options, {"language"}).value_or(request.text_input->language));
+        const auto key = io::lowercase_ascii(hint);
+        const auto language = m.language_names.find(key).value_or(key);
         const bool detect = language.empty() || language == "auto";
         if (!detect && !m.languages.count(language)) throw runtime::InvalidRequestError("Unknown Libra-TTS language " + language);
 

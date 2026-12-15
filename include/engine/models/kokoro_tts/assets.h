@@ -248,6 +248,8 @@ struct KokoroWeights {
 
 namespace engine::models::kokoro_tts {
 
+std::string language_code_from_voice_id(const std::string & voice_id);
+
 struct KokoroVoicePack {
     std::string id;
     std::string language_code;

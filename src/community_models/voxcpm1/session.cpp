@@ -1,4 +1,5 @@
 #include "engine/community_models/voxcpm1/session.h"
+#include "engine/framework/runtime/language.h"
 
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/io/filesystem.h"
@@ -222,20 +223,6 @@ int64_t product(const std::vector<int64_t> &values) {
   return out;
 }
 
-std::optional<std::string> extract_request_language(const runtime::TaskRequest &request) {
-  if (request.text_input.has_value() && !request.text_input->language.empty()) {
-    return request.text_input->language;
-  }
-  if (request.voice.has_value() && request.voice->style.has_value() &&
-      request.voice->style->language.has_value()) {
-    return request.voice->style->language;
-  }
-  if (const auto lang = runtime::find_option(request.options, {"language", "lang"})) {
-    return *lang;
-  }
-  return std::nullopt;
-}
-
 } // namespace
 
 bool VoxCPM1SessionBase::EncodedPromptCacheKeyEqual::operator()(
@@ -357,7 +344,7 @@ runtime::TaskResult VoxCPM1SessionBase::run_offline_request(const runtime::TaskR
 
   const auto wall_start = Clock::now();
   // Apply the shared language-aware Chinese-script normalization policy.
-  const auto language = extract_request_language(request);
+  const auto language = runtime::script_language(request);
   auto maybe_convert = [&](std::string_view text) -> std::string {
     return engine::text::maybe_convert_traditional_to_simplified_opt(text, language);
   };
@@ -471,7 +458,7 @@ VoxCPM1SessionBase::run_streaming_request(
       release_guard(this, release_runtime_memory);
 
   const auto wall_start = Clock::now();
-  const auto language = extract_request_language(request);
+  const auto language = runtime::script_language(request);
   auto maybe_convert = [&](std::string_view text) -> std::string {
     return engine::text::maybe_convert_traditional_to_simplified_opt(text, language);
   };

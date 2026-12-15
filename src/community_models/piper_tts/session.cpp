@@ -1,4 +1,5 @@
 #include "engine/community_models/piper_tts/session.h"
+#include "engine/community_models/piper_tts/language.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
@@ -204,10 +205,7 @@ runtime::TaskResult PiperTtsSession::run(const runtime::TaskRequest & request) {
     if (request.audio_input.has_value()) {
         throw std::runtime_error("Piper TTS does not accept audio input");
     }
-    if (!request.text_input->language.empty() &&
-        request.text_input->language != "en" &&
-        request.text_input->language != "en-us" &&
-        request.text_input->language != "English") {
+    if (!piper_tts::accepts_language("en", request.text_input->language)) {
         throw std::runtime_error("Piper TTS supports English only");
     }
     const int64_t chunk_size = chunk_size_from_request(request);

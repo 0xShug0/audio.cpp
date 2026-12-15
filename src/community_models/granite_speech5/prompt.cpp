@@ -1,4 +1,5 @@
 #include "engine/community_models/granite_speech5/prompt.h"
+#include "engine/framework/text/language.h"
 
 #include "engine/framework/io/json.h"
 #include "engine/framework/runtime/errors.h"
@@ -31,54 +32,21 @@ constexpr const char * kPinnedChatTemplate =
 // Defined below; the loader calls it first so a drifted bundle fails closed.
 void check_granite_speech5_prompt_assets(const assets::ResourceBundle & resources);
 
+const text::LanguageMap source_languages = text::LanguageMap::exact(
+    {"en", "fr", "de", "es", "pt", "ja"}, text::LanguageFormat::Name);
+
 std::string granite_speech5_normalize_language_code(std::string_view language) {
-    size_t begin = 0;
-    while (begin < language.size() &&
-           (language[begin] == ' ' || language[begin] == '\t' || language[begin] == '\n' ||
-            language[begin] == '\r')) {
-        ++begin;
-    }
-    size_t end = language.size();
-    while (end > begin &&
-           (language[end - 1] == ' ' || language[end - 1] == '\t' || language[end - 1] == '\n' ||
-            language[end - 1] == '\r')) {
-        --end;
-    }
-    std::string code;
-    code.reserve(end - begin);
-    for (size_t i = begin; i < end; ++i) {
-        const unsigned char uch = static_cast<unsigned char>(language[i]);
-        if (uch > 127) {
-            throw std::runtime_error("granite_speech5 language hint must be ASCII");
-        }
-        code.push_back(static_cast<char>(std::tolower(uch)));
-    }
-    if (code.empty()) {
-        return code;  // blank: automatic recognition, no hint text
-    }
-    (void) granite_speech5_language_name(code);  // rejects unsupported codes
+    const auto start = language.find_first_not_of(" \t\n\r");
+    if (start == std::string_view::npos) return {};
+    const auto code = io::lowercase_ascii(language.substr(start, language.find_last_not_of(" \t\n\r") - start + 1));
+    if (std::any_of(code.begin(), code.end(), [](unsigned char c) { return c > 127; }))
+        throw std::runtime_error("granite_speech5 language hint must be ASCII");
+    (void) granite_speech5_language_name(code);
     return code;
 }
 
 std::string_view granite_speech5_language_name(std::string_view normalized_code) {
-    if (normalized_code == "en") {
-        return "English";
-    }
-    if (normalized_code == "fr") {
-        return "French";
-    }
-    if (normalized_code == "de") {
-        return "German";
-    }
-    if (normalized_code == "es") {
-        return "Spanish";
-    }
-    if (normalized_code == "pt") {
-        return "Portuguese";
-    }
-    if (normalized_code == "ja") {
-        return "Japanese";
-    }
+    if (auto name = source_languages.find(normalized_code)) return *name;
     throw runtime::InvalidRequestError(
         "granite_speech5 unsupported language hint: '" + std::string(normalized_code) + "'");
 }
@@ -97,49 +65,17 @@ std::string granite_speech5_build_user_content(std::string_view normalized_code)
 }
 
 std::string granite_speech5_normalize_target_language_code(std::string_view language) {
-    // Shared trim helper (C1/D ASCII whitespace rule reused for F codes).
-    const std::string code = engine::io::trim_ascii_whitespace(std::string(language));
-    std::string lowered;
-    lowered.reserve(code.size());
-    for (const char ch : code) {
-        const unsigned char uch = static_cast<unsigned char>(ch);
-        if (uch > 127) {
-            throw std::runtime_error("granite_speech5 target language must be ASCII");
-        }
-        lowered.push_back(static_cast<char>(std::tolower(uch)));
-    }
-    if (lowered.empty()) {
-        return lowered;  // blank: ASR, no translation target
-    }
+    const auto lowered = text::language_key(language);
+    if (lowered.empty()) return {};
+    if (std::any_of(lowered.begin(), lowered.end(), [](unsigned char c) { return c > 127; }))
+        throw std::runtime_error("granite_speech5 target language must be ASCII");
     (void) granite_speech5_target_language_name(lowered);  // rejects unsupported codes
     return lowered;
 }
 
 std::string_view granite_speech5_target_language_name(std::string_view normalized_code) {
-    if (normalized_code == "en") {
-        return "English";
-    }
-    if (normalized_code == "fr") {
-        return "French";
-    }
-    if (normalized_code == "de") {
-        return "German";
-    }
-    if (normalized_code == "es") {
-        return "Spanish";
-    }
-    if (normalized_code == "pt") {
-        return "Portuguese";
-    }
-    if (normalized_code == "ja") {
-        return "Japanese";
-    }
-    if (normalized_code == "it") {
-        return "Italian";
-    }
-    if (normalized_code == "zh") {
-        return "Mandarin";
-    }
+    static const auto target = text::LanguageMap::exact({"en", "fr", "de", "es", "pt", "ja", "it", {"zh", "Mandarin"}}, text::LanguageFormat::Name);
+    if (auto name = target.find(normalized_code)) return *name;
     throw runtime::InvalidRequestError(
         "granite_speech5 unsupported target language: '" + std::string(normalized_code) + "'");
 }

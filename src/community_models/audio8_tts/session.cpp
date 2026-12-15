@@ -1,4 +1,5 @@
 #include "engine/community_models/audio8_tts/session.h"
+#include "engine/framework/runtime/language.h"
 
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/debug/profiler.h"
@@ -302,19 +303,6 @@ std::vector<Audio8TtsReference> multi_reference_cond_from_options(
     return references;
 }
 
-std::optional<std::string> extract_request_language(const runtime::TaskRequest & request) {
-    if (request.text_input.has_value() && !request.text_input->language.empty()) {
-        return request.text_input->language;
-    }
-    if (request.voice.has_value() && request.voice->style.has_value() && request.voice->style->language.has_value()) {
-        return request.voice->style->language;
-    }
-    if (const auto lang = runtime::find_option(request.options, {"language", "lang"})) {
-        return *lang;
-    }
-    return std::nullopt;
-}
-
 // omnivoice/session.cpp:155 — crossfade helper for pseudo-streaming merge
 void append_cross_faded_chunk(
     runtime::AudioBuffer & merged,
@@ -494,7 +482,7 @@ Audio8TtsRequest Audio8TtsSession::make_request(const runtime::TaskRequest & req
         throw std::runtime_error("Audio8 TTS request text must not be empty");
     }
     // Apply the shared language-aware Chinese-script policy to text and references.
-    const auto language = extract_request_language(request);
+    const auto language = runtime::script_language(request);
     out.text = engine::text::maybe_convert_traditional_to_simplified_opt(out.text, language);
     for (auto & ref : out.references) {
         ref.text = engine::text::maybe_convert_traditional_to_simplified_opt(ref.text, language);
@@ -758,7 +746,7 @@ runtime::TaskResult Audio8TtsSession::finalize() {
 
 void Audio8TtsSession::initialize_streaming_request(const runtime::TaskRequest & request) {
     // omnivoice/session.cpp:744 — make_request, encode reference once, plan chunks, reserve
-    stream_language_ = extract_request_language(request);
+    stream_language_ = runtime::script_language(request);
     auto arktts_request = make_request(request);
 
     // Resolve reference codes once — mirror offline run() caching

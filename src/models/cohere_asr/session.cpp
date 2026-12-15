@@ -1,4 +1,5 @@
 #include "engine/models/cohere_asr/model.h"
+#include "engine/models/canary_asr/language.h"
 
 #include "engine/framework/debug/profiler.h"
 
@@ -52,14 +53,13 @@ public:
             throw std::runtime_error("Cohere ASR requires audio input");
         }
         const auto language = runtime::find_option(request.options, {"language"}).value_or("en");
-        const std::vector<std::string> languages = {"en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"};
-        if (std::find(languages.begin(), languages.end(), language) == languages.end()) {
+        static const std::vector<std::string> languages = {
+            "en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"};
+        if (text::language_index(languages, language) < 0) {
             throw std::runtime_error("Unsupported Cohere transcription language: " + language);
         }
         const bool pnc = runtime::parse_bool_option(runtime::find_option(request.options, {"punc", "pnc"}).value_or("true"), "punc");
-        const std::vector<std::string> prompt_text = {"<|startofcontext|>", "<|startoftranscript|>",
-            "<|emo:undefined|>", "<|" + language + "|>", "<|" + language + "|>", pnc ? "<|pnc|>" : "<|nopnc|>",
-            "<|noitn|>", "<|notimestamp|>", "<|nodiarize|>"};
+        const auto prompt_text = canary_asr::prompt_tokens(language, language, pnc);
         std::string prompt_string;
         for (const auto & token : prompt_text) {
             prompt_string += token;

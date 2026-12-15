@@ -1,4 +1,5 @@
 // xtts_v2 TTS session
+#include "engine/framework/runtime/language.h"
 #include "engine/community_models/xtts_v2/session.h"
 #include "engine/community_models/xtts_v2/gpt.h"
 #include "engine/community_models/xtts_v2/vocoder.h"
@@ -76,8 +77,7 @@ runtime::TaskResult XttSv2TtsSession::run(const runtime::TaskRequest & request) 
     const auto text_chunk_size = engine::text::parse_text_chunk_size_override(effective_options).value_or(256);
     const auto text_chunk_mode = engine::text::parse_text_chunk_mode_override(effective_options)
         .value_or(engine::text::TextChunkMode::Default);
-    std::string lang = runtime::find_option(effective_options, {"language"}).value_or("en");
-    if (!text_input->language.empty()) lang = text_input->language;
+    const auto lang = runtime::request_language(text_input, std::nullopt, effective_options).value_or("en");
     if (xtts_v2_language_index(lang.c_str()) < 0) throw std::runtime_error("XTTS v2 unsupported language: " + lang);
     const float temperature = runtime::parse_finite_float_option(effective_options, {"temperature"}).value_or(0.75f);
     const int top_k = runtime::parse_int_option(effective_options, {"top_k"}).value_or(50);

@@ -1,4 +1,5 @@
 #include "engine/community_models/confucius4_r2t2/session.h"
+#include "engine/framework/runtime/language.h"
 
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/debug/profiler.h"
@@ -71,8 +72,7 @@ int64_t audio_frame_count(const runtime::AudioBuffer & audio) {
 }
 
 std::string request_language(const R2T2ASRAssets & assets, const runtime::TaskRequest & request) {
-    const auto option = runtime::find_option(request.options, {"language"});
-    const auto raw = option.value_or(request.text_input ? request.text_input->language : std::string());
+    const auto raw = runtime::option_or_text_language(request.options, request.text_input).value_or("");
     if (raw.empty() || raw == "Auto" || raw == "auto") return {};
     const auto language = resolve_language(raw);
     const auto & supported = assets.config.supported_languages;

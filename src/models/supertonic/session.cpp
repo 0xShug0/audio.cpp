@@ -1,4 +1,5 @@
 #include "engine/models/supertonic/session.h"
+#include "engine/framework/runtime/language.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/options.h"
@@ -193,12 +194,8 @@ SupertonicGenerationOptions SupertonicSession::generation_options_from_request(c
         {{"voice", "voice_id"}, {"supertonic.voice", "voice_id"}, {"speaking_rate", "speed"}},
         "Supertonic", "request");
     SupertonicGenerationOptions options;
-    if (request.text_input.has_value() && !request.text_input->language.empty()) {
-        options.language = request.text_input->language;
-    }
-    if (request.voice.has_value() && request.voice->style.has_value() && request.voice->style->language.has_value()) {
-        options.language = *request.voice->style->language;
-    }
+    options.language = runtime::voice_language(request.voice).value_or(
+        runtime::text_language(request.text_input).value_or(options.language));
     if (request.voice.has_value() && request.voice->speaker.has_value() && request.voice->speaker->cached_voice_id.has_value()) {
         options.voice = *request.voice->speaker->cached_voice_id;
     } else {
