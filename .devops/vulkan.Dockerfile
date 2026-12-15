@@ -99,8 +99,8 @@ COPY --from=build /app/lib/ /app
 
 WORKDIR /app
 
-# ── FULL: All binaries + entrypoint.sh multiplexer ────────────────────────────
-FROM base AS full
+# ── FULL-COMMON: Shared binaries + entrypoint.sh multiplexer ──────────────────
+FROM base AS full-common
 
 COPY --from=build /app/full /app
 COPY model_specs/ /app/model_specs/
@@ -108,6 +108,23 @@ COPY tools/model_manager_v2.py /app/tools/model_manager_v2.py
 
 RUN mkdir -p /app/models && chown ubuntu:ubuntu /app/models
 
+ENTRYPOINT ["/app/entrypoint.sh"]
+
+# ── FULL-ESPEAK: Opt-in image with GPL-3.0 eSpeak-ng runtime + data ───────────
+FROM full-common AS full-espeak
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libespeak-ng1 espeak-ng-data && \
+    apt-get autoremove -y && \
+    apt-get clean -y && \
+    rm -rf /tmp/* /var/tmp/* && \
+    find /var/cache/apt/archives /var/lib/apt/lists -not -name lock -type f -delete && \
+    find /var/cache -type f -delete
+
 USER ubuntu
 
-ENTRYPOINT ["/app/entrypoint.sh"]
+# ── FULL: Default image without eSpeak-ng ─────────────────────────────────────
+FROM full-common AS full
+
+USER ubuntu

@@ -4,15 +4,20 @@
 #   full-cpu                                (latest, mutable; daily/branch builds)
 #   full-cpu-YYYYMMDD-HHHHHHH               (pinned to date + short SHA, immutable)
 #   <version>-full-cpu                      (pinned to release version, e.g. 0.9.7-full-cpu)
+#   full-cpu-espeak                         (opt-in variant with GPL-3.0 eSpeak-ng runtime + data;
+#                                            also published with -YYYYMMDD-HHHHHHH and <version>- prefixes)
 #   full-cuda12                             (latest, mutable; daily/branch builds)
 #   full-cuda12-YYYYMMDD-HHHHHHH            (pinned to date + short SHA, immutable)
 #   <version>-full-cuda12                   (pinned to release version, e.g. 0.9.7-full-cuda12)
+#   full-cuda12-espeak                      (opt-in eSpeak-ng variant)
 #   full-cuda13                             (latest, mutable; daily/branch builds)
 #   full-cuda13-YYYYMMDD-HHHHHHH            (pinned to date + short SHA, immutable)
 #   <version>-full-cuda13                   (pinned to release version, e.g. 0.9.7-full-cuda13)
+#   full-cuda13-espeak                      (opt-in eSpeak-ng variant)
 #   full-vulkan                             (latest, mutable; daily/branch builds)
 #   full-vulkan-YYYYMMDD-HHHHHHH            (pinned to date + short SHA, immutable)
 #   <version>-full-vulkan                   (pinned to release version, e.g. 0.9.7-full-vulkan)
+#   full-vulkan-espeak                      (opt-in eSpeak-ng variant)
 #   full-rockchip-2.3.2                     (latest, mutable; the suffix is the
 #   full-rockchip-2.3.2-YYYYMMDD-HHHHHHH    pinned librknnrt version — engines
 #   <version>-full-rockchip-2.3.2           are converted per SDK release, so
@@ -175,12 +180,14 @@ jobs:
             platforms: linux/amd64
             arch: amd64
             runs_on: ubuntu-24.04
+            espeak_variant: true
             enabled: true
           - tag: cpu
             dockerfile: .devops/cpu.Dockerfile
             platforms: linux/arm64
             arch: arm64
             runs_on: ubuntu-24.04-arm
+            espeak_variant: true
             enabled: true
           # ── CUDA 12 ──
           - tag: cuda12
@@ -189,6 +196,7 @@ jobs:
             arch: amd64
             runs_on: ubuntu-24.04
             cuda_version: "12.9.2"
+            espeak_variant: true
             enabled: true
           - tag: cuda12
             dockerfile: .devops/cuda.Dockerfile
@@ -196,6 +204,7 @@ jobs:
             arch: arm64
             runs_on: ubuntu-24.04-arm
             cuda_version: "12.9.2"
+            espeak_variant: true
             enabled: true
           # ── CUDA 13 ──
           - tag: cuda13
@@ -204,6 +213,7 @@ jobs:
             arch: amd64
             runs_on: ubuntu-24.04
             cuda_version: "13.3.0"
+            espeak_variant: true
             enabled: true
           - tag: cuda13
             dockerfile: .devops/cuda.Dockerfile
@@ -211,6 +221,7 @@ jobs:
             arch: arm64
             runs_on: ubuntu-24.04-arm
             cuda_version: "13.3.0"
+            espeak_variant: true
             enabled: true
           # ── Vulkan ──
           - tag: vulkan
@@ -218,20 +229,23 @@ jobs:
             platforms: linux/amd64
             arch: amd64
             runs_on: ubuntu-24.04
+            espeak_variant: true
             enabled: true
           - tag: vulkan
             dockerfile: .devops/vulkan.Dockerfile
             platforms: linux/arm64
             arch: arm64
             runs_on: ubuntu-24.04-arm
+            espeak_variant: true
             enabled: true
-          # ── Rockchip NPU (arm64 only: librknnrt is aarch64-only) ──
+          # ── Rockchip NPU (arm64 only: librknnrt is aarch64-only; already bundles eSpeak-ng) ──
           - tag: rockchip-2.3.2
             dockerfile: .devops/rockchip.Dockerfile
             platforms: linux/arm64
             arch: arm64
             runs_on: ubuntu-24.04-arm
             rknn_sdk_tag: v2.3.2
+            espeak_variant: false
             enabled: true
     steps:
       - name: Skip when not enabled
@@ -277,6 +291,28 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/${{ needs.metadata.outputs.image_repo }}:cache-${{ matrix.arch }}-${{ matrix.tag }}
           cache-to: type=registry,ref=ghcr.io/${{ needs.metadata.outputs.image_repo }}:cache-${{ matrix.arch }}-${{ matrix.tag }},mode=max
 
+      - name: Build and push (eSpeak-ng variant)
+        id: push-espeak
+        if: ${{ matrix.enabled == true && matrix.espeak_variant == true }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: full-espeak
+          platforms: ${{ matrix.platforms }}
+          provenance: false
+          outputs: type=image,name=ghcr.io/${{ needs.metadata.outputs.image_repo }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+          build-args: |
+            BUILD_DATE=${{ needs.metadata.outputs.build_date }}
+            APP_VERSION=${{ needs.metadata.outputs.app_version }}
+            AUDIOCPP_VERSION=${{ needs.metadata.outputs.app_version }}
+            APP_REVISION=${{ github.sha }}
+            IMAGE_URL=${{ github.server_url }}/${{ github.repository }}
+            IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
+            ${{ matrix.cuda_version && format('CUDA_VERSION={0}', matrix.cuda_version) || '' }}
+            ${{ matrix.rknn_sdk_tag && format('RKNN_SDK_TAG={0}', matrix.rknn_sdk_tag) || '' }}
+          cache-from: type=registry,ref=ghcr.io/${{ needs.metadata.outputs.image_repo }}:cache-${{ matrix.arch }}-${{ matrix.tag }}
+
       - name: Upload digest
         if: ${{ matrix.enabled == true }}
         shell: bash
@@ -291,6 +327,15 @@ jobs:
           fi
 
           printf '%s\n' "$digest" > "/tmp/digests/${{ matrix.tag }}-${{ matrix.arch }}.txt"
+
+          if [[ "${{ matrix.espeak_variant }}" == "true" ]]; then
+            espeak_digest="${{ steps.push-espeak.outputs.digest }}"
+            if [[ "$espeak_digest" != sha256:* ]]; then
+              echo "::error::Invalid eSpeak digest format: $espeak_digest"
+              exit 1
+            fi
+            printf '%s\n' "$espeak_digest" > "/tmp/digests/${{ matrix.tag }}-espeak-${{ matrix.arch }}.txt"
+          fi
 
       - name: Save digest artifact
         if: ${{ matrix.enabled == true }}
@@ -312,7 +357,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tag: [cpu, cuda12, cuda13, vulkan, rockchip-2.3.2]
+        tag: [cpu, cpu-espeak, cuda12, cuda12-espeak, cuda13, cuda13-espeak, vulkan, vulkan-espeak, rockchip-2.3.2]
     steps:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

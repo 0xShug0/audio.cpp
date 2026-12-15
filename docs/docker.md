@@ -52,8 +52,16 @@ Pull the latest images using these tags:
 - **vulkan**: `ghcr.io/0xshug0/audio.cpp:full-vulkan`
 - **cpu**: `ghcr.io/0xshug0/audio.cpp:full-cpu`
 
+Opt-in variants that include GPL-3.0 `libespeak-ng1` and `espeak-ng-data` (for Kokoro, Piper, SanoTTS, Inflect v2, Kale, Kitten, and ZipVoice) are published under separate `-espeak` tags:
+- **cuda12 + eSpeak-ng**: `ghcr.io/0xshug0/audio.cpp:full-cuda12-espeak`
+- **cuda13 + eSpeak-ng**: `ghcr.io/0xshug0/audio.cpp:full-cuda13-espeak`
+- **vulkan + eSpeak-ng**: `ghcr.io/0xshug0/audio.cpp:full-vulkan-espeak`
+- **cpu + eSpeak-ng**: `ghcr.io/0xshug0/audio.cpp:full-cpu-espeak`
+
+To build an eSpeak-ng variant locally from any of `.devops/cpu.Dockerfile`, `.devops/cuda.Dockerfile`, or `.devops/vulkan.Dockerfile`, pass `--target full-espeak` (omitting `--target` builds the default `full` image without eSpeak-ng).
+
 Images for a specific release version are published on `v*` release tags using the
-format `<version>-full-<backend>`, e.g. `0.9.7-full-cuda12` or `0.9.7-full-cpu`.
+format `<version>-full-<backend>` (and `<version>-full-<backend>-espeak`), e.g. `0.9.7-full-cuda12` or `0.9.7-full-cuda12-espeak`.
 
 Images for a specific day/commit can be found in the
 [versions](https://github.com/0xShug0/audio.cpp/pkgs/container/audio.cpp/versions?filters%5Bversion_type%5D=tagged)
