@@ -123,6 +123,9 @@ void option_contracts() {
         const auto baseline = resolve_moe_options({}, family, defaults, 6);
         require(baseline.residency == defaults.residency && baseline.cache_slots == defaults.cache_slots && baseline.cpu_layers == defaults.cpu_layers, "omitted controls changed model defaults");
         const std::string prefix = std::string(family) + ".";
+        require(!baseline.host_cache_slots && resolve_moe_options({{"moe_disk_experts", "true"},
+            {"moe_host_expert_cache_size", "16"}}, family, defaults, 6).host_cache_slots == 16,
+            "bounded host cache must be opt-in");
         const auto translated = resolve_moe_options({{"moe_disk_experts", "true"}, {prefix + "pin_experts", "false"},
             {"moe_expert_cache_size", "4"}, {prefix + "disk_expert_read_threads", "2"},
             {"moe_cpu_expert_layers", "2"}, {"moe_cpu_share", "0.5"}}, family, defaults, 6);
@@ -140,6 +143,8 @@ void option_contracts() {
     require(combined.placement.parameters.at("share") == "0.5" && combined.eviction.parameters.at("decay_steps") == "128", "stage-scoped parameters collided");
     const std::vector<Options> invalid{
         {{"moe_cpu_expert_layers", "-1"}}, {{"test.cpu_expert_layers", "5"}},
+        {{"moe_host_expert_cache_size", "-1"}}, {{"moe_host_expert_cache_size", "16"}},
+        {{"moe_disk_experts", "true"}, {"moe_pin_experts", "true"}, {"moe_host_expert_cache_size", "16"}},
         {{"moe_expert_cache_size", "0"}}, {{"moe_disk_expert_read_threads", "65"}},
         {{"moe_cpu_share", "-0.1"}}, {{"moe_cpu_share", "1.1"}}, {{"moe_cpu_share", "nan"}},
         {{"moe_policy", "placement_cpu_share,placement_cost_aware"}}, {{"moe_policy", "cache_frequency_aware,cache_frequency_aware"}},

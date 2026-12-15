@@ -59,6 +59,9 @@ public:
           policy(prepare_policy(config.policies)), label(std::move(name)), metadata_bytes(bytes) {
         if (config.cache_slots <= 0 || config.read_threads < 1 || config.read_threads > 64)
             throw std::invalid_argument("invalid MoE cache capacity or read threads");
+        if (config.host_cache_slots < 0 || (config.host_cache_slots &&
+            (config.residency != Residency::Staged || config.pin_host_weights || config.host_cache_slots < config.cache_slots)))
+            throw std::invalid_argument("MoE host cache requires staged, unpinned experts and at least as many slots as the backend cache");
         if (policy.active_placement && config.residency != Residency::Staged)
             throw std::invalid_argument("active MoE placement requires staged expert storage");
         if (config.policies.eviction.name != "default" && config.residency != Residency::Staged)
@@ -74,7 +77,7 @@ public:
         }
         if (config.residency == Residency::Staged)
             storage = std::make_unique<detail::ExpertStorage>(source.source_path(), config.pin_host_weights,
-                static_cast<size_t>(config.read_threads), execution.backend(), policy.eviction);
+                static_cast<size_t>(config.read_threads), execution.backend(), policy.eviction, config.host_cache_slots);
     }
     core::ExecutionContext * cpu_context() {
         return cpu ? cpu.get() : (core::is_host_backend(execution.backend()) ? &execution : nullptr);
@@ -214,8 +217,7 @@ void MoeEngine::finalize_weights() {
 }
 ExpertStatistics MoeEngine::statistics() const noexcept {
     if (!impl_->storage) return {};
-    const auto s = impl_->storage->statistics();
-    return {s.bytes_read, s.expert_loads, s.cache_hits, s.buffer_bytes, s.host_buffer_bytes, s.read_ms, s.upload_ms, s.stage_ms};
+    return impl_->storage->statistics();
 }
 void MoeEngine::begin_generation(bool invalidate_weights) {
     std::lock_guard<std::mutex> lock(impl_->mutex);

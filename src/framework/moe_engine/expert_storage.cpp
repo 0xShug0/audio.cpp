@@ -10,6 +10,11 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#if defined(__linux__)
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
@@ -35,10 +40,17 @@ public:
         ggml_type type;
         int64_t input, output, experts;
         size_t offset, expert_bytes;
-        const std::byte * host_data = nullptr;
+        std::byte * host_data = nullptr;
     };
     struct Miss { int32_t id; size_t slot; };
+    struct HostCache {
+        std::vector<int32_t> ids, slots, requested;
+        std::vector<Miss> loads;
+        std::vector<uint64_t> used;
+        uint64_t clock = 0;
+    };
     struct Group {
+        std::unique_ptr<HostCache> host;
         std::unique_ptr<ggml_context, ContextDeleter> context;
         ggml_backend_buffer_t buffer = nullptr;
         ggml_backend_buffer_t host_buffer = nullptr;
@@ -86,6 +98,87 @@ public:
             projections.emplace(name, Projection{bank.type, bank.input, bank.output, bank.experts, bank.offset, bank.expert_bytes});
     }
 
+    // Pin all hits for the current group before selecting any LRU victims.
+    // Requests contain unique logical experts, already grouped by the caller.
+    const std::vector<int32_t> & fill_host(Group & group, const std::vector<int32_t> & ids) {
+        auto & cache = *group.host;
+        if (ids.size() > cache.ids.size())
+            throw std::invalid_argument("invalid MoE host cache request");
+        const auto started = std::chrono::steady_clock::now();
+        cache.loads.clear();
+        ++cache.clock;
+        for (auto id : ids) {
+            const auto slot = cache.slots.at(id);
+            if (slot >= 0) {
+                cache.used[slot] = cache.clock;
+                ++stats.host_hits;
+            }
+        }
+        for (auto id : ids) {
+            if (cache.slots[id] >= 0) continue;
+            const auto slot = std::min_element(cache.used.begin(), cache.used.end()) - cache.used.begin();
+            if (cache.ids[slot] >= 0) {
+                cache.slots[cache.ids[slot]] = -1;
+                cache.ids[slot] = -1;
+                ++stats.host_evictions;
+            }
+            cache.loads.push_back({id, static_cast<size_t>(slot)});
+            cache.used[slot] = cache.clock;
+        }
+        // Schedule independent projection reads even when only one expert misses.
+        const size_t tasks = cache.loads.size() * group.projections.size();
+        const size_t workers = std::min(read_threads, tasks);
+        uint8_t failed[64]{};
+        auto read = [&](size_t worker) {
+#if !defined(__linux__)
+            auto & stream = readers[worker];
+            stream.clear();
+#endif
+            for (size_t i = worker; i < tasks; i += workers) {
+                const auto & load = cache.loads[i / group.projections.size()];
+                const auto & p = group.projections[i % group.projections.size()];
+                auto * dst = p.host_data + load.slot * p.expert_bytes;
+                const size_t offset = p.offset + load.id * p.expert_bytes;
+#if defined(__linux__)
+                constexpr size_t alignment = 4096;
+                const auto skip = offset % alignment;
+                const auto length = (skip + p.expert_bytes + alignment - 1) / alignment * alignment;
+                auto & bytes = scratch[worker];
+                if (bytes.size() < length + alignment) bytes.resize(length + alignment);
+                auto * ptr = bytes.data() + (alignment - reinterpret_cast<uintptr_t>(bytes.data()) % alignment) % alignment;
+                ssize_t n;
+                do { n = pread(reader, ptr, length, offset - skip); } while (n < 0 && errno == EINTR);
+                if (n < 0 || static_cast<size_t>(n) < skip + p.expert_bytes) { failed[worker] = 1; return; }
+                std::memcpy(dst, ptr + skip, p.expert_bytes);
+#else
+                stream.seekg(offset);
+                if (!stream.read(reinterpret_cast<char *>(dst), p.expert_bytes)) { failed[worker] = 1; return; }
+#endif
+            }
+        };
+        if (workers == 1) read(0);
+        else if (workers > 1) {
+#if defined(_OPENMP)
+            const int count = static_cast<int>(read_threads);
+            #pragma omp parallel for num_threads(count) schedule(static)
+            for (int i = 0; i < static_cast<int>(workers); ++i) read(i);
+#elif defined(__APPLE__)
+            dispatch_apply_f(workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                &read, [](void * context, size_t worker) { (*static_cast<decltype(read) *>(context))(worker); });
+#endif
+        }
+        for (size_t i = 0; i < workers; ++i)
+            if (failed[i]) throw std::runtime_error("failed to read selected expert into MoE host cache");
+        for (const auto & load : cache.loads) {
+            cache.ids[load.slot] = load.id;
+            cache.slots[load.id] = static_cast<int32_t>(load.slot);
+        }
+        stats.host_misses += cache.loads.size();
+        for (const auto & p : group.projections) stats.bytes_read += cache.loads.size() * p.expert_bytes;
+        stats.read_ms += debug::elapsed_ms(started);
+        return cache.slots;
+    }
+
     const std::vector<int32_t> & stage(const std::vector<int32_t> & ids, size_t index) {
         const auto stage_started = std::chrono::steady_clock::now();
         auto & group = *groups.at(index);
@@ -128,8 +221,16 @@ public:
             group.last_used[slot] = clock;
         }
         std::sort(misses.begin(), misses.end(), [](const Miss & a, const Miss & b) { return a.slot < b.slot; });
-        auto * staging = pin_experts ? nullptr : host_staging.at(group.backend)->data();
-        if (!pin_experts && !misses.empty()) {
+        if (group.host && !misses.empty()) {
+            auto & requested_ids = group.host->requested;
+            requested_ids.clear();
+            for (const auto & miss : misses) requested_ids.push_back(miss.id);
+            const auto & slots = fill_host(group, requested_ids);
+            for (auto & miss : misses) miss.id = slots[miss.id];
+        }
+        const bool direct = pin_experts || group.host;
+        auto * staging = direct ? nullptr : host_staging.at(group.backend)->data();
+        if (!direct && !misses.empty()) {
             file.clear();
             file.seekg(0, std::ios::end);
             if (file.tellg() < static_cast<std::streamoff>(bank_index->blob().size()))
@@ -142,7 +243,7 @@ public:
             const auto & projection = group.projections[p];
             const auto bytes = projection.expert_bytes;
             auto started = std::chrono::steady_clock::now();
-            if (!pin_experts && !misses.empty()) {
+            if (!direct && !misses.empty()) {
                 if (read_threads == 1 || misses.size() == 1) {
                     for (size_t m = 0; m < misses.size(); ++m) {
                         std::memcpy(staging + offset + m * bytes,
@@ -184,8 +285,8 @@ public:
             for (size_t begin = 0; begin < misses.size();) {
                 size_t end = begin + 1;
                 while (end < misses.size() && misses[end].slot == misses[end - 1].slot + 1 &&
-                    (!pin_experts || misses[end].id == misses[end - 1].id + 1)) ++end;
-                const auto * data = pin_experts ? projection.host_data + static_cast<size_t>(misses[begin].id) * bytes
+                    (!direct || misses[end].id == misses[end - 1].id + 1)) ++end;
+                const auto * data = direct ? projection.host_data + static_cast<size_t>(misses[begin].id) * bytes
                                                : staging + offset + begin * bytes;
                 ggml_backend_tensor_set_async(group.backend, group.tensors[p], data,
                     misses[begin].slot * bytes, (end - begin) * bytes);
@@ -197,7 +298,7 @@ public:
         const auto started = std::chrono::steady_clock::now();
         if (!misses.empty()) ggml_backend_synchronize(group.backend);
         stats.upload_ms += debug::elapsed_ms(started);
-        for (const auto & miss : misses) group.expert_ids[miss.slot] = miss.id;
+        for (const auto & miss : misses) group.expert_ids[miss.slot] = planned_ids[miss.slot];
         stats.expert_loads += misses.size();
         auto & mapped = group.mapped_ids; mapped.clear();
         for (auto id : ids) {
@@ -211,6 +312,14 @@ public:
     std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction_factory;
     std::ifstream file;
     std::unique_ptr<GgufBankIndex> bank_index;  // the file mapped once; host banks and disk reads read from it
+    int64_t host_slots = 0;
+#if defined(__linux__)
+    int reader = -1;
+    ~Impl() { if (reader >= 0) close(reader); }
+    std::vector<std::vector<std::byte>> scratch;
+#else
+    std::vector<std::ifstream> readers;
+#endif
     bool pin_experts;
     size_t read_threads;
     ggml_backend_t host_buffer_backend;
@@ -295,10 +404,29 @@ size_t MappedBanks::viewed_bytes() const noexcept { return impl_->bytes; }
 
 ExpertStorage::ExpertStorage(const std::filesystem::path & path, bool pin_experts, size_t read_threads,
     ggml_backend_t host_buffer_backend,
-    std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction)
-    : impl_(std::make_unique<Impl>(path, pin_experts, read_threads, host_buffer_backend, std::move(eviction))) {}
+    std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction, int64_t host_slots)
+    : impl_(std::make_unique<Impl>(path, pin_experts, read_threads, host_buffer_backend, std::move(eviction))) {
+    impl_->host_slots = host_slots;
+    if (host_slots) {
+#if defined(__linux__)
+        impl_->reader = open(path.c_str(), O_RDONLY | O_DIRECT | O_CLOEXEC);
+        if (impl_->reader < 0) throw std::runtime_error("cannot open MoE host cache reader");
+        impl_->scratch.resize(read_threads);
+#else
+        for (size_t i = 0; i < read_threads; ++i) {
+            impl_->readers.emplace_back(path, std::ios::binary);
+            if (!impl_->readers.back()) throw std::runtime_error("cannot open MoE host cache reader");
+        }
+#endif
+    }
+}
 
 ExpertStorage::~ExpertStorage() {
+    if (impl_->host_slots) {
+        debug::timing_log_scalar("disk_experts.host_hits", impl_->stats.host_hits);
+        debug::timing_log_scalar("disk_experts.host_misses", impl_->stats.host_misses);
+        debug::timing_log_scalar("disk_experts.host_evictions", impl_->stats.host_evictions);
+    }
     debug::timing_log_scalar("disk_experts.bytes_read", impl_->stats.bytes_read);
     debug::timing_log_scalar("disk_experts.expert_loads", impl_->stats.expert_loads);
     debug::timing_log_scalar("disk_experts.cache_hits", impl_->stats.cache_hits);
@@ -343,12 +471,24 @@ size_t ExpertStorage::add_group(const std::vector<std::string> & names, ggml_bac
     auto stats = impl_->stats;
     std::unique_ptr<Impl::Staging> replacement_staging;
     const auto staging = impl_->host_staging.find(backend);
-    if (impl_->pin_experts) {
+    if (impl_->host_slots) {
+        const auto count = impl_->host_slots;
+        if (count < slots || count > group->projections.front().experts)
+            throw std::invalid_argument("moe_host_expert_cache_size must be between the backend slot count and expert count");
+        group->host = std::make_unique<Impl::HostCache>();
+        group->host->ids.assign(count, -1);
+        group->host->slots.assign(group->required.size(), -1);
+        group->host->used.resize(count);
+        group->host->requested.reserve(slots);
+        group->host->loads.reserve(count);
+    }
+    if (impl_->pin_experts || group->host) {
         const auto provider = impl_->host_buffer_backend ? impl_->host_buffer_backend : backend;
-        const auto host_type = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(provider));
+        auto host_type = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(provider));
+        if (group->host && !host_type) host_type = ggml_backend_cpu_buffer_type();
         if (!host_type) throw std::runtime_error("pinned experts require a backend with pinned host buffers");
         size_t host_bytes = 0;
-        for (const auto & projection : group->projections) host_bytes += projection.expert_bytes * projection.experts;
+        for (const auto & projection : group->projections) host_bytes += projection.expert_bytes * (group->host ? impl_->host_slots : projection.experts);
         group->host_buffer = ggml_backend_buft_alloc_buffer(host_type, host_bytes);
         if (!group->host_buffer || ggml_backend_buffer_get_type(group->host_buffer) != host_type)
             throw std::runtime_error("cannot allocate pinned host expert banks");
@@ -357,6 +497,11 @@ size_t ExpertStorage::add_group(const std::vector<std::string> & names, ggml_bac
         auto * data = static_cast<std::byte *>(ggml_backend_buffer_get_base(group->host_buffer));
         const auto started = std::chrono::steady_clock::now();
         for (auto & projection : group->projections) {
+            if (group->host) {
+                projection.host_data = data;
+                data += projection.expert_bytes * impl_->host_slots;
+                continue;
+            }
             const auto bytes = projection.expert_bytes * projection.experts;
             std::memcpy(data, impl_->bank_index->blob().data() + projection.offset, bytes);
             projection.host_data = data;
@@ -430,7 +575,7 @@ TensorValue ExpertStorage::host_tensor(size_t index, const ggml_tensor * device_
         for (const auto & projection : group.projections) {
             const auto * data = projection.host_data ? projection.host_data : impl_->bank_index->blob().data() + projection.offset;
             tensors.push_back(wrap_host_bank(context.get(), projection.type, projection.input, projection.output,
-                projection.experts, data, views));
+                group.host ? impl_->host_slots : projection.experts, data, views));
         }
         group.host_tensors = std::move(tensors);
         group.host_views = std::move(views);
@@ -452,10 +597,22 @@ const std::vector<int32_t> & ExpertStorage::stage(size_t group, const std::vecto
     return impl_->stage(expert_ids, group);
 }
 
+size_t ExpertStorage::host_capacity() const noexcept { return impl_->host_slots; }
+
+const std::vector<int32_t> & ExpertStorage::stage_host(size_t index, const std::vector<int32_t> & ids) {
+    return impl_->fill_host(*impl_->groups.at(index), ids);
+}
+
 void ExpertStorage::invalidate_cache() {
     ++impl_->cache_epoch;
     for (auto & group : impl_->groups) {
         std::fill(group->expert_ids.begin(), group->expert_ids.end(), -1);
+        if (group->host) {
+            auto & host = *group->host;
+            std::fill(host.ids.begin(), host.ids.end(), -1);
+            std::fill(host.slots.begin(), host.slots.end(), -1);
+            std::fill(host.used.begin(), host.used.end(), 0);
+        }
         std::fill(group->last_used.begin(), group->last_used.end(), 0);
     }
     impl_->clock = 0;

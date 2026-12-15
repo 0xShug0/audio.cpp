@@ -55,6 +55,7 @@ public:
         std::vector<ggml_cgraph *> scatter;
         std::vector<std::unique_ptr<core::HostGraphPlan>> scatter_plans;
         std::vector<int32_t> source_rows, expert_ids;
+        PlacementDecision batch;
         std::variant<std::vector<int32_t>, std::vector<int64_t>> target_rows;
         std::mutex mutex;
         std::condition_variable ready, finished;
@@ -177,7 +178,9 @@ public:
     uint64_t run_cpu_staged(Layer & binding, const std::vector<int32_t> & experts);
     uint64_t run_gpu(Layer & binding, const std::vector<int32_t> & experts);
     uint64_t run(Layer & binding);
-    uint64_t run_hybrid(Layer & binding, const PlacementDecision & placement);
+    uint64_t run_cached_hybrid(Layer & binding, const PlacementDecision & placement);
+    uint64_t run_hybrid(Layer & binding, const PlacementDecision & placement,
+                        const std::vector<int32_t> * host_slots = nullptr);
 
     Impl(const core::ExecutionContext & e, ProgramShape c, std::shared_ptr<core::GraphWorkspace> shared_workspace,
         core::ExecutionContext * cpu_execution, const PreparedPolicy & policy)
@@ -339,6 +342,7 @@ size_t ExpertProgram::add_layer(const ExpertMath & math, const ExpertWeights & w
         throw std::invalid_argument("staged MoE cache backend does not match execution");
     if (s.hybrid_enabled && !s.hybrid) {
         s.hybrid = std::make_unique<Impl::Hybrid>(*s.cpu_execution, s.config, s.requirements.phase_times);
+        if (store->host_capacity()) s.hybrid->batch.cpu.reserve(store->host_capacity());
         for (auto count : s.hybrid->buckets) {
             auto * graph = ggml_new_graph_custom(s.context.get(), 128, false);
             auto * values = ggml_view_2d(s.context.get(), s.cpu_output, s.config.hidden_size, count, s.cpu_output->nb[1], 0);
@@ -520,7 +524,9 @@ uint64_t ExpertProgram::Impl::run(Layer & binding) {
                     }
                 }
                 if (decisions != s.policy_experts.size()) throw std::logic_error("MoE placement omitted routed experts");
-                rows = s.hybrid ? s.run_hybrid(binding, binding.decision) : s.run_gpu(binding, binding.decision.gpu);
+                if (s.hybrid && binding.store->host_capacity() && !binding.decision.cpu.empty())
+                    rows = s.run_cached_hybrid(binding, binding.decision);
+                else rows = s.hybrid ? s.run_hybrid(binding, binding.decision) : s.run_gpu(binding, binding.decision.gpu);
             } else rows = s.run_gpu(binding, experts);
         }
     } catch (...) {
@@ -691,7 +697,29 @@ uint64_t ExpertProgram::Impl::run_gpu(Layer & binding, const std::vector<int32_t
     return work_rows;
 }
 
-uint64_t ExpertProgram::Impl::run_hybrid(Layer & binding, const PlacementDecision & placement) {
+uint64_t ExpertProgram::Impl::run_cached_hybrid(Layer & binding, const PlacementDecision & placement) {
+    const auto capacity = binding.store->host_capacity();
+    const auto & resident = binding.store->cached_experts(binding.group);
+    // GPU hits cannot evict CPU slots, so the common decode case can overlap.
+    if (placement.cpu.size() <= capacity && std::all_of(placement.gpu.begin(), placement.gpu.end(),
+            [&](int32_t id) { return std::find(resident.begin(), resident.end(), id) != resident.end(); })) {
+        const auto & slots = binding.store->stage_host(binding.group, placement.cpu);
+        return run_hybrid(binding, placement, &slots);
+    }
+    // Complete uploads before reusing host slots for CPU batches.
+    auto work = run_gpu(binding, placement.gpu);
+    auto & batch = hybrid->batch;
+    for (size_t first = 0; first < placement.cpu.size(); first += capacity) {
+        const auto end = std::min(first + capacity, placement.cpu.size());
+        batch.cpu.assign(placement.cpu.begin() + first, placement.cpu.begin() + end);
+        const auto & slots = binding.store->stage_host(binding.group, batch.cpu);
+        work += run_hybrid(binding, batch, &slots);
+    }
+    return work;
+}
+
+uint64_t ExpertProgram::Impl::run_hybrid(Layer & binding, const PlacementDecision & placement,
+                                          const std::vector<int32_t> * host_slots) {
     auto & host = *hybrid;
     size_t cpu_rows = 0;
     for (auto expert : placement.cpu) cpu_rows += assignment_counts[static_cast<size_t>(expert)];
@@ -714,6 +742,10 @@ uint64_t ExpertProgram::Impl::run_hybrid(Layer & binding, const PlacementDecisio
         }
         ggml_backend_tensor_set(cpu_target, targets.data(), 0, rows * sizeof(Index));
     }, host.target_rows);
+    if (host_slots) {
+        for (size_t i = 0; i < cpu_rows; ++i) host.expert_ids[i] = (*host_slots)[host.expert_ids[i]];
+        std::fill(host.expert_ids.begin() + cpu_rows, host.expert_ids.begin() + rows, host.expert_ids.front());
+    }
     // Only activations cross the device boundary; expert payloads stay native
     // in the mapped/pinned host bank. CPU work overlaps uploads/GPU execution.
     ggml_backend_tensor_get(hidden, host.hidden->data, 0, ggml_nbytes(hidden));
