@@ -10,6 +10,23 @@
 
 namespace engine::text {
 
+bool is_unicode_letter(uint32_t cp) noexcept {
+    if (cp < 128) return is_ascii_alpha(cp);
+    const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(cp));
+    return category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO;
+}
+
+bool is_unicode_number(uint32_t cp) noexcept {
+    if (cp < 128) return is_ascii_digit(cp);
+    const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(cp));
+    return category >= UTF8PROC_CATEGORY_ND && category <= UTF8PROC_CATEGORY_NO;
+}
+
+bool is_unicode_mark(uint32_t cp) noexcept {
+    const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(cp));
+    return category >= UTF8PROC_CATEGORY_MN && category <= UTF8PROC_CATEGORY_ME;
+}
+
 bool is_unicode_other(uint32_t cp) noexcept {
     if (cp < 0x80) return cp < 0x20 || cp == 0x7F;
     const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(cp));

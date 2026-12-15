@@ -3,6 +3,7 @@
 
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/text/text_normalization.h"
 #include <algorithm>
 #include <cctype>
@@ -76,216 +77,7 @@ std::string resolve_language_code(const runtime::Transcript &text, const std::op
     return language_code;
 }
 
-std::string ensure_kitten_punctuation(std::string text) {
-    text = engine::io::trim_ascii_whitespace(std::move(text));
-    if (text.empty()) {
-        return text;
-    }
-    const char last = text.back();
-    if (std::string(".!?,;:").find(last) == std::string::npos) {
-        text.push_back(',');
-    }
-    return text;
-}
-
-std::string collapse_espeak_separators(std::string line) {
-    line = engine::io::trim_ascii_whitespace(std::move(line));
-    std::replace(line.begin(), line.end(), '\n', ' ');
-    std::string out;
-    out.reserve(line.size());
-    bool previous_space = false;
-    bool previous_underscore = false;
-    for (const char ch : line) {
-        if (ch == ' ') {
-            if (!previous_space) {
-                out.push_back(ch);
-            }
-            previous_space = true;
-            previous_underscore = false;
-            continue;
-        }
-        previous_space = false;
-        if (ch == '_') {
-            if (!previous_underscore) {
-                out.push_back(ch);
-            }
-            previous_underscore = true;
-            continue;
-        }
-        previous_underscore = false;
-        out.push_back(ch);
-    }
-    line.clear();
-    line.reserve(out.size());
-    for (size_t index = 0; index < out.size(); ++index) {
-        if (out[index] == '_' && index + 1 < out.size() && out[index + 1] == ' ') {
-            continue;
-        }
-        line.push_back(out[index]);
-    }
-    return line;
-}
-
-std::string postprocess_espeak_line(const std::string &raw) {
-    const std::string line = collapse_espeak_separators(raw);
-    if (line.empty()) {
-        return {};
-    }
-    std::string out;
-    size_t start = 0;
-    while (start <= line.size()) {
-        const size_t end = line.find(' ', start);
-        std::string word = line.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        word = engine::io::trim_ascii_whitespace(std::move(word));
-        if (!word.empty()) {
-            word.push_back('_');
-            word.erase(std::remove(word.begin(), word.end(), '_'), word.end());
-            out += word;
-            out.push_back(' ');
-        }
-        if (end == std::string::npos) {
-            break;
-        }
-        start = end + 1;
-    }
-    return out;
-}
-
-bool is_ascii_mark(unsigned char ch) {
-    switch (ch) {
-    case ';':
-    case ':':
-    case ',':
-    case '.':
-    case '!':
-    case '?':
-    case '(':
-    case ')':
-    case '{':
-    case '}':
-    case '[':
-    case ']':
-        return true;
-    default:
-        return false;
-    }
-}
-
-std::string phonemize_preserve_punctuation(const std::string &text, const engine::audio::EspeakPhonemizer &phonemizer) {
-    struct Mark {
-        size_t index = 0;
-        std::string mark;
-        char position = 'I';
-    };
-    std::vector<std::string> chunks;
-    std::vector<Mark> marks;
-    std::string line = text;
-    constexpr int kIpaWithUnderscoreSeparator = ('_' << 8) | 0x02;
-    size_t pos = 0;
-    while (pos < line.size()) {
-        size_t match_begin = pos;
-        while (match_begin < line.size() && std::isspace(static_cast<unsigned char>(line[match_begin])) != 0) {
-            ++match_begin;
-        }
-        if (match_begin >= line.size() || !is_ascii_mark(static_cast<unsigned char>(line[match_begin]))) {
-            ++pos;
-            continue;
-        }
-        size_t match_end = match_begin;
-        while (match_end < line.size() && (std::isspace(static_cast<unsigned char>(line[match_end])) != 0 ||
-                                           is_ascii_mark(static_cast<unsigned char>(line[match_end])))) {
-            ++match_end;
-        }
-        const size_t begin = pos < match_begin ? pos : match_begin;
-        marks.push_back(Mark{0, line.substr(begin, match_end - begin), 'I'});
-        pos = match_end;
-    }
-    if (marks.empty()) {
-        return postprocess_espeak_line(phonemizer.phonemize(line, kIpaWithUnderscoreSeparator));
-    }
-    if (marks.size() == 1 && marks.front().mark == line) {
-        return marks.front().mark + " ";
-    }
-    if (!marks.empty() && line.rfind(marks.front().mark, 0) == 0) {
-        marks.front().position = 'B';
-    }
-    if (!marks.empty() && line.size() >= marks.back().mark.size() &&
-        line.compare(line.size() - marks.back().mark.size(), marks.back().mark.size(), marks.back().mark) == 0) {
-        marks.back().position = 'E';
-    }
-    std::string rest = line;
-    for (const auto &mark : marks) {
-        const size_t found = rest.find(mark.mark);
-        if (found == std::string::npos) {
-            throw std::runtime_error("Kitten punctuation restoration failed");
-        }
-        chunks.push_back(rest.substr(0, found));
-        rest = rest.substr(found + mark.mark.size());
-    }
-    chunks.push_back(rest);
-    std::vector<std::string> phonemized;
-    for (const auto &chunk : chunks) {
-        if (!chunk.empty()) {
-            phonemized.push_back(postprocess_espeak_line(phonemizer.phonemize(chunk, kIpaWithUnderscoreSeparator)));
-        }
-    }
-    std::vector<std::string> punctuated;
-    size_t text_pos = 0;
-    size_t mark_pos = 0;
-    size_t logical_pos = 0;
-    while (text_pos < phonemized.size() || mark_pos < marks.size()) {
-        if (mark_pos >= marks.size()) {
-            for (; text_pos < phonemized.size(); ++text_pos) {
-                if (!phonemized[text_pos].empty() && phonemized[text_pos].back() != ' ') {
-                    phonemized[text_pos].push_back(' ');
-                }
-                punctuated.push_back(phonemized[text_pos]);
-            }
-            break;
-        }
-        if (text_pos >= phonemized.size()) {
-            punctuated.push_back(marks[mark_pos].mark + " ");
-            ++mark_pos;
-            break;
-        }
-        const auto &mark = marks[mark_pos];
-        if (mark.index == logical_pos) {
-            std::string mark_text = mark.mark;
-            std::replace(mark_text.begin(), mark_text.end(), ' ', ' ');
-            if (!phonemized[text_pos].empty() && phonemized[text_pos].back() == ' ') {
-                phonemized[text_pos].pop_back();
-            }
-            if (mark.position == 'B') {
-                phonemized[text_pos] = mark_text + phonemized[text_pos];
-            } else if (mark.position == 'E') {
-                punctuated.push_back(phonemized[text_pos] + mark_text + (mark_text.back() == ' ' ? "" : " "));
-                ++text_pos;
-                ++logical_pos;
-            } else if (mark.position == 'A') {
-                punctuated.push_back(mark_text + (mark_text.back() == ' ' ? "" : " "));
-                ++logical_pos;
-            } else {
-                if (text_pos + 1 >= phonemized.size()) {
-                    phonemized[text_pos] += mark_text;
-                } else {
-                    const std::string first = phonemized[text_pos];
-                    ++text_pos;
-                    phonemized[text_pos] = first + mark_text + phonemized[text_pos];
-                }
-            }
-            ++mark_pos;
-        } else {
-            punctuated.push_back(phonemized[text_pos]);
-            ++text_pos;
-            ++logical_pos;
-        }
-    }
-    std::string out;
-    for (const auto &item : punctuated) {
-        out += item;
-    }
-    return out;
-}
+constexpr audio::EspeakOptions kEspeakOptions{";:,.!?(){}[]", audio::EspeakIpa::Plain, false};
 
 std::string basic_english_tokenize_join(const std::string &text) {
     std::string out;
@@ -320,7 +112,7 @@ PreparedFrontendText prepare_frontend_text(const runtime::Transcript &text, cons
             throw std::runtime_error("Kitten Japanese text requires the upstream G2P; supply phonemes explicitly");
         }
         auto normalized = language_code == "en" ? engine::text::normalize_english_text(text.text) : text.text;
-        auto ps = engine::io::trim_ascii_whitespace(phonemize_preserve_punctuation(normalized, phonemizer));
+        auto ps = engine::io::trim_ascii_whitespace(phonemizer.phonemize(normalized, kEspeakOptions));
         // Upstream phonemizer v2 folds, plus the English eSpeak-to-model
         // alphabet. English uses the portable eSpeak path, not Misaki's lexicon.
         for (const auto & [from, to] : std::vector<std::pair<std::string, std::string>>{
@@ -343,11 +135,14 @@ PreparedFrontendText prepare_frontend_text(const runtime::Transcript &text, cons
     if (language_code != "en-us") {
         throw std::runtime_error("unsupported Kitten language code: " + language_code + " (English only: en-us)");
     }
-    (void)assets;
-    const std::string normalized = ensure_kitten_punctuation(text.text);
+    namespace prep = engine::text::normalization;
+    static const prep::PreparationOptions options{
+        prep::UnicodeForm::Preserve, prep::Whitespace::Trim, prep::LetterCase::Preserve, prep::Quotes::Preserve,
+        prep::TerminalPunctuation{",", {".", "!", "?", ";", ":"}}};
+    const auto normalized = prep::prepare_text(text.text, options);
     return PreparedFrontendText{
         normalized,
-        basic_english_tokenize_join(phonemize_preserve_punctuation(normalized, phonemizer)),
+        basic_english_tokenize_join(phonemizer.phonemize(normalized, kEspeakOptions)),
     };
 }
 
@@ -469,10 +264,12 @@ KittenSynthesisInput build_kitten_synthesis_input(const runtime::Transcript &tex
     input.voice_id = state.voice_id;
     input.language_code = state.language_code;
     input.phonemes = prepared.phonemes;
-    input.normalized_text_length = prepared.normalized.size();
+    const bool mini2 = assets.route->variant == KittenVariant::Mini2;
+    // Mini 0.8 selects its style with Python len(text) on the prepared chunk.
+    input.normalized_text_length = mini2 ? prepared.normalized.size() : text::count_codepoints(prepared.normalized);
     input.input_ids = encoded.ids;
     input.style = style_for_phoneme_count(*state.voice_pack,
-        assets.route->variant == KittenVariant::Mini2 ? encoded.ids.size() - 1 : prepared.normalized.size());
+        mini2 ? encoded.ids.size() - 1 : input.normalized_text_length);
     input.speaking_rate = state.speaking_rate;
     if (static_cast<int64_t>(input.input_ids.size()) > assets.context_length) {
         throw std::runtime_error("Kitten tokenized input exceeds model context length");
