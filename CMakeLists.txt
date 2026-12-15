@@ -621,6 +621,7 @@ add_library(engine_core OBJECT
     src/framework/text/transliteration/mandarin_pinyin.cpp
     src/framework/text/chunking.cpp
     src/framework/text/codepoints.cpp
+    src/framework/text/language.cpp
     src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
     src/framework/text/text_normalization.cpp

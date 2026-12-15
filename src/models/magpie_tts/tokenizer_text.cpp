@@ -1,4 +1,6 @@
 #include "engine/models/magpie_tts/tokenizer_text.h"
+#include "engine/framework/io/text.h"
+#include "engine/framework/text/language.h"
 #include "engine/framework/text/text_normalization.h"
 
 #include "engine/framework/text/chunking.h"
@@ -1013,26 +1015,12 @@ std::string MagpieTextTokenizer::normalize_language(std::string language) {
         return "en";
     }
     std::replace(language.begin(), language.end(), '_', '-');
-    std::transform(language.begin(), language.end(), language.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    if (language == "pt" || language == "pt-br" || language == "pt-brasil" || language == "portuguese") {
-        return "pt-BR";
-    }
-    if (language == "ar" || language == "ar-msa" || language == "arabic") {
-        return "ar-MSA";
-    }
-    if (language == "ar-ae") {
-        return "ar-AE";
-    }
-    if (language == "ar-sa") {
-        return "ar-SA";
-    }
-    const auto dash = language.find('-');
-    if (dash != std::string::npos) {
-        language.resize(dash);
-    }
-    return language;
+    language = engine::io::lowercase_ascii(language);
+    static const auto locales = text::LanguageMap::exact({
+        {"pt-br", "pt-BR", {"pt", "pt-brasil", "portuguese"}},
+        {"ar-msa", "ar-MSA", {"ar", "arabic"}},
+        {"ar-ae", "ar-AE"}, {"ar-sa", "ar-SA"}});
+    return std::string(locales.find(language).value_or(text::base_language(language)));
 }
 
 std::vector<std::string> MagpieTextTokenizer::supported_native_languages() {

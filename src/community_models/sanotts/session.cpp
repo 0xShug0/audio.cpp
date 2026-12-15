@@ -1,4 +1,5 @@
 #include "engine/community_models/sanotts/session.h"
+#include "engine/community_models/piper_tts/language.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/options.h"
@@ -246,11 +247,7 @@ runtime::TaskResult SanoTtsSession::run(const runtime::TaskRequest & request) {
     }
     const std::string voice_language =
         assets_->graph == SanoTtsGraph::Nano ? "en" : assets_->piper.language;
-    if (!request.text_input->language.empty() &&
-        request.text_input->language != voice_language &&
-        !(voice_language == "en" &&
-          (request.text_input->language == "en-us" ||
-           request.text_input->language == "English"))) {
+    if (!piper_tts::accepts_language(voice_language, request.text_input->language)) {
         throw std::runtime_error(
             "this sanoTTS voice supports language '" + voice_language + "' only");
     }

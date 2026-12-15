@@ -1,12 +1,11 @@
 #include "engine/models/ming3_audio/talker_frontend.h"
+#include "engine/models/ming3_tts/language.h"
 
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <array>
-#include <cctype>
-#include <map>
 
 namespace engine::models::ming3_audio {
 
@@ -17,15 +16,7 @@ TalkerFrontend::TalkerFrontend(const MingAudioAssets & assets)
 TalkerPrompt TalkerFrontend::build(const std::string & text, const std::string & voice, const std::string & language,
                                    bool reference, const std::string & reference_text, int64_t reference_patches) const {
     std::string user_prompt = "Please generate speech based on the following description.\n";
-    std::string key = io::trim_ascii_whitespace(language);
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
-    if (!key.empty() && key != "en" && key != "english" && key != "en-us" && key != "en-gb" &&
-        key != "zh" && key != "zh-cn" && key != "chinese") {
-        static const std::map<std::string, std::string> languages{
-            {"ja", "Japanese"}, {"ko", "Korean"}, {"de", "German"}, {"fr", "French"}, {"es", "Spanish"}};
-        const auto found = languages.find(key);
-        user_prompt += "Target language: " + (found == languages.end() ? language : found->second) + ".\n";
-    }
+    user_prompt += ming3_tts::language_instruction(language, ming3_tts::LanguagePrompt::Audio);
     std::vector<std::string> pieces{"<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n",
         "<|im_start|>user\n", user_prompt};
     if (reference) {

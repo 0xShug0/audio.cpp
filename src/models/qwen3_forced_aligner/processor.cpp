@@ -1,4 +1,5 @@
 #include "engine/models/qwen3_forced_aligner/processor.h"
+#include "engine/framework/text/language.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/models/qwen3_forced_aligner/nagisa_segmenter.h"
 #include "engine/framework/debug/trace.h"
@@ -296,10 +297,12 @@ std::vector<std::string> Qwen3ForcedAlignProcessor::tokenize_words(
         }
         if (!cleaned.empty()) words.push_back(std::move(cleaned));
     };
-    const auto normalized_language = engine::io::lowercase_ascii(language);
-    if (((normalized_language == "ja" || normalized_language == "japanese") &&
+    static const auto segmenters = text::LanguageMap::exact({
+        {"ja", "ja", {"japanese"}}, {"ko", "ko", {"korean"}}});
+    const auto normalized_language = segmenters.find(engine::io::lowercase_ascii(language));
+    if ((normalized_language == "ja" &&
          (!assets_.resources.has_file("nagisa_config") || !assets_.resources.has_tensor_source("nagisa_weights"))) ||
-        ((normalized_language == "ko" || normalized_language == "korean") &&
+        (normalized_language == "ko" &&
          !assets_.resources.has_file("korean_dictionary"))) {
         debug::log_message(debug::LogLevel::Warning, "qwen3_forced_aligner",
             "Tokenizer assets for " + language + " are missing; using legacy word segmentation with reduced timestamp accuracy. "
@@ -307,14 +310,14 @@ std::vector<std::string> Qwen3ForcedAlignProcessor::tokenize_words(
             "or repack your GGUF with the tokenizer assets as described in docs/models/qwen3_forced_aligner.md");
         return tokenize_alignable_words(text, language);
     }
-    if (normalized_language == "ja" || normalized_language == "japanese") {
+    if (normalized_language == "ja") {
         if (!japanese_segmenter_) {
             japanese_segmenter_ = std::make_unique<NagisaSegmenter>(assets_.resources);
         }
         for (const auto & word : japanese_segmenter_->segment(text)) {
             append_word(word);
         }
-    } else if (normalized_language == "ko" || normalized_language == "korean") {
+    } else if (normalized_language == "ko") {
         if (!korean_dictionary_) {
             std::ifstream file(assets_.resources.require_file("korean_dictionary"));
             if (!file) throw std::runtime_error("Cannot open Korean alignment dictionary");

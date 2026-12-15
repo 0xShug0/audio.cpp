@@ -712,14 +712,14 @@ std::shared_ptr<const KokoroWeights> load_kokoro_weights(
 
 namespace engine::models::kokoro_tts {
 
-namespace {
-
 std::string language_code_from_voice_id(const std::string & voice_id) {
     if (voice_id.size() < 2 || (voice_id[1] != 'f' && voice_id[1] != 'm')) {
         throw std::runtime_error("invalid Kokoro voice id: " + voice_id);
     }
     return std::string(1, voice_id[0]);
 }
+
+namespace {
 
 std::vector<float> read_f32_file_exact(const std::filesystem::path & path, size_t expected_values) {
     const auto blob = engine::io::read_binary_blob(path);

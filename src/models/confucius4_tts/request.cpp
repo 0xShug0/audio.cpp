@@ -1,4 +1,5 @@
 #include "engine/models/confucius4_tts/request.h"
+#include "engine/framework/runtime/language.h"
 
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
@@ -11,28 +12,6 @@ namespace engine::models::confucius4_tts {
 namespace {
 
 constexpr const char * kDefaultLanguage = "zh";
-
-std::string request_language(
-    const std::optional<runtime::Transcript> & text,
-    const std::optional<runtime::VoiceCondition> & voice,
-    const std::unordered_map<std::string, std::string> & options,
-    const std::string & fallback) {
-    if (text.has_value() && !text->language.empty()) {
-        return text->language;
-    }
-    if (voice.has_value() &&
-        voice->style.has_value() &&
-        voice->style->language.has_value() &&
-        !voice->style->language->empty()) {
-        return *voice->style->language;
-    }
-    if (const auto value = runtime::find_option(options, {"language"})) {
-        if (!value->empty()) {
-            return *value;
-        }
-    }
-    return fallback.empty() ? kDefaultLanguage : fallback;
-}
 
 ConfuciusGenerationOptions generation_options(
     const std::unordered_map<std::string, std::string> & options,
@@ -104,15 +83,10 @@ std::optional<ConfuciusRequest> make_confucius_prepare_defaults(
     const ConfuciusAssets &,
     const runtime::SessionPreparationRequest & request) {
     ConfuciusRequest defaults;
-    bool has_defaults = false;
-    if (request.text.has_value()) {
-        defaults.text = request.text->text;
-        defaults.language = request_language(request.text, request.voice, request.options, defaults.language);
-        has_defaults = true;
-    } else {
-        defaults.language = request_language(std::nullopt, request.voice, request.options, defaults.language);
-        has_defaults = defaults.language != kDefaultLanguage;
-    }
+    if (request.text) defaults.text = request.text->text;
+    defaults.language = runtime::request_language(request.text, request.voice, request.options)
+        .value_or(kDefaultLanguage);
+    bool has_defaults = request.text.has_value() || defaults.language != kDefaultLanguage;
     defaults.generation = generation_options(request.options, defaults.generation);
     if (auto reference = voice_reference(request.voice)) {
         defaults.reference = std::move(*reference);
@@ -130,7 +104,8 @@ ConfuciusRequest make_confucius_request(
     if (request.text_input.has_value()) {
         out.text = request.text_input->text;
     }
-    out.language = request_language(request.text_input, request.voice, request.options, out.language);
+    out.language = runtime::request_language(request.text_input, request.voice, request.options)
+        .value_or(out.language.empty() ? kDefaultLanguage : out.language);
     out.generation = generation_options(request.options, out.generation);
     if (auto reference = voice_reference(request.voice)) {
         out.reference = std::move(*reference);

@@ -1,4 +1,5 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
+#include "engine/framework/text/language.h"
 #include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/text/transliteration/japanese_kanji.h"
@@ -237,12 +238,6 @@ bool has_kanji(const std::string & text) {
     return false;
 }
 
-const std::unordered_set<std::string> & supported_chatterbox_languages() {
-    static const std::vector<std::string> codes = supported_chatterbox_language_codes();
-    static const std::unordered_set<std::string> languages(codes.begin(), codes.end());
-    return languages;
-}
-
 std::vector<int32_t> encode_marked_text(
     const ChatterboxEnglishTokenizerModel & tokenizer,
     const std::string & marked) {
@@ -426,12 +421,10 @@ std::vector<std::string> supported_chatterbox_language_codes() {
 }
 
 std::string normalize_chatterbox_language_code(const std::string & language) {
-    std::string normalized = engine::io::lowercase_ascii(io::trim_ascii_whitespace(language.empty() ? "en" : language));
-    const auto dash = normalized.find('-');
-    if (dash != std::string::npos) {
-        normalized = normalized.substr(0, dash);
-    }
-    if (supported_chatterbox_languages().count(normalized) == 0) {
+    static const auto supported = supported_chatterbox_language_codes();
+    const auto key = text::language_key(language.empty() ? "en" : language);
+    const std::string normalized(text::base_language(key, "-"));
+    if (text::language_index(supported, normalized) < 0) {
         throw std::runtime_error("unsupported Chatterbox language: " + language);
     }
     return normalized;

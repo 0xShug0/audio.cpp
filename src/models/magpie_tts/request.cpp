@@ -1,4 +1,5 @@
 #include "engine/models/magpie_tts/request.h"
+#include "engine/framework/runtime/language.h"
 
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
@@ -11,21 +12,6 @@
 
 namespace engine::models::magpie_tts {
 namespace {
-
-std::string request_language(
-    const std::optional<runtime::Transcript> & text,
-    const std::unordered_map<std::string, std::string> & options,
-    const std::string & fallback) {
-    if (text.has_value() && !text->language.empty()) {
-        return text->language;
-    }
-    if (const auto value = runtime::find_option(options, {"language"})) {
-        if (!value->empty()) {
-            return *value;
-        }
-    }
-    return fallback.empty() ? "en" : fallback;
-}
 
 int32_t parse_voice_id(
     const MagpieTTSAssets & assets,
@@ -60,8 +46,7 @@ MagpieTTSGenerationOptions generation_options(
     const std::optional<runtime::VoiceCondition> & voice,
     const std::unordered_map<std::string, std::string> & options,
     MagpieTTSGenerationOptions defaults) {
-    defaults.language = MagpieTextTokenizer::normalize_language(
-        runtime::find_option(options, {"language"}).value_or(defaults.language));
+    defaults.language = MagpieTextTokenizer::normalize_language(defaults.language);
     defaults.speaker = parse_voice_id(assets, voice, options, defaults.speaker);
     defaults.temperature = runtime::parse_float_option(options, {"temperature"}).value_or(defaults.temperature);
     defaults.top_k = runtime::parse_int_option(options, {"top_k"}).value_or(defaults.top_k);
@@ -95,17 +80,10 @@ std::optional<MagpieTTSRequest> make_magpie_tts_prepare_defaults(
     const MagpieTTSAssets & assets,
     const runtime::SessionPreparationRequest & request) {
     MagpieTTSRequest defaults;
-    bool has_defaults = false;
-    if (request.text.has_value()) {
-        defaults.text = request.text->text;
-        defaults.generation.language =
-            request_language(request.text, request.options, defaults.generation.language);
-        has_defaults = true;
-    } else {
-        defaults.generation.language =
-            request_language(std::nullopt, request.options, defaults.generation.language);
-        has_defaults = defaults.generation.language != "en";
-    }
+    if (request.text) defaults.text = request.text->text;
+    defaults.generation.language = runtime::option_or_text_language(request.options, request.text)
+        .value_or("en");
+    bool has_defaults = request.text.has_value() || defaults.generation.language != "en";
     defaults.generation = generation_options(assets, request.voice, request.options, defaults.generation);
     return has_defaults ? std::optional<MagpieTTSRequest>(std::move(defaults)) : std::nullopt;
 }
@@ -118,7 +96,8 @@ MagpieTTSRequest make_magpie_tts_request(
     if (request.text_input.has_value()) {
         out.text = request.text_input->text;
     }
-    out.generation.language = request_language(request.text_input, request.options, out.generation.language);
+    out.generation.language = runtime::option_or_text_language(request.options, request.text_input)
+        .value_or(out.generation.language.empty() ? "en" : out.generation.language);
     out.generation = generation_options(assets, request.voice, request.options, out.generation);
     if (out.text.empty()) {
         throw std::runtime_error("MagpieTTS request text must not be empty");

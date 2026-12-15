@@ -586,7 +586,7 @@ std::unique_ptr<GraniteSpeech5LoadedModel> load_granite_speech5_model(
     capabilities.supported_tasks = {
         {runtime::VoiceTaskKind::Asr, {runtime::RunMode::Offline}},
     };
-    capabilities.languages = {"en", "fr", "de", "es", "pt", "ja"};
+    capabilities.languages = source_languages.tags();
     capabilities.supports_timestamps = false;
 
     return std::make_unique<GraniteSpeech5LoadedModel>(
@@ -606,7 +606,7 @@ public:
         out.supported_tasks = {
             {runtime::VoiceTaskKind::Asr, {runtime::RunMode::Offline}},
         };
-        out.languages = {"en", "fr", "de", "es", "pt", "ja"};
+        out.languages = source_languages.tags();
         out.supports_timestamps = false;
         return out;
     }
