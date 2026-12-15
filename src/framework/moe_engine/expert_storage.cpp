@@ -309,6 +309,47 @@ public:
         return mapped;
     }
 
+    void stage_range(const std::vector<int32_t> & ids, size_t index, size_t base, ggml_backend_t copy) {
+        const auto stage_started = std::chrono::steady_clock::now();
+        auto & group = *groups.at(index);
+        if (!pin_experts) throw std::logic_error("overlapped MoE staging requires pinned experts");
+        if (base + ids.size() > group.expert_ids.size()) throw std::logic_error("overlapped MoE staging exceeds the cache");
+        ++clock;
+        auto & misses = group.misses; misses.clear();
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const auto id = ids[i];
+            const auto slot = base + i;
+            if (id < 0 || static_cast<size_t>(id) >= group.required.size()) throw std::runtime_error("MoE expert routing ID out of range");
+            group.last_used[slot] = clock;
+            if (group.expert_ids[slot] == id) { ++stats.cache_hits; continue; }
+            // One slot per expert: a stale copy elsewhere would make later lookups ambiguous.
+            for (auto & cached : group.expert_ids) if (cached == id) cached = -1;
+            group.expert_ids[slot] = -1;  // finish_range publishes it once the copy has landed
+            misses.push_back({id, slot});
+        }
+        const auto started = std::chrono::steady_clock::now();
+        for (size_t p = 0; p < group.projections.size(); ++p) {
+            const auto & projection = group.projections[p];
+            const auto bytes = projection.expert_bytes;
+            for (size_t begin = 0; begin < misses.size();) {
+                size_t end = begin + 1;
+                while (end < misses.size() && misses[end].slot == misses[end - 1].slot + 1 && misses[end].id == misses[end - 1].id + 1) ++end;
+                ggml_backend_tensor_set_async(copy, group.tensors[p], projection.host_data + static_cast<size_t>(misses[begin].id) * bytes,
+                    misses[begin].slot * bytes, (end - begin) * bytes);
+                begin = end;
+            }
+        }
+        stats.upload_ms += debug::elapsed_ms(started);
+        stats.stage_ms += debug::elapsed_ms(stage_started);
+    }
+
+    void finish_range(size_t index) {
+        auto & group = *groups.at(index);
+        for (const auto & miss : group.misses) group.expert_ids[miss.slot] = miss.id;
+        stats.expert_loads += group.misses.size();
+        group.misses.clear();
+    }
+
     std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction_factory;
     std::ifstream file;
     std::unique_ptr<GgufBankIndex> bank_index;  // the file mapped once; host banks and disk reads read from it
@@ -602,6 +643,14 @@ size_t ExpertStorage::host_capacity() const noexcept { return impl_->host_slots;
 const std::vector<int32_t> & ExpertStorage::stage_host(size_t index, const std::vector<int32_t> & ids) {
     return impl_->fill_host(*impl_->groups.at(index), ids);
 }
+
+void ExpertStorage::stage_range(size_t group, const std::vector<int32_t> & expert_ids, size_t base, ggml_backend_t copy) {
+    impl_->stage_range(expert_ids, group, base, copy);
+}
+
+void ExpertStorage::finish_range(size_t group) { impl_->finish_range(group); }
+
+bool ExpertStorage::pinned() const noexcept { return impl_->pin_experts; }
 
 void ExpertStorage::invalidate_cache() {
     ++impl_->cache_epoch;
