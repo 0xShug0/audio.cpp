@@ -29,7 +29,6 @@
 #include <random>
 #include <thread>
 #include <unordered_map>
-#include <cctype>
 
 namespace engine::models::zipvoice {
 namespace {
@@ -924,21 +923,7 @@ ZipVoiceSynthesisResult zipvoice_synthesize(
             if (emilia) {
                 return emilia->encode(text);
             }
-            std::string phones = text;
-            if (phonemizer) {
-                phones.clear();
-                size_t start = 0;
-                for (size_t i = 0; i <= text.size(); ++i) {
-                    if (i != text.size() && std::string(";:,.!?\"").find(text[i]) == std::string::npos) continue;
-                    const auto segment = text.substr(start, i - start);
-                    if (!segment.empty()) {
-                        if (!phones.empty() && std::isspace(static_cast<unsigned char>(segment.front()))) phones += ' ';
-                        phones += phonemizer->phonemize(segment, 2);
-                    }
-                    if (i != text.size()) phones += text[i];
-                    start = i + 1;
-                }
-            }
+            const auto phones = phonemizer ? phonemize_clauses(*phonemizer, text) : text;
             std::vector<int32_t> ids;
             for (const auto & ch : text::split_codepoints(phones)) {
                 if (const auto it = vocab.find(ch); it != vocab.end()) {

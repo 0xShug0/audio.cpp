@@ -25,27 +25,7 @@ namespace {
 
 const prep::PreparationOptions kCollapse{prep::UnicodeForm::Preserve, prep::Whitespace::Collapse};
 
-constexpr int kEspeakPhonemesIpa = 2;
-
-std::string_view preserved_punctuation_at(
-    const std::string & text,
-    size_t index) {
-    static constexpr std::array<std::string_view, 5> multibyte = {
-        "¡", "¿", "«", "»", "—",
-    };
-    if (std::string_view(";:,.!?\"").find(text[index]) !=
-        std::string_view::npos) {
-        return std::string_view(text.data() + index, 1);
-    }
-    for (const std::string_view punctuation : multibyte) {
-        if (text.compare(index, punctuation.size(), punctuation) == 0) {
-            return std::string_view(
-                text.data() + index,
-                punctuation.size());
-        }
-    }
-    return {};
-}
+constexpr audio::EspeakOptions kEspeakOptions{";:,.!?\"¡¿«»—", audio::EspeakIpa::Plain, false};
 
 template <typename Fn>
 std::string regex_transform(const std::string & input, const std::regex & pattern, Fn fn) {
@@ -159,7 +139,7 @@ std::string digit_words(std::string_view digits, bool identifier = false) {
     std::string out;
     size_t index = 0;
     for (const char ch : digits) {
-        if (!std::isdigit(static_cast<unsigned char>(ch))) {
+        if (!text::is_ascii_digit(ch)) {
             continue;
         }
         if (!out.empty()) {
@@ -242,74 +222,15 @@ const std::unordered_map<uint32_t, int32_t> & symbol_ids() {
     return ids;
 }
 
-struct EspeakApi {
-    audio::EspeakPhonemizer phonemizer;
-    EspeakApi(std::filesystem::path library, std::filesystem::path data)
-        : phonemizer(std::move(library), std::move(data), {"en-us"}) {}
-
-    std::string phonemize_segment(const std::string & text) {
-        return prep::prepare_text(phonemizer.phonemize(text, kEspeakPhonemesIpa), kCollapse);
-    }
-
-    std::string phonemize(const std::string & text) {
-        std::string out;
-        size_t segment_start = 0;
-        const auto append_segment = [&](size_t end) {
-            const std::string raw = text.substr(segment_start, end - segment_start);
-            const bool leading_space =
-                !raw.empty() &&
-                std::isspace(static_cast<unsigned char>(raw.front())) != 0;
-            const bool trailing_space =
-                !raw.empty() &&
-                std::isspace(static_cast<unsigned char>(raw.back())) != 0;
-            const std::string segment = io::trim_ascii_whitespace(raw);
-            if (segment.empty()) {
-                if (!raw.empty() && !out.empty() &&
-                    std::isspace(static_cast<unsigned char>(out.back())) == 0) {
-                    out.push_back(' ');
-                }
-                return;
-            }
-            const std::string phonemes = phonemize_segment(segment);
-            if (phonemes.empty()) {
-                return;
-            }
-            if (leading_space && !out.empty() &&
-                std::isspace(static_cast<unsigned char>(out.back())) == 0) {
-                out.push_back(' ');
-            }
-            out += phonemes;
-            if (trailing_space &&
-                std::isspace(static_cast<unsigned char>(out.back())) == 0) {
-                out.push_back(' ');
-            }
-        };
-        for (size_t index = 0; index < text.size();) {
-            const auto punctuation =
-                preserved_punctuation_at(text, index);
-            if (punctuation.empty()) {
-                ++index;
-                continue;
-            }
-            append_segment(index);
-            out.append(punctuation);
-            index += punctuation.size();
-            segment_start = index;
-        }
-        append_segment(text.size());
-        return prep::prepare_text(out, kCollapse);
-    }
-};
-
 }  // namespace
 
 struct InflectV2Frontend::State {
     State(
         const std::filesystem::path & library_path,
         const std::filesystem::path & data_path)
-        : espeak(std::make_unique<EspeakApi>(library_path, data_path)) {}
+        : espeak(library_path, data_path, {"en-us"}) {}
 
-    std::unique_ptr<EspeakApi> espeak;
+    audio::EspeakPhonemizer espeak;
 };
 
 InflectV2Frontend::InflectV2Frontend(
@@ -364,7 +285,7 @@ std::string InflectV2Frontend::normalize(const std::string & input) {
     text = regex_transform(text, std::regex("\\b(?:[A-Z]\\.){2,}"), [](const std::smatch & match) {
         std::string out;
         for (const char ch : match.str()) {
-            if (std::isupper(static_cast<unsigned char>(ch)) != 0) {
+            if (text::ascii_upper.contains(ch)) {
                 if (!out.empty()) {
                     out.push_back(' ');
                 }
@@ -434,16 +355,11 @@ std::string InflectV2Frontend::normalize(const std::string & input) {
             out += minute == 0 ? " o clock" :
                 minute < 10 ? " oh " + cardinal(static_cast<uint64_t>(minute)) :
                 " " + cardinal(static_cast<uint64_t>(minute));
-            std::string suffix = match[3].str();
-            suffix.erase(std::remove_if(suffix.begin(), suffix.end(), [](unsigned char ch) {
-                return std::isalpha(ch) == 0;
-            }), suffix.end());
-            for (char & ch : suffix) {
-                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            }
-            for (const char ch : suffix) {
-                out += " ";
-                out.push_back(ch);
+            for (char ch : io::lowercase_ascii(match[3].str())) {
+                if (text::is_ascii_alpha(ch)) {
+                    out += ' ';
+                    out += ch;
+                }
             }
             return out;
         });
@@ -451,14 +367,12 @@ std::string InflectV2Frontend::normalize(const std::string & input) {
         text,
         std::regex("\\b([0-9]{1,2})\\s*([AaPp]\\.?\\s*[Mm]\\.?)\\b"),
         [](const std::smatch & match) {
-            std::string suffix = match[2].str();
-            suffix.erase(std::remove_if(suffix.begin(), suffix.end(), [](unsigned char ch) {
-                return std::isalpha(ch) == 0;
-            }), suffix.end());
             std::string out = cardinal(parse_integer(match[1].str()));
-            for (char ch : suffix) {
-                out += " ";
-                out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            for (char ch : io::lowercase_ascii(match[2].str())) {
+                if (text::is_ascii_alpha(ch)) {
+                    out += ' ';
+                    out += ch;
+                }
             }
             return out;
         });
@@ -540,7 +454,7 @@ InflectV2FrontendOutput InflectV2Frontend::encode(const std::string & text) cons
     if (out.normalized_text.empty()) {
         throw std::runtime_error("Inflect v2 text must not be empty");
     }
-    out.phoneme_text = state_->espeak->phonemize(out.normalized_text);
+    out.phoneme_text = state_->espeak.phonemize(out.normalized_text, kEspeakOptions);
     out.phoneme_text = engine::text::replace_all(std::move(out.phoneme_text), "sˈæskɐtʃˌuːən", "sɐskˈætʃəwən");
     out.phoneme_text = engine::text::replace_all(std::move(out.phoneme_text), "flʊɹɹˈɛsənt", "flʊˈɹɛsənt");
     if (out.phoneme_text.empty()) {
@@ -590,7 +504,7 @@ std::vector<std::string> InflectV2Frontend::split_text(
              normalized[index] == '?' || normalized[index] == ';' ||
              normalized[index] == ':') &&
             index + 1 < normalized.size() &&
-            std::isspace(static_cast<unsigned char>(normalized[index + 1])) != 0) {
+            normalized[index + 1] == ' ') {
             sentences.push_back(io::trim_ascii_whitespace(normalized.substr(begin, index + 1 - begin)));
             begin = index + 2;
             index = begin - 1;

@@ -1,10 +1,10 @@
 #include "engine/community_models/kale_tts/frontend.h"
 #include "engine/framework/text/codepoints.h"
-
-#include <utf8proc.h>
+#include "engine/framework/io/text.h"
+#include "engine/framework/text/preparation.h"
 
 #include <algorithm>
-#include <cctype>
+#include <string_view>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -13,7 +13,7 @@
 namespace engine::models::kale_tts {
 namespace {
 
-constexpr int kIpaWithUnderscoreSeparator = ('_' << 8) | 0x02;
+constexpr audio::EspeakOptions kWordIpa{{}, audio::EspeakIpa::Plain, false};
 constexpr int32_t kSpaceId = 16;
 
 // word<TAB>IPA lines; '#' starts a comment; "word#v" (the form before a vowel) is not used here
@@ -32,28 +32,31 @@ void read_table(const std::string & text, std::unordered_map<std::string, std::s
     }
 }
 
-std::string lower(std::string text) {
-    for (char & c : text) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return text;
-}
-
-bool is_word_char(unsigned char c) {
-    return std::isalnum(c) != 0 || c >= 0x80;
+bool is_word_char(char32_t c) {
+    if (c < 128) return text::is_ascii_alnum(c);
+    return text::is_unicode_letter(c) || text::is_unicode_number(c) || text::is_unicode_mark(c);
 }
 
 // Spoken forms from the release frontend, then exact whole-word technical terms.
-std::string apply_terms(std::string text, const std::unordered_map<std::string, std::string> & terms) {
+std::string apply_terms(const std::string & input, const std::unordered_map<std::string, std::string> & terms) {
+    namespace prep = text::normalization;
+    // Kale replaces emoji with word boundaries before both G2P and Ettin.
+    static const std::vector<text::CodepointReplacement> separators{
+        {{0x1F000, 0x1FAFF}, " "}, {{0x2600, 0x27BF}, " "}, {{0x2190, 0x21FF}, " "},
+        {{0x2B00, 0x2BFF}, " "}, {{0xFE0F, 0xFE0F}, " "}, {{0x200D, 0x200D}, " "},
+        {{0x20E3, 0x20E3}, " "}, {{0xFEFF, 0xFEFF}, " "}};
+    auto text = prep::prepare_text(text::replace_codepoints(input, separators),
+        {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse, prep::LetterCase::Preserve, prep::Quotes::Ascii});
     // Match the release dizione abbreviation rule: capitalized Dr before a
     // capitalized name is Doctor. A trailing address abbreviation remains Drive.
     for (size_t at = 0; at + 2 <= text.size(); ++at) {
-        if (text.compare(at, 2, "Dr") != 0 || (at > 0 && is_word_char(static_cast<unsigned char>(text[at - 1])))) continue;
+        if (text.compare(at, 2, "Dr") != 0) continue;
+        if (at && is_word_char(text::last_codepoint(std::string_view(text).substr(0, at)))) continue;
         size_t end = at + 2;
         if (end < text.size() && text[end] == '.') ++end;
-        if (end == at + 2 && end < text.size() && is_word_char(static_cast<unsigned char>(text[end]))) continue;
+        if (end == at + 2 && end < text.size() && is_word_char(text::first_codepoint(std::string_view(text).substr(end)))) continue;
         size_t next = end;
-        while (next < text.size() && std::isspace(static_cast<unsigned char>(text[next]))) ++next;
+        while (next < text.size() && text[next] == ' ') ++next;
         if ((next < text.size() && text::ascii_upper.contains(text[next])) ||
             (next == text.size() && end > at + 2)) {
             text.replace(at, end - at, next == end && next < text.size() ? "Doctor " : "Doctor");
@@ -67,12 +70,12 @@ std::string apply_terms(std::string text, const std::unordered_map<std::string, 
     size_t i = 0;
     while (i < text.size()) {
         bool done = false;
-        const bool start = i == 0 || !is_word_char(static_cast<unsigned char>(text[i - 1]));
         for (const auto & [written, spoken] : sorted) {
+            if (written.front() != text[i] || text.compare(i, written.size(), written) != 0) continue;
+            const bool start = i == 0 || !is_word_char(text::last_codepoint(std::string_view(text).substr(0, i)));
             if (written[0] != '.' && !start) continue;
-            if (text.compare(i, written.size(), written) != 0) continue;
             const size_t end = i + written.size();
-            if (end < text.size() && is_word_char(static_cast<unsigned char>(text[end]))) continue;
+            if (end < text.size() && is_word_char(text::first_codepoint(std::string_view(text).substr(end)))) continue;
             out += (written[0] == '.' && !start) ? " " + spoken : spoken;
             i = end;
             done = true;
@@ -90,38 +93,22 @@ const std::set<std::string> & abbreviations() {
 
 std::vector<std::string> split_sentences(const std::string & text) {
     std::vector<std::string> out;
-    std::string current;
-    for (size_t i = 0; i < text.size(); ++i) {
+    size_t begin = 0;
+    for (size_t i = 0; i + 1 < text.size(); ++i) {
         const char c = text[i];
-        current += c;
-        const bool end = c == '.' || c == '!' || c == '?';
-        const bool next_space = i + 1 < text.size() && std::isspace(static_cast<unsigned char>(text[i + 1])) != 0;
-        if (end && next_space) {
-            size_t w = current.size() - 1;
-            while (w > 0 && is_word_char(static_cast<unsigned char>(current[w - 1]))) --w;
-            const std::string last = lower(current.substr(w, current.size() - 1 - w));
-            const bool initial = last.size() == 1 && std::isalpha(static_cast<unsigned char>(last[0])) != 0;
-            if (c == '.' && (abbreviations().count(last) || initial)) continue;
-            out.push_back(current);
-            current.clear();
+        if ((c != '.' && c != '!' && c != '?') || text[i + 1] != ' ') continue;
+        if (c == '.') {
+            size_t w = i;
+            while (w > begin && text::is_ascii_alnum(text[w - 1])) --w;
+            if (w == begin || !is_word_char(text::last_codepoint(std::string_view(text).substr(0, w)))) {
+                const auto last = io::lowercase_ascii(std::string_view(text).substr(w, i - w));
+                if (abbreviations().count(last) || (last.size() == 1 && text::is_ascii_alpha(last[0]))) continue;
+            }
         }
+        out.push_back(text.substr(begin, i + 1 - begin));
+        begin = i + 2;
     }
-    out.push_back(current);
-    std::vector<std::string> kept;
-    for (auto & s : out) {
-        const size_t a = s.find_first_not_of(" \t\r\n");
-        if (a == std::string::npos) continue;
-        const size_t b = s.find_last_not_of(" \t\r\n");
-        kept.push_back(s.substr(a, b - a + 1));
-    }
-    return kept;
-}
-
-std::vector<std::string> split_whitespace(const std::string & text) {
-    std::vector<std::string> out;
-    std::istringstream in(text);
-    std::string word;
-    while (in >> word) out.push_back(word);
+    if (begin < text.size()) out.push_back(text.substr(begin));
     return out;
 }
 
@@ -194,24 +181,23 @@ KaleFrontend::~KaleFrontend() = default;
 
 std::string KaleFrontend::word_ipa(const std::string & word, bool british) const {
     // a word = letters with punctuation around it; the list has the letters
-    size_t a = 0;
-    size_t b = word.size();
-    while (a < b && !is_word_char(static_cast<unsigned char>(word[a]))) ++a;
-    while (b > a && !is_word_char(static_cast<unsigned char>(word[b - 1]))) --b;
-    std::string before = word.substr(0, a);
-    std::string after = word.substr(b);
-    const std::string core = word.substr(a, b - a);
+    const auto spans = text::codepoint_spans(word);
+    const auto in_word = [](const auto & span) { return is_word_char(text::first_codepoint(span.text)); };
+    const auto first = std::find_if(spans.begin(), spans.end(), in_word);
+    const auto last = std::find_if(spans.rbegin(), spans.rend(), in_word);
+    const auto begin = first == spans.end() ? 0 : first->start;
+    const auto end = last == spans.rend() ? 0 : last->end;
+    const auto core = std::string_view(word).substr(begin, end - begin);
+    const auto after = std::string_view(word).substr(end);
     std::string keep;
     for (const char c : after) {
         if (c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':') keep += c;
     }
     if (core.empty()) return keep;
     // numbers go to eSpeak-ng whole, with their signs and units ($1,299.99  -12  0.5%  2½)
-    const bool number = std::any_of(word.begin(), word.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; });
-    const std::string spoken = number ? word.substr(0, word.size() - keep.size()) : core;
+    const bool number = std::any_of(word.begin(), word.end(), text::is_ascii_digit);
     const auto & table = (british && !words_gb_.empty()) ? words_gb_ : words_us_;
-    std::string key = lower(core);
-    if (key.size() > 2 && key.compare(key.size() - 2, 2, "’s") == 0) key.replace(key.size() - 2, 2, "'s");
+    const auto key = io::lowercase_ascii(core);
     if (const auto found = table.find(key); !number && found != table.end()) return found->second + keep;
     // hyphenated words: every part from the list
     if (!number && key.find('-') != std::string::npos) {
@@ -234,11 +220,9 @@ std::string KaleFrontend::word_ipa(const std::string & word, bool british) const
         espeak = std::make_unique<engine::audio::EspeakPhonemizer>(espeak_library_, espeak_data_,
                                                                    british ? std::vector<std::string>{"en-gb", "en"} : std::vector<std::string>{"en-us"});
     }
-    std::string ipa = espeak->phonemize(spoken, kIpaWithUnderscoreSeparator);
-    ipa.erase(std::remove(ipa.begin(), ipa.end(), '_'), ipa.end());
-    while (!ipa.empty() && (ipa.back() == ' ' || ipa.back() == '\n')) ipa.pop_back();
-    size_t start = ipa.find_first_not_of(" \n");
-    return (start == std::string::npos ? std::string() : ipa.substr(start)) + keep;
+    // Keep numeric prefixes and units up to the first trailing punctuation mark.
+    const auto spoken = number ? word.substr(0, word.find_first_of(".,!?;:", end)) : std::string(core);
+    return espeak->phonemize(spoken, kWordIpa) + keep;
 }
 
 std::vector<int32_t> KaleFrontend::ids(const std::string & ipa, bool british) const {
@@ -259,9 +243,13 @@ std::vector<KaleFrontend::Sentence> KaleFrontend::sentences(const std::string & 
     std::vector<Sentence> out;
     for (const std::string & raw : split_sentences(apply_terms(text, terms_))) {
         Sentence sentence;
-        sentence.text = raw;
-        for (const std::string & word : split_whitespace(raw)) {
-            sentence.word_ids.push_back(ids(word_ipa(word, british), british));
+        std::istringstream words(raw);
+        for (std::string word; words >> word;) {
+            auto phones = ids(word_ipa(word, british), british);
+            if (phones.empty()) continue;
+            if (!sentence.text.empty()) sentence.text += ' ';
+            sentence.text += word;
+            sentence.word_ids.push_back(std::move(phones));
         }
         for (size_t w = 0; w < sentence.word_ids.size(); ++w) {
             if (w) sentence.ids.push_back(kSpaceId);

@@ -1,5 +1,6 @@
 #include "engine/models/kokoro_tts/g2p_multilingual.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/transliteration/mandarin_pinyin.h"
@@ -9,7 +10,6 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
-#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -29,11 +29,8 @@ void replace(std::string & s, const std::string & from, const std::string & to) 
     size_t p = 0;
     while ((p = s.find(from, p)) != std::string::npos) { s.replace(p, from.size(), to); p += to.size(); }
 }
-std::string spaces(const std::string & s) {
-    auto out = std::regex_replace(s, std::regex("[ \\t\\r\\n]+"), " ");
-    auto start = out.find_first_not_of(' ');
-    return start == std::string::npos ? "" : out.substr(start, out.find_last_not_of(' ') - start + 1);
-}
+namespace prep = engine::text::normalization;
+const prep::PreparationOptions kPhonemeSpacing{prep::UnicodeForm::Preserve, prep::Whitespace::Collapse};
 
 class Library {
 #ifdef _WIN32
@@ -103,27 +100,10 @@ std::string espeak_raw(const std::string & text, const std::string & language, c
     std::string source = text;
     replace(source, u8"«", u8"“");
     replace(source, u8"»", u8"”");
-    // Preserve punctuation ourselves: TextToPhonemes consumes clause punctuation.
-    static const std::set<std::string> punctuation{
-        ";", ":", ",", ".", "!", "?", "¡", "¿", "—", "…", "\"", "«", "»", "“", "”", "(", ")"};
-    std::string out, chunk;
-    auto flush = [&] {
-        if (chunk.empty()) return;
-        const auto ps = phonemizer.phonemize(chunk, 2 | (1 << 7) | ('^' << 8));
-        if (!out.empty() && out.back() != ' ' && out != u8"¿" && out != u8"¡") out += ' ';
-        out += ps;
-        chunk.clear();
-    };
-    for (const auto & character : engine::text::split_codepoints(source)) {
-        if (punctuation.count(character)) {
-            const bool spaced = !chunk.empty() && chunk.back() == ' ';
-            flush(); if (spaced && !out.empty() && out.back() != ' ') out += ' ';
-            out += character;
-        }
-        else chunk += character;
-    }
-    flush();
-    return std::regex_replace(out, std::regex("\\([a-z-]+\\)"), "");
+    static constexpr audio::EspeakOptions options{
+        u8";:,.!?¡¿—…\"“”()", audio::EspeakIpa::Tied, true, U'^', audio::EspeakSpacing::SeparateFollowing, u8"¿¡"};
+    // Remove eSpeak switches before restoring parentheses from the source.
+    return phonemizer.phonemize(source, options);
 }
 
 /// The mapping every language except English gets: the tie-bar digraphs, and nothing else.
@@ -139,19 +119,7 @@ std::string generic_kokoro_mapping(std::string out) {
         {u8"e^ɪ", "A"}, {u8"o^ʊ", "O"}, {u8"ə^ʊ", "Q"}, {"s^s", "S"},
         {"t^s", u8"ʦ"}, {u8"t^ʃ", u8"ʧ"}, {u8"ɔ^ɪ", "Y"}}) replace(out, pair.first, pair.second);
     replace(out, "^", ""); replace(out, "-", "");
-    return spaces(out);
-}
-
-/// Rewrites a syllabic consonant as schwa + consonant: `n̩` becomes `ᵊn`.
-///
-/// ⚠ Kokoro's vocabulary has no id for the combining mark (U+0329) but does have ᵊ, so this is
-/// the difference between a word being spoken and being lost. eSpeak writes "button" as
-/// `bˈʌʔn̩` — the mark turns up in ordinary English, not in exotica.
-std::string syllabic_to_schwa(std::string value) {
-    static const std::regex syllabic(u8"(\\S)\u0329");
-    value = std::regex_replace(value, syllabic, u8"ᵊ$1");
-    replace(value, u8"\u0329", "");   // anything the rule could not pair with a segment
-    return value;
+    return prep::prepare_text(out, kPhonemeSpacing);
 }
 
 /// The English arm, which upstream keeps separate from the one above and which this port did not
@@ -175,7 +143,7 @@ std::string english_kokoro_mapping(std::string ps, bool british) {
     };
     for (const auto & entry : kE2M) replace(ps, entry.first, entry.second);
 
-    ps = syllabic_to_schwa(std::move(ps));
+    ps = audio::syllabic_to_schwa(std::move(ps));
 
     if (british) {
         // Dead in upstream too, and kept that way on purpose. kE2M above is sorted longest
@@ -200,7 +168,7 @@ std::string english_kokoro_mapping(std::string ps, bool british) {
     replace(ps, u8"ʔ", "t");           // ...and the glottal stop is the /t/ it stands for
     replace(ps, "^", "");
     replace(ps, "-", "");
-    return spaces(ps);
+    return prep::prepare_text(ps, kPhonemeSpacing);
 }
 
 std::string espeak_text(const std::string & text, const std::string & language, const std::filesystem::path & root) {
@@ -365,7 +333,7 @@ struct MultilingualG2P::Impl {
             output += phonemes;
             if (!(phonemes.size() == 1 && U(U"([“").find(phonemes[0]) != U::npos)) output += U' ';
         }
-        auto out = spaces(engine::text::utf32_to_utf8(output));
+        auto out = prep::prepare_text(engine::text::utf32_to_utf8(output), kPhonemeSpacing);
         replace(out, "(", u8"«"); replace(out, ")", u8"»");
         return out;
     }
@@ -475,7 +443,7 @@ struct MultilingualG2P::Impl {
             }
             start = end;
         }
-        return spaces(out);
+        return prep::prepare_text(out, kPhonemeSpacing);
     }
 };
 MultilingualG2P::MultilingualG2P(const std::filesystem::path & root) : impl_(std::make_unique<Impl>(root)) {}

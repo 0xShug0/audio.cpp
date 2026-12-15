@@ -2,6 +2,10 @@
 #include "engine/framework/text/espeak_data.h"
 #include "engine/framework/io/dynamic_library.h"
 
+#include "engine/framework/text/codepoints.h"
+
+#include <array>
+#include <cctype>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -203,5 +207,99 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, int mode,
         if (cursor == previous) throw std::runtime_error("eSpeak-ng did not advance the input cursor");
     }
     return out;
+}
+
+std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOptions & options) const {
+    std::array<bool, 256> marks{};
+    const auto punctuation = engine::text::codepoint_spans(options.punctuation);
+    for (const auto & mark : punctuation) marks[static_cast<unsigned char>(mark.text.front())] = true;
+    const auto mark_width = [&](size_t i) -> size_t {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (!marks[c]) return 0;
+        if (c < 128) return 1;
+        for (const auto & mark : punctuation)
+            if (text.compare(i, mark.text.size(), mark.text) == 0) return mark.text.size();
+        return 0;
+    };
+    if (options.ipa == EspeakIpa::Tied && options.tie > 0xffff)
+        throw std::invalid_argument("eSpeak tie must fit in 16 bits");
+    const int mode = options.ipa == EspeakIpa::Tied
+        ? 2 | (1 << 7) | (static_cast<int>(options.tie) << 8) : 2 | ('_' << 8);
+    std::string out;
+    out.reserve(text.size());
+    bool attach_initial = false;
+    const auto append_ipa = [&](const std::string & chunk) {
+        const auto raw = phonemize(chunk, mode);
+        if (options.spacing == EspeakSpacing::SeparateFollowing && !out.empty() && out.back() != ' ' &&
+            !attach_initial) out += ' ';
+        const auto start = out.size();
+        bool space = false;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            const auto c = static_cast<unsigned char>(raw[i]);
+            if (c == '_') continue;
+            if (options.remove_language_flags && c == '(') {
+                const auto end = raw.find(')', i + 1);
+                if (end != std::string::npos && end > i + 1) {
+                    i = end;
+                    continue;
+                }
+            }
+            if (std::isspace(c)) {
+                space = out.size() > start;
+                continue;
+            }
+            if (space) out += ' ';
+            space = false;
+            out += raw[i];
+        }
+    };
+
+    // Emit marked runs in place. Keep ordinary inter-word spaces inside the
+    // same eSpeak call so pronunciation retains its sentence context.
+    size_t begin = 0;
+    for (size_t i = 0; i < text.size();) {
+        const auto width = mark_width(i);
+        if (!width) {
+            ++i;
+            continue;
+        }
+        size_t first = i;
+        while (first > begin && std::isspace(static_cast<unsigned char>(text[first - 1]))) --first;
+        if (first > begin) append_ipa(text.substr(begin, first - begin));
+        attach_initial = i == 0 && options.attached_initial_marks.find(std::string_view(text).substr(i, width))
+            != std::string_view::npos;
+        i += width;
+        while (i < text.size()) {
+            if (std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+            else if (const auto next = mark_width(i)) {
+                attach_initial = false;
+                i += next;
+            }
+            else break;
+        }
+        out.append(text, first, i - first);
+        begin = i;
+    }
+    if (begin == 0) append_ipa(text);
+    else if (begin < text.size()) append_ipa(text.substr(begin));
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+    return out;
+}
+
+std::string syllabic_to_schwa(std::string ipa) {
+    if (ipa.find(u8"\u0329") == std::string::npos) return ipa;
+    auto symbols = text::utf8_to_utf32(ipa);
+    size_t written = 0;
+    for (const auto cp : symbols) {
+        if (cp != U'\u0329') {
+            symbols[written++] = cp;
+        } else if (written && !text::is_extended_whitespace(symbols[written - 1])) {
+            const auto consonant = symbols[written - 1];
+            symbols[written - 1] = U'\u1d4a';
+            symbols[written++] = consonant;
+        }
+    }
+    symbols.resize(written);
+    return text::utf32_to_utf8(symbols);
 }
 } // namespace engine::audio
