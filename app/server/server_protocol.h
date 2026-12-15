@@ -186,5 +186,10 @@ engine::runtime::TaskRequest build_openai_transcription_request(
 std::optional<std::filesystem::path>
 find_repository_root(const std::filesystem::path &request_base,
                      const std::filesystem::path &resource_anchor);
+// Resolve the "embeddings" directory next to a model's weights. For a file path
+// (e.g. a standalone .gguf), embeddings live alongside the file in its parent
+// directory; for a directory path, they live directly inside that directory.
+std::filesystem::path
+resolve_model_embeddings_dir(const std::filesystem::path &model_path);
 
 } // namespace minitts::server

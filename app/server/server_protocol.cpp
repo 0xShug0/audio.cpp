@@ -1687,4 +1687,13 @@ find_repository_root(const std::filesystem::path &request_base,
   return std::nullopt;
 }
 
+std::filesystem::path
+resolve_model_embeddings_dir(const std::filesystem::path &model_path) {
+  std::error_code ec;
+  const auto base_dir = std::filesystem::is_regular_file(model_path, ec)
+      ? model_path.parent_path()
+      : model_path;
+  return base_dir / "embeddings";
+}
+
 } // namespace minitts::server
