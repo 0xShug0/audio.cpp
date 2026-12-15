@@ -1,3 +1,8 @@
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#undef minor
+#undef major
+#endif
 #include "engine/framework/text/TN/layout.h"
 
 #include "engine/framework/text/codepoints.h"

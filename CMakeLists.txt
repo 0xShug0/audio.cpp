@@ -468,6 +468,9 @@ set(AUDIOCPP_LIBYAML_COMPILE_DEFINITIONS
     YAML_VERSION_PATCH=5
     YAML_VERSION_STRING=\"0.2.5\"
 )
+if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    list(FILTER AUDIOCPP_LIBYAML_COMPILE_DEFINITIONS EXCLUDE REGEX "^_(POSIX|XOPEN)_")
+endif()
 
 function(audiocpp_configure_runtime_object target_name)
     target_include_directories(${target_name} PUBLIC
