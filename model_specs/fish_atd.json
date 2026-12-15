@@ -21,9 +21,27 @@
     "session": [],
     "load": []
   },
-  "packages": [],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "Jmica/Fish-Realtime1-Mini-ATD-GGUF-audiocpp",
+      "revision": "c8734a973803d59375794bd113e454630ebb3bb6",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "fish_atd_q8_0",
+      "display_name": "Fish Realtime1-Mini ATD Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": true,
+      "target_directory": "Fish-Realtime1-Mini-ATD-GGUF",
+      "files": ["Fish-Realtime1-Mini-ATD-Q8_0.gguf"]
+    }
+  ],
   "dependencies": [],
-  "ui": {"tags": ["GGUF", "Stream"], "docs": ["docs/community_models/fish_realtime.md"]},
+  "ui": {"recommended_package": "fish_atd_q8_0", "tags": ["GGUF", "Stream"], "docs": ["docs/community_models/fish_realtime.md"]},
   "sources": [
     {
       "format": "gguf",
