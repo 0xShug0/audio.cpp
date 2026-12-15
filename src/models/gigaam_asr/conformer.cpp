@@ -62,15 +62,16 @@ core::TensorValue build_conformer_encoder(
         k = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, k);
         v = TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, v);
         int64_t attention_dim = head_dim;
-        if (head_dim == 48 && config.attention == ScaledDotProductAttentionLowering::Flash &&
+        if ((head_dim == 48 || head_dim == 32) && config.attention == ScaledDotProductAttentionLowering::Flash &&
             ctx.backend_type != core::BackendType::Cpu) {
-            // The flash kernels support width 64, not 48. Preserve the original
-            // 1/sqrt(48) scale while the additional channels contribute zero.
+            // The flash kernels support width 64, not 48 (GigaAM-v4) or 32 (GigaAM VAD).
+            // Preserve the original 1/sqrt(head_dim) scale while the additional
+            // channels contribute zero.
             attention_dim = 64;
-            q = Pad2dModule({0, 16, 0, 0}).build(ctx, q);
-            k = Pad2dModule({0, 16, 0, 0}).build(ctx, k);
-            v = Pad2dModule({0, 16, 0, 0}).build(ctx, v);
-            q = core::wrap_tensor(ggml_scale(ctx.ggml, q.tensor, std::sqrt(64.0f / 48.0f)), q.shape, q.type);
+            q = Pad2dModule({0, 64 - head_dim, 0, 0}).build(ctx, q);
+            k = Pad2dModule({0, 64 - head_dim, 0, 0}).build(ctx, k);
+            v = Pad2dModule({0, 64 - head_dim, 0, 0}).build(ctx, v);
+            q = core::wrap_tensor(ggml_scale(ctx.ggml, q.tensor, std::sqrt(64.0f / static_cast<float>(head_dim))), q.shape, q.type);
         }
         y = ScaledDotProductAttentionModule({attention_dim, config.attention}).build(ctx, q, k, v);
         if (attention_dim != head_dim) {
