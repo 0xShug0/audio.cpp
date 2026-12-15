@@ -21,17 +21,19 @@ struct SanoTtsGenerationOptions {
 /** Which code runs the frame stage + decoder on a CPU backend
  *  (selected through sanotts.exec_plan). */
 enum class SanoTtsCpuDecoder {
-    Auto,   // NEON on supported AArch64 CPU sessions, otherwise GGML
+    Auto,   // the native kernels on supported CPU sessions, otherwise GGML
     Ggml,   // the GGML graph (every platform and backend)
-    Neon,   // hand-written ARM NEON kernels (AArch64 CPU backend only)
+    Native, // hand-written SIMD kernels: ARM NEON or x86-64 AVX (CPU backend only)
+    Neon,   // as Native, but only on AArch64 (kept for backward compatibility)
 };
 
 /** Which code runs the host iSTFT after the decoder (selected through
  *  sanotts.exec_plan, component "istft"). */
 enum class SanoTtsIstft {
-    Auto,   // NEON where available (AArch64 NEON build, n_fft 1024, hop 256), otherwise host
+    Auto,   // the native iSTFT where available (n_fft 1024, hop 256), otherwise host
     Host,   // the framework HostLogMagnitudePhaseISTFT (every platform)
-    Neon,   // SanoTtsNeonIstft; an error where it is not available
+    Native, // SIMD iSTFT: ARM NEON or x86-64 SSE4.1; an error where it is not available
+    Neon,   // as Native, but only on AArch64 (kept for backward compatibility)
 };
 
 class SanoTtsNativeRuntime {

@@ -1,4 +1,5 @@
 #include "engine/models/canary_asr/model.h"
+#include "engine/models/canary_asr/language.h"
 
 #include "engine/framework/debug/profiler.h"
 
@@ -53,15 +54,14 @@ public:
         }
         const auto language = runtime::find_option(request.options, {"language"}).value_or("en");
         const auto target = runtime::find_option(request.options, {"target_language"}).value_or(language);
+        static const std::vector<std::string> languages = {"en", "de", "es", "fr"};
         for (const auto & code : {language, target}) {
-            if (code != "en" && code != "de" && code != "es" && code != "fr") {
+            if (text::language_index(languages, code) < 0) {
                 throw std::runtime_error("Canary supports en, de, es and fr");
             }
         }
         const bool pnc = runtime::parse_bool_option(runtime::find_option(request.options, {"punc", "pnc"}).value_or("true"), "punc");
-        const std::vector<std::string> prompt_text = {"<|startofcontext|>", "<|startoftranscript|>",
-            "<|emo:undefined|>", "<|" + language + "|>", "<|" + target + "|>", pnc ? "<|pnc|>" : "<|nopnc|>",
-            "<|noitn|>", "<|notimestamp|>", "<|nodiarize|>"};
+        const auto prompt_text = canary_asr::prompt_tokens(language, target, pnc);
         std::vector<int32_t> prompt;
         for (const auto & token : prompt_text) {
             prompt.push_back(assets_->special_token(token));

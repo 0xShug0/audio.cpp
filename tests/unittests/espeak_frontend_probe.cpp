@@ -63,6 +63,14 @@ int main(int argc, char ** argv) try {
     else if (mode == "concurrent") {
         SanoTtsFrontend sano(argv[1], argv[2], 1000);
         InflectV2Frontend inflect(argv[1], argv[2]);
+        // Trellis textToIds preserves the two spaces after the comma.
+        const auto sentence = "I promised to call you after the concert,  but the last train left early.";
+        const std::vector<int32_t> expected_ids = {
+            1,14,3,29,47,54,40,27,46,30,31,3,31,42,3,25,54,41,26,3,24,32,3,54,36,21,31,42,47,3,
+            37,42,3,25,54,40,28,30,42,47,31,8,3,3,19,55,50,31,3,37,42,3,26,54,36,30,31,3,31,47,
+            54,13,28,3,26,54,43,21,31,3,54,44,47,26,23,9,2};
+        if (sano.encode(sentence).token_ids != expected_ids)
+            throw std::runtime_error("Trellis punctuation token mismatch");
         const auto run = [](const auto & frontend) {
             std::vector<std::vector<int32_t>> expected;
             for (const auto & text : prompts) expected.push_back(frontend.encode(text).token_ids);

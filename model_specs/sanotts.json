@@ -91,7 +91,7 @@
       {
         "name": "exec_plan",
         "type": "string",
-        "description": "JSON object of component execution plans. Component: decoder. Each plan accepts impl, backend, artifacts, and params. impl is default/ggml/neon; no artifacts or params are used. Default retains automatic NEON selection on supported Nano-lineage AArch64 CPU sessions. GGML supports the session backend; explicit NEON requires a Nano-lineage model, AArch64 NEON, and a CPU session.",
+        "description": "JSON object of component execution plans. Components: decoder, istft. Each plan accepts impl, backend, artifacts, and params. decoder impl is default/ggml/native/neon; istft impl is default/host/native/neon; no artifacts or params are used. Default retains automatic native selection on supported Nano-lineage CPU sessions. native is the SIMD implementation (AArch64 NEON or x86-64 AVX/SSE4.1); neon is the same code restricted to AArch64 and kept for backward compatibility. GGML supports the session backend; explicit native requires a Nano-lineage model, a supported CPU and a CPU session.",
         "required": false,
         "default": "{}"
       }

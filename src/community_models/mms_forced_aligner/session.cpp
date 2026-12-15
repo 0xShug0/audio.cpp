@@ -111,14 +111,6 @@ int64_t rescale_sample(int64_t sample_16k, int64_t source_rate) {
         static_cast<double>(sample_16k) * static_cast<double>(source_rate) / kSampleRate16k));
 }
 
-// nl/nld and en/eng are alias pairs; any other code stands for itself, so
-// pre-romanized mode accepts arbitrary codes as literals.
-bool same_language(const std::string & a, const std::string & b) {
-    return (a == b) ||
-           ((a == "nl" || a == "nld") && (b == "nl" || b == "nld")) ||
-           ((a == "en" || a == "eng") && (b == "en" || b == "eng"));
-}
-
 }  // namespace
 
 MmsForcedAlignerSession::MmsForcedAlignerSession(
@@ -199,7 +191,7 @@ runtime::TaskResult MmsForcedAlignerSession::run(const runtime::TaskRequest & re
 
     const std::string & language = request.text_input->language;
     if (const auto it = request.options.find("language"); it != request.options.end() && !it->second.empty()) {
-        if (!same_language(it->second, language)) {
+        if (!kLanguages.equivalent(it->second, language)) {
             throw std::runtime_error(
                 "MMS forced aligner request language '" + language + "' conflicts with option language '" +
                 it->second + "'");

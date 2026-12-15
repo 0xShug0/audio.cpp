@@ -125,6 +125,11 @@ void test_named_ranges_and_replacements() {
     check_range(fullwidth_lower, 0xFF41, 0xFF5A);
     check_range(fullwidth_ascii_graphics, 0xFF01, 0xFF5E);
     check_range(katakana_with_hiragana_offset, 0x30A1, 0x30F6);
+    require(is_unicode_letter(U'Z') && is_unicode_letter(0x4E00) && !is_unicode_letter(0x201D), "Unicode letters");
+    require(is_unicode_number(0xBD) && is_unicode_number(0x2163) && !is_unicode_number(U'x'), "Unicode numbers");
+    require(is_unicode_mark(0x301) && !is_unicode_mark(0xE9), "combining marks");
+    require(is_javascript_whitespace(0xFEFF) && is_javascript_whitespace(0x3000) &&
+            !is_javascript_whitespace(0x85) && !is_javascript_whitespace(0x1C), "ECMAScript whitespace");
     for (auto cp : {0x00, 0x09, 0x0A, 0x7F, 0x85, 0x200D, 0xD800, 0xE000, 0xFFFF})
         require(is_unicode_other(cp), "Unicode general category C");
     for (auto cp : {0x20, 0x41, 0x7E, 0xA0, 0x301, 0x2028, 0x4E00, 0x1F642})

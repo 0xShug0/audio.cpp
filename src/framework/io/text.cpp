@@ -24,6 +24,8 @@ std::string trim_ascii_whitespace(std::string value) {
 }
 
 std::string lowercase_ascii(std::string_view value) {
+    // Keep ASCII identifiers locale-independent. Under tr_TR.UTF-8, byte-wise
+    // std::tolower maps the Italian language code "IT" to "It" instead of "it".
     std::string out(value);
     for (char & ch : out) {
         if (ch >= 'A' && ch <= 'Z') {

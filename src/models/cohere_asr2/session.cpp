@@ -1,4 +1,5 @@
 #include "engine/models/cohere_asr2/model.h"
+#include "engine/framework/text/language.h"
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/assets/bundled_assets.h"
 #include "engine/framework/audio/conversion.h"
@@ -71,7 +72,7 @@ public:
                 forced ? request.text_input->language : "");
             const auto & supported_languages = session.contract_->capabilities.languages;
             if (!language.empty() && language != "auto" &&
-                std::find(supported_languages.begin(), supported_languages.end(), language) == supported_languages.end())
+                text::language_index(supported_languages, language) < 0)
                 throw std::runtime_error("Unsupported Cohere Transcribe 2.0 language: " + language);
             const auto mode = runtime::find_option(request.options, {"transcript_mode"}).value_or("verbatim");
             prompt = session.assets_->prompt(language, mode);
@@ -153,8 +154,7 @@ public:
                     if (piece.rfind("<|", 0) != 0) { text_ids.push_back(id); continue; }
                     if ((language.empty() || language == "auto") && piece.size() >= 4) {
                         const auto code = piece.substr(2, piece.size() - 4);
-                        const auto & supported = session.contract_->capabilities.languages;
-                        if (std::find(supported.begin(), supported.end(), code) != supported.end()) {
+                        if (text::language_index(session.contract_->capabilities.languages, code) >= 0) {
                             chunk_language = code;
                             if (result.text_output->language.empty()) result.text_output->language = code;
                         }

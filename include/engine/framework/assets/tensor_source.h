@@ -48,6 +48,7 @@ enum class TensorStorageType {
     IQ4_NL,
     IQ4_XS,
     TQ2_1,
+    FP8_E4M3,
 };
 
 struct TensorMetadata {

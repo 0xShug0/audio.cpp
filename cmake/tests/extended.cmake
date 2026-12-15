@@ -102,6 +102,11 @@ if (ENGINE_ENABLE_METAL)
     add_test(NAME metal_f32_matmul_test COMMAND metal_f32_matmul_test)
     set_tests_properties(metal_f32_matmul_test PROPERTIES
         SKIP_RETURN_CODE 77 LABELS "extended;metal")
+    add_executable(metal_fp8_e4m3_test tests/unittests/test_metal_fp8_e4m3.cpp)
+    target_link_libraries(metal_fp8_e4m3_test PRIVATE ggml ggml-metal)
+    add_test(NAME metal_fp8_e4m3_test COMMAND metal_fp8_e4m3_test)
+    set_tests_properties(metal_fp8_e4m3_test PROPERTIES
+        SKIP_RETURN_CODE 77 LABELS "extended;metal")
     add_executable(metal_im2col_3d_test tests/unittests/test_metal_im2col_3d.cpp)
     target_link_libraries(metal_im2col_3d_test PRIVATE ggml ggml-metal)
     add_test(NAME metal_im2col_3d_test COMMAND metal_im2col_3d_test)

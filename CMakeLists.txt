@@ -468,6 +468,9 @@ set(AUDIOCPP_LIBYAML_COMPILE_DEFINITIONS
     YAML_VERSION_PATCH=5
     YAML_VERSION_STRING=\"0.2.5\"
 )
+if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    list(FILTER AUDIOCPP_LIBYAML_COMPILE_DEFINITIONS EXCLUDE REGEX "^_(POSIX|XOPEN)_")
+endif()
 
 function(audiocpp_configure_runtime_object target_name)
     target_include_directories(${target_name} PUBLIC
@@ -618,6 +621,7 @@ add_library(engine_core OBJECT
     src/framework/text/transliteration/mandarin_pinyin.cpp
     src/framework/text/chunking.cpp
     src/framework/text/codepoints.cpp
+    src/framework/text/language.cpp
     src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
     src/framework/text/text_normalization.cpp
@@ -1163,6 +1167,19 @@ audiocpp_add_model(voice_isolator
         engine::models::voice_isolator::make_voice_isolator_loader
 )
 
+audiocpp_add_model(overtone
+    SOURCES
+        src/community_models/overtone/config.cpp
+        src/community_models/overtone/network.cpp
+        src/community_models/overtone/runtime.cpp
+        src/community_models/overtone/session.cpp
+        src/community_models/overtone/spectral.cpp
+    INCLUDES
+        engine/community_models/overtone/session.h
+    LOADERS
+        engine::models::overtone::make_overtone_loader
+)
+
 audiocpp_add_model(glm_tts
     SOURCES
         src/community_models/glm_tts/assets.cpp
@@ -1346,6 +1363,12 @@ if (ENGINE_ENABLE_NEON)
         src/community_models/sanotts/neon_library_decoder.cpp
         src/community_models/sanotts/neon_istft.cpp
         src/community_models/sanotts/neon_weights.cpp)
+endif()
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT MSVC)
+    # neon_istft.cpp has an SSE4.1 build (runtime-checked in available()).
+    set_source_files_properties(src/community_models/sanotts/neon_istft.cpp PROPERTIES COMPILE_OPTIONS "-msse4.1")
+    # neon_decoder.cpp has an AVX build (runtime-checked in SanoTtsNeonDecoder::available()).
+    set_source_files_properties(src/community_models/sanotts/neon_decoder.cpp PROPERTIES COMPILE_OPTIONS "-mavx")
 endif()
 audiocpp_add_model(sanotts
     SOURCES

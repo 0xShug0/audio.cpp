@@ -33,7 +33,12 @@ bool model_accepts_request_option(
     std::string_view family, std::string_view option,
     const std::optional<std::filesystem::path> &model_spec_override,
     const std::filesystem::path &model_path);
-std::string model_request_params_json(
+struct ModelDiscoveryJson {
+    std::string request = "[]";
+    std::string session = "[]";
+    std::string spec;  // Empty when no contract is available.
+};
+ModelDiscoveryJson model_discovery_json(
     std::string_view family,
     const std::optional<std::filesystem::path> &model_spec_override,
     const std::filesystem::path &model_path);
@@ -186,5 +191,10 @@ engine::runtime::TaskRequest build_openai_transcription_request(
 std::optional<std::filesystem::path>
 find_repository_root(const std::filesystem::path &request_base,
                      const std::filesystem::path &resource_anchor);
+// Resolve the "embeddings" directory next to a model's weights. For a file path
+// (e.g. a standalone .gguf), embeddings live alongside the file in its parent
+// directory; for a directory path, they live directly inside that directory.
+std::filesystem::path
+resolve_model_embeddings_dir(const std::filesystem::path &model_path);
 
 } // namespace minitts::server

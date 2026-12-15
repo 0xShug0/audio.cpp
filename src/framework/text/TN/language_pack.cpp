@@ -278,7 +278,7 @@ std::string LanguagePack::read_money(const Money & value, const Context & contex
     const auto & vocabulary = currency->second;
     auto major = value.amount;
     major.fraction.clear();
-    const auto minor = [&] {
+    const auto read_minor = [&] {
         if (value.amount.fraction.size() > vocabulary.minor_digits)
             throw std::invalid_argument("currency minor-unit precision exceeded");
         Number number{value.amount.fraction, ""};
@@ -289,10 +289,10 @@ std::string LanguagePack::read_money(const Money & value, const Context & contex
         if (field == "amount_format") return value.amount.fraction.size() <= vocabulary.minor_digits ? "major_minor" : "decimal";
         if (field == "precision") return std::to_string(value.amount.fraction.size());
         if (field == "major") return major.integer;
-        if (field == "minor") return minor().integer;
+        if (field == "minor") return read_minor().integer;
         if (field == "amount_words") return vocabulary.read(value.amount, CurrencyPart::Amount, numbers());
         if (field == "major_words") return vocabulary.read(major, CurrencyPart::Major, numbers());
-        if (field == "minor_words") return vocabulary.read(minor(), CurrencyPart::Minor, numbers());
+        if (field == "minor_words") return vocabulary.read(read_minor(), CurrencyPart::Minor, numbers());
         throw std::invalid_argument("unknown currency field: " + std::string(field));
     }, context);
 }

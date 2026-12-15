@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/framework/text/language.h"
 
 // Llama3 BPE tokenization, language/translation instructions and audio injection.
 // A single structural audio marker expands into one ID per projected audio row.
@@ -18,6 +19,8 @@
 #include <vector>
 
 namespace engine::community_models::granite_speech5 {
+
+extern const text::LanguageMap source_languages;
 
 // Pinned prompt/template bytes (from chat_template.jinja at the pinned
 // revision; the trailing "\n ASSISTANT:" space is part of the template).

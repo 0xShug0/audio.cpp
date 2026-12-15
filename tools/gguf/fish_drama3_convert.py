@@ -29,11 +29,12 @@ from safetensors import safe_open
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", type=Path, required=True)
-parser.add_argument("--output", type=Path, help="Intermediate FP16 GGUF (about 68 GiB)")
+parser.add_argument("--output", type=Path, help="Intermediate GGUF: FP16 (about 68 GiB), or with FP8 experts for --expert-type fp8_e4m3")
 parser.add_argument("--input-gguf", type=Path, help="Reuse a prepared FP16 GGUF instead of exporting again")
 parser.add_argument("--quantized-output", type=Path, help="Standalone mixed-quantization GGUF")
 parser.add_argument("--gguf-tool", type=Path, help="Path to the native audiocpp_gguf executable")
-parser.add_argument("--expert-type", choices=("q2_k", "q3_k", "q4_k", "q5_k", "q6_k", "q8_0"), default="q4_k")
+parser.add_argument("--expert-type", choices=("q2_k", "q3_k", "q4_k", "q5_k", "q6_k", "q8_0", "fp8_e4m3"), default="q4_k",
+                    help="Routed expert storage; fp8_e4m3 copies the checkpoint's FP8 codes and scales without requantizing")
 parser.add_argument("--backbone-type", choices=("q2_k", "q3_k", "q4_k", "q5_k", "q6_k", "q8_0"), default="q8_0",
                     help="Dense backbone matrix quantization; audio tower and codec retain their preparation types")
 parser.add_argument("--embedding-type", choices=("f16", "q4_0", "q4_1", "q5_0", "q5_1", "q8_0"), default="q8_0",
@@ -48,6 +49,9 @@ if not arguments.input_gguf and not arguments.output:
     parser.error("provide --output or --input-gguf")
 if arguments.input_gguf and not arguments.quantized_output:
     parser.error("--input-gguf requires --quantized-output")
+if arguments.input_gguf and arguments.expert_type == "fp8_e4m3":
+    # An FP16 archive no longer holds the checkpoint's codes; requantizing it would silently lose them.
+    parser.error("--expert-type fp8_e4m3 copies experts from the checkpoint; use --output instead of --input-gguf")
 if arguments.quantized_output and (not arguments.gguf_tool or not arguments.gguf_tool.is_file()):
     parser.error("--quantized-output requires an existing --gguf-tool executable")
 if arguments.output and arguments.quantized_output and arguments.output.resolve() == arguments.quantized_output.resolve():
@@ -110,6 +114,40 @@ def load_tensor(tensor_name):
     return tensor.to(torch.float32 if tensor.ndim <= 1 or tensor.dtype == torch.float32 else torch.float16).numpy()
 
 
+# GGML_TYPE_FP8_E4M3 and block_fp8 in external/ggml: 128 codes, then one little-endian F32 scale.
+FP8_E4M3_TYPE_ID = 45
+FP8_E4M3_BLOCK_BYTES = 132
+fp8_experts = arguments.expert_type == "fp8_e4m3"
+
+
+def build_fp8_expert_bank(layer_index, projection_name, matrix_shape):
+    out_dim, in_dim = matrix_shape
+    if out_dim % 128 or in_dim % 128:
+        raise RuntimeError(f"FP8 expert matrix shape not divisible by 128: {matrix_shape}")
+    blocks_per_row = in_dim // 128
+    bank = np.empty((expert_count, out_dim, blocks_per_row, FP8_E4M3_BLOCK_BYTES), dtype=np.uint8)
+    for expert_index in range(expert_count):
+        source_tensor_name = f"model.language_model.layers.{layer_index}.mlp.experts.{expert_index}.{projection_name}.weight"
+        shard = shards[weight_map[source_tensor_name]]
+        tensor = shard.get_tensor(source_tensor_name)
+        scale = shard.get_tensor(source_tensor_name + "_scale_inv")
+        if tensor.dtype != torch.float8_e4m3fn or tuple(tensor.shape) != tuple(matrix_shape):
+            raise RuntimeError(f"unexpected FP8 expert tensor: {source_tensor_name} {tensor.dtype} {tuple(tensor.shape)}")
+        if scale.dtype != torch.float32 or tuple(scale.shape) != (out_dim // 128, in_dim // 128):
+            raise RuntimeError(f"unexpected FP8 expert scale: {source_tensor_name} {scale.dtype} {tuple(scale.shape)}")
+        q = tensor.contiguous().view(torch.uint8).numpy()
+        d = scale.contiguous().numpy()
+        if not np.isfinite(d).all():
+            raise RuntimeError(f"Non-finite FP8 scale in {source_tensor_name}")
+        if ((q == 0x7F) | (q == 0xFF)).any():
+            raise RuntimeError(f"NaN FP8 byte in {source_tensor_name}")
+        dst = bank[expert_index]
+        dst[:, :, :128] = q.reshape(out_dim, blocks_per_row, 128)
+        d_bytes = np.ascontiguousarray(d, dtype="<f4").view(np.uint8).reshape(out_dim // 128, blocks_per_row, 4)
+        dst[:, :, 128:] = np.repeat(d_bytes, 128, axis=0)
+    return bank.reshape(-1)
+
+
 tensor_plan = []
 for tensor_name in weight_map:
     if ".experts." in tensor_name or tensor_name.endswith("_scale_inv"):
@@ -122,7 +160,8 @@ for layer_index in range(layer_count):
     for projection_name in ("gate_proj", "up_proj", "down_proj"):
         matrix_shape = (expert_width, hidden_width) if projection_name != "down_proj" else (hidden_width, expert_width)
         tensor_name = f"model.language_model.layers.{layer_index}.mlp.experts.{projection_name}.weight"
-        tensor_plan.append(("model_weights/" + tensor_name, (expert_count, *matrix_shape), np.float16, (layer_index, projection_name)))
+        tensor_plan.append(("model_weights/" + tensor_name, (expert_count, *matrix_shape),
+                            "fp8_e4m3" if fp8_experts else np.float16, (layer_index, projection_name)))
 
 codec = torch.load(arguments.checkpoint / "codec.pth", map_location="cpu", weights_only=True)
 codec = codec.get("state_dict", codec)
@@ -150,7 +189,14 @@ writer.add_array("audiocpp.tensor_names", [tensor_name for tensor_name, _, _, _ 
 writer.add_key_value("audiocpp.tensor_ranks", [len(shape) for _, shape, _, _ in tensor_plan], gguf.GGUFValueType.ARRAY, gguf.GGUFValueType.INT32)
 writer.add_key_value("audiocpp.tensor_shapes", [dimension for _, shape, _, _ in tensor_plan for dimension in shape], gguf.GGUFValueType.ARRAY, gguf.GGUFValueType.INT64)
 for tensor_index, (tensor_name, tensor_shape, tensor_dtype, _) in enumerate(tensor_plan):
-    writer.add_tensor_info(f"_audiocpp.{tensor_index}", tensor_shape, np.dtype(tensor_dtype), math.prod(tensor_shape) * np.dtype(tensor_dtype).itemsize)
+    if isinstance(tensor_dtype, str) and tensor_dtype == "fp8_e4m3":
+        element_count = math.prod(tensor_shape)
+        if element_count % 128:
+            raise RuntimeError(f"FP8 tensor element count not divisible by 128: {tensor_name}")
+        writer.add_tensor_info(f"_audiocpp.{tensor_index}", tensor_shape, np.float32,
+                               element_count // 128 * FP8_E4M3_BLOCK_BYTES, raw_dtype=FP8_E4M3_TYPE_ID)
+    else:
+        writer.add_tensor_info(f"_audiocpp.{tensor_index}", tensor_shape, np.dtype(tensor_dtype), math.prod(tensor_shape) * np.dtype(tensor_dtype).itemsize)
 writer.write_header_to_file()
 writer.write_kv_data_to_file()
 writer.write_ti_data_to_file()
@@ -159,14 +205,18 @@ for tensor_index, (tensor_name, tensor_shape, tensor_dtype, source_name) in enum
         tensor_values = folded_codec[tensor_name.removeprefix("codec_weights/")]
     elif isinstance(source_name, tuple):
         layer_index, projection_name = source_name
-        tensor_values = np.empty(tensor_shape, dtype=tensor_dtype)
-        for expert_index in range(expert_count):
-            source_tensor_name = f"model.language_model.layers.{layer_index}.mlp.experts.{expert_index}.{projection_name}.weight"
-            tensor_values[expert_index] = load_tensor(source_tensor_name)
+        if fp8_experts:
+            tensor_values = build_fp8_expert_bank(layer_index, projection_name, tensor_shape[1:])
+        else:
+            tensor_values = np.empty(tensor_shape, dtype=tensor_dtype)
+            for expert_index in range(expert_count):
+                source_tensor_name = f"model.language_model.layers.{layer_index}.mlp.experts.{expert_index}.{projection_name}.weight"
+                tensor_values[expert_index] = load_tensor(source_tensor_name)
     else:
         tensor_values = load_tensor(source_name)
-    if not np.isfinite(tensor_values).all():
-        raise RuntimeError(f"Non-finite values in {tensor_name}")
+    if not (isinstance(tensor_dtype, str) and tensor_dtype == "fp8_e4m3"):
+        if not np.isfinite(tensor_values).all():
+            raise RuntimeError(f"Non-finite values in {tensor_name}")
     writer.write_tensor_data(tensor_values)
     if tensor_index % 20 == 0 or isinstance(source_name, tuple):
         print(f"{tensor_index + 1}/{len(tensor_plan)} {tensor_name}", flush=True)

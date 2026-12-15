@@ -1,4 +1,6 @@
 #include "engine/models/m5_tts/session.h"
+#include "engine/framework/runtime/language.h"
+#include "engine/framework/text/language.h"
 
 #include "engine/models/m5_tts/ar.h"
 #include "engine/framework/audio/conversion.h"
@@ -18,24 +20,18 @@
 #include <chrono>
 #include <cmath>
 #include <random>
-#include <map>
 
 namespace engine::models::m5_tts {
 namespace {
 
 std::pair<std::string, std::string> language_condition(const std::string & language) {
-    static const std::map<std::string, std::pair<std::string, std::string>> names = {
-        {"", {"Chinese", ""}}, {"auto", {"Chinese", ""}}, {"zh", {"Chinese", ""}},
-        {"Chinese", {"Chinese", ""}}, {"yue", {"Chinese", "yue"}},
-        {"zh-Sichuan", {"Chinese", "chuan"}},
-        {"en", {"English", ""}}, {"English", {"English", ""}},
-        {"de", {"German", ""}}, {"German", {"German", ""}},
-        {"fr", {"French", ""}}, {"French", {"French", ""}},
-        {"ja", {"Japanese", ""}}, {"Japanese", {"Japanese", ""}},
-        {"ko", {"Korean", ""}}, {"Korean", {"Korean", ""}}};
-    const auto found = names.find(language);
-    if (found == names.end()) throw runtime::InvalidRequestError("M5-TTS does not support language: " + language);
-    return found->second;
+    static const auto names = text::LanguageMap::exact({
+        {"zh", "", {"Chinese", "auto", "yue", "zh-Sichuan"}}, {"en", "", {"English"}},
+        {"de", "", {"German"}}, {"fr", "", {"French"}}, {"ja", "", {"Japanese"}},
+        {"ko", "", {"Korean"}}}, text::LanguageFormat::Name);
+    const auto name = names.find(language.empty() ? "zh" : language);
+    if (!name) throw runtime::InvalidRequestError("M5-TTS does not support language: " + language);
+    return {std::string(*name), language == "yue" ? "yue" : language == "zh-Sichuan" ? "chuan" : ""};
 }
 
 std::string conditioned_text(const std::string & value, const std::string & speaker,
@@ -145,8 +141,7 @@ private:
             throw runtime::InvalidRequestError("M5-TTS cloning requires reference audio");
         const auto reference_text = runtime::find_option(request.options, {"reference_text"}).value_or("");
         if (cloning && reference_text.empty()) throw runtime::InvalidRequestError("M5-TTS cloning requires reference_text");
-        auto language_tag = request.text_input->language;
-        if (voice && voice->style && voice->style->language) language_tag = *voice->style->language;
+        const auto language_tag = runtime::voice_language(voice).value_or(request.text_input->language);
         const auto [language, accent] = language_condition(language_tag);
         const auto instruction = runtime::find_option(request.options, {"instruct"}).value_or("");
         auto speaker = cloning ? std::string("None") : runtime::find_option(request.options, {"voice_id"}).value_or("1");

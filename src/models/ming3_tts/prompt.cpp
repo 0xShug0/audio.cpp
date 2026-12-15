@@ -1,4 +1,5 @@
 #include "engine/models/ming3_tts/prompt.h"
+#include "engine/models/ming3_tts/language.h"
 
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/json.h"
@@ -85,17 +86,7 @@ MingPrompt MingPromptBuilder::build(const std::string & text, const MingPromptOp
         throw std::runtime_error("Ming " + task + " does not accept structured controls");
     }
     std::string prompt = "Please generate speech based on the following description.\n";
-    if (!language.empty()) {
-        std::string key = language;
-        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        static const std::map<std::string, std::string> languages{
-            {"zh", "Chinese"}, {"zh-cn", "Chinese"}, {"chinese", "Chinese"}, {"en", "English"}, {"english", "English"},
-            {"ja", "Japanese"}, {"japanese", "Japanese"}, {"ko", "Korean"}, {"korean", "Korean"}, {"de", "German"},
-            {"german", "German"}, {"fr", "French"}, {"french", "French"}, {"es", "Spanish"}, {"spanish", "Spanish"},
-            {"yue", "Chinese"}, {"zh-yue", "Chinese"}, {"cantonese", "Chinese"}};
-        const auto canonical = languages.find(key);
-        prompt += "Target language: " + (canonical == languages.end() ? language : canonical->second) + ".\n";
-    }
+    prompt += language_instruction(language, LanguagePrompt::TTS);
     const auto target = io::trim_ascii_whitespace(text);
     if (target.empty()) throw std::runtime_error("Ming text must not be empty");
     std::vector<std::string> pieces{"<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n",

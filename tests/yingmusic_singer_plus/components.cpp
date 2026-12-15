@@ -31,6 +31,7 @@ int main(int argc, char ** argv) {
         const auto melody_audio = minitts::cli::find_arg(argc, argv, "--melody-audio");
         const auto output = minitts::cli::find_arg(argc, argv, "--output");
         const auto requests = std::stoi(minitts::cli::find_arg(argc, argv, "--requests").value_or("1"));
+        const auto espeak_library = minitts::cli::find_arg(argc, argv, "--espeak-library-path");
         const auto cases = minitts::cli::find_arg(argc, argv, "--cases");
         if (!minitts::cli::has_arg(argc, argv, "--log")) throw std::invalid_argument("--log required");
         minitts::cli::require_known_args(argc, argv);
@@ -63,7 +64,7 @@ int main(int argc, char ** argv) {
         const auto frames = fixture->require_metadata("reference").shape[1];
         const auto ref_frames = static_cast<int64_t>(read_i32("reference_frames").at(0));
         if (mode == "text_cases") {
-            TextFrontend frontend(*weights, vocabulary.value(), execution);
+            TextFrontend frontend(*weights, vocabulary.value(), execution, espeak_library.value_or(""));
             const auto root = engine::io::json::parse_file(cases.value());
             for (const auto & item : root.as_array()) {
                 std::vector<int32_t> actual;
@@ -113,7 +114,7 @@ int main(int argc, char ** argv) {
                     {engine::audio::WavSampleFormat::Float32});
             }
         } else if (mode == "text") {
-            TextFrontend frontend(*weights, vocabulary.value(), execution);
+            TextFrontend frontend(*weights, vocabulary.value(), execution, espeak_library.value_or(""));
             const auto actual = frontend.align(reference_text.value(), text.value(), ref_frames, frames, "sentence_level");
             const auto expected = read_i32("tokens");
             engine::debug::trace_log_i32("yingmusic_singer_plus.reference.tokens.actual", {frames}, actual);

@@ -333,46 +333,18 @@ bool model_accepts_request_option(
 }
 
 // The `options.request` rows of the model's spec, as a JSON array, for
-// `GET /v1/models?include_params=true`. Rows are passed through as the spec
-// declares them; an enum row that names a known `preset` also gains the
-// preset's `values`, so a client needs no copy of the preset table. A spec need
-// not be on schema_version 1: older-format specs may document their options
-// too. Those skip the typed validator, so a row that is not an object is left
-// out. A spec with no request options gets "[]".
-std::string model_request_params_json(
-    std::string_view family,
-    const std::optional<std::filesystem::path> &model_spec_override,
-    const std::filesystem::path &model_path) {
+// Preserve declared rows and expand known enum presets for both option scopes.
+static std::string option_rows_json(const engine::io::json::Value *options,
+                                    const char *scope) {
   namespace json = engine::io::json;
-  json::Value spec;
-  {
-    engine::model_spec::ScopedSpecOverride scoped(model_spec_override,
-                                                  model_path);
-    try {
-      const auto spec_path =
-          engine::model_spec::find_contract_spec_path(family);
-      if (!spec_path.has_value()) {
-        return "[]";
-      }
-      spec = engine::model_spec::load_contract_spec(*spec_path);
-    } catch (const std::runtime_error &ex) {
-      if (!is_missing_model_contract_error(ex.what())) {
-        throw;
-      }
-      return "[]";
-    }
-  }
-  const auto *options = spec.find("options");
-  const auto *request = options != nullptr && options->is_object()
-                            ? options->find("request")
-                            : nullptr;
-  if (request == nullptr || !request->is_array()) {
+  const auto *entries = options && options->is_object() ? options->find(scope) : nullptr;
+  if (!entries || !entries->is_array()) {
     return "[]";
   }
   json::Value::Array rows;
-  rows.reserve(request->as_array().size());
+  rows.reserve(entries->as_array().size());
   const auto &presets = engine::model_spec::option_presets();
-  for (const auto &row : request->as_array()) {
+  for (const auto &row : entries->as_array()) {
     if (!row.is_object()) {
       continue;
     }
@@ -393,6 +365,34 @@ std::string model_request_params_json(
     rows.push_back(json::Value::make_object(std::move(expanded)));
   }
   return json::stringify(json::Value::make_array(std::move(rows)));
+}
+
+ModelDiscoveryJson model_discovery_json(
+    std::string_view family,
+    const std::optional<std::filesystem::path> &model_spec_override,
+    const std::filesystem::path &model_path) {
+  namespace json = engine::io::json;
+  json::Value spec;
+  {
+    engine::model_spec::ScopedSpecOverride scoped(model_spec_override,
+                                                  model_path);
+    try {
+      const auto spec_path =
+          engine::model_spec::find_contract_spec_path(family);
+      if (!spec_path.has_value()) {
+        return {};
+      }
+      spec = engine::model_spec::load_contract_spec(*spec_path);
+    } catch (const std::runtime_error &ex) {
+      if (!is_missing_model_contract_error(ex.what())) {
+        throw;
+      }
+      return {};
+    }
+  }
+  const auto *options = spec.find("options");
+  return {option_rows_json(options, "request"), option_rows_json(options, "session"),
+          json::stringify(spec)};
 }
 
 std::string json_quote(std::string_view value) {
@@ -1685,6 +1685,15 @@ find_repository_root(const std::filesystem::path &request_base,
     return find_ancestor(resource_anchor, has_model_specs);
   }
   return std::nullopt;
+}
+
+std::filesystem::path
+resolve_model_embeddings_dir(const std::filesystem::path &model_path) {
+  std::error_code ec;
+  const auto base_dir = std::filesystem::is_regular_file(model_path, ec)
+      ? model_path.parent_path()
+      : model_path;
+  return base_dir / "embeddings";
 }
 
 } // namespace minitts::server

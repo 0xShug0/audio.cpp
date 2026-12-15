@@ -5,8 +5,15 @@
 
 int main(int argc, char ** argv) try {
     using engine::audio::EspeakPhonemizer;
+    using engine::audio::EspeakOptions;
+    using engine::audio::EspeakIpa;
+    using engine::audio::EspeakSpacing;
     using engine::test::require;
     require(argc == 3, "expected complete and incomplete test libraries");
+    require(engine::audio::syllabic_to_schwa(u8"n\u0329 \u0279\u0329 \u014b\u0329") ==
+        u8"\u1d4an \u1d4a\u0279 \u1d4a\u014b", "schwa precedes the whole IPA consonant");
+    require(engine::audio::syllabic_to_schwa(u8"\u0329a\u2003\u0329b") == u8"a\u2003b",
+        "drop unattached syllabic marks");
     const auto fails = [](auto action) {
         try { action(); } catch (const std::exception &) { return true; }
         return false;
@@ -20,6 +27,42 @@ int main(int argc, char ** argv) try {
     EspeakPhonemizer french(argv[1], {}, {"fr"});
     require(english.phonemize("", 2).empty(), "empty text");
     require(english.phonemize("hello|world", 7, "/") == "en-us:7:hello/en-us:7:world", "clauses and mode");
+    const EspeakOptions plain{",!?"};
+    // Both the no-break space and 你 end in byte 0xA0. Never split them before a mark.
+    require(french.phonemize(u8"Bonjour\u00a0! Pouvez-vous confirmer votre arrivée demain\u00a0?", plain) ==
+        u8"fr:24322:Bonjour\u00a0! fr:24322:Pouvez-vous confirmer votre arrivée demain\u00a0?",
+        "preserve French nonbreaking spaces before punctuation");
+    require(english.phonemize(u8"I was thinking about you on my way home, and I miss you 你!", plain) ==
+        u8"en-us:24322:I was thinking about you on my way home, en-us:24322:and I miss you 你!",
+        "preserve whole UTF-8 characters before punctuation");
+    require(english.phonemize("", plain).empty(), "empty IPA");
+    require(english.phonemize("?!  ", plain) == "?!", "punctuation only");
+    require(english.phonemize("!Hi,  there?!", plain) == "!en-us:24322:Hi,  en-us:24322:there?!",
+        "restore leading, inner and trailing punctuation");
+    require(english.phonemize("a__b_  (fr)c|d", plain) == "en-us:24322:ab c en-us:24322:d",
+        "phone separators, language flags and clause boundaries");
+    EspeakOptions separated{u8",!…"};
+    separated.phone_separator = "|";
+    separated.word_separator = "|_|";
+    separated.keep_stress = false;
+    require(english.phonemize(u8"ˈa__b_  (fr)ˌc , … d!", separated) ==
+        u8"en-us:24322:a|b|_|c|,|…|en-us:24322:d|!", "unstressed IPA with phone and word boundaries");
+    require(english.phonemize("a(fr)b", {"!", EspeakIpa::Plain, false}) == "en-us:24322:a(fr)b",
+        "preserve language flags");
+    require(english.phonemize("a-b", {"-", EspeakIpa::Tied}) == "en-us:221570:a-en-us:221570:b",
+        "tied IPA mode");
+    const EspeakOptions unicode{u8"\u00bf\u2026!", EspeakIpa::Tied, false, U'^', EspeakSpacing::SeparateFollowing, u8"\u00bf"};
+    require(english.phonemize(u8"\u00bfHi\u2026there!", unicode) ==
+        u8"\u00bfen-us:24194:Hi\u2026 en-us:24194:there!", "Unicode punctuation and custom tie");
+    require(english.phonemize(u8"a\u2014b", unicode) == u8"en-us:24194:a\u2014b",
+        "different punctuation with a shared UTF-8 prefix stays in one clause");
+    const EspeakOptions initial{u8"¿¡()", EspeakIpa::Plain, true, U'\u0361',
+        EspeakSpacing::SeparateFollowing, u8"¿¡"};
+    require(english.phonemize(u8"¿¡Hi", initial) == u8"¿¡ en-us:24322:Hi",
+        "only a single opening mark attaches to the first word");
+    require(english.phonemize("(abc)", initial) == "( en-us:24322:abc)",
+        "source parentheses survive language switch removal");
+    require(fails([&] { english.phonemize("hello", {"\xc2"}); }), "invalid UTF-8 punctuation");
     require(fails([&] { EspeakPhonemizer p(argv[1], {}, {"missing"}); }), "missing voice");
     require(english.phonemize("hello", 2) == "en-us:2:hello", "reselect after missing voice");
     require(french.phonemize("hello", 2) == "fr:2:hello", "switch voice");

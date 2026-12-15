@@ -1,4 +1,6 @@
 #include "engine/framework/runtime/moe_options.h"
+#include "engine/framework/runtime/language.h"
+#include "engine/framework/text/language.h"
 #include "engine/community_models/nemotron_transcribe/session.h"
 
 #include "engine/community_models/nemotron_transcribe/assets.h"
@@ -14,7 +16,6 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
-#include <map>
 #include <stdexcept>
 
 namespace engine::models::nemotron_transcribe {
@@ -45,33 +46,17 @@ int bounded_option(const runtime::SessionOptions & options, const char * key, in
 }  // namespace
 
 std::string language_name(const std::string & value) {
-    static const std::map<std::string, std::string> names = {
-        {"en", "English"}, {"zh", "Chinese"}, {"ja", "Japanese"}, {"es", "Spanish"},
-        {"fr", "French"}, {"de", "German"}, {"it", "Italian"}, {"pt", "Portuguese"},
-        {"ko", "Korean"}, {"ru", "Russian"}, {"ar", "Arabic"}, {"hi", "Hindi"},
-        {"nl", "Dutch"}, {"pl", "Polish"}, {"uk", "Ukrainian"}, {"vi", "Vietnamese"},
-        {"th", "Thai"}, {"id", "Indonesian"}, {"tr", "Turkish"}, {"fa", "Persian"},
-        {"hy", "Armenian"}, {"nn", "Norwegian"}, {"nb", "Norwegian"}, {"no", "Norwegian"},
-        {"bg", "Bulgarian"}, {"hr", "Croatian"}, {"cs", "Czech"}, {"da", "Danish"},
-        {"et", "Estonian"}, {"fi", "Finnish"}, {"el", "Greek"}, {"he", "Hebrew"},
-        {"hu", "Hungarian"}, {"lv", "Latvian"}, {"lt", "Lithuanian"}, {"mt", "Maltese"},
-        {"ta", "Tamil"}, {"bn", "Bengali"}, {"ro", "Romanian"}, {"sk", "Slovak"},
-        {"sl", "Slovenian"}, {"sv", "Swedish"}, {"tl", "Filipino"}, {"fil", "Filipino"}};
+    static const auto names = text::LanguageMap::exact({
+        "en", "zh", "ja", "es", "fr", "de", "it", "pt", "ko", "ru", "ar", "hi", "nl", "pl", "uk",
+        "vi", "th", "id", "tr", "fa", "hy", {"no", "Norwegian", {"nn", "nb"}}, "bg", "hr", "cs",
+        "da", "et", "fi", "el", "he", "hu", "lv", "lt", "mt", "ta", "bn", "ro", "sk", "sl", "sv",
+        {"fil", "Filipino", {"tl"}}}, text::LanguageFormat::Name);
     // Match the reference's short and regional language tags, retaining custom names.
-    const auto first = value.find_first_not_of(" \t\r\n\f\v");
-    if (first == std::string::npos) return value;
-    auto normalized = value.substr(first, value.find_last_not_of(" \t\r\n\f\v") - first + 1);
-    for (auto & character : normalized) {
-        if (character >= 'A' && character <= 'Z') character += 'a' - 'A';
-        if (character == '_') character = '-';
-    }
-    const auto separator = normalized.find('-');
-    if (separator != std::string::npos) {
-        if (normalized.find('-', separator + 1) != std::string::npos) return value;
-        normalized.resize(separator);
-    }
-    const auto found = names.find(normalized);
-    return found == names.end() ? value : found->second;
+    const auto key = text::language_key(value);
+    const auto base = text::base_language(key);
+    if (base.size() < key.size() && key.find_first_of("-_", base.size() + 1) != std::string::npos)
+        return value;
+    return std::string(names.find(base).value_or(value));
 }
 
 namespace {
@@ -185,8 +170,7 @@ public:
                 throw runtime::InvalidRequestError("CTC timestamps and speaker labels require a source-language transcript");
             auto instruction = runtime::find_option(request.options, {"instruct"}).value_or(
                 request.text_input ? request.text_input->text : "");
-            const auto language = runtime::find_option(request.options, {"language"}).value_or(
-                request.text_input && !request.text_input->language.empty() ? request.text_input->language : "auto");
+            const auto language = runtime::option_or_text_language(request.options, request.text_input).value_or("auto");
             if (instruction.empty()) {
                 if (mode == "audio_qa") throw runtime::InvalidRequestError("audio_qa requires instruct or text_input");
                 if (mode == "translation") {

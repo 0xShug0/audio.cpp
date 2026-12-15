@@ -1,4 +1,5 @@
 #include "engine/community_models/sanotts/session.h"
+#include "engine/community_models/piper_tts/language.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/options.h"
@@ -184,17 +185,21 @@ SanoTtsSession::SanoTtsSession(
         {{"decoder", "default",
           {{"default", {options.backend.type}, {}, {}},
            {"ggml", {options.backend.type}, {}, {}},
+           {"native", {core::BackendType::Cpu}, {}, {}},
            {"neon", {core::BackendType::Cpu}, {}, {}}}},
          {"istft", "default",
           {{"default", {options.backend.type}, {}, {}},
            {"host", {options.backend.type}, {}, {}},
+           {"native", {options.backend.type}, {}, {}},
            {"neon", {options.backend.type}, {}, {}}}}});
     const auto & decoder_plan = exec_plan.at("decoder");
     const auto cpu_decoder = decoder_plan.impl == "neon" ? SanoTtsCpuDecoder::Neon
+        : decoder_plan.impl == "native" ? SanoTtsCpuDecoder::Native
         : decoder_plan.impl == "ggml" ? SanoTtsCpuDecoder::Ggml
         : SanoTtsCpuDecoder::Auto;
     const auto & istft_plan = exec_plan.at("istft");
     const auto istft = istft_plan.impl == "neon" ? SanoTtsIstft::Neon
+        : istft_plan.impl == "native" ? SanoTtsIstft::Native
         : istft_plan.impl == "host" ? SanoTtsIstft::Host
         : SanoTtsIstft::Auto;
     if (assets_->graph == SanoTtsGraph::Nano) {
@@ -205,11 +210,11 @@ SanoTtsSession::SanoTtsSession(
         runtime_ = std::make_unique<SanoTtsNativeRuntime>(
             assets_, options.backend, cpu_decoder, istft);
     } else {
-        if (decoder_plan.impl == "neon") {
-            throw std::runtime_error("sanotts.exec_plan.decoder: NEON requires a Nano-lineage model");
+        if (decoder_plan.impl == "neon" || decoder_plan.impl == "native") {
+            throw std::runtime_error("sanotts.exec_plan.decoder: " + decoder_plan.impl + " requires a Nano-lineage model");
         }
-        if (istft_plan.impl == "neon") {
-            throw std::runtime_error("sanotts.exec_plan.istft: NEON requires a Nano-lineage model");
+        if (istft_plan.impl == "neon" || istft_plan.impl == "native") {
+            throw std::runtime_error("sanotts.exec_plan.istft: " + istft_plan.impl + " requires a Nano-lineage model");
         }
         piper_frontend_ = std::make_unique<SanoTtsPiperFrontend>(
             session_path(options, "sanotts.espeak_library_path"),
@@ -242,11 +247,7 @@ runtime::TaskResult SanoTtsSession::run(const runtime::TaskRequest & request) {
     }
     const std::string voice_language =
         assets_->graph == SanoTtsGraph::Nano ? "en" : assets_->piper.language;
-    if (!request.text_input->language.empty() &&
-        request.text_input->language != voice_language &&
-        !(voice_language == "en" &&
-          (request.text_input->language == "en-us" ||
-           request.text_input->language == "English"))) {
+    if (!piper_tts::accepts_language(voice_language, request.text_input->language)) {
         throw std::runtime_error(
             "this sanoTTS voice supports language '" + voice_language + "' only");
     }

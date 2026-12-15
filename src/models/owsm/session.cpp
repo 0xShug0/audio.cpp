@@ -1,4 +1,5 @@
 #include "engine/models/owsm/model.h"
+#include "engine/models/owsm/language.h"
 
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
@@ -89,12 +90,8 @@ private:
             throw std::runtime_error("OWSM v4 requires audio input");
         }
         const auto started = std::chrono::steady_clock::now();
-        auto language = runtime::find_option(request.options, {"language"}).value_or("eng");
-        const auto target = runtime::find_option(request.options, {"target_language"});
-        auto language_token = language == "auto" ? -1 : assets_->token_id("<" + language + ">");
-        const auto task_token = target.has_value()
-            ? assets_->token_id("<st_" + *target + ">")
-            : assets_->token_id("<asr>");
+        auto [language, target, language_token, task_token] =
+            engine::models::owsm::language_prompt(request.options, *assets_);
         const bool timestamps = runtime::parse_bool_option(
             runtime::find_option(request.options, {"return_timestamps"}).value_or("false"),
             "return_timestamps");
