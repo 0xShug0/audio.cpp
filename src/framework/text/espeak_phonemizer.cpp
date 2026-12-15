@@ -235,9 +235,18 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
             !attach_initial) out += ' ';
         const auto start = out.size();
         bool space = false;
+        bool boundary = !out.empty();
         for (size_t i = 0; i < raw.size(); ++i) {
             const auto c = static_cast<unsigned char>(raw[i]);
-            if (c == '_') continue;
+            if (c == '_') {
+                boundary = !out.empty();
+                continue;
+            }
+            if (!options.keep_stress && c == 0xcb &&
+                (raw.compare(i, 2, u8"\u02c8") == 0 || raw.compare(i, 2, u8"\u02cc") == 0)) {
+                ++i; // IPA primary and secondary stress.
+                continue;
+            }
             if (options.remove_language_flags && c == '(') {
                 const auto end = raw.find(')', i + 1);
                 if (end != std::string::npos && end > i + 1) {
@@ -249,7 +258,9 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
                 space = out.size() > start;
                 continue;
             }
-            if (space) out += ' ';
+            if (space) out += options.word_separator;
+            else if (boundary) out += options.phone_separator;
+            boundary = false;
             space = false;
             out += raw[i];
         }
@@ -267,6 +278,14 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
         size_t first = i;
         while (first > begin && ascii_space(text[first - 1])) --first;
         if (first > begin) append_ipa(text.substr(begin, first - begin));
+        if (!options.phone_separator.empty()) {
+            if (!out.empty()) out += options.phone_separator;
+            out.append(text, i, width);
+            i += width;
+            while (i < text.size() && ascii_space(text[i])) ++i;
+            begin = i;
+            continue;
+        }
         attach_initial = i == 0 && options.attached_initial_marks.find(std::string_view(text).substr(i, width))
             != std::string_view::npos;
         i += width;
