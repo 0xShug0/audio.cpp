@@ -444,7 +444,10 @@ struct SnacDecoderRuntime::Impl {
                               noise.size() * sizeof(float));
     }
     const auto started = Clock::now();
-    core::compute_backend_graph(execution.backend(), graph->graph);
+    const ggml_status status = core::compute_backend_graph(execution.backend(), graph->graph);
+    if (status != GGML_STATUS_SUCCESS) {
+        throw std::runtime_error(std::string("SNAC decoder graph compute failed: ") + ggml_status_to_string(status));
+    }
     ggml_backend_synchronize(execution.backend());
     debug::timing_log_scalar(config.trace_name + ".decode_ms",
                              debug::elapsed_ms(started, Clock::now()));

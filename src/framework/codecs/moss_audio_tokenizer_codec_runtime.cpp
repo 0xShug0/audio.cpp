@@ -1074,7 +1074,8 @@ MossAudioTokenizerCodes MossAudioTokenizerEncoder::encode(const MossAudioTokeniz
     }
 
     core::set_backend_threads(impl_->backend, impl_->threads);
-    const ggml_status status = ggml_backend_graph_compute(impl_->backend, graph.graph);
+    const ggml_status status = core::cancel_dispatch_check(impl_->backend) ? GGML_STATUS_ABORTED
+        : ggml_backend_graph_compute(impl_->backend, graph.graph);
     ggml_backend_synchronize(impl_->backend);
     if (status != GGML_STATUS_SUCCESS) {
         throw std::runtime_error("MOSS codec encoder forward graph compute failed");
@@ -1529,7 +1530,8 @@ MossAudioTokenizerAudio MossAudioTokenizerDecoder::decode(const MossAudioTokeniz
 
     const auto compute_start = std::chrono::steady_clock::now();
     core::set_backend_threads(impl_->backend, impl_->threads);
-    const ggml_status status = ggml_backend_graph_compute(impl_->backend, graph.graph);
+    const ggml_status status = core::cancel_dispatch_check(impl_->backend) ? GGML_STATUS_ABORTED
+        : ggml_backend_graph_compute(impl_->backend, graph.graph);
     ggml_backend_synchronize(impl_->backend);
     if (collect_timing) {
         graph_compute_ms = engine::debug::elapsed_ms(compute_start);

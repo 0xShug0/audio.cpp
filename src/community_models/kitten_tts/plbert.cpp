@@ -334,7 +334,14 @@ struct PlbertSession {
         core::set_backend_threads(backend, n_threads);
         ggml_status status = GGML_STATUS_SUCCESS;
         const double compute_ms =
-            measure_ms([&]() { status = scheduler ? ggml_backend_sched_graph_compute(scheduler.get(), graph) : engine::core::compute_backend_graph(backend, graph, plan); });
+            measure_ms([&]() {
+                if (scheduler) {
+                    status = core::cancel_dispatch_check(backend) ? GGML_STATUS_ABORTED
+                        : ggml_backend_sched_graph_compute(scheduler.get(), graph);
+                } else {
+                    status = engine::core::compute_backend_graph(backend, graph, plan);
+                }
+            });
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error(std::string("kitten_plbert_encode graph compute failed: ") +
                                      ggml_status_to_string(status));

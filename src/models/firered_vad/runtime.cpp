@@ -339,7 +339,9 @@ public:
             for (int layer = 0; layer < kLayers; ++layer) core::write_tensor_f32(cache_inputs[layer], retain_state ? caches[layer] : zeros);
         }
         const auto started = std::chrono::steady_clock::now();
-        const auto status = scheduler ? ggml_backend_sched_graph_compute(scheduler.get(), graph)
+        const auto status = scheduler
+            ? core::cancel_dispatch_check(execution.backend()) ? GGML_STATUS_ABORTED
+                : ggml_backend_sched_graph_compute(scheduler.get(), graph)
             : core::compute_graph(execution, graph, plan, "firered_vad");
         if (status != GGML_STATUS_SUCCESS)
             throw std::runtime_error("FireRed VAD graph execution failed");

@@ -84,6 +84,7 @@ struct GigaEdgeTextModels::State {
         graphs.clear();
         store.reset();
         if (backend != nullptr) {
+            core::cancel_unregister_backend(backend);
             ggml_backend_free(backend);
         }
     }

@@ -399,7 +399,8 @@ struct PlbertSession {
         ggml_backend_tensor_set(attn_mask, attn_mask_host.data(), 0, ggml_nbytes(attn_mask));
         core::set_backend_threads(backend, n_threads);
         const ggml_status status = scheduler
-            ? ggml_backend_sched_graph_compute(scheduler.get(), graph)
+            ? core::cancel_dispatch_check(backend) ? GGML_STATUS_ABORTED
+                : ggml_backend_sched_graph_compute(scheduler.get(), graph)
             : engine::core::compute_backend_graph(backend, graph);
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error(std::string("kokoro_plbert_encode graph compute failed: ") + ggml_status_to_string(status));

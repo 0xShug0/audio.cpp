@@ -541,7 +541,10 @@ struct NemoNanoCodecRuntime::Impl {
             0,
             dequantized.size() * sizeof(float));
         const auto start = Clock::now();
-        core::compute_backend_graph(backend, graph_ref.graph);
+        const ggml_status status = core::compute_backend_graph(backend, graph_ref.graph);
+        if (status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error(std::string("NeMo nano codec graph compute failed: ") + ggml_status_to_string(status));
+        }
         debug::timing_log_scalar("nemo_nano_codec.graph.compute_ms", debug::elapsed_ms(start));
         runtime::AudioBuffer audio;
         audio.sample_rate = static_cast<int>(config.sample_rate);

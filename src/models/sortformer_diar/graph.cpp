@@ -11,6 +11,7 @@
 #include <cmath>
 #include <optional>
 #include <stdexcept>
+#include <string>
 
 namespace engine::models::sortformer_diar {
 
@@ -364,7 +365,11 @@ void ensure_sortformer_inference_graph(
             assets.model_config.fc_encoder.hidden_size,
             next_graph->encoder_frames,
             assets.model_config.fc_encoder.max_position_embeddings));
-    engine::core::compute_backend_graph(next_graph->backend, next_graph->pos_projection_graph);
+    const ggml_status status =
+        engine::core::compute_backend_graph(next_graph->backend, next_graph->pos_projection_graph);
+    if (status != GGML_STATUS_SUCCESS) {
+        throw std::runtime_error(std::string("Sortformer diar pos projection graph compute failed: ") + ggml_status_to_string(status));
+    }
     for (size_t i = 0; i < next_graph->projected_pos_emb.size(); ++i) {
         ggml_backend_tensor_copy(
             next_graph->projected_pos_emb_computed[i].tensor,

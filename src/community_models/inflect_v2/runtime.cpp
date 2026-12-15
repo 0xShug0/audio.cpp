@@ -1066,6 +1066,7 @@ struct InflectV2VitsRuntime::State {
         ggml_backend_t value = nullptr;
         ~BackendOwner() {
             if (value != nullptr) {
+                core::cancel_unregister_backend(value);
                 ggml_backend_free(value);
             }
         }

@@ -424,6 +424,7 @@ struct BackendOwner {
     BackendOwner & operator=(const BackendOwner &) = delete;
     ~BackendOwner() {
         if (value != nullptr) {
+            core::cancel_unregister_backend(value);
             ggml_backend_free(value);
         }
     }

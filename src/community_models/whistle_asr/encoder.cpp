@@ -368,7 +368,10 @@ WhistleEncoderOutput WhistleEncoderRuntime::encode(const MelFeatures & mel) {
     std::vector<int32_t> position_values(static_cast<size_t>(frames));
     std::iota(position_values.begin(), position_values.end(), 0);
     ggml_backend_tensor_set(positions, position_values.data(), 0, position_values.size() * sizeof(int32_t));
-    if (ggml_backend_graph_compute(execution_context_->backend(), graph) != GGML_STATUS_SUCCESS) {
+    const ggml_status status = core::cancel_dispatch_check(execution_context_->backend())
+                                   ? GGML_STATUS_ABORTED
+                                   : ggml_backend_graph_compute(execution_context_->backend(), graph);
+    if (status != GGML_STATUS_SUCCESS) {
         throw std::runtime_error("Failed to compute the Whistle encoder graph");
     }
 

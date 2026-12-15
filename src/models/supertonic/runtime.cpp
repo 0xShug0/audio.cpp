@@ -2389,6 +2389,7 @@ struct SupertonicRuntime::State {
 
         ~BackendOwner() {
             if (backend != nullptr) {
+                core::cancel_unregister_backend(backend);
                 ggml_backend_free(backend);
             }
         }
