@@ -1360,6 +1360,12 @@ if (ENGINE_ENABLE_NEON)
         src/community_models/sanotts/neon_istft.cpp
         src/community_models/sanotts/neon_weights.cpp)
 endif()
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT MSVC)
+    # neon_istft.cpp has an SSE4.1 build (runtime-checked in available()).
+    set_source_files_properties(src/community_models/sanotts/neon_istft.cpp PROPERTIES COMPILE_OPTIONS "-msse4.1")
+    # neon_decoder.cpp has an AVX build (runtime-checked in SanoTtsNeonDecoder::available()).
+    set_source_files_properties(src/community_models/sanotts/neon_decoder.cpp PROPERTIES COMPILE_OPTIONS "-mavx")
+endif()
 audiocpp_add_model(sanotts
     SOURCES
         src/community_models/sanotts/assets.cpp

@@ -6,7 +6,7 @@
 
 namespace engine::models::sanotts {
 
-/** AArch64 NEON replacement for the host log-magnitude/phase iSTFT used by the
+/** AArch64 NEON (or x86-64 SSE4.1) replacement for the host log-magnitude/phase iSTFT used by the
  *  sanoTTS runtime (n_fft 1024, hop 256 only).
  *
  *  Input is the decoder output, frames x (n_fft + 2): n_fft/2 + 1 log
