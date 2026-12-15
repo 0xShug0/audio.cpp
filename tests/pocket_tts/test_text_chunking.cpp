@@ -3,6 +3,7 @@
 // tokenizer of the English PocketTTS model.
 #include "engine/framework/tokenizers/sentencepiece.h"
 #include "engine/models/pocket_tts/assets.h"
+#include "engine/models/pocket_tts/routing.h"
 #include "engine/models/pocket_tts/text_conditioner.h"
 
 #include <filesystem>
@@ -133,6 +134,29 @@ void test_sentence_ends(const PocketTTSAssets & assets) {
          "it was the season of Light, it was the season of Darkness."});
 }
 
+// Gradium Phonon also ends sentences on "。！？", the danda and the Arabic question mark, as
+// Gradium's runtime does; PocketTTS keeps its reference's ".!...?". script-marks-char.model has
+// one piece per character, so "一 二 。" is six tokens.
+void test_phonon_script_sentence_ends() {
+    PocketTTSAssets phonon;
+    phonon.tokenizer_pieces = engine::tokenizers::load_sentencepiece_model(
+        std::filesystem::path(ENGINE_TEST_ASSET_ROOT) / "tokenizers" / "script-marks-char.model");
+    phonon.impl = &engine::models::pocket_tts::implementation_for_family("gradium_phonon");
+    expect_chunks(phonon, "一 二 。 三 四 。", 6, {"一 二 。", "三 四 。"});
+    expect_chunks(phonon, "五 六 ！ 七 八 ？", 6, {"五 六 ！", "七 八 ？"});
+    expect_chunks(phonon, "क ख । ग घ ।", 6, {"क ख ।", "ग घ ।"});
+    expect_chunks(phonon, "ا ب ؟ ت ث ؟", 6, {"ا ب ؟", "ت ث ؟"});
+    expect_chunks(phonon, "一 二 。 三 四 。", 12, {"一 二 。 三 四 。"});
+    expect_chunks(phonon, "一 二. 三 四!", 8, {"一 二.", "三 四!"});
+
+    PocketTTSAssets pocket_tts = phonon;
+    pocket_tts.impl = nullptr;
+    const auto chunks = TextConditioner().split_into_sentence_chunks(pocket_tts, "一 二 。 三 四 。", 6);
+    if (chunks.size() != 1) {
+        throw std::runtime_error("PocketTTS split on \"。\": got " + join(chunks));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -144,6 +168,7 @@ int main() {
         test_no_cut_after_titles(assets);
         test_no_chunk_ends_on_a_decimal_number(assets);
         test_sentence_ends(assets);
+        test_phonon_script_sentence_ends();
     } catch (const std::exception & error) {
         std::cerr << "pocket_tts_text_chunking_test failed: " << error.what() << "\n";
         return 1;

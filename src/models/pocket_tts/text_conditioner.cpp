@@ -19,15 +19,107 @@
 namespace engine::models::pocket_tts {
 namespace {
 
-// The reference works on Python str, where "é".isalnum() is true. Testing the last BYTE of
-// a UTF-8 string instead left every sentence ending in an accented letter without its
-// final period ("C'est réglé"). Covers ASCII plus the Latin-1 Supplement and Latin
-// Extended-A/B letters used by every Pocket TTS language; other scripts keep the byte rule.
-bool is_letter_or_digit(uint32_t value) {
-    if (value < 0x80) {
-        return std::isalnum(static_cast<int>(value)) != 0;
+// Combining marks Unicode counts as Alphabetic in the scripts the Phonon checkpoints speak
+// (Unicode 15.1): Devanagari vowel signs end "नमस्ते", Arabic harakat end "مرحباً". The
+// virama, the nukta, Latin accents and the kana voicing marks are not Alphabetic.
+constexpr std::pair<uint32_t, uint32_t> kAlphabeticMarks[] = {
+    {0x0345, 0x0345}, {0x0363, 0x036F}, {0x0610, 0x061A}, {0x064B, 0x0657}, {0x0659, 0x065F},
+    {0x0670, 0x0670}, {0x06D6, 0x06DC}, {0x06E1, 0x06E4}, {0x06E7, 0x06E8}, {0x06ED, 0x06ED},
+    {0x08D4, 0x08DF}, {0x08E3, 0x08E9}, {0x08F0, 0x08FF}, {0x0900, 0x0903}, {0x093A, 0x093B},
+    {0x093E, 0x094C}, {0x094E, 0x094F}, {0x0955, 0x0957}, {0x0962, 0x0963},
+};
+
+constexpr char32_t kIdeographicFullStop = U'。';
+
+// Rust's char::is_alphanumeric(), which Gradium's runtime tests the last character with:
+// letters and numbers of every script, plus the Alphabetic combining marks above.
+bool is_alphanumeric(uint32_t value) {
+    const unicode_cpt_flags flags = unicode_cpt_flags_from_cpt(value);
+    if (flags.is_letter || flags.is_number) {
+        return true;
     }
-    return value >= 0x00C0 && value <= 0x024F && value != 0x00D7 && value != 0x00F7;
+    return std::any_of(std::begin(kAlphabeticMarks), std::end(kAlphabeticMarks), [value](const auto & range) {
+        return value >= range.first && value <= range.second;
+    });
+}
+
+// Gradium's full_stop: the full stop of the script `value` is written in, "。" after kana and
+// ideographs, the danda after Devanagari, "." otherwise.
+char32_t full_stop(uint32_t value) {
+    if (value >= 0x0900 && value <= 0x097F) {
+        return U'।';
+    }
+    if ((value >= 0x3040 && value <= 0x30FF) || (value >= 0x3400 && value <= 0x9FFF) ||
+        (value >= 0xF900 && value <= 0xFAFF) || (value >= 0xFF66 && value <= 0xFF9F) ||
+        (value >= 0x20000 && value <= 0x2FA1F)) {
+        return kIdeographicFullStop;
+    }
+    return U'.';
+}
+
+// Gradium Phonon (prepare_text_prompt, split_whitespace().join(" ")): every whitespace run,
+// line breaks included, becomes one space.
+void collapse_whitespace(std::u32string & text) {
+    size_t written = 0;
+    bool pending_space = false;
+    for (const char32_t value : text) {
+        if (engine::text::is_unicode_whitespace(value)) {
+            pending_space = written > 0;
+            continue;
+        }
+        if (pending_space) {
+            text[written++] = U' ';
+            pending_space = false;
+        }
+        text[written++] = value;
+    }
+    text.resize(written);
+}
+
+// Gradium Phonon Japanese (space_chars): the checkpoints were trained on text with one space
+// between characters. Runs of ASCII letters and digits stay whole, as does a point or comma
+// between two digits ("2.5", "1,500"), and a text that ends on a character gets a spaced "。".
+std::u32string space_characters(std::u32string_view text) {
+    const auto digit_at = [text](size_t index) { return index < text.size() && engine::text::is_ascii_digit(text[index]); };
+    std::u32string out;
+    bool run = false;
+    char32_t last = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char32_t value = text[i];
+        if (engine::text::is_unicode_whitespace(value)) {
+            run = false;
+            continue;
+        }
+        const bool ascii_alnum = engine::text::is_ascii_alnum(value);
+        const bool inner_point = (value == U'.' || value == U',') && i > 0 && digit_at(i - 1) && digit_at(i + 1);
+        const bool joins = run && (ascii_alnum || inner_point);
+        if (!joins && !out.empty()) {
+            out.push_back(U' ');
+        }
+        out.push_back(value);
+        run = joins || ascii_alnum;
+        last = value;
+    }
+    if (!out.empty() && is_alphanumeric(last)) {
+        out += U' ';
+        out += kIdeographicFullStop;
+    }
+    return out;
+}
+
+// Gradium Phonon (prepare_text_prompt): a final letter or digit gets the full stop of its
+// script, any other ending is kept. Text spaced one character at a time, as Japanese is,
+// keeps its "。" spaced too.
+void end_after_letter_or_digit(std::u32string & text) {
+    const char32_t last = text.back();
+    if (!is_alphanumeric(last)) {
+        return;
+    }
+    const char32_t stop = full_stop(last);
+    if (stop == kIdeographicFullStop && text.size() > 1 && text[text.size() - 2] == U' ') {
+        text.push_back(U' ');
+    }
+    text.push_back(stop);
 }
 
 std::u32string prepare_unpadded_prompt(
@@ -35,14 +127,23 @@ std::u32string prepare_unpadded_prompt(
     const std::string & text,
     PromptPunctuation punctuation) {
     auto prepared = prompt_text::prepare_prompt(text, config.replace_characters, config.remove_semicolons);
+    if (punctuation == PromptPunctuation::LetterOrDigit) {
+        collapse_whitespace(prepared);
+    }
+    if (config.space_characters) {
+        prepared = space_characters(prepared);
+    }
+    if (prepared.empty()) {
+        throw std::runtime_error("PocketTTS text prompt cannot be empty");
+    }
     if (config.capitalize_first_letter) {
         prompt_text::capitalize(prepared, punctuation == PromptPunctuation::PocketTTS);
     }
     if (config.append_terminal_punctuation) {
         if (punctuation == PromptPunctuation::PocketTTS) {
             prompt_text::ensure_terminal_punctuation(prepared);
-        } else if (is_letter_or_digit(prepared.back())) {
-            prepared.push_back(U'.');
+        } else {
+            end_after_letter_or_digit(prepared);
         }
     }
     return prepared;
@@ -97,6 +198,28 @@ std::unordered_set<int32_t> boundary_token_ids(
     std::unordered_set<int32_t> out;
     for (size_t i = 1; i < ids.size(); ++i) {
         out.insert(ids[i]);
+    }
+    return out;
+}
+
+// The sentence marks Gradium's runtime splits on besides ".!...?": "。！？" in Japanese and
+// Chinese, the danda in Hindi and the question mark in Arabic. A token ends a sentence when its
+// piece, without the word marker, is one of them; a tokenizer without such a piece has none.
+std::unordered_set<int32_t> script_sentence_end_ids(const std::vector<tokenizers::SentencePiecePiece> & pieces) {
+    static const std::string kMarks[] = {"。", "！", "？", "।", "؟"};
+    static const std::string kWordMarker = "▁";
+    std::unordered_set<int32_t> out;
+    for (const auto & piece : pieces) {
+        if (piece.type != tokenizers::SentencePieceType::Normal && piece.type != tokenizers::SentencePieceType::UserDefined) {
+            continue;
+        }
+        std::string_view value = piece.text;
+        while (value.substr(0, kWordMarker.size()) == kWordMarker) {
+            value.remove_prefix(kWordMarker.size());
+        }
+        if (std::find(std::begin(kMarks), std::end(kMarks), value) != std::end(kMarks)) {
+            out.insert(piece.id);
+        }
     }
     return out;
 }
@@ -323,10 +446,15 @@ std::vector<std::string> TextConditioner::split_into_sentence_chunks(
     const InnerPunctuation sentence_inner = pocket_tts ? InnerPunctuation::PocketTTS : InnerPunctuation::DecimalPeriod;
     const InnerPunctuation clause_inner = pocket_tts ? InnerPunctuation::PocketTTS : InnerPunctuation::None;
     const std::vector<int32_t> tokens = tokenizers::tokenize_sentencepiece(pieces, prepared);
+    std::unordered_set<int32_t> sentence_ends = boundary_token_ids(pieces, ".!...?");
+    if (!pocket_tts) {
+        const std::unordered_set<int32_t> script_ends = script_sentence_end_ids(pieces);
+        sentence_ends.insert(script_ends.begin(), script_ends.end());
+    }
     const std::vector<TextSegment> sentences = segments_from_boundaries(
         pieces,
         tokens,
-        find_boundary_indices(tokens, boundary_token_ids(pieces, ".!...?"), pieces, sentence_inner, closers_stay));
+        find_boundary_indices(tokens, sentence_ends, pieces, sentence_inner, closers_stay));
 
     // A sentence longer than the budget is split again on commas, semicolons and colons,
     // which keeps the model from skipping words at the end of an overlong chunk.

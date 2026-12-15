@@ -17,9 +17,12 @@ struct Case {
     const char * prepared;
 };
 
-void require_prepared(const pocket_tts::PocketTTSModelConfig & config, const Case & c, const std::string & label) {
-    const std::string actual =
-        pocket_tts::prepare_prompt_text(config, c.text, pocket_tts::PromptPunctuation::PocketTTS);
+void require_prepared(
+    const pocket_tts::PocketTTSModelConfig & config,
+    const Case & c,
+    const std::string & label,
+    pocket_tts::PromptPunctuation punctuation = pocket_tts::PromptPunctuation::PocketTTS) {
+    const std::string actual = pocket_tts::prepare_prompt_text(config, c.text, punctuation);
     engine::test::require(
         actual == c.prepared,
         label + " prompt for '" + c.text + "': expected '" + c.prepared + "' actual '" + actual + "'");
@@ -66,12 +69,61 @@ void test_default_prompt_unchanged() {
     }
 }
 
+// Expected values are xn-ptts prepare_text_prompt_edge_cases (ptts/src/tts_model.rs): a final
+// letter or digit gets the full stop of its script, any other ending is kept.
+void test_phonon_prompt_matches_reference() {
+    const pocket_tts::PocketTTSModelConfig config;
+    const Case cases[] = {
+        {"is it?", "Is it?"},
+        {"hello world!", "Hello world!"},
+        {"call me at 5", "Call me at 5."},
+        {"one\r\ntwo   three\nfour five", "One two three four five."},
+        {"éclair au chocolat", "Éclair au chocolat."},
+        {"で す", "で す 。"},
+        {"你好", "你好。"},
+        {"ｶﾀｶﾅ", "ｶﾀｶﾅ。"},
+        {"𠀋", "𠀋。"},
+        {"नमस्ते", "नमस्ते।"},
+        {"안녕하세요", "안녕하세요."},
+        {"です。", "です。"},
+        // Rust's is_alphanumeric: Arabic harakat are Alphabetic, the Devanagari virama is not.
+        {"مرحباً", "مرحباً."},
+        {"वाक्", "वाक्"},
+    };
+    for (const auto & c : cases) {
+        require_prepared(config, c, "gradium_phonon", pocket_tts::PromptPunctuation::LetterOrDigit);
+    }
+}
+
+// Expected values follow xn-ptts space_chars (ptts/src/preprocess.rs), which the Japanese
+// checkpoint was trained on: one space between characters, ASCII letter and digit runs and
+// numbers kept whole, and a spaced "。" after a text that ends on a character.
+void test_phonon_japanese_spacing() {
+    pocket_tts::PocketTTSModelConfig config;
+    config.space_characters = true;
+    const Case cases[] = {
+        {"こんにちは", "こ ん に ち は 。"},
+        {"です。", "で す 。"},
+        {"価格は1,234.5円でABC123です", "価 格 は 1,234.5 円 で ABC123 で す 。"},
+        {"東京\u3000タワー", "東 京 タ ワ ー 。"},
+        {"「はい」", "「 は い 」"},
+        {"abc です", "Abc で す 。"},
+        // Text the caller already spaced comes back unchanged.
+        {"こ ん に ち は 。", "こ ん に ち は 。"},
+    };
+    for (const auto & c : cases) {
+        require_prepared(config, c, "gradium_phonon japanese", pocket_tts::PromptPunctuation::LetterOrDigit);
+    }
+}
+
 }  // namespace
 
 int main() {
     try {
         test_greek_prompt_matches_reference();
         test_default_prompt_unchanged();
+        test_phonon_prompt_matches_reference();
+        test_phonon_japanese_spacing();
         std::cout << "pocket_tts_text_prompt_test passed\n";
         return 0;
     } catch (const std::exception & ex) {

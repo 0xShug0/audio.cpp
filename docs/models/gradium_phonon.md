@@ -142,12 +142,23 @@ model folder as `embeddings/<name>.safetensors`: `--voice-id <name>` and the ser
 
 ## Text
 
-The text goes to the SentencePiece tokenizer after the PocketTTS clean-up: whitespace
-collapsed, first letter capitalized, a final period added. There is no number or symbol
-normalization, so write numbers, currencies and abbreviations out in words for the best
-results. Gradium's own runtime normalizes numbers, symbols and dates for the language
-it is given (`--lang`); audio.cpp has no such step for any language. Letters the
-tokenizer has no piece for, such as `û` and `ï`, reach the model as byte tokens.
+The text goes to the SentencePiece tokenizer after the clean-up of Gradium's runtime:
+whitespace collapsed, first letter capitalized, and a text that ends on a letter or digit
+gets the full stop of its script: `।` after Devanagari, `。` after kana and ideographs,
+`.` otherwise. Long text is cut into chunks at sentence ends, which are `.`, `!`, `?` and
+`...`, plus `。`, `！`, `？`, the danda `।` and the Arabic `؟`.
+
+The Japanese checkpoint reads one character at a time, separated by spaces, so the text
+of a checkpoint whose `config.json` lists only `ja` is spaced that way first, as Gradium's
+runtime does: runs of ASCII letters and digits and numbers such as `1,234.5` stay whole,
+and a text that ends on a character gets a spaced `。`. Pass Japanese as written;
+already-spaced text is left as it is.
+
+There is no number or symbol normalization, so write numbers, currencies and
+abbreviations out in words for the best results. Gradium's own runtime normalizes
+numbers, symbols and dates for the language it is given (`--lang`); audio.cpp has no
+such step for any language. Letters the tokenizer has no piece for, such as `û` and
+`ï`, reach the model as byte tokens.
 
 ## Conversion
 

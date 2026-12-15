@@ -7,6 +7,19 @@ licensed audio/transcript corpus in `assets/asr_validation/`.
 - `tokenizers/tokenizer-1.model`: SentencePiece model for tokenizer unit checks.
   It is the tokenizer of the English PocketTTS model, which the PocketTTS text
   chunking test also uses.
+- `tokenizers/script-marks-char.model`: a 43-piece SentencePiece character model
+  with the identity normalizer, in which the sentence marks `。！？।؟` are pieces
+  of their own, as in the Gradium Phonon tokenizers. The Gradium Phonon chunking
+  checks in the PocketTTS text chunking test use it. Trained with the Python
+  `sentencepiece` package from these four lines:
+  `SentencePieceTrainer.train(input=..., model_type='char', vocab_size=60, hard_vocab_limit=False, character_coverage=1.0, bos_id=-1, eos_id=-1, normalization_rule_name='identity')`
+
+  ```text
+  一 二 。 三 四 。 五 六 ！ 七 八 ？
+  क ख । ग घ । च छ ।
+  ا ب ؟ ت ث ؟ ج ح .
+  one two. three four! five six?
+  ```
 - `index_tts_tn_corpus.tsv`: text-normalization input/expected-output cases.
 - `earshot_vad/upstream_reference.json`: per-frame scores and segment boundaries
   from the pinned Rust reference in `tests/earshot_vad/reference_rs`. Each entry
