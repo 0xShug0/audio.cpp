@@ -1145,6 +1145,11 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                 op->src[1]->type == GGML_TYPE_F32 &&
                 op->type == GGML_TYPE_F32;
         case GGML_OP_CONV_3D:
+            if (op->op_params[12] == 3) {
+                return has_simdgroup_mm && op->src[0]->type == GGML_TYPE_F16 &&
+                    op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+                    ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
+            }
             return op->op_params[12] == 0 && ggml_is_contiguous(op->src[0]) &&
                    ggml_is_contiguous(op->src[1]) &&
                    (op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_F32) &&

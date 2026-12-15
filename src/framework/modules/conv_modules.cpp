@@ -971,7 +971,9 @@ core::TensorValue Conv3dModule::build(
         : ensure_f32(ctx, tensor_layout::ensure_contiguous_layout_if_needed(ctx, input));
     const auto weight_contiguous = regular_conv_weight(ctx, weights.weight, "Conv3dModule");
     const auto k = config_.kernel_width;
-    const bool implicit = config_.implicit_gemm && !config_.cuda_cudnn && ctx.backend_type == core::BackendType::Cuda &&
+    const bool implicit = !config_.cuda_cudnn &&
+        ((config_.implicit_gemm && ctx.backend_type == core::BackendType::Cuda) ||
+         (config_.metal_implicit_gemm && ctx.backend_type == core::BackendType::Metal)) &&
         weights.weight.type == GGML_TYPE_F16 && input.type == GGML_TYPE_F32 &&
         (k == 3 || k == 7) && config_.kernel_height == k && config_.kernel_depth == k &&
         config_.padding_width == k / 2 && config_.padding_height == k / 2 && config_.padding_depth == k / 2 &&
@@ -1000,7 +1002,10 @@ core::TensorValue Conv3dModule::build(
             config_.dilation_depth),
         output_shape,
         config_.cuda_f16_output ? GGML_TYPE_F16 : GGML_TYPE_F32);
-    if (implicit) ggml_conv_3d_direct_set_cuda_implicit(output.tensor);
+    if (implicit) {
+        if (ctx.backend_type == core::BackendType::Metal) ggml_conv_3d_direct_set_metal_implicit(output.tensor);
+        else ggml_conv_3d_direct_set_cuda_implicit(output.tensor);
+    }
     if (config_.cuda_cudnn) {
         ggml_tensor * bias = nullptr;
         if (config_.use_bias) {

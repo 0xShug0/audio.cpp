@@ -103,6 +103,7 @@
 #define FC_GATED_DELTA_NET             1600
 #define FC_CONV_2D_IMPLICIT            1700
 #define FC_SSM_SCAN_MAMBA1             1800
+#define FC_CONV_3D_IMPLICIT            1900
 
 // op-specific constants
 #define OP_FLASH_ATTN_EXT_NQPSG 8
