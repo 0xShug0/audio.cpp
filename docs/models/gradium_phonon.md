@@ -58,10 +58,12 @@ audiocpp_cli --task tts --family gradium_phonon \
   --out french.wav --log
 ```
 
-Use `models/Gradium-Phonon-GGUF/40m-multilingual` for multilingual text.
-Offline and streaming generation are checked on CUDA, Vulkan and CPU for both
-40m packages. Language is determined by the input text and checkpoint; these
-packages do not add a runtime language-style control.
+Use `models/Gradium-Phonon-GGUF/40m-multilingual` for multilingual text and
+`models/Gradium-Phonon-GGUF/40m-<lang>` for the other languages.
+Offline and streaming generation are checked on CUDA, Vulkan and CPU for the French
+and multilingual packages, and on CPU for the ten others. Language is determined by
+the input text and checkpoint; these packages do not add a runtime language-style
+control.
 
 ## Model
 
@@ -210,3 +212,15 @@ noise through `noise_file`: with F32 weights on the CPU, the token ids, the firs
 frame and the frame count match exactly, and the per-frame latents agree to about 1e-5
 relative. BF16 and Q8_0 weights and the Metal backend drift as usual for a lower
 precision, with the same Whisper transcripts.
+
+The ten language packages and the French package rebuilt from Gradium's retrained
+checkpoint were checked on the CPU, offline and streaming, by transcribing a
+two-sentence prompt in each language with Whisper large-v3-turbo. The character error
+rate is 0 for Dutch, Finnish, French, Italian, Japanese, Korean, Norwegian, Polish and
+Swedish. Arabic (0.014) differs in one diacritic and Hindi (0.066) in Whisper's spelling
+of a few words. Paragraphs of five sentences in Japanese (19 s), Hindi (16 s) and Arabic
+(14 s), without a final full stop, are spoken in full. Their remaining differences are
+Whisper's spelling: kanji for kana and digits for numerals in Japanese, variant
+spellings in Hindi. Whisper's Hindi transcript stops at its token limit; the last
+sentence, transcribed on its own, is complete. Streaming gives the same audio as
+offline generation, to within one 16-bit sample step.
