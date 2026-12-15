@@ -95,7 +95,7 @@
       {
         "name": "vad_model_path",
         "type": "path",
-        "description": "VAD model used with audio_chunk_mode=vad (offline) and with endpoint_silence_ms (streaming; the model must support streaming). Defaults to the bundled Silero VAD.",
+        "description": "VAD model used with audio_chunk_mode=vad (offline) and with endpoint_silence_ms (streaming; the model must support streaming). Defaults to the bundled Silero VAD. A gigaam_vad model gives transcribe_longform segments (offline only).",
         "required": false,
         "default": "assets/framework/models/silero_vad"
       },

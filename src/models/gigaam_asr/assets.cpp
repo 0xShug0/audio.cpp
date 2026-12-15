@@ -103,6 +103,30 @@ std::string GigaAMAssets::decode(const std::vector<int32_t> & ids, size_t head) 
     return text;
 }
 
+namespace {
+
+// The v3/multilingual rotary Conformer settings, shared by the ASR checkpoints and GigaAM's VAD.
+void load_conformer_config(GigaAMAssets & out, const io::json::Value & encoder) {
+    namespace json = io::json;
+    auto & c = out.encoder;
+    c.features = json::require_i64(encoder, "feat_in");
+    c.hidden_size = json::require_i64(encoder, "d_model");
+    c.intermediate_size = c.hidden_size * json::require_i64(encoder, "ff_expansion_factor");
+    c.heads = json::require_i64(encoder, "n_heads");
+    c.conv_kernel = json::require_i64(encoder, "conv_kernel_size");
+    c.subsampling_kernel = json::require_i64(encoder, "subs_kernel_size");
+    c.rope_theta = static_cast<float>(json::require_i64(encoder, "pos_emb_max_len"));
+    out.layers = json::require_i64(encoder, "n_layers");
+    if (json::require_string(encoder, "self_attention_model") != "rotary" ||
+        json::require_string(encoder, "conv_norm_type") != "layer_norm" ||
+        json::require_string(encoder, "subsampling") != "conv1d" ||
+        json::require_i64(encoder, "subsampling_factor") != 4) {
+        throw std::runtime_error("GigaAM requires the v3/multilingual rotary Conformer architecture");
+    }
+}
+
+}  // namespace
+
 std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::path & path) {
     namespace json = io::json;
     auto out = std::make_shared<GigaAMAssets>();
@@ -118,24 +142,14 @@ std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::pa
         return out;
     }
     const auto model_name = json::optional_string(config, "model_name", "");
+    if (model_name == "vad") {
+        throw std::runtime_error("This is GigaAM's VAD checkpoint; load it with the gigaam_vad family");
+    }
     out->languages = model_name.rfind("multilingual", 0) == 0
         ? std::vector<std::string>{"ru", "en", "kk", "ky", "uz"}
         : std::vector<std::string>{"ru"};
-    auto & c = out->encoder;
-    c.features = json::require_i64(encoder, "feat_in");
-    c.hidden_size = json::require_i64(encoder, "d_model");
-    c.intermediate_size = c.hidden_size * json::require_i64(encoder, "ff_expansion_factor");
-    c.heads = json::require_i64(encoder, "n_heads");
-    c.conv_kernel = json::require_i64(encoder, "conv_kernel_size");
-    c.subsampling_kernel = json::require_i64(encoder, "subs_kernel_size");
-    c.rope_theta = static_cast<float>(json::require_i64(encoder, "pos_emb_max_len"));
-    out->layers = json::require_i64(encoder, "n_layers");
-    if (json::require_string(encoder, "self_attention_model") != "rotary" ||
-        json::require_string(encoder, "conv_norm_type") != "layer_norm" ||
-        json::require_string(encoder, "subsampling") != "conv1d" ||
-        json::require_i64(encoder, "subsampling_factor") != 4) {
-        throw std::runtime_error("GigaAM requires the v3/multilingual rotary Conformer architecture");
-    }
+    load_conformer_config(*out, encoder);
+    const auto & c = out->encoder;
     const auto & head = config.require("head");
     auto & head_config = out->heads.emplace_back();
     const auto & decoding = config.require("decoding");
@@ -169,6 +183,34 @@ std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::pa
     }
 
     load_frontend(*out, config, c.features);
+    return out;
+}
+
+std::shared_ptr<const GigaAMAssets> load_gigaam_vad_assets(const std::filesystem::path & path) {
+    namespace json = io::json;
+    auto out = std::make_shared<GigaAMAssets>();
+    out->resources = model_spec::load_resource_bundle_for_family(path, "gigaam_vad");
+    out->source = out->resources.open_tensor_source("weights");
+    const auto config = out->resources.parse_json("config");
+    if (json::optional_string(config, "model_name", "") != "vad") {
+        throw std::runtime_error("GigaAM VAD expects GigaAM's vad_config.json (model_name vad)");
+    }
+    out->vad = true;
+    load_conformer_config(*out, config.require("encoder"));
+    // One sigmoid output per encoder frame, no decoding or tokenizer.
+    const auto & head = config.require("head");
+    auto & head_config = out->heads.emplace_back();
+    head_config.classes = json::require_i64(head, "num_classes");
+    if (head_config.classes != 1 || json::require_i64(head, "feat_in") != out->encoder.hidden_size) {
+        throw std::runtime_error("GigaAM VAD expects a one-class head on the encoder output");
+    }
+    if (const auto * vad = config.find("vad")) {
+        out->vad_window_sec = json::optional_f32(*vad, "window_sec", 10.0f);
+    }
+    if (!(out->vad_window_sec > 0.0)) {
+        throw std::runtime_error("GigaAM VAD window_sec must be positive");
+    }
+    load_frontend(*out, config, out->encoder.features);
     return out;
 }
 

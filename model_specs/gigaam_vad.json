@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "family": "gigaam_vad",
+  "display_name": "GigaAM VAD",
+  "description": "GigaAM's own long-form VAD: a small Conformer that scores speech every 40 ms, with GigaAM's long-form segmentation.",
+  "category": "audio_tools",
+  "status": "experimental",
+  "tasks": [
+    "vad"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "vad": [
+      "speech_segments"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "segmentation",
+        "type": "enum",
+        "description": "speech returns the speech spans; longform returns GigaAM's transcribe_longform segments (pauses up to 0.7 s merged, 0.2 s padding, long speech cut at its least likely frame).",
+        "values": [
+          "speech",
+          "longform"
+        ],
+        "required": false,
+        "default": "speech"
+      },
+      {
+        "name": "threshold",
+        "type": "float",
+        "description": "Speech starts at this speech probability.",
+        "required": false,
+        "default": 0.5,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "neg_threshold",
+        "type": "float",
+        "description": "Speech ends below this speech probability; at most threshold.",
+        "required": false,
+        "default": 0.35,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "min_speech_duration_ms",
+        "type": "int",
+        "description": "Shorter speech spans are dropped.",
+        "required": false,
+        "default": 100,
+        "min": 0
+      },
+      {
+        "name": "min_silence_duration_ms",
+        "type": "int",
+        "description": "Silence below neg_threshold that ends a speech span.",
+        "required": false,
+        "default": 100,
+        "min": 0
+      },
+      {
+        "name": "max_segment_duration_sec",
+        "type": "float",
+        "description": "segmentation=longform: longest segment in seconds.",
+        "required": false,
+        "default": 30,
+        "min": 1
+      }
+    ],
+    "session": [],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "amx-community/GigaAM-v4-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "gigaam_vad_f32",
+      "display_name": "GigaAM VAD GGUF F32",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "GigaAM-VAD-GGUF",
+      "files": [
+        "gigaam-vad-f32.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "VAD",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/gigaam_vad.md"
+    ],
+    "recommended_package": "gigaam_vad_f32"
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": "weights:"
+      }
+    }
+  ]
+}

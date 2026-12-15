@@ -117,6 +117,18 @@ public:
         if (mode == audio::AudioChunkMode::Auto || mode == audio::AudioChunkMode::QuietEnergy) {
             chunks = audio::plan_quiet_energy_audio_chunks(
                 mono, {chunk_samples, std::min<int64_t>(80000, chunk_samples / 2), 1600});
+        } else if (vad && vad_session().family() == "gigaam_vad") {
+            // GigaAM's own VAD: transcribe_longform's segments (pauses up to 0.7 s merged, 0.2 s padding, long speech
+            // cut at its least likely frame, at most audio_chunk_duration_sec), scored on the 16 kHz mono audio.
+            runtime::TaskRequest vad_request;
+            vad_request.audio_input = runtime::AudioBuffer{16000, 1, mono};
+            vad_request.options["segmentation"] = "longform";
+            vad_request.options["max_segment_duration_sec"] = std::to_string(seconds);
+            vad_session().prepare(runtime::build_preparation_request(vad_request));
+            for (const auto & segment : vad_session().run(vad_request).speech_segments) {
+                chunks.push_back(segment.span);
+            }
+            keep_quiet_edges(chunks, static_cast<int64_t>(mono.size()), chunk_samples);
         } else if (vad) {
             const auto spans = audio::plan_vad_audio_chunks(audio_input, vad_session(),
                                                             {static_cast<int64_t>(seconds * audio_input.sample_rate),
@@ -125,22 +137,7 @@ public:
             for (const auto & span : spans) {
                 chunks.push_back({std::llround(span.start_sample * ratio), std::llround(span.end_sample * ratio)});
             }
-            // Only stretches without speech that are long enough to be cut between two speech segments are dropped
-            // (more than the chunker's merge gap plus its padding on both sides, 1 s): a shorter quiet start or end
-            // of the input stays in its chunk, so a clip that starts or ends with a short silence decodes as without
-            // the VAD (GigaAM's first words and punctuation depend on that leading context).
-            if (!chunks.empty()) {
-                const int64_t edge = 16000 / 2 + 16000 / 4;  // merge gap + padding of the chunk options above
-                const auto total = static_cast<int64_t>(mono.size());
-                auto & first = chunks.front();
-                if (first.start_sample <= edge && first.end_sample <= chunk_samples) {
-                    first.start_sample = 0;
-                }
-                auto & last = chunks.back();
-                if (total - last.end_sample <= edge && total - last.start_sample <= chunk_samples) {
-                    last.end_sample = total;
-                }
-            }
+            keep_quiet_edges(chunks, static_cast<int64_t>(mono.size()), chunk_samples);
         } else if (mode == audio::AudioChunkMode::Fixed || mode == audio::AudioChunkMode::None) {
             const int64_t size =
                 mode == audio::AudioChunkMode::None ? static_cast<int64_t>(mono.size()) : chunk_samples;
@@ -574,6 +571,25 @@ private:
     static constexpr size_t kVadWindow = 512;  // 32 ms at 16 kHz, the Silero streaming window
 
 private:
+    // audio_chunk_mode=vad drops only stretches without speech that are long enough to be cut between two speech
+    // segments: a quiet start or end of the input up to 0.75 s (the Silero chunker's merge gap plus its padding) stays
+    // in its chunk, with either VAD, so a clip that starts or ends with a short silence decodes as without the VAD
+    // (GigaAM's first words and punctuation depend on that leading context).
+    static void keep_quiet_edges(std::vector<runtime::TimeSpan> & chunks, int64_t total, int64_t chunk_samples) {
+        if (chunks.empty()) {
+            return;
+        }
+        const int64_t edge = 16000 / 2 + 16000 / 4;
+        auto & first = chunks.front();
+        if (first.start_sample <= edge && first.end_sample <= chunk_samples) {
+            first.start_sample = 0;
+        }
+        auto & last = chunks.back();
+        if (total - last.end_sample <= edge && total - last.start_sample <= chunk_samples) {
+            last.end_sample = total;
+        }
+    }
+
     runtime::IOfflineVoiceTaskSession & vad_session() {
         if (!vad_session_) {
             const auto path = vad_model_path(options());

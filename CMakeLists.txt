@@ -2563,6 +2563,19 @@ audiocpp_add_model(gigaam_asr
         engine::models::gigaam_asr::make_gigaam_asr_loader
 )
 
+# GigaAM's VAD: its own family, on the gigaam_asr Conformer runtime.
+audiocpp_add_model(gigaam_vad
+    SOURCES
+        src/community_models/gigaam_vad/segments.cpp
+        src/community_models/gigaam_vad/session.cpp
+    INCLUDES
+        engine/community_models/gigaam_vad/session.h
+    LOADERS
+        engine::community_models::gigaam_vad::make_gigaam_vad_loader
+    DEPENDS
+        gigaam_asr
+)
+
 audiocpp_add_model(crisperwhisper
     SOURCES
         src/models/crisperwhisper/assets.cpp

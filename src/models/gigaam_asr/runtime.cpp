@@ -130,6 +130,9 @@ struct GigaAMRuntime::Impl {
         if (assets.rnnt) {
             encoded = modules::LinearModule({config.hidden_size, head.joint_hidden, true})
                 .build(ctx, x, weights.joint_encoder);
+        } else if (assets.vad) {
+            x = modules::LinearModule({config.hidden_size, 1, true}).build(ctx, x, weights.ctc);
+            encoded = core::reshape_tensor(ctx, x, TensorShape::from_dims({steps}));
         } else {
             x = modules::LinearModule({config.hidden_size, head.classes, true}).build(ctx, x, weights.ctc);
             x = core::reshape_tensor(ctx, x, TensorShape::from_dims({steps, head.classes}));
@@ -384,6 +387,16 @@ GigaAMRuntime::~GigaAMRuntime() = default;
 GigaAMDecodedTokens GigaAMRuntime::transcribe(const audio::AudioTensor & features, bool timestamps,
     const std::vector<float> & language) {
     return impl_->infer(features, timestamps, language);
+}
+
+std::vector<float> GigaAMRuntime::speech_logits(const audio::AudioTensor & features) {
+    if (!impl_->assets.vad) {
+        throw std::runtime_error("GigaAM speech_logits needs a VAD checkpoint");
+    }
+    auto & encoder = impl_->build_encoder(features.shape.at(2));
+    core::write_tensor_f32(encoder.features, features.values);
+    encoder.graph->compute();
+    return core::read_tensor_f32(encoder.encoded.tensor);
 }
 
 void GigaAMRuntime::stream_begin(const ZapformerStreamConfig & config, const std::vector<float> & language) {
