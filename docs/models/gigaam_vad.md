@@ -37,11 +37,12 @@ that hold some sound (backchannel, breathing) it cuts finer than Silero, so shor
 interjections such as `Mm-hmm.` can appear; and on English it splits sentences into
 smaller segments, which can change how numbers are written (`22,500` became
 `Twenty-two thousand five hundred` on `sample_16k.wav`). With other families the
-chunks follow that family's VAD chunker, and short chunks may cost words there:
-Parakeet-TDT-0.6B-v3 on the short Russian pieces below loses words with either
-VAD even at a normal level (29 of 214 with Silero, 43 with this VAD), though at
--30 dB only Silero leaves pieces empty (3 of 17, none with this VAD). Measure on
-your audio before turning VAD chunking on for another family.
+chunks follow that family's VAD chunker and its `audio_chunk_duration_sec`. For
+`parakeet_tdt` that limit defaults to its 2 s long-form center window, which cuts
+every utterance into pieces of at most 2 s and costs words with any VAD (WER 26 to
+28 % on FLEURS ru and on LibriSpeech, against 6.3 % and 2.2 % without a VAD); set
+`audio_chunk_duration_sec=30` with a VAD there. Results with other families are
+[below](#other-asr-families).
 
 ## Download or convert
 
@@ -100,9 +101,12 @@ padding settings, for example Parakeet:
 audiocpp_cli --task asr --family parakeet_tdt \
   --model models/Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf \
   --backend cpu --threads 8 --audio talk.wav --text-out talk.txt \
-  --request-option audio_chunk_mode=vad \
+  --request-option audio_chunk_mode=vad --request-option audio_chunk_duration_sec=30 \
   --session-option parakeet_tdt.vad_model_path=models/GigaAM-VAD-GGUF/gigaam-vad-f32.gguf
 ```
+
+Without `audio_chunk_duration_sec`, `parakeet_tdt` caps VAD chunks at 2 s (see
+above).
 
 ## Request Options (use with `--request-option`)
 
@@ -139,6 +143,41 @@ long phrase. On the same pieces without attenuation, GigaAM VAD adds 6 words
 (interjections such as `Ohh.` and `Mm-hmm.` on pauses with backchannel), Silero 0.
 On the 142 clips without speech the one clip with text is `Yeah.` on a pause that
 seems to hold a sound. Times are the mean of two runs.
+
+### Other ASR families
+
+The same Russian sets with Parakeet-TDT-0.6B-v3 Q8_0 (`audio_chunk_duration_sec=30`),
+Qwen3-ASR-1.7B Q8_0 (`language=Russian`) and TheWhisper large-v3-turbo Q8_0
+(`crisperwhisper`, `language=ru`), CPU, one run each. Parakeet and Qwen3 use
+`audio_chunk_mode=vad` with the VAD in `<family>.vad_model_path`. Whisper has no VAD
+chunk mode, so its chunks were cut with the framework chunker
+(`--task vad --vad-chunks-out`: 0.25 s padding, pauses up to 0.5 s merged, at most
+30 s), transcribed one by one and joined. Cells: words lost / empty outputs on the
+17 pieces at -30 dB; clips with text out of the 142 without speech; WER on the 200
+FLEURS clips (raw reference / normalized, `ё` folded to `е`).
+
+| ASR | No VAD | Silero VAD | GigaAM VAD |
+|---|---|---|---|
+| Parakeet-TDT-0.6B-v3 | 0 / 0; 4; 6.26 / 4.91 % | 27 / 3; 3; 6.18 / 4.81 % | 6 / 0; 1; 6.13 / 4.78 % |
+| Qwen3-ASR-1.7B | 0 / 0; 142; 5.34 / 4.45 % | 22 / 3; 3; 5.93 / 4.78 % | 2 / 0; 1; 6.03 / 4.88 % |
+| TheWhisper large-v3-turbo | 0 / 0; 42; 4.88 / 3.65 % | 19 / 3; 1; 5.24 / 3.95 % | 2 / 0; 1; 5.08 / 3.80 % |
+
+Without a VAD, Qwen3-ASR writes text on all 142 clips without speech and Whisper on
+42 (12 of them loops of one phrase on dither); with either VAD one clip is left, and
+Whisper gets through those clips 7 to 8 times faster (908 s, against 121 s with
+Silero and 109 s with GigaAM VAD). On English (LibriSpeech test-clean, 200
+utterances, `language=en` for Whisper) the two VADs are even: WER 1.95 % with GigaAM
+VAD, 2.00 % with Silero and 1.97 % without a VAD for Whisper; 2.27 %, 2.35 % and
+2.22 % for Parakeet; one clip of 142 with text with either VAD. The gain of GigaAM
+VAD is on quiet Russian speech.
+
+### Backends
+
+Checked on CPU (x86 with AVX-512 and with AVX2) and on CUDA (RTX 5060 Ti, cc 12.0):
+on CUDA the longform segments of the 159 clips and the 200 FLEURS clips are the
+same as on CPU, and `gigaam_asr` with this VAD gives the same text on the 200 FLEURS
+clips. On Metal (Apple M1) the segments and the `gigaam_asr` text on two test
+files are the same as on CPU. Vulkan is not checked yet.
 
 ## Tests
 
