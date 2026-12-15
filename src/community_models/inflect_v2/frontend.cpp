@@ -443,8 +443,8 @@ std::string InflectV2Frontend::normalize(const std::string & input) {
     text = std::regex_replace(text, comma_before_end, "$1");
     static const std::regex space_before_mark("\\s+([,;:.!?])");
     text = std::regex_replace(text, space_before_mark, "$1");
-    static const std::regex missing_space("([,;:.!?])([^\\s])");
-    text = std::regex_replace(text, missing_space, "$1 $2");
+    static const std::regex missing_space("([,;:.!?])(?=\\S)");
+    text = std::regex_replace(text, missing_space, "$1 ");
     return prep::prepare_text(text, kCollapse);
 }
 
@@ -454,7 +454,7 @@ InflectV2FrontendOutput InflectV2Frontend::encode(const std::string & text) cons
     if (out.normalized_text.empty()) {
         throw std::runtime_error("Inflect v2 text must not be empty");
     }
-    out.phoneme_text = state_->espeak.phonemize(out.normalized_text, kEspeakOptions);
+    out.phoneme_text = prep::prepare_text(state_->espeak.phonemize(out.normalized_text, kEspeakOptions), kCollapse);
     out.phoneme_text = engine::text::replace_all(std::move(out.phoneme_text), "sˈæskɐtʃˌuːən", "sɐskˈætʃəwən");
     out.phoneme_text = engine::text::replace_all(std::move(out.phoneme_text), "flʊɹɹˈɛsənt", "flʊˈɹɛsənt");
     if (out.phoneme_text.empty()) {

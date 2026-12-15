@@ -15,7 +15,8 @@
 namespace engine::models::sanotts {
 namespace {
 
-constexpr std::string_view kPunctuationMarks = "!'(),-.:;?\"";
+constexpr std::string_view kTrellisMarks = u8";:,.!?¡¿—…\"«»“”(){}[]";
+constexpr std::string_view kPiperMarks = "!'(),-.:;?\"";
 
 /**
  * The frozen 62-symbol inventory, exactly as the trained package records it.
@@ -122,12 +123,11 @@ std::string SanoTtsFrontend::keep_contractions(const std::string & text) {
 }
 
 SanoTtsEncoded SanoTtsFrontend::encode(const std::string & text) const {
-    // Differs from the reference front end on purpose: it counts the
-    // apostrophe as punctuation, so "don't" is read as "don" plus the letter T.
+    // Trellis preserves whitespace inside punctuation runs when mapping IPA to IDs.
     const auto restored = impl_->espeak.phonemize(
-        keep_contractions(text), {kPunctuationMarks, audio::EspeakIpa::Tied, true, U'^'});
+        keep_contractions(text), {kTrellisMarks, audio::EspeakIpa::Tied, false, U'^'});
     namespace prep = text::normalization;
-    const auto ipa = apply_e2m(prep::prepare_text(restored, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse}));
+    const auto ipa = apply_e2m(prep::prepare_text(restored, {prep::UnicodeForm::Preserve, prep::Whitespace::Trim}));
 
     const auto & vocab = vocabulary();
     SanoTtsEncoded out;
@@ -221,7 +221,7 @@ SanoTtsPiperFrontend::SanoTtsPiperFrontend(
 SanoTtsPiperFrontend::~SanoTtsPiperFrontend() = default;
 
 SanoTtsEncoded SanoTtsPiperFrontend::encode(const std::string & text) const {
-    const auto restored = impl_->espeak.phonemize(text, {kPunctuationMarks});
+    const auto restored = impl_->espeak.phonemize(text, {kPiperMarks});
     const std::string decomposed = text::normalization::normalize_unicode(restored, text::normalization::UnicodeForm::NFD);
 
     // piper.phoneme_ids.phonemes_to_ids: bos, pad, then (id, pad) per

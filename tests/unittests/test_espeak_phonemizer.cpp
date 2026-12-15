@@ -28,6 +28,13 @@ int main(int argc, char ** argv) try {
     require(english.phonemize("", 2).empty(), "empty text");
     require(english.phonemize("hello|world", 7, "/") == "en-us:7:hello/en-us:7:world", "clauses and mode");
     const EspeakOptions plain{",!?"};
+    // Both the no-break space and 你 end in byte 0xA0. Never split them before a mark.
+    require(french.phonemize(u8"Bonjour\u00a0! Pouvez-vous confirmer votre arrivée demain\u00a0?", plain) ==
+        u8"fr:24322:Bonjour\u00a0! fr:24322:Pouvez-vous confirmer votre arrivée demain\u00a0?",
+        "preserve French nonbreaking spaces before punctuation");
+    require(english.phonemize(u8"I was thinking about you on my way home, and I miss you 你!", plain) ==
+        u8"en-us:24322:I was thinking about you on my way home, en-us:24322:and I miss you 你!",
+        "preserve whole UTF-8 characters before punctuation");
     require(english.phonemize("", plain).empty(), "empty IPA");
     require(english.phonemize("?!  ", plain) == "?!", "punctuation only");
     require(english.phonemize("!Hi,  there?!", plain) == "!en-us:24322:Hi,  en-us:24322:there?!",

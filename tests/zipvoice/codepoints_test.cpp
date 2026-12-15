@@ -30,6 +30,9 @@ int main(int argc, char ** argv) {
         // en-us, piper_phonemize 1.5.9, flattened as in ZipVoice.tokenize_EN.
         for (const auto & [input, ipa] : std::vector<std::pair<std::string, std::string>>{
                 {"Hello, world!", "həlˈoʊ, wˈɜːld!"},
+                {"Hello... world", "həlˈoʊwˈɜːld"},
+                {"When the train arrived... everyone on the platform began to cheer.",
+                 "wˌɛn ðə tɹˈeɪn ɚɹˈaɪvdˈɛvɹɪwˌʌn ɔnðə plˈætfɔːɹm bɪɡˈæn tə tʃˈɪɹ."},
                 {"Hello! World.", "həlˈoʊ!wˈɜːld."},
                 {"Hello world! ", "həlˈoʊ wˈɜːld!"},
                 {"Hi,there", "hˈaɪ ðˈɛɹ"},

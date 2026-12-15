@@ -5,7 +5,6 @@
 #include "engine/framework/text/codepoints.h"
 
 #include <array>
-#include <cctype>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -210,6 +209,8 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, int mode,
 }
 
 std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOptions & options) const {
+    // Byte scanning must never classify a UTF-8 continuation byte as whitespace.
+    constexpr auto ascii_space = [](unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
     std::array<bool, 256> marks{};
     const auto punctuation = engine::text::codepoint_spans(options.punctuation);
     for (const auto & mark : punctuation) marks[static_cast<unsigned char>(mark.text.front())] = true;
@@ -244,7 +245,7 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
                     continue;
                 }
             }
-            if (std::isspace(c)) {
+            if (ascii_space(c)) {
                 space = out.size() > start;
                 continue;
             }
@@ -264,13 +265,13 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
             continue;
         }
         size_t first = i;
-        while (first > begin && std::isspace(static_cast<unsigned char>(text[first - 1]))) --first;
+        while (first > begin && ascii_space(text[first - 1])) --first;
         if (first > begin) append_ipa(text.substr(begin, first - begin));
         attach_initial = i == 0 && options.attached_initial_marks.find(std::string_view(text).substr(i, width))
             != std::string_view::npos;
         i += width;
         while (i < text.size()) {
-            if (std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+            if (ascii_space(text[i])) ++i;
             else if (const auto next = mark_width(i)) {
                 attach_initial = false;
                 i += next;
@@ -282,7 +283,7 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
     }
     if (begin == 0) append_ipa(text);
     else if (begin < text.size()) append_ipa(text.substr(begin));
-    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+    while (!out.empty() && ascii_space(out.back())) out.pop_back();
     return out;
 }
 
