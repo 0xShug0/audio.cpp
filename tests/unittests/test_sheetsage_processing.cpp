@@ -32,9 +32,12 @@ int main() {
             events[0].chord = test[1];
             events[0].notes.push_back({70, 0, 3, 4});
             events[0].note_end_times.push_back(0.5F);
+            events[4].notes.push_back({59, 0, 3, 4});
+            events[4].note_end_times.push_back(2.5F);
             const auto abc = engine::models::sheetsage::events_to_abc(events, 4.0);
             if (abc.find("K:" + test[2] + "\n") == std::string::npos ||
-                abc.find("\"" + test[3] + "\"") == std::string::npos) {
+                abc.find("\"" + test[3] + "\"") == std::string::npos ||
+                abc.find("B,4") == std::string::npos) {
                 throw std::runtime_error("notation mismatch for " + test[0] + " " + test[1] + "\n" + abc);
             }
         }
