@@ -26,6 +26,9 @@ add_engine_test(audio_chunking_test tests/unittests/test_audio_chunking.cpp)
 # audio_dsp
 add_engine_test(audio_dsp_test tests/unittests/test_audio_dsp.cpp)
 
+# audio_time_stretch
+add_engine_test(audio_time_stretch_test tests/unittests/test_audio_time_stretch.cpp)
+
 # audiotools_loudness
 add_engine_test(audiotools_loudness_test tests/unittests/test_audiotools_loudness.cpp)
 

@@ -240,6 +240,8 @@ checkpoint or session setting, or leaves the optional value unset as described.
 | `previous_takes` | `string` | Model/session default | Continuation/edit history as a JSON array of {text, vq_codes or audio_path}; a string generates that earlier take first. |
 | `previous_takes_file` | `string` | Model/session default | JSON history file containing a take object or an ordered array of earlier takes. Avoids the Windows command-line length limit for VQ grids. |
 | `max_tokens` | `int` | `1024` | Maximum generated acoustic frames per text chunk (about 21.5 frames/second). Declared range: minimum 1. |
+| `duration_sec` | `float` | unset | Exact target output duration in seconds (offline only). The full take is generated to EOS, then pitch-preservingly time-compressed if longer than the target or padded with silence if shorter. Speech is never cut mid-utterance. Targets requiring more than 4x compression are rejected. |
+| `postprocess_output` | `bool` | `false` | Trim leading/trailing silence and apply 10 ms edge fades to offline output before duration fitting. Streaming chunk events are not postprocessed. |
 | `text_chunk_size` | `int` | `128` | Maximum characters per long-form chunk. Declared range: minimum 1. |
 | `skip_empty_chunks` | `bool` | `false` | Log and skip chunks that emit EOS before producing audio. The request fails if all chunks are empty. |
 | `text_chunk_mode` | `word_budget`, `tag_aware`, `japanese`, `endline` | `tag_aware` | Framework text chunking mode. |
@@ -607,6 +609,36 @@ the selected prompt within `fish_drama3.context_length`. Reductions are logged,
 and `reached_limit` reports reaching this effective budget. A required prompt
 that leaves no generation room is still rejected. These rules apply to both
 offline and streaming generation.
+
+### Exact duration without truncating speech
+
+Drama 3 is autoregressive and has no native duration conditioning, so shortening
+`max_tokens` to hit a target length would cut the final word. Instead,
+`duration_sec` lets generation complete normally and then fits the whole take to
+the requested duration:
+
+- If the take is longer than `duration_sec`, it is time-compressed with
+  pitch-preserving WSOLA until it reaches exactly that length. Every generated
+  word stays in the output.
+- If the take is shorter, silence is appended to reach exactly `duration_sec`.
+- `postprocess_output` is `false` by default, so the raw generated audio is
+  fitted directly. Set `postprocess_output=true` to trim leading/trailing
+  silence and apply short 10 ms edge fades before duration fitting.
+
+`duration_sec` requires offline mode (`mode: "offline"`). In streaming mode the
+request is rejected because chunk events are emitted while generation is still
+running. The result length is rounded to `duration_sec * sample_rate` samples
+(44.1 kHz for the standard Drama 3 packages). The generated take artifact still
+contains the complete, unmodified acoustic codes.
+
+If fitting the take would require more than 4x time compression, the request is
+rejected with an invalid-request error instead of falling back to resampling,
+which would change pitch. Request a longer `duration_sec` in that case.
+
+```powershell
+--request-option duration_sec=2.5
+--request-option postprocess_output=true
+```
 
 ### Repetition and chunk size
 

@@ -768,6 +768,7 @@ add_library(engine_core OBJECT
     src/framework/audio/output.cpp
     src/framework/audio/utilities/rnnoise.cpp
     src/framework/audio/utilities/utility_api.cpp
+    src/framework/audio/time_stretch.cpp
     src/framework/audio/waveform_ops.cpp
     src/framework/audio/wav_reader.cpp
     src/framework/audio/wav_writer.cpp
@@ -2239,6 +2240,7 @@ audiocpp_add_model(fish_drama3
         src/community_models/fish_drama3/assets.cpp
         src/community_models/fish_drama3/generator.cpp
         src/community_models/fish_drama3/loader.cpp
+        src/community_models/fish_drama3/postprocess.cpp
         src/community_models/fish_drama3/prompt.cpp
         src/community_models/fish_drama3/reference_cache.cpp
         src/community_models/fish_drama3/session.cpp
