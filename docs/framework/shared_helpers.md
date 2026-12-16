@@ -42,6 +42,24 @@ stateless resampler independently on each streaming chunk: it loses boundary
 state. This strict streaming API requires SOXR; it does not expose the stateless
 fallback wrappers' behavior.
 
+### Time stretching and duration fitting
+
+[Header](../../include/engine/framework/audio/time_stretch.h).
+
+| API | Use and result |
+|---|---|
+| `time_stretch_wsola_mono(samples,sample_rate,target_samples,options)` | Fit mono samples to an exact sample count; shorter targets use pitch-preserving WSOLA compression, longer targets append trailing silence |
+
+`WsolaTimeStretchOptions` configures `frame_seconds` (default 0.03),
+`search_seconds` (default 0.01), `max_analysis_hop_fraction` (default 0.85)
+and `max_compression_ratio` (default 4.0). Compression reuses original waveform
+frames instead of resampling, so pitch is preserved. A target whose compression
+ratio exceeds `max_compression_ratio` is rejected with an error rather than
+falling back to linear resampling, which would change pitch; the caller decides
+whether to request a longer target or surface the error. Tiny inputs or targets
+that cannot host a valid WSOLA frame schedule also error. Matching input and
+target lengths returns the input unchanged.
+
 ### Text and audio chunking
 
 [Text chunking](../../include/engine/framework/text/chunking.h) splits by UTF-8
@@ -203,8 +221,12 @@ the value; it does not invent backend synchronization or state migration.
 
 ## Callers and validation
 
-See [text chunking tests](../../tests/unittests/test_text_chunking.cpp) and
-[audio chunking tests](../../tests/unittests/test_audio_chunking.cpp). Cache-slot
+See [text chunking tests](../../tests/unittests/test_text_chunking.cpp),
+[audio chunking tests](../../tests/unittests/test_audio_chunking.cpp) and
+[time-stretch tests](../../tests/unittests/test_audio_time_stretch.cpp).
+The time-stretch checks cover exact output length, padding, pitch preservation
+and rejection above the compression limit; [Drama 3](../models/fish_drama3.md#exact-duration-without-truncating-speech)
+uses the helper for `duration_sec` output fitting. Cache-slot
 implementation is header-only and its recency/eviction logic is visible beside
 the API. Validate chunk tails, non-aligned lengths, context clipping and clock
 conversion separately from model inference. Resampling quality requires an

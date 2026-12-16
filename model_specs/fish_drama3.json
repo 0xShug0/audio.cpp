@@ -82,18 +82,18 @@
         "default": 1024
       },
       {
-        "name": "duration",
+        "name": "duration_sec",
         "type": "float",
-        "description": "Exact target output duration in seconds for offline generation. The complete take is generated to EOS, then pitch-preservingly time-compressed when longer than the target or padded with silence when shorter; speech is never truncated mid-utterance.",
+        "description": "Exact target output duration in seconds for offline generation. The complete take is generated to EOS, then pitch-preservingly time-compressed when longer than the target or padded with silence when shorter; speech is never truncated mid-utterance. Targets that require more than 4x time compression are rejected.",
         "required": false,
         "min": 0
       },
       {
         "name": "postprocess_output",
         "type": "bool",
-        "description": "Trim leading/trailing silence and apply short edge fades to offline output; default true. Streaming chunk events are not postprocessed.",
+        "description": "Trim leading/trailing silence and apply short edge fades to offline output; default false. Streaming chunk events are not postprocessed.",
         "required": false,
-        "default": true
+        "default": false
       },
       {
         "name": "text_chunk_size",

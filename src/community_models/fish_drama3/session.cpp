@@ -149,9 +149,8 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
         if (const auto value = runtime::find_option(effective.options, {"postprocess_output"})) {
             postprocess.postprocess_output = runtime::parse_bool_option(*value, "postprocess_output");
         }
-        if (const auto value = runtime::parse_finite_float_option(effective.options, {"duration"})) {
-            if (*value <= 0.0F) throw std::runtime_error("Drama 3 duration must be positive");
-            if (streaming) throw std::runtime_error("Drama 3 duration requires offline mode");
+        if (const auto value = runtime::parse_positive_finite_float_option(effective.options, {"duration_sec"})) {
+            if (streaming) throw std::runtime_error("Drama 3 duration_sec requires offline mode");
             postprocess.duration_seconds = *value;
         }
     } catch (const std::runtime_error & error) {
@@ -257,10 +256,12 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
     if (!streaming) {
         debug::trace_log_scalar("drama3.output_natural_ms",
             static_cast<double>(merged.samples.size() * 1000) / static_cast<double>(std::max(1, merged.sample_rate)));
-        merged = postprocess_drama3_audio(merged, postprocess);
-        if (postprocess.duration_seconds.has_value()) {
-            debug::trace_log_scalar("drama3.output_target_ms",
-                static_cast<double>(*postprocess.duration_seconds) * 1000.0);
+        if (postprocess.postprocess_output || postprocess.duration_seconds.has_value()) {
+            merged = postprocess_drama3_audio(merged, postprocess);
+            if (postprocess.duration_seconds.has_value()) {
+                debug::trace_log_scalar("drama3.output_target_ms",
+                    static_cast<double>(*postprocess.duration_seconds) * 1000.0);
+            }
         }
     }
     Drama3Take take{effective.text_input->text, join_codes(generated_takes)};

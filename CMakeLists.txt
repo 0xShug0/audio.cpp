@@ -768,6 +768,7 @@ add_library(engine_core OBJECT
     src/framework/audio/output.cpp
     src/framework/audio/utilities/rnnoise.cpp
     src/framework/audio/utilities/utility_api.cpp
+    src/framework/audio/time_stretch.cpp
     src/framework/audio/waveform_ops.cpp
     src/framework/audio/wav_reader.cpp
     src/framework/audio/wav_writer.cpp
