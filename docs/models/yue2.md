@@ -81,6 +81,13 @@ python tools/gguf/yue2_convert.py \
   --model-type q8_0 --single-file
 ```
 
+For [RS-FTW 4.6B v2](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B_v2),
+point `--backbone` at the v2 snapshot, use `--model-name yue2-rs-ftw-4.6b-v2`
+and set `--output` to `/path/to/Yue2-3B-GGUF/rs-ftw-4.6b-v2`. Both upstream
+releases use the same filenames. Keep their snapshots in separate directories.
+To run v2, use the CLI example above with
+`--model models/Yue2-3B-GGUF/rs-ftw-4.6b-v2/yue2-rs-ftw-4.6b-v2-q8_0.gguf`.
+
 The reused VAE's sibling `sidecars/yue2-vae-config.json` supplies its configuration.
 Use `--model-type bf16 --overwrite` to add the original-precision backbone.
 

@@ -513,6 +513,28 @@
       "strip_prefix": "rs-ftw-4.6b"
     },
     {
+      "id": "yue2_rs_ftw_4_6b_v2_q8_0",
+      "display_name": "YuE2 RS-FTW 4.6B v2 Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Yue2-3B-GGUF/rs-ftw-4.6b-v2",
+      "files": [
+        "rs-ftw-4.6b-v2/yue2-rs-ftw-4.6b-v2-q8_0.gguf"
+      ],
+      "strip_prefix": "rs-ftw-4.6b-v2"
+    },
+    {
+      "id": "yue2_rs_ftw_4_6b_v2_bf16",
+      "display_name": "YuE2 RS-FTW 4.6B v2 BF16",
+      "format": "gguf",
+      "precision": "bf16",
+      "target_directory": "Yue2-3B-GGUF/rs-ftw-4.6b-v2",
+      "files": [
+        "rs-ftw-4.6b-v2/yue2-rs-ftw-4.6b-v2-bf16.gguf"
+      ],
+      "strip_prefix": "rs-ftw-4.6b-v2"
+    },
+    {
       "id": "yue2_vae_f16",
       "display_name": "Yue2 VAE F16",
       "format": "gguf",
