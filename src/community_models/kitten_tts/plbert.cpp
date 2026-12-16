@@ -181,7 +181,7 @@ struct PlbertSession {
     ggml_cgraph *graph = nullptr;
     ggml_gallocr_t gallocr = nullptr;
     ggml_backend_graph_plan_t plan = nullptr;
-    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> blas{nullptr, ggml_backend_free};
+    std::unique_ptr<ggml_backend, decltype(&core::free_backend)> blas{nullptr, core::free_backend};
     std::unique_ptr<ggml_backend_sched, decltype(&ggml_backend_sched_free)> scheduler{nullptr, ggml_backend_sched_free};
     std::vector<int32_t> position_ids_host;
     std::vector<int32_t> token_type_ids_host;
