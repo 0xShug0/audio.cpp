@@ -1951,9 +1951,6 @@ struct MimiEncoderRuntime::Impl {
 
         const int64_t code_frames = static_cast<int64_t>(mono.size()) / kMimiFrameSamples;
         const auto active_codebooks = config.codebooks;
-        if (active_codebooks < 1 || active_codebooks > 1 + static_cast<int64_t>(weights.quantizer.acoustic_codebooks.size())) {
-            throw std::runtime_error("Mimi encoder active codebook count does not match its quantizer weights");
-        }
         std::vector<int32_t> out(static_cast<size_t>(code_frames * active_codebooks));
         std::vector<MimiCodecCodebookWeights> acoustic_codebooks;
         acoustic_codebooks.reserve(static_cast<size_t>(active_codebooks - 1));

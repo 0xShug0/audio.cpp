@@ -1,14 +1,14 @@
 #pragma once
 
+#include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/io/json.h"
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <filesystem>
-#include <memory>
 
 namespace engine::community_models::voxtream3 {
 
@@ -29,15 +29,17 @@ private:
 struct TextRows {
     std::vector<PhoneRow> phones;
     std::vector<int32_t> languages;
+    std::string last_word;
     int32_t carry_punctuation = 0;
 };
 
 class TextFrontend {
 public:
     TextFrontend(const io::json::Value & vocabulary, const std::vector<std::string> & languages,
-                 std::filesystem::path espeak_data);
+                 const assets::ResourceBundle & resources);
     ~TextFrontend();
-    TextRows encode(const std::string & text, const std::string & language, bool ipa = false, bool streaming = false);
+    TextRows encode(const std::string & text, const std::string & language, bool ipa = false, bool streaming = false,
+                    const std::string & previous = {});
     int32_t language_id(const std::string & language) const;
 
 private:

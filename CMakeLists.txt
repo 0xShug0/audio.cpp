@@ -1315,6 +1315,7 @@ audiocpp_add_model(voxtream3
         engine/community_models/voxtream3/session.h
     LOADERS
         engine::community_models::voxtream3::make_voxtream3_loader
+    OBJECT_LIBRARIES utf8proc_vendor
 )
 
 audiocpp_add_model(voxtral_tts

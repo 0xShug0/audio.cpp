@@ -22,6 +22,7 @@
 namespace engine::community_models::voxtream3 {
 namespace {
 constexpr int64_t kHidden = 1024, kPhoneCache = 1024, kTemporalCache = 640, kTemporalWindow = 625;
+constexpr int64_t kMutablePhones = 6 * 5;  // phone transformer layers × look-ahead per layer
 constexpr float kMasked = -std::numeric_limits<float>::infinity();
 struct VoiceIdentity {
     runtime::AudioBuffer audio;
@@ -46,7 +47,8 @@ struct GeneratorRuntime::Impl {
     GenerationOptions options;
     EncodedVoice voice;
     std::string language;
-    int32_t language_id = 0;
+    int32_t language_id = 0, previous_language = 0;
+    std::string previous_word;
     std::vector<PhoneRow> phones;
     std::vector<int32_t> languages;
     std::vector<float> phone_embeddings;
@@ -55,7 +57,7 @@ struct GeneratorRuntime::Impl {
     std::deque<std::vector<float>> recent_inputs;
     std::vector<float> speaker_projection, previous_audio_input, hidden;
     std::array<int64_t, 2> selected_phones{};
-    int64_t prompt_frames = 0, encoded_phones = 0, local_end = 0, generated = 0;
+    int64_t prompt_frames = 0, last_step_phones = 0, local_end = 0, generated = 0;
     int64_t eos_frame = -1, onset_frame = -1, pointer = 0, stall_anchor = -1;
     int32_t previous_semantic = 0;
     int forced_steps = 0;
@@ -68,19 +70,24 @@ struct GeneratorRuntime::Impl {
     sampling::HfSampler sampler;
     sampling::HfSamplerScratch sampler_scratch;
     std::mt19937 rng;
+    const core::ExecutionContext & execution;
+    std::optional<sampling::TorchCudaSamplingPolicy> sampling_policy;
+    std::vector<int32_t> ranks;
+    std::vector<float> sorted;
 
     Impl(core::ExecutionContext & e, std::shared_ptr<const assets::TensorSource> source,
-        const io::json::Value & vocab, std::vector<std::string> langs, std::filesystem::path data,
+        const io::json::Value & vocab, std::vector<std::string> langs, const assets::ResourceBundle & resources,
         assets::TensorStorageType storage, size_t cache_slots)
         : heads(e, *source, storage), phone(e, *source, storage, {"phone_former", 6, 8, 2, kPhoneCache, 64}),
           temporal(e, *source, storage, {"temp_former", 12, 16, 4, kTemporalCache, 32}),
           depth(e, *source, storage, {"dep_former", 2, 8, 2, 8, 2}), codec(e, source, storage),
-          speaker(e, source), frontend(vocab, langs, std::move(data)), voices(cache_slots) {}
+          speaker(e, source), frontend(vocab, langs, resources), voices(cache_slots), execution(e) {}
 
     void reset() {
         active = false; done = false; final_text = false; prefilled = false; restart_pending = false;
-        prompt_frames = encoded_phones = local_end = generated = 0;
+        prompt_frames = last_step_phones = local_end = generated = 0;
         eos_frame = onset_frame = stall_anchor = -1; forced_steps = 0;
+        previous_word.clear(); previous_language = 0;
         phones.clear(); languages.clear(); phone_embeddings.clear(); prompt_inputs.clear(); recent_inputs.clear();
         repeats.clear(); restarted.clear(); rate_history.clear(); current_counts.fill(1);
         phone_slots.assign(kPhoneCache, -1);
@@ -121,7 +128,7 @@ struct GeneratorRuntime::Impl {
         phone_embeddings.resize(static_cast<size_t>(2 * total * kHidden));
         // Storage is row-major with the two CFG rows adjacent per phoneme. This
         // keeps old embeddings stable when an incremental text extends the stream.
-        int64_t start = std::max<int64_t>(0, changed - 30);
+        int64_t start = std::max<int64_t>(0, changed - kMutablePhones);
         while (start < total) {
             const auto end = std::min(total, start + 64);
             std::vector<PhoneRow> rows(64);
@@ -147,9 +154,8 @@ struct GeneratorRuntime::Impl {
                 std::copy_n(output.begin() + (batch * 64 + static_cast<size_t>(i)) * kHidden, kHidden,
                     phone_embeddings.begin() + static_cast<size_t>(((start + i) * 2 + batch) * kHidden));
             if (end == total) break;
-            start = end - 30;
+            start = end - kMutablePhones;
         }
-        encoded_phones = total;
     }
 
     std::vector<float> phone_pair(int64_t first, int64_t second) const {
@@ -233,6 +239,28 @@ struct GeneratorRuntime::Impl {
         prefilled = true;
     }
 
+    int32_t draw(const std::vector<float> & scores, sampling::HfSamplingOptions params,
+                 uint64_t draw_index, const char * name) {
+        // Preserve the full-text seed sequence. Only an incremental CUDA stream
+        // needs PyTorch's two rank-based random draws per generated frame.
+        if (last_step_phones == 0 || !params.do_sample || execution.backend_type() != core::BackendType::Cuda)
+            return sampler.sample(scores, {}, params, sampler_scratch, rng, nullptr, name);
+        if (!sampling_policy)
+            sampling_policy = sampling::resolve_torch_cuda_sampling_policy(
+                execution.backend_type(), execution.config().device, "voxtream3", "VoXtream3");
+        // Upstream draws on sorted ranks, with a compact population for top-k.
+        const size_t count = params.top_k ? std::min<size_t>(params.top_k, scores.size()) : scores.size();
+        ranks.resize(scores.size());
+        std::iota(ranks.begin(), ranks.end(), 0);
+        std::partial_sort(ranks.begin(), ranks.begin() + count, ranks.end(),
+                          [&](int32_t i, int32_t j) { return scores[i] > scores[j]; });
+        sorted.resize(count);
+        for (size_t i = 0; i < count; ++i) sorted[i] = scores[ranks[i]];
+        params.top_k = 0;
+        sampling::HfTorchSamplingState state{&*sampling_policy, options.seed, draw_index};
+        return ranks[sampler.sample(sorted, {}, params, sampler_scratch, rng, &state, name)];
+    }
+
     std::pair<int32_t, int32_t> sample_semantic(const std::vector<float> & logits) {
         std::vector<float> states(6);
         const auto target_total = std::accumulate(target_counts.begin(), target_counts.end(), 0.0F);
@@ -249,7 +277,7 @@ struct GeneratorRuntime::Impl {
         state_options.temperature = options.temperature;
         state_options.do_sample = options.temperature > 0;
         state_options.top_p = options.top_p;
-        const auto state = sampler.sample(states, {}, state_options, sampler_scratch, rng, nullptr, "voxtream3.duration_state");
+        const auto state = draw(states, state_options, generated * 2, "voxtream3.duration_state");
         current_counts[static_cast<size_t>(state)] += 1;
         rate_history.push_back(state);
         if (rate_history.size() > 25) { current_counts[static_cast<size_t>(rate_history.front())] -= 1; rate_history.pop_front(); }
@@ -259,7 +287,7 @@ struct GeneratorRuntime::Impl {
         sampling::HfSamplingOptions audio_options;
         audio_options.temperature = options.temperature; audio_options.do_sample = options.temperature > 0;
         audio_options.top_k = options.top_k;
-        const auto token = sampler.sample(audio, {}, audio_options, sampler_scratch, rng, nullptr, "voxtream3.semantic_token");
+        const auto token = draw(audio, audio_options, generated * 2 + 1, "voxtream3.semantic_token");
         return {token, state};
     }
 
@@ -267,7 +295,14 @@ struct GeneratorRuntime::Impl {
         if (!active) throw std::runtime_error("VoXtream3 generation has not started");
         while (!done) {
             const auto total = static_cast<int64_t>(phones.size());
-            if (total <= prompt_frames || (!final_text && total - 1 - pointer < 3)) return std::nullopt;
+            // Upstream polls the text iterator before each frame. In the push API,
+            // yield to the producer while appends can still change the current row.
+            // Stable rows and final text can drain without waiting for more input.
+            if (!final_text) {
+                if (total - pointer < 3) return std::nullopt;
+                if (total == last_step_phones && total - pointer <= kMutablePhones) return std::nullopt;
+                last_step_phones = total;
+            }
             if (!prefilled) prefill();
             else {
                 auto input = phone_pair(selected_phones[0], selected_phones[1]);
@@ -366,9 +401,9 @@ struct GeneratorRuntime::Impl {
 };
 
 GeneratorRuntime::GeneratorRuntime(core::ExecutionContext & e, std::shared_ptr<const assets::TensorSource> source,
-    const io::json::Value & vocab, std::vector<std::string> languages, std::filesystem::path data,
+    const io::json::Value & vocab, std::vector<std::string> languages, const assets::ResourceBundle & resources,
     assets::TensorStorageType storage, size_t cache_slots)
-    : impl_(std::make_unique<Impl>(e, std::move(source), vocab, std::move(languages), std::move(data), storage, cache_slots)) {}
+    : impl_(std::make_unique<Impl>(e, std::move(source), vocab, std::move(languages), resources, storage, cache_slots)) {}
 GeneratorRuntime::~GeneratorRuntime() = default;
 void GeneratorRuntime::reset() { impl_->reset(); }
 bool GeneratorRuntime::completed() const { return impl_->done; }
@@ -410,9 +445,15 @@ void GeneratorRuntime::append_text(const std::string & text, const std::string &
     auto changed = static_cast<int64_t>(p.phones.size());
     bool updated = false;
     if (!text.empty() || !phonemes.empty()) {
-        const auto rows = p.frontend.encode(phonemes.empty() ? text : phonemes,
-                                           language.empty() ? p.language : language, !phonemes.empty(),
-                                           !final || changed > p.prompt_frames);
+        const auto & selected = language.empty() ? p.language : language;
+        const auto id = p.frontend.language_id(selected);
+        const auto rows = p.frontend.encode(phonemes.empty() ? text : phonemes, selected, !phonemes.empty(),
+                                           !final || changed > p.prompt_frames,
+                                           id == p.previous_language ? p.previous_word : std::string{});
+        if (!final) {
+            p.previous_language = id;
+            p.previous_word = rows.last_word;
+        }
         p.phones.insert(p.phones.end(), rows.phones.begin(), rows.phones.end());
         p.languages.insert(p.languages.end(), rows.languages.begin(), rows.languages.end());
         updated = !rows.phones.empty();

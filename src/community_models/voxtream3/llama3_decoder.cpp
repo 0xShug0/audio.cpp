@@ -32,19 +32,18 @@ Llama3DecoderRuntime::Llama3DecoderRuntime(core::ExecutionContext & execution,
     for (int64_t i = 0; i < c.layers; ++i) {
         const auto prefix = c.prefix + ".layers." + std::to_string(i);
         modules::DecoderLayerWeights w;
-        w.input_norm.weight = store_.load_tensor(source, prefix + ".sa_norm.scale", assets::TensorStorageType::F32, {hidden});
-        w.post_norm.weight = store_.load_tensor(source, prefix + ".mlp_norm.scale", assets::TensorStorageType::F32, {hidden});
-        w.self_attention.q_weight = store_.load_tensor(source, prefix + ".attn.q_proj.weight", storage, {hidden, hidden});
-        w.self_attention.k_weight = store_.load_tensor(source, prefix + ".attn.k_proj.weight", storage, {c.kv_heads * dim, hidden});
-        w.self_attention.v_weight = store_.load_tensor(source, prefix + ".attn.v_proj.weight", storage, {c.kv_heads * dim, hidden});
-        w.self_attention.out_weight = store_.load_tensor(source, prefix + ".attn.output_proj.weight", storage, {hidden, hidden});
+        w.input_norm.weight = store_.load_f32_tensor(source, prefix + ".sa_norm.scale", {hidden});
+        w.post_norm.weight = store_.load_f32_tensor(source, prefix + ".mlp_norm.scale", {hidden});
+        w.self_attention = modules::binding::attention_from_source(store_, source,
+            prefix + ".attn.q_proj", prefix + ".attn.k_proj", prefix + ".attn.v_proj",
+            prefix + ".attn.output_proj", storage, hidden, hidden, c.kv_heads * dim, false, false);
         w.mlp.gate_proj = modules::binding::linear_from_source(store_, source, prefix + ".mlp.w1", storage, intermediate, hidden, false);
         w.mlp.up_proj = modules::binding::linear_from_source(store_, source, prefix + ".mlp.w3", storage, intermediate, hidden, false);
         w.mlp.down_proj = modules::binding::linear_from_source(store_, source, prefix + ".mlp.w2", storage, hidden, intermediate, false);
         w.rope_frequency_factors = rope;
         weights_.layers.push_back(std::move(w));
     }
-    final_norm_.weight = store_.load_tensor(source, c.prefix + ".norm.scale", assets::TensorStorageType::F32, {hidden});
+    final_norm_.weight = store_.load_f32_tensor(source, c.prefix + ".norm.scale", {hidden});
     store_.upload();
     graphs_ = std::make_unique<core::PreparedGraph>(execution,
         core::PreparedGraphConfig{"voxtream3." + c.prefix, 32 << 20, 16384, 1 << 20});

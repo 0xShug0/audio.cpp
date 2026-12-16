@@ -18,7 +18,8 @@ Download `model.safetensors`, `config.json` and `phoneme_vocab.json` from
 original Mimi `tokenizer-e351c8d8-checkpoint125.safetensors` from
 [kyutai/moshiko-pytorch-bf16](https://huggingface.co/kyutai/moshiko-pytorch-bf16)
 and the [ReDimNet2 B3 checkpoint](https://github.com/PalabraAI/redimnet2/releases/download/v1.0.0/b3-vb2+vox2+cnc2_v0-lm.pt).
-Build `audiocpp_gguf` and install PyTorch and safetensors for conversion.
+Build `audiocpp_gguf` and install PyTorch, safetensors, pypinyin and jieba for conversion.
+Use the [MeCab IPADIC source directory](https://github.com/taku910/mecab/tree/master/mecab-ipadic) containing the CSV files and `matrix.def`.
 
 ```bash
 python tools/gguf/voxtream3_convert.py \
@@ -26,11 +27,12 @@ python tools/gguf/voxtream3_convert.py \
   --mimi /path/to/tokenizer-e351c8d8-checkpoint125.safetensors \
   --speaker /path/to/b3-vb2+vox2+cnc2_v0-lm.pt \
   --espeak-data /path/to/espeak-ng-data \
+  --ipadic /path/to/mecab-ipadic \
   --type native --output /path/to/voxtream3-native.gguf
 ```
 
 The converter embeds the model, codec, speaker encoder, vocabulary, configuration,
-model spec and eSpeak data
+model spec, eSpeak data, pinyin, Jieba and IPADIC dictionaries
 into one GGUF. It does not consume the upstream GGUF
 files. `native` preserves checkpoint tensor storage; `f32`, `f16` and `q8_0` are
 also conversion choices. Quantized conversion does not imply quality validation
@@ -74,7 +76,7 @@ Use request options with `--request-option NAME=VALUE`:
 | `speaking_rate` | `0` | Target syllables per second; zero disables rate guidance. Calibration covers 2–6. |
 | `duration_sec` | `300` | Maximum generated duration, in `(0, 300]` seconds. |
 | `normalize_reference` | `true` | Normalize reference loudness before extracting conditioning. |
-| `phonemes` | omitted | List of IPA chunks that replaces built-in text processing. Required for non-English input. |
+| `phonemes` | omitted | List of IPA chunks that replaces built-in text processing. Required outside the twelve built-in languages. |
 
 `--seed` sets the unsigned 32-bit sampling seed. `--language` selects the language.
 Session options are `voxtream3.weight_type` (default `native`) and
@@ -85,10 +87,20 @@ Session options are `voxtream3.weight_type` (default `native`) and
 A streaming C++ session additionally implements
 `engine::runtime::ITextStreamingVoiceTaskSession`. Discover it with `dynamic_cast`
 from the created task session. Call `start_text_stream()` with reference audio,
-then `append_text()` with complete words or word-boundary chunks. Drain
-`next_text_stream_event()` after each append. Its empty result means that more
-text is needed, or that final input has drained. Append final input with
-`final=true`, drain, and call `finish_text_stream()` for the complete audio.
+then `append_text()` with complete words or word-boundary chunks.
+
+Drain `next_text_stream_event()` after each append. While the phoneme encoder
+can still revise the current position, the generator takes one step per
+new batch of phonemes and then asks for more text. A step can produce no
+packet because the codec has a one-frame delay. If words arrive slowly,
+this can delay audible speech. Send an opening phrase when available.
+
+A null event means more text is needed or final input has drained. Always
+append with `final=true` at the end, drain until null, then call
+`finish_text_stream()` for the complete audio. On CUDA, incremental input
+uses PyTorch-style sampling over ranked candidates. A seed does not guarantee
+identical results across backends or different text arrival patterns.
+
 `reset_text_stream()` discards the current utterance while retaining the voice
 conditioning cache.
 
@@ -98,14 +110,28 @@ and `phonemes`. Supply `phonemes` as a JSON array string for each chunk that
 needs it. Later chunks do not inherit it. Other controls are fixed when the
 stream starts. Audio packets contain 1,920 samples (80 ms). The CLI and HTTP
 speech endpoint currently accept the whole text; they do not expose word-input
-transport. See [the incremental streaming test](../../tests/voxtream3/test_text_stream.cpp) for a complete native
+transport. See [the incremental streaming test](../../tests/voxtream3/test_voxtream3.cpp) for a complete native
 caller.
 
 ## Language frontend scope
 
-Normal text supports English only. The frontend uses shared English text
-normalization and the US English eSpeak NG voice. For any of the 80 checkpoint
-languages, supply IPA matching the checkpoint vocabulary in `phonemes`. Keep
+Use normal text with English (`en`, default), Spanish (`es`, Latin American),
+Italian (`it`), Turkish (`tr`), German (`de`), Dutch (`nl`), Hungarian (`hu`),
+Hindi (`hi`), Czech (`cs`) and French (`fr`, France). Select the language
+explicitly with `--language`. Native text support is best effort. English uses
+the shared English normalizer. For the nine other eSpeak languages, shared TN handles
+digits and thousands grouping before eSpeak reads the numbers in context.
+Czech also uses the shared cardinal reader for standalone integers. VoXtream3
+keeps one word boundary per written number.
+
+Mandarin (`--language cmn` or `zh`) uses shared Chinese normalization, pinyin,
+Jieba segmentation and tone sandhi. Japanese (`--language ja`) uses shared
+Japanese normalization, IPADIC and kana conversion. Both load their dictionaries
+on first use. Mandarin tones, erhua and numeric expressions can
+differ from upstream. Japanese uses IPADIC and may differ from Open JTalk
+on counters, word boundaries and vowel devoicing.
+
+For any of the 80 checkpoint languages, you can supply IPA matching the checkpoint vocabulary in `phonemes`. Keep
 the original text in `--text`. Each nonempty list entry contains one or more
 words. Separate phonemes with pipes and words with spaces. The model joins
 entries at word boundaries and synthesizes them as one utterance.
@@ -116,6 +142,6 @@ For example, to say “Bonjour” in French, use these arguments in the example 
 --language fr --text 'Bonjour.' --request-option 'phonemes=["b|ɔ̃|ʒ|ˈu|ʁ."]'
 ```
 
-In C++, use `request.option_arrays["phonemes"]` for the list. Non-English
-language selections require phonemes. The runtime does not detect the language
+In C++, use `request.option_arrays["phonemes"]` for the list. The other 68
+languages require phonemes. The runtime does not detect the language
 of the text.

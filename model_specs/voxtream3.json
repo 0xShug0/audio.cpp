@@ -2,7 +2,7 @@
   "schema_version": 1,
   "family": "voxtream3",
   "display_name": "VoXtream3",
-  "description": "English text and multilingual IPA speech synthesis with voice cloning and streaming.",
+  "description": "Text in twelve languages and multilingual IPA speech synthesis with voice cloning and streaming.",
   "category": "tts",
   "status": "experimental",
   "tasks": [
@@ -196,13 +196,13 @@
       {
         "name": "phonemes",
         "type": "string_list",
-        "description": "Nonempty IPA chunks in order, with pipes between phones and spaces between words. Replaces the text frontend. Required for languages other than English.",
+        "description": "Nonempty IPA chunks in order, with pipes between phones and spaces between words. Replaces the text frontend. Required outside the built-in text languages.",
         "required": false
       },
       {
         "name": "language",
         "type": "string",
-        "description": "Language embedding. Normal text requires English. Other languages require the phonemes option.",
+        "description": "Normal text supports en, es, it, tr, de, nl, hu, hi, cs, fr, cmn (zh) and ja. Other languages require the phonemes option.",
         "required": false,
         "default": "en"
       }
@@ -281,8 +281,12 @@
       "files": {
         "config": "model:config.json",
         "phoneme_vocab": "model:phoneme_vocab.json",
-        "speaker_config": "model:speaker_config.json",
-        "espeak_phontab": "model:espeak-ng-data/phontab"
+        "espeak_phontab": "model:espeak-ng-data/phontab",
+        "pinyin_characters": "model:text/pinyin-characters.tsv",
+        "pinyin_phrases": "model:text/pinyin-phrases.tsv",
+        "jieba_dictionary": "model:text/jieba.dict.utf8",
+        "jieba_model": "model:text/jieba.hmm.utf8",
+        "ipadic_analysis": "model:text/ipadic.dict"
       },
       "tensors": {
         "model_weights": "weights:"

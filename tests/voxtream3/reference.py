@@ -56,6 +56,10 @@ def frontend(args):
     frontends = LanguageFrontends()
     records = []
     for language, text in [
+        ("cmn", "你好，今天的天气很好。"),
+        ("cmn", "我们去银行，然后去学校。"),
+        ("ja", "こんにちは、東京です。"),
+        ("ja", "今日はいい天気ですね。"),
         ("en", "The old library stood beside the river."),
         ("en", "Please bring three notebooks, two pencils, and a map."),
         ("en", "We walked home through the park. Did you see the birds?"),
@@ -64,6 +68,30 @@ def frontend(args):
         ("fr", "Bonjour, nous allons visiter la bibliothèque près de la rivière."),
         ("es", "Buenos días, vamos a visitar la biblioteca junto al río."),
         ("de", "Guten Morgen, heute gehen wir gemeinsam durch den Garten."),
+        ("es", "¿Cuándo sale el tren? Compré 24 billetes para el sábado."),
+        ("it", "Prima di partire, abbiamo visitato la biblioteca vicino al fiume."),
+        ("it", "L'autobus arriva alle 18:30, davanti alla stazione."),
+        ("tr", "Bugün arkadaşlarımızla müzeye gidiyoruz, sen de gelir misin?"),
+        ("tr", "İstanbul'da 2026 yılında yeni bir okul açılacak."),
+        ("de", "Am 3. Mai fahren wir mit 24 Kindern nach Berlin."),
+        ("nl", "We gaan vandaag naar het museum, ga je mee?"),
+        ("nl", "Op de 3. verdieping staan 25 stoelen."),
+        ("hu", "Holnap délután együtt megyünk a könyvtárba."),
+        ("hu", "A 2. emeleten 35 tanuló vár minket."),
+        ("hi", "आज हम अपने दोस्तों के साथ संग्रहालय जा रहे हैं।"),
+        ("hi", "मेरे पास २४ किताबें हैं, क्या तुम पढ़ना चाहोगे?"),
+        ("cs", "Dnes jdeme s přáteli do muzea, půjdeš také?"),
+        ("cs", "V roce 2026 otevřeme novou knihovnu."),
+        ("es", "La entrada cuesta 12,50 euros y abre a las 9:30."),
+        ("de", "Für die nächsten 10 000 Besucher gibt es 15 Prozent Rabatt."),
+        ("it", "Dov'è l'uscita? È già mezzogiorno!"),
+        ("tr", "Kütüphane bugün saat 09:15'te açılıyor."),
+        ("nl", "Het is vandaag 12,5 graden buiten."),
+        ("cs", "Přijeli jsme v 7:45 a pak šli pěšky."),
+        ("hu", "A vonat 12:45-kor indul a pályaudvarról."),
+        ("hi", "सुबह ९:३० बजे ट्रेन स्टेशन से निकलेगी।"),
+        ("fr", "L’été prochain, nous irons à l’hôtel près de la gare."),
+        ("fr", "Le train part à 8 heures, il reste 32 places !"),
     ]:
         rows, carry, phones = text_to_phone_tokens(text, config, vocab, phonemizer,
             language=language, frontends=frontends, return_phonemes=True)
@@ -71,8 +99,7 @@ def frontend(args):
         ipa = "".join(phone + " .,?!"[int(row[3])].strip() + (" " if row[4] else "|")
                       for phone, row in zip(phones, rows)).strip()
         records.append(dict(language=language, text=ipa, ipa=True, rows=rows.tolist(), carry=carry))
-        if language == "en":
-            records.append(dict(language=language, text=text, rows=rows.tolist(), carry=carry))
+        records.append(dict(language=language, text=text, rows=rows.tolist(), carry=carry))
 
     history = ""
     for chunk in ["We visited ", "the museum ", "after lunch ", "and walked home. "]:
@@ -81,6 +108,20 @@ def frontend(args):
             full_streaming=True, stream_text=history)
         records.append(dict(language="en", text=chunk, rows=rows.tolist(), carry=carry, streaming=True))
         history += chunk
+
+    for language, chunks in [
+        ("es", ["Cuando salga ", "el sol ", "iremos a la playa."]),
+        ("fr", ["Je voudrais ", "un billet ", "pour Paris."]),
+        ("cs", ["Dnes jdeme ", "s přáteli ", "do muzea."]),
+    ]:
+        history = ""
+        for chunk in chunks:
+            rows, carry, phones = text_to_phone_tokens(chunk, config, vocab, phonemizer,
+                language=language, frontends=frontends, return_phonemes=True,
+                full_streaming=True, stream_text=history)
+            records.append(dict(language=language, text=chunk, rows=rows.tolist(), carry=carry,
+                                streaming=True, history=history))
+            history += chunk
 
     args.output.write_text(json.dumps(records, ensure_ascii=False, indent=2))
 

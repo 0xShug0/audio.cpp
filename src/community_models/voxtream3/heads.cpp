@@ -89,34 +89,30 @@ struct HeadRuntime::Impl {
         : store(execution.backend(), execution.backend_type(), "voxtream3.heads.weights", 8 << 20),
           graphs(execution, {"voxtream3.heads", 24 << 20, 8192}) {
         namespace binding = modules::binding;
-        const auto linear = [&](const std::string & name, int64_t out, int64_t in, bool bias = false) {
-            return binding::linear_from_source(store, source, name, storage, out, in, bias);
-        };
         const auto root = store.load_tensor(source, "phone_embeddings.weight", storage, {162, 1024});
         const auto attributes = store.load_tensor(source, "phone_attr_embeddings.weight", storage, {48, 1024});
         const auto language = store.load_tensor(source, "lang_embeddings.weight", storage, {81, 1024});
         const auto audio = store.load_tensor(source, "audio_embeddings.weight", storage, {8200, 1024});
         const auto special = store.load_tensor(source, "mog_input_special.weight", storage, {2, 1024});
-        const auto latent_projection = linear("mog_input_proj", 1024, 256, true);
-        const auto speaker_projection = linear("spk_emb_proj", 1024, 192);
-        const auto semantic_projection = linear("sem_head", 12300, 1024);
-        const auto mog_temp_projection = linear("mog_temp_proj", 1024, 1024);
-        const auto mog_prefix_projection = linear("mog_prefix_proj", 1024, 256);
+        const auto latent_projection = binding::linear_from_source(store, source, "mog_input_proj", storage, 1024, 256, true);
+        const auto speaker_projection = binding::linear_from_source(store, source, "spk_emb_proj", storage, 1024, 192, false);
+        const auto semantic_projection = binding::linear_from_source(store, source, "sem_head", storage, 12300, 1024, false);
+        const auto mog_temp_projection = binding::linear_from_source(store, source, "mog_temp_proj", storage, 1024, 1024, false);
+        const auto mog_prefix_projection = binding::linear_from_source(store, source, "mog_prefix_proj", storage, 1024, 256, false);
         const auto mog_step = store.load_tensor(source, "mog_step_embedding", assets::TensorStorageType::F32, {1024});
         MogWeights mog;
         for (int i = 0; i < 3; ++i) {
             const auto p = "mog_head.mlp." + std::to_string(i);
             MogLayerWeights layer;
-            layer.pre_norm.weight = store.load_tensor(source, p + ".pre_norm.weight", assets::TensorStorageType::F32, {1024});
-            layer.post_norm.weight = store.load_tensor(source, p + ".post_norm.weight", assets::TensorStorageType::F32, {1024});
-            layer.mlp = {linear(p + ".gate_proj", 4096, 1024), linear(p + ".up_proj", 4096, 1024),
-                         linear(p + ".down_proj", 1024, 4096)};
+            layer.pre_norm = binding::norm_weight_from_source(store, source, p + ".pre_norm", 1024);
+            layer.post_norm = binding::norm_weight_from_source(store, source, p + ".post_norm", 1024);
+            layer.mlp = binding::gated_feed_forward_from_source(store, source, p, storage, 1024, 4096, false);
             mog.layers.push_back(std::move(layer));
         }
-        mog.final_norm.weight = store.load_tensor(source, "mog_head.mlp.3.weight", assets::TensorStorageType::F32, {1024});
-        mog.logits = linear("mog_head.proj_logits", 1024, 1024);
-        mog.residual = linear("mog_head.proj_mu_res", 256, 1024);
-        mog.log_std = linear("mog_head.proj_log_std", 1, 1024);
+        mog.final_norm = binding::norm_weight_from_source(store, source, "mog_head.mlp.3", 1024);
+        mog.logits = binding::linear_from_source(store, source, "mog_head.proj_logits", storage, 1024, 1024, false);
+        mog.residual = binding::linear_from_source(store, source, "mog_head.proj_mu_res", storage, 256, 1024, false);
+        mog.log_std = binding::linear_from_source(store, source, "mog_head.proj_log_std", storage, 1, 1024, false);
         mog.coordinates = store.load_tensor_as_shape(source, "mog_head.proj_mus.weight", storage,
             {65536, 1024}, TensorShape::from_dims({1024, 64, 1024}));
         mog.bases = store.load_tensor(source, "mog_head.low_mat", storage, {1024, 256, 64});

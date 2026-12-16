@@ -86,7 +86,7 @@ public:
         const auto slots = runtime::parse_i64_option(options.options, {"voxtream3.voice_cache_slots"}).value_or(4);
         if (slots < 0) throw std::runtime_error("VoXtream3 voice_cache_slots must be non-negative");
         generator_ = std::make_unique<GeneratorRuntime>(execution_context(), assets_->weights, assets_->vocabulary,
-            assets_->languages, assets_->resources.require_file("espeak_phontab").parent_path(),
+            assets_->languages, assets_->resources,
             storage, static_cast<size_t>(slots));
     }
 

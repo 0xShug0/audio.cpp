@@ -1,3 +1,5 @@
+#include "engine/framework/text/preparation.h"
+#include <set>
 #include "engine/community_models/voxtream3/codec.h"
 #include "engine/community_models/voxtream3/heads.h"
 #include "engine/community_models/voxtream3/llama3_decoder.h"
@@ -97,7 +99,7 @@ int test_frontend(int argc, char ** argv) {
     const auto config = resources.parse_json("config");
     const auto languages = io::json::require_string_array(config, "languages");
     community_models::voxtream3::TextFrontend frontend(resources.parse_json("phoneme_vocab"), languages,
-        resources.require_file("espeak_phontab").parent_path());
+        resources);
     for (size_t i = 0; i < languages.size(); ++i) {
         const auto encoded = frontend.encode("a", languages[i], true);
         if (encoded.languages != std::vector<int32_t>{static_cast<int32_t>(i + 1)})
@@ -106,11 +108,12 @@ int test_frontend(int argc, char ** argv) {
     if (frontend.language_id("zh") != frontend.language_id("cmn") ||
         frontend.language_id("no") != frontend.language_id("nb"))
         throw std::runtime_error("checkpoint language alias mapping differs");
+    const std::set<std::string> supported{"en", "es", "it", "tr", "de", "nl", "hu", "hi", "cs", "fr", "cmn", "ja"};
     for (const auto & language : languages) {
-        if (language == "en") continue;
+        if (supported.count(language)) continue;
         try {
             frontend.encode("Hello world.", language);
-            throw std::runtime_error("non-English text was accepted without IPA mode");
+            throw std::runtime_error("unsupported language was accepted without IPA mode");
         } catch (const runtime::InvalidRequestError &) {}
     }
     const auto fixtures = io::json::parse_file(argv[2]);
@@ -119,8 +122,10 @@ int test_frontend(int argc, char ** argv) {
         const auto language = item.require("language").as_string();
         const auto * stream = item.find("streaming");
         const auto * ipa = item.find("ipa");
+        const auto * history = item.find("history");
+        const auto before = history ? engine::text::normalization::prepare_text(history->as_string()) : std::string{};
         const auto actual = frontend.encode(item.require("text").as_string(), language, ipa && ipa->as_bool(),
-                                            stream && stream->as_bool());
+                                            stream && stream->as_bool(), before.substr(before.find_last_of(' ') + 1));
         const auto & expected = item.require("rows").as_array();
         size_t different = actual.phones.size() > expected.size() ? actual.phones.size() - expected.size() : expected.size() - actual.phones.size();
         for (size_t i = 0; i < std::min(actual.phones.size(), expected.size()); ++i) {
@@ -312,7 +317,7 @@ int test_speaker(int argc, char ** argv) {
 
 int test_text_stream(int argc, char ** argv) {
     if ((argc != 8 && argc != 10) || std::string(argv[7]) != "--log") {
-        std::cerr << "usage: voxtream3_test text_stream <gguf> <reference.wav> <output.wav> <cpu|cuda|vulkan> <spec.json|-> <plain|rate|switch|voices> --log [second-reference.wav cache-slots]\n";
+        std::cerr << "usage: voxtream3_test text_stream <gguf> <reference.wav> <output.wav> <cpu|cuda|vulkan> <spec.json|-> <plain|passage|queued|rate|switch|voices> --log [second-reference.wav cache-slots]\n";
         return 2;
     }
     runtime::ModelLoadRequest load;
@@ -332,8 +337,14 @@ int test_text_stream(int argc, char ** argv) {
     request.voice->speaker->audio = runtime::AudioBuffer{wav.sample_rate, wav.channels, wav.samples};
     request.options = {{"seed", "294731"}, {"duration_sec", "60"}};
     const std::string test_case = argv[6];
-    if (test_case != "plain" && test_case != "rate" && test_case != "switch" && test_case != "voices") throw std::runtime_error("unknown text-stream case");
-    const std::string text = test_case == "switch"
+    if (test_case != "plain" && test_case != "passage" && test_case != "queued" && test_case != "rate" &&
+        test_case != "switch" && test_case != "voices") {
+        throw std::runtime_error("unknown text-stream case");
+    }
+    const std::string text = test_case == "passage"
+        ? "Before the train arrived, we bought two tickets at the station. A young musician played the violin near "
+          "the entrance. We carried our bags across the platform and found a seat by the window."
+        : test_case == "switch"
         ? "ð|ɪ ˈoʊ|l|d l|ˈaɪ|b|ɹ|ɛ|ɹ|i s|t|ˈʊ|d b|ᵻ|s|ˌaɪ|d ð|ə ɹ|ˈɪ|v|ɚ. b|ɔ̃|ʒ|ˈu|ʁ, n|u|z a|l|ˈɔ̃ v|i|z|i|t|ˈe l|a b|i|b|l|i|o|t|ˈɛ|k p|ʁ|ɛ d|ə l|a ʁ|i|v|j|ˈɛ|ʁ."
         : "The afternoon was quiet and warm. We walked through the garden and stopped beside a small wooden bridge. "
           "My friend pointed to the birds in the trees, then opened her notebook and began to describe the scene.";
@@ -360,6 +371,8 @@ int test_text_stream(int argc, char ** argv) {
                 if (first_word == words.size()) first_word = index;
                 samples.insert(samples.end(), event->audio_output->samples.begin(), event->audio_output->samples.end());
                 ++events;
+                // Offer queued text between audio packets. After final input always drain to completion.
+                if (test_case == "queued" && index < words.size()) break;
             }
         };
         if (initial) drain(0);

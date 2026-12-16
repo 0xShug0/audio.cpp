@@ -29,7 +29,7 @@ class GeneratorRuntime {
 public:
     GeneratorRuntime(core::ExecutionContext & execution, std::shared_ptr<const assets::TensorSource> source,
                      const io::json::Value & vocabulary, std::vector<std::string> languages,
-                     std::filesystem::path text_resources, assets::TensorStorageType storage, size_t voice_cache_slots);
+                     const assets::ResourceBundle & resources, assets::TensorStorageType storage, size_t voice_cache_slots);
     ~GeneratorRuntime();
     void begin(const runtime::AudioBuffer & reference, std::string language, GenerationOptions options);
     void append_text(const std::string & text, const std::string & language, bool final, const std::string & phonemes);

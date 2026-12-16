@@ -12,7 +12,7 @@ import time
 import urllib.request
 import wave
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'server'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 from server_test_utils import Server
 
 p = argparse.ArgumentParser(description=__doc__)
