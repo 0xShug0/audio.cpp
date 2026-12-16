@@ -343,7 +343,8 @@ std::shared_ptr<const SupertonicBackendWeights> load_backend_weights(
         if (source_type != GGML_TYPE_I64) {
             const auto tensor_storage_type = storage_type_for_weight(name, weight_storage_type);
             core::TensorValue tensor;
-            if (tensor_storage_type == assets::TensorStorageType::Q8_0 && is_reshaped_linear_weight(name)) {
+            if (tensor_storage_type == assets::TensorStorageType::Q8_0 && is_reshaped_linear_weight(name) &&
+                metadata.shape.size() != 2) {
                 if (metadata.shape.size() != 3 || metadata.shape[2] != 1) {
                     throw std::runtime_error("Supertonic q8 reshaped linear weight must have source shape [out, in, 1]: " + name);
                 }
@@ -544,6 +545,21 @@ core::TensorValue vocoder_block(
     }).build(ctx, x, {weights.dw_weight, weights.dw_bias});
     x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
     x = modules::LayerNormModule({x.shape.last_dim(), 1.0e-6F, true, true}).build(ctx, x, {weights.norm_weight, weights.norm_bias});
+    if (weights.pw1_weight.shape.rank == 2 && weights.pw2_weight.shape.rank == 2) {
+        // A quantized GGUF stores the pw kernels squeezed as [out, in]: run them as linears over channels in the
+        // [B, T, C] layout the norm already produced (same math as the k=1 convs below).
+        x = modules::LinearModule({x.shape.last_dim(), weights.pw1_weight.shape.dims[0], true}).build(
+            ctx, core::ensure_backend_addressable_layout(ctx, x), {weights.pw1_weight, weights.pw1_bias});
+        x = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, x);
+        x = modules::LinearModule({x.shape.last_dim(), weights.pw2_weight.shape.dims[0], true}).build(
+            ctx, core::ensure_backend_addressable_layout(ctx, x), {weights.pw2_weight, weights.pw2_bias});
+        x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
+        // the raw ggml_mul below needs a contiguous first operand; the transposed view is not
+        x = core::wrap_tensor(ggml_cont(ctx.ggml, x.tensor), x.shape, GGML_TYPE_F32);
+        const auto gamma = broadcast_to(ctx, weights.gamma, x.shape);
+        x = core::wrap_tensor(ggml_mul(ctx.ggml, x.tensor, gamma.tensor), x.shape, GGML_TYPE_F32);
+        return modules::ResidualAddModule{}.build(ctx, input, x);
+    }
     x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
     x = modules::PointwiseConv1dModule({
         x.shape.dims[1],
@@ -1357,6 +1373,10 @@ private:
         const std::string & prefix,
         const std::vector<int> & dilations,
         const core::TensorValue & mask) {
+        // A quantized GGUF stores pw kernels squeezed as [out, in]: run them as linears (same math as a k=1 conv).
+        if (weight(prefix + ".convnext.0.pwconv1.weight").shape.rank == 2) {
+            return vector_estimator_convnext_btc_pointwise(x, prefix, dilations, mask);
+        }
         for (size_t i = 0; i < dilations.size(); ++i) {
             const std::string p = prefix + ".convnext." + std::to_string(i);
             auto residual = mul(x, mask);
