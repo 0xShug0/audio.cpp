@@ -26,7 +26,7 @@ reuses the `gigaam_asr` Conformer runtime, so building `gigaam_vad` also builds
 Use it for offline long-form transcription where quiet speech matters. Any ASR
 family that takes a VAD through `<family>.vad_model_path` can load it; with
 `gigaam_asr`, `audio_chunk_mode=vad` then cuts the audio exactly at
-`transcribe_longform`'s segments (see below). Compared with the bundled Silero VAD
+`transcribe_longform`'s segments (see below for the length limit). Compared with the bundled Silero VAD
 on the same GigaAM-v4 transcripts, it keeps speech that is 20 to 30 dB quieter
 than a normal level and still drops background without speech
 ([measurements](#measured)).
@@ -89,7 +89,9 @@ audiocpp_cli --task asr --family gigaam_asr \
 `gigaam_asr` asks this VAD for `segmentation=longform` with
 `max_segment_duration_sec` equal to its `audio_chunk_duration_sec` (25 s by
 default; below 1 s it asks for 1 s and cuts each segment into pieces of the
-requested length), so the chunks are `transcribe_longform`'s: speech found with a
+requested length), so the chunks are those of `transcribe_longform` with the same
+limit (`strict_limit_duration`). Python's default for GigaAM-v4 is 30 s; pass
+`audio_chunk_duration_sec=30` to get its chunks exactly. The rules: speech found with a
 hysteresis (0.5 to start, below 0.35 to end, at least 100 ms), long speech cut at
 its least likely frame, pauses up to 0.7 s merged, 0.2 s of padding. As with
 Silero, a quiet start or end of the input up to 0.75 s stays in the first or last
