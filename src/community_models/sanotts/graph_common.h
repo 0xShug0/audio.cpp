@@ -423,9 +423,7 @@ struct BackendOwner {
     BackendOwner(const BackendOwner &) = delete;
     BackendOwner & operator=(const BackendOwner &) = delete;
     ~BackendOwner() {
-        if (value != nullptr) {
-            ggml_backend_free(value);
-        }
+        core::free_backend(value);
     }
 };
 

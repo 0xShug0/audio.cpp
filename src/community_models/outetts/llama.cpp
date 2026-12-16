@@ -566,9 +566,7 @@ struct OuteTTSLlamaRuntime::Impl {
         step_graph.reset();
         constants.reset();
         weights.store.reset();
-        if (backend != nullptr) {
-            ggml_backend_free(backend);
-        }
+        core::free_backend(backend);
     }
 
     PrefillOutput prefill(

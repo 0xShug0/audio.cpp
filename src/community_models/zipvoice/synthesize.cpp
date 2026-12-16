@@ -157,7 +157,7 @@ std::vector<float> zipvoice_logmel(const std::vector<float> & wav) {
 }
 
 std::vector<float> zipvoice_vocos_decode(const std::string & path, const std::vector<float> & mel) {
-    const auto free_backend = [](ggml_backend_t b) { ggml_backend_free(b); };
+    const auto free_backend = [](ggml_backend_t b) { core::free_backend(b); };
     std::unique_ptr<ggml_backend, decltype(free_backend)> backend(
         core::init_backend({core::BackendType::Cpu, 0, 4}), free_backend);
     modules::VocosVocoder vocos(path, backend.get(), 4);
@@ -196,7 +196,7 @@ struct LoadedModel {
         fm_graphs.clear();
         weights = {};
         if (owns_backend) {
-            ggml_backend_free(backend);
+            core::free_backend(backend);
         }
     }
 };

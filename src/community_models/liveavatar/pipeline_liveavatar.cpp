@@ -97,9 +97,7 @@ public:
         if (scheduler_ != nullptr) {
             ggml_backend_sched_free(scheduler_);
         }
-        if (cpu_backend_ != nullptr) {
-            ggml_backend_free(cpu_backend_);
-        }
+        engine::core::free_backend(cpu_backend_);
     }
 
     ggml_status compute(ggml_cgraph * graph) const {

@@ -442,9 +442,7 @@ VibeVoiceDiffusionHeadWeightsRuntime::~VibeVoiceDiffusionHeadWeightsRuntime() {
     graph_.reset();
     constants_.reset();
     weights_.reset();
-    if (backend_ != nullptr) {
-        ggml_backend_free(backend_);
-    }
+    engine::core::free_backend(backend_);
 }
 
 const VibeVoiceAssets & VibeVoiceDiffusionHeadWeightsRuntime::assets() const noexcept {
