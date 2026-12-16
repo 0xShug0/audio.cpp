@@ -14,7 +14,7 @@ license. See the checkpoint's license before using or redistributing them.
 | Tasks | `asr`, `align` |
 | Modes | ASR: `offline`, `streaming`; alignment: `offline` |
 | Output | Transcript and optional word timestamps |
-| Long-form audio | Continuation windows up to 30 seconds; each starts where the previous one's last kept word ends |
+| Long-form audio | Continuation windows up to 30 seconds; each starts 4 seconds before the previous one's last kept word ends |
 | Languages | Explicit Whisper language codes; English by default |
 
 The BF16, Q8_0 and Q4_K GGUF packages contain the tokenizer and configuration. Use
@@ -77,9 +77,13 @@ Long recordings are processed in continuation windows of up to 30 seconds. Each
 window receives the last confirmed words as context. With the default
 `audio_chunk_mode=auto`:
 
-- The next window starts where the last word kept from the previous one ends,
-  as openai/whisper `transcribe()` does with word timestamps, so a window that
-  ends early does not drop the rest of its audio.
+- The next window starts `audio_chunk_overlap_sec` (4 seconds by default)
+  before the last word kept from the previous one ends, so a window that ends
+  early does not drop the rest of its audio. The context ends with those words
+  and the model transcribes only what follows its context; as with the
+  overlapping `fixed` windows, the window hears those words again. A window
+  that starts right after them can make the `intended` mode resume after a
+  later repeat of the context's last words and skip the speech in between.
 - Words that end within 1 second of the window edge, words that could not be
   aligned and the last word of a window that ran out of tokens are left to the
   next window. Each window starts at least 1 second after the previous one.
@@ -161,9 +165,9 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `transcription_mode` | `verbatim` | `verbatim`, `intended`, or `verbatimize` with a clean transcript supplied through `--text`. |
 | `return_timestamps` | `false` | Return word timestamps. |
 | `max_tokens` | `256` | Maximum generated tokens per window, up to 439 and limited by remaining decoder context. |
-| `audio_chunk_mode` | `auto` | `auto` starts each window at the last kept word of the previous one; `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
+| `audio_chunk_mode` | `auto` | `auto` starts each window the overlap before the previous one's last kept word ends; `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
 | `audio_chunk_duration_sec` | `30` | Encoder window length, at most 30 seconds. |
-| `audio_chunk_overlap_sec` | `4` | Overlap between `fixed` windows; in `auto`, caps the margin at the window edge. Must be less than window length. |
+| `audio_chunk_overlap_sec` | `4` | Overlap between `fixed` windows; in `auto`, how far each window reaches back before the last kept word ends, and the cap on the margin at the window edge. Must be less than window length. |
 
 On the CPU backend the encoder GELUs use the vectorized approximate erf
 (`ggml_gelu_erf_approx`) instead of the scalar `erff` loop; other backends,

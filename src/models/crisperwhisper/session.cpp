@@ -175,8 +175,9 @@ private:
         }
         hop_ = static_cast<int64_t>((duration - overlap) * 16000);
         window_ = static_cast<int64_t>(duration * 16000);
-        // auto: each window starts where the previous one's last kept word ends (openai/whisper seek with word
-        // timestamps), so a window that stops early does not drop the rest of its audio. fixed: constant hop.
+        // auto: each window starts audio_chunk_overlap_sec before the previous one's last kept word ends, so a
+        // window that stops early does not drop the rest of its audio and the next one still hears the words its
+        // context ends with (see plan_seek_window). fixed: constant hop.
         seek_ = chunk_mode == audio::AudioChunkMode::Auto && static_cast<int64_t>(audio_.size()) > window_;
         if (seek_) {
             chunks_ = {make_span(0)};
