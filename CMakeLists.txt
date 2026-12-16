@@ -615,6 +615,7 @@ add_library(engine_core OBJECT
     src/framework/io/text.cpp
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
+    src/framework/text/pronunciation/jieba_segmenter.cpp
     src/framework/text/transliteration/ascii.cpp
     src/framework/text/transliteration/korean_hangul.cpp
     src/framework/text/transliteration/japanese_kanji.cpp
@@ -1625,7 +1626,6 @@ audiocpp_add_model(zipvoice
         src/community_models/zipvoice/session.cpp
         src/community_models/zipvoice/synthesize.cpp
         src/community_models/zipvoice/emilia_tokenizer.cpp
-        src/community_models/zipvoice/jieba_segmenter.cpp
         src/community_models/zipvoice/weights.cpp
         src/community_models/zipvoice/zipformer.cpp
     INCLUDES

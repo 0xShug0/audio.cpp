@@ -2,7 +2,7 @@
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/text/codepoints.h"
 #include "../unittests/test_assert.h"
-#include "../../src/community_models/zipvoice/jieba_segmenter.h"
+#include "engine/framework/text/pronunciation/jieba_segmenter.h"
 
 #include <fstream>
 #include <iostream>
@@ -41,7 +41,11 @@ int main(int argc, char ** argv) {
             for (const auto & phone : engine::text::split_codepoints(ipa)) expected.push_back(vocab.at(phone));
             engine::test::require(tokenizer.encode(input) == expected, "ZipVoice clause mismatch for " + input);
         }
-        JiebaSegmenter segmenter(tables.jieba_dict, tables.hmm_model);
+        engine::text::JiebaSegmenter segmenter(tables.jieba_dict, tables.hmm_model);
+        engine::test::require(segmenter.contains_word("长江") && segmenter.contains_word("大桥") &&
+            segmenter.contains_word("长江大桥"), "Jieba must recognize overlapping dictionary entries");
+        engine::test::require(!segmenter.contains_word("南京市长江大桥") && !segmenter.contains_word(""),
+            "Jieba lookup must reject concatenated words and empty input");
         const std::vector<std::string> cases = {
             "今天我们一起去公园散步，然后回家吃饭。",
             "中华人民共和国 南京市长江大桥 研究生命起源",

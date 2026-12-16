@@ -2,43 +2,34 @@
 
 // SPDX-License-Identifier: MIT
 //
-// Minimal Jieba word segmentation for the ZipVoice Chinese frontend.
-//
-// This is a focused port of the parts of cppjieba (Copyright (c) 2013 Yanyi
-// Wu, MIT) and jieba (Copyright (c) 2012 Sun Junyi, MIT) that the frontend
-// needs: the PreFilter separator pass, the maximum-probability DAG
-// segmentation over jieba.dict.utf8, and the four-state BMES HMM over
-// hmm_model.utf8. It reads the same dictionary files that are embedded in the
-// model GGUF, so no language-specific library is vendored.
-//
-// cppjieba: https://github.com/yanyiwu/cppjieba (MIT)
-// jieba:    https://github.com/fxsjy/jieba   (MIT)
+// Chinese word segmentation using cppjieba's dictionary and BMES HMM formats.
+// The caller supplies jieba.dict.utf8 and hmm_model.utf8 once at construction.
+// See the implementation for attribution and license terms.
 
-#include <cstdint>
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
-namespace engine::models::zipvoice {
+namespace engine::text {
 
-// Word segmentation equivalent to cppjieba::MixSegment (HMM enabled), which in
-// turn matches python jieba.cut for the same dictionaries.
 class JiebaSegmenter {
 public:
     JiebaSegmenter(const std::filesystem::path & dict_path,
                    const std::filesystem::path & hmm_path);
 
+    // Exact dictionary lookup. Words inferred by the HMM do not count.
+    [[nodiscard]] bool contains_word(const std::string & word) const;
+
     // Word boundaries for `text` (UTF-8). Separators become single-character
     // words; runs of dictionary-missed single characters are re-segmented with
     // the BMES HMM, exactly like MixSegment.
-    std::vector<std::string> cut(const std::string & text) const;
+    std::vector<std::string> cut(std::string_view text) const;
 
 private:
     static bool is_separator(std::string_view cp);
-    static size_t sequential_letter_rule(const std::vector<std::string> & runes, size_t begin, size_t end);
-    static size_t numbers_rule(const std::vector<std::string> & runes, size_t begin, size_t end);
     // MP DAG + HMM over the rune range [begin, end).
     void segment_range(const std::vector<std::string> & runes,
                        size_t begin, size_t end, std::vector<std::string> & words) const;
@@ -50,10 +41,10 @@ private:
 
     std::unordered_map<std::string, double> weights_;  // word -> log(freq/freq_sum)
     double min_weight_ = 0.0;
-    size_t max_word_len_ = 1;
+    std::unordered_map<char32_t, size_t> max_length_by_first_;
     double start_prob_[4] = {};
     double trans_prob_[4][4] = {};
     std::unordered_map<std::string, double> emit_prob_[4];
 };
 
-}  // namespace engine::models::zipvoice
+}  // namespace engine::text
