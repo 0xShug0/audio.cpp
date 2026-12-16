@@ -1738,14 +1738,14 @@ int Match::groups() const {
 
 std::string escape(StrView text) {
     static const StrView special = U"()[]{}?*+-|^$\\.&~# \t\n\r\v\f";
-    std::string out;
+    Str out;
     for (const char32_t c : text) {
         if (special.find(c) != StrView::npos) {
             out.push_back('\\');
         }
-        append_utf8(out, c);
+        out.push_back(c);
     }
-    return out;
+    return encode(out);
 }
 
 void record_patterns(bool on) {

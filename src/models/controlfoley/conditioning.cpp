@@ -9,6 +9,7 @@
 #include "engine/framework/vision/runtimes/synchformer_conditioner_runtime.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/models/controlfoley/video_processing.h"
 
 #include <algorithm>
@@ -40,21 +41,6 @@ std::shared_ptr<const ControlFoleyAssets> require_assets(
     return assets;
 }
 
-std::string utf8_codepoint(int value) {
-    std::string out;
-    if (value < 0x80) {
-        out.push_back(static_cast<char>(value));
-    } else if (value < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (value >> 6)));
-        out.push_back(static_cast<char>(0x80 | (value & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xE0 | (value >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (value & 0x3F)));
-    }
-    return out;
-}
-
 std::array<std::string, 256> open_clip_byte_encoder() {
     std::vector<int> bytes;
     for (int value = '!'; value <= '~'; ++value) {
@@ -77,7 +63,7 @@ std::array<std::string, 256> open_clip_byte_encoder() {
     }
     std::array<std::string, 256> out;
     for (size_t i = 0; i < bytes.size(); ++i) {
-        out[static_cast<size_t>(bytes[i])] = utf8_codepoint(codes[i]);
+        out[static_cast<size_t>(bytes[i])] = text::encode_codepoints({static_cast<uint32_t>(codes[i])});
     }
     return out;
 }
@@ -189,18 +175,7 @@ private:
         if (cached != bpe_cache.end()) {
             return cached->second;
         }
-        std::vector<std::string> word;
-        for (size_t i = 0; i < token.size();) {
-            const unsigned char c = static_cast<unsigned char>(token[i]);
-            size_t len = 1;
-            if ((c & 0xE0) == 0xC0) {
-                len = 2;
-            } else if ((c & 0xF0) == 0xE0) {
-                len = 3;
-            }
-            word.push_back(token.substr(i, len));
-            i += len;
-        }
+        auto word = text::split_codepoints(token);
         if (word.empty()) {
             return {};
         }

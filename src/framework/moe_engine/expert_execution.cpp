@@ -7,6 +7,7 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <stdexcept>
 #include <thread>
 #include <variant>
@@ -40,6 +41,9 @@ public:
         size_t group;
         std::vector<ggml_cgraph *> graphs;
         std::vector<std::unique_ptr<core::HostGraphPlan>> plans;
+        // Overlapped prefill: the same row buckets over each half of the cache slots.
+        std::array<std::vector<ggml_cgraph *>, 2> half_graphs;
+        std::array<std::vector<std::unique_ptr<core::HostGraphPlan>>, 2> half_plans;
         std::vector<core::PreparedGraph::GraphId> cpu_graphs;
         std::vector<ggml_tensor *> cpu_outputs;
         PlacementPolicy * placement = nullptr;
@@ -174,10 +178,14 @@ public:
     std::unique_ptr<Hybrid> hybrid;
     ggml_tensor * cpu_output = nullptr, * cpu_target = nullptr;
     Statistics stats;
+    ggml_backend_t copy = nullptr;  // second stream on the execution device for overlapped uploads
 
     uint64_t run_direct(Layer & binding);
     uint64_t run_cpu_staged(Layer & binding, const std::vector<int32_t> & experts);
     uint64_t run_gpu(Layer & binding, const std::vector<int32_t> & experts);
+    uint64_t run_gpu_overlapped(Layer & binding, std::vector<int32_t> experts);
+    uint64_t run_group(const std::vector<int32_t> & group, const std::vector<int32_t> & slots, size_t width,
+        const std::vector<ggml_cgraph *> & graphs, const std::vector<std::unique_ptr<core::HostGraphPlan>> & plans);
     uint64_t run(Layer & binding);
     uint64_t run_cached_hybrid(Layer & binding, const PlacementDecision & placement);
     uint64_t run_hybrid(Layer & binding, const PlacementDecision & placement,
@@ -270,7 +278,9 @@ public:
             if (layer.store) layer.store->event(layer.group, retired);
         }
         for (auto & layer : layers)
-            for (auto * graph : layer.graphs) core::release_backend_graph_resources(execution.backend(), graph, true);
+            for (const auto * graphs : {&layer.graphs, &layer.half_graphs[0], &layer.half_graphs[1]})
+                for (auto * graph : *graphs) core::release_backend_graph_resources(execution.backend(), graph, true);
+        core::free_backend(copy);
     }
 };
 
@@ -372,20 +382,37 @@ size_t ExpertProgram::add_layer(const ExpertMath & math, const ExpertWeights & w
         s.layers.push_back(std::move(layer));
         return s.layers.size() - 1;
     }
-    size_t bucket = 0;
-    for (auto count : s.config.rows_per_expert) {
-        const auto rows = count * s.config.cache_slots;
-        auto * graph = ggml_new_graph_custom(ctx.ggml, 128, false);
-        auto * source = ggml_view_1d(ctx.ggml, s.source, rows, 0);
-        auto * target = ggml_view_1d(ctx.ggml, s.target, rows, 0);
-        auto * slots = ggml_view_2d(ctx.ggml, s.slots, 1, rows, s.slots->nb[1], s.slot_layout.offsets[bucket++]);
-        auto * input = ggml_reshape_3d(ctx.ggml, ggml_get_rows(ctx.ggml, s.hidden, source), s.config.input_size, 1, rows);
-        auto * output = build_experts(ctx, input, slots, weights, math);
-        ggml_build_forward_expand(graph, ggml_set_rows(ctx.ggml, s.outputs,
-            ggml_reshape_2d(ctx.ggml, output, s.config.hidden_size, rows), target));
-        core::validate_backend_graph_supported(s.execution.backend(), graph, "staged MoE experts");
-        layer.graphs.push_back(graph);
-        s.workspace->add(graph);
+    // One graph per row bucket over `width` cache slots; each bucket's slot IDs start at 0.
+    auto add_buckets = [&](const ExpertWeights & bank, int64_t width, std::vector<ggml_cgraph *> & graphs) {
+        size_t bucket = 0;
+        for (auto count : s.config.rows_per_expert) {
+            const auto rows = count * width;
+            auto * graph = ggml_new_graph_custom(ctx.ggml, 128, false);
+            auto * source = ggml_view_1d(ctx.ggml, s.source, rows, 0);
+            auto * target = ggml_view_1d(ctx.ggml, s.target, rows, 0);
+            auto * slots = ggml_view_2d(ctx.ggml, s.slots, 1, rows, s.slots->nb[1], s.slot_layout.offsets[bucket++]);
+            auto * input = ggml_reshape_3d(ctx.ggml, ggml_get_rows(ctx.ggml, s.hidden, source), s.config.input_size, 1, rows);
+            auto * output = build_experts(ctx, input, slots, bank, math);
+            ggml_build_forward_expand(graph, ggml_set_rows(ctx.ggml, s.outputs,
+                ggml_reshape_2d(ctx.ggml, output, s.config.hidden_size, rows), target));
+            core::validate_backend_graph_supported(s.execution.backend(), graph, "staged MoE experts");
+            graphs.push_back(graph);
+            s.workspace->add(graph);
+        }
+    };
+    add_buckets(weights, s.config.cache_slots, layer.graphs);
+    // Pinned experts can upload into one half of the cache while the other half computes (run_gpu_overlapped).
+    const auto half = s.config.cache_slots / 2;
+    const auto alignment = ggml_backend_buft_get_alignment(ggml_backend_get_default_buffer_type(s.execution.backend()));
+    bool overlap = s.config.overlap_prefill && store && store->pinned() && !placement && !core::is_host_backend(s.execution.backend()) &&
+        s.config.cache_slots % 2 == 0;
+    for (auto * w : {weights.up, weights.gate, weights.down})
+        if (w && static_cast<size_t>(half) * w->nb[2] % alignment != 0) overlap = false;
+    for (int64_t h = 0; overlap && h < 2; ++h) {
+        auto view = [&](ggml_tensor * w) {
+            return w ? ggml_view_3d(ctx.ggml, w, w->ne[0], w->ne[1], half, w->nb[1], w->nb[2], static_cast<size_t>(h * half) * w->nb[2]) : nullptr;
+        };
+        add_buckets({view(weights.up), view(weights.gate), view(weights.down)}, half, layer.half_graphs[static_cast<size_t>(h)]);
     }
     if (s.hybrid) {
         const ExpertWeights host_weights{store->host_tensor(group, weights.up).tensor,
@@ -415,10 +442,16 @@ size_t ExpertProgram::add_layer(const ExpertMath & math, const ExpertWeights & w
 void ExpertProgram::prepare() {
     auto & s = *impl_;
     if (s.prepared || s.layers.empty()) throw std::logic_error("staged MoE preparation requires unprepared layers");
-    for (auto & entry : s.layers) for (auto * graph : entry.graphs) {
-        auto plan = std::make_unique<core::HostGraphPlan>();
-        core::prepare_host_graph_plan(s.execution, graph, *plan);
-        entry.plans.push_back(std::move(plan));
+    auto prepare_plans = [&](const std::vector<ggml_cgraph *> & graphs, std::vector<std::unique_ptr<core::HostGraphPlan>> & plans) {
+        for (auto * graph : graphs) {
+            auto plan = std::make_unique<core::HostGraphPlan>();
+            core::prepare_host_graph_plan(s.execution, graph, *plan);
+            plans.push_back(std::move(plan));
+        }
+    };
+    for (auto & entry : s.layers) {
+        prepare_plans(entry.graphs, entry.plans);
+        for (size_t h = 0; h < 2; ++h) prepare_plans(entry.half_graphs[h], entry.half_plans[h]);
     }
     if (s.cpu_stage) s.cpu_stage->graphs.allocate();
     if (s.hybrid) {
@@ -528,7 +561,9 @@ uint64_t ExpertProgram::Impl::run(Layer & binding) {
                 if (s.hybrid && binding.store->host_capacity() && !binding.decision.cpu.empty())
                     rows = s.run_cached_hybrid(binding, binding.decision);
                 else rows = s.hybrid ? s.run_hybrid(binding, binding.decision) : s.run_gpu(binding, binding.decision.gpu);
-            } else rows = s.run_gpu(binding, experts);
+            } else if (!binding.half_graphs[0].empty() && experts.size() > static_cast<size_t>(s.config.cache_slots))
+                rows = s.run_gpu_overlapped(binding, experts);
+            else rows = s.run_gpu(binding, experts);
         }
     } catch (...) {
         ggml_backend_synchronize(s.execution.backend());
@@ -640,6 +675,60 @@ uint64_t ExpertProgram::Impl::run_cpu_staged(Layer & binding, const std::vector<
     return work_rows;
 }
 
+// One staged group: `slots[e]` is the cache slot of `group[e]`, counted from the first slot the bucket graphs cover.
+uint64_t ExpertProgram::Impl::run_group(const std::vector<int32_t> & group, const std::vector<int32_t> & slots, size_t width,
+    const std::vector<ggml_cgraph *> & graphs, const std::vector<std::unique_ptr<core::HostGraphPlan>> & plans) {
+    auto & s = *this;
+    uint64_t work_rows = 0;
+    size_t maximum = 0;
+    for (auto expert : group) maximum = std::max(maximum, s.assignment_counts[static_cast<size_t>(expert)]);
+    for (size_t begin = 0; begin < maximum; begin += s.config.rows_per_expert.back()) {
+        const auto needed = std::min(maximum - begin, static_cast<size_t>(s.config.rows_per_expert.back()));
+        const auto bucket = std::lower_bound(s.config.rows_per_expert.begin(), s.config.rows_per_expert.end(), needed);
+        const auto count = *bucket;
+        const auto rows = static_cast<size_t>(count) * width;
+        std::fill_n(s.source_rows.begin(), rows, 0);
+        std::visit([&](auto & targets) {
+            using Index = typename std::decay_t<decltype(targets)>::value_type;
+            for (size_t row = 0; row < rows; ++row)
+                targets[row] = static_cast<Index>(s.config.selected * s.config.tokens + row);
+            for (size_t e = 0; e < group.size(); ++e) {
+                const auto expert = static_cast<size_t>(group[e]);
+                const auto end = std::min(s.assignment_counts[expert], begin + static_cast<size_t>(count));
+                for (size_t row = begin; row < end; ++row) {
+                    const auto assignment = s.assignment_positions[s.assignment_offsets[expert] + row];
+                    const auto execution_row = slots[e] * count + row - begin;
+                    s.source_rows[execution_row] = static_cast<int32_t>(assignment / s.config.selected);
+                    targets[execution_row] = static_cast<Index>(assignment);
+                }
+            }
+            ggml_backend_tensor_set(s.source, s.source_rows.data(), 0, rows * sizeof(int32_t));
+            ggml_backend_tensor_set(s.target, targets.data(), 0, rows * sizeof(Index));
+        }, s.target_rows);
+        const auto index = static_cast<size_t>(bucket - s.config.rows_per_expert.begin());
+        const auto started = s.requirements.phase_times ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        if (core::compute_graph(s.execution, graphs[index], *plans[index], "framework.moe.staged") != GGML_STATUS_SUCCESS)
+            throw std::runtime_error("staged MoE expert execution failed");
+        const bool host_backend = core::is_host_backend(s.execution.backend());
+        if (s.requirements.phase_times) {
+            if (host_backend) s.stats.cpu_ms += debug::elapsed_ms(started);
+            else s.stats.gpu_ms += debug::elapsed_ms(started);
+        }
+        for (auto id : group) {
+            const auto expert = static_cast<size_t>(id);
+            const auto end = std::min(s.assignment_counts[expert], begin + static_cast<size_t>(count));
+            if (end <= begin) continue;
+            if (host_backend) s.stats.cpu_assignments += end - begin;
+            else s.stats.gpu_assignments += end - begin;
+            if (s.requirements.cache_accesses)
+                for (size_t row = begin; row < end; ++row)
+                    s.completed[static_cast<size_t>(s.assignment_positions[s.assignment_offsets[expert] + row])] = 1;
+        }
+        work_rows += rows;
+    }
+    return work_rows;
+}
+
 uint64_t ExpertProgram::Impl::run_gpu(Layer & binding, const std::vector<int32_t> & experts) {
     auto & s = *this;
     uint64_t work_rows = 0;
@@ -647,52 +736,42 @@ uint64_t ExpertProgram::Impl::run_gpu(Layer & binding, const std::vector<int32_t
         auto & group = s.group;
         group.assign(experts.begin() + first, experts.begin() + std::min(experts.size(), first + static_cast<size_t>(s.config.cache_slots)));
         const auto & mapped = binding.store->stage(binding.group, group);
-        size_t maximum = 0;
-        for (auto expert : group) maximum = std::max(maximum, s.assignment_counts[static_cast<size_t>(expert)]);
-        for (size_t begin = 0; begin < maximum; begin += s.config.rows_per_expert.back()) {
-            const auto needed = std::min(maximum - begin, static_cast<size_t>(s.config.rows_per_expert.back()));
-            const auto bucket = std::lower_bound(s.config.rows_per_expert.begin(), s.config.rows_per_expert.end(), needed);
-            const auto count = *bucket;
-            const auto rows = static_cast<size_t>(count * s.config.cache_slots);
-            std::fill_n(s.source_rows.begin(), rows, 0);
-            std::visit([&](auto & targets) {
-                using Index = typename std::decay_t<decltype(targets)>::value_type;
-                for (size_t row = 0; row < rows; ++row)
-                    targets[row] = static_cast<Index>(s.config.selected * s.config.tokens + row);
-                for (size_t e = 0; e < group.size(); ++e) {
-                    const auto expert = static_cast<size_t>(group[e]);
-                    const auto end = std::min(s.assignment_counts[expert], begin + static_cast<size_t>(count));
-                    for (size_t row = begin; row < end; ++row) {
-                        const auto assignment = s.assignment_positions[s.assignment_offsets[expert] + row];
-                        const auto execution_row = mapped[e] * count + row - begin;
-                        s.source_rows[execution_row] = static_cast<int32_t>(assignment / s.config.selected);
-                        targets[execution_row] = static_cast<Index>(assignment);
-                    }
-                }
-                ggml_backend_tensor_set(s.source, s.source_rows.data(), 0, rows * sizeof(int32_t));
-                ggml_backend_tensor_set(s.target, targets.data(), 0, rows * sizeof(Index));
-            }, s.target_rows);
-            const auto index = static_cast<size_t>(bucket - s.config.rows_per_expert.begin());
-            auto * graph = binding.graphs[index];
-            const auto started = s.requirements.phase_times ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            if (core::compute_graph(s.execution, graph, *binding.plans[index], "framework.moe.staged") != GGML_STATUS_SUCCESS)
-                throw std::runtime_error("staged MoE expert execution failed");
-            const bool host_backend = core::is_host_backend(s.execution.backend());
-            if (s.requirements.phase_times) {
-                if (host_backend) s.stats.cpu_ms += debug::elapsed_ms(started);
-                else s.stats.gpu_ms += debug::elapsed_ms(started);
-            }
-            for (auto id : group) {
-                const auto expert = static_cast<size_t>(id);
-                const auto end = std::min(s.assignment_counts[expert], begin + static_cast<size_t>(count));
-                if (end <= begin) continue;
-                if (host_backend) s.stats.cpu_assignments += end - begin;
-                else s.stats.gpu_assignments += end - begin;
-                if (s.requirements.cache_accesses)
-                    for (size_t row = begin; row < end; ++row)
-                        s.completed[static_cast<size_t>(s.assignment_positions[s.assignment_offsets[expert] + row])] = 1;
-            }
-            work_rows += rows;
+        work_rows += run_group(group, mapped, static_cast<size_t>(s.config.cache_slots), binding.graphs, binding.plans);
+    }
+    return work_rows;
+}
+
+uint64_t ExpertProgram::Impl::run_gpu_overlapped(Layer & binding, std::vector<int32_t> experts) {
+    if (!copy) {
+        copy = ggml_backend_dev_init(ggml_backend_get_device(execution.backend()), nullptr);
+        if (!copy) throw std::runtime_error("cannot create the MoE upload stream");
+    }
+    const auto half = static_cast<size_t>(config.cache_slots / 2);
+    std::sort(experts.begin(), experts.end());  // ascending IDs coalesce into fewer, larger copies
+    const auto groups = (experts.size() + half - 1) / half;
+    auto chunk = [&](size_t k) {
+        return std::vector<int32_t>(experts.begin() + static_cast<std::ptrdiff_t>(k * half),
+            experts.begin() + static_cast<std::ptrdiff_t>(std::min(experts.size(), (k + 1) * half)));
+    };
+    std::vector<int32_t> positions(half);  // stage_range puts group[e] in slot e of its half
+    std::iota(positions.begin(), positions.end(), 0);
+    std::array<std::vector<int32_t>, 2> ids{chunk(0), {}};
+    binding.store->stage_range(binding.group, ids[0], 0, copy);
+    ggml_backend_synchronize(copy);
+    binding.store->finish_range(binding.group);
+    uint64_t work_rows = 0;
+    for (size_t k = 0; k < groups; ++k) {
+        const size_t h = k % 2, other = 1 - h;
+        if (k + 1 < groups) {
+            // The other half was read by the previous group; it must be done before the copy overwrites it.
+            ggml_backend_synchronize(execution.backend());
+            ids[other] = chunk(k + 1);
+            binding.store->stage_range(binding.group, ids[other], other * half, copy);
+        }
+        work_rows += run_group(ids[h], positions, half, binding.half_graphs[h], binding.half_plans[h]);
+        if (k + 1 < groups) {
+            ggml_backend_synchronize(copy);
+            binding.store->finish_range(binding.group);
         }
     }
     return work_rows;

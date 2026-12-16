@@ -65,6 +65,8 @@ moe::EngineConfig resolve_moe_options(
     if (policy.host_cache_slots < 0 || (policy.host_cache_slots &&
         (policy.residency != moe::Residency::Staged || policy.pin_host_weights)))
         throw std::invalid_argument("moe_host_expert_cache_size must be nonnegative and requires unpinned staged experts when enabled");
+    if (const auto value = find_option(options, {"moe_overlap_prefill"}))
+        policy.overlap_prefill = parse_bool_option(*value, "moe_overlap_prefill");
     const auto readers = alias("moe_disk_expert_read_threads", "disk_expert_read_threads");
     policy.read_threads = parse_positive_i64_option(options,
         {"moe_disk_expert_read_threads", readers}, policy.read_threads);

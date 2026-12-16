@@ -20,8 +20,6 @@
 #include "engine/framework/tokenizers/llama_bpe.h"
 #include "engine/framework/tokenizers/tekken_pre_tokenizer.h"
 
-#include "unicode.h"
-
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -189,15 +187,13 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     return m;
 }
 
-bool han(uint32_t c) { return (c >= 0x3400 && c <= 0x9fff) || text::cjk_compatibility_ideographs_block.contains(c) || c == 0x3005; }
-
 std::string detect_language(const std::vector<uint32_t> & chars) {
     const auto in = [&](text::CodepointRange range) {
         return std::any_of(chars.begin(), chars.end(), [range](uint32_t c) { return range.contains(c); });
     };
     if (in(text::kana) || in(text::katakana_phonetic_extensions_block)) return "ja";
     if (in(text::hangul_syllables_block) || in(text::hangul_jamo_block)) return "ko";
-    if (std::any_of(chars.begin(), chars.end(), han)) return "zh";
+    if (std::any_of(chars.begin(), chars.end(), is_han)) return "zh";
     if (in(text::devanagari_block)) return "hi";
     if (in(text::gurmukhi_block)) return "pa";
     if (in(text::bengali_block)) return "bn";
@@ -231,10 +227,13 @@ Prompt build_prompt(const ModelAssets & m, const std::string & text, const std::
     const auto end = tokens.end() - tail.size();
     for (auto at = begin; at != end; ++at) {
         if (lang == "zh" && m.chinese_rare.count(*at)) {
-            const auto pieces = unicode_cpts_from_utf8(m.tokenizer->decode({*at}));
-            if (pieces.size() > 1 && std::all_of(pieces.begin(), pieces.end(), han)) {
-                for (const auto cp : pieces) {
-                    const auto ids = m.tokenizer->encode(unicode_cpt_to_utf8(cp), false);
+            // Like upstream ByteLevel decoding, a partial character disqualifies the token from splitting.
+            const auto token = text::repair_utf8(m.tokenizer->decode({*at}));
+            const auto pieces = text::codepoint_spans(token);
+            if (pieces.size() > 1 && std::all_of(pieces.begin(), pieces.end(),
+                    [](const auto & piece) { return is_han(piece.codepoint); })) {
+                for (const auto & piece : pieces) {
+                    const auto ids = m.tokenizer->encode(std::string(piece.text), false);
                     prompt.text.insert(prompt.text.end(), ids.begin(), ids.end());
                 }
                 continue;
@@ -440,7 +439,7 @@ private:
         const runtime::StreamEventCallback sink = streaming ? stream_event_sink() : runtime::StreamEventCallback{};
         size_t index = 0;
         for (const auto & text : chunks) {
-            const auto chars = unicode_cpts_from_utf8(text);
+            const auto chars = text::decode_codepoints(text);
             const auto lg = detect ? detect_language(chars) : language;
             if (!m.languages.count(lg)) throw runtime::InvalidRequestError("Libra-TTS checkpoint lacks detected language " + lg);
             const auto & lang = m.languages.at(lg);

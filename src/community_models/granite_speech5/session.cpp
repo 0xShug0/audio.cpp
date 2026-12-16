@@ -80,56 +80,6 @@ bool is_gguf_path(const std::filesystem::path & path) {
     return extension == ".gguf";
 }
 
-// UTF-8 helpers for the JP-aware join: only the boundary code points matter.
-uint32_t decode_first_code_point(const std::string & text) {
-    const auto * data = reinterpret_cast<const unsigned char *>(text.data());
-    const size_t size = text.size();
-    if (size == 0) {
-        return 0;
-    }
-    const unsigned char lead = data[0];
-    if (lead < 0x80) {
-        return lead;
-    }
-    size_t length = 0;
-    uint32_t code = 0;
-    if ((lead & 0xE0) == 0xC0) {
-        length = 2;
-        code = lead & 0x1F;
-    } else if ((lead & 0xF0) == 0xE0) {
-        length = 3;
-        code = lead & 0x0F;
-    } else if ((lead & 0xF8) == 0xF0) {
-        length = 4;
-        code = lead & 0x07;
-    } else {
-        return 0xFFFD;
-    }
-    if (size < length) {
-        return 0xFFFD;
-    }
-    for (size_t i = 1; i < length; ++i) {
-        if ((data[i] & 0xC0) != 0x80) {
-            return 0xFFFD;
-        }
-        code = (code << 6) | (data[i] & 0x3F);
-    }
-    return code;
-}
-
-uint32_t decode_last_code_point(const std::string & text) {
-    const auto * data = reinterpret_cast<const unsigned char *>(text.data());
-    size_t size = text.size();
-    if (size == 0) {
-        return 0;
-    }
-    size_t start = size - 1;
-    while (start > 0 && (data[start] & 0xC0) == 0x80) {
-        --start;
-    }
-    return decode_first_code_point(text.substr(start));
-}
-
 }  // namespace
 
 GraniteSpeech5RequestOptions granite_speech5_resolve_request_options(
@@ -283,12 +233,10 @@ void granite_speech5_append_chunk_text(std::string & merged, std::string chunk_t
     if (chunk_text.empty()) {
         return;
     }
-    if (!merged.empty()) {
-        const uint32_t last = decode_last_code_point(merged);
-        const uint32_t first = decode_first_code_point(chunk_text);
-        if (last < 0x80 && first < 0x80) {
-            merged.push_back(' ');
-        }
+    // Only ASCII-to-ASCII boundaries need a space. Every byte of a multibyte scalar is non-ASCII.
+    if (!merged.empty() && static_cast<unsigned char>(merged.back()) < 0x80 &&
+        static_cast<unsigned char>(chunk_text.front()) < 0x80) {
+        merged.push_back(' ');
     }
     merged += chunk_text;
 }

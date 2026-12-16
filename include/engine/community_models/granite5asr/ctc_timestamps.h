@@ -7,11 +7,11 @@
 #include "engine/framework/runtime/session.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -153,34 +153,14 @@ inline bool punctuation_only_piece(const std::string & text) {
     bool saw_leading = false;
     size_t index = 0;
     while (index < text.size()) {
-        const auto lead = static_cast<unsigned char>(text[index]);
-        uint32_t code = 0;
-        size_t width = 1;
-        if (lead < 0x80) {
-            code = lead;
-        } else if ((lead & 0xE0) == 0xC0 && index + 1 < text.size()) {
-            code = (lead & 0x1F) << 6 | (static_cast<unsigned char>(text[index + 1]) & 0x3F);
-            width = 2;
-        } else if ((lead & 0xF0) == 0xE0 && index + 2 < text.size()) {
-            code = (lead & 0x0F) << 12 |
-                (static_cast<unsigned char>(text[index + 1]) & 0x3F) << 6 |
-                (static_cast<unsigned char>(text[index + 2]) & 0x3F);
-            width = 3;
-        } else if ((lead & 0xF8) == 0xF0 && index + 3 < text.size()) {
-            code = (lead & 0x07) << 18 |
-                (static_cast<unsigned char>(text[index + 1]) & 0x3F) << 12 |
-                (static_cast<unsigned char>(text[index + 2]) & 0x3F) << 6 |
-                (static_cast<unsigned char>(text[index + 3]) & 0x3F);
-            width = 4;
-        } else {
-            return false;
-        }
+        char32_t code;
+        const auto width = text::try_decode_first(std::string_view(text).substr(index), code);
+        if (!width) return false;
         index += width;
         if (code == ' ' || code == '\t') {
             continue;
         }
-        const bool ascii_word = code < 128 &&
-            (std::isalnum(static_cast<unsigned char>(code)) || code == '\'');
+        const bool ascii_word = text::is_ascii_alnum(code) || code == '\'';
         const bool letter =
             (code >= 0x00C0 && code <= 0x024F) ||
             text::kana.contains(code) ||

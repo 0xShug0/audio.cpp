@@ -1,5 +1,6 @@
 #include "engine/models/qwen3_asr/postprocess.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <utf8proc.h>
 
@@ -103,7 +104,8 @@ Qwen3ASRResult Qwen3ASRPostprocessor::decode(
     const Qwen3ASRGeneratedTokens & tokens,
     const Qwen3ASRRequest & request) const {
     Qwen3ASRResult result;
-    const std::string raw = io::trim_ascii_whitespace(tokenizer_.decode(tokens.token_ids));
+    // Byte-level tokens can split a character. Repair only the assembled transcript.
+    const std::string raw = io::trim_ascii_whitespace(text::repair_utf8(tokenizer_.decode(tokens.token_ids)));
     result.language = request.language;
     if (!request.language.empty()) {
         result.text = raw;

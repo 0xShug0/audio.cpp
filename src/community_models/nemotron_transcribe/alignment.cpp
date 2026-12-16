@@ -22,6 +22,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string_view>
 
 namespace engine::models::nemotron_transcribe::timestamps {
 namespace {
@@ -47,40 +48,6 @@ void require_log_values(const float* data, size_t count) {
         throw std::invalid_argument("alignment: invalid log probabilities");
 }
 
-// Decodes the UTF-8 code point at text[i] and its byte length; an invalid byte is itself (length
-// 1).
-uint32_t
-code_point_at(const std::string& text, size_t i, size_t& length) {
-    const auto byte = [&](size_t k) { return static_cast<unsigned char>(text[k]); };
-    const unsigned char b0 = byte(i);
-    length = 1;
-    if (b0 < 0x80)
-        return b0;
-    size_t n = 0;
-    uint32_t cp = 0;
-    if ((b0 & 0xe0) == 0xc0 && b0 >= 0xc2)
-        n = 2, cp = b0 & 0x1f;
-    else if ((b0 & 0xf0) == 0xe0)
-        n = 3, cp = b0 & 0x0f;
-    else if ((b0 & 0xf8) == 0xf0 && b0 <= 0xf4)
-        n = 4, cp = b0 & 0x07;
-    else
-        return 0xfffd;
-    if (i + n > text.size())
-        return 0xfffd;
-    for (size_t k = 1; k < n; ++k) {
-        if ((byte(i + k) & 0xc0) != 0x80)
-            return 0xfffd;
-        cp = (cp << 6) | (byte(i + k) & 0x3f);
-    }
-    if ((n == 3 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff))) ||
-        (n == 4 && (cp < 0x10000 || cp > 0x10ffff)))
-        return 0xfffd;
-    length = n;
-    return cp;
-}
-
-// Python str.isspace().
 // The digit zeros of Unicode 15.0 general category Nd (Python's \d and int()); each starts a run of
 // ten digits.
 constexpr uint32_t kDigitZeros[] = {
@@ -108,12 +75,10 @@ bool
 speaker_tag_at(const std::string& text, size_t i, size_t& end, int& tag) {
     if (text[i] != '<')
         return false;
-    size_t j = i + 1, length = 1;
+    size_t j = i + 1;
     const auto next = [&]() {
-        if (j >= text.size())
-            return uint32_t(0);
-        const uint32_t cp = code_point_at(text, j, length);
-        j += length;
+        char32_t cp = 0;
+        j += text::try_decode_first(std::string_view(text).substr(j), cp);
         return cp;
     };
     uint32_t cp = next();
@@ -180,8 +145,8 @@ split_whitespace(const std::string& text) {
     std::vector<std::string> words;
     std::string current;
     for (size_t i = 0; i < text.size();) {
-        size_t length = 1;
-        const uint32_t cp = code_point_at(text, i, length);
+        char32_t cp = 0xfffd;
+        const auto length = std::max<size_t>(1, text::try_decode_first(std::string_view(text).substr(i), cp));
         if (text::is_extended_whitespace(cp)) {
             if (!current.empty())
                 words.push_back(std::move(current)), current.clear();
@@ -260,9 +225,8 @@ speaker_label(int tag) {
 
 namespace {
 
-struct CodePointRange {
-    uint32_t first, last;
-};
+// NeMo pins Unicode 15.1 for timestamp units. Newer Unicode categories change unit boundaries.
+using CodePointRange = text::CodepointRange;
 #include "timestamp_unit_tables.inc"
 
 template <size_t N>
@@ -271,36 +235,6 @@ in_ranges(const CodePointRange (&table)[N], uint32_t cp) {
     const auto* it = std::upper_bound(
         table, table + N, cp, [](uint32_t c, const CodePointRange& r) { return c < r.first; });
     return it != table && cp <= (it - 1)->last;
-}
-
-std::vector<uint32_t>
-code_points(const std::string& text) {
-    std::vector<uint32_t> out;
-    for (size_t i = 0; i < text.size();) {
-        size_t length = 1;
-        out.push_back(code_point_at(text, i, length));
-        i += length;
-    }
-    return out;
-}
-
-void
-append_utf8(std::string& out, uint32_t cp) {
-    if (cp < 0x80) {
-        out += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        out += static_cast<char>(0xc0 | (cp >> 6));
-        out += static_cast<char>(0x80 | (cp & 0x3f));
-    } else if (cp < 0x10000) {
-        out += static_cast<char>(0xe0 | (cp >> 12));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3f));
-        out += static_cast<char>(0x80 | (cp & 0x3f));
-    } else {
-        out += static_cast<char>(0xf0 | (cp >> 18));
-        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3f));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3f));
-        out += static_cast<char>(0x80 | (cp & 0x3f));
-    }
 }
 
 // NeMo's event tag: `<[^<>]+>` over the whole word.
@@ -322,11 +256,13 @@ joined(const std::vector<std::string>& parts) {
 std::vector<std::string>
 lexical_characters(const std::string& text) {
     std::vector<std::string> out;
-    for (uint32_t cp : code_points(text))
-        if (in_ranges(kLexical, cp)) {
-            out.emplace_back();
-            append_utf8(out.back(), cp);
-        }
+    for (std::string_view rest = text; !rest.empty();) {
+        char32_t cp = 0xfffd;
+        const auto width = std::max<size_t>(1, text::try_decode_first(rest, cp));
+        if (in_ranges(kLexical, cp))
+            out.emplace_back(rest.substr(0, width));
+        rest.remove_prefix(width);
+    }
     return out;
 }
 
@@ -336,7 +272,9 @@ timestamp_script(const std::vector<TranscriptWord>& words) {
     for (const auto& w : words) {
         if (event_tag(w.word))
             continue;
-        for (uint32_t cp : code_points(w.word)) {
+        for (std::string_view rest = w.word; !rest.empty();) {
+            char32_t cp = 0xfffd;
+            rest.remove_prefix(std::max<size_t>(1, text::try_decode_first(rest, cp)));
             ko = ko || in_ranges(kHangul, cp);
             ja = ja || in_ranges(kKana, cp);
             zh = zh || in_ranges(kHan, cp);
@@ -371,9 +309,11 @@ timestamp_units(const std::vector<TranscriptWord>& words) {
         }
         const size_t first = out.size();
         std::string prefix;  // punctuation before the word's first unit
-        for (uint32_t cp : code_points(word.word)) {
-            std::string character;
-            append_utf8(character, cp);
+        for (std::string_view rest = word.word; !rest.empty();) {
+            char32_t cp = 0xfffd;
+            const auto width = text::try_decode_first(rest, cp);
+            const std::string character = width ? std::string(rest.substr(0, width)) : "\xef\xbf\xbd";
+            rest.remove_prefix(width ? width : 1);
             if (kind == UnitKind::cluster && out.size() > first && in_ranges(kMark, cp)) {
                 out.back().word += character;
                 out.back().display += character;

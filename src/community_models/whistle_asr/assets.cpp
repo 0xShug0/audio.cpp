@@ -2,6 +2,7 @@
 
 #include "engine/framework/io/json.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <array>
@@ -111,68 +112,6 @@ std::vector<WhistleToken> read_tokenizer(const std::filesystem::path & path) {
     return tokens;
 }
 
-std::string replace_invalid_utf8(const std::string & bytes) {
-    constexpr char kReplacement[] = "\xEF\xBF\xBD";
-    std::string text;
-    text.reserve(bytes.size());
-    for (size_t offset = 0; offset < bytes.size();) {
-        const auto first = static_cast<unsigned char>(bytes[offset]);
-        size_t length = 0;
-        unsigned char second_low = 0;
-        unsigned char second_high = 0;
-        if (first <= 0x7F) {
-            length = 1;
-        } else if (first >= 0xC2 && first <= 0xDF) {
-            length = 2;
-            second_low = 0x80;
-            second_high = 0xBF;
-        } else if (first == 0xE0) {
-            length = 3;
-            second_low = 0xA0;
-            second_high = 0xBF;
-        } else if ((first >= 0xE1 && first <= 0xEC) || (first >= 0xEE && first <= 0xEF)) {
-            length = 3;
-            second_low = 0x80;
-            second_high = 0xBF;
-        } else if (first == 0xED) {
-            length = 3;
-            second_low = 0x80;
-            second_high = 0x9F;
-        } else if (first == 0xF0) {
-            length = 4;
-            second_low = 0x90;
-            second_high = 0xBF;
-        } else if (first >= 0xF1 && first <= 0xF3) {
-            length = 4;
-            second_low = 0x80;
-            second_high = 0xBF;
-        } else if (first == 0xF4) {
-            length = 4;
-            second_low = 0x80;
-            second_high = 0x8F;
-        }
-
-        size_t valid_prefix = 1;
-        while (valid_prefix < length && offset + valid_prefix < bytes.size()) {
-            const auto byte = static_cast<unsigned char>(bytes[offset + valid_prefix]);
-            const bool valid = valid_prefix == 1
-                ? byte >= second_low && byte <= second_high
-                : (byte & 0xC0U) == 0x80U;
-            if (!valid) {
-                break;
-            }
-            ++valid_prefix;
-        }
-        if (valid_prefix == length) {
-            text.append(bytes, offset, length);
-        } else {
-            text += kReplacement;
-        }
-        offset += valid_prefix;
-    }
-    return text;
-}
-
 }  // namespace
 
 std::string decode_whistle_tokens(
@@ -200,7 +139,7 @@ std::string decode_whistle_tokens(
         bytes += piece.text;
     }
     constexpr const char * kSpaceMarker = "\xE2\x96\x81";
-    std::string output = replace_invalid_utf8(bytes);
+    std::string output = text::repair_utf8(bytes);
     for (size_t index = 0; (index = output.find(kSpaceMarker, index)) != std::string::npos;) {
         output.replace(index, 3, " ");
         ++index;
