@@ -247,8 +247,6 @@ public:
             if (perf_mode != "off" && perf_mode != "cuda_perf")
                 throw runtime::InvalidRequestError("ACE Music perf_mode must be off or cuda_perf");
             const bool cuda_perf = perf_mode == "cuda_perf";
-            if (cuda_perf && !cuda)
-                throw runtime::InvalidRequestError("ACE Music cuda_perf requires CUDA");
             const bool offline = task_.mode == runtime::RunMode::Offline;
             const bool packed_projections = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"packed_projections"}).value_or(cuda_perf ? "true" : "false"),
@@ -256,8 +254,8 @@ public:
             const bool pipeline_overlap = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"pipeline_overlap"}).value_or(cuda_perf && offline ? "true" : "false"),
                 "pipeline_overlap");
-            if (pipeline_overlap && (!offline || !cuda))
-                throw runtime::InvalidRequestError("ACE Music pipeline_overlap requires offline CUDA inference");
+            if (pipeline_overlap && !offline)
+                throw runtime::InvalidRequestError("ACE Music pipeline_overlap requires offline inference");
             auto lm = std::make_unique<LanguageModel>(execution, assets_, llm_storage, packed_projections);
             auto & tower = encoder_execution && encoder_backend == core::BackendType::Cpu ? *encoder_execution : execution;
             auto encoders = std::make_unique<TextEncoders>(tower, assets_, encoder_storage,
