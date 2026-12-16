@@ -7,6 +7,7 @@
 #include "unicode.h"
 #include "prompt_text.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/io/text.h"
 #include <algorithm>
 #include <cctype>
@@ -22,58 +23,52 @@ namespace {
 // Combining marks Unicode counts as Alphabetic in the scripts the Phonon checkpoints speak
 // (Unicode 15.1): Devanagari vowel signs end "नमस्ते", Arabic harakat end "مرحباً". The
 // virama, the nukta, Latin accents and the kana voicing marks are not Alphabetic.
-constexpr std::pair<uint32_t, uint32_t> kAlphabeticMarks[] = {
+constexpr engine::text::CodepointRange kAlphabeticMarks[] = {
     {0x0345, 0x0345}, {0x0363, 0x036F}, {0x0610, 0x061A}, {0x064B, 0x0657}, {0x0659, 0x065F},
     {0x0670, 0x0670}, {0x06D6, 0x06DC}, {0x06E1, 0x06E4}, {0x06E7, 0x06E8}, {0x06ED, 0x06ED},
     {0x08D4, 0x08DF}, {0x08E3, 0x08E9}, {0x08F0, 0x08FF}, {0x0900, 0x0903}, {0x093A, 0x093B},
     {0x093E, 0x094C}, {0x094E, 0x094F}, {0x0955, 0x0957}, {0x0962, 0x0963},
 };
 
+// The scripts Gradium's full_stop ends with "。": kana, ideographs and halfwidth katakana.
+// The last range is the Supplementary Ideographic Plane, extension B to the compatibility
+// supplement.
+constexpr engine::text::CodepointRange kHalfwidthKatakana{0xFF66, 0xFF9F};
+constexpr engine::text::CodepointRange kIdeographicStopScripts[] = {
+    engine::text::kana,
+    engine::text::cjk_extension_a_block,
+    engine::text::cjk_unified_ideographs_block,
+    engine::text::cjk_compatibility_ideographs_block,
+    kHalfwidthKatakana,
+    {engine::text::cjk_extension_b_block.first, engine::text::cjk_compatibility_ideographs_supplement_block.last},
+};
+
 constexpr char32_t kIdeographicFullStop = U'。';
+
+template <size_t N>
+bool in_ranges(uint32_t value, const engine::text::CodepointRange (&ranges)[N]) {
+    return std::any_of(std::begin(ranges), std::end(ranges), [value](const engine::text::CodepointRange & range) {
+        return range.contains(value);
+    });
+}
 
 // Rust's char::is_alphanumeric(), which Gradium's runtime tests the last character with:
 // letters and numbers of every script, plus the Alphabetic combining marks above.
 bool is_alphanumeric(uint32_t value) {
-    const unicode_cpt_flags flags = unicode_cpt_flags_from_cpt(value);
-    if (flags.is_letter || flags.is_number) {
-        return true;
-    }
-    return std::any_of(std::begin(kAlphabeticMarks), std::end(kAlphabeticMarks), [value](const auto & range) {
-        return value >= range.first && value <= range.second;
-    });
+    return engine::text::is_unicode_letter(value) || engine::text::is_unicode_number(value) ||
+        in_ranges(value, kAlphabeticMarks);
 }
 
 // Gradium's full_stop: the full stop of the script `value` is written in, "。" after kana and
 // ideographs, the danda after Devanagari, "." otherwise.
 char32_t full_stop(uint32_t value) {
-    if (value >= 0x0900 && value <= 0x097F) {
+    if (engine::text::devanagari_block.contains(value)) {
         return U'।';
     }
-    if ((value >= 0x3040 && value <= 0x30FF) || (value >= 0x3400 && value <= 0x9FFF) ||
-        (value >= 0xF900 && value <= 0xFAFF) || (value >= 0xFF66 && value <= 0xFF9F) ||
-        (value >= 0x20000 && value <= 0x2FA1F)) {
+    if (in_ranges(value, kIdeographicStopScripts)) {
         return kIdeographicFullStop;
     }
     return U'.';
-}
-
-// Gradium Phonon (prepare_text_prompt, split_whitespace().join(" ")): every whitespace run,
-// line breaks included, becomes one space.
-void collapse_whitespace(std::u32string & text) {
-    size_t written = 0;
-    bool pending_space = false;
-    for (const char32_t value : text) {
-        if (engine::text::is_unicode_whitespace(value)) {
-            pending_space = written > 0;
-            continue;
-        }
-        if (pending_space) {
-            text[written++] = U' ';
-            pending_space = false;
-        }
-        text[written++] = value;
-    }
-    text.resize(written);
 }
 
 // Gradium Phonon Japanese (space_chars): the checkpoints were trained on text with one space
@@ -126,10 +121,13 @@ std::u32string prepare_unpadded_prompt(
     const PocketTTSModelConfig & config,
     const std::string & text,
     PromptPunctuation punctuation) {
-    auto prepared = prompt_text::prepare_prompt(text, config.replace_characters, config.remove_semicolons);
-    if (punctuation == PromptPunctuation::LetterOrDigit) {
-        collapse_whitespace(prepared);
-    }
+    namespace prep = engine::text::normalization;
+    // Gradium Phonon (prepare_text_prompt, split_whitespace().join(" ")): every whitespace run,
+    // line breaks included, becomes one space, and both edges are trimmed.
+    const std::string input = punctuation == PromptPunctuation::LetterOrDigit
+        ? prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse})
+        : text;
+    auto prepared = prompt_text::prepare_prompt(input, config.replace_characters, config.remove_semicolons);
     if (config.space_characters) {
         prepared = space_characters(prepared);
     }

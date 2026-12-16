@@ -95,6 +95,19 @@ void test_phonon_prompt_matches_reference() {
     }
 }
 
+// Rust's split_whitespace().join(" "): Unicode whitespace runs become one space, edges trimmed.
+void test_phonon_prompt_whitespace() {
+    const pocket_tts::PocketTTSModelConfig config;
+    const Case cases[] = {
+        {"  \thello  world \n", "Hello world."},
+        {"one two　three", "One two three."},
+        {" end? ", "End?"},
+    };
+    for (const auto & c : cases) {
+        require_prepared(config, c, "gradium_phonon whitespace", pocket_tts::PromptPunctuation::LetterOrDigit);
+    }
+}
+
 // Expected values follow xn-ptts space_chars (ptts/src/preprocess.rs), which the Japanese
 // checkpoint was trained on: one space between characters, ASCII letter and digit runs and
 // numbers kept whole, and a spaced "。" after a text that ends on a character.
@@ -123,6 +136,7 @@ int main() {
         test_greek_prompt_matches_reference();
         test_default_prompt_unchanged();
         test_phonon_prompt_matches_reference();
+        test_phonon_prompt_whitespace();
         test_phonon_japanese_spacing();
         std::cout << "pocket_tts_text_prompt_test passed\n";
         return 0;

@@ -194,16 +194,9 @@ when it says `"time_rms_norm": "rms"`, and folds the summed conditioners
 (`num_speakers` = 1, `duration_delta` = 0) into a bias on `input_linear`, which is what
 the reference adds to every generated frame.
 
-The 40m language packages are built with the same Q8_0 recipe by
-[`tools/gguf/gradium_phonon_convert.py`](../../tools/gguf/gradium_phonon_convert.py),
-which downloads a pinned revision of `gradium/phonon-40m-<lang>`, embeds the package
-README and the CC BY-NC 4.0 LICENSE, and writes the folder that is uploaded to
-`audio-cpp/audio.cpp-gguf`. The upstream repos are gated: accept their access
-conditions on Hugging Face and set `HF_TOKEN` first.
-
-```bash
-python3 tools/gguf/gradium_phonon_convert.py --lang ja ko --output models
-```
+The 40m packages are built with the same Q8_0 command, with `--input` and `--root`
+pointing at a download of `gradium/phonon-40m-<lang>`. The upstream repos are gated:
+accept their access conditions on Hugging Face first.
 
 ## Validation
 
