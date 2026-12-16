@@ -50,7 +50,9 @@ public:
             std::copy_n(samples.begin() + offset, count, padded.begin() + 160);
             modules::Wav2Vec2BertEncoderInput features;
             const auto frontend_ms = debug::measure_ms([&] {
-                features = extract_features(padded, execution_context().config().threads);
+                // Sidon scales PCM before the filter bank and pads odd frames with ones.
+                features = modules::extract_wav2vec2_bert_features(
+                    padded, execution_context().config().threads, {true, 1e-7, 1.0f});
             });
             modules::Wav2Vec2BertEncoderOutput hidden;
             const auto encoder_ms = debug::measure_ms([&] { hidden = runtime_.encode(features); });

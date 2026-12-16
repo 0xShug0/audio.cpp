@@ -1,0 +1,17 @@
+{
+  "host": "127.0.0.1",
+  "port": 8080,
+  "backend": "cuda",
+  "threads": 8,
+  "lazy_load": true,
+  "max_loaded_models": 1,
+  "models": [
+    {
+      "id": "dialogue-sidon2",
+      "family": "dialogue_sidon2",
+      "path": "/PATH/TO/DialogueSidon2-GGUF/dialogue-sidon2-q8_0.gguf",
+      "task": "sep",
+      "mode": "offline"
+    }
+  ]
+}

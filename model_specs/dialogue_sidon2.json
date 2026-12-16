@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "family": "dialogue_sidon2",
+  "display_name": "DialogueSidon2",
+  "description": "Two-speaker dialogue separation and restoration with 24 kHz output.",
+  "category": "audio_tools",
+  "status": "supported",
+  "tasks": [
+    "sep"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "sep": [
+      "stems"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "audio_chunk_duration_sec",
+        "type": "float",
+        "description": "Maximum separation window in seconds. Longer inputs use overlapping windows.",
+        "min": 0.02,
+        "max": 120,
+        "default": 30,
+        "required": false
+      },
+      {
+        "name": "audio_chunk_overlap_sec",
+        "type": "float",
+        "description": "Overlap for speaker-order matching and crossfade; must be shorter than the window.",
+        "min": 0,
+        "default": 5,
+        "required": false
+      }
+    ],
+    "session": [],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "dialogue_sidon2_f16",
+      "display_name": "DialogueSidon2 F16 GGUF",
+      "default": false,
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "DialogueSidon2-GGUF",
+      "files": [
+        "DialogueSidon2-GGUF/dialogue-sidon2-f16.gguf"
+      ],
+      "strip_prefix": "DialogueSidon2-GGUF"
+    },
+    {
+      "id": "dialogue_sidon2_q8_0",
+      "display_name": "DialogueSidon2 Q8_0 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "DialogueSidon2-GGUF",
+      "files": [
+        "DialogueSidon2-GGUF/dialogue-sidon2-q8_0.gguf"
+      ],
+      "strip_prefix": "DialogueSidon2-GGUF"
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "dialogue_sidon2_q8_0",
+    "tags": [
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/dialogue_sidon2.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "weights"
+        }
+      }
+    }
+  ]
+}

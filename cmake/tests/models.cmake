@@ -1800,3 +1800,10 @@ if (TARGET fish_drama3_codepoint_frontend_probe)
     target_include_directories(fish_drama3_codepoint_frontend_probe PRIVATE external/utf8proc)
     target_compile_definitions(fish_drama3_codepoint_frontend_probe PRIVATE UTF8PROC_STATIC)
 endif()
+
+# dialogue_sidon2
+if (dialogue_sidon2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_executable(dialogue_sidon2_lifecycle tests/dialogue_sidon2/lifecycle.cpp app/cli/args.cpp)
+    target_link_libraries(dialogue_sidon2_lifecycle PRIVATE engine_runtime ggml)
+    target_include_directories(dialogue_sidon2_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
+endif()

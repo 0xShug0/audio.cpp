@@ -1,5 +1,6 @@
 #include "engine/framework/modules/speech_encoders/wav2vec2_bert_encoder.h"
 
+#include "engine/framework/audio/kaldi_fbank.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/debug/profiler.h"
@@ -15,12 +16,68 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace engine::modules {
+
+Wav2Vec2BertEncoderInput extract_wav2vec2_bert_features(
+    const std::vector<float> & padded, int threads, Wav2Vec2BertFbankConfig config) {
+    if (padded.size() < 560 || !(config.variance_epsilon > 0))
+        throw std::invalid_argument("Wav2Vec2-BERT requires at least two mel frames and positive variance epsilon");
+    audio::KaldiFbankOptions options;
+    options.window_type = audio::KaldiFbankWindowType::Povey;
+    options.lfr_m = options.lfr_n = 1;
+    options.upscale_samples = config.upscale_samples;
+    options.sparse_filterbank = true;
+    const int frames = static_cast<int>((padded.size() - 400) / 160 + 1);
+    const int workers = std::clamp(threads, 1, std::max(1, frames / 128));
+    audio::KaldiFbankFeatures mel;
+    if (workers == 1) mel = audio::extract_kaldi_fbank(padded, options);
+    else {
+        std::vector<std::future<audio::KaldiFbankFeatures>> pending;
+        for (int worker = 0; worker < workers; ++worker) {
+            const int begin = frames * worker / workers, end = frames * (worker + 1) / workers;
+            pending.push_back(std::async(std::launch::async, [&, begin, end] {
+                std::vector<float> part(padded.begin() + begin * 160, padded.begin() + (end - 1) * 160 + 400);
+                return audio::extract_kaldi_fbank(part, options);
+            }));
+        }
+        mel.frames = frames; mel.feature_dim = 80;
+        mel.values.reserve(static_cast<size_t>(frames) * 80);
+        for (auto & task : pending) {
+            auto part = task.get();
+            mel.values.insert(mel.values.end(), part.values.begin(), part.values.end());
+        }
+    }
+    for (int channel = 0; channel < 80; ++channel) {
+        double mean = 0, variance = 0;
+        for (int t = 0; t < mel.frames; ++t) mean += mel.values[t * 80 + channel];
+        mean /= mel.frames;
+        for (int t = 0; t < mel.frames; ++t) {
+            const double centered = mel.values[t * 80 + channel] - mean;
+            variance += centered * centered;
+        }
+        const double scale = std::sqrt(variance / (mel.frames - 1) + config.variance_epsilon);
+        for (int t = 0; t < mel.frames; ++t)
+            mel.values[t * 80 + channel] = float((mel.values[t * 80 + channel] - mean) / scale);
+    }
+    if (mel.frames % 2 && config.odd_frame_padding) {
+        mel.values.resize(mel.values.size() + 80, *config.odd_frame_padding);
+        ++mel.frames;
+    }
+    Wav2Vec2BertEncoderInput features;
+    features.frames = mel.frames / 2;
+    features.dims = 160;
+    mel.values.resize(static_cast<size_t>(features.frames) * 160);
+    features.values = std::move(mel.values);
+    features.attention_mask.assign(features.frames, 1);
+    return features;
+}
+
 namespace {
 
 namespace binding = engine::modules::binding;
@@ -36,6 +93,9 @@ struct GgmlContextDeleter {
 };
 
 void validate_config(const Wav2Vec2BertEncoderConfig & config) {
+    if (config.relative_bias_layout == Wav2Vec2BertRelativeBiasLayout::Shifted && !config.project_relative_keys_first) {
+        throw std::runtime_error("Shifted relative bias requires project_relative_keys_first");
+    }
     if (config.feature_dim <= 0 || config.hidden_size <= 0 || config.intermediate_size <= 0 ||
         config.num_hidden_layers <= 0 || config.output_hidden_layer < 0 || config.num_attention_heads <= 0 ||
         config.relative_positions <= 0 || config.conv_kernel <= 0) {
@@ -143,30 +203,54 @@ core::TensorValue wav2vec2bert_attention(
     bool flash,
     const Wav2Vec2BertEncoderConfig & config) {
     const int64_t head_dim = config.hidden_size / config.num_attention_heads;
-    auto q = modules::LinearModule({config.hidden_size, config.hidden_size, true, GGML_PREC_F32}).build(ctx, input, weights.q);
-    auto k = modules::LinearModule({config.hidden_size, config.hidden_size, true, GGML_PREC_F32}).build(ctx, input, weights.k);
-    auto v = modules::LinearModule({config.hidden_size, config.hidden_size, true, GGML_PREC_F32}).build(ctx, input, weights.v);
+    auto q = modules::LinearModule({config.hidden_size, config.hidden_size, true, config.projection_precision}).build(ctx, input, weights.q);
+    auto k = modules::LinearModule({config.hidden_size, config.hidden_size, true, config.projection_precision}).build(ctx, input, weights.k);
+    auto v = modules::LinearModule({config.hidden_size, config.hidden_size, true, config.projection_precision}).build(ctx, input, weights.v);
     q = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, reshape_heads(ctx, q, config));
     k = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, reshape_heads(ctx, k, config));
     v = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, reshape_heads(ctx, v, config));
 
     if (config.project_relative_keys_first) {
         const int64_t frames = input.shape.dims[1];
-        auto relative = modules::LinearModule({head_dim, config.relative_positions, false, GGML_PREC_F32})
+        auto relative = modules::LinearModule({head_dim, config.relative_positions, false, config.projection_precision})
             .build(ctx, q, {weights.distance_embedding, std::nullopt});
         relative = modules::LayerScaleModule().build(ctx, relative, {relative_scale});
-        relative = modules::TransposeModule({{0, 2, 3, 1}, 4}).build(ctx, relative);
-        relative = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, relative),
-            core::TensorShape::from_dims({frames * config.relative_positions, config.num_attention_heads}));
-        auto bias = modules::EmbeddingModule({frames * config.relative_positions, config.num_attention_heads})
-            .build(ctx, distance_ids, relative);
-        bias = modules::TransposeModule({{2, 0, 1, 3}, 3}).build(ctx, bias);
+        core::TensorValue bias;
+        if (config.relative_bias_layout == Wav2Vec2BertRelativeBiasLayout::Shifted) {
+            const int64_t heads = config.num_attention_heads, extended = 2 * frames - 1;
+            relative = modules::TransposeModule({{0, 3, 2, 1}, 4}).build(ctx, relative);
+            relative = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, relative),
+                core::TensorShape::from_dims({config.relative_positions, frames * heads}));
+            bias = modules::EmbeddingModule({config.relative_positions, frames * heads})
+                .build(ctx, distance_ids, relative);
+            // With no padding mask, rounding commutes with the following index-only views.
+            if (flash && !config.mask_padded_frames)
+                bias = core::wrap_tensor(ggml_cast(ctx.ggml, bias.tensor, GGML_TYPE_F16), bias.shape, GGML_TYPE_F16);
+            bias = core::reshape_tensor(ctx, bias, core::TensorShape::from_dims({extended, frames, heads}));
+            bias = modules::TransposeModule({{1, 0, 2, 3}, 3}).build(ctx, bias);
+            bias = core::ensure_backend_addressable_layout(ctx, bias);
+            // For query q, key k, select extended[T - 1 + k - q, q].
+            // The diagonal view replaces T*T narrow gathers with 2*T-1 wide gathers.
+            const size_t element_bytes = ggml_type_size(bias.type);
+            auto * diagonal = ggml_view_3d(ctx.ggml, bias.tensor, heads, frames, frames,
+                heads * element_bytes, heads * (extended - 1) * element_bytes,
+                heads * (frames - 1) * element_bytes);
+            bias = core::wrap_tensor(diagonal, core::TensorShape::from_dims({frames, frames, heads}), bias.type);
+            bias = modules::TransposeModule({{2, 0, 1, 3}, 3}).build(ctx, bias);
+        } else {
+            relative = modules::TransposeModule({{0, 2, 3, 1}, 4}).build(ctx, relative);
+            relative = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, relative),
+                core::TensorShape::from_dims({frames * config.relative_positions, config.num_attention_heads}));
+            bias = modules::EmbeddingModule({frames * config.relative_positions, config.num_attention_heads})
+                .build(ctx, distance_ids, relative);
+            bias = modules::TransposeModule({{2, 0, 1, 3}, 3}).build(ctx, bias);
+        }
         bias = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, bias),
             core::TensorShape::from_dims({1, config.num_attention_heads, frames, frames}));
         if (config.mask_padded_frames) {
             bias = modules::AddModule().build(ctx, bias, attention_mask);
         }
-        if (flash) {
+        if (flash && bias.type != GGML_TYPE_F16) {
             bias = core::wrap_tensor(ggml_cast(ctx.ggml, bias.tensor, GGML_TYPE_F16), bias.shape, GGML_TYPE_F16);
         }
         auto out = modules::ScaledDotProductAttentionModule({head_dim, flash
@@ -174,7 +258,7 @@ core::TensorValue wav2vec2bert_attention(
             : modules::ScaledDotProductAttentionLowering::Explicit}).build(ctx, q, k, v, bias);
         out = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, out),
             core::TensorShape::from_dims({1, frames, config.hidden_size}));
-        return modules::LinearModule({config.hidden_size, config.hidden_size, true, GGML_PREC_F32})
+        return modules::LinearModule({config.hidden_size, config.hidden_size, true, config.projection_precision})
             .build(ctx, out, weights.out);
     }
 
@@ -194,7 +278,7 @@ core::TensorValue wav2vec2bert_attention(
     out = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, out);
     out = core::ensure_backend_addressable_layout(ctx, out);
     out = core::reshape_tensor(ctx, out, core::TensorShape::from_dims({1, input.shape.dims[1], config.hidden_size}));
-    return modules::LinearModule({config.hidden_size, config.hidden_size, true, GGML_PREC_F32}).build(ctx, out, weights.out);
+    return modules::LinearModule({config.hidden_size, config.hidden_size, true, config.projection_precision}).build(ctx, out, weights.out);
 }
 
 core::TensorValue wav2vec2bert_feed_forward(
@@ -203,9 +287,9 @@ core::TensorValue wav2vec2bert_feed_forward(
     const modules::LinearWeights & in,
     const modules::LinearWeights & out,
     const Wav2Vec2BertEncoderConfig & config) {
-    auto hidden = modules::LinearModule({config.hidden_size, config.intermediate_size, true, GGML_PREC_F32}).build(ctx, input, in);
+    auto hidden = modules::LinearModule({config.hidden_size, config.intermediate_size, true, config.projection_precision}).build(ctx, input, in);
     hidden = modules::SiluModule{}.build(ctx, hidden);
-    return modules::LinearModule({config.intermediate_size, config.hidden_size, true, GGML_PREC_F32}).build(ctx, hidden, out);
+    return modules::LinearModule({config.intermediate_size, config.hidden_size, true, config.projection_precision}).build(ctx, hidden, out);
 }
 
 core::TensorValue wav2vec2bert_conv(
@@ -222,7 +306,7 @@ core::TensorValue wav2vec2bert_conv(
     if (config.pointwise_conv_as_linear) {
         const auto pointwise_in = core::reshape_tensor(ctx, weights.pointwise_in.weight,
             core::TensorShape::from_dims({2 * config.hidden_size, config.hidden_size}));
-        hidden = modules::LinearModule({config.hidden_size, 2 * config.hidden_size, false, GGML_PREC_F32})
+        hidden = modules::LinearModule({config.hidden_size, 2 * config.hidden_size, false, config.projection_precision})
             .build(ctx, hidden, {pointwise_in, std::nullopt});
         auto gate = modules::SigmoidModule().build(ctx,
             modules::SliceModule({2, config.hidden_size, config.hidden_size}).build(ctx, hidden));
@@ -238,7 +322,7 @@ core::TensorValue wav2vec2bert_conv(
                 .build(ctx, hidden, weights.depthwise_layer_norm));
         const auto pointwise_out = core::reshape_tensor(ctx, weights.pointwise_out.weight,
             core::TensorShape::from_dims({config.hidden_size, config.hidden_size}));
-        return modules::LinearModule({config.hidden_size, config.hidden_size, false, GGML_PREC_F32})
+        return modules::LinearModule({config.hidden_size, config.hidden_size, false, config.projection_precision})
             .build(ctx, hidden, {pointwise_out, std::nullopt});
     }
     hidden = modules::TransposeModule({{0, 2, 1}, 3}).build(ctx, hidden);
@@ -420,6 +504,13 @@ std::vector<float> wav2vec2bert_std(
 }
 
 std::vector<int32_t> make_distance_ids(int64_t frames, const Wav2Vec2BertEncoderConfig & config) {
+    if (config.relative_bias_layout == Wav2Vec2BertRelativeBiasLayout::Shifted) {
+        std::vector<int32_t> ids(static_cast<size_t>(2 * frames - 1));
+        for (int64_t i = 0; i < 2 * frames - 1; ++i)
+            ids[static_cast<size_t>(i)] = static_cast<int32_t>(
+                std::clamp<int64_t>(i - frames + 1, -config.relative_left, config.relative_right) + config.relative_left);
+        return ids;
+    }
     std::vector<int32_t> ids(static_cast<size_t>(frames * frames), 0);
     for (int64_t row = 0; row < frames; ++row) {
         for (int64_t col = 0; col < frames; ++col) {
@@ -504,7 +595,9 @@ public:
             attention_mask_ = core::make_tensor(input_ctx, GGML_TYPE_F32,
                 core::TensorShape::from_dims({1, config.num_attention_heads, frames_, frames_})).tensor;
         }
-        distance_ids_ = core::make_tensor(input_ctx, GGML_TYPE_I32, core::TensorShape::from_dims({frames_, frames_})).tensor;
+        const auto distance_shape = config.relative_bias_layout == Wav2Vec2BertRelativeBiasLayout::Shifted
+            ? core::TensorShape::from_dims({2 * frames_ - 1}) : core::TensorShape::from_dims({frames_, frames_});
+        distance_ids_ = core::make_tensor(input_ctx, GGML_TYPE_I32, distance_shape).tensor;
         ggml_set_input(features_);
         if (config.mask_padded_frames) {
             ggml_set_input(keep_mask_);
@@ -520,10 +613,10 @@ public:
             ? core::wrap_tensor(attention_mask_,
                 core::TensorShape::from_dims({1, config.num_attention_heads, frames_, frames_}), GGML_TYPE_F32)
             : core::TensorValue{};
-        auto distances = core::wrap_tensor(distance_ids_, core::TensorShape::from_dims({frames_, frames_}), GGML_TYPE_I32);
+        auto distances = core::wrap_tensor(distance_ids_, distance_shape, GGML_TYPE_I32);
 
         x = modules::LayerNormModule({x.shape.last_dim(), config.layer_norm_eps, true, true}).build(ctx, x, weights_->feature_norm);
-        x = modules::LinearModule({config.feature_dim, config.hidden_size, true, GGML_PREC_F32}).build(ctx, x, weights_->feature_projection);
+        x = modules::LinearModule({config.feature_dim, config.hidden_size, true, config.projection_precision}).build(ctx, x, weights_->feature_projection);
         if (config.mask_padded_frames) {
             x = apply_keep_mask(ctx, x, keep);
         }
@@ -561,6 +654,8 @@ public:
             throw std::runtime_error("failed to allocate Wav2Vec2-BERT graph");
         }
 
+        debug::timing_log_scalar("framework.wav2vec2bert.graph.buffer_mb",
+            double(ggml_gallocr_get_buffer_size(gallocr_, 0)) / (1024.0 * 1024.0));
         const auto distances_host = make_distance_ids(frames_, config);
         ggml_backend_tensor_set(distance_ids_, distances_host.data(), 0, distances_host.size() * sizeof(int32_t));
         debug::timing_log_scalar(
