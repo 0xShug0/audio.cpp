@@ -956,7 +956,7 @@ struct GeneratorGraphSession {
     ggml_cgraph * graph = nullptr;
     ggml_backend_t backend = nullptr;
     ggml_gallocr_t gallocr = nullptr;
-    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> blas{nullptr, ggml_backend_free};
+    std::unique_ptr<ggml_backend, decltype(&core::free_backend)> blas{nullptr, core::free_backend};
     std::unique_ptr<ggml_backend_sched, decltype(&ggml_backend_sched_free)> scheduler{nullptr, ggml_backend_sched_free};
 
     GeneratorGraphSession(
