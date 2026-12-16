@@ -156,8 +156,19 @@ private:
         if (transcription_mode_ == "verbatimize" && audio_.size() > 480000) {
             throw std::runtime_error("CrisperWhisper verbatimize requires audio no longer than 30 seconds");
         }
+        // auto_overlap is the auto plan with each window reaching back audio_chunk_overlap_sec (see plan_seek_window).
+        // CrisperWhisper only: a plain Whisper checkpoint transcribes each window from its start, so it would repeat
+        // the overlap; it keeps the auto plan.
+        const auto requested_mode = runtime::find_option(request.options, {"audio_chunk_mode"});
+        const bool auto_overlap = requested_mode.has_value() && *requested_mode == "auto_overlap";
+        const bool plain = !assets_->tokenizer->find_token_id("[verbatim_1]");
+        reach_back_ = auto_overlap && !plain;
+        if (auto_overlap && plain) {
+            trace(debug::LogLevel::Info, "crisperwhisper", "audio_chunk_mode=auto_overlap needs a CrisperWhisper "
+                "checkpoint; this plain Whisper checkpoint uses auto");
+        }
         const auto chunk_mode = transcription_mode_ == "verbatimize" ? audio::AudioChunkMode::None :
-            audio::parse_audio_chunk_mode(request.options);
+            auto_overlap ? audio::AudioChunkMode::Auto : audio::parse_audio_chunk_mode(request.options);
         const float duration = chunk_mode == audio::AudioChunkMode::None ? 30.0f :
             audio::parse_audio_chunk_seconds_override(request.options).value_or(30.0f);
         const float overlap = chunk_mode == audio::AudioChunkMode::None ? 0.0f :
@@ -168,7 +179,7 @@ private:
         }
         if (chunk_mode != audio::AudioChunkMode::Auto && chunk_mode != audio::AudioChunkMode::Fixed &&
             chunk_mode != audio::AudioChunkMode::None) {
-            throw std::runtime_error("CrisperWhisper continuation supports auto, fixed or none audio chunking");
+            throw std::runtime_error("CrisperWhisper continuation supports auto, auto_overlap, fixed or none audio chunking");
         }
         if (chunk_mode == audio::AudioChunkMode::None && audio_.size() > 480000) {
             throw std::runtime_error("CrisperWhisper audio exceeds 30 seconds; use audio_chunk_mode=auto");
@@ -176,7 +187,8 @@ private:
         hop_ = static_cast<int64_t>((duration - overlap) * 16000);
         window_ = static_cast<int64_t>(duration * 16000);
         // auto: each window starts where the previous one's last kept word ends (openai/whisper seek with word
-        // timestamps), so a window that stops early does not drop the rest of its audio. fixed: constant hop.
+        // timestamps), so a window that stops early does not drop the rest of its audio. auto_overlap: the same,
+        // audio_chunk_overlap_sec earlier. fixed: constant hop.
         seek_ = chunk_mode == audio::AudioChunkMode::Auto && static_cast<int64_t>(audio_.size()) > window_;
         if (seek_) {
             chunks_ = {make_span(0)};
@@ -226,6 +238,7 @@ private:
             window.input_samples = static_cast<int64_t>(audio_.size());
             window.window_samples = window_;
             window.overlap_samples = window_ - hop_;
+            window.reach_back = reach_back_;
             window.reached_eos = decoded.reached_eos;
             window.words = &words;
             window.speech = &speech;
@@ -297,7 +310,7 @@ private:
     runtime::VoiceTaskKind task_;
     std::string language_, transcription_mode_, transcript_;
     int64_t max_tokens_ = 256, hop_ = 416000, window_ = 480000;
-    bool seek_ = false, single_window_ = false;
+    bool seek_ = false, single_window_ = false, reach_back_ = false;
     int sample_rate_ = 16000;
     std::vector<float> audio_;
     std::vector<audio::AudioChunkSpan> chunks_;

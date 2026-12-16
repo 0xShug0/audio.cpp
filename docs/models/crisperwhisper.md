@@ -92,9 +92,20 @@ window receives the last confirmed words as context. With the default
 - If the last window stops with at least 2 seconds left and 1 second of speech
   energy after its last word, the rest is decoded too.
 
+`audio_chunk_mode=auto_overlap` plans the windows like `auto`, but each one
+starts `audio_chunk_overlap_sec` before the previous one's last kept word ends.
+The context ends with those words and the model transcribes only what follows
+its context; as with the overlapping `fixed` windows, the window hears those
+words again. A window that starts right after them can make the `intended`
+mode resume after a later repeat of the context's last words and skip the
+speech in between. The overlap costs extra windows (about 10 % at the default
+30 s / 4 s; with short windows, lower `audio_chunk_overlap_sec`). Plain Whisper
+checkpoints transcribe each window from its start, so they keep the `auto`
+plan.
+
 `audio_chunk_mode=fixed` keeps the constant plan: overlapping windows every
 `audio_chunk_duration_sec - audio_chunk_overlap_sec` seconds. Audio of at most
-one window is decoded the same way in both modes.
+one window is decoded the same way in every mode.
 
 `--mode streaming` emits newly committed text
 after each window. It requires the complete input recording; it is not live PCM
@@ -161,9 +172,9 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `transcription_mode` | `verbatim` | `verbatim`, `intended`, or `verbatimize` with a clean transcript supplied through `--text`. |
 | `return_timestamps` | `false` | Return word timestamps. |
 | `max_tokens` | `256` | Maximum generated tokens per window, up to 439 and limited by remaining decoder context. |
-| `audio_chunk_mode` | `auto` | `auto` starts each window at the last kept word of the previous one; `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
+| `audio_chunk_mode` | `auto` | `auto` starts each window at the last kept word of the previous one; `auto_overlap` starts it `audio_chunk_overlap_sec` earlier (CrisperWhisper checkpoints; plain Whisper uses `auto`); `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
 | `audio_chunk_duration_sec` | `30` | Encoder window length, at most 30 seconds. |
-| `audio_chunk_overlap_sec` | `4` | Overlap between `fixed` windows; in `auto`, caps the margin at the window edge. Must be less than window length. |
+| `audio_chunk_overlap_sec` | `4` | Overlap between `fixed` windows; in `auto` and `auto_overlap`, caps the margin at the window edge; `auto_overlap` starts each window this far before the previous one's last kept word ends. Must be less than window length. |
 
 On the CPU backend the encoder GELUs use the vectorized approximate erf
 (`ggml_gelu_erf_approx`) instead of the scalar `erff` loop; other backends,

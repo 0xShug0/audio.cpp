@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -51,6 +52,7 @@ struct Window {
     double start = 0.0, length = 30.0, input = 600.0;
     double chunk = 30.0, overlap = 4.0;  // audio_chunk_duration_sec, audio_chunk_overlap_sec
     bool eos = true;
+    bool reach_back = false;  // audio_chunk_mode=auto_overlap
 
     CrisperWhisperSeekPlan plan() const {
         CrisperWhisperSeekWindow window;
@@ -59,6 +61,7 @@ struct Window {
         window.input_samples = at(input);
         window.window_samples = at(chunk);
         window.overlap_samples = at(overlap);
+        window.reach_back = reach_back;
         window.reached_eos = eos;
         window.words = &words;
         window.speech = &speech;
@@ -201,13 +204,79 @@ void short_window_margins_scale() {
     require_eq(plan.keep, size_t{2}, "no overlap, no edge margin");
 }
 
+void auto_overlap_reaches_back() {
+    // auto_overlap: the next window starts audio_chunk_overlap_sec before the last kept word ends, so it hears again
+    // the words its context ends with, as a fixed window does. Everything else is planned as in auto.
+    Window w;
+    w.reach_back = true;
+    w.start = 100.0;
+    w.words = speech_words(0.5, 9.0);
+    auto plan = w.plan();
+    require_eq(plan.keep, w.words.size(), "auto_overlap: early stop keeps every word");
+    require_next(plan, 100.0 + w.words.back().end - 4.0, "auto_overlap: early stop reaches back 4 s");
+
+    w.words = speech_words(0.0, 29.0);
+    plan = w.plan();
+    require_next(plan, 100.0 + w.words.back().end - 4.0, "auto_overlap: full window reaches back 4 s");
+
+    w.words = speech_words(20.0, 29.6);  // the last word ends within 1 s of the edge
+    plan = w.plan();
+    require_eq(plan.keep, w.words.size() - 1, "auto_overlap: edge word is not committed");
+    require_next(plan, 100.0 + w.words[w.words.size() - 2].end - 4.0, "auto_overlap: reach back from the kept word");
+
+    w.eos = false;
+    w.words = speech_words(0.0, 20.0);
+    plan = w.plan();
+    require_eq(plan.keep, w.words.size() - 1, "auto_overlap: unfinished window drops its last word");
+    require_next(plan, 100.0 + w.words[w.words.size() - 2].end - 4.0, "auto_overlap: unfinished window");
+    w.eos = true;
+
+    w.overlap = 0.0;
+    w.words = speech_words(0.0, 29.0);
+    plan = w.plan();
+    require_next(plan, 100.0 + w.words.back().end, "auto_overlap: no overlap, no reach back");
+
+    // A window that commits no timed word moves as in auto.
+    Window empty;
+    empty.reach_back = true;
+    empty.start = 60.0;
+    plan = empty.plan();
+    require_next(plan, 90.0, "auto_overlap: empty window moves a full window");
+
+    // The tail of the last window reaches back too.
+    Window last;
+    last.reach_back = true;
+    last.start = 580.0;
+    last.length = 20.0;
+    last.words = speech_words(0.0, 10.0);
+    last.speech = speech_mask({{0.0, 10.0}, {12.0, 15.0}});
+    plan = last.plan();
+    require_next(plan, 580.0 + last.words.back().end - 4.0, "auto_overlap: final window tail");
+
+    // Short chunk settings reach back their overlap, never below the minimum advance.
+    Window shrt;
+    shrt.reach_back = true;
+    shrt.length = shrt.chunk = 0.8;
+    shrt.overlap = 0.2;
+    shrt.input = 3.5;
+    shrt.words = {{"a", 0.05, 0.45}, {"b", 0.55, 0.8}};
+    plan = shrt.plan();
+    require_next(plan, 0.25, "auto_overlap: short window reaches back the 0.2 s overlap");
+    shrt.words = {{"a", 0.0, 0.3}};
+    plan = shrt.plan();
+    require_next(plan, 0.2, "auto_overlap: minimum advance");
+}
+
 // Plays a recording of `count` words (0.4 s each, one every 0.5 s) through the planner with the given chunk
-// settings. A window hears the words that start inside it, cut at its end. Returns the committed words.
-std::vector<int> committed_words(double chunk, double overlap, int count) {
+// settings. A window hears the words that start inside it, cut at its end. With reach_back (auto_overlap) it also
+// hears committed words again; CrisperWhisper transcribes only what follows its context, so those are left out.
+// Returns the committed words.
+std::vector<int> committed_words(double chunk, double overlap, int count, bool reach_back = false) {
     std::vector<int> committed;
     Window w;
     w.chunk = chunk;
     w.overlap = overlap;
+    w.reach_back = reach_back;
     w.input = 0.5 * count;
     for (int window = 0; window < 4 * count; ++window) {
         w.length = std::min(chunk, w.input - w.start);
@@ -215,7 +284,7 @@ std::vector<int> committed_words(double chunk, double overlap, int count) {
         std::vector<int> ids;
         for (int i = 0; i < count; ++i) {
             const double from = 0.5 * i + 0.05 - w.start;
-            if (from >= -1e-9 && from < w.length) {
+            if (from >= -1e-9 && from < w.length && (!reach_back || committed.empty() || i > committed.back())) {
                 w.words.push_back({"w", from, std::min(from + 0.4, w.length)});
                 ids.push_back(i);
             }
@@ -244,6 +313,18 @@ void short_windows_lose_no_words() {
     }
 }
 
+void auto_overlap_loses_no_words() {
+    for (const auto & [chunk, overlap, count] : std::vector<std::tuple<double, double, int>>{
+             {0.8, 0.2, 20}, {1.0, 0.0, 20}, {2.0, 0.5, 20}, {5.0, 1.0, 20}, {30.0, 4.0, 200}}) {
+        const auto label = "auto_overlap chunk " + std::to_string(chunk) + " overlap " + std::to_string(overlap);
+        const auto committed = committed_words(chunk, overlap, count, true);
+        require_eq(committed.size(), static_cast<size_t>(count), label + ": every word is committed once");
+        for (int i = 0; i < count; ++i) {
+            require_eq(committed[static_cast<size_t>(i)], i, label + ": word order");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -258,6 +339,8 @@ int main() {
         short_window_keeps_its_words();
         short_window_margins_scale();
         short_windows_lose_no_words();
+        auto_overlap_reaches_back();
+        auto_overlap_loses_no_words();
     } catch (const std::exception & error) {
         std::cerr << "crisperwhisper_longform_test: " << error.what() << "\n";
         return 1;
