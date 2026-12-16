@@ -405,7 +405,8 @@ std::vector<float> MossDepthTransformer::forward(const std::vector<float> & inpu
 
     timing_start = Clock::now();
     core::set_backend_threads(impl_->backend, impl_->threads);
-    const ggml_status status = ggml_backend_graph_compute(impl_->backend, graph);
+    const ggml_status status =
+        core::compute_backend_graph(impl_->backend, graph, nullptr, "MOSS-TTS-Local depth forward");
     ggml_backend_synchronize(impl_->backend);
     impl_->slow_graph_compute_ms += engine::debug::elapsed_ms(timing_start);
     if (status != GGML_STATUS_SUCCESS) {

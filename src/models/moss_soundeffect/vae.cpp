@@ -279,7 +279,7 @@ runtime::AudioBuffer VaeRuntime::decode(const std::vector<float> & latents, size
             if (g.plan.active()) {
                 if (core::compute_graph(p.execution, g.graph, g.plan, "MOSS DAC tile") != GGML_STATUS_SUCCESS)
                     throw std::runtime_error("MOSS DAC tile graph execution failed");
-            } else if (ggml_backend_graph_compute_async(p.execution.backend(), g.graph) != GGML_STATUS_SUCCESS) {
+            } else if (core::compute_backend_graph_async(p.execution.backend(), g.graph, "MOSS DAC tile") != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error("MOSS DAC tile graph execution failed");
             }
             const auto count = std::min(static_cast<size_t>(tile.output_count), output_samples - static_cast<size_t>(tile.output_first));

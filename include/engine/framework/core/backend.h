@@ -154,6 +154,10 @@ ggml_status compute_backend_graph(
     ggml_cgraph * graph,
     ggml_backend_graph_plan_t plan = nullptr,
     const char * label = nullptr);
+ggml_status compute_backend_graph_async(
+    ggml_backend_t backend,
+    ggml_cgraph * graph,
+    const char * label = nullptr);
 
 struct HostGraphPlan {
     ggml_backend_graph_plan_t plan = nullptr;

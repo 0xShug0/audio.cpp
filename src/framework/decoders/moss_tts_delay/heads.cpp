@@ -168,7 +168,7 @@ void MossTtsDelayHeadsRuntime::evaluate(
 
     ggml_backend_tensor_set(impl.hidden_input, hidden_state.data(), 0, hidden_state.size() * sizeof(float));
     core::set_backend_threads(impl.backend, impl.threads);
-    const ggml_status status = ggml_backend_graph_compute(impl.backend, impl.graph);
+    const ggml_status status = core::compute_backend_graph(impl.backend, impl.graph);
     ggml_backend_synchronize(impl.backend);
     if (status != GGML_STATUS_SUCCESS) {
         throw std::runtime_error("MOSS delay heads graph compute failed");

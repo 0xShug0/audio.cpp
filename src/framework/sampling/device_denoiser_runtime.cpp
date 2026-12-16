@@ -101,7 +101,7 @@ std::vector<float> DeviceFlowSamplerRuntime::run(
             const auto id = sequence.graph_indices.empty() ? 0 : sequence.graph_indices[step];
             if (graph_.has_host_plan(id)) {
                 graph_.compute(id);
-            } else if (ggml_backend_graph_compute_async(backend, graph_.graph(id)) != GGML_STATUS_SUCCESS) {
+            } else if (core::compute_backend_graph_async(backend, graph_.graph(id), graph_.label().c_str()) != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error(graph_.label() + " sampling graph execution failed");
             }
         }
