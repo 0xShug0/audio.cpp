@@ -1,0 +1,22 @@
+[
+  {
+    "id": "conversation",
+    "text": "Hello! This is a local voice test. Can you hear the difference between a tiny model and a much larger one?"
+  },
+  {
+    "id": "numbers",
+    "text": "The meeting moved to three thirty p.m. on March fourteenth. The total is forty two dollars and fifty cents, including tax."
+  },
+  {
+    "id": "raw_numbers",
+    "text": "The meeting moved to 3:30 pm on March 14th. The total is $42.50, including tax."
+  },
+  {
+    "id": "names",
+    "text": "Charlotte and Michael travelled from Edinburgh to New York on Wednesday. They discussed artificial intelligence and open source software."
+  },
+  {
+    "id": "long",
+    "text": "When we build a voice assistant, speed is only part of the story. The words must be clear, the pauses should feel natural, and the voice should stay consistent. A small model can make speech available on ordinary computers without a powerful graphics card. However, we still need to test unfamiliar names, dates, prices, and longer passages. This experiment compares full precision and quantized versions using exactly the same sentences. Listen for missing words, unusual pronunciation, abrupt endings, and changes in rhythm. Once the measurements are complete, we can decide whether this model deserves a native implementation in our audio framework."
+  }
+]

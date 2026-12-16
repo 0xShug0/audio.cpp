@@ -1,6 +1,26 @@
 # Checkpoint-dependent model tests and manual model parity probes.
 # Included only when ENGINE_BUILD_MODEL_TESTS is enabled.
 
+# Optional Chotu ONNX reference probe. This is not a registered model family.
+set(AUDIOCPP_CHOTU_ORT_ROOT "" CACHE PATH "ONNX Runtime SDK for the Chotu C++ reference probe")
+if (AUDIOCPP_CHOTU_ORT_ROOT)
+    # Re-resolve when switching SDK roots instead of retaining a previous SDK.
+    unset(CHOTU_ORT_INCLUDE CACHE)
+    unset(CHOTU_ORT_LIBRARY CACHE)
+    find_path(CHOTU_ORT_INCLUDE onnxruntime_cxx_api.h PATHS "${AUDIOCPP_CHOTU_ORT_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+    find_library(CHOTU_ORT_LIBRARY onnxruntime PATHS "${AUDIOCPP_CHOTU_ORT_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+    add_engine_test_target(chotu_ort_probe tests/chotu_tts/onnx_probe.cpp)
+    target_sources(chotu_ort_probe PRIVATE src/models/kokoro_tts/g2p_multilingual.cpp)
+    target_include_directories(chotu_ort_probe PRIVATE "${CHOTU_ORT_INCLUDE}")
+    target_link_libraries(chotu_ort_probe PRIVATE "${CHOTU_ORT_LIBRARY}")
+    if (WIN32)
+        target_link_libraries(chotu_ort_probe PRIVATE psapi)
+        add_custom_command(TARGET chotu_ort_probe POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${AUDIOCPP_CHOTU_ORT_ROOT}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:chotu_ort_probe>")
+    endif()
+endif()
+
 # Haru checkpoint-level parity and conversation probes use the normal model objects.
 if (haru IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(haru_meanflow_parity tests/haru/meanflow_parity.cpp)
