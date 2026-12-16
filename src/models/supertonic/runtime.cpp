@@ -298,6 +298,17 @@ bool is_reshaped_linear_weight(std::string_view name) {
         name == "vector_estimator.vector_estimator.tts.ttl.vector_field.proj_out.net.weight";
 }
 
+// Attention and time-condition projections are stored [in, out] (MatMul layout). They are transposed once at load
+// into the usual [out, in] linear layout, so the graph does not copy a transposed view of each one on every run.
+bool is_transposed_linear_weight(std::string_view name) {
+    if (ends_with(name, ".W_query.linear.weight") || ends_with(name, ".W_key.linear.weight") ||
+        ends_with(name, ".W_value.linear.weight") || ends_with(name, ".out_fc.linear.weight")) {
+        return true;
+    }
+    return starts_with(name, "vector_estimator.vector_estimator.tts.ttl.vector_field.main_blocks.") &&
+        ends_with(name, ".linear.linear.weight");
+}
+
 assets::TensorStorageType storage_type_for_weight(
     std::string_view name,
     assets::TensorStorageType requested_storage_type) {
@@ -354,6 +365,20 @@ std::shared_ptr<const SupertonicBackendWeights> load_backend_weights(
                     tensor_storage_type,
                     metadata.shape,
                     core::TensorShape::from_dims({metadata.shape[0], metadata.shape[1]}));
+            } else if (is_transposed_linear_weight(name) && metadata.shape.size() == 2) {
+                const int64_t in = metadata.shape[0];
+                const int64_t out = metadata.shape[1];
+                const auto values = assets->weights->require_f32(name, metadata.shape);
+                std::vector<float> transposed(values.size());
+                for (int64_t i = 0; i < in; ++i) {
+                    for (int64_t o = 0; o < out; ++o) {
+                        transposed[static_cast<size_t>(o * in + i)] = values[static_cast<size_t>(i * out + o)];
+                    }
+                }
+                tensor = weights->store->make_from_f32(
+                    core::TensorShape::from_dims({out, in}),
+                    assets::resolve_tensor_storage_type(*assets->weights, name, tensor_storage_type),
+                    std::move(transposed));
             } else {
                 tensor = weights->store->load_tensor(*assets->weights, name, tensor_storage_type, metadata.shape);
             }
@@ -449,6 +474,46 @@ core::TensorValue contiguous_rows(core::ModuleBuildContext & ctx, const core::Te
         return input;
     }
     return core::wrap_tensor(ggml_cont(ctx.ggml, input.tensor), input.shape, input.type);
+}
+
+// Depthwise conv whose bias is added by broadcasting it over time: the module's own bias path repeats the bias to the
+// full output first. Same additions, so the output is unchanged.
+core::TensorValue depthwise_conv1d(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    const core::TensorValue & weight,
+    const core::TensorValue & bias,
+    int dilation) {
+    auto y = modules::DepthwiseConv1dModule({
+        input.shape.dims[1],
+        weight.shape.dims[2],
+        1,
+        0,
+        dilation,
+        false,
+    }).build(ctx, input, {weight, std::nullopt});
+    const auto bias_view = core::reshape_tensor(ctx, bias, core::TensorShape::from_dims({1, bias.shape.num_elements(), 1}));
+    return modules::AddModule(false, true).build(ctx, y, bias_view);
+}
+
+// Pointwise (k=1) conv whose bias is added by broadcasting it over time instead of the module's repeated bias. Same
+// additions, so the output is unchanged.
+core::TensorValue pointwise_conv1d(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    const core::TensorValue & weight,
+    const core::TensorValue & bias) {
+    auto y = modules::Conv1dModule({
+        input.shape.dims[1],
+        weight.shape.dims[0],
+        1,
+        1,
+        0,
+        1,
+        false,
+    }).build(ctx, input, {weight, std::nullopt});
+    const auto bias_view = core::reshape_tensor(ctx, bias, core::TensorShape::from_dims({1, bias.shape.num_elements(), 1}));
+    return modules::AddModule(false, true).build(ctx, y, bias_view);
 }
 
 struct SupertonicVocoderBlockWeights {
@@ -564,14 +629,7 @@ core::TensorValue vocoder_block(
     int dilation) {
     const int64_t left_pad = dilation * 6;
     auto x = edge_pad_time(ctx, input, left_pad, 0);
-    x = modules::DepthwiseConv1dModule({
-        x.shape.dims[1],
-        weights.dw_weight.shape.dims[2],
-        1,
-        0,
-        dilation,
-        true,
-    }).build(ctx, x, {weights.dw_weight, weights.dw_bias});
+    x = depthwise_conv1d(ctx, x, weights.dw_weight, weights.dw_bias, dilation);
     x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
     x = modules::LayerNormModule({x.shape.last_dim(), 1.0e-6F, true, true}).build(ctx, x, {weights.norm_weight, weights.norm_bias});
     if (weights.pw1_weight.shape.rank == 2 && weights.pw2_weight.shape.rank == 2) {
@@ -1105,26 +1163,20 @@ private:
         auto memory = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, text_bct);
         auto value_memory = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, value_bct == nullptr ? text_bct : *value_bct);
         const auto & q_weight = weight(prefix + ".W_query.linear.weight");
-        auto q_weight_t = modules::TransposeModule({{1, 0, 2, 3}, 2}).build(ctx_, q_weight);
-        q_weight_t = core::ensure_backend_addressable_layout(ctx_, q_weight_t);
-        auto q = modules::LinearModule({query.shape.last_dim(), q_weight.shape.dims[1], true}).build(
+        auto q = modules::LinearModule({query.shape.last_dim(), q_weight.shape.dims[0], true}).build(
             ctx_,
             query,
-            {q_weight_t, weight(prefix + ".W_query.linear.bias")});
+            {q_weight, weight(prefix + ".W_query.linear.bias")});
         const auto & k_weight = weight(prefix + ".W_key.linear.weight");
-        auto k_weight_t = modules::TransposeModule({{1, 0, 2, 3}, 2}).build(ctx_, k_weight);
-        k_weight_t = core::ensure_backend_addressable_layout(ctx_, k_weight_t);
-        auto k = modules::LinearModule({memory.shape.last_dim(), k_weight.shape.dims[1], true}).build(
+        auto k = modules::LinearModule({memory.shape.last_dim(), k_weight.shape.dims[0], true}).build(
             ctx_,
             memory,
-            {k_weight_t, weight(prefix + ".W_key.linear.bias")});
+            {k_weight, weight(prefix + ".W_key.linear.bias")});
         const auto & v_weight = weight(prefix + ".W_value.linear.weight");
-        auto v_weight_t = modules::TransposeModule({{1, 0, 2, 3}, 2}).build(ctx_, v_weight);
-        v_weight_t = core::ensure_backend_addressable_layout(ctx_, v_weight_t);
-        auto v = modules::LinearModule({value_memory.shape.last_dim(), v_weight.shape.dims[1], true}).build(
+        auto v = modules::LinearModule({value_memory.shape.last_dim(), v_weight.shape.dims[0], true}).build(
             ctx_,
             value_memory,
-            {v_weight_t, weight(prefix + ".W_value.linear.bias")});
+            {v_weight, weight(prefix + ".W_value.linear.bias")});
         const int64_t projection_dim = q.shape.last_dim();
         const int64_t head_dim = projection_dim / heads;
         q = core::reshape_tensor(ctx_, core::ensure_backend_addressable_layout(ctx_, q), core::TensorShape::from_dims({q.shape.dims[0], q.shape.dims[1], heads, head_dim}));
@@ -1179,12 +1231,10 @@ private:
             core::ensure_backend_addressable_layout(ctx_, context),
             core::TensorShape::from_dims({query.shape.dims[0], query.shape.dims[1], heads * head_dim}));
         const auto & out_weight = weight(prefix + ".out_fc.linear.weight");
-        auto out_weight_t = modules::TransposeModule({{1, 0, 2, 3}, 2}).build(ctx_, out_weight);
-        out_weight_t = core::ensure_backend_addressable_layout(ctx_, out_weight_t);
-        context = modules::LinearModule({context.shape.last_dim(), out_weight.shape.dims[1], true}).build(
+        context = modules::LinearModule({context.shape.last_dim(), out_weight.shape.dims[0], true}).build(
             ctx_,
             context,
-            {out_weight_t, weight(prefix + ".out_fc.linear.bias")});
+            {out_weight, weight(prefix + ".out_fc.linear.bias")});
         auto out = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, context);
         out = core::ensure_backend_addressable_layout(ctx_, out);
         if (output_mask_bct.has_value()) {
@@ -1307,35 +1357,11 @@ private:
         const std::string & prefix,
         int64_t heads) {
         const auto & q_weight = weight(prefix + ".conv_q.weight");
-        auto q = modules::Conv1dModule({
-            x_bct.shape.dims[1],
-            q_weight.shape.dims[0],
-            1,
-            1,
-            0,
-            1,
-            true,
-        }).build(ctx_, x_bct, {q_weight, weight(prefix + ".conv_q.bias")});
+        auto q = pointwise_conv1d(ctx_, x_bct, q_weight, weight(prefix + ".conv_q.bias"));
         const auto & k_weight = weight(prefix + ".conv_k.weight");
-        auto k = modules::Conv1dModule({
-            x_bct.shape.dims[1],
-            k_weight.shape.dims[0],
-            1,
-            1,
-            0,
-            1,
-            true,
-        }).build(ctx_, x_bct, {k_weight, weight(prefix + ".conv_k.bias")});
+        auto k = pointwise_conv1d(ctx_, x_bct, k_weight, weight(prefix + ".conv_k.bias"));
         const auto & v_weight = weight(prefix + ".conv_v.weight");
-        auto v = modules::Conv1dModule({
-            x_bct.shape.dims[1],
-            v_weight.shape.dims[0],
-            1,
-            1,
-            0,
-            1,
-            true,
-        }).build(ctx_, x_bct, {v_weight, weight(prefix + ".conv_v.bias")});
+        auto v = pointwise_conv1d(ctx_, x_bct, v_weight, weight(prefix + ".conv_v.bias"));
         q = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, q);
         k = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, k);
         v = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, v);
@@ -1366,15 +1392,7 @@ private:
             core::TensorShape::from_dims({x_bct.shape.dims[0], x_bct.shape.dims[2], x_bct.shape.dims[1]}));
         context = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, context);
         const auto & out_weight = weight(prefix + ".conv_o.weight");
-        return modules::Conv1dModule({
-            context.shape.dims[1],
-            out_weight.shape.dims[0],
-            1,
-            1,
-            0,
-            1,
-            true,
-        }).build(ctx_, context, {out_weight, weight(prefix + ".conv_o.bias")});
+        return pointwise_conv1d(ctx_, context, out_weight, weight(prefix + ".conv_o.bias"));
     }
 
     core::TensorValue convnext(core::TensorValue x, const std::string & prefix, const std::vector<int> & dilations) {
@@ -1382,14 +1400,7 @@ private:
             const std::string p = prefix + ".convnext." + std::to_string(i);
             auto y = edge_pad_time(ctx_, x, static_cast<int64_t>(dilations[i]) * 2, static_cast<int64_t>(dilations[i]) * 2);
             const auto & dw_weight = weight(p + ".dwconv.weight");
-            y = modules::DepthwiseConv1dModule({
-                y.shape.dims[1],
-                dw_weight.shape.dims[2],
-                1,
-                0,
-                dilations[i],
-                true,
-            }).build(ctx_, y, {dw_weight, weight(p + ".dwconv.bias")});
+            y = depthwise_conv1d(ctx_, y, dw_weight, weight(p + ".dwconv.bias"), dilations[i]);
             y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y);
             y = modules::LayerNormModule({x.shape.dims[1], 1.0e-6F, true, true}).build(ctx_, y, {weight(p + ".norm.norm.weight"), weight(p + ".norm.norm.bias")});
             y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y);
@@ -1432,39 +1443,16 @@ private:
             auto residual = mul(x, mask);
             auto y = edge_pad_time(ctx_, residual, static_cast<int64_t>(dilations[i]) * 2, static_cast<int64_t>(dilations[i]) * 2);
             const auto & dw_weight = weight(p + ".dwconv.weight");
-            y = modules::DepthwiseConv1dModule({
-                y.shape.dims[1],
-                dw_weight.shape.dims[2],
-                1,
-                0,
-                dilations[i],
-                true,
-            }).build(ctx_, y, {dw_weight, weight(p + ".dwconv.bias")});
+            y = depthwise_conv1d(ctx_, y, dw_weight, weight(p + ".dwconv.bias"), dilations[i]);
             y = mul(y, mask);
             y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y);
             y = modules::LayerNormModule({x.shape.dims[1], 1.0e-6F, true, true}).build(ctx_, y, {weight(p + ".norm.norm.weight"), weight(p + ".norm.norm.bias")});
             y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y);
             const auto & pw1_weight = weight(p + ".pwconv1.weight");
-            y = modules::Conv1dModule({
-                y.shape.dims[1],
-                pw1_weight.shape.dims[0],
-                1,
-                1,
-                0,
-                1,
-                true,
-            }).build(ctx_, y, {pw1_weight, weight(p + ".pwconv1.bias")});
+            y = pointwise_conv1d(ctx_, y, pw1_weight, weight(p + ".pwconv1.bias"));
             y = gelu(y);
             const auto & pw2_weight = weight(p + ".pwconv2.weight");
-            y = modules::Conv1dModule({
-                y.shape.dims[1],
-                pw2_weight.shape.dims[0],
-                1,
-                1,
-                0,
-                1,
-                true,
-            }).build(ctx_, y, {pw2_weight, weight(p + ".pwconv2.bias")});
+            y = pointwise_conv1d(ctx_, y, pw2_weight, weight(p + ".pwconv2.bias"));
             y = mul(y, weight(p + ".gamma"));
             x = add(residual, y);
         }
@@ -1481,14 +1469,7 @@ private:
             auto residual = mul(x, mask);
             auto y = edge_pad_time(ctx_, residual, static_cast<int64_t>(dilations[i]) * 2, static_cast<int64_t>(dilations[i]) * 2);
             const auto & dw_weight = weight(p + ".dwconv.weight");
-            y = modules::DepthwiseConv1dModule({
-                y.shape.dims[1],
-                dw_weight.shape.dims[2],
-                1,
-                0,
-                dilations[i],
-                true,
-            }).build(ctx_, y, {dw_weight, weight(p + ".dwconv.bias")});
+            y = depthwise_conv1d(ctx_, y, dw_weight, weight(p + ".dwconv.bias"), dilations[i]);
             y = mul(y, mask);
             auto y_btc = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y);
             y_btc = modules::LayerNormModule({x.shape.dims[1], 1.0e-6F, true, true}).build(
@@ -1534,27 +1515,11 @@ private:
             x = core::ensure_backend_addressable_layout(ctx_, x);
             auto y = mul(x, mask);
             const auto & ffn1_weight = weight(prefix + ".ffn_layers." + std::to_string(i) + ".conv_1.weight");
-            y = modules::Conv1dModule({
-                y.shape.dims[1],
-                ffn1_weight.shape.dims[0],
-                1,
-                1,
-                0,
-                1,
-                true,
-            }).build(ctx_, y, {ffn1_weight, weight(prefix + ".ffn_layers." + std::to_string(i) + ".conv_1.bias")});
+            y = pointwise_conv1d(ctx_, y, ffn1_weight, weight(prefix + ".ffn_layers." + std::to_string(i) + ".conv_1.bias"));
             y = modules::ReluModule().build(ctx_, y);
             y = mul(y, mask);
             const auto & ffn2_weight = weight(prefix + ".ffn_layers." + std::to_string(i) + ".conv_2.weight");
-            y = modules::Conv1dModule({
-                y.shape.dims[1],
-                ffn2_weight.shape.dims[0],
-                1,
-                1,
-                0,
-                1,
-                true,
-            }).build(ctx_, y, {ffn2_weight, weight(prefix + ".ffn_layers." + std::to_string(i) + ".conv_2.bias")});
+            y = pointwise_conv1d(ctx_, y, ffn2_weight, weight(prefix + ".ffn_layers." + std::to_string(i) + ".conv_2.bias"));
             y = mul(y, mask);
             x = add(x, y);
             x = modules::LayerNormModule({x.shape.dims[1], 1.0e-6F, true, true}).build(
@@ -1643,12 +1608,10 @@ private:
     core::TensorValue add_time_condition(core::TensorValue x, const core::TensorValue & time, int block_index) {
         const std::string block = "vector_estimator.vector_estimator.tts.ttl.vector_field.main_blocks." + std::to_string(block_index);
         const auto & linear_weight = weight(block + ".linear.linear.weight");
-        auto linear_weight_t = modules::TransposeModule({{1, 0, 2, 3}, 2}).build(ctx_, linear_weight);
-        linear_weight_t = core::ensure_backend_addressable_layout(ctx_, linear_weight_t);
-        auto cond = modules::LinearModule({time.shape.last_dim(), linear_weight.shape.dims[1], true}).build(
+        auto cond = modules::LinearModule({time.shape.last_dim(), linear_weight.shape.dims[0], true}).build(
             ctx_,
             time,
-            {linear_weight_t, weight(block + ".linear.linear.bias")});
+            {linear_weight, weight(block + ".linear.linear.bias")});
         cond = core::reshape_tensor(ctx_, core::ensure_backend_addressable_layout(ctx_, cond), core::TensorShape::from_dims({1, cond.shape.dims[1], 1}));
         return add(x, cond);
     }
