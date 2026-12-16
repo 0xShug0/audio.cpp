@@ -8,7 +8,7 @@ prediction, tone changes and phoneme mapping remain with the caller.
 
 ## Public API
 
-Header: `engine/framework/text/transliteration/mandarin_pinyin.h`.
+Header: `engine/framework/text/pronunciation/mandarin_pinyin.h`.
 
 | API | Behavior |
 | --- | --- |

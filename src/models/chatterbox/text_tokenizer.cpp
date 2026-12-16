@@ -2,7 +2,7 @@
 #include "engine/framework/text/language.h"
 #include "engine/framework/text/codepoints.h"
 
-#include "engine/framework/text/transliteration/japanese_kanji.h"
+#include "engine/framework/text/pronunciation/japanese_kanji.h"
 #include "engine/framework/text/transliteration/korean_hangul.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/preparation.h"

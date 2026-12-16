@@ -8,10 +8,13 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+namespace engine::io::json { class Value; }
 
 namespace engine::text {
 
@@ -20,16 +23,21 @@ public:
     JiebaSegmenter(const std::filesystem::path & dict_path,
                    const std::filesystem::path & hmm_path);
 
+    // Python jieba's positive FREQ entries, total and finalseg probability tables.
+    // The segmenter shares the dictionary and uses Python's route and HMM tie rules.
+    JiebaSegmenter(std::shared_ptr<const io::json::Value> frequencies, double total,
+                   const io::json::Value & start, const io::json::Value & transitions,
+                   const io::json::Value & emissions);
+
     // Exact dictionary lookup. Words inferred by the HMM do not count.
     [[nodiscard]] bool contains_word(const std::string & word) const;
 
-    // Word boundaries for `text` (UTF-8). Separators become single-character
-    // words; runs of dictionary-missed single characters are re-segmented with
-    // the BMES HMM, exactly like MixSegment.
+    // Segment UTF-8 using the supplied dictionary and BMES model.
     std::vector<std::string> cut(std::string_view text) const;
 
 private:
-    static bool is_separator(std::string_view cp);
+    bool is_separator(std::string_view cp) const;
+    std::shared_ptr<const io::json::Value> frequencies_;
     // MP DAG + HMM over the rune range [begin, end).
     void segment_range(const std::vector<std::string> & runes,
                        size_t begin, size_t end, std::vector<std::string> & words) const;

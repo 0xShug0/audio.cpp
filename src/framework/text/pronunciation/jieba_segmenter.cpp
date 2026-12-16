@@ -29,6 +29,7 @@
 
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/io/json.h"
 
 #include <algorithm>
 #include <cmath>
@@ -46,6 +47,8 @@ namespace {
 constexpr double kMinDouble = -3.14e+100;
 
 // cppjieba HMMModel::STATUS_SUM order: 0=B, 1=E, 2=M, 3=S.
+constexpr std::string_view kStates = "BEMS";
+constexpr CodepointRange kJiebaHan{0x4E00, 0x9FD5};
 constexpr size_t kStateE = 1;
 constexpr size_t kStateS = 3;
 
@@ -137,12 +140,46 @@ JiebaSegmenter::JiebaSegmenter(const std::filesystem::path & dict_path,
     }
 }
 
+JiebaSegmenter::JiebaSegmenter(std::shared_ptr<const io::json::Value> frequencies, double total,
+                               const io::json::Value & start, const io::json::Value & transitions,
+                               const io::json::Value & emissions) : frequencies_(std::move(frequencies)) {
+    if (!(total > 0) || !frequencies_ || frequencies_->as_object().empty())
+        throw std::invalid_argument("Expected positive Jieba frequency total and a nonempty dictionary");
+    const double log_total = std::log(total);
+    min_weight_ = -log_total;
+    for (const auto & [word, value] : frequencies_->as_object()) {
+        const double frequency = value.as_number();
+        if (!(frequency > 0) || word.empty()) throw std::invalid_argument("Invalid Jieba dictionary entry");
+        const auto length = count_codepoints(word);
+        if (length > 1) {
+            auto & longest = max_length_by_first_[first_codepoint(word)];
+            longest = std::max(longest, length);
+        }
+    }
+    for (size_t i = 0; i < kStates.size(); ++i) {
+        const std::string state(1, kStates[i]);
+        start_prob_[i] = start.require(state).as_number();
+        const auto & row = transitions.require(state);
+        for (size_t j = 0; j < kStates.size(); ++j) {
+            const auto * value = row.find(std::string(1, kStates[j]));
+            trans_prob_[i][j] = value ? value->as_number() : -std::numeric_limits<double>::infinity();
+        }
+        for (const auto & [ch, value] : emissions.require(state).as_object())
+            emit_prob_[i].emplace(ch, value.as_number());
+    }
+}
+
 bool JiebaSegmenter::contains_word(const std::string & word) const {
+    if (frequencies_) return frequencies_->find(word) != nullptr;
     const auto found = weights_.find(word);
     return found != weights_.end() && std::isfinite(found->second);
 }
 
-bool JiebaSegmenter::is_separator(std::string_view cp) {
+bool JiebaSegmenter::is_separator(std::string_view cp) const {
+    if (frequencies_) {
+        const auto c = first_codepoint(cp);
+        return !kJiebaHan.contains(c) && !is_ascii_alnum(c) && std::string_view("+#&._%-").find(cp) == std::string_view::npos;
+    }
     // cppjieba SegmentBase SPECIAL_SEPARATORS: " \t\n，。".
     return cp == " " || cp == "\t" || cp == "\n" || cp == "，" || cp == "。";
 }
@@ -166,12 +203,13 @@ void JiebaSegmenter::viterbi_cut(const std::vector<std::string> & runes,
     for (size_t x = 1; x < X; ++x) {
         for (size_t y = 0; y < 4; ++y) {
             const size_t now = x + y * X;
-            weight[now] = kMinDouble;
+            weight[now] = frequencies_ ? -std::numeric_limits<double>::infinity() : kMinDouble;
             path[now] = static_cast<int>(kStateE);
             const double emit = emit_probability(y, runes[begin + x]);
             for (size_t prev = 0; prev < 4; ++prev) {
                 const double candidate = weight[x - 1 + prev * X] + trans_prob_[prev][y] + emit;
-                if (candidate > weight[now]) {
+                if (candidate > weight[now] ||
+                    (frequencies_ && candidate == weight[now] && kStates[prev] > kStates[path[now]])) {
                     weight[now] = candidate;
                     path[now] = static_cast<int>(prev);
                 }
@@ -180,7 +218,7 @@ void JiebaSegmenter::viterbi_cut(const std::vector<std::string> & runes,
     }
     const double end_e = weight[(X - 1) + kStateE * X];
     const double end_s = weight[(X - 1) + kStateS * X];
-    int state = end_e >= end_s ? static_cast<int>(kStateE) : static_cast<int>(kStateS);
+    int state = (end_e > end_s || (!frequencies_ && end_e == end_s)) ? static_cast<int>(kStateE) : static_cast<int>(kStateS);
     std::vector<int> status(X);
     for (size_t x = X; x-- > 0;) {
         status[x] = state;
@@ -197,6 +235,10 @@ void JiebaSegmenter::viterbi_cut(const std::vector<std::string> & runes,
 
 void JiebaSegmenter::hmm_cut(const std::vector<std::string> & runes,
                              size_t begin, size_t end, std::vector<std::string> & words) const {
+    if (frequencies_ && (end - begin == 1 || contains_word(slice_codepoints(runes, begin, end - begin)))) {
+        words.insert(words.end(), runes.begin() + begin, runes.begin() + end);
+        return;
+    }
     size_t left = begin;
     size_t right = begin;
     while (right < end) {
@@ -212,8 +254,14 @@ void JiebaSegmenter::hmm_cut(const std::vector<std::string> & runes,
                     ++right;
                     while (right < end && runes[right].size() == 1 && is_ascii_digit(runes[right][0])) ++right;
                 }
+                // Python finalseg includes an optional percent suffix and
+                // preserves each intervening run of non-alphanumeric symbols.
+                if (frequencies_ && right < end && runes[right] == "%") ++right;
             } else {
                 ++right;
+                if (frequencies_) {
+                    while (right < end && runes[right].size() == 1 && !is_ascii_alnum(runes[right][0])) ++right;
+                }
             }
             words.push_back(text::slice_codepoints(runes, left, right - left));
             left = right;
@@ -229,7 +277,7 @@ void JiebaSegmenter::segment_range(const std::vector<std::string> & runes,
     const size_t n = end - begin;
     if (n == 0) return;
     // Score each dictionary match against its already-computed suffix.
-    // Shortest first and strict comparison preserve cppjieba's tie breaking.
+    // cppjieba keeps the shortest equal score, Python jieba the longest.
     struct Route {
         double weight;
         size_t length;
@@ -244,11 +292,21 @@ void JiebaSegmenter::segment_range(const std::vector<std::string> & runes,
         const size_t limit = first == max_length_by_first_.end() ? 1 : std::min(first->second, n - k);
         for (size_t len = 1; len <= limit; ++len) {
             word += runes[begin + k + len - 1];
-            const auto it = weights_.find(word);
-            if (it == weights_.end() && len > 1) continue;
-            const double score = (it == weights_.end() ? min_weight_ : it->second) + route[k + len].weight;
-            if (score > best.weight) best = {score, len};
+            double weight = min_weight_;
+            if (frequencies_) {
+                const auto * frequency = frequencies_->find(word);
+                if (!frequency) continue;
+                weight += std::log(frequency->as_number());
+            } else {
+                const auto it = weights_.find(word);
+                if (it != weights_.end()) weight = it->second;
+                else if (len > 1) continue;
+            }
+            const double score = weight + route[k + len].weight;
+            if (score > best.weight || (frequencies_ && score == best.weight)) best = {score, len};
         }
+        // Python inserts a singleton only when no dictionary edge exists.
+        if (frequencies_ && best.weight == kMinDouble) best = {min_weight_ + route[k + 1].weight, 1};
     }
     // MixSegment re-segments consecutive single-character matches with the HMM.
     for (size_t k = 0; k < n;) {
@@ -267,13 +325,16 @@ std::vector<std::string> JiebaSegmenter::cut(std::string_view text) const {
     std::vector<std::string> words;
     const auto runes = text::split_codepoints(text);
     if (runes.empty()) return words;
-    // PreFilter: separators are single-character words; the runs between them
-    // are segmented independently.
+    // Segment each run between separators independently.
     size_t i = 0;
     while (i < runes.size()) {
         if (is_separator(runes[i])) {
-            words.push_back(runes[i]);
-            ++i;
+            if (frequencies_ && runes[i] == "\r" && i + 1 < runes.size() && runes[i + 1] == "\n") {
+                words.emplace_back("\r\n");
+                i += 2;
+            } else {
+                words.push_back(runes[i++]);
+            }
             continue;
         }
         size_t j = i;

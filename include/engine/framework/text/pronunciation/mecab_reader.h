@@ -1,0 +1,36 @@
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace engine::text {
+
+class MecabReader {
+public:
+    enum class Dictionary { Ipadic, Unidic };
+    enum class WindowsLibrarySearch { ExecutableDirectory, SystemDefault };
+    struct Token {
+        std::string surface;
+        std::u32string reading; // Hiragana. Empty when the dictionary has no reading.
+        size_t offset;
+        int character_type;
+        bool unknown;
+    };
+
+    // A missing shared library is the only recoverable condition for callers
+    // with an alternative reader. Invalid symbols or dictionaries always throw.
+    static std::unique_ptr<MecabReader> try_load(const std::filesystem::path & directory, Dictionary dictionary,
+        WindowsLibrarySearch search = WindowsLibrarySearch::ExecutableDirectory);
+    ~MecabReader();
+    std::vector<Token> read(std::string_view text) const;
+
+private:
+    struct Impl;
+    MecabReader();
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace engine::text

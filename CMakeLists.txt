@@ -615,11 +615,12 @@ add_library(engine_core OBJECT
     src/framework/io/text.cpp
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
+    src/framework/text/pronunciation/japanese_kanji.cpp
     src/framework/text/pronunciation/jieba_segmenter.cpp
+    src/framework/text/pronunciation/mandarin_pinyin.cpp
+    src/framework/text/pronunciation/mecab_reader.cpp
     src/framework/text/transliteration/ascii.cpp
     src/framework/text/transliteration/korean_hangul.cpp
-    src/framework/text/transliteration/japanese_kanji.cpp
-    src/framework/text/transliteration/mandarin_pinyin.cpp
     src/framework/text/chunking.cpp
     src/framework/text/codepoints.cpp
     src/framework/text/language.cpp

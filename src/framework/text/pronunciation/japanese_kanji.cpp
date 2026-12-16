@@ -1,4 +1,4 @@
-#include "engine/framework/text/transliteration/japanese_kanji.h"
+#include "engine/framework/text/pronunciation/japanese_kanji.h"
 
 #include <algorithm>
 #include <cstring>
