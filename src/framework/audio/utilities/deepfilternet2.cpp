@@ -34,9 +34,7 @@ constexpr size_t kDeepFilterNet2ForwardGraphContextBytes = 128ull * 1024ull * 10
 
 struct BackendDeleter {
     void operator()(ggml_backend * backend) const noexcept {
-        if (backend != nullptr) {
-            ggml_backend_free(backend);
-        }
+        core::free_backend(backend);
     }
 };
 

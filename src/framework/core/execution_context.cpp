@@ -15,10 +15,7 @@ ExecutionContext::ExecutionContext(const BackendConfig & config)
 }
 
 ExecutionContext::~ExecutionContext() {
-    if (backend_ != nullptr) {
-        ggml_backend_free(backend_);
-        backend_ = nullptr;
-    }
+    free_backend(backend_);
 }
 
 ExecutionContext::ExecutionContext(ExecutionContext && other) noexcept
@@ -31,9 +28,7 @@ ExecutionContext & ExecutionContext::operator=(ExecutionContext && other) noexce
     if (this == &other) {
         return *this;
     }
-    if (backend_ != nullptr) {
-        ggml_backend_free(backend_);
-    }
+    free_backend(backend_);
     config_ = std::move(other.config_);
     backend_ = other.backend_;
     other.backend_ = nullptr;

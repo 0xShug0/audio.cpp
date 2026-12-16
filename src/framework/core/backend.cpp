@@ -600,6 +600,13 @@ ggml_backend_t init_backend(const BackendConfig & config) {
     }
 }
 
+void free_backend(ggml_backend_t backend) {
+    if (backend == nullptr) {
+        return;
+    }
+    ggml_backend_free(backend);
+}
+
 void set_backend_threads(ggml_backend_t backend, int threads) {
     if (backend == nullptr) {
         return;

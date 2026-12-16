@@ -1797,9 +1797,7 @@ HeartMuLaWeightsRuntime::~HeartMuLaWeightsRuntime() {
     decoder_constants_.reset();
     backbone_constants_.reset();
     weights_.reset();
-    if (backend_ != nullptr) {
-        ggml_backend_free(backend_);
-    }
+    engine::core::free_backend(backend_);
 }
 
 const HeartMuLaAssets & HeartMuLaWeightsRuntime::assets() const noexcept {

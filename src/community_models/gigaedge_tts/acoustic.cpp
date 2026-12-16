@@ -1064,7 +1064,7 @@ GigaEdgeAcoustic::~GigaEdgeAcoustic() {
         state_->stats_graphs.clear();
         state_->dp_graphs.clear();
         state_->store.reset();
-        ggml_backend_free(state_->backend);
+        core::free_backend(state_->backend);
     }
 }
 

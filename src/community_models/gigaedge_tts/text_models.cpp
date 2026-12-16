@@ -83,9 +83,7 @@ struct GigaEdgeTextModels::State {
     ~State() {
         graphs.clear();
         store.reset();
-        if (backend != nullptr) {
-            ggml_backend_free(backend);
-        }
+        core::free_backend(backend);
     }
 
     ggml_tensor * w(const std::string & name) const {

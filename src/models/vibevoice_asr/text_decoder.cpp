@@ -1163,9 +1163,7 @@ VibeVoiceQwen2WeightsRuntime::~VibeVoiceQwen2WeightsRuntime() {
     embedding_graph_.reset();
     constants_.reset();
     weights_.reset();
-    if (backend_ != nullptr) {
-        ggml_backend_free(backend_);
-    }
+    engine::core::free_backend(backend_);
 }
 
 const VibeVoiceASRAssets & VibeVoiceQwen2WeightsRuntime::assets() const noexcept {
