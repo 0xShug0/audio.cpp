@@ -14,17 +14,21 @@ import onnxruntime as ort
 
 REVISION = "1af3810a58e16ab40b0585a3601f8b1fe97d27fd"
 SOURCE_SHA = "6b58e02fed437fca06aa0d98881608af10d6367e9b412aac77c6e65ff6009f4f"
-OUTPUTS = {
-    "embedding": "/Add_output_0",
-    "norm1": "/norm1/LayerNormalization_output_0",
-    "qkv": "/qkv/Add_output_0",
-    "q_rot": "/Concat_6_output_0",
-    "k_rot": "/Concat_7_output_0",
-    "v": "/Transpose_2_output_0",
-    "attention": "/Sub_4_output_0",
-    "output": "/Add_10_output_0",
-    "new_kv": "/Concat_18_output_0",
-}
+OUTPUTS = {"embedding": "/Add_output_0"}
+for layer in range(4):
+    prefix = f"loop{layer}_"
+    suffix = f"_{layer}" if layer else ""
+    OUTPUTS.update({
+        prefix + "norm1": f"/norm1{suffix}/LayerNormalization_output_0",
+        prefix + "qkv": f"/qkv{suffix}/Add_output_0",
+        prefix + "q_rot": f"/Concat_{(6, 19, 28, 37)[layer]}_output_0",
+        prefix + "k_rot": f"/Concat_{(7, 20, 29, 38)[layer]}_output_0",
+        prefix + "v": f"/Transpose_{2 + 5 * layer}_output_0",
+        prefix + "attention": f"/Sub_{4 + 3 * layer}_output_0",
+        prefix + "output" if layer < 3 else "output": f"/Add_{10 + 6 * layer}_output_0",
+    })
+OUTPUTS.update({"duration_logits": "/dur_head/dur_head.2/Add_output_0", "new_kv": "new_enc_kv"})
+INTEGER_OUTPUTS = ["/Cast_22_output_0", "/Gather_38_output_0"]
 
 
 def load_source(path):
@@ -41,9 +45,9 @@ def write_json(path, value):
 def export(args):
     model = onnx.shape_inference.infer_shapes(load_source(args.onnx))
     extracted = onnx.utils.Extractor(model).extract_model(
-        ["phoneme_chunk", "voice_vec", "commit_len", "enc_kv", "enc_pos"], list(OUTPUTS.values()))
+        ["phoneme_chunk", "voice_vec", "commit_len", "enc_kv", "enc_pos"], list(OUTPUTS.values()) + INTEGER_OUTPUTS)
     args.output.mkdir(parents=True, exist_ok=False)
-    onnx.save(extracted, args.output / "encoder-loop0.onnx")
+    onnx.save(extracted, args.output / "encoder.onnx")
     options = ort.SessionOptions()
     options.intra_op_num_threads = options.inter_op_num_threads = 1
     session = ort.InferenceSession(extracted.SerializeToString(), options, providers=["CPUExecutionProvider"])
@@ -60,13 +64,14 @@ def export(args):
         voice = np.fromfile(args.voices / (voice_name + ".bin"), dtype="<f4").reshape(1, 224)
         state = np.zeros((4, 2, 1, 4, 60, 24), np.float32)
         if kv is not None:
-            state[0] = kv.reshape(2, 1, 4, 60, 24)
+            state[:] = kv.reshape(4, 2, 1, 4, 60, 24)
         feeds = {"phoneme_chunk": ids[None], "voice_vec": voice,
                  "commit_len": np.array([commit], np.int64), "enc_kv": state,
                  "enc_pos": np.array([pos], np.int64)}
         outputs = session.run(None, feeds)
         voice.tofile(args.output / (name + ".voice.f32"))
-        state[0].tofile(args.output / (name + ".kv.f32"))
+        state.tofile(args.output / (name + ".kv.f32"))
+        outputs[-2].tofile(args.output / (name + ".durations.i64"))
         shapes = {}
         for key, value in zip(OUTPUTS, outputs):
             if value.dtype != np.float32 or not np.isfinite(value).all():
@@ -75,10 +80,10 @@ def export(args):
             shapes[key] = list(value.shape)
         cases.append({"id": name, "ids": ids.tolist(), "voice": voice_name, "position": pos,
                       "commit": commit, "continuation": continuation, "reset_graph": reset,
-                      "shapes": shapes})
-        return outputs[-1]
+                      "committed_frames": int(outputs[-1]), "shapes": shapes})
+        return outputs[len(OUTPUTS) - 1]
 
-    # Same-shaped different inputs, replay after B, and explicit graph release.
+    # Same-shaped different inputs, replay after B, and explicit graph reset.
     a = rng.integers(0, 179, 16)
     b = rng.integers(0, 179, 16)
     run("reuse_a", a)
@@ -91,7 +96,7 @@ def export(args):
     for index, (length, pos, commit) in enumerate(((1, 0, 1), (8, 7, 8), (9, 59, 8), (16, 60, 8),
                                                 (16, 61, 8), (16, 512, 16), (16, 100000, 8),
                                                 (65, 65, 65), (9, 0, 1), (64, 64, 60))):
-        kv = rng.normal(0, 0.1, (2, 1, 4, 60, 24)).astype(np.float32)
+        kv = rng.normal(0, 0.1, (4, 2, 1, 4, 60, 24)).astype(np.float32)
         run(f"boundary_{index}", rng.integers(0, 179, length), pos=pos, commit=commit, kv=kv)
     texts = json.loads(args.cases.read_text(encoding="utf-8"))
     for item in texts["cases"]:
@@ -102,7 +107,7 @@ def export(args):
                      commit=min(8, len(ids) - offset), kv=kv, continuation=offset != 0)
     write_json(args.output / "cases.json", {"checkpoint_sha256": SOURCE_SHA, "revision": REVISION,
                                            "onnxruntime": ort.__version__, "cases": cases})
-    print(f"Exported {len(cases)} ONNX first-loop cases ({len(extracted.graph.node)} nodes)")
+    print(f"Exported {len(cases)} ONNX encoder cases ({len(extracted.graph.node)} nodes)")
 
 
 def compare(args):
@@ -119,7 +124,7 @@ def compare(args):
         raise ValueError("unsafe or duplicate case IDs")
     if native["rejected_inputs"] != 9:
         raise ValueError("missing native input rejection checks")
-    # Verify all 232 initializers, not only the first-loop parameters. The
+    # Verify all 232 initializers, not only the encoder parameters. The
     # inverse layout check compares native GGUF bytes with the original ONNX.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "gguf"))
     from chotu_tts_convert import MATRICES, RENAMES
@@ -144,6 +149,13 @@ def compare(args):
         name = reference_case["id"]
         if native_case["position"] != reference_case["position"] + reference_case["commit"]:
             raise ValueError(f"wrong next position: {name}")
+        if native_case["committed_frames"] != reference_case["committed_frames"]:
+            raise ValueError(f"wrong committed frame count: {name}")
+        duration_paths = [root / (name + ".durations.i64") for root in (args.reference, args.native)]
+        if any(path.stat().st_size != len(reference_case["ids"]) * 8 for path in duration_paths):
+            raise ValueError(f"invalid duration tensor size: {name}")
+        if duration_paths[0].read_bytes() != duration_paths[1].read_bytes():
+            raise ValueError(f"integer durations differ: {name}")
         for key in OUTPUTS:
             filename = name + "." + key + ".f32"
             count = int(np.prod(reference_case["shapes"][key]))
@@ -158,18 +170,19 @@ def compare(args):
             checks.append({"case": name, "tensor": key, "passed": ok,
                            "max_abs": float(np.max(np.abs(error))), "rms": float(np.sqrt(np.mean(error**2)))})
             passed &= ok
-    # Equal-sized A -> B -> A and release/reprepare must not retain old inputs.
-    for key in OUTPUTS:
-        baseline = (args.native / ("reuse_a." + key + ".f32")).read_bytes()
+    # Equal-sized A -> B -> A and reset/reprepare must not retain old inputs.
+    for suffix in [key + ".f32" for key in OUTPUTS] + ["durations.i64"]:
+        baseline = (args.native / ("reuse_a." + suffix)).read_bytes()
         for name in ("reuse_a_again", "rebuild_a"):
-            if (args.native / (name + "." + key + ".f32")).read_bytes() != baseline:
-                raise ValueError(f"graph lifecycle changed {key}")
+            if (args.native / (name + "." + suffix)).read_bytes() != baseline:
+                raise ValueError(f"graph lifecycle changed {suffix}")
     builds = [item["graph_builds"] for item in native["cases"][:4]]
     if builds != [1, 1, 1, 2]:
         raise ValueError(f"incorrect graph reuse/rebuild sequence: {builds}")
     report = {"passed": passed, "cases": len(fixture["cases"]), "gguf_tensors_exact": len(inventory),
               "checkpoint_sha256": SOURCE_SHA, "checkpoint_revision": REVISION,
               "onnxruntime": fixture["onnxruntime"], "native_input_rejections": native["rejected_inputs"],
+              "integer_duration_cases_exact": len(fixture["cases"]),
               "atol": atol, "rtol": rtol, "checks": checks}
     write_json(args.output, report)
     print(json.dumps({k: v for k, v in report.items() if k != "checks"}))

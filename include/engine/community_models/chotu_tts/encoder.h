@@ -9,9 +9,9 @@
 
 namespace engine::community_models::chotu_tts {
 
-// First of four shared-weight encoder iterations, pinned v0.3 FP32 architecture.
+// Four shared-weight encoder iterations and duration head, pinned v0.3 FP32.
 // This component does not implement a TTS session or register a model family.
-// K/V are [2, 4, 60, 24], rotated K and unnormalized V, oldest slot first.
+// K/V are [4, 2, 4, 60, 24], rotated K and unnormalized V, oldest slot first.
 struct EncoderInput {
     std::vector<int32_t> ids;
     std::vector<float> voice; // 224 values; encoder consumes the first 96.
@@ -23,15 +23,17 @@ struct EncoderInput {
 struct EncoderResult {
     // Trace tensors in the ONNX row-major layout; native F32 outputs.
     std::map<std::string, std::vector<float>> tensors;
+    std::vector<int64_t> durations;
+    int64_t committed_frames = 0;
     int64_t position = 0;
 };
 
-class EncoderFirstLoop {
+class Encoder {
 public:
-    EncoderFirstLoop(const assets::TensorSource & source, const core::ExecutionContext & execution);
-    ~EncoderFirstLoop();
-    EncoderFirstLoop(const EncoderFirstLoop &) = delete;
-    EncoderFirstLoop & operator=(const EncoderFirstLoop &) = delete;
+    Encoder(const assets::TensorSource & source, const core::ExecutionContext & execution);
+    ~Encoder();
+    Encoder(const Encoder &) = delete;
+    Encoder & operator=(const Encoder &) = delete;
     EncoderResult run(const EncoderInput & input);
     void reset(); // Drop prepared activation graph; retain immutable weights.
     size_t graph_builds() const;

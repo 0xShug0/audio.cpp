@@ -2,7 +2,7 @@
 """Extract the pinned Chotu FP32 ONNX tensors into an experimental GGUF archive.
 
 Uses audio.cpp's native converter; this is not yet a loadable TTS package.
-All initializers are retained losslessly. First-encoder matrix names/layouts
+All initializers are retained losslessly. Encoder matrix names/layouts
 are normalized for native modules; the embedded manifest records every mapping.
 """
 import argparse
@@ -24,11 +24,22 @@ MATRICES = {
     "onnx::MatMul_3448": "pred.encoder.out_proj.weight",
     "onnx::MatMul_3449": "pred.encoder.ffn.w_gate_up.weight",
     "onnx::MatMul_3458": "pred.encoder.ffn.w_down.weight",
+    "onnx::MatMul_3620": "pred.dur_head.0.weight",
+    "onnx::MatMul_3621": "pred.dur_head.2.weight",
 }
 RENAMES = {
     "onnx::Add_3408": "pred.encoder.loop0.embedding",
     "onnx::Expand_3434": "pred.encoder.loop0.sink_k",
     "onnx::Expand_3438": "pred.encoder.loop0.sink_v",
+    "onnx::Add_3473": "pred.encoder.loop1.embedding",
+    "onnx::Expand_3487": "pred.encoder.loop1.sink_k",
+    "onnx::Expand_3491": "pred.encoder.loop1.sink_v",
+    "onnx::Add_3522": "pred.encoder.loop2.embedding",
+    "onnx::Expand_3536": "pred.encoder.loop2.sink_k",
+    "onnx::Expand_3540": "pred.encoder.loop2.sink_v",
+    "onnx::Add_3571": "pred.encoder.loop3.embedding",
+    "onnx::Expand_3585": "pred.encoder.loop3.sink_k",
+    "onnx::Expand_3589": "pred.encoder.loop3.sink_v",
     "/Constant_23_output_0": "pred.encoder.rope_frequencies",
 }
 
@@ -61,7 +72,7 @@ def main():
         entries.append({"source": initializer.name, "name": name, "transform": transform,
                         "source_shape": list(original.shape), "shape": list(value.shape),
                         "dtype": str(value.dtype), "sha256": hashlib.sha256(value.tobytes()).hexdigest()})
-    manifest = {"format": "chotu-onnx-archive-v1", "runtime_package": False,
+    manifest = {"format": "chotu-onnx-archive-v2", "runtime_package": False,
                 "checkpoint_revision": REVISION, "checkpoint_sha256": SHA256,
                 "tensors": entries}
     args.output.parent.mkdir(parents=True, exist_ok=True)

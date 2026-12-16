@@ -36,7 +36,8 @@ def main():
     run("positive", True)
     mutations = [
         ("wrong_audio_features", first + ".output.f32", lambda b: struct.pack("<f", 100.0) + b[4:]),
-        ("nonfinite", first + ".attention.f32", lambda b: struct.pack("<f", float("nan")) + b[4:]),
+        ("nonfinite", first + ".loop0_attention.f32", lambda b: struct.pack("<f", float("nan")) + b[4:]),
+        ("wrong_duration", first + ".durations.i64", lambda b: struct.pack("<q", 999) + b[8:]),
         ("truncated", first + ".new_kv.f32", lambda b: b[:-1]),
         ("missing_state", first + ".new_kv.f32", lambda b: None),
         ("empty_cases", "native.json", lambda b: json.dumps({"cases": [], "rejected_inputs": 9}).encode()),

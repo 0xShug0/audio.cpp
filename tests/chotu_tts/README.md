@@ -1,6 +1,6 @@
 # Chotu TTS: C++ reference and Python parity
 
-Native GGML development and first-encoder-loop validation: [NATIVE.md](NATIVE.md).
+Native GGML development and complete encoder/duration validation: [NATIVE.md](NATIVE.md).
 
 This is preparation for a Chotu community port, **not a GGML implementation or
 registered CLI/server model**. `chotu_ort_probe` runs the upstream ONNX graph

@@ -53,7 +53,7 @@ void inventory(const engine::assets::TensorSource & source, const fs::path & out
     }
     write_json(output / "inventory.json", Value::make_array(std::move(tensors)));
 }
-int reject_invalid_inputs(EncoderFirstLoop & encoder, const EncoderInput & good) {
+int reject_invalid_inputs(Encoder & encoder, const EncoderInput & good) {
     std::vector<EncoderInput> invalid(9, good);
     invalid[0].ids.clear();
     invalid[1].ids[0] = 179;
@@ -86,7 +86,7 @@ int main(int argc, char ** argv) {
         auto source = engine::assets::open_tensor_source(fs::u8path(argv[1]));
         inventory(*source, output);
         engine::core::ExecutionContext execution({engine::core::BackendType::Cpu, 0, 1});
-        EncoderFirstLoop encoder(*source, execution);
+        Encoder encoder(*source, execution);
         const auto manifest = json::parse_file(fixtures / "cases.json");
         const auto & cases = manifest.require("cases").as_array();
         require(!cases.empty(), "empty fixture manifest");
@@ -103,7 +103,7 @@ int main(int argc, char ** argv) {
             input.position = integer(item.require("position"));
             input.commit = integer(item.require("commit"));
             input.voice = read(fixtures / (id + ".voice.f32"), 224);
-            input.kv = read(fixtures / (id + ".kv.f32"), 2 * 4 * 60 * 24);
+            input.kv = read(fixtures / (id + ".kv.f32"), 4 * 2 * 4 * 60 * 24);
             if (item.require("continuation").as_bool()) {
                 require(!previous.tensors.empty() && previous.position == input.position, "invalid streaming continuation");
                 input.kv = previous.tensors.at("new_kv"); // Exercise native state propagation.
@@ -113,16 +113,20 @@ int main(int argc, char ** argv) {
             if (reports.empty()) rejected_inputs = reject_invalid_inputs(encoder, input);
             // Same inputs on the same prepared graph must be deterministic.
             const auto replay = encoder.run(input);
-            require(result.tensors == replay.tensors && result.position == replay.position, "graph replay changed output");
+            require(result.tensors == replay.tensors && result.position == replay.position &&
+                result.durations == replay.durations && result.committed_frames == replay.committed_frames,
+                "graph replay changed output");
             for (const auto & tensor : result.tensors)
                 write(output / (id + "." + tensor.first + ".f32"), tensor.second.data(), tensor.second.size() * sizeof(float));
+            write(output / (id + ".durations.i64"), result.durations.data(), result.durations.size() * sizeof(int64_t));
             reports.push_back(Value::make_object({{"id", string(id)}, {"position", number(result.position)},
+                {"committed_frames", number(result.committed_frames)},
                 {"graph_builds", number(static_cast<double>(encoder.graph_builds()))}}));
             previous = result;
         }
         write_json(output / "native.json", Value::make_object({{"cases", Value::make_array(std::move(reports))},
             {"rejected_inputs", number(rejected_inputs)}}));
-        std::cout << "Native first-loop cases: " << cases.size() << "; prepared graphs: " << encoder.graph_builds() << '\n';
+        std::cout << "Native encoder cases: " << cases.size() << "; prepared graphs: " << encoder.graph_builds() << '\n';
         return 0;
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
