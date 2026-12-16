@@ -123,10 +123,14 @@ public:
             runtime::TaskRequest vad_request;
             vad_request.audio_input = runtime::AudioBuffer{16000, 1, mono};
             vad_request.options["segmentation"] = "longform";
-            vad_request.options["max_segment_duration_sec"] = std::to_string(seconds);
+            // The long-form segmentation needs a limit of at least 1 s (it merges pauses up to 0.7 s); shorter
+            // audio_chunk_duration_sec values cut its segments into pieces of that length here.
+            vad_request.options["max_segment_duration_sec"] = std::to_string(std::max(seconds, 1.0f));
             vad_session().prepare(runtime::build_preparation_request(vad_request));
             for (const auto & segment : vad_session().run(vad_request).speech_segments) {
-                chunks.push_back(segment.span);
+                for (int64_t at = segment.span.start_sample; at < segment.span.end_sample; at += chunk_samples) {
+                    chunks.push_back({at, std::min(at + chunk_samples, segment.span.end_sample)});
+                }
             }
             keep_quiet_edges(chunks, static_cast<int64_t>(mono.size()), chunk_samples);
         } else if (vad) {

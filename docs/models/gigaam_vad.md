@@ -88,7 +88,8 @@ audiocpp_cli --task asr --family gigaam_asr \
 
 `gigaam_asr` asks this VAD for `segmentation=longform` with
 `max_segment_duration_sec` equal to its `audio_chunk_duration_sec` (25 s by
-default), so the chunks are `transcribe_longform`'s: speech found with a
+default; below 1 s it asks for 1 s and cuts each segment into pieces of the
+requested length), so the chunks are `transcribe_longform`'s: speech found with a
 hysteresis (0.5 to start, below 0.35 to end, at least 100 ms), long speech cut at
 its least likely frame, pauses up to 0.7 s merged, 0.2 s of padding. As with
 Silero, a quiet start or end of the input up to 0.75 s stays in the first or last
