@@ -126,6 +126,8 @@ void option_contracts() {
         require(!baseline.host_cache_slots && resolve_moe_options({{"moe_disk_experts", "true"},
             {"moe_host_expert_cache_size", "16"}}, family, defaults, 6).host_cache_slots == 16,
             "bounded host cache must be opt-in");
+        require(baseline.overlap_prefill && !resolve_moe_options({{"moe_overlap_prefill", "false"}}, family, defaults, 6).overlap_prefill,
+            "overlapped prefill must default on and parse false");
         const auto translated = resolve_moe_options({{"moe_disk_experts", "true"}, {prefix + "pin_experts", "false"},
             {"moe_expert_cache_size", "4"}, {prefix + "disk_expert_read_threads", "2"},
             {"moe_cpu_expert_layers", "2"}, {"moe_cpu_share", "0.5"}}, family, defaults, 6);
