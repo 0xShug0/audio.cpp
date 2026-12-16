@@ -2,8 +2,10 @@
 // port of dizione needs. Every function here follows the Python method of the
 // same name, so the C++ rules can be read side by side with the Python ones.
 //
-// Part of the dizione C++ port. Standard library only.
+// Part of the dizione C++ port.
 #pragma once
+
+#include "engine/framework/text/codepoints.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -36,8 +38,7 @@ struct IndexError : Error {
 
 // UTF-8. A byte that is not valid UTF-8 becomes U+FFFD.
 Str decode(std::string_view utf8);
-std::string encode(StrView text);
-void append_utf8(std::string & out, char32_t code);
+inline constexpr auto encode = engine::text::utf32_to_utf8;
 
 namespace uni {
 
@@ -126,6 +127,6 @@ Str from_int(long long value);
 }  // namespace py
 
 // ASCII text as a Str, for literals and table keys.
-Str S(std::string_view ascii_or_utf8);
+inline constexpr auto S = decode;
 
 }  // namespace dizione

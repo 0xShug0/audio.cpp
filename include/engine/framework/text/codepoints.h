@@ -135,6 +135,10 @@ struct CodepointSplitOptions {
     std::function<int64_t(const std::string &)> measure;
 };
 
+// Return the first scalar's byte width, or zero for empty or malformed input.
+// On failure the output is unchanged, so the caller can apply its recovery policy.
+size_t try_decode_first(std::string_view input, char32_t & value) noexcept;
+
 // Boundary access validates only the requested scalar. Empty input throws.
 char32_t first_codepoint(std::string_view input);
 char32_t last_codepoint(std::string_view input);
@@ -143,6 +147,7 @@ struct CodepointSpan {
     size_t start;
     size_t end;
     std::string_view text;
+    char32_t codepoint;
 };
 
 // Stateless UTF-8 processing backed by utf8proc. High-level operations return
