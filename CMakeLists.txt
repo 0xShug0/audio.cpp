@@ -1302,6 +1302,21 @@ audiocpp_add_model(outetts
         qwen3_forced_aligner
 )
 
+audiocpp_add_model(voxtream3
+    SOURCES
+        src/community_models/voxtream3/session.cpp
+        src/community_models/voxtream3/generation.cpp
+        src/community_models/voxtream3/heads.cpp
+        src/community_models/voxtream3/llama3_decoder.cpp
+        src/community_models/voxtream3/phonemes.cpp
+        src/community_models/voxtream3/speaker.cpp
+        src/community_models/voxtream3/codec.cpp
+    INCLUDES
+        engine/community_models/voxtream3/session.h
+    LOADERS
+        engine::community_models::voxtream3::make_voxtream3_loader
+)
+
 audiocpp_add_model(voxtral_tts
     SOURCES
         src/models/voxtral_tts/assets.cpp

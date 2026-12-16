@@ -1,0 +1,17 @@
+VoXtream3 implementation references:
+  https://github.com/herimor/voxtream
+  https://huggingface.co/herimor/voxtream3
+  Upstream VoXtream code: Apache-2.0 / MIT; see upstream NOTICE and attribution.
+  VoXtream3 model weights: CC-BY-NC-4.0.
+
+Mimi tokenizer reference:
+  https://github.com/kyutai-labs/moshi
+  https://huggingface.co/kyutai/moshiko-pytorch-bf16
+
+ReDimNet2 B3 speaker encoder reference:
+  https://github.com/PalabraAI/redimnet2
+
+Reference scripts import separately acquired upstream implementations. Original
+checkpoints, test audio and generated GGUF files are not included in this tree.
+The converter embeds supplied eSpeak-ng data; its GPL-3.0-or-later license and
+the original model/component licenses continue to apply to redistribution.

@@ -1950,10 +1950,14 @@ struct MimiEncoderRuntime::Impl {
         const auto & weights = *this->weights;
 
         const int64_t code_frames = static_cast<int64_t>(mono.size()) / kMimiFrameSamples;
-        std::vector<int32_t> out(static_cast<size_t>(code_frames * kMimiActiveCodebooks));
+        const auto active_codebooks = config.codebooks;
+        if (active_codebooks < 1 || active_codebooks > 1 + static_cast<int64_t>(weights.quantizer.acoustic_codebooks.size())) {
+            throw std::runtime_error("Mimi encoder active codebook count does not match its quantizer weights");
+        }
+        std::vector<int32_t> out(static_cast<size_t>(code_frames * active_codebooks));
         std::vector<MimiCodecCodebookWeights> acoustic_codebooks;
-        acoustic_codebooks.reserve(static_cast<size_t>(kMimiActiveCodebooks - 1));
-        for (int64_t index = 0; index < kMimiActiveCodebooks - 1; ++index) {
+        acoustic_codebooks.reserve(static_cast<size_t>(active_codebooks - 1));
+        for (int64_t index = 0; index < active_codebooks - 1; ++index) {
             acoustic_codebooks.push_back(weights.quantizer.acoustic_codebooks[static_cast<size_t>(index)]);
         }
 
@@ -2012,9 +2016,9 @@ struct MimiEncoderRuntime::Impl {
                 1,
                 acoustic_codebooks,
                 config.latent_size);
-            out[static_cast<size_t>(frame * kMimiActiveCodebooks)] = semantic_codes.front();
-            for (int64_t q = 1; q < kMimiActiveCodebooks; ++q) {
-                out[static_cast<size_t>(frame * kMimiActiveCodebooks + q)] =
+            out[static_cast<size_t>(frame * active_codebooks)] = semantic_codes.front();
+            for (int64_t q = 1; q < active_codebooks; ++q) {
+                out[static_cast<size_t>(frame * active_codebooks + q)] =
                     acoustic_codes[static_cast<size_t>(q - 1)];
             }
         }
