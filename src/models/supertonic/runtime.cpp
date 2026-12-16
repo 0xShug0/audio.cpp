@@ -422,6 +422,35 @@ core::TensorValue broadcast_to(core::ModuleBuildContext & ctx, core::TensorValue
     return modules::RepeatModule({target}).build(ctx, input);
 }
 
+// `input` in the rank of `target` (leading 1s) without repeating it. ggml's add/mul/sub/div broadcast their second
+// operand over the first, so the smaller operand needs no REPEAT copy when the other one already has the result
+// shape; the values are the same.
+core::TensorValue broadcast_operand(core::ModuleBuildContext & ctx, core::TensorValue input, const core::TensorShape & target) {
+    if (input.shape.rank < target.rank) {
+        std::vector<int64_t> dims(target.rank - input.shape.rank, 1);
+        for (size_t i = 0; i < input.shape.rank; ++i) {
+            dims.push_back(input.shape.dims[i]);
+        }
+        input = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, input), shape_from_vector(dims));
+    }
+    bool compatible = input.shape.rank == target.rank;
+    for (size_t i = 0; compatible && i < target.rank; ++i) {
+        compatible = input.shape.dims[i] == target.dims[i] || input.shape.dims[i] == 1;
+    }
+    if (!compatible) {
+        throw std::runtime_error("Supertonic broadcast shape mismatch");
+    }
+    return core::ensure_backend_addressable_layout(ctx, input);
+}
+
+// The full-shape operand of a broadcasting binary op: the CPU kernel reads its rows as contiguous.
+core::TensorValue contiguous_rows(core::ModuleBuildContext & ctx, const core::TensorValue & input) {
+    if (core::has_backend_addressable_layout(input.tensor) && !ggml_is_transposed(input.tensor)) {
+        return input;
+    }
+    return core::wrap_tensor(ggml_cont(ctx.ggml, input.tensor), input.shape, input.type);
+}
+
 struct SupertonicVocoderBlockWeights {
     core::TensorValue gamma;
     core::TensorValue dw_weight;
@@ -553,11 +582,10 @@ core::TensorValue vocoder_block(
         x = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, x);
         x = modules::LinearModule({x.shape.last_dim(), weights.pw2_weight.shape.dims[0], true}).build(
             ctx, core::ensure_backend_addressable_layout(ctx, x), {weights.pw2_weight, weights.pw2_bias});
-        x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
-        // the raw ggml_mul below needs a contiguous first operand; the transposed view is not
-        x = core::wrap_tensor(ggml_cont(ctx.ggml, x.tensor), x.shape, GGML_TYPE_F32);
-        const auto gamma = broadcast_to(ctx, weights.gamma, x.shape);
+        // gamma scales channels, the innermost axis here: ggml broadcasts it along the rows without a copy
+        const auto gamma = core::reshape_tensor(ctx, weights.gamma, core::TensorShape::from_dims({weights.gamma.shape.num_elements()}));
         x = core::wrap_tensor(ggml_mul(ctx.ggml, x.tensor, gamma.tensor), x.shape, GGML_TYPE_F32);
+        x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
         return modules::ResidualAddModule{}.build(ctx, input, x);
     }
     x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
@@ -572,8 +600,8 @@ core::TensorValue vocoder_block(
         weights.pw2_weight.shape.dims[0],
         true,
     }).build(ctx, x, {weights.pw2_weight, weights.pw2_bias});
-    const auto gamma = broadcast_to(ctx, weights.gamma, x.shape);
-    x = core::wrap_tensor(ggml_mul(ctx.ggml, x.tensor, gamma.tensor), x.shape, GGML_TYPE_F32);
+    const auto gamma = broadcast_operand(ctx, weights.gamma, x.shape);
+    x = core::wrap_tensor(ggml_mul(ctx.ggml, contiguous_rows(ctx, x).tensor, gamma.tensor), x.shape, GGML_TYPE_F32);
     return modules::ResidualAddModule{}.build(ctx, input, x);
 }
 
@@ -1009,8 +1037,16 @@ private:
         return tensor_writer_.make_f32_tensor(tensor_ctx_, core::TensorShape::from_dims({1}), std::vector<float>{value});
     }
 
+    // Elementwise ops broadcast inside ggml when one operand already has the result shape (add and mul are
+    // commutative, so either side may be the smaller one); only a two-sided broadcast is materialized with REPEAT.
     core::TensorValue add(const core::TensorValue & lhs, const core::TensorValue & rhs) {
         const auto shape = binary_broadcast_shape(lhs.shape, rhs.shape);
+        if (same_shape(lhs.shape, shape)) {
+            return modules::AddModule(false, true).build(ctx_, lhs, broadcast_operand(ctx_, rhs, shape));
+        }
+        if (same_shape(rhs.shape, shape)) {
+            return modules::AddModule(false, true).build(ctx_, rhs, broadcast_operand(ctx_, lhs, shape));
+        }
         auto a = broadcast_to(ctx_, lhs, shape);
         auto b = broadcast_to(ctx_, rhs, shape);
         return modules::AddModule().build(ctx_, a, b);
@@ -1018,6 +1054,12 @@ private:
 
     core::TensorValue mul(const core::TensorValue & lhs, const core::TensorValue & rhs) {
         const auto shape = binary_broadcast_shape(lhs.shape, rhs.shape);
+        if (same_shape(lhs.shape, shape)) {
+            return modules::MulModule(true).build(ctx_, lhs, broadcast_operand(ctx_, rhs, shape));
+        }
+        if (same_shape(rhs.shape, shape)) {
+            return modules::MulModule(true).build(ctx_, rhs, broadcast_operand(ctx_, lhs, shape));
+        }
         auto a = broadcast_to(ctx_, lhs, shape);
         auto b = broadcast_to(ctx_, rhs, shape);
         return modules::MulModule().build(ctx_, a, b);
@@ -1025,6 +1067,10 @@ private:
 
     core::TensorValue div(const core::TensorValue & lhs, const core::TensorValue & rhs) {
         const auto shape = binary_broadcast_shape(lhs.shape, rhs.shape);
+        if (same_shape(lhs.shape, shape) && !same_shape(rhs.shape, shape)) {
+            return core::wrap_tensor(
+                ggml_div(ggml_, contiguous_rows(ctx_, lhs).tensor, broadcast_operand(ctx_, rhs, shape).tensor), shape, GGML_TYPE_F32);
+        }
         auto a = broadcast_to(ctx_, lhs, shape);
         auto b = broadcast_to(ctx_, rhs, shape);
         return core::wrap_tensor(ggml_div(ggml_, a.tensor, b.tensor), shape, GGML_TYPE_F32);
@@ -1032,6 +1078,10 @@ private:
 
     core::TensorValue sub(const core::TensorValue & lhs, const core::TensorValue & rhs) {
         const auto shape = binary_broadcast_shape(lhs.shape, rhs.shape);
+        if (same_shape(lhs.shape, shape) && !same_shape(rhs.shape, shape)) {
+            return core::wrap_tensor(
+                ggml_sub(ggml_, contiguous_rows(ctx_, lhs).tensor, broadcast_operand(ctx_, rhs, shape).tensor), shape, GGML_TYPE_F32);
+        }
         auto a = broadcast_to(ctx_, lhs, shape);
         auto b = broadcast_to(ctx_, rhs, shape);
         return core::wrap_tensor(ggml_sub(ggml_, a.tensor, b.tensor), shape, GGML_TYPE_F32);
@@ -1112,14 +1162,14 @@ private:
                 ggml_scale_bias(ggml_, key_mask->tensor, 1.0e30F, -1.0e30F),
                 key_mask->shape,
                 GGML_TYPE_F32);
-            scores = add(scores, broadcast_to(ctx_, score_mask, scores.shape));
+            scores = add(scores, score_mask);
         }
         auto attn = core::wrap_tensor(
             ggml_soft_max(ggml_, core::ensure_backend_addressable_layout(ctx_, scores).tensor),
             scores.shape,
             GGML_TYPE_F32);
         if (key_mask.has_value()) {
-            attn = mul(attn, broadcast_to(ctx_, *key_mask, attn.shape));
+            attn = mul(attn, *key_mask);
         }
         auto context = modules::MatMulModule().build(ctx_, attn, v);
         context = modules::TransposeModule({{1, 0, 2, 3}, 4}).build(ctx_, context);
@@ -1458,8 +1508,10 @@ private:
                 ctx_,
                 core::ensure_backend_addressable_layout(ctx_, y_btc),
                 {pw2_weight_2d, weight(p + ".pwconv2.bias")});
+            // gamma scales channels, the innermost axis of [B, T, C]: broadcast along rows, then back to [B, C, T]
+            const auto & gamma = weight(p + ".gamma");
+            y_btc = mul(y_btc, core::reshape_tensor(ctx_, gamma, core::TensorShape::from_dims({gamma.shape.num_elements()})));
             y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y_btc);
-            y = mul(y, weight(p + ".gamma"));
             x = add(residual, y);
         }
         return x;
