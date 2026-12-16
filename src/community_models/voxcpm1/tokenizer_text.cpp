@@ -2,7 +2,7 @@
 #include "engine/community_models/voxcpm1/assets.h"
 
 #include "engine/framework/io/json.h"
-#include "engine/framework/text/codepoints.h"
+#include "engine/models/voxcpm/tokenizer_pieces.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -92,56 +92,6 @@ void load_special_tokens(
     unk_token_id = require_token_id(vocab, "<unk>");
 }
 
-const std::vector<engine::text::CodepointRange> kCjkRanges{
-    text::cjk_unified_ideographs_block, text::cjk_extension_a_block, text::cjk_compatibility_ideographs_block, text::cjk_extension_b_block};
-
-std::string normalize_text(std::string_view text) {
-    const std::string space = "\xE2\x96\x81";
-    std::string out = space;
-    for (char ch : text) {
-        if (ch == ' ') {
-            out += space;
-        } else {
-            out.push_back(ch);
-        }
-    }
-    return out;
-}
-
-std::string byte_fallback_token(unsigned char byte) {
-    constexpr char kHex[] = "0123456789ABCDEF";
-    std::string out = "<0x";
-    out.push_back(kHex[(byte >> 4U) & 0x0FU]);
-    out.push_back(kHex[byte & 0x0FU]);
-    out.push_back('>');
-    return out;
-}
-
-std::vector<std::string> bpe_initial_pieces(
-    std::string_view normalized_text,
-    const std::unordered_map<std::string, int32_t> & vocab) {
-    std::vector<std::string> pieces;
-    for (auto & piece : engine::text::split_codepoints(normalized_text)) {
-        if (vocab.find(piece) != vocab.end()) {
-            pieces.push_back(std::move(piece));
-            continue;
-        }
-        for (const unsigned char byte : piece) {
-            pieces.push_back(byte_fallback_token(byte));
-        }
-    }
-    return pieces;
-}
-
-std::string strip_sentencepiece_prefix(std::string token) {
-    const std::string prefix = "\xE2\x96\x81";
-    size_t pos = 0;
-    while ((pos = token.find(prefix, pos)) != std::string::npos) {
-        token.erase(pos, prefix.size());
-    }
-    return token;
-}
-
 bool starts_with_at(std::string_view text, size_t pos, std::string_view prefix) {
     return pos + prefix.size() <= text.size() && text.substr(pos, prefix.size()) == prefix;
 }
@@ -151,31 +101,6 @@ std::string pair_key(const std::string & left, const std::string & right) {
     key.push_back('\0');
     key += right;
     return key;
-}
-
-void build_cjk_split_map(
-    std::unordered_map<int32_t, std::vector<int32_t>> & cjk_split_map,
-    const std::unordered_map<int32_t, std::string> & id_to_token,
-    const std::unordered_map<std::string, int32_t> & vocab) {
-    for (const auto & [id, token] : id_to_token) {
-        const std::string clean = strip_sentencepiece_prefix(token);
-        const auto characters = engine::text::split_codepoints(clean, kCjkRanges);
-        if (characters.size() < 2) {
-            continue;
-        }
-        std::vector<int32_t> char_ids;
-        for (const auto & ch : characters) {
-            const auto it = vocab.find(ch);
-            if (it == vocab.end()) {
-                char_ids.clear();
-                break;
-            }
-            char_ids.push_back(it->second);
-        }
-        if (!char_ids.empty()) {
-            cjk_split_map.emplace(id, std::move(char_ids));
-        }
-    }
 }
 
 }  // namespace
@@ -195,7 +120,7 @@ struct VoxCPM1TextTokenizer::Impl {
     int32_t unk_token_id = 3;
 
     std::vector<std::string> bpe(std::string_view normalized_text) const {
-        std::vector<std::string> word = bpe_initial_pieces(normalized_text, vocab);
+        std::vector<std::string> word = engine::models::voxcpm::bpe_initial_pieces(normalized_text, vocab);
         if (word.size() <= 1) {
             return word;
         }
@@ -250,7 +175,7 @@ struct VoxCPM1TextTokenizer::Impl {
                     next_special = std::min(next_special, pos);
                 }
             }
-            const std::string normalized = normalize_text(std::string_view(
+            const std::string normalized = engine::models::voxcpm::normalize_text(std::string_view(
                 text.data() + static_cast<std::ptrdiff_t>(i),
                 next_special - i));
             for (const auto & bpe_token : bpe(normalized)) {
@@ -306,7 +231,7 @@ VoxCPM1TextTokenizer::VoxCPM1TextTokenizer(std::shared_ptr<const VoxCPM1Assets> 
     for (const auto & [token, id] : impl->vocab) {
         impl->id_to_token.emplace(id, token);
     }
-    build_cjk_split_map(impl->cjk_split_map, impl->id_to_token, impl->vocab);
+    engine::models::voxcpm::build_cjk_split_map(impl->cjk_split_map, impl->id_to_token, impl->vocab);
     impl_ = std::const_pointer_cast<const Impl>(impl);
 }
 

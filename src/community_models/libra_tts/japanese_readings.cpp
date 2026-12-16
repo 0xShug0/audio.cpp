@@ -4,7 +4,6 @@
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/text/transliteration/japanese_kanji.h"
-#include "unicode.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -18,16 +17,12 @@
 namespace engine::community_models::libra_tts {
 namespace {
 
-bool kanji(uint32_t cp) {
-    return (cp >= 0x3400 && cp <= 0x9fff) || text::cjk_compatibility_ideographs_block.contains(cp) || cp == 0x3005;
-}
-
 std::string hiragana(const std::string & reading) {
-    std::string result;
-    for (auto cp : unicode_cpts_from_utf8(reading)) {
-        result += unicode_cpt_to_utf8(text::katakana_with_hiragana_offset.contains(cp) ? cp - 0x60 : cp);
+    auto chars = text::utf8_to_utf32(reading);
+    for (auto & cp : chars) {
+        if (text::katakana_with_hiragana_offset.contains(cp)) cp -= 0x60;
     }
-    return result;
+    return text::utf32_to_utf8(chars);
 }
 
 }  // namespace
@@ -87,13 +82,13 @@ std::string JapaneseReadings::apply(std::string_view input) const {
     if (!impl_) return std::string(input);
 
     const auto convert = [&](std::string_view segment) {
-        const auto cps = unicode_cpts_from_utf8(std::string(segment));
-        if (std::none_of(cps.begin(), cps.end(), kanji)) return std::string(segment);
+        const auto cps = text::utf8_to_utf32(segment);
+        if (std::none_of(cps.begin(), cps.end(), is_han)) return std::string(segment);
         if (impl_->native) {
             std::string result;
             for (const auto & reading : impl_->native->resolve_readings(std::string(segment))) {
-                const auto word = unicode_cpts_from_utf8(reading.text);
-                result += std::any_of(word.begin(), word.end(), kanji) ? reading.reading : reading.text;
+                const auto word = text::utf8_to_utf32(reading.text);
+                result += std::any_of(word.begin(), word.end(), is_han) ? reading.reading : reading.text;
             }
             return result;
         }
@@ -110,8 +105,8 @@ std::string JapaneseReadings::apply(std::string_view input) const {
             if (at == std::string_view::npos) throw std::runtime_error("Libra-TTS MeCab returned a word outside the input text");
             result += segment.substr(pos, at - pos);
             const auto reading = tab == std::string::npos ? std::string{} : line.substr(tab + 1);
-            const auto word_cps = unicode_cpts_from_utf8(word);
-            result += !reading.empty() && reading != "*" && std::any_of(word_cps.begin(), word_cps.end(), kanji)
+            const auto word_cps = text::utf8_to_utf32(word);
+            result += !reading.empty() && reading != "*" && std::any_of(word_cps.begin(), word_cps.end(), is_han)
                 ? hiragana(reading) : word;
             pos = at + word.size();
         }

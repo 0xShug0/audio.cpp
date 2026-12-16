@@ -34,6 +34,12 @@ void check(const std::string & input, const std::vector<size_t> & counts,
 }
 
 void test_text() {
+    char32_t scalar = U'?';
+    require(try_decode_first("", scalar) == 0 && scalar == U'?', "empty input leaves the caller's sentinel");
+    require(try_decode_first("𠀀x", scalar) == 4 && scalar == U'𠀀', "width of the first scalar only");
+    const auto spans = codepoint_spans("aé中𠀀");
+    require(spans.size() == 4 && spans[0].codepoint == U'a' && spans[1].codepoint == U'é' &&
+            spans[2].codepoint == U'中' && spans[3].codepoint == U'𠀀', "scalar values from UTF-8 spans");
     check("", {0, 0, 0, 0, 0, 0}, {});
     check(std::string("A\0", 2) + "e\u0301𠀀", {2, 1, 0, 2, 1, 0},
           {"A", std::string(1, '\0'), "e", "\u0301", "𠀀"});
@@ -161,6 +167,8 @@ void test_invalid_tail() {
     require(count_codepoints("\xad", CodepointCountMode::LeadingBytes) == 0, "stray continuation has no leading byte");
     require(count_codepoints("é今𠀀", CodepointCountMode::LeadingBytes) == 3, "valid multilingual display width");
     for (const auto * tail : {"\x80", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xE4\xB8"}) {
+        char32_t sentinel = 0xfffd;
+        require(try_decode_first(tail, sentinel) == 0 && sentinel == 0xfffd, "invalid lead leaves recovery to the caller");
         const auto input = std::string(256, 'A') + tail;
         bool strict_rejected = false;
         try { (void)count_codepoints(input); } catch (const std::invalid_argument &) { strict_rejected = true; }

@@ -1,50 +1,32 @@
 #include "engine/community_models/kroko_asr/tokenizer.h"
 
+#include "engine/framework/io/text.h"
+
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace engine::models::kroko_asr {
 namespace {
 
-constexpr const char * kSentencePieceSpace = "\xE2\x96\x81";
+constexpr std::string_view kSentencePieceSpace = "\xE2\x96\x81";
 
-bool starts_with_sentencepiece_space(const std::string & value) {
-    return value.rfind(kSentencePieceSpace, 0) == 0;
-}
-
-std::string normalized_hotword(const std::string & text) {
+std::string normalized_hotword(std::string_view input) {
+    constexpr std::string_view whitespace = " \t\r\n\f\v";
     std::string normalized;
-    normalized.reserve(text.size() + 3);
-    bool pending_space = true;
-    for (size_t index = 0; index < text.size();) {
-        const unsigned char character =
-            static_cast<unsigned char>(text[index]);
-        if (std::isspace(character) != 0) {
-            pending_space = true;
-            ++index;
-            continue;
-        }
-        if (pending_space &&
-            (normalized.empty() ||
-             !starts_with_sentencepiece_space(
-                 text.substr(index)))) {
+    normalized.reserve(input.size() + 3);
+    // ASCII delimiters never occur inside a multibyte UTF-8 character.
+    for (auto pos = input.find_first_not_of(whitespace); pos != input.npos;
+         pos = input.find_first_not_of(whitespace, pos)) {
+        const auto end = input.find_first_of(whitespace, pos);
+        const auto word = input.substr(pos, end - pos);
+        if (normalized.empty() || word.substr(0, kSentencePieceSpace.size()) != kSentencePieceSpace) {
             normalized.append(kSentencePieceSpace);
         }
-        pending_space = false;
-        size_t bytes = 1;
-        if ((character & 0xE0U) == 0xC0U) {
-            bytes = 2;
-        } else if ((character & 0xF0U) == 0xE0U) {
-            bytes = 3;
-        } else if ((character & 0xF8U) == 0xF0U) {
-            bytes = 4;
-        }
-        bytes = std::min(bytes, text.size() - index);
-        normalized.append(text, index, bytes);
-        index += bytes;
+        normalized.append(word);
+        pos = end;
     }
     return normalized;
 }
@@ -78,27 +60,17 @@ std::string KrokoTokenizer::decode(const std::vector<int32_t> & ids) const {
             text.append("\xEF\xBF\xBD");
             continue;
         }
-        for (size_t index = 0; index < piece.size();) {
-            if (index + 3 <= piece.size() &&
-                static_cast<unsigned char>(piece[index]) == 0xE2 &&
-                static_cast<unsigned char>(piece[index + 1]) == 0x96 &&
-                static_cast<unsigned char>(piece[index + 2]) == 0x81) {
-                if (!text.empty() && text.back() != ' ') {
-                    text.push_back(' ');
-                }
-                index += 3;
-            } else {
-                text.push_back(piece[index++]);
-            }
+        // Token pieces can contain partial UTF-8. Only interpret complete SentencePiece markers.
+        std::string_view rest = piece;
+        while (!rest.empty()) {
+            const auto marker = rest.find(kSentencePieceSpace);
+            text.append(rest.substr(0, marker));
+            if (marker == rest.npos) break;
+            if (!text.empty() && text.back() != ' ') text.push_back(' ');
+            rest.remove_prefix(marker + kSentencePieceSpace.size());
         }
     }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
-        text.erase(text.begin());
-    }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0) {
-        text.pop_back();
-    }
-    return text;
+    return engine::io::trim_ascii_whitespace(std::move(text));
 }
 
 std::vector<int32_t> KrokoTokenizer::encode_hotword(

@@ -123,7 +123,7 @@ private:
                             at_ = back;
                         }
                     }
-                    append_utf8(out, code);
+                    out += encode({&code, 1});
                     break;
                 }
                 default: fail("bad escape");

@@ -88,6 +88,11 @@ void test_word_text_has_alignable_words() {
 
 void test_language_specific_word_segmentation() {
     const auto assets = aligner_assets(20);
+    using engine::models::qwen3_forced_aligner::tokenize_alignable_words;
+    engine::test::require(tokenize_alignable_words("re-enter中文don't", "English") ==
+        std::vector<std::string>{"reenter", "中", "文", "don't"}, "English removes internal punctuation");
+    engine::test::require(tokenize_alignable_words("re-enter中文don't", "Chinese") ==
+        std::vector<std::string>{"re", "enter", "中", "文", "don't"}, "Chinese separates at punctuation");
     const auto dictionary = assets->resources.require_file("vocab").parent_path() / "korean_dict_jieba.dict";
     std::ofstream(dictionary) << "가나다 10 x\n가나다라 10 x\n한국어 10 x\n가 10 x\n";
     engine::models::qwen3_asr::Qwen3ASRTextTokenizer tokenizer(assets);
@@ -108,6 +113,35 @@ void test_language_specific_word_segmentation() {
                               std::vector<std::string>{"Some", "call", "me", "nature"}, "English word boundaries unchanged");
     engine::test::require(processor.tokenize_words("你好。world!", "Chinese") ==
                               std::vector<std::string>{"你", "好", "world"}, "Chinese word boundaries unchanged");
+}
+
+void test_generated_utf8_before_alignment() {
+    using namespace engine::models;
+    const auto assets = aligner_assets(20);
+    // Byte-level BPE pieces for E4 B8 and AD form 中 only when decoded together.
+    std::ofstream(assets->resources.require_file("vocab"))
+        << R"({"hello":1,"ä¸":2,"Ń":3,"world":4,"languageĠChinese<asr_text>":5})";
+    qwen3_asr::Qwen3ASRTextTokenizer tokenizer(assets);
+    qwen3_asr::Qwen3ASRPostprocessor post(tokenizer);
+    qwen3_asr::Qwen3ASRRequest request;
+    request.generation.return_timestamps = true;
+    const auto result = post.decode({{5, 1, 2}}, request);
+    engine::test::require(qwen3_forced_aligner::has_alignable_words(result.text, result.language),
+                          "a truncated final character must not prevent alignment");
+    engine::test::require(result.language == "Chinese" && result.text == "hello\uFFFD",
+                          "repair an incomplete suffix once and preserve detected language");
+    request.language = "Chinese";
+    engine::test::require(post.decode({{1, 2, 3, 4}}, request).text == "hello中world",
+                          "assemble valid characters across token boundaries before repair");
+    engine::test::require(post.decode({{1, 3, 4}}, request).text == "hello\uFFFDworld",
+                          "preserve words around a stray continuation byte");
+    bool rejected = false;
+    try {
+        qwen3_forced_aligner::has_alignable_words("hello\xE4\xB8", "Chinese");
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    engine::test::require(rejected, "direct alignment input must remain strict");
 }
 
 void test_punctuated_overlap_text() {
@@ -183,6 +217,7 @@ int main(int argc, char ** argv) {
         test_punctuation_only_text_has_no_alignable_words();
         test_word_text_has_alignable_words();
         test_language_specific_word_segmentation();
+        test_generated_utf8_before_alignment();
         test_punctuated_overlap_text();
         test_spans_are_in_the_input_audio_sample_domain();
         test_zero_length_span_repair_and_clamping_use_the_input_rate();
