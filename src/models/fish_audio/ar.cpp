@@ -896,9 +896,7 @@ public:
         fast_constants_.reset();
         slow_step_constants_.reset();
         weights_.reset();
-        if (backend_ != nullptr) {
-            core::free_backend(backend_);
-        }
+        core::free_backend(backend_);
     }
 
     FishDualARWeightsRuntime(const FishDualARWeightsRuntime &) = delete;

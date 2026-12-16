@@ -2388,9 +2388,7 @@ struct SupertonicRuntime::State {
         ggml_backend_t backend = nullptr;
 
         ~BackendOwner() {
-            if (backend != nullptr) {
-                core::free_backend(backend);
-            }
+            core::free_backend(backend);
         }
 
         BackendOwner() = default;

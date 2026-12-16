@@ -1263,9 +1263,7 @@ struct PiperVitsRuntime::State {
     struct BackendOwner {
         ggml_backend_t value = nullptr;
         ~BackendOwner() {
-            if (value != nullptr) {
-                core::free_backend(value);
-            }
+            core::free_backend(value);
         }
     };
 

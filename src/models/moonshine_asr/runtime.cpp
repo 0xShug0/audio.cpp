@@ -85,9 +85,7 @@ struct GgmlGallocrDeleter {
 
 struct GgmlBackendDeleter {
     void operator()(ggml_backend * backend) const noexcept {
-        if (backend != nullptr) {
-            engine::core::free_backend(backend);
-        }
+        engine::core::free_backend(backend);
     }
 };
 

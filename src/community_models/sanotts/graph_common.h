@@ -423,9 +423,7 @@ struct BackendOwner {
     BackendOwner(const BackendOwner &) = delete;
     BackendOwner & operator=(const BackendOwner &) = delete;
     ~BackendOwner() {
-        if (value != nullptr) {
-            core::free_backend(value);
-        }
+        core::free_backend(value);
     }
 };
 

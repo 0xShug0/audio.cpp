@@ -1728,9 +1728,7 @@ VibeVoiceTokenizerWeightsRuntime::~VibeVoiceTokenizerWeightsRuntime() {
     semantic_encoder_constants_.reset();
     acoustic_encoder_constants_.reset();
     weights_.reset();
-    if (backend_ != nullptr) {
-        engine::core::free_backend(backend_);
-    }
+    engine::core::free_backend(backend_);
 }
 
 void VibeVoiceTokenizerStreamingState::reset() {

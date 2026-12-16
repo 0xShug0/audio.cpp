@@ -2043,12 +2043,8 @@ public:
             ggml_backend_buffer_free(fast_weight_buffer_);
         }
         fast_weight_ctx_.reset();
-        if (fast_backend_ != nullptr) {
-            core::free_backend(fast_backend_);
-        }
-        if (backend_ != nullptr) {
-            core::free_backend(backend_);
-        }
+        core::free_backend(fast_backend_);
+        core::free_backend(backend_);
     }
 
     Audio8TtsDualARWeightsRuntime(const Audio8TtsDualARWeightsRuntime &) = delete;

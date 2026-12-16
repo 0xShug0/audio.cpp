@@ -296,9 +296,7 @@ VibeVoiceConnectorWeightsRuntime::~VibeVoiceConnectorWeightsRuntime() {
     semantic_constants_.reset();
     acoustic_constants_.reset();
     weights_.reset();
-    if (backend_ != nullptr) {
-        engine::core::free_backend(backend_);
-    }
+    engine::core::free_backend(backend_);
 }
 
 void VibeVoiceConnectorWeightsRuntime::release_cached_graphs() const {
