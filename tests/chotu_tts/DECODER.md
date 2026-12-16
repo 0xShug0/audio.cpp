@@ -49,7 +49,7 @@ frame counts with different duration distributions reuse the graph safely.
 
 Use the pinned checkpoint, reference dependencies and exported phoneme cases
 from [README.md](README.md) and [NATIVE.md](NATIVE.md). Converter archive
-format is now `chotu-onnx-archive-v3`: regenerate older archives. All 232
+format is now `chotu-onnx-archive-v4`: regenerate older archives. All 232
 initializers remain lossless; six additional decoder/head matrices and all
 decoder iteration embeddings/sinks/frequencies now have semantic names.
 The generated F32 archive is 3,645,536 bytes. It is not a quantized package.
@@ -149,9 +149,9 @@ optimization off did not change those four reference outputs.
 
 ## Remaining work
 
-Implement acoustic feature postprocessing and the vocoder (ConvNeXt, spectral
-synthesis, phase/noise/overlap-add state), then validate actual audio and
-framework session/long-form behavior. Model spec, loader, package/license
+Acoustic postprocessing, the vocoder and full native streaming audio comparison
+are now covered in [VOCODER.md](VOCODER.md). Framework session/long-form
+behavior still needs validation. Model spec, loader, package/license
 metadata and public CLI/server wiring still await a complete native TTS route.
 No native end-to-end memory/speed, browser, GPU or perceptual-quality claim is
 made by this milestone.

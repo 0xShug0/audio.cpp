@@ -36,7 +36,7 @@ archive**. No invented spec advertises unsupported inference. Conversion is
 lossless, not a quantization or compression improvement; this F32 archive is
 3,645,536 bytes with the current converter. Output replacement occurs only after successful conversion.
 The archive layout is experimental until the complete model is implemented.
-The manifest format is now `chotu-onnx-archive-v3`; regenerate older archives
+The manifest format is now `chotu-onnx-archive-v4`; regenerate older archives
 to obtain the newly named encoder and decoder tensors.
 
 ## Mathematical and state contract
@@ -176,11 +176,10 @@ Generated outputs are local and ignored under `.cache/chotu-encoder/`:
 ## Remaining work
 
 Duration expansion and the decoder are now covered in [DECODER.md](DECODER.md).
-Implement feature postprocessing and the vocoder (ConvNeXt, spectral synthesis,
-phase/noise/overlap-add state). Then validate
-end-to-end audio, session reuse and framework text chunking; add spec v1,
+Feature postprocessing, the vocoder and full native PCM comparison are covered
+in [VOCODER.md](VOCODER.md). Next validate session reuse and framework text chunking; add spec v1,
 loader/session, package/license metadata and public CLI/server support.
 
-There is no full-model GGML audio, quantized GGUF validation, GPU/browser result
+There is no quantized GGUF validation, GPU/browser result
 or native end-to-end RAM/speed claim yet. The earlier ONNX C++ memory figures
 must not be attributed to this partial GGML implementation.

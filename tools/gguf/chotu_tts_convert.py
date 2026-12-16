@@ -2,7 +2,7 @@
 """Extract the pinned Chotu FP32 ONNX tensors into an experimental GGUF archive.
 
 Uses audio.cpp's native converter; this is not yet a loadable TTS package.
-All initializers are retained losslessly. Predictor matrix names/layouts
+All initializers are retained losslessly. Predictor/vocoder matrix names/layouts
 are normalized for native modules; the embedded manifest records every mapping.
 """
 import argparse
@@ -32,6 +32,19 @@ MATRICES = {
     "onnx::MatMul_3675": "pred.decoder.ffn.w_gate_up.weight",
     "onnx::MatMul_3684": "pred.decoder.ffn.w_down.weight",
     "onnx::MatMul_3846": "pred.out_head.weight",
+    "onnx::MatMul_3916": "voc.stem.0.weight",
+    "onnx::MatMul_3929": "voc.blocks.0.pw1.weight",
+    "onnx::MatMul_3931": "voc.blocks.0.pw2.weight",
+    "onnx::MatMul_3941": "voc.blocks.1.pw1.weight",
+    "onnx::MatMul_3943": "voc.blocks.1.pw2.weight",
+    "onnx::MatMul_3953": "voc.blocks.2.pw1.weight",
+    "onnx::MatMul_3955": "voc.blocks.2.pw2.weight",
+    "onnx::MatMul_3965": "voc.blocks.3.pw1.weight",
+    "onnx::MatMul_3967": "voc.blocks.3.pw2.weight",
+    "onnx::MatMul_3968": "voc.tilt_head.weight",
+    "onnx::MatMul_3969": "voc.head0.weight",
+    "onnx::MatMul_3995": "voc.creak_head.weight",
+    "onnx::MatMul_3996": "voc.head2.weight",
 }
 RENAMES = {
     "onnx::Add_3408": "pred.encoder.loop0.embedding",
@@ -91,7 +104,7 @@ def main():
         entries.append({"source": initializer.name, "name": name, "transform": transform,
                         "source_shape": list(original.shape), "shape": list(value.shape),
                         "dtype": str(value.dtype), "sha256": hashlib.sha256(value.tobytes()).hexdigest()})
-    manifest = {"format": "chotu-onnx-archive-v3", "runtime_package": False,
+    manifest = {"format": "chotu-onnx-archive-v4", "runtime_package": False,
                 "checkpoint_revision": REVISION, "checkpoint_sha256": SHA256,
                 "tensors": entries}
     args.output.parent.mkdir(parents=True, exist_ok=True)
