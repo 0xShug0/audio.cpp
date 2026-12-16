@@ -332,6 +332,30 @@ std::vector<runtime::TimeSpan> plan_vad_audio_chunks(
         options);
 }
 
+void attach_short_audio_chunks(std::vector<runtime::TimeSpan> & chunks, int64_t min_samples, int64_t max_samples) {
+    require_positive(min_samples, "min chunk samples");
+    if (max_samples < 2 * min_samples) {
+        throw std::runtime_error("Audio chunker requires max chunk samples of at least twice the min chunk samples");
+    }
+    size_t kept = 0;
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        auto chunk = chunks[i];
+        if (kept > 0 && chunk.end_sample - chunk.start_sample < min_samples &&
+            chunks[kept - 1].end_sample == chunk.start_sample) {
+            auto & previous = chunks[kept - 1];
+            if (chunk.end_sample - previous.start_sample <= max_samples) {
+                previous.end_sample = chunk.end_sample;
+                continue;
+            }
+            // Together longer than max_samples >= 2 * min_samples, so the previous chunk keeps more than min_samples.
+            previous.end_sample = chunk.end_sample - min_samples;
+            chunk.start_sample = previous.end_sample;
+        }
+        chunks[kept++] = chunk;
+    }
+    chunks.resize(kept);
+}
+
 std::vector<runtime::TimeSpan> plan_silence_audio_chunks(
     const std::vector<float> & samples,
     const SilenceAudioChunkOptions & options) {

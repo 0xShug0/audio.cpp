@@ -49,6 +49,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [fish_drama3_convert.py](fish_drama3_convert.py) | Model weights to GGUF |
 | [fluid_speech_convert.py](fluid_speech_convert.py) | Model weights to GGUF |
 | [gigaam_asr_convert.py](gigaam_asr_convert.py) | Model weights to GGUF |
+| [gigaam_vad_convert.py](gigaam_vad_convert.py) | Model weights to GGUF |
 | [glm_tts_weights_prepare.py](glm_tts_weights_prepare.py) | Prepare source weights or package assets |
 | [granite5asr_convert.py](granite5asr_convert.py) | Model weights to GGUF |
 | [haas_asr_convert.py](haas_asr_convert.py) | Model weights to GGUF |

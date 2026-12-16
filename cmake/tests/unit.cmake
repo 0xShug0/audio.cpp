@@ -197,6 +197,13 @@ if (firered_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     add_test(NAME firered_vad_rules_test COMMAND firered_vad_rules_test)
 endif()
 
+# GigaAM VAD segmentation (modeling_gigaam speech_timestamps and transcribe_longform)
+if (gigaam_vad IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_executable(gigaam_vad_segments_test tests/gigaam_vad/test_segments.cpp)
+    target_link_libraries(gigaam_vad_segments_test PRIVATE engine_runtime ggml)
+    add_test(NAME gigaam_vad_segments_test COMMAND gigaam_vad_segments_test)
+endif()
+
 # Fish Realtime turn aggregation and context reset
 if (fish_realtime IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(fish_realtime_turn_decoder_test tests/fish_realtime/turn_decoder.cpp)

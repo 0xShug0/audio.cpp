@@ -131,8 +131,13 @@ directory and then beside the library, like the other families' default);
 another VAD must support the input sample rate. With the VAD, `--segments-out`
 (the result's speech segments) lists the VAD chunks, and an input in which the
 VAD hears no speech gives an empty transcript and no segments. The VAD is loaded
-only when requested. This uses the framework VAD chunker; it does not reproduce
-the official Python pipeline's segment boundaries.
+only when requested. With Silero this uses the framework VAD chunker and does not
+reproduce the official Python pipeline's segment boundaries. GigaAM's own VAD, the
+[`gigaam_vad`](gigaam_vad.md) family, does: with
+`--session-option gigaam_asr.vad_model_path=models/GigaAM-VAD-GGUF/gigaam-vad-f32.gguf`
+the chunks are `transcribe_longform`'s segments, and quiet speech that Silero drops
+is kept ([measurements](gigaam_vad.md#measured)). It is offline only; streaming
+endpoints keep using a streaming VAD such as Silero.
 
 Use `--session-option weight_type=<type>` only to override the packaged tensor
 storage type at load time.
@@ -215,7 +220,7 @@ JSON request above to select timestamp or chunking options.
 | `weight_type` | `native` | Weight storage override. |
 | `gigaam_asr.head` | `e2e` | Zapformer head: `e2e` or `raw`. Single-head v3 and Multilingual packages ignore it. |
 | `gigaam_asr.future_context_ms` | `640` | Zapformer streaming future context in milliseconds (160, 320, 640). |
-| `gigaam_asr.vad_model_path` | `assets/framework/models/silero_vad` | VAD model for `audio_chunk_mode=vad` and for `endpoint_silence_ms` (the model must support streaming, e.g. Silero). Defaults to the bundled Silero VAD; the default chunking (`auto`) does not use it. Legacy unprefixed `vad_model_path` remains accepted. |
+| `gigaam_asr.vad_model_path` | `assets/framework/models/silero_vad` | VAD model for `audio_chunk_mode=vad` and for `endpoint_silence_ms` (the model must support streaming, e.g. Silero). Defaults to the bundled Silero VAD; the default chunking (`auto`) does not use it. A [`gigaam_vad`](gigaam_vad.md) GGUF gives `transcribe_longform`'s segments (offline only). Legacy unprefixed `vad_model_path` remains accepted. |
 
 ## Validation
 

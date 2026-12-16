@@ -10,6 +10,7 @@
 | Earshot 2 VAD | `earshot2_vad` | `vad` | [Model guide](models/earshot2_vad.md) |
 | Earshot VAD | `earshot_vad` | `vad` | [Model guide](models/earshot_vad.md) |
 | FireRed VAD / Stream-VAD | `firered_vad` | `vad` | [Model guide](models/firered_vad.md) |
+| GigaAM VAD | `gigaam_vad` | `vad` | [Model guide](models/gigaam_vad.md) |
 | MarbleNet VAD | `marblenet_vad` | `vad` | [MarbleNet VAD](#marblenet-vad) |
 | microWakeWord | `micro_wake_word` | `wake` | [Model guide](models/micro_wake_word.md) |
 | MMS Forced Aligner | `mms_forced_aligner` | `align` | [MMS Forced Aligner](#mms-forced-aligner) |

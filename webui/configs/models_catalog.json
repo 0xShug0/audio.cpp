@@ -122,6 +122,7 @@
       "input_hint_en": "**Echo-TTS**: English zero-shot cloning at 44.1 kHz. Upload a reference voice -- no transcript needed. Output is CC-BY-NC-SA and may not be used commercially." },
     { "id": "firered-stream-vad", "display_name": "FireRed Stream-VAD", "family": "firered_vad", "path": "models/FireRedVAD-GGUF/firered-stream-vad-f32.gguf", "task": "vad", "mode": "offline", "download_id": "firered_stream_vad_f32" },
     { "id": "firered-vad", "display_name": "FireRed VAD", "family": "firered_vad", "path": "models/FireRedVAD-GGUF/firered-vad-f32.gguf", "task": "vad", "mode": "offline", "download_id": "firered_vad_f32" },
+    { "id": "gigaam-vad", "display_name": "GigaAM VAD", "family": "gigaam_vad", "path": "models/GigaAM-VAD-GGUF/gigaam-vad-f32.gguf", "task": "vad", "mode": "offline", "download_id": "gigaam_vad_f32" },
     { "id": "firered-audio-asr",      "display_name": "FireRedAudio (ASR / audio QA)", "family": "firered_audio", "path": "models/FireRedAudio-GGUF/firered-audio-q8_0.gguf", "task": "asr", "mode": "offline", "download_id": "firered_audio_q8_0", "min_vram_gb": 10,
           "input_hint_en": "**FireRedAudio ASR**: upload audio, then use the text box as the transcription or audio-understanding instruction." },
     { "id": "firered-audio-acoustic-edit", "display_name": "FireRedAudio Acoustic Edit", "family": "firered_audio", "path": "models/FireRedAudio-GGUF/firered-audio-q8_0.gguf", "task": "gen", "mode": "offline", "download_id": "firered_audio_q8_0", "min_vram_gb": 10,

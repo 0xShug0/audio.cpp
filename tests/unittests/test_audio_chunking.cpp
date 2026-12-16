@@ -606,6 +606,41 @@ void test_vad_chunks_validate_inputs() {
     }, "invalid audio length");
 }
 
+void test_attach_short_chunks() {
+    using Spans = std::vector<engine::runtime::TimeSpan>;
+    // A 12 672-sample segment cut into 12 480-sample pieces: the 192-sample tail joins the piece before it.
+    Spans chunks{{0, 12480}, {12480, 12672}, {20000, 32480}, {32480, 32800}};
+    engine::audio::attach_short_audio_chunks(chunks, 320, 30 * 16000);
+    engine::test::require_eq(chunks.size(), static_cast<size_t>(3), "attached tail count");
+    require_span(chunks[0], 0, 12672, "tail attached to its segment's piece");
+    require_span(chunks[1], 20000, 32480, "piece before a full-window tail");
+    require_span(chunks[2], 32480, 32800, "a tail of one full window stays");
+
+    // Joined it would pass the model's limit: the boundary moves back and the tail grows to one window.
+    chunks = {{0, 1000}, {1000, 1300}};
+    engine::audio::attach_short_audio_chunks(chunks, 320, 1200);
+    engine::test::require_eq(chunks.size(), static_cast<size_t>(2), "moved boundary count");
+    require_span(chunks[0], 0, 980, "piece that gave samples");
+    require_span(chunks[1], 980, 1300, "tail grown to one window");
+
+    // After a gap, as the first chunk, and right at the limit.
+    chunks = {{0, 100}, {100, 1000}, {1100, 1200}, {1200, 2120}, {2120, 2200}};
+    engine::audio::attach_short_audio_chunks(chunks, 320, 1000);
+    engine::test::require_eq(chunks.size(), static_cast<size_t>(4), "untouched short chunks count");
+    require_span(chunks[0], 0, 100, "short first chunk");
+    require_span(chunks[2], 1100, 1200, "short chunk after a gap");
+    require_span(chunks[3], 1200, 2200, "tail attached when the joined chunk is exactly the limit");
+
+    require_throws([]() {
+        Spans spans{{0, 1000}};
+        engine::audio::attach_short_audio_chunks(spans, 320, 639);
+    }, "max below twice min");
+    require_throws([]() {
+        Spans spans{{0, 1000}};
+        engine::audio::attach_short_audio_chunks(spans, 0, 1000);
+    }, "non-positive min");
+}
+
 void test_vad_session_planner_runs_vad_internally() {
     engine::runtime::AudioBuffer audio;
     audio.sample_rate = 100;
@@ -1004,6 +1039,7 @@ int main() {
         test_vad_chunks_close_run_split_at_max_without_losing_speech();
         test_vad_chunks_stress_mixed_unsorted_segments();
         test_vad_chunks_validate_inputs();
+        test_attach_short_chunks();
         test_vad_session_planner_runs_vad_internally();
         test_audio_chunk_mode_parser();
         test_slice_audio_buffer_preserves_channels();
