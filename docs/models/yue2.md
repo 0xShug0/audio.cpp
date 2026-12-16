@@ -156,6 +156,33 @@ The x3 package preserves F32 weights and emits exactly 1920 stereo samples per
 latent frame. Existing Standard packages retain their architecture and output length.
 Weights are licensed under CC BY-NC 4.0.
 
+### VAE-RS 256 (U1 + D256)
+
+Use the [VAE-RS checkpoints](https://huggingface.co/goldhub/YuE2-VAE-RS-x3/tree/main/VAE-RS)
+to build a separate F32 component. The full x3 checkpoint supplies only the
+Standard encoder. Keep the generated sidecar with the component.
+
+```bash
+python tools/gguf/yue2_vae_rs_convert.py \
+  --input VAE-RS/YuE2-VAE-RS-x3_v1-full.safetensors \
+  --u1 VAE-RS/YuE2-VAE-RS-U1_v1_165K.safetensors \
+  --d256 VAE-RS/YuE2-VAE-RS-D256_v1_60K.safetensors \
+  --output models/Yue2-3B-GGUF/vae-rs256/yue2-vae-rs256-f32.gguf
+```
+
+Select the component relative to the model directory or the standalone GGUF's
+parent directory.
+
+```bash
+--session-option yue2.vae_gguf=vae-rs256/yue2-vae-rs256-f32.gguf \
+--session-option yue2.vae_weight_type=native
+```
+
+U1 processes the entire sequence before D256 decodes tiles with 64 frames of
+context on each side. Output remains 48 kHz stereo. For comparisons with the
+upstream F32 decoder on CUDA, set `NVIDIA_TF32_OVERRIDE=0` before launching
+the process. This disables TF32 for the entire process.
+
 ## Performance Controls
 
 Defaults preserve the existing generation path, except on SYCL, which starts from `sycl_perf`. To enable a performance preset:

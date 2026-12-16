@@ -98,6 +98,10 @@ Yue2VAEConfig load_yue2_vae_config(const std::filesystem::path & path) {
     out.decoder_pre_units = json::optional_i64(root, "decoder_pre_units", out.decoder_pre_units);
     out.decoder_extra_units = json::optional_i64(root, "decoder_extra_units", out.decoder_extra_units);
     if (root.find("decoder_output_padding")) out.decoder_output_padding = json::require_i64_array(root, "decoder_output_padding");
+    const auto upscaler = json::optional_string(root, "decoder_upscaler", "");
+    if (!upscaler.empty() && upscaler != "u1")
+        throw std::runtime_error("Unsupported YuE2 decoder upscaler: " + upscaler);
+    out.use_u1 = upscaler == "u1";
     out.decode_output_offset = json::optional_i64(root, "decode_output_offset", out.decode_output_offset);
     engine::io::require_positive(out.sample_rate, "Yue2 VAE sample_rate");
     engine::io::require_positive(out.channels, "Yue2 VAE channels");

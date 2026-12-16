@@ -32,6 +32,9 @@ struct OobleckAudioVaeConfig {
     int64_t decoder_extra_units = 0;
     // Per stride, in the same order as strides; empty preserves zero padding.
     std::vector<int64_t> decoder_output_padding;
+    int decoder_input_kernel = 7;
+    int decoder_input_stride = 1;
+    int decoder_input_padding = 3;
 };
 
 struct OobleckAudioVaeRuntimeOptions {

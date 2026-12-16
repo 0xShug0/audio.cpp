@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert a full YuE2-VAE-RS x3 checkpoint into an audio.cpp F32 VAE package."""
+"""Convert YuE2-VAE-RS x3 or U1 + D256 into an audio.cpp F32 VAE package."""
 
 from __future__ import annotations
 
@@ -42,11 +42,15 @@ def tensor_name(name: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path, help="Upstream x3 *-full.safetensors, including the Standard encoder.")
+    parser.add_argument("--u1", type=Path, help="U1 upscaler for the 256 chain.")
+    parser.add_argument("--d256", type=Path, help="D256 decoder for the 256 chain.")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--audiocpp-gguf", type=Path, default=REPO_ROOT / "build/debug/bin/audiocpp_gguf")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
+    if bool(args.u1) != bool(args.d256):
+        parser.error("--u1 and --d256 must be supplied together")
     output = args.output.resolve()
     sidecar = output.parent / "sidecars/yue2-vae-config.json"
     if not args.overwrite:
@@ -61,22 +65,33 @@ def main() -> None:
     with safe_open(args.input, framework="pt", device="cpu") as source:
         metadata = source.metadata() or {}
         if metadata.get("variant") != "x3":
-            raise ValueError("Expected a full YuE2-VAE-RS x3 checkpoint")
+            raise ValueError("Expected YuE2-VAE-RS x3 or U1 + D256")
         if not any(name.startswith("encoder.") for name in source.keys()):
             raise ValueError("Use the *-full.safetensors checkpoint: audio.cpp also requires the Standard encoder")
-        tensors = {}
-        for name in source.keys():
-            tensor = source.get_tensor(name)
-            if tensor.dtype != torch.float32:
-                raise ValueError(f"YuE2-VAE-RS x3 requires F32 weights: {name} is {tensor.dtype}")
-            tensors[tensor_name(name)] = tensor
-        if len(tensors) != len(source.keys()):
-            raise ValueError("YuE2-VAE-RS tensor name collision")
+    tensors = {}
+    for path in [args.input, args.u1, args.d256]:
+        if path is None:
+            continue
+        with safe_open(path, framework="pt", device="cpu") as source:
+            for name in source.keys():
+                if args.u1 and path == args.input and not name.startswith("encoder."):
+                    continue
+                key = "upscaler." + name if path == args.u1 else tensor_name(name)
+                if key in tensors:
+                    raise ValueError(f"YuE2-VAE-RS tensor name collision: {key}")
+                tensor = source.get_tensor(name)
+                if tensor.dtype != torch.float32:
+                    raise ValueError(f"YuE2-VAE-RS requires F32 weights: {name} is {tensor.dtype}")
+                tensors[key] = tensor
 
     config = {"sample_rate": 48000, "audio_channels": 2, "latent_dim": 64,
               "downsampling_ratio": 1920, "decode_core_frames": 750, "decode_halo_frames": 60,
               "decoder_pre_units": 3, "decoder_extra_units": 3,
               "decoder_output_padding": [0, 0, 0, 0, 1, 0], "decode_output_offset": 0}
+    if args.u1:
+        if tensors["upscaler.inp.weight"].shape != (384, 64, 3) or tensors["decoder.layers.0.weight_v"].shape != (2048, 128, 13):
+            raise ValueError("Expected the U1 and D256 checkpoints")
+        config.update(decoder_upscaler="u1", decode_halo_frames=64)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="yue2-vae-rs-") as temporary:
         root = Path(temporary)
