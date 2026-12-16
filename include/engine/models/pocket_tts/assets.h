@@ -45,6 +45,9 @@ struct PocketTTSModelConfig {
     // upstream `append_terminal_punctuation` (false for Greek, where ";" is the question mark and the
     // reference's terminal punctuation step would turn every final question into a statement)
     bool append_terminal_punctuation = true;
+    // Gradium Phonon Japanese: the checkpoint reads one character at a time, separated by
+    // spaces, so the prompt is spaced the way Gradium's runtime does it.
+    bool space_characters = false;
     // upstream `replace_characters`: characters absent from the training data, each mapped to its
     // replacement (often empty), as UTF-8 strings of one code point.
     std::vector<std::pair<std::string, std::string>> replace_characters;

@@ -14,7 +14,13 @@ wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28);
 wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
 wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
 const file = { name: 'speech.wav', mimeType: 'audio/wav', buffer: wav };
-const packageIds = ['ming_3_0_tts_0_5b_q8_0', 'kitten_tts2_20261021_q4_0', 'canary_180m_flash_q8_0', 'moonshine_streaming_tiny_q8_0'];
+// Managed loads use the load target the server resolves for each installed package.
+const packages = [
+  { id: 'ming_3_0_tts_0_5b_q8_0', family: 'ming3_tts', model_path: 'models/Ming-3.0-TTS-0.5B-GGUF/ming-3.0-tts-0.5b-q8_0.gguf' },
+  { id: 'kitten_tts2_20261021_q4_0', family: 'kitten_tts2', model_path: 'models/KittenTTS2-GGUF/kitten-tts2-20261021-q4_0.gguf' },
+  { id: 'canary_180m_flash_q8_0', family: 'canary_asr', model_path: 'models/Canary-180M-Flash-GGUF/canary-180m-flash-q8_0.gguf' },
+  { id: 'moonshine_streaming_tiny_q8_0', family: 'moonshine_asr', model_path: 'models/Moonshine-Streaming-GGUF/moonshine-streaming-tiny-q8_0.gguf' },
+];
 const registered = new Map();
 const speech = [];
 const recipes = [];
@@ -41,7 +47,8 @@ try {
     if (url.pathname === '/v1/models/unload') registered.delete(data.id);
     if (url.pathname === '/v1/ui/models-root') json = { models_root: '/fixture', default_models_root: '/fixture', is_default: true };
     if (url.pathname === '/v1/ui/models/package-sizes') json = { state: 'complete', message: '',
-      data: packageIds.map(id => ({ id, installed: true, size_bytes: 100, state: 'ok' })) };
+      data: packages.map(({ id, family, model_path }) => ({ id, installed: true, size_bytes: 100, state: 'ok',
+        load_target: { family, model_path, load_options: {}, session_options: {} } })) };
     if (url.pathname === '/v1/ui/path-status') json = { exists: true, file: true, directory: false };
     if (url.pathname === '/v1/ui/upload') json = { path: '/fixture/upload.wav' };
     if (url.pathname === '/v1/audio/speech') {

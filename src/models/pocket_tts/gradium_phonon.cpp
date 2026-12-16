@@ -172,6 +172,11 @@ PocketTTSModelConfig model_config_from_json(const json::Value & config) {
     out.frames_after_eos_offset = 1;
     out.insert_bos_before_voice = false;
     out.time_embedding_plain_rms = json::optional_string(flow, "time_rms_norm", "rms_var") == "rms";
+    // A Japanese checkpoint reads its text one character at a time, separated by spaces.
+    if (const auto * languages = config.find("languages"); languages != nullptr && languages->is_array()) {
+        const auto & list = languages->as_array();
+        out.space_characters = list.size() == 1 && list.front().as_string() == "ja";
+    }
     out.sample_rate = json::require_i32(mimi, "sample_rate");
     out.frame_rate = json::require_f32(mimi, "frame_rate");
     out.mimi_frame_rate = out.frame_rate;

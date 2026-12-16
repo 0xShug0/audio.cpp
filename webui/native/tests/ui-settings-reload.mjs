@@ -226,8 +226,9 @@ async function runManagedScenario(context) {
   await page.getByRole('button', { name: /^Audio analysis/ }).click();
   await page.locator('#model').selectOption('lfm-d1-omni');
   const formats = page.locator('.studio-package-buttons');
+  // d1-Omni exposes every package instead of one Q8 and one 16-bit slot.
   assert.deepEqual(await formats.getByRole('button').allTextContents().then(labels => labels.map(label => label.trim())),
-    ['GGUF Q8', 'GGUF BF16']);
+    ['GGUF Q8', 'GGUF FP16', 'GGUF BF16']);
   const bf16 = formats.getByRole('button', { name: 'GGUF BF16', exact: true });
   await bf16.click();
   await formats.locator('button.resident').waitFor({ state: 'visible' });
@@ -246,8 +247,9 @@ async function runManagedScenario(context) {
   assert.equal(preferredPackage, 'lfm_d1_omni_2b_f16');
   assert.equal(await formats.locator('button.resident').textContent().then(label => label?.trim()), 'GGUF BF16');
   await bf16.click();
-  await formats.getByRole('button', { name: 'GGUF FP16', exact: true }).waitFor({ state: 'visible' });
-  assert.equal(await formats.locator('button.resident').count(), 0);
+  await formats.locator('button.resident').waitFor({ state: 'detached' });
+  await formats.locator('button.selected-package', { hasText: 'GGUF FP16' }).waitFor({ state: 'visible' });
+  assert.equal(await formats.locator('button.selected-package').count(), 1);
   assert.equal(unloads.at(-1), 'lfm-d1-omni');
   assert.deepEqual(errors, [], 'Unexpected page errors in managed mode');
   console.log('PASS Studio prefers resident BF16, then selected FP16 after unloading');
