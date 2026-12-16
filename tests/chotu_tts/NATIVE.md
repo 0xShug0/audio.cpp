@@ -1,5 +1,8 @@
 # Chotu native milestone: GGUF, complete encoder and duration prediction
 
+The subsequent [decoder milestone](DECODER.md) completes duration expansion,
+voice conditioning and the four decoder iterations through raw acoustic features.
+
 This milestone extracts the pinned FP32 checkpoint to GGUF and executes the
 **all four encoder iterations and the duration head** using C++ and GGML. It
 produces encoder features, integer durations and K/V state, not audio. Python and ONNX Runtime are used only for
@@ -22,7 +25,8 @@ Quantized ONNX graphs and different revisions are rejected before conversion.
 `tools/gguf/chotu_tts_convert.py` extracts **all 232 initializers**, including
 integer constants. Six encoder/duration linear matrices are transposed from ONNX
 `[in,out]` to the framework's `[out,in]` convention. All four iterations' loop
-embeddings, sink K/V and rotary frequencies receive semantic names. Remaining
+embeddings, sink K/V and rotary frequencies receive semantic names. The current
+converter also includes the decoder mappings documented in DECODER.md; other
 initializers retain their source names. The embedded `chotu_conversion.json`
 records every original name, shape, dtype, transformation and payload hash.
 
@@ -30,10 +34,10 @@ The script calls the existing `audiocpp_gguf` converter with `--type orig` and
 `--allow-missing-model-spec`, intentionally producing a **non-runtime tensor
 archive**. No invented spec advertises unsupported inference. Conversion is
 lossless, not a quantization or compression improvement; this F32 archive is
-3,644,992 bytes. Output replacement occurs only after successful conversion.
+3,645,536 bytes with the current converter. Output replacement occurs only after successful conversion.
 The archive layout is experimental until the complete model is implemented.
-The manifest format is now `chotu-onnx-archive-v2`; regenerate archives produced
-by the earlier first-iteration milestone to obtain the newly named tensors.
+The manifest format is now `chotu-onnx-archive-v3`; regenerate older archives
+to obtain the newly named encoder and decoder tensors.
 
 ## Mathematical and state contract
 
@@ -58,8 +62,8 @@ Each of the four iterations implements:
 The final iteration's output feeds the 96 -> 32 -> 1 SiLU duration head. Its
 log-duration is clipped to `[0,4.5]`, exponentiated and rounded using ONNX's
 ties-to-even rule, with a minimum duration of one frame. The sum over the
-committed phoneme prefix determines the committed frame count. This does not
-yet expand the hidden sequence or run the decoder.
+committed phoneme prefix determines the committed frame count. The Encoder
+component returns these to the separate Decoder component described in DECODER.md.
 
 Inputs are valid IDs `0..178`, 224 voice floats, `[4,2,4,60,24]` K/V,
 `1..1024` chunk length, `1..chunk_length` commit and position `0..1,000,000`.
@@ -171,8 +175,9 @@ Generated outputs are local and ignored under `.cache/chotu-encoder/`:
 
 ## Remaining work
 
-Implement duration expansion, speaker conditioning/FiLM, four decoder iterations and vocoder
-(ConvNeXt, spectral synthesis, phase/noise/overlap-add state). Then validate
+Duration expansion and the decoder are now covered in [DECODER.md](DECODER.md).
+Implement feature postprocessing and the vocoder (ConvNeXt, spectral synthesis,
+phase/noise/overlap-add state). Then validate
 end-to-end audio, session reuse and framework text chunking; add spec v1,
 loader/session, package/license metadata and public CLI/server support.
 

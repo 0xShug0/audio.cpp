@@ -1,9 +1,11 @@
 # Chotu TTS: C++ reference and Python parity
 
 Native GGML development and complete encoder/duration validation: [NATIVE.md](NATIVE.md).
+Duration expansion, decoder and chained predictor validation: [DECODER.md](DECODER.md).
 
-This is preparation for a Chotu community port, **not a GGML implementation or
-registered CLI/server model**. `chotu_ort_probe` runs the upstream ONNX graph
+This page documents the ONNX baseline for the Chotu community port.
+`chotu_ort_probe` is **not the GGML implementation or a registered CLI/server
+model**. It runs the upstream ONNX graph
 through ONNX Runtime's C++ API; `cpp_parity.py` runs it through the Python API.
 This establishes a reproducible baseline for future GGML work, not independent
 validation of ONNX Runtime's neural operations. See [RESULTS.md](RESULTS.md).

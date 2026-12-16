@@ -13,11 +13,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("onnx", "reference", "native", "converter", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--decoder", action="store_true", help="validate decoder_reference.py reports")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     scratch = args.output / "native"
     shutil.copytree(args.native, scratch)
-    compare = Path(__file__).with_name("encoder_reference.py")
+    compare = Path(__file__).with_name("decoder_reference.py" if args.decoder else "encoder_reference.py")
     cases = json.loads((scratch / "native.json").read_text(encoding="utf-8"))["cases"]
     first = cases[0]["id"]
     report = args.output / "comparison.json"

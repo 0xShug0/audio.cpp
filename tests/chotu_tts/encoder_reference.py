@@ -110,25 +110,12 @@ def export(args):
     print(f"Exported {len(cases)} ONNX encoder cases ({len(extracted.graph.node)} nodes)")
 
 
-def compare(args):
-    args.output.unlink(missing_ok=True) # Never leave a stale success report after a failed rerun.
-    source = load_source(args.onnx)
-    fixture = json.loads((args.reference / "cases.json").read_text(encoding="utf-8"))
-    native = json.loads((args.native / "native.json").read_text(encoding="utf-8"))
-    if fixture["checkpoint_sha256"] != SOURCE_SHA or not fixture["cases"]:
-        raise ValueError("wrong checkpoint or empty fixtures")
-    if [v["id"] for v in fixture["cases"]] != [v["id"] for v in native["cases"]]:
-        raise ValueError("native/reference case IDs differ")
-    ids = [v["id"] for v in fixture["cases"]]
-    if len(set(ids)) != len(ids) or any(not re.fullmatch(r"[a-z0-9_]+", name) for name in ids):
-        raise ValueError("unsafe or duplicate case IDs")
-    if native["rejected_inputs"] != 9:
-        raise ValueError("missing native input rejection checks")
+def verify_archive(source, native_directory):
     # Verify all 232 initializers, not only the encoder parameters. The
     # inverse layout check compares native GGUF bytes with the original ONNX.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "gguf"))
     from chotu_tts_convert import MATRICES, RENAMES
-    inventory = json.loads((args.native / "inventory.json").read_text(encoding="utf-8"))
+    inventory = json.loads((native_directory / "inventory.json").read_text(encoding="utf-8"))
     native_tensors = {v["name"]: v for v in inventory}
     if len(native_tensors) != len(inventory) or len(inventory) != len(source.graph.initializer):
         raise ValueError("GGUF tensor inventory mismatch")
@@ -143,6 +130,24 @@ def compare(args):
         if (actual["shape"] != list(value.shape) or actual["dtype"] != dtype or
                 actual["sha256"] != hashlib.sha256(value.tobytes()).hexdigest()):
             raise ValueError(f"GGUF roundtrip differs for {name}: {actual['shape']} vs {list(value.shape)}")
+    return inventory
+
+
+def compare(args):
+    args.output.unlink(missing_ok=True) # Never leave a stale success report after a failed rerun.
+    source = load_source(args.onnx)
+    fixture = json.loads((args.reference / "cases.json").read_text(encoding="utf-8"))
+    native = json.loads((args.native / "native.json").read_text(encoding="utf-8"))
+    if fixture["checkpoint_sha256"] != SOURCE_SHA or not fixture["cases"]:
+        raise ValueError("wrong checkpoint or empty fixtures")
+    if [v["id"] for v in fixture["cases"]] != [v["id"] for v in native["cases"]]:
+        raise ValueError("native/reference case IDs differ")
+    ids = [v["id"] for v in fixture["cases"]]
+    if len(set(ids)) != len(ids) or any(not re.fullmatch(r"[a-z0-9_]+", name) for name in ids):
+        raise ValueError("unsafe or duplicate case IDs")
+    if native["rejected_inputs"] != 9:
+        raise ValueError("missing native input rejection checks")
+    inventory = verify_archive(source, args.native)
     checks, passed = [], True
     atol, rtol = 1e-5, 1e-5
     for reference_case, native_case in zip(fixture["cases"], native["cases"]):

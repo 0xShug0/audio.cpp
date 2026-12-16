@@ -4,6 +4,9 @@
 # Experimental native encoder/duration parity; no ONNX Runtime linkage.
 add_engine_test_target(chotu_encoder_parity tests/chotu_tts/encoder_parity.cpp)
 target_sources(chotu_encoder_parity PRIVATE src/community_models/chotu_tts/encoder.cpp)
+add_engine_test_target(chotu_decoder_parity tests/chotu_tts/encoder_parity.cpp)
+target_compile_definitions(chotu_decoder_parity PRIVATE CHOTU_DECODER_PROBE)
+target_sources(chotu_decoder_parity PRIVATE src/community_models/chotu_tts/encoder.cpp src/community_models/chotu_tts/decoder.cpp)
 
 # Optional Chotu ONNX reference probe. This is not a registered model family.
 set(AUDIOCPP_CHOTU_ORT_ROOT "" CACHE PATH "ONNX Runtime SDK for the Chotu C++ reference probe")
