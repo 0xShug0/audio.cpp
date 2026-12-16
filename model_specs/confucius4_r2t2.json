@@ -106,18 +106,69 @@
     },
     {
       "id": "confucius4_r2t2_q4_k_m",
-      "display_name": "Confucius4-R2T2 Q4_K_M GGUF",
-      "description": "Community Q4_K_M quantization by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision; quantization report in QUANTIZATION.md. Quantized derivative work of netease-youdao/Confucius4-R2T2 under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
+      "display_name": "Confucius4-R2T2 1.7B Q4_K_M GGUF (speech imatrix)",
+      "description": "Community speech-imatrix Q4_K_M quantization (1,318.2 MB, 4.37% full 6-lang FLEURS, +0.13 pp vs F16) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision; full report in QUANTIZATION.md. Quantized derivative work of netease-youdao/Confucius4-R2T2 under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
       "format": "gguf",
       "precision": "q4_k_m",
-      "target_directory": "Confucius4-R2T2-Q4_K_M-GGUF",
+      "target_directory": "Confucius4-R2T2-1.7B-GGUF",
       "files": [
-        "r2t2-q4_k_m.gguf"
+        "r2t2-1.7b-q4_k_m.gguf"
       ],
       "download": {
         "kind": "huggingface_snapshot",
-        "repo": "Nairod785/Confucius4-R2T2-Q4_K_M-GGUF",
-        "revision": "b1ea19256fb77a8d8ab7b091dc75378e15952605",
+        "repo": "Nairod785/Confucius4-R2T2-1.7B-GGUF",
+        "revision": "66d1eb220580db18986630c44c45b934ff05d1e6",
+        "gated": false
+      }
+    },
+    {
+      "id": "confucius4_r2t2_q3_k_m",
+      "display_name": "Confucius4-R2T2 1.7B Q3_K_M GGUF (compact speech imatrix)",
+      "description": "Compact community speech-imatrix Q3_K_M quantization (1,194.4 MB, 4.52% full 6-lang FLEURS) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision; full report in QUANTIZATION.md. Quantized derivative work of netease-youdao/Confucius4-R2T2 under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
+      "format": "gguf",
+      "precision": "q3_k_m",
+      "target_directory": "Confucius4-R2T2-1.7B-GGUF",
+      "files": [
+        "r2t2-1.7b-q3_k_m.gguf"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "Nairod785/Confucius4-R2T2-1.7B-GGUF",
+        "revision": "66d1eb220580db18986630c44c45b934ff05d1e6",
+        "gated": false
+      }
+    },
+    {
+      "id": "confucius4_r2t2_0_6b_q6_k",
+      "display_name": "Confucius4-R2T2 0.6B Q6_K GGUF (speech imatrix)",
+      "description": "Community speech-imatrix Q6_K quantization of Confucius4-R2T2-0.6B (680.5 MB, 7.10% full 6-lang FLEURS, +0.08 pp vs F16) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision. Quantized derivative work of netease-youdao/Confucius4-R2T2-0.6B under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
+      "format": "gguf",
+      "precision": "q6_k",
+      "target_directory": "Confucius4-R2T2-0.6B-GGUF",
+      "files": [
+        "r2t2-0.6b-q6_k.gguf"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "Nairod785/Confucius4-R2T2-0.6B-GGUF",
+        "revision": "f6a9611f9a59e50ae5909b2997b165d850f9d83b",
+        "gated": false
+      }
+    },
+    {
+      "id": "confucius4_r2t2_0_6b_iq4_xs",
+      "display_name": "Confucius4-R2T2 0.6B IQ4_XS GGUF (compact fast speech imatrix)",
+      "description": "Compact community speech-imatrix IQ4_XS quantization of Confucius4-R2T2-0.6B (560.8 MB, 7.29% full 6-lang FLEURS) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision. Quantized derivative work of netease-youdao/Confucius4-R2T2-0.6B under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
+      "format": "gguf",
+      "precision": "iq4_xs",
+      "target_directory": "Confucius4-R2T2-0.6B-GGUF",
+      "files": [
+        "r2t2-0.6b-iq4_xs.gguf"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "Nairod785/Confucius4-R2T2-0.6B-GGUF",
+        "revision": "f6a9611f9a59e50ae5909b2997b165d850f9d83b",
         "gated": false
       }
     },
