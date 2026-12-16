@@ -20,9 +20,11 @@ namespace engine::audio {
 class EspeakPhonemizer;
 }
 
-namespace engine::models::zipvoice {
-
+namespace engine::text {
 class JiebaSegmenter;
+}
+
+namespace engine::models::zipvoice {
 
 // Both tokenizers use the same Piper clause punctuation and NFD alphabet.
 std::string phonemize_clauses(const audio::EspeakPhonemizer & phonemizer, const std::string & input);
@@ -76,7 +78,7 @@ private:
     // jieba.cut with HMM): word boundaries define reading lookup and the
     // scope of tone-sandhi application, mirroring the reference pipeline
     // lazy_pinyin(jieba.cut(text), tone_sandhi=True).
-    mutable std::unique_ptr<JiebaSegmenter> segmenter_;
+    mutable std::unique_ptr<text::JiebaSegmenter> segmenter_;
     mutable std::mutex segmenter_mutex_;
 };
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// Focused port of cppjieba's MixSegment for ZipVoice. Derived from:
+// Focused port of cppjieba's MixSegment. Derived from:
 //   cppjieba, Copyright (c) 2013 Yanyi Wu (MIT)
 //   jieba,    Copyright (c) 2012 Sun Junyi  (MIT)
 //
@@ -24,18 +24,14 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 //
-// Only the pieces the ZipVoice Chinese frontend needs are kept: the PreFilter
-// separator pass, the maximum-probability DAG segmentation over the jieba
-// dictionary, and the four-state BMES HMM used for runs of dictionary-missed
-// single characters. The dictionary files are model resources embedded in the
-// GGUF, not a vendored library.
+
+#include "engine/framework/text/pronunciation/jieba_segmenter.h"
 
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/io/text.h"
-#include "jieba_segmenter.h"
+#include "engine/framework/io/json.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -44,13 +40,15 @@
 #include <stdexcept>
 #include <utility>
 
-namespace engine::models::zipvoice {
+namespace engine::text {
 namespace {
 
 // cppjieba Utils.hpp MIN_DOUBLE, used as the "impossible" log-probability.
 constexpr double kMinDouble = -3.14e+100;
 
 // cppjieba HMMModel::STATUS_SUM order: 0=B, 1=E, 2=M, 3=S.
+constexpr std::string_view kStates = "BEMS";
+constexpr CodepointRange kJiebaHan{0x4E00, 0x9FD5};
 constexpr size_t kStateE = 1;
 constexpr size_t kStateS = 3;
 
@@ -61,12 +59,11 @@ JiebaSegmenter::JiebaSegmenter(const std::filesystem::path & dict_path,
     // --- dictionary: <word> <freq> <tag>, weight = log(freq / freq_sum) ---
     std::ifstream dict(dict_path);
     if (!dict) {
-        throw std::runtime_error("zipvoice: cannot open jieba dictionary " + dict_path.string());
+        throw std::runtime_error("cannot open jieba dictionary " + dict_path.string());
     }
     std::vector<std::pair<std::string, double>> entries;
     entries.reserve(400000);
     double freq_sum = 0.0;
-    size_t max_len = 1;
     std::string line;
     while (std::getline(dict, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -77,11 +74,15 @@ JiebaSegmenter::JiebaSegmenter(const std::filesystem::path & dict_path,
         std::string word = line.substr(0, first);
         const double freq = std::strtod(line.c_str() + first + 1, nullptr);
         freq_sum += freq;
-        max_len = std::max(max_len, text::count_codepoints(word));
+        const auto length = text::count_codepoints(word);
+        if (length > 1) {
+            auto & longest = max_length_by_first_[first_codepoint(word)];
+            longest = std::max(longest, length);
+        }
         entries.emplace_back(std::move(word), freq);
     }
     if (entries.empty() || !(freq_sum > 0.0)) {
-        throw std::runtime_error("zipvoice: empty jieba dictionary " + dict_path.string());
+        throw std::runtime_error("empty jieba dictionary " + dict_path.string());
     }
     weights_.reserve(entries.size() * 2);
     double min_weight = std::numeric_limits<double>::infinity();
@@ -91,12 +92,11 @@ JiebaSegmenter::JiebaSegmenter(const std::filesystem::path & dict_path,
         min_weight = std::min(min_weight, weight);
     }
     min_weight_ = min_weight;
-    max_word_len_ = max_len;
 
     // --- HMM: start/trans/emit tables (cppjieba hmm_model.utf8) ---
     std::ifstream hmm(hmm_path);
     if (!hmm) {
-        throw std::runtime_error("zipvoice: cannot open jieba HMM model " + hmm_path.string());
+        throw std::runtime_error("cannot open jieba HMM model " + hmm_path.string());
     }
     const auto next_content_line = [&](std::string & out) {
         while (std::getline(hmm, out)) {
@@ -109,18 +109,18 @@ JiebaSegmenter::JiebaSegmenter(const std::filesystem::path & dict_path,
         std::istringstream stream(text);
         for (size_t i = 0; i < count; ++i) {
             if (!(stream >> out[i])) {
-                throw std::runtime_error("zipvoice: malformed jieba HMM model");
+                throw std::runtime_error("malformed jieba HMM model");
             }
         }
     };
-    if (!next_content_line(line)) throw std::runtime_error("zipvoice: truncated jieba HMM model");
+    if (!next_content_line(line)) throw std::runtime_error("truncated jieba HMM model");
     parse_doubles(line, start_prob_, 4);
     for (size_t i = 0; i < 4; ++i) {
-        if (!next_content_line(line)) throw std::runtime_error("zipvoice: truncated jieba HMM model");
+        if (!next_content_line(line)) throw std::runtime_error("truncated jieba HMM model");
         parse_doubles(line, trans_prob_[i], 4);
     }
     for (size_t state = 0; state < 4; ++state) {
-        if (!next_content_line(line)) throw std::runtime_error("zipvoice: truncated jieba HMM model");
+        if (!next_content_line(line)) throw std::runtime_error("truncated jieba HMM model");
         size_t pos = 0;
         while (pos < line.size()) {
             const size_t comma = line.find(',', pos);
@@ -140,46 +140,48 @@ JiebaSegmenter::JiebaSegmenter(const std::filesystem::path & dict_path,
     }
 }
 
-bool JiebaSegmenter::is_separator(std::string_view cp) {
+JiebaSegmenter::JiebaSegmenter(std::shared_ptr<const io::json::Value> frequencies, double total,
+                               const io::json::Value & start, const io::json::Value & transitions,
+                               const io::json::Value & emissions) : frequencies_(std::move(frequencies)) {
+    if (!(total > 0) || !frequencies_ || frequencies_->as_object().empty())
+        throw std::invalid_argument("Expected positive Jieba frequency total and a nonempty dictionary");
+    const double log_total = std::log(total);
+    min_weight_ = -log_total;
+    for (const auto & [word, value] : frequencies_->as_object()) {
+        const double frequency = value.as_number();
+        if (!(frequency > 0) || word.empty()) throw std::invalid_argument("Invalid Jieba dictionary entry");
+        const auto length = count_codepoints(word);
+        if (length > 1) {
+            auto & longest = max_length_by_first_[first_codepoint(word)];
+            longest = std::max(longest, length);
+        }
+    }
+    for (size_t i = 0; i < kStates.size(); ++i) {
+        const std::string state(1, kStates[i]);
+        start_prob_[i] = start.require(state).as_number();
+        const auto & row = transitions.require(state);
+        for (size_t j = 0; j < kStates.size(); ++j) {
+            const auto * value = row.find(std::string(1, kStates[j]));
+            trans_prob_[i][j] = value ? value->as_number() : -std::numeric_limits<double>::infinity();
+        }
+        for (const auto & [ch, value] : emissions.require(state).as_object())
+            emit_prob_[i].emplace(ch, value.as_number());
+    }
+}
+
+bool JiebaSegmenter::contains_word(const std::string & word) const {
+    if (frequencies_) return frequencies_->find(word) != nullptr;
+    const auto found = weights_.find(word);
+    return found != weights_.end() && std::isfinite(found->second);
+}
+
+bool JiebaSegmenter::is_separator(std::string_view cp) const {
+    if (frequencies_) {
+        const auto c = first_codepoint(cp);
+        return !kJiebaHan.contains(c) && !is_ascii_alnum(c) && std::string_view("+#&._%-").find(cp) == std::string_view::npos;
+    }
     // cppjieba SegmentBase SPECIAL_SEPARATORS: " \t\n，。".
     return cp == " " || cp == "\t" || cp == "\n" || cp == "，" || cp == "。";
-}
-
-size_t JiebaSegmenter::sequential_letter_rule(const std::vector<std::string> & runes,
-                                              size_t begin, size_t end) {
-    std::string x = runes[begin];
-    if (!(("a" <= x && x <= "z") || ("A" <= x && x <= "Z"))) return begin;
-    ++begin;
-    while (begin != end) {
-        x = runes[begin];
-        if (("a" <= x && x <= "z") || ("A" <= x && x <= "Z") || ("0" <= x && x <= "9")) ++begin;
-        else break;
-    }
-    if (begin != end && runes[begin] == ".") {
-        if (begin + 1 != end && runes[begin + 1] >= "0" && runes[begin + 1] <= "9") {
-            ++begin;
-            while (begin != end && runes[begin] >= "0" && runes[begin] <= "9") ++begin;
-        }
-    }
-    return begin;
-}
-
-size_t JiebaSegmenter::numbers_rule(const std::vector<std::string> & runes, size_t begin, size_t end) {
-    std::string x = runes[begin];
-    if (!("0" <= x && x <= "9")) return begin;
-    ++begin;
-    while (begin != end) {
-        x = runes[begin];
-        if (("0" <= x && x <= "9") || ("a" <= x && x <= "z") || ("A" <= x && x <= "Z")) ++begin;
-        else break;
-    }
-    if (begin != end && runes[begin] == ".") {
-        if (begin + 1 != end && runes[begin + 1] >= "0" && runes[begin + 1] <= "9") {
-            ++begin;
-            while (begin != end && runes[begin] >= "0" && runes[begin] <= "9") ++begin;
-        }
-    }
-    return begin;
 }
 
 double JiebaSegmenter::emit_probability(size_t state, const std::string & cp) const {
@@ -201,12 +203,13 @@ void JiebaSegmenter::viterbi_cut(const std::vector<std::string> & runes,
     for (size_t x = 1; x < X; ++x) {
         for (size_t y = 0; y < 4; ++y) {
             const size_t now = x + y * X;
-            weight[now] = kMinDouble;
+            weight[now] = frequencies_ ? -std::numeric_limits<double>::infinity() : kMinDouble;
             path[now] = static_cast<int>(kStateE);
             const double emit = emit_probability(y, runes[begin + x]);
             for (size_t prev = 0; prev < 4; ++prev) {
                 const double candidate = weight[x - 1 + prev * X] + trans_prob_[prev][y] + emit;
-                if (candidate > weight[now]) {
+                if (candidate > weight[now] ||
+                    (frequencies_ && candidate == weight[now] && kStates[prev] > kStates[path[now]])) {
                     weight[now] = candidate;
                     path[now] = static_cast<int>(prev);
                 }
@@ -215,7 +218,7 @@ void JiebaSegmenter::viterbi_cut(const std::vector<std::string> & runes,
     }
     const double end_e = weight[(X - 1) + kStateE * X];
     const double end_s = weight[(X - 1) + kStateS * X];
-    int state = end_e >= end_s ? static_cast<int>(kStateE) : static_cast<int>(kStateS);
+    int state = (end_e > end_s || (!frequencies_ && end_e == end_s)) ? static_cast<int>(kStateE) : static_cast<int>(kStateS);
     std::vector<int> status(X);
     for (size_t x = X; x-- > 0;) {
         status[x] = state;
@@ -232,16 +235,34 @@ void JiebaSegmenter::viterbi_cut(const std::vector<std::string> & runes,
 
 void JiebaSegmenter::hmm_cut(const std::vector<std::string> & runes,
                              size_t begin, size_t end, std::vector<std::string> & words) const {
+    if (frequencies_ && (end - begin == 1 || contains_word(slice_codepoints(runes, begin, end - begin)))) {
+        words.insert(words.end(), runes.begin() + begin, runes.begin() + end);
+        return;
+    }
     size_t left = begin;
     size_t right = begin;
     while (right < end) {
         if (runes[right].size() == 1) {
             if (left != right) viterbi_cut(runes, left, right, words);
             left = right;
-            size_t next = sequential_letter_rule(runes, left, end);
-            if (next == left) next = numbers_rule(runes, left, end);
-            if (next == left) next = left + 1;
-            right = next;
+            if (is_ascii_alnum(runes[right][0])) {
+                do {
+                    ++right;
+                } while (right < end && runes[right].size() == 1 && is_ascii_alnum(runes[right][0]));
+                if (right + 1 < end && runes[right] == "." && runes[right + 1].size() == 1 &&
+                    is_ascii_digit(runes[right + 1][0])) {
+                    ++right;
+                    while (right < end && runes[right].size() == 1 && is_ascii_digit(runes[right][0])) ++right;
+                }
+                // Python finalseg includes an optional percent suffix and
+                // preserves each intervening run of non-alphanumeric symbols.
+                if (frequencies_ && right < end && runes[right] == "%") ++right;
+            } else {
+                ++right;
+                if (frequencies_) {
+                    while (right < end && runes[right].size() == 1 && !is_ascii_alnum(runes[right][0])) ++right;
+                }
+            }
             words.push_back(text::slice_codepoints(runes, left, right - left));
             left = right;
         } else {
@@ -255,76 +276,65 @@ void JiebaSegmenter::segment_range(const std::vector<std::string> & runes,
                                    size_t begin, size_t end, std::vector<std::string> & words) const {
     const size_t n = end - begin;
     if (n == 0) return;
-    struct Candidate {
-        size_t end_index;
+    // Score each dictionary match against its already-computed suffix.
+    // cppjieba keeps the shortest equal score, Python jieba the longest.
+    struct Route {
         double weight;
+        size_t length;
     };
-    // MP DAG candidates: the single character is always a candidate (unknown
-    // characters fall back to the dictionary's minimum weight, like cppjieba);
-    // longer candidates exist only when the whole span is a dictionary word.
-    std::vector<std::vector<Candidate>> nexts(n);
-    for (size_t k = 0; k < n; ++k) {
-        const size_t i = begin + k;
-        const std::string single = runes[i];
-        const auto single_it = weights_.find(single);
-        nexts[k].push_back({k, single_it != weights_.end() ? single_it->second : min_weight_});
-        for (size_t len = 2; len <= max_word_len_ && k + len <= n; ++len) {
-            const auto it = weights_.find(text::slice_codepoints(runes, i, len));
-            if (it != weights_.end()) nexts[k].push_back({k + len - 1, it->second});
-        }
-    }
-    // Maximum-probability route, right to left (cppjieba CalcDP).
-    std::vector<double> best_weight(n + 1, 0.0);
-    std::vector<size_t> best_len(n, 1);
+    std::vector<Route> route(n + 1);
+    std::string word;
     for (size_t k = n; k-- > 0;) {
-        double best = kMinDouble;
-        size_t length = 1;
-        for (const auto & candidate : nexts[k]) {
-            const double value = candidate.weight +
-                (candidate.end_index + 1 < n ? best_weight[candidate.end_index + 1] : 0.0);
-            if (value > best) {
-                best = value;
-                length = candidate.end_index - k + 1;
+        auto & best = route[k];
+        best = {kMinDouble, 1};
+        word.clear();
+        const auto first = max_length_by_first_.find(first_codepoint(runes[begin + k]));
+        const size_t limit = first == max_length_by_first_.end() ? 1 : std::min(first->second, n - k);
+        for (size_t len = 1; len <= limit; ++len) {
+            word += runes[begin + k + len - 1];
+            double weight = min_weight_;
+            if (frequencies_) {
+                const auto * frequency = frequencies_->find(word);
+                if (!frequency) continue;
+                weight += std::log(frequency->as_number());
+            } else {
+                const auto it = weights_.find(word);
+                if (it != weights_.end()) weight = it->second;
+                else if (len > 1) continue;
             }
+            const double score = weight + route[k + len].weight;
+            if (score > best.weight || (frequencies_ && score == best.weight)) best = {score, len};
         }
-        best_weight[k] = best;
-        best_len[k] = length;
+        // Python inserts a singleton only when no dictionary edge exists.
+        if (frequencies_ && best.weight == kMinDouble) best = {min_weight_ + route[k + 1].weight, 1};
     }
-    // MP words as rune ranges.
-    std::vector<std::pair<size_t, size_t>> mp_words;
+    // MixSegment re-segments consecutive single-character matches with the HMM.
     for (size_t k = 0; k < n;) {
-        const size_t length = best_len[k];
-        mp_words.push_back({begin + k, begin + k + length - 1});
-        k += length;
-    }
-    // MixSegment: keep multi-character words; re-cut each run of consecutive
-    // single-character words with the HMM.
-    for (size_t r = 0; r < mp_words.size();) {
-        if (mp_words[r].first != mp_words[r].second) {
-            words.push_back(text::slice_codepoints(runes, mp_words[r].first, mp_words[r].second - mp_words[r].first + 1));
-            ++r;
-            continue;
+        const size_t start = k;
+        k += route[k].length;
+        if (route[start].length == 1) {
+            while (k < n && route[k].length == 1) ++k;
+            hmm_cut(runes, begin + start, begin + k, words);
+        } else {
+            words.push_back(text::slice_codepoints(runes, begin + start, k - start));
         }
-        size_t run_end = r;
-        while (run_end < mp_words.size() && mp_words[run_end].first == mp_words[run_end].second) {
-            ++run_end;
-        }
-        hmm_cut(runes, mp_words[r].first, mp_words[run_end - 1].first + 1, words);
-        r = run_end;
     }
 }
 
-std::vector<std::string> JiebaSegmenter::cut(const std::string & text) const {
+std::vector<std::string> JiebaSegmenter::cut(std::string_view text) const {
     std::vector<std::string> words;
     const auto runes = text::split_codepoints(text);
     if (runes.empty()) return words;
-    // PreFilter: separators are single-character words; the runs between them
-    // are segmented independently.
+    // Segment each run between separators independently.
     size_t i = 0;
     while (i < runes.size()) {
         if (is_separator(runes[i])) {
-            words.push_back(runes[i]);
-            ++i;
+            if (frequencies_ && runes[i] == "\r" && i + 1 < runes.size() && runes[i + 1] == "\n") {
+                words.emplace_back("\r\n");
+                i += 2;
+            } else {
+                words.push_back(runes[i++]);
+            }
             continue;
         }
         size_t j = i;
@@ -335,4 +345,4 @@ std::vector<std::string> JiebaSegmenter::cut(const std::string & text) const {
     return words;
 }
 
-}  // namespace engine::models::zipvoice
+}  // namespace engine::text

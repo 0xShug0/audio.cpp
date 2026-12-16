@@ -1,5 +1,5 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
-#include "engine/framework/text/transliteration/japanese_kanji.h"
+#include "engine/framework/text/pronunciation/japanese_kanji.h"
 
 #include "test_assert.h"
 

@@ -3,23 +3,18 @@
 #include "engine/framework/text/preparation.h"
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/io/json.h"
-#include "engine/framework/text/transliteration/mandarin_pinyin.h"
+#include "engine/framework/text/pronunciation/mandarin_pinyin.h"
+#include "engine/framework/text/pronunciation/jieba_segmenter.h"
+#include "engine/framework/text/pronunciation/mecab_reader.h"
+
 #include <algorithm>
-#include <array>
-#include <cmath>
 #include <cstdlib>
 #include <map>
 #include <mutex>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
-#ifdef _WIN32
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
+#include <vector>
 
 namespace engine::models::kokoro_tts {
 namespace {
@@ -31,50 +26,6 @@ void replace(std::string & s, const std::string & from, const std::string & to) 
 }
 namespace prep = engine::text::normalization;
 const prep::PreparationOptions kPhonemeSpacing{prep::UnicodeForm::Preserve, prep::Whitespace::Collapse};
-
-class Library {
-#ifdef _WIN32
-    HMODULE handle_ = nullptr;
-#else
-    void * handle_ = nullptr;
-#endif
-public:
-    Library(const char * env, const char * windows_name, const char * unix_name) {
-        const char * override_path = std::getenv(env);
-#ifdef _WIN32
-        std::filesystem::path path;
-        if (override_path && *override_path) path = std::filesystem::u8path(override_path);
-        else {
-            std::wstring exe(32768, L'\0');
-            const auto n = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
-            if (!n || n >= exe.size()) throw std::runtime_error("Cannot locate the audio.cpp executable");
-            exe.resize(n);
-            path = std::filesystem::path(exe).parent_path() / windows_name;
-        }
-        handle_ = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-#else
-        (void) windows_name;
-        handle_ = dlopen(override_path && *override_path ? override_path : unix_name, RTLD_NOW | RTLD_LOCAL);
-#endif
-        if (!handle_) throw std::runtime_error(std::string("Missing Kokoro pronunciation library; set ") + env);
-    }
-    ~Library() {
-#ifdef _WIN32
-        if (handle_) FreeLibrary(handle_);
-#else
-        if (handle_) dlclose(handle_);
-#endif
-    }
-    template<class F> F symbol(const char * name) {
-#ifdef _WIN32
-        auto p = GetProcAddress(handle_, name);
-#else
-        auto p = dlsym(handle_, name);
-#endif
-        if (!p) throw std::runtime_error(std::string("Missing pronunciation API: ") + name);
-        return reinterpret_cast<F>(p);
-    }
-};
 
 /// Phonemizes through eSpeak and returns its output WITH the tie characters intact, so that a
 /// caller can still see `a^ɪ` and `ə^l` as units. The two mapping arms below both need that:
@@ -175,12 +126,6 @@ std::string espeak_text(const std::string & text, const std::string & language, 
     return generic_kokoro_mapping(espeak_raw(text, language, root));
 }
 
-std::vector<std::string> split(const std::string & s, char delim) {
-    std::vector<std::string> out;
-    std::istringstream in(s); std::string item;
-    while (std::getline(in, item, delim)) out.push_back(item);
-    return out;
-}
 U cjk_number(uint64_t n, bool ja) {
     const U digits = ja ? U"零一二三四五六七八九" : U"零一二三四五六七八九";
     if (n < 10) return U(1, digits[n]);
@@ -222,7 +167,9 @@ struct MultilingualG2P::Impl {
     mutable std::once_flag ja_once, zh_once;
     mutable std::unordered_map<U, U> kana;
     mutable std::set<std::string> ja_words;
-    mutable Value zh;
+    mutable std::shared_ptr<const Value> zh;
+    mutable std::unique_ptr<text::JiebaSegmenter> jieba;
+    mutable std::unique_ptr<text::MecabReader> mecab;
     explicit Impl(std::filesystem::path path) : root(std::move(path)) {}
     void load_ja() const {
         std::call_once(ja_once, [&] {
@@ -238,6 +185,8 @@ struct MultilingualG2P::Impl {
                     "Kokoro UniDic resources are not bundled in this GGUF; "
                     "re-export the model with --embed-multilingual-resources to use Japanese voices");
             }
+            mecab = text::MecabReader::try_load(unidic_path, text::MecabReader::Dictionary::Unidic);
+            if (!mecab) throw std::runtime_error("Missing Kokoro pronunciation library; set AUDIOCPP_MECAB_LIBRARY");
             auto value = engine::io::json::parse_file(g2p_path);
             for (const auto & [k, v] : value.require("kana").as_object()) kana.emplace(engine::text::utf8_to_utf32(k), engine::text::utf8_to_utf32(v.as_string()));
             for (const auto & v : value.require("words").as_array()) ja_words.insert(v.as_string());
@@ -245,45 +194,12 @@ struct MultilingualG2P::Impl {
     }
     std::string japanese(const std::string & text) const {
         load_ja();
-        static Library lib("AUDIOCPP_MECAB_LIBRARY", "libmecab.dll", "libmecab.so.2");
-        auto create = lib.symbol<void * (*)(int, char **)>("mecab_new");
-        auto destroy = lib.symbol<void (*)(void *)>("mecab_destroy");
-        // Prefix of MeCab's stable C node ABI; later cost fields are not accessed.
-        struct Node {
-            Node * prev; Node * next; Node * enext; Node * bnext;
-            void * rpath; void * lpath;
-            const char * surface; const char * feature;
-            unsigned int id;
-            unsigned short length, rlength, rcAttr, lcAttr, posid;
-            unsigned char char_type, stat;
-        };
-        auto parse = lib.symbol<const Node * (*)(void *, const char *)>("mecab_sparse_tonode");
-        auto error = lib.symbol<const char * (*)(void *)>("mecab_strerror");
-        std::vector<std::string> args = {"mecab", "-r", (root / "unidic/dicrc").u8string(),
-            "-d", (root / "unidic").u8string()};
-        std::vector<char *> argv; for (auto & arg : args) argv.push_back(arg.data());
-        void * tagger = create(static_cast<int>(argv.size()), argv.data());
-        if (!tagger) throw std::runtime_error(std::string("Cannot load Japanese dictionary: ") + error(nullptr));
-        struct End { void * p; void (*fn)(void *); ~End() { fn(p); } } end{tagger, destroy};
-        const auto normalized = normalize_numbers(text, true);
-        const Node * result = parse(tagger, normalized.c_str());
-        if (!result) throw std::runtime_error("Japanese tokenization failed");
         struct Word { std::string surface; U reading; int type; };
         std::vector<Word> words;
-        for (auto * node = result; node; node = node->next) {
-            if (node->stat >= 2) continue;
-            std::string surface(node->surface, node->length);
-            auto fields = split(node->feature, ',');
-            auto reading_field = [&](size_t index) {
-                return index < fields.size() ? fields[index] : std::string{};
-            };
-            auto pron = reading_field(9); if (pron.empty()) pron = reading_field(17);
-            if (pron.empty()) pron = surface;
-            if (pron == "*") continue; // UniDic's no-pronunciation marker, as in Misaki.
-            U reading = engine::text::utf8_to_utf32(pron);
-            for (auto & c : reading) if (text::katakana_with_hiragana_offset.contains(c)) c -= 0x60;
-            int type = node->char_type;
-            words.push_back({surface, std::move(reading), type == 7 || node->stat == 0 ? 6 : type});
+        for (auto & token : mecab->read(normalize_numbers(text, true))) {
+            if (token.reading.empty()) continue; // Misaki skips UniDic's no-pronunciation marker.
+            const int type = !token.unknown || token.character_type == 7 ? 6 : token.character_type;
+            words.push_back({std::move(token.surface), std::move(token.reading), type});
         }
         // Preserve Misaki's lexical grouping before inserting spaces.
         for (size_t i = 0; i < words.size(); ++i) {
@@ -346,13 +262,14 @@ struct MultilingualG2P::Impl {
                     "Kokoro Chinese G2P resources are not bundled in this GGUF; "
                     "re-export the model with --embed-multilingual-resources to use Chinese voices");
             }
-            zh = engine::io::json::parse_file(g2p_path);
+            zh = std::make_shared<Value>(engine::io::json::parse_file(g2p_path));
+            jieba = std::make_unique<text::JiebaSegmenter>(
+                std::shared_ptr<const Value>(zh, &zh->require("frequency")), zh->require("total").as_number(),
+                zh->require("start"), zh->require("transition"), zh->require("emission"));
         });
-        const auto & frequencies = zh.require("frequency").as_object();
-        const auto & characters = zh.require("chars").as_object();
-        const auto & phrases = zh.require("phrases").as_object();
-        const auto & ipa = zh.require("ipa").as_object();
-        const double log_total = std::log(static_cast<double>(zh.require("total").as_i64()));
+        const auto & characters = zh->require("chars").as_object();
+        const auto & phrases = zh->require("phrases").as_object();
+        const auto & ipa = zh->require("ipa").as_object();
         U text32 = engine::text::utf8_to_utf32(normalize_numbers(text, false));
         std::string out;
         for (size_t start = 0; start < text32.size();) {
@@ -365,76 +282,10 @@ struct MultilingualG2P::Impl {
                 ++start; continue;
             }
             size_t end = start; while (end < text32.size() && text::is_cjk_unified_ideograph(text32[end])) ++end;
-            U span = text32.substr(start, end - start);
-            // Jieba's maximum-probability dictionary segmentation.
-            std::vector<double> score(span.size() + 1, 0);
-            std::vector<size_t> next(span.size());
-            for (size_t i = span.size(); i-- > 0;) {
-                score[i] = -1e300; next[i] = i + 1;
-                for (size_t j = i + 1; j <= span.size() && j - i <= 32; ++j) {
-                    auto found = frequencies.find(engine::text::utf32_to_utf8(span.substr(i, j - i)));
-                    if (j != i + 1 && found == frequencies.end()) continue;
-                    double frequency = found == frequencies.end() ? 1 : static_cast<double>(found->second.as_i64());
-                    double candidate = std::log(frequency) - log_total + score[j];
-                    if (candidate >= score[i]) { score[i] = candidate; next[i] = j; }
-                }
-            }
-            // Run the same four-state Jieba HMM on consecutive singleton DAG words.
-            std::vector<U> words;
-            auto flush_singletons = [&](const U & buffer) {
-                if (buffer.empty()) return;
-                if (buffer.size() == 1 || frequencies.count(engine::text::utf32_to_utf8(buffer))) {
-                    for (char32_t c : buffer) words.push_back(U(1, c));
-                    return;
-                }
-                const std::string states = "BMES";
-                const std::array<std::string, 4> previous = {"ES", "MB", "BM", "SE"};
-                std::vector<std::array<double, 4>> probs(buffer.size());
-                std::vector<std::array<int, 4>> back(buffer.size());
-                auto probability = [](const Value & table, const std::string & key) {
-                    const auto * v = table.find(key); return v ? v->as_number() : -3.14e100;
-                };
-                const auto & emission = *zh.find("emission");
-                const auto & transition = *zh.find("transition");
-                for (int y = 0; y < 4; ++y)
-                    probs[0][y] = probability(*zh.find("start"), states.substr(y, 1)) +
-                        probability(*emission.find(states.substr(y, 1)), engine::text::utf32_to_utf8(buffer.substr(0, 1)));
-                for (size_t t = 1; t < buffer.size(); ++t) for (int y = 0; y < 4; ++y) {
-                    const auto state = states.substr(y, 1);
-                    const auto emit = probability(*emission.find(state), engine::text::utf32_to_utf8(buffer.substr(t, 1)));
-                    double best = -1e300; char best_char = 0; int best_index = 0;
-                    for (char prev : previous[y]) {
-                        int k = static_cast<int>(states.find(prev));
-                        double value = probs[t - 1][k] + probability(*transition.find(std::string(1, prev)), state) + emit;
-                        if (value > best || (value == best && prev > best_char)) {
-                            best = value; best_char = prev; best_index = k;
-                        }
-                    }
-                    probs[t][y] = best; back[t][y] = best_index;
-                }
-                int state = probs.back()[2] > probs.back()[3] ? 2 : 3;
-                std::vector<int> path(buffer.size());
-                for (size_t t = buffer.size(); t-- > 0;) { path[t] = state; if (t) state = back[t][state]; }
-                size_t begin = 0, consumed = 0;
-                for (size_t t = 0; t < path.size(); ++t) {
-                    if (states[path[t]] == 'B') begin = t;
-                    else if (states[path[t]] == 'E') { words.push_back(buffer.substr(begin, t - begin + 1)); consumed = t + 1; }
-                    else if (states[path[t]] == 'S') { words.push_back(buffer.substr(t, 1)); consumed = t + 1; }
-                }
-                if (consumed < buffer.size()) words.push_back(buffer.substr(consumed));
-            };
-            U buffer;
-            for (size_t i = 0; i < span.size();) {
-                U word = span.substr(i, next[i] - i);
-                if (word.size() == 1) buffer += word;
-                else { flush_singletons(buffer); buffer.clear(); words.push_back(word); }
-                i = next[i];
-            }
-            flush_singletons(buffer);
+            const auto words = jieba->cut(engine::text::utf32_to_utf8(text32.substr(start, end - start)));
             for (size_t i = 0; i < words.size(); ++i) {
-                const U & word = words[i];
                 for (const auto & syllable : engine::text::MandarinPinyinReader::read_word(
-                         phrases, characters, engine::text::utf32_to_utf8(word))) {
+                         phrases, characters, words[i])) {
                     auto found = ipa.find(syllable);
                     if (found == ipa.end()) throw std::runtime_error("Missing Chinese pinyin mapping: " + syllable);
                     out += found->second.as_string();

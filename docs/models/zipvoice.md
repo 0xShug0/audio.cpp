@@ -113,8 +113,8 @@ for both ZipVoice and ZipVoice-Distill. Request values override the session defa
 
 The upstream default `EmiliaTokenizer` pipeline is reproduced exactly:
 Chinese text normalization (framework `ChineseTextNormalizer`) → punctuation mapping → jieba
-segmentation (a model-local port of the Jieba maximum-probability DAG and four-state BMES HMM,
-`src/community_models/zipvoice/jieba_segmenter.cpp`, same dictionaries as python jieba) → pypinyin
+segmentation (a framework port of the Jieba maximum-probability DAG and four-state BMES HMM,
+`src/framework/text/pronunciation/jieba_segmenter.cpp`, same dictionaries as python jieba) → pypinyin
 readings from baked tables (TONE3 syllables split into initial+`0` / final+tone tokens) → tone sandhi
 (3rd-tone runs, 一/不) applied per jieba word → token mapping with OOV skipping; English runs are
 phonemized with espeak-ng. Verification compares C++ token ids against the upstream tokenizer

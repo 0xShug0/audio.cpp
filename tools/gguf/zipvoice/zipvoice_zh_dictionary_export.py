@@ -16,7 +16,7 @@ Tone sandhi (3-3 runs, 一/不) is applied by the C++ frontend at run time,
 mirroring lazy_pinyin(tone_sandhi=True); the tables therefore stay raw.
 
 This script also stages the jieba segmentation dictionaries used by the
-C++ frontend (the model-local JiebaSegmenter, equivalent to python
+C++ frontend (the shared JiebaSegmenter, equivalent to python
 jieba.cut with HMM on):
 
   zh_jieba_dict.txt   <word> <freq> <tag> lines (jieba jieba.dict.utf8)
