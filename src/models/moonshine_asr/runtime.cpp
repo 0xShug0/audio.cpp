@@ -568,7 +568,7 @@ public:
         const auto compute_start = Clock::now();
         engine::core::write_tensor_f32(input_, frames);
         const ggml_status status = use_scheduler_
-            ? ggml_backend_sched_graph_compute(sched_.get(), graph_)
+            ? engine::core::compute_backend_sched_graph(sched_.get(), graph_)
             : engine::core::compute_graph(execution_context, graph_, plan_, "moonshine_asr.encoder");
         if (status != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("Moonshine encoder graph compute failed");
