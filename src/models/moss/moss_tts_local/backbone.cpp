@@ -438,7 +438,7 @@ void MossTTSLocalQwen3BackboneRuntime::step_into(
 
     timing_start = Clock::now();
     core::set_backend_threads(impl.backend, impl.threads);
-    const ggml_status status = ggml_backend_graph_compute(impl.backend, impl.step_graph);
+    const ggml_status status = core::compute_backend_graph(impl.backend, impl.step_graph);
     ggml_backend_synchronize(impl.backend);
     impl.step_graph_compute_ms += engine::debug::elapsed_ms(timing_start);
     if (status != GGML_STATUS_SUCCESS) {
@@ -579,7 +579,7 @@ std::vector<float> MossTTSLocalQwen3BackboneRuntime::prefill(
 
     timing_start = Clock::now();
     core::set_backend_threads(impl.backend, impl.threads);
-    const ggml_status status = ggml_backend_graph_compute(impl.backend, graph);
+    const ggml_status status = core::compute_backend_graph(impl.backend, graph);
     ggml_backend_synchronize(impl.backend);
     impl.prefill_graph_compute_ms += engine::debug::elapsed_ms(timing_start);
     if (status != GGML_STATUS_SUCCESS) {

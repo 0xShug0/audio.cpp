@@ -350,7 +350,7 @@ VAEEncoderFeatures VibeASRVAEEncoderRuntime::encode(
         ggml_i8_s_from_float(samples.data(), quantized.data(), num_samples);
         ggml_backend_tensor_set(waveform, quantized.data(), 0, quantized.size());
 
-        if (ggml_backend_graph_compute(execution_context_->backend(), gf) != GGML_STATUS_SUCCESS) {
+        if (core::compute_backend_graph(execution_context_->backend(), gf) != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("Failed to compute the GGML graph for the VibeASR VAE encoder");
         }
 

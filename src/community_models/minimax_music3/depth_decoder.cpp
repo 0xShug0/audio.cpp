@@ -484,7 +484,7 @@ struct MiniMaxMusic3DepthDecoderRuntime::Impl {
                 backend, graph.positions.tensor,
                 positions_scratch.data(), 0,
                 static_cast<size_t>(codebook + 1) * sizeof(int32_t));
-            if (ggml_backend_graph_compute_async(backend, graph.graph) != GGML_STATUS_SUCCESS) {
+            if (core::compute_backend_graph_async(backend, graph.graph) != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error("MiniMax Music 3 depth graph compute failed");
             }
             sampling::torch_cuda_depth_frame_sample(
