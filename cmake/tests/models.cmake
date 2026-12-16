@@ -1,6 +1,10 @@
 # Checkpoint-dependent model tests and manual model parity probes.
 # Included only when ENGINE_BUILD_MODEL_TESTS is enabled.
 
+# Experimental native first-encoder-loop parity; no ONNX Runtime linkage.
+add_engine_test_target(chotu_encoder_parity tests/chotu_tts/encoder_parity.cpp)
+target_sources(chotu_encoder_parity PRIVATE src/community_models/chotu_tts/encoder.cpp)
+
 # Optional Chotu ONNX reference probe. This is not a registered model family.
 set(AUDIOCPP_CHOTU_ORT_ROOT "" CACHE PATH "ONNX Runtime SDK for the Chotu C++ reference probe")
 if (AUDIOCPP_CHOTU_ORT_ROOT)
