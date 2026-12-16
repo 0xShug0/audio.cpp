@@ -58,6 +58,9 @@ struct EngineConfig {
     bool map_cpu_experts = false;
     PolicyConfig policies;
     int64_t host_cache_slots = 0;
+    // Pinned staged experts: a step needing more experts than the cache holds uploads the next group into one half
+    // of the cache while the other half computes. False keeps whole-cache groups in strict upload/compute turns.
+    bool overlap_prefill = true;
 };
 enum class ProjectionRole { Up, Gate, Down };
 struct ExpertTensorBinding {

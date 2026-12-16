@@ -128,6 +128,7 @@ struct ProgramShape {
     ggml_type scatter_index_type = GGML_TYPE_I64;
     // Zero uses hidden_size. Separate width supports padded expert inputs.
     int64_t input_size = 0;
+    bool overlap_prefill = true;  // EngineConfig::overlap_prefill
 };
 
 // Session-owned staged expert execution. Routing and surrounding backbone graphs

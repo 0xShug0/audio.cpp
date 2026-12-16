@@ -280,7 +280,7 @@ public:
         for (auto & layer : layers)
             for (const auto * graphs : {&layer.graphs, &layer.half_graphs[0], &layer.half_graphs[1]})
                 for (auto * graph : *graphs) core::release_backend_graph_resources(execution.backend(), graph, true);
-        if (copy) ggml_backend_free(copy);
+        core::free_backend(copy);
     }
 };
 
@@ -404,7 +404,7 @@ size_t ExpertProgram::add_layer(const ExpertMath & math, const ExpertWeights & w
     // Pinned experts can upload into one half of the cache while the other half computes (run_gpu_overlapped).
     const auto half = s.config.cache_slots / 2;
     const auto alignment = ggml_backend_buft_get_alignment(ggml_backend_get_default_buffer_type(s.execution.backend()));
-    bool overlap = store && store->pinned() && !placement && !core::is_host_backend(s.execution.backend()) &&
+    bool overlap = s.config.overlap_prefill && store && store->pinned() && !placement && !core::is_host_backend(s.execution.backend()) &&
         s.config.cache_slots % 2 == 0;
     for (auto * w : {weights.up, weights.gate, weights.down})
         if (w && static_cast<size_t>(half) * w->nb[2] % alignment != 0) overlap = false;

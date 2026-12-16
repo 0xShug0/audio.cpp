@@ -270,6 +270,7 @@ CallId MoeEngine::add_call(LayerId id, CallShape shape, std::shared_ptr<core::Gr
         config.experts = layer.math.routing.experts;
         config.cache_slots = s.storage ? s.config.cache_slots : layer.math.routing.experts;
         config.scatter_index_type = shape.scatter_index_type;
+        config.overlap_prefill = s.config.overlap_prefill;
         int64_t maximum = std::max(shape.minimum_rows, std::min(shape.tokens, shape.maximum_rows));
         int64_t bucket = 1; while (bucket < maximum) bucket *= 2;
         for (int64_t count = shape.minimum_rows; count <= bucket; count *= 2) config.rows_per_expert.push_back(count);
