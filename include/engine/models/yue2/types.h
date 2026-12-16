@@ -44,6 +44,7 @@ struct Yue2VAEConfig {
     int64_t decoder_extra_units = 0;
     std::vector<int64_t> decoder_output_padding;
     int64_t decode_output_offset = -64;
+    bool use_u1 = false;
 };
 
 struct Yue2SamplingConfig {

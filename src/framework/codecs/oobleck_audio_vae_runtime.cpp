@@ -72,6 +72,9 @@ std::vector<int64_t> channel_plan(const OobleckAudioVaeConfig & config) {
 }
 
 void validate_config(const OobleckAudioVaeConfig & config) {
+    if (config.decoder_input_kernel <= 0 || config.decoder_input_stride <= 0 || config.decoder_input_padding < 0) {
+        throw std::runtime_error("Invalid Oobleck decoder input convolution");
+    }
     if (config.decoder_pre_units < 0 || config.decoder_extra_units < 0) {
         throw std::runtime_error("Oobleck audio VAE decoder unit counts must be nonnegative");
     }
@@ -309,7 +312,7 @@ OobleckAudioVaeWeights load_weights(
         options.weight_storage_type,
         channels.back(),
         config.decoder_latent_dim,
-        7,
+        config.decoder_input_kernel,
         true);
     for (int64_t i = 0; i < config.decoder_pre_units; ++i) {
         weights.decoder_pre_units.push_back(load_residual_unit(
@@ -625,7 +628,8 @@ private:
 
     core::TensorValue build_graph_output(core::ModuleBuildContext & ctx) const {
         const auto channels = channel_plan(config_);
-        auto hidden = modules::Conv1dModule({config_.decoder_latent_dim, channels.back(), 7, 1, 3, 1, true})
+        auto hidden = modules::Conv1dModule({config_.decoder_latent_dim, channels.back(), config_.decoder_input_kernel,
+            config_.decoder_input_stride, config_.decoder_input_padding, 1, true})
                           .build(ctx, input_, weights_.decoder_in_conv);
         for (size_t i = 0; i < weights_.decoder_pre_units.size(); ++i) {
             hidden = residual_unit(ctx, hidden, weights_.decoder_pre_units[i], channels.back(),

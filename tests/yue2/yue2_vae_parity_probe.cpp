@@ -134,6 +134,12 @@ int main(int argc, char ** argv) {
             const auto root = engine::io::json::parse_file(config_path);
             config.decoder_pre_units = engine::io::json::optional_i64(root, "decoder_pre_units", 0);
             config.decoder_extra_units = engine::io::json::optional_i64(root, "decoder_extra_units", 0);
+            if (engine::io::json::optional_string(root, "decoder_upscaler", "") == "u1") {
+                config.decoder_latent_dim = 128;
+                config.decoder_input_kernel = 13;
+                config.decoder_input_stride = 2;
+                config.decoder_input_padding = 6;
+            }
             if (root.find("decoder_output_padding"))
                 config.decoder_output_padding = engine::io::json::require_i64_array(root, "decoder_output_padding");
         }
@@ -147,6 +153,7 @@ int main(int argc, char ** argv) {
                 auto assets = std::make_shared<engine::models::yue2::Yue2Assets>(
                     *engine::models::yue2::load_yue2_assets(package));
                 assets->vae_weights = source;
+                if (!config_path.empty()) assets->config.vae = engine::models::yue2::load_yue2_vae_config(config_path);
                 pipeline = std::make_unique<engine::models::yue2::Yue2PipelineRuntime>(execution, assets,
                     engine::assets::TensorStorageType::Native, engine::assets::TensorStorageType::Native,
                     1400ull << 20, 1400ull << 20, 512ull << 20, 512ull << 20, 512ull << 20, 512ull << 20);
@@ -157,7 +164,10 @@ int main(int argc, char ** argv) {
                 const auto operation = json::optional_string(item, "mode", "decode");
                 const auto count = json::require_i64(item, "frames");
                 const auto values = read_f32_file(json::require_string(item, "input"));
-                if (json::optional_bool(item, "release", false)) runtime.release_runtime_graphs();
+                if (json::optional_bool(item, "release", false)) {
+                    runtime.release_runtime_graphs();
+                    if (pipeline) pipeline->release_runtime_graphs();
+                }
                 std::vector<float> actual;
                 const auto run_start = std::chrono::steady_clock::now();
                 if (operation == "pipeline") {
@@ -194,6 +204,7 @@ int main(int argc, char ** argv) {
             auto assets = std::make_shared<engine::models::yue2::Yue2Assets>(
                 *engine::models::yue2::load_yue2_assets(arg_value(argc, argv, "--package-root")));
             assets->vae_weights = source;
+            if (!config_path.empty()) assets->config.vae = engine::models::yue2::load_yue2_vae_config(config_path);
             engine::models::yue2::Yue2PipelineRuntime pipeline(execution, assets,
                 engine::assets::TensorStorageType::Native, engine::assets::TensorStorageType::Native,
                 1400ull << 20, 1400ull << 20, 512ull << 20, 512ull << 20, 512ull << 20, 512ull << 20);
