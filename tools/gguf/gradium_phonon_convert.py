@@ -134,7 +134,8 @@ def build_package(lang:str, work:Path, output:Path, converter:Path, license_path
     repo = f"gradium/phonon-40m-{lang}"
     # The GGUF embeds every small file of this folder; its name becomes general.name.
     source = work / f"phonon-40m-{lang}-source"
-    upstream = work / f"phonon-40m-{lang}-upstream"
+    # Downloads are reused, so a new pinned revision must not find the old files.
+    upstream = work / f"phonon-40m-{lang}-{entry['revision'][:12]}"
     source.mkdir(parents=True, exist_ok=True)
     upstream.mkdir(parents=True, exist_ok=True)
     for name in SOURCE_FILES:
