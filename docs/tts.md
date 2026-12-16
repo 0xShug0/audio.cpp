@@ -902,6 +902,67 @@ audiocpp_cli --task tts --family supertonic --model /path/to/supertonic-3 --back
 The legacy request name `speaking_rate` remains accepted for `speed`. Use only
 one name for each request control.
 
+### Q8_0 Package
+
+A Q8_0 package can be made from the F16 package. Every tensor keeps its F16
+package type except the 88 ConvNeXt pointwise kernels of the text encoder, the
+flow (vector estimator) and the vocoder, which become Q8_0 stored as
+`[out, in]` and run as linears. Attention projections, depthwise convs,
+embeddings, norms and the duration predictor stay as they are.
+
+```bash
+names=()
+for b in 0 6 12 18; do for i in 0 1 2 3; do names+=("vector_estimator.vector_estimator.tts.ttl.vector_field.main_blocks.$b.convnext.$i"); done; done
+for b in 2 4 8 10 14 16 20 22; do names+=("vector_estimator.vector_estimator.tts.ttl.vector_field.main_blocks.$b.convnext.0"); done
+for i in 0 1 2 3; do names+=("vector_estimator.vector_estimator.tts.ttl.vector_field.last_convnext.convnext.$i"); done
+for i in 0 1 2 3 4 5; do names+=("text_encoder.tts.ttl.text_encoder.convnext.convnext.$i"); done
+for i in 0 1 2 3 4 5 6 7 8 9; do names+=("vocoder.tts.ae.decoder.convnext.$i"); done
+args=()
+for n in "${names[@]}"; do
+  args+=(--keep-type "weights/$n.pwconv1.weight=q8_0" --keep-type "weights/$n.pwconv2.weight=q8_0")
+done
+audiocpp_gguf --input supertonic-3-f16.gguf --output supertonic-3-q8_0.gguf --type orig "${args[@]}" --overwrite
+```
+
+| Package | Size | Tensors |
+|---|---:|---|
+| `supertonic-3-f16.gguf` | 313 MB | 524 F32, 174 F16, 72 I64 |
+| `supertonic-3-q8_0.gguf` | 193 MB | 504 F32, 106 F16, 88 Q8_0, 72 I64 |
+
+CPU synthesis time for 17.8 s of speech (one voice, without model load, median
+of 3 or 5 runs); `optimized_v1` is `--backend-impl optimized_v1`:
+
+| CPU, threads | F16 | Q8_0 | Q8_0, `optimized_v1` |
+|---|---:|---:|---:|
+| Xeon Gold 5412U, 8 | 2.55 s | 2.10 s | 1.18 s |
+| Xeon Gold 5412U, 16 | 1.92 s | 1.51 s | 0.86 s |
+| Ryzen 9 5950X (AVX2), 7 | 2.91 s | 2.31 s | 2.21 s |
+| Ryzen 9 5950X (AVX2), 14 | 2.17 s | 1.89 s | 1.95 s |
+
+Peak RSS drops from 345 MB to 233 MB.
+
+Quality, ten preset voices reading the same 42-word Russian text (420 words),
+transcribed with GigaAM-v4: F16 has 4 word errors, Q8_0 1 (default kernels) or
+2 (`optimized_v1`) on the Xeon and 0 on the Ryzen, at the same places where F16
+also errs. Durations equal the F16 ones to the sample. Waveforms drift, since
+the flow amplifies any rounding: correlation with the F16 output averages 0.88
+(spectral correlation 0.96); F16 with another seed gives 0.02 (0.49).
+
+GPU backends: on CUDA (RTX 5060 Ti) and Metal (Apple M1) both packages load
+and run with no unsupported ops, and the F16 package output is byte-identical
+to the previous runtime on both. Synthesis time for the same 17.8 s,
+median of 3:
+
+| Backend | F16 | Q8_0 |
+|---|---:|---:|
+| CUDA, RTX 5060 Ti | 0.336 s | 0.310 s |
+| Metal, Apple M1 | 0.87 s | 0.81 s |
+
+Word errors with the Q8_0 package: CUDA 2 of 420 (F16 3), Metal 3 of 168 on
+four voices (F16 2), all in phrases where F16 also errs. On both backends the
+durations differ from the CPU ones by a few milliseconds (up to 8 ms), with the
+F16 package as well.
+
 ## VibeVoice
 
 > [!WARNING]

@@ -160,7 +160,7 @@ Status labels:
 | `sortformer_diar` | Done | Pass | --- | Pass | Pass |
 | `sortformer_diar_v2` | Done | Pass | Pass | Pass (mixed; output-turn criteria) | No (speaker drift) |
 | `stable_audio` | Done | Pass | --- | Pass (drift) | Pass (drift) |
-| `supertonic` | Done | Pass | Pass | Pass | No (Q8 blockers unresolved) |
+| `supertonic` | Done | Pass | Pass | Pass | Pass (pointwise Q8_0; CPU, CUDA, Metal; ASR match, drift) |
 | `tf_gridnet` | Done | --- | Pass (F32) | --- | --- |
 | `tone_color_vc` | Done | --- | Pass (F32) | Pass (F16, drift) | No (drift) |
 | `universr` | Done | --- | Pass | --- | --- |
@@ -213,9 +213,14 @@ Q8 packaging notes:
   can produce long-form quality problems such as large silence.
 - `supertonic` F16 is intentionally mixed type. Keep duration predictor,
   vocoder, non-weight tensors, embeddings, codebook tensors, and norm tensors in
-  F32; convert only compatible projection weights to F16. Supertonic Q8 is not
-  currently supported: broader Q8 packages still hit CUDA Q8 copy/layout
-  blockers in text/vector graph paths, so the Q8 blocker is not fully solved.
+  F32; convert only compatible projection weights to F16. The tested Q8_0
+  package is made from the F16 one with `--type orig` and one `--keep-type
+  <name>=q8_0` per ConvNeXt pointwise kernel of the text encoder, the flow and
+  the vocoder (88 tensors, stored as `[out, in]`); everything else keeps its F16
+  package type. It is 193 MB instead of 313 MB and faster on CPU; the recipe
+  and numbers are in [TTS: Supertonic](tts.md#supertonic). Tested on CPU,
+  CUDA and Metal. Broader Q8 packages (more tensor groups quantized) still hit
+  CUDA Q8 copy/layout blockers in text/vector graph paths.
 - `voxtral_realtime` also has a tested `q4_k` package. In a quick CUDA path
   check it was smaller and faster than Q8_0, while transcript output matched
   Q8_0 except for one capitalization-only difference.
@@ -328,7 +333,9 @@ NF4 payload, uses the quant-state shape for GGUF metadata, re-quantizes the deco
 weights to GGML Q8_0, and skips the BNB helper tensors from the output.
 
 `--keep-type` only overrides the GGUF output type for normal tensors. It does not decode
-raw BNB NF4 U8 tensors by itself.
+raw BNB NF4 U8 tensors by itself. A quantized `--keep-type` may also name a pointwise
+conv kernel `[out, in, 1]`: it is stored squeezed as `[out, in]` (Q8_0 rows run along the
+input channels), so the model has to accept the 2-D form as a linear over channels.
 
 Use `--exclude-prefix <logical-prefix>` to omit a tensor subtree that the audio.cpp model
 does not load, for example an unused vision tower in a shared language-model checkpoint.
