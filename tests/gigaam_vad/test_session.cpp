@@ -2,7 +2,8 @@
 // gigaam_vad for its GGUF; pink noise gives no speech; sample_16k.wav gives ordered speech spans inside the input, the
 // same for an interleaved stereo copy, and longform segments of at most max_segment_duration_sec that cover every span;
 // a streaming session is refused. With a GigaAM-v4 GGUF as well, gigaam_asr audio_chunk_mode=vad with this VAD
-// transcribes noise as nothing and speech in the VAD's longform segments.
+// transcribes noise as nothing and speech in the VAD's longform segments, and at audio_chunk_duration_sec=0.78 cuts
+// them into chunks no shorter than one analysis window.
 //
 // Requires models/GigaAM-VAD-GGUF/gigaam-vad-f32.gguf (see docs/models/gigaam_vad.md); without it the test SKIPs via
 // SKIP_RETURN_CODE. The gigaam_asr part runs only if models/GigaAM-ASR-GGUF/gigaam-v4-rnnt-f16.gguf exists. Pass
@@ -172,7 +173,26 @@ int main(int argc, char ** argv) {
             check(!speech_text.text_output->text.empty(), "gigaam_asr: no text for speech");
             check(speech_text.speech_segments.size() == expected.size(),
                   "gigaam_asr: chunks are not the VAD's longform segments");
-            asr_note = "gigaam_asr with this VAD: \"" + speech_text.text_output->text + "\"";
+            // audio_chunk_duration_sec below 1 s: the VAD's 1 s segments are cut into pieces of that length, and a
+            // tail shorter than one analysis window (320 samples) is attached to the piece before it. At 0.78 s
+            // (12 480 samples) the first segment of this file, 12 672 samples, used to leave a 192-sample piece.
+            const int64_t piece = 12480;
+            const auto pieces = run(*asr, {16000, 1, wav.samples},
+                {{"audio_chunk_mode", "vad"}, {"audio_chunk_duration_sec", "0.78"}}).speech_segments;
+            const auto one_second =
+                run(*vad, {16000, 1, wav.samples}, {{"segmentation", "longform"}, {"max_segment_duration_sec", "1"}})
+                    .speech_segments;
+            check(pieces.size() >= one_second.size(), "gigaam_asr 0.78 s: fewer chunks than VAD segments");
+            for (const auto & segment : pieces) {
+                const int64_t length = segment.span.end_sample - segment.span.start_sample;
+                check(length >= 320 && length < piece + 320,
+                      "gigaam_asr 0.78 s: a chunk of " + std::to_string(length) + " samples");
+            }
+            asr_note = "gigaam_asr with this VAD: \"" + speech_text.text_output->text + "\"; " +
+                       std::to_string(pieces.size()) + " chunks at 0.78 s, first VAD segment at 1 s " +
+                       std::to_string(one_second.empty() ? 0 : one_second.front().span.end_sample -
+                                                                  one_second.front().span.start_sample) +
+                       " samples";
         }
         std::printf("%zu speech spans, %zu longform segments (5 s); %s\n", speech.size(), longform.size(),
                     asr_note.c_str());

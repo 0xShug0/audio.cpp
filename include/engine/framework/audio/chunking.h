@@ -93,6 +93,12 @@ std::vector<runtime::TimeSpan> plan_vad_audio_chunks(
     runtime::IOfflineVoiceTaskSession & vad_session,
     const VadAudioChunkOptions & options);
 
+// A chunk shorter than min_samples (for example one STFT window) cannot be decoded. One that directly follows the
+// previous chunk is attached to it; if the joined chunk would be longer than max_samples (the longest audio the model
+// accepts), the boundary moves back instead, so the short chunk grows to min_samples. No audio is dropped or covered
+// twice. A short chunk after a gap, or a short first chunk, is left as is. max_samples must be at least 2 * min_samples.
+void attach_short_audio_chunks(std::vector<runtime::TimeSpan> & chunks, int64_t min_samples, int64_t max_samples);
+
 std::vector<runtime::TimeSpan> plan_quiet_energy_audio_chunks(
     const std::vector<float> & mono_samples,
     const QuietEnergyAudioChunkOptions & options);

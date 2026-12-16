@@ -151,12 +151,7 @@ public:
         } else {
             throw std::runtime_error("GigaAM supports auto, fixed, quiet_energy, vad, and none audio chunking");
         }
-        // Keep a sub-window tail attached to its preceding chunk rather than discarding audio.
-        if (chunks.size() > 1 && chunks.back().end_sample - chunks.back().start_sample < 320 &&
-            chunks[chunks.size() - 2].end_sample == chunks.back().start_sample) {
-            chunks[chunks.size() - 2].end_sample = chunks.back().end_sample;
-            chunks.pop_back();
-        }
+        audio::attach_short_audio_chunks(chunks, kAnalysisWindowSamples, kMaxChunkSamples);
         runtime::TaskResult result;
         result.text_output = runtime::Transcript{"", ""};
         debug::trace_log_scalar("gigaam_asr.audio_chunk_count", static_cast<int64_t>(chunks.size()));
@@ -573,6 +568,12 @@ private:
     }
 
     static constexpr size_t kVadWindow = 512;  // 32 ms at 16 kHz, the Silero streaming window
+    // A shorter chunk has no full STFT window (n_fft 320, 20 ms): it is attached to the chunk before it.
+    static constexpr int64_t kAnalysisWindowSamples = 320;
+    // The longest chunk GigaAM is given: modeling_gigaam's transcribe() refuses more than 30 s (LONGFORM_THRESHOLD) and
+    // transcribe_longform cuts at strict_limit_duration = 30 s. audio_chunk_duration_sec stops at 25 s, so attaching a
+    // short tail stays below it; the limit only keeps the attach rule from growing a chunk past what the model takes.
+    static constexpr int64_t kMaxChunkSamples = 30 * 16000;
 
 private:
     // audio_chunk_mode=vad drops only stretches without speech that are long enough to be cut between two speech

@@ -89,7 +89,8 @@ audiocpp_cli --task asr --family gigaam_asr \
 `gigaam_asr` asks this VAD for `segmentation=longform` with
 `max_segment_duration_sec` equal to its `audio_chunk_duration_sec` (25 s by
 default; below 1 s it asks for 1 s and cuts each segment into pieces of the
-requested length), so the chunks are those of `transcribe_longform` with the same
+requested length, a tail shorter than one 20 ms analysis window joining the
+piece before it), so the chunks are those of `transcribe_longform` with the same
 limit (`strict_limit_duration`). Python's default for GigaAM-v4 is 30 s; pass
 `audio_chunk_duration_sec=30` to get its chunks exactly. The rules: speech found with a
 hysteresis (0.5 to start, below 0.35 to end, at least 100 ms), long speech cut at
