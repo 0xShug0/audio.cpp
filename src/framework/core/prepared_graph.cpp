@@ -502,7 +502,7 @@ void PreparedGraph::compute(GraphId id) {
         }
         return;
     }
-    const auto status = scheduler_ ? ggml_backend_sched_graph_compute(scheduler_.get(), entry.graph)
+    const auto status = scheduler_ ? compute_backend_sched_graph(scheduler_.get(), entry.graph)
         : compute_graph(execution_, entry.graph, entry.plan, entry.label.c_str());
     if (status != GGML_STATUS_SUCCESS)
         throw std::runtime_error(entry.label + " graph execution failed");

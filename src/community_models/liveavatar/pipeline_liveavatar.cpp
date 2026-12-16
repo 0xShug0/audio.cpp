@@ -101,7 +101,7 @@ public:
     }
 
     ggml_status compute(ggml_cgraph * graph) const {
-        const ggml_status status = ggml_backend_sched_graph_compute(scheduler_, graph);
+        const ggml_status status = engine::core::compute_backend_sched_graph(scheduler_, graph);
         ggml_backend_sched_synchronize(scheduler_);
         return status;
     }

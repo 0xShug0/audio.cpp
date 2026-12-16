@@ -950,6 +950,13 @@ ggml_status compute_backend_graph(
         : ggml_backend_graph_compute(backend, graph);
 }
 
+ggml_status compute_backend_sched_graph(ggml_backend_sched_t sched, ggml_cgraph * graph) {
+    if (sched == nullptr || graph == nullptr) {
+        return GGML_STATUS_FAILED;
+    }
+    return ggml_backend_sched_graph_compute(sched, graph);
+}
+
 ggml_status compute_backend_graph_async(
     ggml_backend_t backend,
     ggml_cgraph * graph,
