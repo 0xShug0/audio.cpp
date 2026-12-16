@@ -107,7 +107,7 @@
     {
       "id": "confucius4_r2t2_q4_k_m",
       "display_name": "Confucius4-R2T2 1.7B Q4_K_M GGUF (speech imatrix)",
-      "description": "Community speech-imatrix Q4_K_M quantization (1,259.9 MB, 4.34% full 6-lang FLEURS, +0.10 pp vs F16) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision; full report in QUANTIZATION.md. Quantized derivative work of netease-youdao/Confucius4-R2T2 under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
+      "description": "Community speech-imatrix Q4_K_M quantization (1,318.2 MB, 4.37% full 6-lang FLEURS, +0.13 pp vs F16) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision; full report in QUANTIZATION.md. Quantized derivative work of netease-youdao/Confucius4-R2T2 under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
       "format": "gguf",
       "precision": "q4_k_m",
       "target_directory": "Confucius4-R2T2-1.7B-GGUF",
@@ -117,14 +117,14 @@
       "download": {
         "kind": "huggingface_snapshot",
         "repo": "Nairod785/Confucius4-R2T2-1.7B-GGUF",
-        "revision": "5089034ac49ebbb8000d32630c4214cbdfc2ee4f",
+        "revision": "66d1eb220580db18986630c44c45b934ff05d1e6",
         "gated": false
       }
     },
     {
       "id": "confucius4_r2t2_q3_k_m",
       "display_name": "Confucius4-R2T2 1.7B Q3_K_M GGUF (compact speech imatrix)",
-      "description": "Compact community speech-imatrix Q3_K_M quantization (1,063.1 MB, 4.88% full 6-lang FLEURS) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision; full report in QUANTIZATION.md. Quantized derivative work of netease-youdao/Confucius4-R2T2 under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
+      "description": "Compact community speech-imatrix Q3_K_M quantization (1,194.4 MB, 4.52% full 6-lang FLEURS) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision; full report in QUANTIZATION.md. Quantized derivative work of netease-youdao/Confucius4-R2T2 under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
       "format": "gguf",
       "precision": "q3_k_m",
       "target_directory": "Confucius4-R2T2-1.7B-GGUF",
@@ -134,14 +134,14 @@
       "download": {
         "kind": "huggingface_snapshot",
         "repo": "Nairod785/Confucius4-R2T2-1.7B-GGUF",
-        "revision": "5089034ac49ebbb8000d32630c4214cbdfc2ee4f",
+        "revision": "66d1eb220580db18986630c44c45b934ff05d1e6",
         "gated": false
       }
     },
     {
       "id": "confucius4_r2t2_0_6b_q6_k",
       "display_name": "Confucius4-R2T2 0.6B Q6_K GGUF (speech imatrix)",
-      "description": "Community speech-imatrix Q6_K quantization of Confucius4-R2T2-0.6B (691.5 MB, 7.07% full 6-lang FLEURS, +0.05 pp vs F16) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision. Quantized derivative work of netease-youdao/Confucius4-R2T2-0.6B under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
+      "description": "Community speech-imatrix Q6_K quantization of Confucius4-R2T2-0.6B (680.5 MB, 7.10% full 6-lang FLEURS, +0.08 pp vs F16) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision. Quantized derivative work of netease-youdao/Confucius4-R2T2-0.6B under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
       "format": "gguf",
       "precision": "q6_k",
       "target_directory": "Confucius4-R2T2-0.6B-GGUF",
@@ -151,14 +151,14 @@
       "download": {
         "kind": "huggingface_snapshot",
         "repo": "Nairod785/Confucius4-R2T2-0.6B-GGUF",
-        "revision": "228b99ee0d9097ab0e10a57740e1ecd632441871",
+        "revision": "f6a9611f9a59e50ae5909b2997b165d850f9d83b",
         "gated": false
       }
     },
     {
       "id": "confucius4_r2t2_0_6b_iq4_xs",
       "display_name": "Confucius4-R2T2 0.6B IQ4_XS GGUF (compact fast speech imatrix)",
-      "description": "Compact community speech-imatrix IQ4_XS quantization of Confucius4-R2T2-0.6B (531.6 MB, 7.30% full 6-lang FLEURS) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision. Quantized derivative work of netease-youdao/Confucius4-R2T2-0.6B under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
+      "description": "Compact community speech-imatrix IQ4_XS quantization of Confucius4-R2T2-0.6B (560.8 MB, 7.29% full 6-lang FLEURS) by NairoDorian (Hugging Face: Nairod785), pinned to a fixed revision. Quantized derivative work of netease-youdao/Confucius4-R2T2-0.6B under the NetEase Youdao Model Use License - see LICENSE, LICENSE_zh and NOTICE in the download repo.",
       "format": "gguf",
       "precision": "iq4_xs",
       "target_directory": "Confucius4-R2T2-0.6B-GGUF",
@@ -168,7 +168,7 @@
       "download": {
         "kind": "huggingface_snapshot",
         "repo": "Nairod785/Confucius4-R2T2-0.6B-GGUF",
-        "revision": "228b99ee0d9097ab0e10a57740e1ecd632441871",
+        "revision": "f6a9611f9a59e50ae5909b2997b165d850f9d83b",
         "gated": false
       }
     },

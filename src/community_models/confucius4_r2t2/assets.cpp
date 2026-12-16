@@ -197,15 +197,11 @@ std::shared_ptr<const assets::TensorSource> open_model_weights(
     return resources.open_tensor_source("weights");
 }
 
-/// Restrict R2T2 checkpoints to the standard GGML storage types supported by
-/// TensorSource and this graph so unsupported quantizations fail at load time
-/// instead of during inference.
+/// Restrict R2T2 checkpoints to the storage types validated for this graph so
+/// unsupported quantizations fail at load time instead of during inference.
 void validate_checkpoint_weight_types(const assets::TensorSource & source) {
-    static constexpr std::array<std::string_view, 20> kSupported = {
-        "f32", "f16", "bf16",
-        "q4_0", "q4_1", "q5_0", "q5_1", "q8_0",
-        "q2_k", "q3_k", "q4_k", "q5_k", "q6_k",
-        "iq2_xxs", "iq2_xs", "iq2_s", "iq3_xxs", "iq3_s", "iq4_nl", "iq4_xs"};
+    static constexpr std::array<std::string_view, 10> kSupported = {
+        "f32", "f16", "bf16", "q8_0", "q5_1", "q2_k", "q3_k", "q4_k", "q6_k", "iq4_xs"};
     for (const auto & meta : source.tensors()) {
         if (meta.name.size() < 7 || meta.name.compare(meta.name.size() - 7, 7, ".weight") != 0) {
             continue;
@@ -218,9 +214,7 @@ void validate_checkpoint_weight_types(const assets::TensorSource & source) {
             continue;
         }
         throw std::runtime_error(
-            "R2T2 ASR supports standard GGML float/legacy/K/I-quant weights "
-            "(f32/f16/bf16/q4_0/q4_1/q5_0/q5_1/q8_0/q2_k/q3_k/q4_k/q5_k/q6_k/"
-            "iq2_xxs/iq2_xs/iq2_s/iq3_xxs/iq3_s/iq4_nl/iq4_xs), but tensor '" +
+            "R2T2 ASR supports f32/f16/bf16/q8_0/q5_1/q2_k/q3_k/q4_k/q6_k/iq4_xs weights, but tensor '" +
             meta.name + "' is " + meta.dtype + ". Reconvert the checkpoint with a supported type.");
     }
 }
