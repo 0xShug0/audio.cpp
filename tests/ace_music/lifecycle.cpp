@@ -32,17 +32,17 @@ int main(int argc, char ** argv) {
         debug::configure_logging({true, log});
         options.backend = {minitts::cli::parse_backend(backend), 0, 8};
         if (direct_output_conv)
-            options.options["decoder_direct_output_conv"] = "true";
+            options.options["vae_direct_output_conv"] = "true";
         if (mem_saver)
             options.options["mem_saver"] = "true";
         if (tile_frames)
-            options.options["decoder_tile_frames"] = *tile_frames;
+            options.options["vae_tile_frames"] = *tile_frames;
         json::Value::Object plan;
         if (encoder_backend)
             plan["text_encoder"] = json::Value::make_object({
                 {"backend", json::Value::make_string(*encoder_backend)}});
         if (decoder)
-            plan["decoder"] = json::Value::make_object({{"impl", json::Value::make_string(*decoder)}});
+            plan["vae"] = json::Value::make_object({{"impl", json::Value::make_string(*decoder)}});
         if (decoder || encoder_backend)
             options.options["exec_plan"] = json::stringify(json::Value::make_object(std::move(plan)));
         auto registry = rt::make_default_registry();

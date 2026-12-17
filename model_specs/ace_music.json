@@ -122,7 +122,7 @@
       {
         "name": "mem_saver",
         "type": "bool",
-        "description": "Shortcut for CPU text encoding and waveform decoder tiles capped at 64 latent frames. Independent controls are exec_plan.text_encoder.backend and decoder_tile_frames.",
+        "description": "Shortcut for CPU text encoding and waveform decoder tiles capped at 64 latent frames. Independent controls are exec_plan.text_encoder.backend and vae_tile_frames.",
         "default": false,
         "required": false
       },
@@ -155,21 +155,21 @@
         "required": false
       },
       {
-        "name": "decoder_implicit_gemm",
+        "name": "vae_implicit_gemm",
         "type": "bool",
-        "description": "Use implicit GEMM for GGML decoder convolutions on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. decoder_direct_output_conv takes precedence for the final layer.",
+        "description": "Use implicit GEMM for GGML decoder convolutions on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. vae_direct_output_conv takes precedence for the final layer.",
         "default": true,
         "required": false
       },
       {
-        "name": "decoder_direct_output_conv",
+        "name": "vae_direct_output_conv",
         "type": "bool",
-        "description": "Use direct convolution for the waveform decoder output layer. Requires CUDA and exec_plan.decoder.impl=ggml. Reduces decoding time with a small increase in peak VRAM.",
+        "description": "Use direct convolution for the waveform decoder output layer. Requires CUDA and exec_plan.vae.impl=ggml. Reduces decoding time with a small increase in peak VRAM.",
         "default": false,
         "required": false
       },
       {
-        "name": "decoder_tile_frames",
+        "name": "vae_tile_frames",
         "type": "int",
         "description": "Waveform decoder tile length in latent frames, including its 32-frame context overlap. Smaller tiles reduce activation memory. mem_saver caps this value at 64.",
         "min": 33,
@@ -212,7 +212,7 @@
       {
         "name": "exec_plan",
         "type": "string",
-        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. text_embedding.backend defaults to cpu on CUDA/HIP and follows the text encoder elsewhere. It may be cpu or match the text encoder backend. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
+        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. text_embedding.backend defaults to cpu on CUDA/HIP and follows the text encoder elsewhere. It may be cpu or match the text encoder backend. vae.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
         "default": "{}",
         "required": false
       }
