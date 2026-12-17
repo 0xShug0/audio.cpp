@@ -95,7 +95,7 @@ lines from Q4_0 and all eight from Q8_0.
 | `ace_music.exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `text_embedding.backend` defaults to `cpu` on CUDA/HIP and follows the text encoder elsewhere. `vae.impl` is `ggml`, `cudnn`, or `ane`. |
 
 > [!NOTE]
-> Session keys require the `ace_music.` prefix. Update existing commands and server configurations.
+> Prefer the `ace_music.` prefix. Unprefixed session keys also work. Use only one spelling per option.
 >
 > **Renamed VAE options** (old → new)
 >

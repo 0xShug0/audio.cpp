@@ -37,7 +37,7 @@
     {"name": "duration_sec", "type": "number", "label": "Duration sec", "minimum": 0.1, "maximum": 60, "info": "Optional duration per text chunk; otherwise estimated from the text."},
     {"name": "text_chunk_size", "type": "number", "label": "Text chunk size", "minimum": 1, "step": 1, "default": 200},
     {"name": "text_chunk_mode", "type": "choice", "label": "Text chunk mode", "choices": ["word_budget", "default", "tag_aware", "endline"], "default": "word_budget"},
-    {"name": "weight_type", "type": "choice", "label": "Weight type", "scope": "session", "session_option": "weight_type", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Weight storage precision.", "default": "native"}
+    {"name": "weight_type", "type": "choice", "label": "Weight type", "scope": "session", "session_option": "longcat_audiodit2.weight_type", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Weight storage precision.", "default": "native"}
   ],
   "magenta_realtime_3": [
     {"name": "temperature", "type": "number", "label": "Temperature", "minimum": 0, "default": 1},
