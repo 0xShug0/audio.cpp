@@ -173,13 +173,15 @@ std::string key_symbol_to_abc(std::string key) {
     if (colon != std::string::npos) {
         auto root = key.substr(0, colon);
         const auto mode = key.substr(colon + 1);
-        // The tokenizer uses sharp roots, including nonportable major keys.
+        // The tokenizer uses sharp roots. These are the key names the Python uses.
         if (mode == "major") {
             static const std::map<std::string, std::string> portable = {
-                {"A#", "Bb"}, {"D#", "Eb"}, {"G#", "Ab"},
+                {"A#", "Bb"}, {"C#", "Db"}, {"D#", "Eb"}, {"G#", "Ab"},
             };
             const auto it = portable.find(root);
             if (it != portable.end()) root = it->second;
+        } else if (mode == "minor" && root == "A#") {
+            root = "Bb";
         }
         return root + (mode == "minor" ? "m" : "");
     }
@@ -301,6 +303,68 @@ std::vector<TextInterval> interval_rows(
         std::remove_if(rows.begin(), rows.end(), [](const auto & row) { return row.end <= row.start; }),
         rows.end());
     return rows;
+}
+
+// chord_spelling_sheetsage2.py: picks the root name that keeps the chord tones closest to the key.
+std::string correct_chord_spelling(const std::string & label, const std::string & key) {
+    static const std::map<std::string, std::vector<std::string>> chord_spelling_table = {
+        {"maj", {"1", "3", "5"}}, {"min", {"1", "b3", "5"}}, {"aug", {"1", "3", "#5"}},
+        {"dim", {"1", "b3", "b5"}}, {"sus4", {"1", "4", "5"}}, {"sus4(b7)", {"1", "4", "5", "b7"}},
+        {"sus2", {"1", "2", "5"}}, {"7", {"1", "3", "5", "b7"}}, {"maj7", {"1", "3", "5", "7"}},
+        {"min7", {"1", "b3", "5", "b7"}}, {"minmaj7", {"1", "b3", "5", "7"}}, {"maj6", {"1", "3", "5", "6"}},
+        {"min6", {"1", "b3", "5", "6"}}, {"dim7", {"1", "b3", "b5", "bb7"}}, {"hdim7", {"1", "b3", "b5", "b7"}},
+    };
+    const auto colon = label.find(':');
+    if (colon == std::string::npos) {
+        return label;
+    }
+    auto quality = label.substr(colon + 1);
+    quality = quality.substr(0, quality.find('/'));
+    const auto root = std::find(kChromaticSharps.begin(), kChromaticSharps.end(), label.substr(0, colon));
+    if (root == kChromaticSharps.end() || chord_spelling_table.count(quality) == 0) {
+        return label;
+    }
+    const int root_pitch = static_cast<int>(root - kChromaticSharps.begin());
+    constexpr std::array<int, 7> natural = {0, 2, 4, 5, 7, 9, 11};
+    // C D E F G A B on the circle of fifths, counted from C; also MAJOR_SCALE_FIFTHS, the degrees 1-7.
+    constexpr std::array<int, 7> fifths = {0, 2, 4, -1, 1, 3, 5};
+    const int key_pos = key_accidental_count(key_symbol_to_abc(key));
+    std::string best_root;
+    int best_score = 0;
+    for (size_t letter = 0; letter < natural.size(); ++letter) {
+        const int accidental = (root_pitch - natural[letter] + 18) % 12 - 6;
+        const int root_pos = fifths[letter] + accidental * 7;
+        int score = 0;
+        for (const auto & degree : chord_spelling_table.at(quality)) {
+            const int alteration = static_cast<int>(std::count(degree.begin(), degree.end(), '#')) -
+                static_cast<int>(std::count(degree.begin(), degree.end(), 'b'));
+            const int tone_pos = root_pos + fifths[static_cast<size_t>(degree.back() - '1')] + alteration * 7;
+            const int relative_pos = std::max(std::abs(tone_pos - (key_pos + 2)) - 3, 0);
+            score += degree == "1" ? relative_pos * 2 : relative_pos;  // root matters more
+        }
+        if (best_root.empty() || score < best_score) {
+            best_score = score;
+            best_root = std::string(1, "CDEFGAB"[letter]) +
+                std::string(static_cast<size_t>(std::abs(accidental)), accidental < 0 ? 'b' : '#');
+        }
+    }
+    return best_root + label.substr(colon);
+}
+
+// Each chord takes the key at its middle.
+std::vector<TextInterval> correct_chord_rows(
+    std::vector<TextInterval> chords,
+    const std::vector<TextInterval> & keys) {
+    for (auto & chord : chords) {
+        size_t key = 0;
+        while (key + 1 < keys.size() && keys[key].end < (chord.start + chord.end) / 2.0) {
+            ++key;
+        }
+        if (!keys.empty()) {
+            chord.value = correct_chord_spelling(chord.value, keys[key].value);
+        }
+    }
+    return chords;
 }
 
 std::vector<NotationMeasure> infer_measures(const std::vector<BeatRow> & beats) {
@@ -823,7 +887,7 @@ std::string events_to_abc(const std::vector<SheetSage2Event> & events, double du
         unit_denominator = std::lcm(unit_denominator, measure.abc_denominator * 4);
     }
     const auto key_rows = interval_rows(events, "key", duration);
-    const auto chord_rows = interval_rows(events, "chord", duration);
+    const auto chord_rows = correct_chord_rows(interval_rows(events, "chord", duration), key_rows);
     const auto structure_rows = interval_rows(events, "structure", duration);
     auto keys = fill_text_intervals(
         key_rows,
