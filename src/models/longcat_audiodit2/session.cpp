@@ -30,7 +30,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             std::shared_ptr<const model_spec::ModelContract> contract)
         : RuntimeSessionBase(options), task_(task), assets_(std::move(assets)), contract_(std::move(contract)),
           storage_(assets::parse_tensor_storage_type(
-              runtime::find_option(options.options, {"weight_type"}).value_or("native"))) {
+              runtime::find_option(options.options, {"longcat_audiodit2.weight_type", "weight_type"}).value_or("native"))) {
         runtime::validate_spec_backed_session_options(options, *contract_, "longcat_audiodit2", "LongCat-AudioDiT2");
         if (task.mode != runtime::RunMode::Offline ||
             (task.task != runtime::VoiceTaskKind::Tts && task.task != runtime::VoiceTaskKind::VoiceCloning))

@@ -62,9 +62,11 @@ TN is enabled by default with automatic language selection. To disable it, use
 
 ## Session Options (use with `--session-option`)
 
+The unprefixed `weight_type` is also accepted. Use only one spelling per session.
+
 | Option | Values | Default | Meaning |
 |---|---|---|---|
-| `weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Text-encoder and DiT weight storage. Native preserves GGUF precision; the VAE keeps its packaged precision. |
+| `longcat_audiodit2.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Text-encoder and DiT weight storage. Native preserves GGUF precision; the VAE keeps its packaged precision. |
 
 ## Long-form Synthesis
 

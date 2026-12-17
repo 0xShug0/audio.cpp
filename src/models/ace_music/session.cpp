@@ -196,24 +196,27 @@ public:
             const int default_alignment = (cuda_hip || execution.backend_type() == core::BackendType::Vulkan) ? 256 :
                 execution.backend_type() == core::BackendType::Metal ? 64 : 1;
             kv_cache_alignment_ = runtime::parse_positive_i64_option(
-                options().options, {"ace_music.kv_cache_alignment"}, default_alignment);
+                options().options, {"ace_music.kv_cache_alignment", "kv_cache_alignment"}, default_alignment);
             if (kv_cache_alignment_ > 24576)
                 throw std::invalid_argument("ACE Music kv_cache_alignment must not exceed 24576");
             const auto llm_storage = assets::parse_tensor_storage_type(
-                runtime::find_option(options().options, {"ace_music.llm_weight_type"}).value_or("native"));
+                runtime::find_option(options().options, {"ace_music.llm_weight_type", "llm_weight_type"}).value_or("native"));
             const auto dit_storage = assets::parse_tensor_storage_type(
-                runtime::find_option(options().options, {"ace_music.dit_weight_type"}).value_or("native"));
+                runtime::find_option(options().options, {"ace_music.dit_weight_type", "dit_weight_type"}).value_or("native"));
             const auto encoder_storage = assets::parse_tensor_storage_type(
-                runtime::find_option(options().options, {"ace_music.text_encoder_weight_type"}).value_or("native"));
+                runtime::find_option(options().options, {"ace_music.text_encoder_weight_type", "text_encoder_weight_type"}).value_or("native"));
+            const auto vae_option = runtime::find_option_match(
+                options().options, {"ace_music.vae_weight_type", "vae_weight_type"});
             const auto vae_storage = runtime::parse_tensor_storage_option(
-                options().options, "ace_music.vae_weight_type", assets::TensorStorageType::Native,
+                options().options, vae_option ? vae_option->key : "ace_music.vae_weight_type", assets::TensorStorageType::Native,
                 {assets::TensorStorageType::Native, assets::TensorStorageType::F16, assets::TensorStorageType::F32});
             const char * decoder_default = "ggml";
 #ifdef GGML_CUDA_CUDNN_CONV2D
             if (execution.backend_type() == core::BackendType::Cuda)
                 decoder_default = "cudnn";
 #endif
-            const auto plan = runtime::parse_exec_plan(options().options, "ace_music.exec_plan",
+            const auto plan_option = runtime::find_option_match(options().options, {"ace_music.exec_plan", "exec_plan"});
+            const auto plan = runtime::parse_exec_plan(options().options, plan_option ? plan_option->key : "ace_music.exec_plan",
                 {{"vae", decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
                                                {"cudnn", {core::BackendType::Cuda}, {}, {}, {}},
 #ifdef ENGINE_ACE_MUSIC_ANE
@@ -223,15 +226,15 @@ public:
                  {"text_embedding", "ggml", {{"ggml", {core::BackendType::Cpu, execution.backend_type()}, {}, {}, {}}}},
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
             const auto memory_level = runtime::parse_memory_saver_level(
-                runtime::find_option(options().options, {"ace_music.mem_saver"}).value_or("off"));
+                runtime::find_option(options().options, {"ace_music.mem_saver", "mem_saver"}).value_or("off"));
             const bool mem_saver = memory_level != runtime::MemorySaverLevel::Off;
             const bool implicit_gemm = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"ace_music.vae_implicit_gemm"}).value_or("true"),
+                runtime::find_option(options().options, {"ace_music.vae_implicit_gemm", "vae_implicit_gemm"}).value_or("true"),
                 "ace_music.vae_implicit_gemm");
             const auto direct_output_conv = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"ace_music.vae_direct_output_conv"}).value_or("false"),
+                runtime::find_option(options().options, {"ace_music.vae_direct_output_conv", "vae_direct_output_conv"}).value_or("false"),
                 "ace_music.vae_direct_output_conv");
-            auto tile_frames = runtime::parse_int_option(options().options, {"ace_music.vae_tile_frames"})
+            auto tile_frames = runtime::parse_int_option(options().options, {"ace_music.vae_tile_frames", "vae_tile_frames"})
                 .value_or(assets_->decoder_chunk_frames);
             if (tile_frames <= assets_->decoder_chunk_overlap || tile_frames > assets_->decoder_chunk_frames)
                 throw runtime::InvalidRequestError("ACE Music vae_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
@@ -247,22 +250,22 @@ public:
                     core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});
             if (mem_saver)
                 tile_frames = std::min<int64_t>(tile_frames, 64);
-            const auto perf_mode = runtime::find_option(options().options, {"ace_music.perf_mode"}).value_or("off");
+            const auto perf_mode = runtime::find_option(options().options, {"ace_music.perf_mode", "perf_mode"}).value_or("off");
             if (perf_mode != "off" && perf_mode != "cuda_perf")
                 throw runtime::InvalidRequestError("ACE Music perf_mode must be off or cuda_perf");
             const bool cuda_perf = perf_mode == "cuda_perf";
             const bool offline = task_.mode == runtime::RunMode::Offline;
-            const auto overlap_option = runtime::find_option(options().options, {"ace_music.pipeline_overlap"});
+            const auto overlap_option = runtime::find_option(options().options, {"ace_music.pipeline_overlap", "pipeline_overlap"});
             const bool explicit_overlap = overlap_option && runtime::parse_bool_option(*overlap_option, "ace_music.pipeline_overlap");
             const bool release_default =
                 memory_level == runtime::MemorySaverLevel::Aggressive && offline && !explicit_overlap;
             stage_release_ = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"ace_music.stage_release"}).value_or(release_default ? "true" : "false"),
+                runtime::find_option(options().options, {"ace_music.stage_release", "stage_release"}).value_or(release_default ? "true" : "false"),
                 "ace_music.stage_release");
             if (stage_release_ && !offline)
                 throw runtime::InvalidRequestError("ACE Music stage_release requires offline inference");
             const bool packed_projections = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"ace_music.packed_projections"}).value_or(cuda_perf ? "true" : "false"),
+                runtime::find_option(options().options, {"ace_music.packed_projections", "packed_projections"}).value_or(cuda_perf ? "true" : "false"),
                 "ace_music.packed_projections");
             const bool pipeline_overlap = overlap_option ? explicit_overlap : cuda_perf && offline && !stage_release_;
             if (pipeline_overlap && !offline)
@@ -270,9 +273,9 @@ public:
             if (pipeline_overlap && stage_release_)
                 throw runtime::InvalidRequestError("ACE Music pipeline_overlap and stage_release cannot both be enabled");
             auto lm_assets = assets_;
-            const auto adapter = runtime::find_option(options().options, {"ace_music.lora"});
+            const auto adapter = runtime::find_option(options().options, {"ace_music.lora", "lora"});
             const float strength = runtime::parse_finite_float_option(options().options,
-                {"ace_music.lora_scale"}).value_or(1.0F);
+                {"ace_music.lora_scale", "lora_scale"}).value_or(1.0F);
             if (adapter && !adapter->empty() && strength != 0.0F) {
                 auto adapted = std::make_shared<Assets>(*assets_);
                 adapted->lm = load_lm_adapter(assets_->lm, assets_->resources.model_root() /
