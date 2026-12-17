@@ -116,8 +116,9 @@ public:
             .build(ctx, inputs.tokens, embedding);
         hidden = core::reshape_tensor(ctx, hidden, TensorShape::from_dims({batch, steps, width}));
         // CUDA Flash Attention scans each sequence using the mask batch stride.
+        // Vulkan broadcasts one mask across lanes and cannot repeat F16 tensors.
         auto mask = inputs.mask;
-        if (batch > 1)
+        if (batch > 1 && execution.backend_type() != core::BackendType::Vulkan)
             mask = modules::RepeatModule({TensorShape::from_dims({batch, 1, steps, capacity})}).build(ctx, mask);
         TensorValue write;
         for (size_t slot = 0; slot < physical.size(); ++slot) {
