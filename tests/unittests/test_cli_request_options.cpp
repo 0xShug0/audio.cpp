@@ -40,6 +40,25 @@ uint64_t parse_seed(const std::string & value) {
     return *parsed;
 }
 
+void test_memory_saver_levels() {
+    using engine::runtime::MemorySaverLevel;
+    using engine::runtime::parse_memory_saver_level;
+    for (auto value : {"off", "0", "false", "no"})
+        engine::test::require(parse_memory_saver_level(value) == MemorySaverLevel::Off, value);
+    for (auto value : {"balanced", "1", "true", "yes", "on"})
+        engine::test::require(parse_memory_saver_level(value) == MemorySaverLevel::Balanced, value);
+    for (auto value : {"aggressive", "2"})
+        engine::test::require(parse_memory_saver_level(value) == MemorySaverLevel::Aggressive, value);
+    for (auto value : {"", "-1", "3", "2x"}) {
+        try {
+            (void) parse_memory_saver_level(value);
+        } catch (const engine::runtime::InvalidRequestError &) {
+            continue;
+        }
+        throw std::runtime_error(std::string("accepted invalid memory saver level: ") + value);
+    }
+}
+
 void require_seed_rejected(const std::string & value) {
     try {
         (void) parse_seed(value);
@@ -1051,6 +1070,7 @@ int main() {
     test_float_numbers_keep_json_formatting();
     test_unsafe_integer_numbers_are_not_silently_rounded();
     test_malformed_seeds_are_invalid_requests();
+    test_memory_saver_levels();
     test_random_seed_resolution();
     test_audio_only_language_is_request_option();
     test_audio_chunk_shortcut_uses_canonical_name();

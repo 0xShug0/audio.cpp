@@ -46,7 +46,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>> & shared_
         {"lyrics", {"string"}},
         {"max_new_tokens", {"int"}},
         {"max_tokens", {"int"}},
-        {"mem_saver", {"bool"}},
+        {"mem_saver", {"bool", "enum"}},
         {"min_p", {"float"}},
         {"matmul_weight_type", {"enum"}},
         {"negative_prompt", {"string"}},

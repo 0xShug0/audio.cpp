@@ -324,6 +324,16 @@ bool parse_bool_option(const std::string & value, std::string_view key) {
     throw InvalidRequestError(std::string(key) + " must be true/false, yes/no, on/off, or 1/0");
 }
 
+MemorySaverLevel parse_memory_saver_level(std::string_view value) {
+    if (value == "off" || value == "0" || value == "false" || value == "no")
+        return MemorySaverLevel::Off;
+    if (value == "balanced" || value == "1" || value == "true" || value == "yes" || value == "on")
+        return MemorySaverLevel::Balanced;
+    if (value == "aggressive" || value == "2")
+        return MemorySaverLevel::Aggressive;
+    throw InvalidRequestError("mem_saver must be off (0), balanced (1) or aggressive (2)");
+}
+
 std::optional<int> parse_int_option(
     const std::unordered_map<std::string, std::string> & options,
     std::initializer_list<std::string_view> keys) {

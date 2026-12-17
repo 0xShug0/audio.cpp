@@ -9,8 +9,10 @@ public:
     static constexpr int64_t max_batch_size = 4;
 
     LanguageModel(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
-                  assets::TensorStorageType storage, bool packed_projections = false);
+                  assets::TensorStorageType storage, bool packed_projections = false, bool stage_release = false);
     ~LanguageModel();
+    void release_buffers();
+    void restore_weights();
     std::vector<float> prefill(const std::vector<int32_t> & tokens, int64_t loop_depth, int64_t capacity,
                                int64_t logits_offset = 0, int64_t logits_count = 0, int64_t batch = 1);
     std::vector<float> step(const std::vector<int32_t> & tokens);

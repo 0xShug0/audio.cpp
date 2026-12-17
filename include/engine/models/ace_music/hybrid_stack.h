@@ -21,8 +21,10 @@ class HybridStack {
 public:
     HybridStack(core::ExecutionContext & execution, const assets::TensorSource & source,
                 modules::Qwen35DecoderConfig config, std::string prefix,
-                std::string final_norm, StackKind kind, assets::TensorStorageType storage, bool packed_projections = false);
+                std::string final_norm, StackKind kind, assets::TensorStorageType storage, bool packed_projections = false, bool stage_release = false);
     ~HybridStack();
+    void release_weights();
+    void restore_weights();
     LayerOutput layer(core::ModuleBuildContext & ctx, int64_t physical_layer,
                       const core::TensorValue & hidden, const core::TensorValue & positions,
                       const core::TensorValue & mask, const LayerState & state = {},
