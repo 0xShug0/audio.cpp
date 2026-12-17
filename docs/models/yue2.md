@@ -339,6 +339,13 @@ the result panel, and the CLI writes `score.abc` when `--out-dir` is set:
 
 ## Semantic Token Export
 
+To render a complete sequence from [ACE Music](ace_music.md#render-with-yue2),
+pass `--request-option semantic_codes_file=/path/to/semantic.json` with the
+original lyrics and style. YuE2 sets `cot=off` and skips ABC and semantic
+sampling. The supplied frames determine duration. The acoustic stage still
+uses AR prefill for conditioning. For continuation, use `semantic_prefix_file`
+instead. Complete codes cannot be combined with a prefix or ABC score.
+
 Set `export_semantic=true` to attach the semantic stage output as a `semantic`
 artifact (`application/vnd.yue2.semantic+json`). The payload is a flat JSON
 array of codec indices, one integer per semantic frame (25 frames per second)
@@ -488,6 +495,8 @@ script for it.
 | `abc_file` | path | empty | ABC score file; requires `cot=melody` or `cot=full`. |
 | `nar_noise_file` | raw float32 file | empty | Provide a noise file for NAR generation, shaped `[frames,64]`. |
 | `export_semantic` | `true`, `false` | `false` | Attach the semantic token stream as a `semantic` artifact. |
+| `semantic_codes` | JSON array of codec indices | empty | Render exactly these frames without continuation. |
+| `semantic_codes_file` | path | empty | Read the complete sequence from a JSON file. Mutually exclusive with `semantic_codes`. |
 | `semantic_prefix` | JSON array of codec indices | empty | Inline semantic frames to force at the start of the music stream. |
 | `semantic_prefix_file` | path | empty | File holding the same JSON array; ignored when `semantic_prefix` is set. |
 | `guidance_scale` | `0..20` | see description | Semantic classifier-free guidance scale. Default follows the upstream route defaults. Omitted defaults to 1.01 with cot=off, otherwise 1.0. |

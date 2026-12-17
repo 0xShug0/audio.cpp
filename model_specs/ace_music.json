@@ -24,6 +24,21 @@
         "required": false
       },
       {
+        "name": "stop_after",
+        "type": "enum",
+        "values": ["semantic", "audio"],
+        "description": "Stop after semantic codes (offline only) or render audio.",
+        "required": false,
+        "default": "audio"
+      },
+      {
+        "name": "export_semantic",
+        "type": "bool",
+        "description": "Include the 25 Hz semantic codec indices as a JSON artifact.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "duration_sec",
         "type": "float",
         "description": "Requested music duration in seconds.",

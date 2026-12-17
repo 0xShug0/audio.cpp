@@ -1,0 +1,47 @@
+{
+  "id": "ace_music_yue2",
+  "description": "Compose semantic codes with ACE Music and render the complete sequence with YuE2.",
+  "inputs": {
+    "ace_model": "../../models/ace-music-v1-flash-q4_0.gguf",
+    "yue2_model": "../../models/Yue2-3B-GGUF",
+    "caption": "Acoustic folk pop, female vocals, guitar and brushed drums",
+    "lyrics": "[Verse]\nMorning light across the water\nWe follow the river home\n[Chorus]\nTake my hand and walk beside me\nWe will never walk alone",
+    "duration_sec": "30",
+    "seed": "42"
+  },
+  "final_audio": "${render.audio_path}",
+  "steps": [
+    {
+      "id": "compose",
+      "type": "model",
+      "family": "ace_music",
+      "model": "${ace_model}",
+      "session_options": {"ace_music.stage_release": "true"},
+      "task": "gen",
+      "request": {
+        "text": "${caption}",
+        "options": {
+          "lyrics": "${lyrics}",
+          "duration_sec": "${duration_sec}",
+          "seed": "${seed}",
+          "stop_after": "semantic"
+        }
+      }
+    },
+    {
+      "id": "render",
+      "type": "model",
+      "family": "yue2",
+      "model": "${yue2_model}",
+      "task": "gen",
+      "request": {
+        "text": "${lyrics}",
+        "options": {
+          "style": "${caption}",
+          "seed": "${seed}",
+          "semantic_codes_file": "${out_dir}/compose/semantic.json"
+        }
+      }
+    }
+  ]
+}

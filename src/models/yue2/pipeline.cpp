@@ -287,14 +287,15 @@ public:
         Yue2SemanticResult out;
         out.plan = std::move(plan);
         generate_plan_abc(request, out.plan);
-        const auto forced = semantic_tokens_from_codec(request.semantic_prefix);
-        if (!forced.empty() &&
-            static_cast<int64_t>(forced.size()) >= request.generation.semantic.max_tokens) {
+        const bool complete = !request.semantic_codes.empty();
+        const auto forced = semantic_tokens_from_codec(complete ? request.semantic_codes : request.semantic_prefix);
+        if (complete || (!forced.empty() &&
+            static_cast<int64_t>(forced.size()) >= request.generation.semantic.max_tokens)) {
             // The prefix already fills the window: nothing would be sampled, so
             // the AR prefill and its logits are skipped. stop_after=audio still
             // prefills the stream once, in the NAR stage, for its conditioning.
             out.tokens = forced;
-            out.truncated = true;
+            out.truncated = !complete;
             engine::debug::timing_log_scalar("yue2.semantic.tokens", out.tokens.size());
             engine::debug::timing_log_scalar("yue2.semantic.truncated", out.truncated);
             return out;

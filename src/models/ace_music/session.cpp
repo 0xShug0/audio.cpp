@@ -372,6 +372,8 @@ private:
 
     struct Song {
         std::string prefix, solver;
+        bool semantic_only = false;
+        bool export_semantic = false;
         uint32_t seed;
         int64_t depth, maximum, steps;
         TextConditioning text;
@@ -394,12 +396,12 @@ private:
             : kMaxWindowFrames;
         if (frames < 32 || frames > kMaxWindowFrames)
             throw runtime::InvalidRequestError("ACE Music stream_frames_per_event must be between 32 and 768");
-        songs.push_back(plan_song(request));
+        songs.push_back(plan_song(request, streaming));
         generate_music(songs, streaming, started, policy, frames);
         return std::move(songs.front().result);
     }
 
-    Song plan_song(const runtime::TaskRequest & request) {
+    Song plan_song(const runtime::TaskRequest & request, bool streaming = false) {
         require_prepared("ACE Music generation");
         if (stage_release_) {
             if (dit_) dit_->release_buffers();
@@ -410,6 +412,12 @@ private:
         if (!request.text_input || request.text_input->text.empty() || request.audio_input)
             throw runtime::InvalidRequestError("ACE Music requires a caption as text and does not accept audio input");
         const auto seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(42);
+        Song song;
+        song.semantic_only = runtime::find_option(request.options, {"stop_after"}).value_or("audio") == "semantic";
+        if (streaming && song.semantic_only)
+            throw runtime::InvalidRequestError("ACE Music stop_after=semantic requires offline mode");
+        song.export_semantic = song.semantic_only || runtime::parse_bool_option(
+            runtime::find_option(request.options, {"export_semantic"}).value_or("false"), "export_semantic");
         const auto duration = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(30);
         const auto depth = runtime::parse_int_option(request.options, {"loop_depth"}).value_or(assets_->default_loop_depth);
         const auto steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(15);
@@ -480,15 +488,16 @@ private:
         }
         prefix += "\n\n";
         const auto maximum = static_cast<int64_t>(std::floor(duration * 25));
-        Song song;
         song.prefix = std::move(prefix);
         song.solver = solver;
         song.seed = seed;
         song.depth = depth;
         song.maximum = maximum;
         song.steps = steps;
-        song.text = encoders_->encode(prompt, lyric);
-        song.result.audio_output = runtime::AudioBuffer{48000, 2, {}};
+        if (!song.semantic_only) {
+            song.text = encoders_->encode(prompt, lyric);
+            song.result.audio_output = runtime::AudioBuffer{48000, 2, {}};
+        }
         return song;
     }
 
@@ -559,6 +568,7 @@ private:
                 codes.push_back(id);
             if (final && codes.size() < 2)
                 throw std::runtime_error("ACE Music language model generated fewer than two music frames");
+            if (song.semantic_only) return;
             const auto previous = song.rendered;
             const auto overlap = std::min(previous, max_overlap);
             const auto start = previous - overlap;
@@ -604,7 +614,8 @@ private:
                 decode_batch(songs, [](Song & song, int32_t id, bool) { song.codes.push_back(id); });
             }
             lm_->release_buffers();
-            prepare_renderer_();
+            if (std::any_of(songs.begin(), songs.end(), [](const Song & song) { return !song.semantic_only; }))
+                prepare_renderer_();
             for (auto & song : songs) {
                 auto tokens = std::move(song.codes);
                 song.codes.clear();
@@ -620,6 +631,20 @@ private:
         }
         for (auto & pending : pending_renders)
             if (pending.done.valid()) pending.done.get();
+        for (auto & song : songs) {
+            if (!song.export_semantic) continue;
+            std::ostringstream json;
+            json << '[';
+            for (size_t i = 0; i < song.codes.size(); ++i) {
+                if (i) json << ',';
+                json << song.codes[i] - music_first_;
+            }
+            json << ']';
+            song.result.output_artifacts.push_back(runtime::make_text_artifact(
+                runtime::ArtifactKind::Custom, "semantic", json.str(),
+                {{"mime", "application/vnd.ace-music.semantic+json"}, {"extension", "json"},
+                 {"frames", std::to_string(song.codes.size())}}));
+        }
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
         for (const auto & song : songs)
             debug::trace_log_scalar("ace_music.audio.frames", song.codes.size());
