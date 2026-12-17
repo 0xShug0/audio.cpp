@@ -3,7 +3,8 @@
 This milestone extends the [native encoder](NATIVE.md) through duration
 expansion, voice conditioning, all four decoder iterations and the raw
 88-channel acoustic head. The executable runs C++/GGML without Python or ONNX
-Runtime. It still produces features, **not PCM audio or a CLI/server model**.
+Runtime. This component probe produces acoustic features. See [VOCODER.md](VOCODER.md)
+for PCM synthesis and [SESSION.md](SESSION.md) for registered CLI/server sessions.
 
 The encoder and decoder share `src/community_models/chotu_tts/looped_transformer.h`:
 model-local composition of the existing Linear, explicit attention and gated

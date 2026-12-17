@@ -22,9 +22,10 @@ float wrap_phase(float x) { return x - std::floor(x / tau) * tau; }
 }
 class Vocoder::Impl {
 public:
-    Impl(const assets::TensorSource & source, const core::ExecutionContext & execution)
+    Impl(const assets::TensorSource & source, const core::ExecutionContext & execution, bool retain_traces)
         : weights_(execution.backend(), execution.backend_type(), "chotu.vocoder.weights", 128 * 1024),
           graph_(execution, {"chotu.vocoder", 2 * 1024 * 1024, 4096}), fft_(audio::get_real_fft_plan(512)) {
+        retain_traces_ = retain_traces;
         stem_ = detail::load_linear(weights_, source, "voc.stem.0", 440, 120);
         film0_ = detail::load_linear(weights_, source, "voc.voc_film.0", 128, 16);
         film2_ = detail::load_linear(weights_, source, "voc.voc_film.2", 16, 960);
@@ -109,6 +110,14 @@ public:
         trace_["creak"] = detail::project(context,hidden,creak_,48,1,length);
         trace_["spectral"] = ggml_mul_mat(g,ggml_cont(g,ggml_transpose(g,phi_)),mcep_);
         trace_["bap"] = ggml_mul_mat(g,ggml_cont(g,ggml_transpose(g,bap_)),aperiodicity_);
+        if (!retain_traces_) {
+            for (auto it = trace_.begin(); it != trace_.end();) {
+                const auto & name = it->first;
+                if (name != "head" && name != "tilt" && name != "creak" && name != "spectral" && name != "bap" && name.rfind("history",0) != 0)
+                    it = trace_.erase(it);
+                else ++it;
+            }
+        }
         for (const auto & t : trace_) {
             ggml_set_output(t.second); ggml_build_forward_expand(graph_.graph(),t.second);
         }
@@ -170,6 +179,7 @@ public:
             offset += h;
         }
         synthesize(in,lf0,mcep,out);
+        if (!retain_traces_) out.tensors.clear();
         return out;
     }
     void synthesize(const VocoderInput & in, const std::vector<float> & lf0,
@@ -177,14 +187,18 @@ public:
         const auto n = in.commit;
         out.tensors["lf0"] = lf0;
         out.tensors["mcep"] = mcep;
-        auto & excitation = out.tensors["excitation"]; excitation.resize(n * 512);
-        auto & spectrum_re = out.tensors["spectrum_re"]; spectrum_re.resize(n * 257);
-        auto & spectrum_im = out.tensors["spectrum_im"]; spectrum_im.resize(n * 257);
-        auto & windowed = out.tensors["windowed"]; windowed.resize(n * 512);
-        auto & phases = out.tensors["phase"]; phases.resize(n);
+        const auto stored = retain_traces_ ? n : 1;
+        auto & excitation = out.tensors["excitation"]; excitation.resize(stored * 512);
+        auto & spectrum_re = out.tensors["spectrum_re"]; spectrum_re.resize(stored * 257);
+        auto & spectrum_im = out.tensors["spectrum_im"]; spectrum_im.resize(stored * 257);
+        auto & windowed = out.tensors["windowed"]; windowed.resize(stored * 512);
+        auto & phases = out.tensors["phase"]; phases.resize(stored);
+        out.audio.resize(n * hop);
+        out.state.tail = in.state.tail;
         float accumulated = 0;
         for (int64_t t = 0; t < n; ++t) {
-            const float phase = wrap_phase(in.state.phase + accumulated); phases[t] = phase;
+            const auto row = retain_traces_ ? t : 0;
+            const float phase = wrap_phase(in.state.phase + accumulated); phases[row] = phase;
             const float f0 = std::exp(lf0[t]), omega = f0 * 0.0002617993741296232F;
             accumulated += wrap_phase(omega * 300.0F);
             const float tilt = sigmoid(out.tensors.at("tilt")[t] + 1.5F) * .435F + .55F;
@@ -192,7 +206,7 @@ public:
             const float power = std::pow(tilt,harmonics);
             const float rms = std::sqrt((tilt2 * .5F * (1 - power * power)) / (1 - tilt2) + 1e-8F);
             const float voiced = out.tensors.at("features")[t * 88 + 1];
-            auto * e = excitation.data() + t * 512;
+            auto * e = excitation.data() + row * 512;
             for (int j = 0; j < 512; ++j) {
                 const float angle = phase + omega * static_cast<float>(j), cosine = std::cos(angle);
                 const float numerator = ((tilt * cosine - tilt2) - (power * tilt) * std::cos((harmonics + 1) * angle))
@@ -218,21 +232,19 @@ public:
                 const float ei = spectrum[j].imag() + creak * creak_im_[ci * 257 + j];
                 const float sr = (er * filter_re - ei * filter_im) + noise_re_[ni * 257 + j] * noise;
                 const float si = (er * filter_im + ei * filter_re) + noise_im_[ni * 257 + j] * noise;
-                spectrum[j] = {sr,si}; spectrum_re[t * 257 + j] = sr; spectrum_im[t * 257 + j] = si;
+                spectrum[j] = {sr,si}; spectrum_re[row * 257 + j] = sr; spectrum_im[row * 257 + j] = si;
             }
-            auto * w = windowed.data() + t * 512;
+            auto * w = windowed.data() + row * 512;
             fft_->inverse({512},{sizeof(std::complex<float>)},{sizeof(float)},0,spectrum.data(),w,1.0F / 512,1);
             for (int j = 0; j < 512; ++j) w[j] *= window_[j];
+            for (int j = 0; j < hop; ++j) {
+                const float sample = j < 212 ? w[j] + out.state.tail[j] : w[j];
+                out.audio[t * hop + j] = std::clamp(sample,-.99F,.99F);
+            }
+            std::copy_n(w + hop,212,out.state.tail.data());
         }
         out.state.phase = wrap_phase(in.state.phase + accumulated);
         out.state.noise_position = in.state.noise_position + n;
-        out.audio.resize(n * hop);
-        for (int64_t t = 0; t < n; ++t) for (int j = 0; j < hop; ++j) {
-            float sample = windowed[t * 512 + j];
-            if (j < 212) sample += t == 0 ? in.state.tail[j] : windowed[(t - 1) * 512 + hop + j];
-            out.audio[t * hop + j] = std::clamp(sample,-.99F,.99F);
-        }
-        std::copy_n(windowed.data() + (n - 1) * 512 + hop,212,out.state.tail.data());
         out.tensors["audio"] = out.audio;
         out.tensors["new_stem"] = out.state.stem; out.tensors["new_conv"] = out.state.conv;
         out.tensors["new_tail"] = out.state.tail; out.tensors["new_phase"] = {out.state.phase};
@@ -254,9 +266,10 @@ private:
     std::map<std::string,ggml_tensor *> trace_;
     int64_t length_ = 0;
     size_t builds_ = 0;
+    bool retain_traces_ = true;
 };
-Vocoder::Vocoder(const assets::TensorSource & source, const core::ExecutionContext & execution)
-    : impl_(std::make_unique<Impl>(source,execution)) {}
+Vocoder::Vocoder(const assets::TensorSource & source, const core::ExecutionContext & execution, bool retain_traces)
+    : impl_(std::make_unique<Impl>(source,execution,retain_traces)) {}
 Vocoder::~Vocoder() = default;
 VocoderResult Vocoder::run(const VocoderInput & in) { return impl_->run(in); }
 void Vocoder::reset() { impl_->reset(); }

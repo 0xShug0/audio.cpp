@@ -7,7 +7,8 @@ This milestone extracts the pinned FP32 checkpoint to GGUF and executes the
 **all four encoder iterations and the duration head** using C++ and GGML. It
 produces encoder features, integer durations and K/V state, not audio. Python and ONNX Runtime are used only for
 offline preparation and independent reference checks. The native executable
-links neither. It is not a registered CLI/server family or a finished package.
+links neither. This page documents the component probe; registered CLI/server
+sessions and the self-contained runtime GGUF are covered in [SESSION.md](SESSION.md).
 
 The implementation is under `src/community_models/chotu_tts/`. It reuses
 `TensorSource`, `BackendWeightStore`, `PreparedGraph`, `LinearModule`, explicit

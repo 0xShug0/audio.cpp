@@ -19,9 +19,10 @@ void finite(const std::vector<float> & values) {
 
 class Decoder::Impl {
 public:
-    Impl(const assets::TensorSource & source, const core::ExecutionContext & execution)
+    Impl(const assets::TensorSource & source, const core::ExecutionContext & execution, bool retain_traces)
         : weights_(execution.backend(), execution.backend_type(), "chotu.decoder.weights", 64 * 1024),
           graph_(execution, {"chotu.decoder", 2 * 1024 * 1024, 4096}) {
+        retain_traces_ = retain_traces;
         loop_weights_ = detail::load_loop(weights_, source, "pred.decoder", width);
         input_projection_ = detail::load_linear(weights_, source, "pred.dec_in", 102, width);
         speaker_projection_ = detail::load_linear(weights_, source, "pred.dec_spk_proj", 128, width);
@@ -76,6 +77,14 @@ public:
                  cos_, sin_, mask_, scale, beta}, width, 0.15811388300841897F, trace_, prefix);
         }
         trace_["output"] = ggml_cont(ctx, detail::project(context, x, output_projection_, width, 88, length));
+        if (!retain_traces_) {
+            for (auto it = trace_.begin(); it != trace_.end();) {
+                const auto & name = it->first;
+                const bool state = name.find("_k_rot") != std::string::npos || name.find("_v") != std::string::npos;
+                if (name != "output" && name != "duration_logits" && !state) it = trace_.erase(it);
+                else ++it;
+            }
+        }
         for (const auto & item : trace_) {
             ggml_set_output(item.second);
             ggml_build_forward_expand(graph_.graph(), item.second);
@@ -161,6 +170,12 @@ public:
                 std::copy_n(src, dim, next.data() + base + (h * window + t) * dim);
             }
         }
+        if (!retain_traces_) {
+            for (auto it = result.tensors.begin(); it != result.tensors.end();) {
+                if (it->first != "output" && it->first != "new_kv") it = result.tensors.erase(it);
+                else ++it;
+            }
+        }
         return result;
     }
 private:
@@ -174,9 +189,10 @@ private:
     std::map<std::string, ggml_tensor *> trace_;
     int64_t length_ = 0;
     size_t builds_ = 0;
+    bool retain_traces_ = true;
 };
-Decoder::Decoder(const assets::TensorSource & source, const core::ExecutionContext & execution)
-    : impl_(std::make_unique<Impl>(source, execution)) {}
+Decoder::Decoder(const assets::TensorSource & source, const core::ExecutionContext & execution, bool retain_traces)
+    : impl_(std::make_unique<Impl>(source, execution, retain_traces)) {}
 Decoder::~Decoder() = default;
 DecoderResult Decoder::run(const DecoderInput & input) { return impl_->run(input); }
 void Decoder::reset() { impl_->reset(); }

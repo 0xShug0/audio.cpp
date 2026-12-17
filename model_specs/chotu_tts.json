@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "family": "chotu_tts",
+  "display_name": "Chotu-TTS v0.3",
+  "description": "Native FP32 English TTS with eight built-in voices. Convert the pinned upstream checkpoint locally; no hosted GGUF package is published yet.",
+  "category": "tts",
+  "status": "experimental",
+  "tasks": [
+    "tts"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "en"
+  ],
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "capabilities": {
+    "tts": [
+      "built_in_voices",
+      "long_form"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "voice_id",
+        "type": "enum",
+        "description": "Built-in voice. The voice selects American or British pronunciation.",
+        "values": [
+          "af_heart",
+          "af_bella",
+          "af_nicole",
+          "am_adam",
+          "am_fenrir",
+          "am_michael",
+          "bf_emma",
+          "bm_lewis"
+        ],
+        "required": false,
+        "default": "af_heart"
+      },
+      {
+        "name": "input_type",
+        "type": "enum",
+        "description": "English text or an already phonemized Misaki/Kokoro English symbol string.",
+        "values": [
+          "text",
+          "phonemes"
+        ],
+        "required": false,
+        "default": "text"
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "description": "English only: en, en-us, en-gb or English. Pronunciation follows the selected voice.",
+        "required": false,
+        "default": "en"
+      },
+      {
+        "name": "text_chunk_mode",
+        "type": "enum",
+        "description": "Long-form text chunking mode; ignored for prephonemized input.",
+        "values": [
+          "default",
+          "tag_aware",
+          "japanese",
+          "endline"
+        ],
+        "required": false,
+        "default": "default"
+      },
+      {
+        "name": "text_chunk_size",
+        "type": "int",
+        "description": "Maximum Unicode codepoints per text chunk; ignored for prephonemized input.",
+        "required": false,
+        "min": 1,
+        "default": 400
+      }
+    ],
+    "session": [],
+    "load": []
+  },
+  "packages": [],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "TTS",
+      "GGUF"
+    ],
+    "builtin_voices": [
+      "af_heart",
+      "af_bella",
+      "af_nicole",
+      "am_adam",
+      "am_fenrir",
+      "am_michael",
+      "bf_emma",
+      "bm_lewis"
+    ],
+    "default_voice": "af_heart",
+    "docs": [
+      "docs/models/chotu_tts.md",
+      "docs/espeak_phonemizer.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "runtime": "model:chotu_runtime.json",
+        "conversion": "model:chotu_conversion.json"
+      },
+      "tensors": {
+        "weights": "weights:"
+      }
+    }
+  ]
+}

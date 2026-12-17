@@ -1,0 +1,97 @@
+# Chotu-TTS v0.3
+
+Experimental native CPU TTS for the pinned
+[KingNish checkpoint](https://huggingface.co/KingNish/Chotu-TTS-v0.3/tree/1af3810a58e16ab40b0585a3601f8b1fe97d27fd).
+The encoder, duration predictor, decoder and vocoder run in C++ with GGML and
+the framework FFT. Inference requires neither Python nor ONNX Runtime.
+Output is mono 24 kHz. Offline and streaming sessions use the normal registry,
+CLI and server routes. GPU backends, browser builds, quantization and cloning
+are not supported by this integration yet.
+
+## Build and convert
+
+Include `chotu_tts` in a custom model build (`AUDIOCPP_MODEL_SET=custom`,
+`AUDIOCPP_MODELS=chotu_tts`). Build `audiocpp_cli`, `audiocpp_server` and
+`audiocpp_gguf` using the repository's platform build instructions.
+For example, on Windows:
+
+```powershell
+scripts/build_windows.ps1 -Preset windows-cpu-release -ModelSet custom `
+  -Models chotu_tts -Target audiocpp_cli -Jobs 12
+```
+
+Download the pinned checkpoint, config, vocabulary and eight `voices/*.bin`
+files using [the reference setup](../../tests/chotu_tts/README.md#setup).
+Install `tests/chotu_tts/requirements-native.txt` in the reference Python
+environment and build the native converter before running:
+
+```powershell
+.venv/Scripts/python.exe tools/gguf/chotu_tts_convert.py `
+  --onnx models/Chotu-TTS-v0.3/chotu_tts_v0_3_fp32.onnx `
+  --assets models/Chotu-TTS-v0.3 `
+  --output models/chotu-f32.gguf `
+  --converter build/windows-cpu-release/bin/audiocpp_gguf.exe
+```
+
+Conversion uses Python once. The resulting GGUF embeds Model Spec v1, the
+weights, config, vocabulary and voices. It can be moved without those source
+files. No hosted GGUF package is published yet, so the model spec deliberately
+has no download entries. Omitting `--assets` produces a component-test archive,
+which cannot be loaded as a public TTS model. The converter verifies hashes of
+the pinned source assets and preserves an existing output on conversion failure.
+
+## Text and voices
+
+Text input uses the shared native [eSpeak-ng phonemizer](../espeak_phonemizer.md)
+and a model-local mapping to the checkpoint's English alphabet. Install native
+eSpeak-ng and its data using that guide. Explicit paths can be set with
+`AUDIOCPP_ESPEAK_LIBRARY` and `AUDIOCPP_ESPEAK_DATA`; the latter must point to
+the directory named `espeak-ng-data` containing `phontab`.
+
+This frontend implements the Python Misaki **eSpeak fallback**. It does not
+include Misaki's Python lexicon/POS pipeline, so text normalization,
+pronunciation and prosody can differ from the upstream demo. For an exact
+token-level comparison, supply the reference phoneme string with
+`--request-option input_type=phonemes`. Unsupported symbols are rejected.
+
+| Voice IDs | Pronunciation |
+|---|---|
+| `af_heart` (default), `af_bella`, `af_nicole`, `am_adam`, `am_fenrir`, `am_michael` | American English |
+| `bf_emma`, `bm_lewis` | British English |
+
+```powershell
+build/windows-cpu-release/bin/audiocpp_cli.exe `
+  --model models/chotu-f32.gguf --family chotu_tts --task tts `
+  --backend cpu --threads 1 --request-option voice_id=af_heart `
+  --text 'Hello! This is Chotu speaking from audio dot C plus plus.' --out chotu.wav
+```
+
+Request defaults are implemented by the session: `voice_id=af_heart`,
+`input_type=text`, `language=en`, `text_chunk_size=400`,
+`text_chunk_mode=default`. Voice selection determines the pronunciation dialect.
+Text uses the framework chunker; prephonemized input bypasses text chunking.
+Each chunk has fresh recurrent state. Within it, eight phonemes are committed
+per step with up to eight lookahead phonemes. The final overlap-add tail is not
+flushed, matching the upstream graph. Unsupported speed/style options fail
+explicitly. There is no model-specific session/load option or mem-saver toggle.
+
+## Server
+
+Use the [normal server configuration](../../app/server/README.md), registering
+the GGUF with `family: "chotu_tts"`, `task: "tts"` and backend `cpu`.
+Register separate model IDs with modes `offline` and `streaming` to serve both.
+Send `/v1/audio/speech` a JSON body such as:
+
+```json
+{"model":"chotu","input":"Hello from the native server.","voice":"af_heart"}
+```
+
+For a streaming entry, use `response_format: "pcm"`, `stream: true` and
+`stream_format: "sse"`. Each event contains committed PCM; the concatenated
+output matches the offline session. The current session also retains the full
+audio for the framework's final result, so output memory grows with duration.
+
+See [session validation](../../tests/chotu_tts/SESSION.md) for reuse, long-form,
+memory, frontend and route checks, and [vocoder validation](../../tests/chotu_tts/VOCODER.md)
+for the measured numerical differences from ONNX. The checkpoint's reported
+parameter count is 806,015; this FP32 GGUF is not the upstream 0.95 MB INT8 file.

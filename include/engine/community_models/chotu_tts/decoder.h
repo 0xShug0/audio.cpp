@@ -28,7 +28,7 @@ struct DecoderResult {
 
 class Decoder {
 public:
-    Decoder(const assets::TensorSource & source, const core::ExecutionContext & execution);
+    Decoder(const assets::TensorSource & source, const core::ExecutionContext & execution, bool retain_traces = true);
     ~Decoder();
     Decoder(const Decoder &) = delete;
     Decoder & operator=(const Decoder &) = delete;

@@ -29,7 +29,7 @@ struct VocoderResult {
 };
 class Vocoder {
 public:
-    Vocoder(const assets::TensorSource &, const core::ExecutionContext &);
+    Vocoder(const assets::TensorSource &, const core::ExecutionContext &, bool retain_traces = true);
     ~Vocoder();
     Vocoder(const Vocoder &) = delete;
     Vocoder & operator=(const Vocoder &) = delete;

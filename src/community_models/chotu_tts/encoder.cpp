@@ -20,9 +20,10 @@ void finite(const std::vector<float> & values) {
 
 class Encoder::Impl {
 public:
-    Impl(const assets::TensorSource & source, const core::ExecutionContext & execution)
+    Impl(const assets::TensorSource & source, const core::ExecutionContext & execution, bool retain_traces)
         : weights_(execution.backend(), execution.backend_type(), "chotu.encoder.weights", 64 * 1024),
           graph_(execution, {"chotu.encoder", 2 * 1024 * 1024, 4096}) {
+        retain_traces_ = retain_traces;
         auto load = [&](const std::string & name, std::initializer_list<int64_t> shape) {
             return weights_.load_f32_tensor(source, name, shape).tensor;
         };
@@ -78,6 +79,14 @@ public:
         trace_["duration_logits"] = ggml_cont(ctx,
             detail::project(context, ggml_silu(ctx, detail::project(context, x, duration_in_, width, 32, length)),
                 duration_out_, 32, 1, length));
+        if (!retain_traces_) {
+            for (auto it = trace_.begin(); it != trace_.end();) {
+                const auto & name = it->first;
+                const bool state = name.find("_k_rot") != std::string::npos || name.find("_v") != std::string::npos;
+                if (name != "output" && name != "duration_logits" && !state) it = trace_.erase(it);
+                else ++it;
+            }
+        }
         for (auto & item : trace_) {
             ggml_set_output(item.second); // Preserve intermediate buffers for validation.
             ggml_build_forward_expand(graph_.graph(), item.second);
@@ -153,6 +162,12 @@ public:
             if (static_cast<int64_t>(result.durations.size()) <= in.commit)
                 result.committed_frames += result.durations.back();
         }
+        if (!retain_traces_) {
+            for (auto it = result.tensors.begin(); it != result.tensors.end();) {
+                if (it->first != "output" && it->first != "new_kv") it = result.tensors.erase(it);
+                else ++it;
+            }
+        }
         return result;
     }
 private:
@@ -168,10 +183,11 @@ private:
     std::vector<float> frequencies_;
     int64_t length_ = 0;
     size_t builds_ = 0;
+    bool retain_traces_ = true;
 };
 
-Encoder::Encoder(const assets::TensorSource & source, const core::ExecutionContext & execution)
-    : impl_(std::make_unique<Impl>(source, execution)) {}
+Encoder::Encoder(const assets::TensorSource & source, const core::ExecutionContext & execution, bool retain_traces)
+    : impl_(std::make_unique<Impl>(source, execution, retain_traces)) {}
 Encoder::~Encoder() = default;
 EncoderResult Encoder::run(const EncoderInput & input) { return impl_->run(input); }
 void Encoder::reset() { impl_->reset(); }

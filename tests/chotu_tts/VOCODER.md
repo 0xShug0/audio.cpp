@@ -1,8 +1,9 @@
 # Chotu native vocoder and streaming audio validation
 
 This checkpoint-dependent milestone produces 24 kHz PCM with the native
-encoder, decoder and vocoder. It is still a **component probe**, not a registered
-CLI/server model. Python and ONNX Runtime generate/compare references offline;
+encoder, decoder and vocoder. This page covers the **component probe**; the
+registered CLI/server model is covered in [SESSION.md](SESSION.md).
+Python and ONNX Runtime generate/compare references offline;
 the native executable links neither of them.
 
 ## Implementation and state contract
@@ -34,8 +35,9 @@ The generic non-causal ConvNeXt helper does not express this model's per-block
 FiLM and explicit dilated histories, so the composition remains model-local.
 No framework/backend code changes or ONNX fallback are introduced.
 
-The current diagnostic API retains intermediate tensors for comparison and
-accepts up to 2,048 raw frames. This is not a production memory/performance API.
+The diagnostic API retains intermediate tensors for comparison by default and
+accepts up to 2,048 raw frames. Public sessions disable trace retention and use
+frame-local DSP scratch buffers; use those sessions for runtime measurements.
 
 ## Reproduce
 

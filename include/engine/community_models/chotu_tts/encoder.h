@@ -30,7 +30,7 @@ struct EncoderResult {
 
 class Encoder {
 public:
-    Encoder(const assets::TensorSource & source, const core::ExecutionContext & execution);
+    Encoder(const assets::TensorSource & source, const core::ExecutionContext & execution, bool retain_traces = true);
     ~Encoder();
     Encoder(const Encoder &) = delete;
     Encoder & operator=(const Encoder &) = delete;
