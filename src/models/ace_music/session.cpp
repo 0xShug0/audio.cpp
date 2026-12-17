@@ -88,6 +88,8 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
     std::unique_ptr<LanguageModel> lm_;
     std::unique_ptr<TextEncoders> encoders_;
     std::unique_ptr<core::ExecutionContext> render_execution_;
+    bool stage_release_ = false;
+    std::function<void()> prepare_renderer_;
     std::unique_ptr<Denoiser> dit_;
     std::unique_ptr<Decoder> decoder_;
     std::vector<float> silence_;
@@ -254,14 +256,22 @@ public:
                 throw runtime::InvalidRequestError("ACE Music perf_mode must be off or cuda_perf");
             const bool cuda_perf = perf_mode == "cuda_perf";
             const bool offline = task_.mode == runtime::RunMode::Offline;
+            const auto overlap_option = runtime::find_option(options().options, {"pipeline_overlap"});
+            const bool explicit_overlap = overlap_option && runtime::parse_bool_option(*overlap_option, "pipeline_overlap");
+            const bool release_default = mem_saver && offline && !explicit_overlap;
+            stage_release_ = runtime::parse_bool_option(
+                runtime::find_option(options().options, {"stage_release"}).value_or(release_default ? "true" : "false"),
+                "stage_release");
+            if (stage_release_ && !offline)
+                throw runtime::InvalidRequestError("ACE Music stage_release requires offline inference");
             const bool packed_projections = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"packed_projections"}).value_or(cuda_perf ? "true" : "false"),
                 "packed_projections");
-            const bool pipeline_overlap = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"pipeline_overlap"}).value_or(cuda_perf && offline ? "true" : "false"),
-                "pipeline_overlap");
+            const bool pipeline_overlap = overlap_option ? explicit_overlap : cuda_perf && offline && !stage_release_;
             if (pipeline_overlap && !offline)
                 throw runtime::InvalidRequestError("ACE Music pipeline_overlap requires offline inference");
+            if (pipeline_overlap && stage_release_)
+                throw runtime::InvalidRequestError("ACE Music pipeline_overlap and stage_release cannot both be enabled");
             auto lm_assets = assets_;
             const auto adapter = runtime::find_option(options().options, {"ace_music.lora"});
             const float strength = runtime::parse_finite_float_option(options().options,
@@ -272,18 +282,25 @@ public:
                     std::filesystem::u8path(*adapter), strength);
                 lm_assets = std::move(adapted);
             }
-            auto lm = std::make_unique<LanguageModel>(execution, std::move(lm_assets), llm_storage, packed_projections);
+            auto lm = std::make_unique<LanguageModel>(execution, std::move(lm_assets), llm_storage, packed_projections, stage_release_);
             auto & tower = encoder_execution && encoder_backend == core::BackendType::Cpu ? *encoder_execution : execution;
             auto encoders = std::make_unique<TextEncoders>(tower, assets_, encoder_storage,
                 embedding_backend != encoder_backend ? encoder_execution.get() : nullptr);
             if (pipeline_overlap)
                 render_execution_ = std::make_unique<core::ExecutionContext>(execution.config());
-            auto & renderer = render_execution_ ? *render_execution_ : execution;
-            auto dit = std::make_unique<Denoiser>(renderer, assets_, dit_storage);
-            auto decoder = std::make_unique<Decoder>(renderer, assets_,
-                plan.at(vae_key).impl == "ane" ? DecoderImpl::Ane :
-                plan.at(vae_key).impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml,
-                tile_frames, direct_output_conv, vae_storage, implicit_gemm);
+            const auto impl = plan.at(vae_key).impl == "ane" ? DecoderImpl::Ane :
+                plan.at(vae_key).impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml;
+            prepare_renderer_ = [this, dit_storage, impl, tile_frames, direct_output_conv, vae_storage, implicit_gemm] {
+                auto & renderer = render_execution_ ? *render_execution_ : execution_context();
+                if (!dit_)
+                    dit_ = std::make_unique<Denoiser>(renderer, assets_, dit_storage, stage_release_);
+                else
+                    dit_->restore_weights();
+                if (!decoder_)
+                    decoder_ = std::make_unique<Decoder>(renderer, assets_, impl, tile_frames,
+                        direct_output_conv, vae_storage, implicit_gemm, stage_release_);
+            };
+            if (!stage_release_) prepare_renderer_();
             silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
             sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),
                 execution.config().device, "ace_music.rng", "ACE Music",
@@ -300,8 +317,6 @@ public:
             lm_ = std::move(lm);
             encoder_execution_ = std::move(encoder_execution);
             encoders_ = std::move(encoders);
-            dit_ = std::move(dit);
-            decoder_ = std::move(decoder);
         }
         mark_prepared();
     }
@@ -373,6 +388,11 @@ private:
 
     Song plan_song(const runtime::TaskRequest & request) {
         require_prepared("ACE Music generation");
+        if (stage_release_) {
+            if (dit_) dit_->release_buffers();
+            if (decoder_) decoder_->release_buffers();
+            lm_->restore_weights();
+        }
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "ACE Music");
         if (!request.text_input || request.text_input->text.empty() || request.audio_input)
             throw runtime::InvalidRequestError("ACE Music requires a caption as text and does not accept audio input");
@@ -561,7 +581,24 @@ private:
                 render(song, window, start, end, final);
             }
         };
-        if (songs.size() == 1) {
+        if (stage_release_) {
+            // Batch sampling reads song.codes as its repetition history. Keep the
+            // final token too, so replay preserves EOS at a window boundary.
+            if (songs.size() == 1) {
+                auto & song = songs.front();
+                song.codes = sample_stage(song.prefix, "music", uint64_t(song.seed) + 1, song.depth, song.maximum);
+            } else {
+                decode_batch(songs, [](Song & song, int32_t id, bool) { song.codes.push_back(id); });
+            }
+            lm_->release_buffers();
+            prepare_renderer_();
+            for (auto & song : songs) {
+                auto tokens = std::move(song.codes);
+                song.codes.clear();
+                for (size_t i = 0; i < tokens.size(); ++i)
+                    consume(song, tokens[i], i + 1 == tokens.size());
+            }
+        } else if (songs.size() == 1) {
             auto & song = songs.front();
             sample_stage(song.prefix, "music", uint64_t(song.seed) + 1, song.depth, song.maximum,
                          [&](int32_t id, bool final) { consume(song, id, final); });

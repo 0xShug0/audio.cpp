@@ -122,8 +122,14 @@
       {
         "name": "mem_saver",
         "type": "bool",
-        "description": "Shortcut for CPU text encoding and waveform decoder tiles capped at 64 latent frames. Independent controls are exec_plan.text_encoder.backend and vae_tile_frames.",
+        "description": "Use CPU text encoding, cap VAE tiles at 64 frames and enable stage_release by default for offline generation.",
         "default": false,
+        "required": false
+      },
+      {
+        "name": "stage_release",
+        "type": "bool",
+        "description": "Release LM buffers before rendering. Offline only. Defaults to true only with offline mem_saver unless pipeline_overlap is explicitly enabled. Both cannot be explicitly enabled together.",
         "required": false
       },
       {
@@ -138,7 +144,7 @@
         "name": "perf_mode",
         "type": "enum",
         "values": ["off", "cuda_perf"],
-        "description": "Despite its name, cuda_perf may also improve performance on other backends. It enables packed_projections and, for offline generation, pipeline_overlap. Explicit session options override the preset.",
+        "description": "Despite its name, cuda_perf may also improve performance on other backends. It enables packed_projections and, for offline generation without stage release, pipeline_overlap. Explicit session options override the preset.",
         "default": "off",
         "required": false
       },

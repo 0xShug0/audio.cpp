@@ -25,6 +25,7 @@ class Denoiser::Impl {
 public:
     core::ExecutionContext & execution;
     std::shared_ptr<const Assets> assets;
+    bool stage_release;
     HybridStack stack;
     core::BackendWeightStore store;
     modules::LinearWeights target, source, input_projection, output_projection;
@@ -36,11 +37,12 @@ public:
     TensorValue prompt_input, lyric_input, positions, reversed, prediction;
     int64_t frames = 0, prompt_tokens = 0, lyric_tokens = 0;
 
-    Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, assets::TensorStorageType storage)
-        : execution(e), assets(std::move(a)),
+    Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, assets::TensorStorageType storage, bool staged)
+        : execution(e), assets(std::move(a)), stage_release(staged),
           stack(e, *assets->dit, assets->diffusion, "model.transformer", "model.final_norm",
-                StackKind::Diffusion, storage),
-          store(e.backend(), e.backend_type(), "ace_music.dit.conditioning.weights", 4 * 1024 * 1024) {
+                StackKind::Diffusion, storage, false, staged),
+          store(e.backend(), e.backend_type(), "ace_music.dit.conditioning.weights", 4 * 1024 * 1024, nullptr,
+                staged ? core::BackendWeightStore::UploadRetention::Retain : core::BackendWeightStore::UploadRetention::Discard) {
         const auto & weights = *assets->dit;
         const auto linear = [&](const std::string & name, bool bias = true) {
             const auto shape = weights.require_metadata(name + ".weight").shape;
@@ -76,8 +78,14 @@ public:
     }
 
     void build(int64_t count, int64_t prompts, int64_t lyrics) {
-        if (graph && frames == count && prompt_tokens == prompts && lyric_tokens == lyrics)
+        if (graph && frames == count && prompt_tokens == prompts && lyric_tokens == lyrics) {
+            if (!graph->allocated()) {
+                graph->allocate_persistent();
+                graph->allocate_releasable();
+                initialize_positions();
+            }
             return;
+        }
         graph.reset();
         frames = count;
         prompt_tokens = prompts;
@@ -130,7 +138,13 @@ public:
         prediction = project(ctx, project(ctx, x, output_projection), flow);
         ggml_set_output(prediction.tensor);
         ggml_build_forward_expand(graph->graph(), prediction.tensor);
-        graph->allocate();
+        if (stage_release) graph->allocate_releasable();
+        else graph->allocate();
+        initialize_positions();
+    }
+
+    void initialize_positions() {
+        const auto total = prompt_tokens + lyric_tokens + 2 + frames;
         std::vector<int32_t> ids(static_cast<size_t>(total));
         std::iota(ids.begin(), ids.end(), 0);
         core::write_tensor_i32(positions, ids);
@@ -144,9 +158,30 @@ public:
 };
 
 Denoiser::Denoiser(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
-                   assets::TensorStorageType storage)
-    : impl_(std::make_unique<Impl>(execution, std::move(assets), storage)) {}
+                   assets::TensorStorageType storage, bool stage_release)
+    : impl_(std::make_unique<Impl>(execution, std::move(assets), storage, stage_release)) {}
 Denoiser::~Denoiser() = default;
+void Denoiser::release_buffers() {
+    if (!impl_->stage_release) throw std::logic_error("ACE Music stage release was not enabled");
+    if (impl_->graph && impl_->graph->allocated()) {
+        impl_->graph->release_buffers();
+        // Weight views live in graph metadata; invalidate their old addresses too.
+        auto * ctx = impl_->graph->build_context().ggml;
+        for (auto * tensor = ggml_get_first_tensor(ctx); tensor; tensor = ggml_get_next_tensor(ctx, tensor)) {
+            if (tensor->view_src) {
+                tensor->data = nullptr;
+                tensor->buffer = nullptr;
+                tensor->extra = nullptr;
+            }
+        }
+    }
+    impl_->stack.release_weights();
+    impl_->store.release_buffer();
+}
+void Denoiser::restore_weights() {
+    impl_->stack.restore_weights();
+    if (!impl_->store.uploaded()) impl_->store.upload();
+}
 void Denoiser::prepare(const TextConditioning & text, const std::vector<int32_t> & music,
                        const std::vector<float> & source, const std::vector<int32_t> & mask) {
     if (music.empty() || source.size() != music.size() * static_cast<size_t>(impl_->assets->latent_channels) ||

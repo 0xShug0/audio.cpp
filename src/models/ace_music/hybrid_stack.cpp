@@ -48,9 +48,10 @@ public:
 
     Impl(core::ExecutionContext & execution, const assets::TensorSource & source,
          modules::Qwen35DecoderConfig c, const std::string & prefix,
-         const std::string & norm_name, StackKind k, assets::TensorStorageType storage, bool packed_projections)
+         const std::string & norm_name, StackKind k, assets::TensorStorageType storage, bool packed_projections, bool stage_release)
         : config(std::move(c)), kind(k),
-          store(execution.backend(), execution.backend_type(), "ace_music." + prefix + ".weights", 8 * 1024 * 1024),
+          store(execution.backend(), execution.backend_type(), "ace_music." + prefix + ".weights", 8 * 1024 * 1024, nullptr,
+                stage_release ? core::BackendWeightStore::UploadRetention::Retain : core::BackendWeightStore::UploadRetention::Discard),
           delta_net({config.hidden_size, config.linear_key_head_dim, config.linear_num_key_heads,
                      config.linear_value_head_dim, config.linear_num_value_heads,
                      config.linear_conv_kernel_dim, config.rms_norm_eps}),
@@ -280,9 +281,11 @@ public:
 
 HybridStack::HybridStack(core::ExecutionContext & execution, const assets::TensorSource & source,
                          modules::Qwen35DecoderConfig config, std::string prefix,
-                         std::string final_norm, StackKind kind, assets::TensorStorageType storage, bool packed_projections)
-    : impl_(std::make_unique<Impl>(execution, source, std::move(config), prefix, final_norm, kind, storage, packed_projections)) {}
+                         std::string final_norm, StackKind kind, assets::TensorStorageType storage, bool packed_projections, bool stage_release)
+    : impl_(std::make_unique<Impl>(execution, source, std::move(config), prefix, final_norm, kind, storage, packed_projections, stage_release)) {}
 HybridStack::~HybridStack() = default;
+void HybridStack::release_weights() { impl_->store.release_buffer(); }
+void HybridStack::restore_weights() { if (!impl_->store.uploaded()) impl_->store.upload(); }
 LayerOutput HybridStack::layer(core::ModuleBuildContext & ctx, int64_t physical_layer,
     const TensorValue & hidden, const TensorValue & positions, const TensorValue & mask,
     const LayerState & state, const TensorValue & indices, const TensorValue & reversed_rows, int64_t audio_start) {

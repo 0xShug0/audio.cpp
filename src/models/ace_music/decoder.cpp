@@ -39,6 +39,7 @@ public:
     DecoderImpl implementation;
     bool direct_output_conv;
     bool implicit_gemm;
+    bool stage_release;
     core::BackendWeightStore store;
     modules::LinearWeights bottleneck_first, bottleneck_second, bottleneck_shortcut;
     TensorValue alpha, inverse_beta, second_alpha, second_inverse_beta;
@@ -56,9 +57,9 @@ public:
     std::vector<float> window;
 
     Impl(core::ExecutionContext & e, std::shared_ptr<const Assets> a, DecoderImpl selected, int64_t requested_frames,
-         bool selected_direct_output_conv, assets::TensorStorageType storage, bool selected_implicit_gemm)
+         bool selected_direct_output_conv, assets::TensorStorageType storage, bool selected_implicit_gemm, bool staged)
         : execution(e), assets(std::move(a)), implementation(selected), direct_output_conv(selected_direct_output_conv),
-          implicit_gemm(selected == DecoderImpl::Ggml && selected_implicit_gemm),
+          implicit_gemm(selected == DecoderImpl::Ggml && selected_implicit_gemm), stage_release(staged),
           store(e.backend(), e.backend_type(), "ace_music.decoder.weights", 2 * 1024 * 1024) {
         if (direct_output_conv && (e.backend_type() != core::BackendType::Cuda || selected != DecoderImpl::Ggml))
             throw std::invalid_argument("ACE Music vae_direct_output_conv=true requires CUDA and exec_plan.vae.impl=ggml");
@@ -236,8 +237,10 @@ public:
     }
 
     void prepare(int64_t frames) {
-        if (graph && graph_frames == frames)
+        if (graph && graph_frames == frames) {
+            if (!graph->allocated()) graph->allocate_releasable();
             return;
+        }
         graph.reset();
         graph_frames = frames;
         graph = std::make_unique<core::PreparedGraph>(execution,
@@ -271,7 +274,8 @@ public:
             ggml_set_output(spectrum[side].tensor);
             ggml_build_forward_expand(graph->graph(), spectrum[side].tensor);
         }
-        graph->allocate();
+        if (stage_release) graph->allocate_releasable();
+        else graph->allocate();
     }
 
     std::vector<float> decode_chunk(const float * latent, int64_t frames) {
@@ -338,9 +342,13 @@ public:
 };
 
 Decoder::Decoder(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets, DecoderImpl implementation,
-                 int64_t tile_frames, bool direct_output_conv, assets::TensorStorageType storage, bool implicit_gemm)
-    : impl_(std::make_unique<Impl>(execution, std::move(assets), implementation, tile_frames, direct_output_conv, storage, implicit_gemm)) {}
+                 int64_t tile_frames, bool direct_output_conv, assets::TensorStorageType storage, bool implicit_gemm, bool stage_release)
+    : impl_(std::make_unique<Impl>(execution, std::move(assets), implementation, tile_frames, direct_output_conv, storage, implicit_gemm, stage_release)) {}
 Decoder::~Decoder() = default;
+void Decoder::release_buffers() {
+    if (!impl_->stage_release) throw std::logic_error("ACE Music stage release was not enabled");
+    if (impl_->graph && impl_->graph->allocated()) impl_->graph->release_buffers();
+}
 void Decoder::decode(const std::vector<float> & latent, int64_t start_sample,
                      const std::function<void(const std::vector<float> &)> & emit) {
     impl_->decode(latent, start_sample, emit);

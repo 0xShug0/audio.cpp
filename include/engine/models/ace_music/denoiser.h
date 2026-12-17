@@ -7,8 +7,10 @@ namespace engine::models::ace_music {
 class Denoiser {
 public:
     Denoiser(core::ExecutionContext & execution, std::shared_ptr<const Assets> assets,
-             assets::TensorStorageType storage);
+             assets::TensorStorageType storage, bool stage_release = false);
     ~Denoiser();
+    void release_buffers();
+    void restore_weights();
     void prepare(const TextConditioning & text, const std::vector<int32_t> & music_tokens,
                  const std::vector<float> & source, const std::vector<int32_t> & chunk_mask);
     std::vector<float> predict(const std::vector<float> & value, float timestep);

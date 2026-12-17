@@ -83,9 +83,10 @@ lines from Q4_0 and all eight from Q8_0.
 | `dit_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Diffusion transformer matrix storage. |
 | `text_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Caption and lyric encoder storage, independently of the LLM and DiT. |
 | `vae_weight_type` | `native`, `f16`, `f32` | `native` | Waveform decoder matrix and convolution storage. F32 requires `exec_plan.vae.impl=ggml`; cuDNN and ANE require FP16. |
-| `mem_saver` | bool | `false` | Shortcut for CPU text encoding and decoder tiles capped at 64 latent frames. |
+| `mem_saver` | bool | `false` | Use CPU text encoding, cap VAE tiles at 64 frames and enable stage release by default offline. |
+| `stage_release` | bool | `false` unless offline with `mem_saver` | Release LM weights and graph buffers before rendering. Incompatible with streaming and `pipeline_overlap=true`. |
 | `kv_cache_alignment` | integer, 1–24576 | `256` on CUDA, HIP and Vulkan, `64` on Metal, `1` elsewhere | Aligns AR KV capacity in tokens for grouped flash attention. Set `1` to disable padding. Padding can change generated tokens and must fit the context. |
-| `perf_mode` | `off`, `cuda_perf` | `off` | **Despite its name, `cuda_perf` can also improve performance on other backends.** It enables packed projections and, for offline generation, pipeline overlap. Explicit session options override either setting. |
+| `perf_mode` | `off`, `cuda_perf` | `off` | **Despite its name, `cuda_perf` can also improve performance on other backends.** It enables packed projections and, for offline generation without stage release, pipeline overlap. Explicit session options override either setting. |
 | `packed_projections` | bool | `false` | Pack language-model feed-forward and Gated DeltaNet input projections at load time. Can change generated tokens. |
 | `pipeline_overlap` | bool | `false` | Generate music tokens while rendering the previous window on a worker thread. Requires offline inference. |
 | `vae_implicit_gemm` | bool | `true` | Enables implicit GEMM for the GGML decoder on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. Set `false` to use tiled im2col. `vae_direct_output_conv` takes precedence for the final layer. |
@@ -120,16 +121,20 @@ On CUDA and HIP, the GGML decoder uses implicit GEMM for FP16 weights by default
 --session-option 'exec_plan={"text_embedding":{"backend":"cuda"}}'
 ```
 
-For lower Q8 VRAM usage, add `--session-option mem_saver=true`. Equivalent
+For lower Q8 VRAM usage, add `--session-option mem_saver=true`. Equivalent offline
 independent controls with the standard GGML decoder are:
 
 ```bash
---session-option 'exec_plan={"text_encoder":{"backend":"cpu"},"vae":{"impl":"ggml"}}' --session-option vae_tile_frames=64
+--session-option 'exec_plan={"text_encoder":{"backend":"cpu"},"vae":{"impl":"ggml"}}' --session-option vae_tile_frames=64 --session-option stage_release=true
 ```
 
-These controls are independent. `--session-option mem_saver=true` is a shortcut
-that selects CPU text encoding and caps decoder tiles at 64 frames. No cuDNN is
-required.
+With stage release, the LM generates all music tokens before rendering begins.
+This lowers peak VRAM at the cost of later first audio and weight transfers
+between requests. Set `--session-option stage_release=false` to keep the LM
+resident while using the other memory savings. Streaming keeps the LM resident
+automatically. Explicit `pipeline_overlap=true` overrides automatic stage release.
+Explicitly enabling both options is an error. The preset `cuda_perf` skips
+pipeline overlap when stage release is active.
 
 CUDA selects the cuDNN decoder when built with
 `GGML_CUDA_CUDNN_CONV2D=ON`. Other builds use GGML. Explicit cuDNN selection

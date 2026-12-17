@@ -1,4 +1,5 @@
 #include "test_cpu_threads.h"
+#include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/graph_workspace.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
@@ -638,6 +639,44 @@ void check_owned_graph(core::ExecutionContext & execution) {
         require(core::read_tensor_f32(result.tensor) == expected, "rebuilt graph used stale data or captures");
         graph.reset();
     }
+}
+
+void check_weight_reload(core::ExecutionContext & execution) {
+    core::BackendWeightStore weights(execution.backend(), execution.backend_type(),
+        "test.reload.weights", 65536, nullptr, core::BackendWeightStore::UploadRetention::Retain);
+    const auto weight = weights.make_f32(core::TensorShape::from_dims({33}), std::vector<float>(33, 7));
+    core::PreparedGraph owner(execution, {"test.reload.graph", 65536, 128});
+    auto & ctx = owner.build_context();
+    const auto input = core::make_tensor(ctx, GGML_TYPE_F32, weight.shape);
+    ggml_set_input(input.tensor);
+    const auto view = modules::SliceModule({0, 1, 32}).build(ctx, weight);
+    const auto x = modules::SliceModule({0, 0, 32}).build(ctx, input);
+    const auto output = modules::AddModule().build(ctx, x, view);
+    ggml_set_output(output.tensor);
+    ggml_build_forward_expand(owner.graph(), output.tensor);
+    auto * metadata = owner.graph();
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        weights.upload();
+        require(weights.uploaded(), "retained weights were not reuploaded");
+        owner.allocate_releasable();
+        core::write_tensor_f32(input, std::vector<float>(33, float(cycle)));
+        owner.compute();
+        require(core::read_tensor_f32(output.tensor) == std::vector<float>(32, float(cycle + 7)),
+            "reuploaded weights or dependent views used stale storage");
+        owner.release_buffers();
+        view.tensor->data = nullptr;
+        view.tensor->buffer = nullptr;
+        view.tensor->extra = nullptr;
+        weights.release_buffer();
+        require(!weights.uploaded() && !weight.tensor->data && owner.graph() == metadata,
+            "weight release retained storage or rebuilt graph metadata");
+    }
+    core::BackendWeightStore ordinary(execution.backend(), execution.backend_type(), "test.reload.disabled", 65536);
+    ordinary.make_f32(core::TensorShape::from_dims({1}), {1});
+    ordinary.upload();
+    bool rejected = false;
+    try { ordinary.release_buffer(); } catch (const std::logic_error &) { rejected = true; }
+    require(rejected && ordinary.uploaded(), "ordinary weights silently became releasable");
 }
 
 void check_buffer_release(core::ExecutionContext & execution) {
@@ -1549,6 +1588,7 @@ int main(int argc, char ** argv) {
         for (int lifetime = 0; lifetime < 2; ++lifetime) {
             check_owned_graph(execution);
             check_buffer_release(execution);
+            check_weight_reload(execution);
             check_workspace(execution);
             check_workspace_sizes(execution);
             check_graph_set(execution);
