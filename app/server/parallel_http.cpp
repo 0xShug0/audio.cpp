@@ -84,6 +84,8 @@ const char * status_text(int status) noexcept {
         return "Not Found";
     case 405:
         return "Method Not Allowed";
+    case 408:
+        return "Request Timeout";
     case 413:
         return "Payload Too Large";
     case 431:
@@ -299,6 +301,12 @@ bool wants_incremental_body(const HttpRequest & request) {
 // stalls, never stops, or names an enormous chunk therefore cannot pin the model
 // indefinitely or exhaust the host. The values come from `LiveIngestLimits`
 // (app/server/http.h), which the handler resolves per request.
+struct HttpClientError final : std::runtime_error {
+    int status;
+    HttpClientError(int code, const std::string & message)
+        : std::runtime_error(message), status(code) {}
+};
+
 class ChunkedSocketStreambuf final : public std::streambuf {
 public:
     ChunkedSocketStreambuf(SocketHandle socket, std::string prefetched, LiveIngestLimits limits)
@@ -380,7 +388,7 @@ private:
 
     void require_within_body_cap() const {
         if (limits_.max_body_bytes > 0 && received_bytes_ > limits_.max_body_bytes) {
-            throw std::runtime_error("live request body exceeded its maximum size");
+            throw HttpClientError(413, "live request body exceeded its maximum size");
         }
     }
 
@@ -397,7 +405,7 @@ private:
                                  std::chrono::steady_clock::now() - started_)
                                  .count();
         if (elapsed >= limits_.total_timeout_ms) {
-            throw std::runtime_error("live request body exceeded its total deadline");
+            throw HttpClientError(408, "live request body exceeded its total deadline");
         }
     }
 
@@ -411,7 +419,7 @@ private:
             // end because that expired rather than because the peer went quiet. Report
             // which one it was instead of always blaming the idle timeout.
             require_within_deadline();
-            throw std::runtime_error("live request body stalled: no data within the idle timeout");
+            throw HttpClientError(408, "live request body stalled: no data within the idle timeout");
         }
         std::array<char, 8192> buffer{};
         const int received = receive_some(socket_, buffer.data(), buffer.size());
@@ -447,14 +455,14 @@ private:
                 // the line well past the cap, which would otherwise be accepted and
                 // make the stated bound roughly double what it claims.
                 if (eol - pending_pos_ > kMaxLineBytes) {
-                    throw std::runtime_error("chunked request body: oversized chunk header");
+                    throw HttpClientError(400, "chunked request body: oversized chunk header");
                 }
                 line = pending_.substr(pending_pos_, eol - pending_pos_);
                 pending_pos_ = eol + 2;
                 return true;
             }
             if (pending_.size() - pending_pos_ > kMaxLineBytes) {
-                throw std::runtime_error("chunked request body: oversized chunk header");
+                throw HttpClientError(400, "chunked request body: oversized chunk header");
             }
             if (!receive_more()) {
                 return false;
@@ -486,7 +494,7 @@ private:
         // "ffffffffffffffff" would otherwise yield SIZE_MAX, whose `size + 2` wraps to
         // 1 and slips past the availability check into invalid iterator arithmetic.
         if (header.empty()) {
-            throw std::runtime_error("chunked request body: empty chunk size");
+            throw HttpClientError(400, "chunked request body: empty chunk size");
         }
         // Unlike the other bounds, a per-chunk cap cannot be disabled: the chunk is
         // materialized in memory, so "unbounded" is not implementable. 0 falls back
@@ -503,7 +511,8 @@ private:
             } else if (digit >= 'A' && digit <= 'F') {
                 value = digit - 'A' + 10;
             } else {
-                throw std::runtime_error(
+                throw HttpClientError(
+                    400,
                     "chunked request body: invalid chunk size \"" + header + "\"");
             }
             // Checked in two steps, each on operands already known to be in range.
@@ -512,12 +521,12 @@ private:
             // quotient and is accepted — which is the same class of bug this
             // hand-rolled parse exists to prevent.
             if (size > chunk_cap / 16) {
-                throw std::runtime_error("chunked request body: chunk size exceeds the maximum");
+                throw HttpClientError(413, "chunked request body: chunk size exceeds the maximum");
             }
             size *= 16;
             // size <= (cap / 16) * 16 <= cap here, so the subtraction cannot wrap.
             if (static_cast<size_t>(value) > chunk_cap - size) {
-                throw std::runtime_error("chunked request body: chunk size exceeds the maximum");
+                throw HttpClientError(413, "chunked request body: chunk size exceeds the maximum");
             }
             size += static_cast<size_t>(value);
         }
@@ -538,7 +547,7 @@ private:
                 }
                 trailer_bytes += trailer.size();
                 if (trailer_bytes > 8192) {
-                    throw std::runtime_error("chunked request body: trailer section too large");
+                    throw HttpClientError(400, "chunked request body: trailer section too large");
                 }
             }
             return false;
@@ -549,7 +558,7 @@ private:
         // The two bytes after chunk data must be CRLF; accepting anything else lets a
         // desynchronised sender's payload be silently reinterpreted as framing.
         if (pending_.compare(pending_pos_ + size, 2, "\r\n") != 0) {
-            throw std::runtime_error("chunked request body: chunk data not terminated by CRLF");
+            throw HttpClientError(400, "chunked request body: chunk data not terminated by CRLF");
         }
         // Dropped before the assign, which may reallocate and free what the get area
         // still points at. publish_window() can throw on the deadline before it calls
@@ -596,12 +605,6 @@ private:
     std::chrono::steady_clock::time_point started_;
     size_t received_bytes_;
     bool finished_ = false;
-};
-
-struct HttpClientError final : std::runtime_error {
-    int status;
-    HttpClientError(int code, const std::string & message)
-        : std::runtime_error(message), status(code) {}
 };
 
 // `leftover` receives any body bytes that arrived alongside the headers, but only
