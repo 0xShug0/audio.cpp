@@ -90,6 +90,31 @@ int main(int argc, char ** argv) {
         const auto reused_english = run(*reused);
         request.options.erase("language");
         const auto second_auto = run(*reused);
+        auto * batched = dynamic_cast<runtime::IBatchedOfflineVoiceTaskSession *>(reused.get());
+        if (!batched) throw std::runtime_error("Missing native Zapformer batch interface");
+        auto shorter = request;
+        shorter.options["language"] = "en";
+        shorter.audio_input->samples.resize(shorter.audio_input->samples.size() / 2 + 160);
+        const auto reference = dynamic_cast<runtime::IOfflineVoiceTaskSession &>(*reused).run(shorter);
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            const auto results = batched->run_batch({shorter, request});
+            if (results.size() != 2 || !same_transcription(results[0], reference) ||
+                !same_transcription(results[1], first_auto)) {
+                throw std::runtime_error("Packed inference changed text or word timestamps");
+            }
+        }
+        if (!same_transcription(run(*reused), first_auto)) throw std::runtime_error("Batch leaked decoder state");
+        auto split = shorter;
+        split.options["audio_chunk_mode"] = "fixed";
+        split.options["audio_chunk_duration_sec"] = "4";
+        split.options["return_timestamps"] = "false";
+        const auto split_ref = dynamic_cast<runtime::IOfflineVoiceTaskSession &>(*reused).run(split);
+        const auto mixed = batched->run_batch({request, split, shorter});
+        if (mixed.size() != 3 || !same_transcription(mixed[0], first_auto) ||
+            !same_transcription(mixed[1], split_ref) || !same_transcription(mixed[2], reference) ||
+            mixed[1].speech_segments.size() != split_ref.speech_segments.size()) {
+            throw std::runtime_error("Packed chunk scheduling mixed requests");
+        }
         reused.reset();
         if (!same_transcription(first_auto, second_auto)) {
             throw std::runtime_error("The explicit language leaked into the next automatic request");

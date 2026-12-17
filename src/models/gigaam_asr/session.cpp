@@ -36,7 +36,7 @@ bool vad_model_exists(const std::filesystem::path & path) {
     return io::is_existing_directory(path) || io::is_existing_file(path);
 }
 
-class GigaAMSession final : public runtime::RuntimeSessionBase,
+class GigaAMSession : public runtime::RuntimeSessionBase,
                             public runtime::IOfflineVoiceTaskSession,
                             public runtime::StreamingAsrSessionBase {
 public:
@@ -89,6 +89,48 @@ public:
         mark_prepared();
     }
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
+        const auto start = std::chrono::steady_clock::now();
+        auto row = plan(request);
+        const auto extract_chunk = [&](size_t index) {
+            return extract(row, index);
+        };
+        std::future<std::pair<audio::AudioTensor, double>> pending;
+        const bool prefetch = execution_context().backend_type() != core::BackendType::Cpu;
+        double frontend_ms = 0.0;
+        double encoder_ms = 0.0;
+        double inference_ms = 0.0;
+        for (size_t index = 0; index < row.chunks.size(); ++index) {
+            auto prepared = pending.valid() ? pending.get() : extract_chunk(index);
+            // Keep at most one next-chunk frontend result while the GPU runs.
+            if (prefetch && index + 1 < row.chunks.size()) {
+                pending = std::async(std::launch::async, extract_chunk, index + 1);
+            }
+            frontend_ms += prepared.second;
+            const auto & features = prepared.first;
+            const auto decoded = runtime_->transcribe(features, row.timestamps, row.language);
+            encoder_ms += decoded.encoder_ms;
+            inference_ms += decoded.inference_ms;
+            append(row, index, decoded);
+        }
+        debug::timing_log_scalar("gigaam_asr.frontend_ms", frontend_ms);
+        debug::timing_log_scalar("gigaam_asr.encoder_ms", encoder_ms);
+        debug::timing_log_scalar("gigaam_asr.inference_ms", inference_ms);
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start));
+        return std::move(row.result);
+    }
+
+protected:
+    struct Utterance {
+        std::vector<float> mono;
+        std::vector<runtime::TimeSpan> chunks;
+        std::vector<float> language;
+        bool timestamps;
+        bool vad;
+        double sample_ratio;
+        runtime::TaskResult result;
+    };
+
+    Utterance plan(const runtime::TaskRequest & request) {
         require_prepared("GigaAM run");
         if (mode_ != runtime::RunMode::Offline) {
             throw std::runtime_error("GigaAM run() requires an offline session; stream with process_audio_chunk");
@@ -97,12 +139,11 @@ public:
         if (!request.audio_input) {
             throw std::runtime_error("GigaAM requires audio input");
         }
-        const auto language = assets_->language_embedding(runtime::find_option(request.options, {"language"}).value_or(""));
-        const auto start = std::chrono::steady_clock::now();
+        auto language = assets_->language_embedding(runtime::find_option(request.options, {"language"}).value_or(""));
         const auto & audio_input = *request.audio_input;
         const bool timestamps = runtime::parse_bool_option(
             runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
-        const auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(
+        auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(
             audio_input.samples, audio_input.sample_rate, audio_input.channels, 16000);
         const auto mode = audio::parse_audio_chunk_mode(request.options);
         const float seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(25.0f);
@@ -155,56 +196,70 @@ public:
         runtime::TaskResult result;
         result.text_output = runtime::Transcript{"", ""};
         debug::trace_log_scalar("gigaam_asr.audio_chunk_count", static_cast<int64_t>(chunks.size()));
-        const auto extract_chunk = [&](size_t index) {
-            const auto & span = chunks[index];
-            const std::vector<float> samples(mono.begin() + span.start_sample, mono.begin() + span.end_sample);
-            const auto frontend_start = std::chrono::steady_clock::now();
-            auto features = assets_->frontend->extract(samples, static_cast<size_t>(options().backend.threads));
-            return std::make_pair(std::move(features), debug::elapsed_ms(frontend_start));
-        };
-        std::future<std::pair<audio::AudioTensor, double>> pending;
-        const bool prefetch = execution_context().backend_type() != core::BackendType::Cpu;
-        double frontend_ms = 0.0;
-        double encoder_ms = 0.0;
-        double inference_ms = 0.0;
-        for (size_t index = 0; index < chunks.size(); ++index) {
-            const auto & span = chunks[index];
-            auto prepared = pending.valid() ? pending.get() : extract_chunk(index);
-            // Keep at most one next-chunk frontend result while the GPU runs.
-            if (prefetch && index + 1 < chunks.size()) {
-                pending = std::async(std::launch::async, extract_chunk, index + 1);
-            }
-            frontend_ms += prepared.second;
-            const auto & features = prepared.first;
-            const auto decoded = runtime_->transcribe(features, timestamps, language);
-            encoder_ms += decoded.encoder_ms;
-            inference_ms += decoded.inference_ms;
-            const auto text = assets_->decode(decoded.ids, head_);
-            if (!result.text_output->text.empty() && !text.empty()) {
-                result.text_output->text += ' ';
-            }
-            result.text_output->text += text;
-            const double sample_ratio = static_cast<double>(audio_input.sample_rate) / 16000.0;
-            if (chunks.size() > 1 || vad) {
-                result.speech_segments.push_back(
-                    {{std::llround(span.start_sample * sample_ratio), std::llround(span.end_sample * sample_ratio)},
-                     0.0f,
-                     text});
-            }
-            if (timestamps) {
-                append_words(decoded.ids, decoded.frames, decoded.ids.size(), static_cast<double>(span.start_sample),
-                    static_cast<double>(span.end_sample - span.start_sample) / decoded.encoder_frames, sample_ratio,
-                    result.word_timestamps);
-            }
-        }
-        debug::timing_log_scalar("gigaam_asr.frontend_ms", frontend_ms);
-        debug::timing_log_scalar("gigaam_asr.encoder_ms", encoder_ms);
-        debug::timing_log_scalar("gigaam_asr.inference_ms", inference_ms);
-        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start));
-        return result;
+        return {std::move(mono), std::move(chunks), std::move(language), timestamps, vad,
+                static_cast<double>(audio_input.sample_rate) / 16000.0, std::move(result)};
     }
 
-protected:
+    std::pair<audio::AudioTensor, double> extract(const Utterance & row, size_t index) {
+        const auto & span = row.chunks[index];
+        const std::vector<float> samples(row.mono.begin() + span.start_sample, row.mono.begin() + span.end_sample);
+        const auto frontend_start = std::chrono::steady_clock::now();
+        auto features = assets_->frontend->extract(samples, static_cast<size_t>(options().backend.threads));
+        return {std::move(features), debug::elapsed_ms(frontend_start)};
+    }
+
+    void append(Utterance & row, size_t index, const GigaAMDecodedTokens & decoded) {
+        auto & result = row.result;
+        const auto & span = row.chunks[index];
+        const auto sample_ratio = row.sample_ratio;
+        const auto text = assets_->decode(decoded.ids, head_);
+        if (!result.text_output->text.empty() && !text.empty()) {
+            result.text_output->text += ' ';
+        }
+        result.text_output->text += text;
+        if (row.chunks.size() > 1 || row.vad) {
+            result.speech_segments.push_back(
+                {{std::llround(span.start_sample * sample_ratio), std::llround(span.end_sample * sample_ratio)},
+                 0.0f,
+                 text});
+        }
+        if (row.timestamps) {
+            append_words(decoded.ids, decoded.frames, decoded.ids.size(), static_cast<double>(span.start_sample),
+                static_cast<double>(span.end_sample - span.start_sample) / decoded.encoder_frames, sample_ratio,
+                result.word_timestamps);
+        }
+    }
+
+    std::vector<runtime::TaskResult> run_packed(const std::vector<runtime::TaskRequest> & requests) {
+        if (requests.empty() || requests.size() > 8) {
+            throw std::runtime_error("GigaAM requires 1 to 8 offline requests per batch");
+        }
+        std::vector<Utterance> rows;
+        size_t rounds = 0;
+        for (const auto & request : requests) {
+            rows.push_back(plan(request));
+            rounds = std::max(rounds, rows.back().chunks.size());
+        }
+        for (size_t index = 0; index < rounds; ++index) {
+            std::vector<audio::AudioTensor> features;
+            features.reserve(rows.size());
+            std::vector<GigaAMBatchRow> batch;
+            for (const auto & row : rows) {
+                if (index >= row.chunks.size()) continue;
+                features.push_back(extract(row, index).first);
+                batch.push_back({features.back(), row.timestamps, row.language});
+            }
+            const auto decoded = runtime_->transcribe_batch(batch);
+            size_t i = 0;
+            for (auto & row : rows) {
+                if (index < row.chunks.size()) append(row, index, decoded.at(i++));
+            }
+        }
+        std::vector<runtime::TaskResult> results;
+        for (auto & row : rows) results.push_back(std::move(row.result));
+        return results;
+    }
+
     // Streaming (modeling_gigaam.GigaAMStreaming): audio -> 16 kHz mono -> log-mel frames as soon as a full STFT window
     // is available -> one encoder chunk per 4 * chunk mel frames -> greedy RNN-T with a state kept across chunks.
     // With endpoint_silence_ms and a streaming VAD, a pause of that length ends the segment like GigaAMStreaming.flush()
@@ -648,6 +703,17 @@ private:
     std::unique_ptr<runtime::IOfflineVoiceTaskSession> vad_session_;
 };
 
+// Do not advertise batching to the server for streaming or Conformer checkpoints.
+class BatchedGigaAMSession final : public GigaAMSession, public runtime::IBatchedOfflineVoiceTaskSession {
+public:
+    using GigaAMSession::GigaAMSession;
+    using runtime::IBatchedOfflineVoiceTaskSession::run_batch;
+
+    std::vector<runtime::TaskResult> run_batch(const std::vector<runtime::TaskRequest> & requests) override {
+        return run_packed(requests);
+    }
+};
+
 }  // namespace
 
 std::shared_ptr<runtime::IVoiceModelLoader> make_gigaam_asr_loader() {
@@ -659,7 +725,11 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_gigaam_asr_loader() {
     };
     config.create_session = [](const runtime::TaskSpec & task, const runtime::SessionOptions & options,
                                std::shared_ptr<const GigaAMAssets> assets,
-                               std::shared_ptr<const model_spec::ModelContract> contract) {
+                               std::shared_ptr<const model_spec::ModelContract> contract)
+        -> std::unique_ptr<runtime::IVoiceTaskSession> {
+        if (assets->zapformer && task.mode == runtime::RunMode::Offline) {
+            return std::make_unique<BatchedGigaAMSession>(task, options, std::move(assets), std::move(contract));
+        }
         return std::make_unique<GigaAMSession>(task, options, std::move(assets), std::move(contract));
     };
     return runtime::make_spec_backed_voice_loader(std::move(config));

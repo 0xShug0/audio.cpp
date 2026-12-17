@@ -75,11 +75,10 @@ struct ZapformerInputs {
 int64_t zapformer_encoder_frames(int64_t mel_frames);
 int64_t zapformer_padded_frames(const ZapformerConfig & config, int64_t mel_frames);
 
-// Returns [1, padded_frames, embed_dim]; only the first zapformer_encoder_frames() frames are meaningful.
+// Rows are packed along time. Each occupies zapformer_padded_frames(), including its own even padding.
 core::TensorValue build_zapformer_encoder(
     core::ModuleBuildContext & ctx,
-    const ZapformerInputs & inputs,
-    int64_t mel_frames,
+    const std::vector<ZapformerInputs> & batch,
     const ZapformerConfig & config,
     const ZapformerWeights & weights);
 

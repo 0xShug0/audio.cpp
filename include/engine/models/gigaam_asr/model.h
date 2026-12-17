@@ -77,12 +77,19 @@ struct GigaAMDecodedTokens {
     double inference_ms = 0.0;
 };
 
+struct GigaAMBatchRow {
+    const audio::AudioTensor & features;
+    bool timestamps;
+    const std::vector<float> & language;
+};
+
 class GigaAMRuntime {
 public:
     GigaAMRuntime(const GigaAMAssets & assets, const GigaAMWeights & weights, core::ExecutionContext & execution);
     ~GigaAMRuntime();
     GigaAMDecodedTokens transcribe(const audio::AudioTensor & features, bool timestamps,
         const std::vector<float> & language);
+    std::vector<GigaAMDecodedTokens> transcribe_batch(const std::vector<GigaAMBatchRow> & rows);
     // VAD checkpoints: one speech logit per encoder frame (4 mel frames) of `features`.
     std::vector<float> speech_logits(const audio::AudioTensor & features);
     // stream_begin resets the encoder caches and the decoder; each stream_chunk takes up to

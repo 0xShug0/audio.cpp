@@ -142,6 +142,20 @@ endpoints keep using a streaming VAD such as Silero.
 Use `--session-option weight_type=<type>` only to override the packaged tensor
 storage type at load time.
 
+## Native offline batches
+
+GigaAM-v4 and Multilingual-v2 RNN-T (Zapformer) expose
+`IBatchedOfflineVoiceTaskSession::run_batch` for one to eight requests.
+The server accepts these models on `/v1/batches/transcriptions`. The caller
+supplies a batch explicitly. Streaming sessions and Conformer checkpoints
+do not expose this interface.
+
+Each round packs one chunk per active recording along the time axis for
+the encoder projections and feed-forward layers. Attention, convolution,
+language conditioning and RNN-T state stay local to each recording.
+Requests may have different lengths, languages and timestamp settings.
+Results retain input order. Peak memory depends on total frames per round.
+
 ## Streaming
 
 GigaAM-v4 and Multilingual-v2 checkpoints are trained for both full context and chunked streaming. With `--mode streaming` the
