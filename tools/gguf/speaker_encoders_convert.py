@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Extract folded FP32 ReDimNet2+ LMFT or WeSpeaker ResNet34-LM weights. No ONNX graph at runtime."""
 import argparse
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -12,6 +13,16 @@ from safetensors.numpy import save_file
 
 
 def extract(path, family):
+    # This port implements the fixed topology of these two exports. A different
+    # export can preserve tensor shapes but change strides or the pooling math.
+    expected = {
+        'redimnet': '567e20568262b39b1d78fb34d0b783759ce33a8033fb6fdc0436a6bd315e17ec',
+        'wespeaker': 'c0c3a728e443f50cff1b876b982d401998ce4d67eff8ec1baf765c85aea6fa81',
+    }
+    with path.open('rb') as src:
+        digest = hashlib.file_digest(src, 'sha256').hexdigest()
+    if digest != expected[family]:
+        raise ValueError(f'Unsupported {family} export ({digest}). See docs/models/speaker_encoders.md')
     graph = onnx.load(path).graph
     values = {t.name: onnx.numpy_helper.to_array(t) for t in graph.initializer}
     out = {}

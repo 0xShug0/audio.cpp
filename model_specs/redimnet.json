@@ -6,7 +6,7 @@
   "category": "audio_tools",
   "status": "experimental",
   "tasks": [
-    "spk"
+    "speaker"
   ],
   "modes": [
     "offline"
@@ -15,7 +15,7 @@
     "language_agnostic"
   ],
   "capabilities": {
-    "spk": [
+    "speaker": [
       "speaker_embedding"
     ]
   },
@@ -26,31 +26,18 @@
   },
   "options": {
     "request": [],
-    "session": []
+    "session": [],
+    "load": []
   },
-  "packages": [
-    {
-      "id": "redimnet_f32",
-      "display_name": "ReDimNet2+ LMFT F32",
-      "default": true,
-      "format": "gguf",
-      "precision": "f32",
-      "target_directory": "redimnet-GGUF",
-      "files": [
-        "redimnet-f32.gguf"
-      ]
-    }
-  ],
+  "packages": [],
   "dependencies": [],
   "ui": {
     "tags": [
-      "Speaker embeddings",
       "GGUF"
     ],
     "docs": [
       "docs/models/speaker_encoders.md"
-    ],
-    "recommended_package": "redimnet_f32"
+    ]
   },
   "sources": [
     {
