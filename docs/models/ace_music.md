@@ -97,7 +97,7 @@ lines from Q4_0 and all eight from Q8_0.
 > [!NOTE]
 > Prefer the `ace_music.` prefix. Unprefixed session keys also work. Use only one spelling per option.
 >
-> **Renamed VAE options** (old → new)
+> The legacy names on the left still work. Prefer the names on the right for new configurations.
 >
 > - `decoder_tile_frames` → `ace_music.vae_tile_frames`
 > - `decoder_implicit_gemm` → `ace_music.vae_implicit_gemm`
