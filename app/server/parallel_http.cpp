@@ -86,6 +86,8 @@ const char * status_text(int status) noexcept {
         return "Method Not Allowed";
     case 413:
         return "Payload Too Large";
+    case 431:
+        return "Request Header Fields Too Large";
     case 500:
         return "Internal Server Error";
     case 503:
@@ -596,8 +598,10 @@ private:
     bool finished_ = false;
 };
 
-struct HttpBadRequestError final : std::runtime_error {
-    using std::runtime_error::runtime_error;
+struct HttpClientError final : std::runtime_error {
+    int status;
+    HttpClientError(int code, const std::string & message)
+        : std::runtime_error(message), status(code) {}
 };
 
 // `leftover` receives any body bytes that arrived alongside the headers, but only
@@ -619,7 +623,7 @@ HttpRequest read_http_request(
         data.append(buffer.data(), static_cast<size_t>(received));
         header_end = data.find("\r\n\r\n", search_from);
         if (data.size() > 1024 * 1024 && header_end == std::string::npos) {
-            throw std::runtime_error("HTTP headers exceed 1 MiB");
+            throw HttpClientError(431, "HTTP headers exceed 1 MiB");
         }
     }
 
@@ -627,7 +631,7 @@ HttpRequest read_http_request(
     HttpRequest request;
     std::string line;
     if (!std::getline(header_stream, line)) {
-        throw std::runtime_error("empty HTTP request");
+        throw HttpClientError(400, "empty HTTP request");
     }
     if (!line.empty() && line.back() == '\r') {
         line.pop_back();
@@ -635,7 +639,7 @@ HttpRequest read_http_request(
     std::istringstream request_line(line);
     request_line >> request.method >> request.path;
     if (request.method.empty() || request.path.empty()) {
-        throw std::runtime_error("invalid HTTP request line");
+        throw HttpClientError(400, "invalid HTTP request line");
     }
     const auto query = request.path.find('?');
     if (query != std::string::npos) {
@@ -673,7 +677,7 @@ HttpRequest read_http_request(
         if (name == "content-length") {
             const auto existing = request.headers.find(name);
             if (existing != request.headers.end() && existing->second != value) {
-                throw HttpBadRequestError("conflicting Content-Length headers");
+                throw HttpClientError(400, "conflicting Content-Length headers");
             }
             request.headers[name] = value;
             continue;
@@ -740,14 +744,15 @@ HttpRequest read_http_request(
         const auto * last = raw.data() + raw.size();
         const auto [ptr, ec] = std::from_chars(first, last, parsed);
         if (ec != std::errc{} || ptr != last) {
-            throw std::runtime_error("invalid Content-Length header");
+            throw HttpClientError(400, "invalid Content-Length header");
         }
         if (parsed > max_request_body_bytes) {
-            throw std::runtime_error(
+            throw HttpClientError(
+                413,
                 "request body exceeds the maximum of " + std::to_string(max_request_body_bytes) + " bytes");
         }
         if (parsed > std::numeric_limits<size_t>::max()) {
-            throw std::runtime_error("request body exceeds the maximum addressable size");
+            throw HttpClientError(413, "request body exceeds the maximum addressable size");
         }
         content_length = static_cast<size_t>(parsed);
     }
@@ -909,12 +914,13 @@ void handle_client(SocketHandle client, IHttpHandler & handler, uint64_t max_req
         } else {
             send_response(client, response);
         }
-    } catch (const HttpBadRequestError & ex) {
+    } catch (const HttpClientError & ex) {
         if (engine::debug::log_enabled()) {
-            engine::debug::log_message(std::string("[SERVER_HTTP_DEBUG] http.bad_request ") + ex.what());
+            engine::debug::log_message(
+                "[SERVER_HTTP_DEBUG] http.client_error status=" + std::to_string(ex.status) + " " + ex.what());
         }
         try {
-            send_response(client, error_response(400, ex.what(), "invalid_request_error"));
+            send_response(client, error_response(ex.status, ex.what(), "invalid_request_error"));
         } catch (const std::exception & send_error) {
             std::cerr << "audiocpp_server failed to send error response: " << send_error.what() << "\n";
         }

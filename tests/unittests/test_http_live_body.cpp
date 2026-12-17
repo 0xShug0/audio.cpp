@@ -645,6 +645,54 @@ int main(int argc, char ** argv) {
                 "identical duplicate Content-Length headers should succeed: " + reply);
     }
 
+    // Client-side framing errors must return 4xx (not 500 Internal Server Error).
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle, "INVALID_REQUEST_LINE\r\n\r\n");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "400 Bad Request") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "invalid HTTP request line"),
+                "invalid HTTP request line must return 400 Bad Request: " + reply);
+    }
+    for (const char * bad_cl : {"abc", "-5"}) {
+        const socket_t handle = connect_to_server();
+        send_raw(handle,
+                 std::string("POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\nContent-Length: ") +
+                 bad_cl + "\r\n\r\n");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "400 Bad Request") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "invalid Content-Length header"),
+                std::string("invalid Content-Length '") + bad_cl + "' must return 400 Bad Request: " + reply);
+    }
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle,
+                 "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\n"
+                 "Content-Length: 999999999999\r\n\r\n");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "413 Payload Too Large") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "request body exceeds the maximum"),
+                "oversize Content-Length must return 413 Payload Too Large: " + reply);
+    }
+    {
+        const socket_t handle = connect_to_server();
+        std::string huge_header = "GET /health HTTP/1.1\r\nHost: test\r\nX-Pad: ";
+        huge_header.append(1024 * 1024 + 64, 'a');
+        send_raw(handle, huge_header);
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "431 Request Header Fields Too Large") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "HTTP headers exceed 1 MiB"),
+                "oversize headers must return 431 Request Header Fields Too Large: " + reply);
+    }
+
     // A header terminator (\r\n\r\n) split across separate receives must still be
     // found by the incremental header scan.
     {
