@@ -413,7 +413,10 @@ private:
             throw runtime::InvalidRequestError("ACE Music requires a caption as text and does not accept audio input");
         const auto seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(42);
         Song song;
-        song.semantic_only = runtime::find_option(request.options, {"stop_after"}).value_or("audio") == "semantic";
+        const auto stop_after = runtime::find_option(request.options, {"stop_after"}).value_or("audio");
+        if (stop_after != "audio" && stop_after != "semantic")
+            throw runtime::InvalidRequestError("ACE Music stop_after must be audio or semantic, got '" + stop_after + "'");
+        song.semantic_only = stop_after == "semantic";
         if (streaming && song.semantic_only)
             throw runtime::InvalidRequestError("ACE Music stop_after=semantic requires offline mode");
         song.export_semantic = song.semantic_only || runtime::parse_bool_option(
