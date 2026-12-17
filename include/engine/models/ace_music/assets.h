@@ -24,4 +24,7 @@ struct Assets {
 
 std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path);
 
+std::shared_ptr<const assets::TensorSource> load_lm_adapter(
+    std::shared_ptr<const assets::TensorSource> base, const std::filesystem::path & path, float strength);
+
 } // namespace engine::models::ace_music

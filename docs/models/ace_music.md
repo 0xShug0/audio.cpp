@@ -142,6 +142,15 @@ decoder explicitly while running the model on Metal:
 The first decode for a tile shape compiles the ANE programs. Later tiles of
 the same shape reuse them. Inverse STFT still runs on CPU.
 
+## LM LoRA
+
+Set `--session-option ace_music.lora=/path/to/hoppouai-flash-lm-lora.safetensors` and optionally
+`--session-option ace_music.lora_scale=0.7`. Studio provides the same settings under **LoRA adapter**.
+Reload the model to apply changes. Strength defaults to 1 and zero disables the adapter.
+
+The adapter merges into the language model at load time. For the HoppouAI adapter, prefix the music
+description with `hoppouai,` to use its published trigger. See the [adapter model card](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-LM-HoppouAI-LoRA).
+
 ## Streaming
 
 **The `grow` streaming policy is experimental.** The default is `fixed`.
