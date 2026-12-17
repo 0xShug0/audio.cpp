@@ -79,28 +79,30 @@ lines from Q4_0 and all eight from Q8_0.
 
 | Option | Values | Default | Meaning |
 |---|---|---|---|
-| `llm_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Language-model matrix and embedding storage. |
-| `dit_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Diffusion transformer matrix storage. |
-| `text_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Caption and lyric encoder storage, independently of the LLM and DiT. |
-| `vae_weight_type` | `native`, `f16`, `f32` | `native` | Waveform decoder matrix and convolution storage. F32 requires `exec_plan.vae.impl=ggml`; cuDNN and ANE require FP16. |
-| `mem_saver` | `off`, `balanced`, `aggressive` | `off` | Balanced uses CPU text encoding and caps VAE tiles at 64 frames. Aggressive also enables stage release offline. |
-| `stage_release` | bool | `false` unless offline with `mem_saver=aggressive` | Release LM weights and graph buffers before rendering. Incompatible with streaming and `pipeline_overlap=true`. |
-| `kv_cache_alignment` | integer, 1–24576 | `256` on CUDA, HIP and Vulkan, `64` on Metal, `1` elsewhere | Aligns AR KV capacity in tokens for grouped flash attention. Set `1` to disable padding. Padding can change generated tokens and must fit the context. |
-| `perf_mode` | `off`, `cuda_perf` | `off` | **Despite its name, `cuda_perf` can also improve performance on other backends.** It enables packed projections and, for offline generation without stage release, pipeline overlap. Explicit session options override either setting. |
-| `packed_projections` | bool | `false` | Pack language-model feed-forward and Gated DeltaNet input projections at load time. Can change generated tokens. |
-| `pipeline_overlap` | bool | `false` | Generate music tokens while rendering the previous window on a worker thread. Requires offline inference. |
-| `vae_implicit_gemm` | bool | `true` | Enables implicit GEMM for the GGML decoder on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. Set `false` to use tiled im2col. `vae_direct_output_conv` takes precedence for the final layer. |
-| `vae_direct_output_conv` | bool | `false` | Uses direct convolution for the final 7×7 layer only. Requires CUDA and `exec_plan.vae.impl=ggml`. |
-| `vae_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `mem_saver`. |
-| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `text_embedding.backend` defaults to `cpu` on CUDA/HIP and follows the text encoder elsewhere. `vae.impl` is `ggml`, `cudnn`, or `ane`. |
+| `ace_music.llm_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Language-model matrix and embedding storage. |
+| `ace_music.dit_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Diffusion transformer matrix storage. |
+| `ace_music.text_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Caption and lyric encoder storage, independently of the LLM and DiT. |
+| `ace_music.vae_weight_type` | `native`, `f16`, `f32` | `native` | Waveform decoder matrix and convolution storage. F32 requires `ace_music.exec_plan.vae.impl=ggml`; cuDNN and ANE require FP16. |
+| `ace_music.mem_saver` | `off`, `balanced`, `aggressive` | `off` | Balanced uses CPU text encoding and caps VAE tiles at 64 frames. Aggressive also enables stage release offline. |
+| `ace_music.stage_release` | bool | `false` unless offline with `ace_music.mem_saver=aggressive` | Release LM weights and graph buffers before rendering. Incompatible with streaming and `ace_music.pipeline_overlap=true`. |
+| `ace_music.kv_cache_alignment` | integer, 1–24576 | `256` on CUDA, HIP and Vulkan, `64` on Metal, `1` elsewhere | Aligns AR KV capacity in tokens for grouped flash attention. Set `1` to disable padding. Padding can change generated tokens and must fit the context. |
+| `ace_music.perf_mode` | `off`, `cuda_perf` | `off` | **Despite its name, `cuda_perf` can also improve performance on other backends.** It enables packed projections and, for offline generation without stage release, pipeline overlap. Explicit session options override either setting. |
+| `ace_music.packed_projections` | bool | `false` | Pack language-model feed-forward and Gated DeltaNet input projections at load time. Can change generated tokens. |
+| `ace_music.pipeline_overlap` | bool | `false` | Generate music tokens while rendering the previous window on a worker thread. Requires offline inference. |
+| `ace_music.vae_implicit_gemm` | bool | `true` | Enables implicit GEMM for the GGML decoder on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. Set `false` to use tiled im2col. `ace_music.vae_direct_output_conv` takes precedence for the final layer. |
+| `ace_music.vae_direct_output_conv` | bool | `false` | Uses direct convolution for the final 7×7 layer only. Requires CUDA and `ace_music.exec_plan.vae.impl=ggml`. |
+| `ace_music.vae_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `ace_music.mem_saver`. |
+| `ace_music.exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `text_embedding.backend` defaults to `cpu` on CUDA/HIP and follows the text encoder elsewhere. `vae.impl` is `ggml`, `cudnn`, or `ane`. |
 
 > [!NOTE]
+> Session keys require the `ace_music.` prefix. Update existing commands and server configurations.
+>
 > **Renamed VAE options** (old → new)
 >
-> - `decoder_tile_frames` → `vae_tile_frames`
-> - `decoder_implicit_gemm` → `vae_implicit_gemm`
-> - `decoder_direct_output_conv` → `vae_direct_output_conv`
-> - `exec_plan.decoder.impl` → `exec_plan.vae.impl`
+> - `decoder_tile_frames` → `ace_music.vae_tile_frames`
+> - `decoder_implicit_gemm` → `ace_music.vae_implicit_gemm`
+> - `decoder_direct_output_conv` → `ace_music.vae_direct_output_conv`
+> - `exec_plan.decoder.impl` → `ace_music.exec_plan.vae.impl`
 
 Weight controls do not change activation or accumulation precision. Biases, normalization
 and other control tensors keep their existing loading rules. Expanding a quantized or
@@ -109,30 +111,30 @@ FP16 package to F32 does not restore precision lost during conversion.
 For example, keep the LLM and DiT at package precision and use F32 VAE weights:
 
 ```bash
---session-option llm_weight_type=native \
---session-option dit_weight_type=native \
---session-option vae_weight_type=f32 \
---session-option 'exec_plan={"vae":{"impl":"ggml"}}'
+--session-option ace_music.llm_weight_type=native \
+--session-option ace_music.dit_weight_type=native \
+--session-option ace_music.vae_weight_type=f32 \
+--session-option 'ace_music.exec_plan={"vae":{"impl":"ggml"}}'
 ```
 
 On CUDA and HIP, the GGML decoder uses implicit GEMM for FP16 weights by default. The prompt and lyrics embedding tables default to CPU memory while the encoder layers stay on the GPU. To keep the tables on the GPU as well, use the following option on CUDA or replace `cuda` with `hip` on HIP.
 
 ```bash
---session-option 'exec_plan={"text_embedding":{"backend":"cuda"}}'
+--session-option 'ace_music.exec_plan={"text_embedding":{"backend":"cuda"}}'
 ```
 
-Use `--session-option mem_saver=balanced` for moderate VRAM savings.
+Use `--session-option ace_music.mem_saver=balanced` for moderate VRAM savings.
 Numeric levels `0`, `1` and `2` select `off`, `balanced` and `aggressive`, respectively.
 Legacy `true`, `yes` and `on` select `balanced`. The values `false` and `no` select `off`.
 
-For the lowest offline VRAM usage, use `--session-option mem_saver=aggressive`.
+For the lowest offline VRAM usage, use `--session-option ace_music.mem_saver=aggressive`.
 Streaming uses the same settings as `balanced` for both presets.
 
 With stage release, the LM generates all music tokens before rendering begins.
 This lowers peak VRAM at the cost of later first audio and weight transfers
-between requests. Set `--session-option stage_release=false` to keep the LM
+between requests. Set `--session-option ace_music.stage_release=false` to keep the LM
 resident while using the other memory savings. Streaming keeps the LM resident
-automatically. Explicit `pipeline_overlap=true` overrides automatic stage release.
+automatically. Explicit `ace_music.pipeline_overlap=true` overrides automatic stage release.
 Explicitly enabling both options is an error. The preset `cuda_perf` skips
 pipeline overlap when stage release is active.
 
@@ -140,16 +142,16 @@ CUDA selects the cuDNN decoder when built with
 `GGML_CUDA_CUDNN_CONV2D=ON`. Other builds use GGML. Explicit cuDNN selection
 requires a CUDA backend and a build with cuDNN support.
 
-Leave `vae_direct_output_conv=false` when using implicit GEMM. In a 300-second
+Leave `ace_music.vae_direct_output_conv=false` when using implicit GEMM. In a 300-second
 Q8_0 song test with lyrics on an RTX 5090, enabling direct output increased mean
-session time from 50.83 s to 51.58 s (+1.48%). With `vae_implicit_gemm=false`,
+session time from 50.83 s to 51.58 s (+1.48%). With `ace_music.vae_implicit_gemm=false`,
 direct output can still speed up the final layer compared with im2col.
 
 On Apple Silicon with ANE support enabled, select the experimental FP16 ANE
 decoder explicitly while running the model on Metal:
 
 ```bash
---session-option 'exec_plan={"vae":{"impl":"ane"}}'
+--session-option 'ace_music.exec_plan={"vae":{"impl":"ane"}}'
 ```
 
 The first decode for a tile shape compiles the ANE programs. Later tiles of

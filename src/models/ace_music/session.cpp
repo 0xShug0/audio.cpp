@@ -196,30 +196,25 @@ public:
             const int default_alignment = (cuda_hip || execution.backend_type() == core::BackendType::Vulkan) ? 256 :
                 execution.backend_type() == core::BackendType::Metal ? 64 : 1;
             kv_cache_alignment_ = runtime::parse_positive_i64_option(
-                options().options, {"kv_cache_alignment"}, default_alignment);
+                options().options, {"ace_music.kv_cache_alignment"}, default_alignment);
             if (kv_cache_alignment_ > 24576)
                 throw std::invalid_argument("ACE Music kv_cache_alignment must not exceed 24576");
             const auto llm_storage = assets::parse_tensor_storage_type(
-                runtime::find_option(options().options, {"llm_weight_type"}).value_or("native"));
+                runtime::find_option(options().options, {"ace_music.llm_weight_type"}).value_or("native"));
             const auto dit_storage = assets::parse_tensor_storage_type(
-                runtime::find_option(options().options, {"dit_weight_type"}).value_or("native"));
+                runtime::find_option(options().options, {"ace_music.dit_weight_type"}).value_or("native"));
             const auto encoder_storage = assets::parse_tensor_storage_type(
-                runtime::find_option(options().options, {"text_encoder_weight_type"}).value_or("native"));
+                runtime::find_option(options().options, {"ace_music.text_encoder_weight_type"}).value_or("native"));
             const auto vae_storage = runtime::parse_tensor_storage_option(
-                options().options, "vae_weight_type", assets::TensorStorageType::Native,
+                options().options, "ace_music.vae_weight_type", assets::TensorStorageType::Native,
                 {assets::TensorStorageType::Native, assets::TensorStorageType::F16, assets::TensorStorageType::F32});
             const char * decoder_default = "ggml";
 #ifdef GGML_CUDA_CUDNN_CONV2D
             if (execution.backend_type() == core::BackendType::Cuda)
                 decoder_default = "cudnn";
 #endif
-            // Accept the original execution-plan key from v0.9.8-mr3-acemusic.
-            const auto plan_option = options().options.find("exec_plan");
-            const bool legacy_vae = plan_option != options().options.end() &&
-                io::json::parse(plan_option->second).find("decoder");
-            const char * vae_key = legacy_vae ? "decoder" : "vae";
-            const auto plan = runtime::parse_exec_plan(options().options, "exec_plan",
-                {{vae_key, decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
+            const auto plan = runtime::parse_exec_plan(options().options, "ace_music.exec_plan",
+                {{"vae", decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
                                                {"cudnn", {core::BackendType::Cuda}, {}, {}, {}},
 #ifdef ENGINE_ACE_MUSIC_ANE
                                                {"ane", {core::BackendType::Metal}, {}, {}, {}},
@@ -228,15 +223,15 @@ public:
                  {"text_embedding", "ggml", {{"ggml", {core::BackendType::Cpu, execution.backend_type()}, {}, {}, {}}}},
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
             const auto memory_level = runtime::parse_memory_saver_level(
-                runtime::find_option(options().options, {"mem_saver"}).value_or("off"));
+                runtime::find_option(options().options, {"ace_music.mem_saver"}).value_or("off"));
             const bool mem_saver = memory_level != runtime::MemorySaverLevel::Off;
             const bool implicit_gemm = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"vae_implicit_gemm", "decoder_implicit_gemm"}).value_or("true"),
-                "vae_implicit_gemm");
+                runtime::find_option(options().options, {"ace_music.vae_implicit_gemm"}).value_or("true"),
+                "ace_music.vae_implicit_gemm");
             const auto direct_output_conv = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"vae_direct_output_conv", "decoder_direct_output_conv"}).value_or("false"),
-                "vae_direct_output_conv");
-            auto tile_frames = runtime::parse_int_option(options().options, {"vae_tile_frames", "decoder_tile_frames"})
+                runtime::find_option(options().options, {"ace_music.vae_direct_output_conv"}).value_or("false"),
+                "ace_music.vae_direct_output_conv");
+            auto tile_frames = runtime::parse_int_option(options().options, {"ace_music.vae_tile_frames"})
                 .value_or(assets_->decoder_chunk_frames);
             if (tile_frames <= assets_->decoder_chunk_overlap || tile_frames > assets_->decoder_chunk_frames)
                 throw runtime::InvalidRequestError("ACE Music vae_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
@@ -252,23 +247,23 @@ public:
                     core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});
             if (mem_saver)
                 tile_frames = std::min<int64_t>(tile_frames, 64);
-            const auto perf_mode = runtime::find_option(options().options, {"perf_mode"}).value_or("off");
+            const auto perf_mode = runtime::find_option(options().options, {"ace_music.perf_mode"}).value_or("off");
             if (perf_mode != "off" && perf_mode != "cuda_perf")
                 throw runtime::InvalidRequestError("ACE Music perf_mode must be off or cuda_perf");
             const bool cuda_perf = perf_mode == "cuda_perf";
             const bool offline = task_.mode == runtime::RunMode::Offline;
-            const auto overlap_option = runtime::find_option(options().options, {"pipeline_overlap"});
-            const bool explicit_overlap = overlap_option && runtime::parse_bool_option(*overlap_option, "pipeline_overlap");
+            const auto overlap_option = runtime::find_option(options().options, {"ace_music.pipeline_overlap"});
+            const bool explicit_overlap = overlap_option && runtime::parse_bool_option(*overlap_option, "ace_music.pipeline_overlap");
             const bool release_default =
                 memory_level == runtime::MemorySaverLevel::Aggressive && offline && !explicit_overlap;
             stage_release_ = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"stage_release"}).value_or(release_default ? "true" : "false"),
-                "stage_release");
+                runtime::find_option(options().options, {"ace_music.stage_release"}).value_or(release_default ? "true" : "false"),
+                "ace_music.stage_release");
             if (stage_release_ && !offline)
                 throw runtime::InvalidRequestError("ACE Music stage_release requires offline inference");
             const bool packed_projections = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"packed_projections"}).value_or(cuda_perf ? "true" : "false"),
-                "packed_projections");
+                runtime::find_option(options().options, {"ace_music.packed_projections"}).value_or(cuda_perf ? "true" : "false"),
+                "ace_music.packed_projections");
             const bool pipeline_overlap = overlap_option ? explicit_overlap : cuda_perf && offline && !stage_release_;
             if (pipeline_overlap && !offline)
                 throw runtime::InvalidRequestError("ACE Music pipeline_overlap requires offline inference");
@@ -290,8 +285,8 @@ public:
                 embedding_backend != encoder_backend ? encoder_execution.get() : nullptr);
             if (pipeline_overlap)
                 render_execution_ = std::make_unique<core::ExecutionContext>(execution.config());
-            const auto impl = plan.at(vae_key).impl == "ane" ? DecoderImpl::Ane :
-                plan.at(vae_key).impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml;
+            const auto impl = plan.at("vae").impl == "ane" ? DecoderImpl::Ane :
+                plan.at("vae").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml;
             prepare_renderer_ = [this, dit_storage, impl, tile_frames, direct_output_conv, vae_storage, implicit_gemm] {
                 auto & renderer = render_execution_ ? *render_execution_ : execution_context();
                 if (!dit_)
