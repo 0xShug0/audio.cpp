@@ -558,76 +558,66 @@ set(AUDIOCPP_SERVER_TEST_GENERATED_DIR
 file(MAKE_DIRECTORY "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}")
 file(WRITE "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}/server_frontend_module_declarations.inc" "")
 file(WRITE "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}/server_frontend_module_registrations.inc" "")
-get_target_property(server_selection_sources audiocpp_server SOURCES)
-list(FILTER server_selection_sources EXCLUDE REGEX "app/server/(main|model_installer|parallel_runtime)\\.cpp$")
-list(FILTER server_selection_sources EXCLUDE REGEX "audiocpp_server_frontends")
-get_target_property(server_lifecycle_sources audiocpp_server SOURCES)
-list(FILTER server_lifecycle_sources EXCLUDE REGEX "app/server/(main|model_installer|runtime)\\.cpp$")
-list(FILTER server_lifecycle_sources EXCLUDE REGEX "audiocpp_server_frontends")
+# Share the test-only server build, keeping serial and parallel runtimes independent.
+get_target_property(server_test_sources audiocpp_server SOURCES)
+list(FILTER server_test_sources EXCLUDE REGEX "app/server/(main|model_installer|frontend|runtime|parallel_runtime)\\.cpp$")
+list(FILTER server_test_sources EXCLUDE REGEX "audiocpp_server_frontends")
+add_library(server_test_common OBJECT ${server_test_sources})
+add_library(server_test_frontend OBJECT app/server/frontend.cpp)
+add_library(server_test_serial OBJECT app/server/runtime.cpp)
+add_library(server_test_parallel OBJECT app/server/parallel_runtime.cpp)
+foreach(target IN ITEMS server_test_common server_test_frontend server_test_serial server_test_parallel)
+    target_include_directories(${target} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+        "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(${target} PRIVATE engine_runtime ggml Threads::Threads)
+endforeach()
+
 add_executable(server_model_slots_test tests/unittests/test_server_model_slots.cpp)
 target_include_directories(server_model_slots_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/server ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(server_model_slots_test PRIVATE Threads::Threads)
 add_test(NAME server_model_slots_test COMMAND server_model_slots_test)
 set_tests_properties(server_model_slots_test PROPERTIES TIMEOUT 60)
-add_executable(server_parallel_lifecycle_test
-    tests/unittests/test_server_parallel_lifecycle.cpp ${server_lifecycle_sources})
-target_include_directories(server_parallel_lifecycle_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_parallel_lifecycle_test PRIVATE engine_runtime ggml Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_parallel_lifecycle_test PRIVATE ws2_32)
-endif()
-add_test(NAME server_parallel_lifecycle_test COMMAND server_parallel_lifecycle_test)
+add_executable(server_parallel_lifecycle_test tests/unittests/test_server_parallel_lifecycle.cpp)
+add_executable(server_multipart_detail_options_test tests/unittests/test_server_multipart_detail_options.cpp)
+add_executable(server_voices_test tests/unittests/test_server_voices.cpp)
+add_executable(server_runtime_selection_test tests/unittests/test_server_runtime_selection.cpp)
+add_executable(server_voice_preset_test tests/unittests/test_server_voice_preset.cpp)
+add_executable(server_request_errors_test tests/unittests/test_server_request_errors.cpp)
+foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test
+        server_voices_test server_runtime_selection_test server_voice_preset_test server_request_errors_test)
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
 set_tests_properties(server_parallel_lifecycle_test PROPERTIES TIMEOUT 90)
+set_tests_properties(server_multipart_detail_options_test server_voices_test server_runtime_selection_test
+    PROPERTIES TIMEOUT 60)
+
 add_engine_test(server_pcm16_encode_test tests/unittests/test_server_pcm16_encode.cpp)
-target_sources(server_pcm16_encode_test PRIVATE ${server_selection_sources})
-target_include_directories(server_pcm16_encode_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_pcm16_encode_test PRIVATE Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_pcm16_encode_test PRIVATE ws2_32)
-endif()
 add_engine_test(server_detail_stream_test tests/unittests/test_server_detail_stream.cpp)
-target_sources(server_detail_stream_test PRIVATE ${server_selection_sources})
-target_include_directories(server_detail_stream_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_detail_stream_test PRIVATE Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_detail_stream_test PRIVATE ws2_32)
-endif()
-get_target_property(server_multipart_detail_sources audiocpp_server SOURCES)
-list(FILTER server_multipart_detail_sources EXCLUDE REGEX "app/server/(main|model_installer)\\.cpp$")
-list(FILTER server_multipart_detail_sources EXCLUDE REGEX "audiocpp_server_frontends")
-add_executable(server_multipart_detail_options_test
-    tests/unittests/test_server_multipart_detail_options.cpp ${server_multipart_detail_sources})
-target_include_directories(server_multipart_detail_options_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_multipart_detail_options_test PRIVATE engine_runtime ggml Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_multipart_detail_options_test PRIVATE ws2_32)
-endif()
-add_test(NAME server_multipart_detail_options_test COMMAND server_multipart_detail_options_test)
-set_tests_properties(server_multipart_detail_options_test PROPERTIES TIMEOUT 60)
-add_executable(server_voices_test
-    tests/unittests/test_server_voices.cpp ${server_multipart_detail_sources})
-target_include_directories(server_voices_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_voices_test PRIVATE engine_runtime ggml Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_voices_test PRIVATE ws2_32)
-endif()
-add_test(NAME server_voices_test COMMAND server_voices_test)
-set_tests_properties(server_voices_test PROPERTIES TIMEOUT 60)
+add_engine_test(server_cors_test tests/unittests/test_server_cors.cpp)
+foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test
+        server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test
+        server_runtime_selection_test server_voice_preset_test server_request_errors_test)
+    target_include_directories(${target} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+        "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(${target} PRIVATE server_test_common server_test_frontend engine_runtime ggml Threads::Threads)
+    if (WIN32)
+        target_link_libraries(${target} PRIVATE ws2_32)
+    endif()
+endforeach()
+foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test
+        server_runtime_selection_test server_voice_preset_test server_request_errors_test
+        server_multipart_detail_options_test server_voices_test)
+    target_link_libraries(${target} PRIVATE server_test_serial)
+endforeach()
+foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test)
+    target_link_libraries(${target} PRIVATE server_test_parallel)
+endforeach()
+
+# The OpenMP probe needs its own frontend registration and OpenMP-enabled runtime.
 set(AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/generated/server_omp_threads_test")
 file(MAKE_DIRECTORY "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}")
@@ -636,7 +626,8 @@ file(WRITE "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}/server_frontend_module_dec
 file(WRITE "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}/server_frontend_module_registrations.inc"
     "registry.add(&make_omp_threads_probe_frontend);\n")
 add_engine_test(server_omp_threads_test tests/unittests/test_server_omp_threads.cpp)
-target_sources(server_omp_threads_test PRIVATE ${server_selection_sources})
+target_sources(server_omp_threads_test PRIVATE app/server/frontend.cpp app/server/runtime.cpp)
+target_link_libraries(server_omp_threads_test PRIVATE server_test_common)
 target_include_directories(server_omp_threads_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/app/server
     "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}"
@@ -648,55 +639,10 @@ endif()
 if (ENGINE_ENABLE_OPENMP)
     target_link_libraries(server_omp_threads_test PRIVATE OpenMP::OpenMP_CXX)
 endif()
-add_engine_test(server_cors_test tests/unittests/test_server_cors.cpp)
-target_sources(server_cors_test PRIVATE ${server_selection_sources})
-target_include_directories(server_cors_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_cors_test PRIVATE Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_cors_test PRIVATE ws2_32)
-endif()
-add_executable(server_runtime_selection_test
-    tests/unittests/test_server_runtime_selection.cpp ${server_selection_sources})
-target_include_directories(server_runtime_selection_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_runtime_selection_test PRIVATE engine_runtime ggml Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_runtime_selection_test PRIVATE ws2_32)
-endif()
-add_test(NAME server_runtime_selection_test COMMAND server_runtime_selection_test)
-set_tests_properties(server_runtime_selection_test PROPERTIES TIMEOUT 60)
 add_executable(server_speech_option_exceptions_test
     tests/unittests/test_server_speech_option_exceptions.cpp)
 target_include_directories(server_speech_option_exceptions_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/server)
 add_test(NAME server_speech_option_exceptions_test COMMAND server_speech_option_exceptions_test)
-add_executable(server_voice_preset_test
-    tests/unittests/test_server_voice_preset.cpp ${server_selection_sources})
-target_include_directories(server_voice_preset_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_voice_preset_test PRIVATE engine_runtime ggml Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_voice_preset_test PRIVATE ws2_32)
-endif()
-add_test(NAME server_voice_preset_test COMMAND server_voice_preset_test)
-# Speech request errors the caller can fix are 400s; unread top-level fields are reported.
-add_executable(server_request_errors_test
-    tests/unittests/test_server_request_errors.cpp ${server_selection_sources})
-target_include_directories(server_request_errors_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
-    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(server_request_errors_test PRIVATE engine_runtime ggml Threads::Threads)
-if (WIN32)
-    target_link_libraries(server_request_errors_test PRIVATE ws2_32)
-endif()
-add_test(NAME server_request_errors_test COMMAND server_request_errors_test)
 add_executable(session_pool_test tests/unittests/test_session_pool.cpp)
 target_include_directories(session_pool_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/app/server)
 target_link_libraries(session_pool_test PRIVATE engine_runtime ggml-base Threads::Threads)
