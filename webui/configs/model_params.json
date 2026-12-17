@@ -1,4 +1,22 @@
 {
+  "fish_realtime": [
+    {"name":"moe_cpu_expert_layers","type":"number","scope":"session","session_option":"moe_cpu_expert_layers","label":"CPU expert layers","minimum":0,"step":1,"info":"Move routed experts for the first N layers to RAM."},
+    {"name": "system_prompt", "type": "text", "label": "System prompt", "info": "Optional system message."},
+    {"name": "instruct", "type": "text", "label": "Instruct", "info": "Instruction before the user's audio."},
+    {"name": "enable_thinking", "type": "bool", "label": "Enable thinking", "info": "Allow reasoning before the reply.", "default": true},
+    {"name": "max_tokens", "type": "number", "label": "Max tokens", "info": "Generation budget including reasoning.", "default": 512, "minimum": 1, "maximum": 2048},
+    {"name": "temperature", "type": "number", "label": "Temperature", "info": "Sampling temperature. Zero selects greedy decoding.", "default": 0.6, "minimum": 0, "maximum": 2, "step": 0.05},
+    {"name": "top_p", "type": "number", "label": "Top p", "info": "Cumulative probability cutoff.", "default": 0.9, "minimum": 0, "maximum": 1, "step": 0.05},
+    {"name": "top_k", "type": "number", "label": "Top k", "info": "Candidate count. Zero disables the cutoff.", "default": 30, "minimum": 0},
+    {"name": "seed", "type": "number", "label": "Seed", "info": "Sampling seed.", "minimum": 0, "maximum": 4294967295}
+  ],
+  "fish_atd": [
+    {"name": "playing", "type": "bool", "label": "Playing", "info": "Assistant playback state for the input audio.", "default": false},
+    {"name": "reply_spans", "type": "text", "label": "Reply spans", "info": "JSON list of assistant playback intervals in seconds, e.g. [[2.0,5.5]]."},
+    {"name": "soft_reset_chunks", "type": "number", "label": "Soft reset chunks", "info": "Allow a context reset at a quiet turn boundary after this many chunks.", "default": 906, "minimum": 1, "maximum": 1999},
+    {"name": "hard_reset_chunks", "type": "number", "label": "Hard reset chunks", "info": "Reset the model context after this many chunks, including preroll.", "default": 2000, "minimum": 2, "maximum": 2000},
+    {"name": "preroll_chunks", "type": "number", "label": "Preroll chunks", "info": "Leading 320 ms silence chunks used to prime the decoder.", "default": 4, "minimum": 0, "maximum": 32}
+  ],
   "dbs": [
     {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "dbs.exec_plan", "info": "Set lstm.impl to ggml or cudnn. CUDA automatically uses cuDNN when available; explicit cudnn requires a compatible build.", "default": "{}"}
   ],
