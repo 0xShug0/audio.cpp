@@ -1,6 +1,13 @@
 #include "engine/models/ace_music/assets.h"
 
 #include "engine/framework/io/json.h"
+#include "engine/framework/io/safetensors.h"
+#include "engine/framework/assets/weight_adapter.h"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <map>
 #include "engine/framework/model_spec/package.h"
 
 #include <stdexcept>
@@ -88,6 +95,55 @@ std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
         result->samples_per_latent != 1920 || dit.require("patch_size").as_i64() != 1)
         throw std::runtime_error("Unsupported ACE Music latent or spectral decoder configuration");
     return result;
+}
+
+std::shared_ptr<const assets::TensorSource> load_lm_adapter(
+    std::shared_ptr<const assets::TensorSource> base, const std::filesystem::path & path, float strength) {
+    const auto file = std::filesystem::is_directory(path)
+        ? path / "hoppouai-flash-lm-lora.safetensors" : path;
+    const auto index = io::load_safetensors_index(file);
+    const auto & rank_text = index.metadata.at("rank");
+    int64_t rank = 0;
+    const auto parsed = std::from_chars(rank_text.data(), rank_text.data() + rank_text.size(), rank);
+    if (parsed.ec != std::errc{} || parsed.ptr != rank_text.data() + rank_text.size() || rank <= 0)
+        throw std::runtime_error("Invalid ACE Music LoRA rank");
+    const auto & alpha_text = index.metadata.at("alpha");
+    size_t consumed = 0;
+    const float alpha = std::stof(alpha_text, &consumed);
+    if (consumed != alpha_text.size() || !std::isfinite(alpha) || alpha <= 0 ||
+        !std::isfinite(strength) || strength < 0)
+        throw std::runtime_error("Invalid ACE Music LoRA alpha or strength");
+
+    std::map<std::string, std::pair<std::string, std::string>> pairs;
+    for (const auto & [name, tensor] : index.tensors) {
+        const auto first = name.find('/');
+        const auto last = name.rfind('/');
+        if (first == std::string::npos || first == 0 || first == last ||
+            name.find_first_not_of("0123456789") != first ||
+            (name.substr(last) != "/A" && name.substr(last) != "/B"))
+            throw std::runtime_error("Invalid ACE Music LoRA factor name: " + name);
+        auto target = name.substr(0, last);
+        std::replace(target.begin(), target.end(), '/', '.');
+        auto & pair = pairs["model.language_model.layers." + target + ".weight"];
+        auto & factor = name.back() == 'A' ? pair.first : pair.second;
+        if (!factor.empty()) throw std::runtime_error("Duplicate ACE Music LoRA factor: " + name);
+        factor = name;
+    }
+    if (pairs.empty()) throw std::runtime_error("ACE Music LoRA has no factors");
+
+    const auto source = assets::open_tensor_source(file);
+    assets::WeightAdapter adapter;
+    for (const auto & [target, pair] : pairs) {
+        const auto shape = base->require_metadata(target).shape;
+        if (shape.size() != 2 || pair.first.empty() || pair.second.empty())
+            throw std::runtime_error("Invalid ACE Music LoRA projection: " + target);
+        const auto out = shape[0], in = shape[1];
+        adapter.updates.emplace(target, assets::WeightUpdate{
+            assets::LowRankWeightUpdate{source->require_f32(pair.first, {rank, in}),
+                source->require_f32(pair.second, {out, rank}), rank, in, out},
+            strength * (alpha / static_cast<float>(rank))});
+    }
+    return assets::make_weight_adapter_source(std::move(base), std::move(adapter), "ace_music.lora");
 }
 
 } // namespace engine::models::ace_music

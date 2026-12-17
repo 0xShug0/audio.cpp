@@ -256,7 +256,17 @@ public:
                 "pipeline_overlap");
             if (pipeline_overlap && !offline)
                 throw runtime::InvalidRequestError("ACE Music pipeline_overlap requires offline inference");
-            auto lm = std::make_unique<LanguageModel>(execution, assets_, llm_storage, packed_projections);
+            auto lm_assets = assets_;
+            const auto adapter = runtime::find_option(options().options, {"ace_music.lora"});
+            const float strength = runtime::parse_finite_float_option(options().options,
+                {"ace_music.lora_scale"}).value_or(1.0F);
+            if (adapter && !adapter->empty() && strength != 0.0F) {
+                auto adapted = std::make_shared<Assets>(*assets_);
+                adapted->lm = load_lm_adapter(assets_->lm, assets_->resources.model_root() /
+                    std::filesystem::u8path(*adapter), strength);
+                lm_assets = std::move(adapted);
+            }
+            auto lm = std::make_unique<LanguageModel>(execution, std::move(lm_assets), llm_storage, packed_projections);
             auto & tower = encoder_execution && encoder_backend == core::BackendType::Cpu ? *encoder_execution : execution;
             auto encoders = std::make_unique<TextEncoders>(tower, assets_, encoder_storage,
                 embedding_backend != encoder_backend ? encoder_execution.get() : nullptr);

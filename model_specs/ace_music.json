@@ -106,6 +106,20 @@
     ],
     "session": [
       {
+        "name": "lora",
+        "type": "string",
+        "description": "Path to a HoppouAI-format ACE Music Flash LM adapter file or the folder containing hoppouai-flash-lm-lora.safetensors. Relative paths resolve against the model root.",
+        "required": false
+      },
+      {
+        "name": "lora_scale",
+        "type": "float",
+        "description": "LM adapter strength. Zero disables merging. Reload the session after changing this value.",
+        "default": 1.0,
+        "min": 0,
+        "required": false
+      },
+      {
         "name": "mem_saver",
         "type": "bool",
         "description": "Shortcut for CPU text encoding and waveform decoder tiles capped at 64 latent frames. Independent controls are exec_plan.text_encoder.backend and decoder_tile_frames.",
