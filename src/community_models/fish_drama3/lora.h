@@ -2,7 +2,7 @@
 
 #include "engine/community_models/fish_drama3/tower.h"
 #include "engine/framework/assets/tensor_source.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/sha256.h"
 
@@ -19,93 +19,16 @@
 
 namespace engine::models::fish_drama3 {
 
-// These buffers live in the session alongside the immutable GGUF weights. Keeping
-// their dimensions stable lets prepared prefill and decode graphs survive switches.
-struct LoraProjection {
-    ggml_tensor * a = nullptr;
-    ggml_tensor * b = nullptr;
-
-    void allocate(core::BackendWeightStore & store, ggml_tensor * weight, int64_t capacity = kMaxLoraRank) {
-        if (capacity < 1 || capacity > kMaxLoraRank) throw std::runtime_error("Invalid Drama 3 LoRA capacity");
-        const auto zeros = [&](int64_t rows, int64_t cols) {
-            return store.make_f32(core::TensorShape::from_dims({rows, cols}),
-                                  std::vector<float>(rows * cols, 0.0F)).tensor;
-        };
-        a = zeros(capacity, weight->ne[0]);
-        b = zeros(weight->ne[1], capacity);
-    }
-
-    ggml_tensor * apply(ggml_context * ctx, ggml_tensor * weight, ggml_tensor * x) const {
-        auto * base = ggml_mul_mat(ctx, weight, x);
-        if (!a) return base;
-        return ggml_add(ctx, base, ggml_mul_mat(ctx, b, ggml_mul_mat(ctx, a, x)));
-    }
-};
-
-class LoraUpdate {
-public:
-    LoraUpdate(const std::filesystem::path & root, const std::string & id, float strength = 1.0F) {
-        if (id.empty()) return;  // An unadapted request must also clear the previous voice.
-        if (root.empty() || id.size() != 64 || id.find_first_not_of("0123456789abcdef") != std::string::npos)
-            throw std::runtime_error("Invalid LoRA id or disabled LoRA session");
-        const auto folder = root / id;
+inline assets::WeightAdapter read_tower_lora(const std::filesystem::path & root, const std::string & id,
+                                             float strength) {
+    auto folder = root;
+    if (!id.empty()) {
+        if (id.size() != 64 || id.find_first_not_of("0123456789abcdef") != std::string::npos)
+            throw std::runtime_error("Invalid LoRA id");
+        folder /= id;
         if (std::filesystem::is_symlink(folder)) throw std::runtime_error("Invalid LoRA directory");
-        load(folder, strength, &id);
     }
-
-    static LoraUpdate from_directory(const std::filesystem::path & folder, float strength = 1.0F) {
-        LoraUpdate update;
-        update.load(folder, strength, nullptr);
-        return update;
-    }
-
-    int64_t rank() const { return rank_; }
-
-    void prepare(const LoraProjection & target, const std::string & name) {
-        if (!target.a || !target.b || rank_ > target.a->ne[1] || rank_ > target.b->ne[0])
-            throw std::runtime_error("Drama 3 adapter exceeds fish_drama3.lora_max_rank");
-        // In MLX the row-major linear layer computes x @ A @ B. GGML expects
-        // transposed matrices. Scale B once and pad unused rank columns with zeros.
-        prepare_matrix(target.a, name + ".lora_a", target.a->ne[0], rank_, 1.0F);
-        prepare_matrix(target.b, name + ".lora_b", rank_, target.b->ne[1], scale_);
-    }
-
-    void commit() const {
-        if (source_ && source_->tensors().size() != updates_.size())
-            throw std::runtime_error("Unexpected Drama 3 LoRA tensors");
-        // All names, dimensions, checksums and values passed before the first upload.
-        for (const auto & update : updates_)
-            ggml_backend_tensor_set(update.dst, update.values.data(), 0, update.values.size() * sizeof(float));
-    }
-
-private:
-    LoraUpdate() = default;
-
-    void load(const std::filesystem::path & folder, float strength, const std::string * expected_id) {
-        std::string descriptor;
-        verify(folder / "adapter.json", 65536, expected_id, &descriptor);
-        const auto info = io::json::parse(descriptor);
-        const double rank = info.require("rank").as_number();
-        const float alpha = io::json::require_f32(info, "alpha");
-        if (io::json::require_string(info, "format") != "drama3-tower-qkv-o-v1" ||
-            !(rank >= 1 && rank <= kMaxLoraRank) || rank != std::floor(rank) ||
-            !(alpha > 0 && alpha <= 256))
-            throw std::runtime_error("Unsupported LoRA descriptor");
-        rank_ = static_cast<int64_t>(rank);
-        scale_ = strength * (alpha / static_cast<float>(rank_));
-        if (!std::isfinite(scale_) || strength < 0) throw std::runtime_error("Invalid Drama 3 LoRA scale");
-        const auto file = folder / "adapter.safetensors";
-        const auto checksum = io::json::require_string(info, "sha256");
-        verify(file, 128 * 1024 * 1024, &checksum);
-        source_ = assets::open_tensor_source(file);
-    }
-
-    struct Upload {
-        ggml_tensor * dst;
-        std::vector<float> values;
-    };
-
-    static void verify(const std::filesystem::path & file, size_t limit, const std::string * expected,
+    const auto verify = [](const std::filesystem::path & file, size_t limit, const std::string * expected,
                        std::string * contents = nullptr) {
         if (std::filesystem::is_symlink(file) || !std::filesystem::is_regular_file(file))
             throw std::runtime_error("Missing or invalid Drama 3 LoRA file");
@@ -125,29 +48,55 @@ private:
         }
         if (input.peek() != std::ifstream::traits_type::eof() || (expected && hash.hex() != *expected))
             throw std::runtime_error("Drama 3 LoRA checksum mismatch");
-    }
+    };
 
-    void prepare_matrix(ggml_tensor * dst, const std::string & name, int64_t rows, int64_t cols, float scale) {
-        std::vector<float> buffer(ggml_nelements(dst), 0.0F);
-        if (source_) {
-            if (source_->require_metadata(name).dtype != "F32")
-                throw std::runtime_error("Expected F32 Drama 3 LoRA weights");
-            const auto values = source_->require_f32(name, {rows, cols});
-            for (int64_t i = 0; i < rows; ++i) {
-                for (int64_t j = 0; j < cols; ++j) {
-                    const auto value = scale * values[i * cols + j];
-                    if (!std::isfinite(value)) throw std::runtime_error("Non-finite Drama 3 LoRA");
-                    buffer[j * dst->ne[0] + i] = value;
-                }
-            }
-        }
-        updates_.push_back({dst, std::move(buffer)});
-    }
+    std::string descriptor;
+    verify(folder / "adapter.json", 65536, id.empty() ? nullptr : &id, &descriptor);
+    const auto info = io::json::parse(descriptor);
+    const double rank = info.require("rank").as_number();
+    const float alpha = io::json::require_f32(info, "alpha");
+    if (io::json::require_string(info, "format") != "drama3-tower-qkv-o-v1" ||
+        !(rank >= 1 && rank <= kMaxLoraRank) || rank != std::floor(rank) ||
+        !(alpha > 0 && alpha <= 256))
+        throw std::runtime_error("Unsupported LoRA descriptor");
+    const auto r = static_cast<int64_t>(rank);
+    const float scale = strength * (alpha / static_cast<float>(r));
+    if (!std::isfinite(scale) || strength < 0) throw std::runtime_error("Invalid Drama 3 LoRA scale");
+    const auto file = folder / "adapter.safetensors";
+    const auto checksum = io::json::require_string(info, "sha256");
+    verify(file, 128 * 1024 * 1024, &checksum);
+    const auto source = assets::open_tensor_source(file);
 
-    int64_t rank_ = 0;
-    float scale_ = 0;
-    std::shared_ptr<const assets::TensorSource> source_;
-    std::vector<Upload> updates_;
-};
+    // MLX stores [in, rank] and [rank, out]. Convert at the file boundary.
+    const auto transpose = [&](const assets::TensorMetadata & tensor) {
+        if (tensor.dtype != "F32") throw std::runtime_error("Expected F32 Drama 3 LoRA weights");
+        const auto values = source->require_f32(tensor.name, tensor.shape);
+        const auto rows = tensor.shape[0], cols = tensor.shape[1];
+        std::vector<float> result(values.size());
+        for (int64_t i = 0; i < rows; ++i)
+            for (int64_t j = 0; j < cols; ++j)
+                result[j * rows + i] = values[i * cols + j];
+        return result;
+    };
+
+    assets::WeightAdapter adapter;
+    const auto tensors = source->tensors();
+    const std::string suffix = ".lora_a";
+    for (const auto & tensor : tensors) {
+        const auto & key = tensor.name;
+        if (key.size() <= suffix.size() || key.compare(key.size() - suffix.size(), suffix.size(), suffix)) continue;
+        const auto name = key.substr(0, key.size() - suffix.size());
+        const auto & b = source->require_metadata(name + ".lora_b");
+        if (tensor.shape.size() != 2 || b.shape.size() != 2 || tensor.shape[1] != r || b.shape[0] != r)
+            throw std::runtime_error("Invalid Drama 3 LoRA shape: " + name);
+        auto & update = adapter.updates[name];
+        update.scale = scale;
+        update.factors = assets::LowRankWeightUpdate{
+            transpose(tensor), transpose(b), r, tensor.shape[0], b.shape[1]};
+    }
+    if (adapter.updates.size() * 2 != tensors.size())
+        throw std::runtime_error("Unexpected Drama 3 LoRA tensors");
+    return adapter;
+}
 
 }  // namespace engine::models::fish_drama3

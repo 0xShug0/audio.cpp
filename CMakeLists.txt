@@ -584,6 +584,7 @@ add_library(engine_core OBJECT
     src/framework/runtime/artifacts.cpp
     src/framework/runtime/cache.cpp
     src/framework/runtime/graph_executor.cpp
+    src/framework/runtime/lora_runtime.cpp
     src/framework/runtime/graph_optimizer.cpp
     src/framework/runtime/host_ops.cpp
     src/framework/decoders/ctc_host_decoder.cpp
