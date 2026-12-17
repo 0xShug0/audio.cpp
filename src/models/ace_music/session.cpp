@@ -216,8 +216,18 @@ public:
                 decoder_default = "cudnn";
 #endif
             const auto plan_option = runtime::find_option_match(options().options, {"ace_music.exec_plan", "exec_plan"});
+            const char * vae_key = "vae";
+            if (plan_option && plan_option->key == "exec_plan") {
+                // Released clients named the VAE component "decoder". Accept only one component name.
+                try {
+                    if (io::json::parse(plan_option->value).find("decoder"))
+                        vae_key = "decoder";
+                } catch (const std::runtime_error & error) {
+                    throw runtime::InvalidRequestError(plan_option->key + ": " + error.what());
+                }
+            }
             const auto plan = runtime::parse_exec_plan(options().options, plan_option ? plan_option->key : "ace_music.exec_plan",
-                {{"vae", decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
+                {{vae_key, decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
                                                {"cudnn", {core::BackendType::Cuda}, {}, {}, {}},
 #ifdef ENGINE_ACE_MUSIC_ANE
                                                {"ane", {core::BackendType::Metal}, {}, {}, {}},
@@ -229,12 +239,15 @@ public:
                 runtime::find_option(options().options, {"ace_music.mem_saver", "mem_saver"}).value_or("off"));
             const bool mem_saver = memory_level != runtime::MemorySaverLevel::Off;
             const bool implicit_gemm = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"ace_music.vae_implicit_gemm", "vae_implicit_gemm"}).value_or("true"),
+                runtime::find_option(options().options,
+                    {"ace_music.vae_implicit_gemm", "vae_implicit_gemm", "decoder_implicit_gemm"}).value_or("true"),
                 "ace_music.vae_implicit_gemm");
             const auto direct_output_conv = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"ace_music.vae_direct_output_conv", "vae_direct_output_conv"}).value_or("false"),
+                runtime::find_option(options().options,
+                    {"ace_music.vae_direct_output_conv", "vae_direct_output_conv", "decoder_direct_output_conv"}).value_or("false"),
                 "ace_music.vae_direct_output_conv");
-            auto tile_frames = runtime::parse_int_option(options().options, {"ace_music.vae_tile_frames", "vae_tile_frames"})
+            auto tile_frames = runtime::parse_int_option(options().options,
+                {"ace_music.vae_tile_frames", "vae_tile_frames", "decoder_tile_frames"})
                 .value_or(assets_->decoder_chunk_frames);
             if (tile_frames <= assets_->decoder_chunk_overlap || tile_frames > assets_->decoder_chunk_frames)
                 throw runtime::InvalidRequestError("ACE Music vae_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
@@ -288,8 +301,8 @@ public:
                 embedding_backend != encoder_backend ? encoder_execution.get() : nullptr);
             if (pipeline_overlap)
                 render_execution_ = std::make_unique<core::ExecutionContext>(execution.config());
-            const auto impl = plan.at("vae").impl == "ane" ? DecoderImpl::Ane :
-                plan.at("vae").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml;
+            const auto impl = plan.at(vae_key).impl == "ane" ? DecoderImpl::Ane :
+                plan.at(vae_key).impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml;
             prepare_renderer_ = [this, dit_storage, impl, tile_frames, direct_output_conv, vae_storage, implicit_gemm] {
                 auto & renderer = render_execution_ ? *render_execution_ : execution_context();
                 if (!dit_)
