@@ -159,12 +159,15 @@ same-excitation PCM requires absolute <= 1e-6 and relative L2 <= 1e-5,
 and same-input phase requires absolute <= 1e-4. Earlier encoder/decoder checks
 retain their original tighter thresholds.
 
-## Remaining work
+## Public runtime and follow-ups
 
-Integrate model spec v1, loader/session, voice/text handling and public CLI/server
-routes, then exercise framework text chunking and long-lived sessions. Measure
-the production route's memory/package size and performance after removing
-diagnostic traces. There is no native GPU, browser/WASM, quantized inference,
-cross-platform runtime or perceptual evaluation yet. CI builds alone do not
-run these checkpoint-dependent probes. The earlier ONNX RAM figures must not
-be attributed to this native implementation.
+Model Spec v1, loader/session registration, voice/text handling, CLI/server
+routes, framework text chunking and repeated-session memory/performance checks
+are now implemented and documented in [SESSION.md](SESSION.md). Labeled Python
+and native audio examples are reproducible with [LISTENING.md](LISTENING.md).
+
+This contribution targets CPU FP32. GPU, browser/WASM and quantized inference
+are optional future extensions. Cross-platform inference and a complete human
+listening evaluation remain unverified. CI builds alone do not run the
+checkpoint-dependent probes. The earlier ONNX RAM figures must not be attributed
+to the native implementation.

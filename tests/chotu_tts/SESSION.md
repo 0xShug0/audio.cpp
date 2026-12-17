@@ -138,3 +138,6 @@ Local artifacts: `.cache/chotu-session/comparison-final.json`,
 Generated assets/audio/logs are not committed. CI build success does not replace
 these checkpoint-dependent tests. Other platforms, GPUs, browser builds,
 quantization, full Misaki text parity and hosted GGUF distribution remain open.
+The CPU FP32 integration is the scope of this contribution; GPU, browser and
+quantized variants are optional extensions. See [LISTENING.md](LISTENING.md)
+for reproducible same-phoneme and text-frontend audio comparisons.

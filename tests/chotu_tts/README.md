@@ -5,6 +5,7 @@ Duration expansion, decoder and chained predictor validation: [DECODER.md](DECOD
 Native vocoder and full streaming PCM comparison: [VOCODER.md](VOCODER.md).
 Registered native CLI/server sessions, Model Spec v1 and long-form validation:
 [SESSION.md](SESSION.md). Runtime usage: [model guide](../../docs/models/chotu_tts.md).
+Reproducible American/British Python/native audio comparisons: [LISTENING.md](LISTENING.md).
 
 This page documents the ONNX baseline for the Chotu community port.
 `chotu_ort_probe` is **not the GGML implementation or a registered CLI/server

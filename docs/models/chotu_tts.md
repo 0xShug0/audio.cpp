@@ -53,6 +53,11 @@ include Misaki's Python lexicon/POS pipeline, so text normalization,
 pronunciation and prosody can differ from the upstream demo. For an exact
 token-level comparison, supply the reference phoneme string with
 `--request-option input_type=phonemes`. Unsupported symbols are rejected.
+Long text is split into chunks with fresh state, which can also change pauses
+and prosody relative to a single upstream phoneme stream. The
+[listening comparison pack](../../tests/chotu_tts/LISTENING.md) provides both
+matched-phoneme and original-text examples so these effects can be reviewed
+separately. Numerical parity does not imply identical text pronunciation.
 
 | Voice IDs | Pronunciation |
 |---|---|
