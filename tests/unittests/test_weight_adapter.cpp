@@ -19,10 +19,299 @@ io::SafeTensorWriteEntry tensor(const std::string & name, std::vector<int64_t> s
     return {name, "F32", std::move(shape), std::move(data)};
 }
 
+io::SafeTensorWriteEntry int8_tensor(const std::string & name, const std::vector<int8_t> & values) {
+    std::vector<unsigned char> data(values.size());
+    std::memcpy(data.data(), values.data(), data.size());
+    return {name, "I8", {static_cast<int64_t>(values.size())}, std::move(data)};
+}
+
 template<class F>
 void rejects(F && fn, const std::string & message) {
     try { fn(); } catch (const std::runtime_error &) { return; }
     throw std::runtime_error(message);
+}
+
+template<class F>
+void rejects_with(F && fn, const std::string & expected, const std::string & message) {
+    try {
+        fn();
+    } catch (const std::runtime_error & error) {
+        require(std::string(error.what()).find(expected) != std::string::npos,
+                message + ": unexpected error: " + error.what());
+        return;
+    }
+    throw std::runtime_error(message + ": accepted");
+}
+
+// PEFT adapters that save whole modules (modules_to_save).
+void run_saved_modules(const std::filesystem::path & root) {
+    const std::vector<int8_t> codes{0, 1, 2, 0};
+    const auto base_path = root / "saved_base.safetensors";
+    const std::vector<float> ones(12, 1.0F);
+    io::write_safetensors_file(base_path, {
+        tensor("blocks.0.proj.weight", {3, 4}, ones),
+        tensor("blocks.0.proj.bias", {3}, {0, 0, 0}),
+        tensor("head.w.weight", {1, 2}, {1, 2}),
+        tensor("head.w.bias", {1}, {3}),
+        int8_tensor("head.codes", codes),
+        tensor("head.null_speaker", {2}, {4, 4}),
+    });
+    const auto base = assets::open_tensor_source(base_path);
+    assets::WeightAdapterBindings bindings;
+    for (const auto & info : base->tensors()) bindings.add(info.name, info.name);
+
+    const std::vector<float> a{1, 2, 3, 4, -2, -1, 0, 1};
+    const std::vector<float> b{1, 0, 0, 1, 1, 1};
+    const auto write = [&](const std::string & name, std::vector<io::SafeTensorWriteEntry> tensors,
+                           const std::string & json = R"({"r":2,"lora_alpha":2,"bias":"none","modules_to_save":["head"]})") {
+        const auto dir = root / name;
+        std::filesystem::create_directories(dir);
+        io::write_safetensors_file(dir / "adapter_model.safetensors", tensors);
+        std::ofstream(dir / "adapter_config.json") << json;
+        return dir;
+    };
+    const auto factors = [&] {
+        return std::vector<io::SafeTensorWriteEntry>{
+            tensor("base_model.model.blocks.0.proj.lora_A.weight", {2, 4}, a),
+            tensor("base_model.model.blocks.0.proj.lora_B.weight", {3, 2}, b),
+        };
+    };
+    const auto saved = [&] {
+        auto tensors = factors();
+        tensors.push_back(tensor("base_model.model.head.w.weight", {1, 2}, {7, 8}));
+        tensors.push_back(tensor("base_model.model.head.w.bias", {1}, {9}));
+        tensors.push_back(int8_tensor("base_model.model.head.codes", codes));
+        tensors.push_back(tensor("base_model.model.head.null_speaker", {2}, {5, 6}));
+        return tensors;
+    };
+    assets::WeightAdapterReadOptions complete;
+    complete.require_complete_saved_modules = true;
+    const auto bind = [&](const std::filesystem::path & dir, assets::WeightAdapterReadOptions options = {}) {
+        return assets::bind_weight_adapter(*base, assets::read_weight_adapter(dir, options), bindings,
+                                           assets::WeightMergeMode::DeltaF32);
+    };
+
+    const auto dir = write("saved", saved());
+    const auto read = assets::read_weight_adapter(dir, complete);
+    require(read.replacements.count("head.null_speaker") == 1, "a bare parameter of a saved module is not a replacement");
+    require(read.replacements.count("head.w.weight") == 1 && read.replacements.count("head.w.bias") == 1,
+            "saved module weight and bias are not replacements");
+    require(read.replacements.count("head.codes") == 0 && read.expected_tables.count("head.codes") == 1,
+            "an integer tensor of a saved module must be an expected table");
+    require(read.expected_tables.at("head.codes").bytes.size() == codes.size(), "expected table bytes differ");
+    require(read.saved_modules == std::vector<std::string>({"head"}), "saved modules differ");
+    const auto merged = assets::make_weight_adapter_source(base, bind(dir, complete));
+    require(merged->require_f32("blocks.0.proj.weight") == std::vector<float>({2, 3, 4, 5, -1, 0, 1, 2, 0, 2, 4, 6}),
+            "LoRA merge differs next to saved modules");
+    require(merged->require_f32("head.null_speaker") == std::vector<float>({5, 6}), "bare parameter was not replaced");
+    require(merged->require_f32("head.w.weight") == std::vector<float>({7, 8}), "saved weight was not replaced");
+    require(merged->require_f32("head.w.bias") == std::vector<float>({9}), "saved bias was not replaced");
+    const auto raw = merged->require_tensor_data("head.codes");
+    require(raw.metadata.dtype == base->require_tensor_data("head.codes").metadata.dtype && raw.bytes.size() == codes.size() &&
+            std::memcmp(raw.bytes.data(), codes.data(), codes.size()) == 0, "integer table changed");
+    // Strength scales the low-rank update only.
+    assets::WeightAdapterReadOptions zero;
+    zero.strength = 0;
+    const auto off = assets::make_weight_adapter_source(base, bind(dir, zero));
+    require(off->require_f32("blocks.0.proj.weight") == ones, "zero strength changed the LoRA target");
+    require(off->require_f32("head.null_speaker") == std::vector<float>({5, 6}), "strength scaled a saved module");
+
+    auto other = saved();
+    other[4] = int8_tensor("base_model.model.head.codes", {0, 1, 1, 0});
+    const auto other_dir = write("other_codes", other);
+    require(assets::read_weight_adapter(other_dir).expected_tables.count("head.codes") == 1,
+            "a different table must be readable");
+    rejects_with([&] { bind(other_dir); }, "differs from the model", "different integer table");
+    auto longer = saved();
+    longer[4] = int8_tensor("base_model.model.head.codes", {0, 1, 2, 0, 0});
+    rejects_with([&] { bind(write("longer_codes", longer)); }, "differs from the model", "different table shape");
+
+    auto incomplete = saved();
+    incomplete.pop_back();
+    const auto incomplete_dir = write("incomplete", incomplete);
+    rejects_with([&] { bind(incomplete_dir, complete); }, "does not provide head.null_speaker",
+                 "incomplete saved module");
+    require(assets::read_weight_adapter(incomplete_dir).saved_modules.empty(),
+            "saved modules are recorded only when completeness is required");
+    require(assets::make_weight_adapter_source(base, bind(incomplete_dir))->require_f32("head.null_speaker") ==
+            std::vector<float>({4, 4}), "an incomplete saved module must pass without the completeness option");
+    auto no_table = saved();
+    no_table.erase(no_table.begin() + 4);
+    rejects_with([&] { bind(write("no_table", no_table), complete); }, "does not provide head.codes",
+                 "missing integer table");
+    rejects_with([&] {
+        auto extra = saved();
+        extra.push_back(tensor("base_model.model.head.extra", {1}, {1}));
+        bind(write("extra", extra));
+    }, "no model binding", "saved tensor the model lacks");
+
+    // Without modules_to_save the same tensors are not a supported layout.
+    const std::string no_modules = R"({"r":2,"lora_alpha":2})";
+    rejects_with([&] { assets::read_weight_adapter(write("no_modules", saved(), no_modules)); },
+                 "unsupported adapter tensor", "bare parameter without modules_to_save");
+    rejects_with([&] { assets::read_weight_adapter(
+        write("lora_bias", saved(), R"({"r":2,"lora_alpha":2,"lora_bias":true,"modules_to_save":["head"]})")); },
+        "unsupported", "lora_bias");
+    rejects_with([&] { assets::read_weight_adapter(
+        write("dora", saved(), R"({"r":2,"lora_alpha":2,"use_dora":true,"modules_to_save":["head"]})")); },
+        "DoRA", "DoRA");
+
+    // bias="all": a LoRA layer's bias is named <module>.base_layer.bias.
+    auto biased = saved();
+    biased.push_back(tensor("base_model.model.blocks.0.proj.base_layer.bias", {3}, {1, 2, 3}));
+    const auto bias_dir = write("biased", biased, R"({"r":2,"lora_alpha":2,"bias":"all","modules_to_save":["head"]})");
+    const auto with_bias = assets::make_weight_adapter_source(base, bind(bias_dir));
+    require(with_bias->require_f32("blocks.0.proj.bias") == std::vector<float>({1, 2, 3}),
+            "base_layer.bias did not replace the bias");
+    require(with_bias->require_f32("blocks.0.proj.weight") == merged->require_f32("blocks.0.proj.weight"),
+            "bias replacement changed the LoRA merge");
+    auto wrapped_tensors = factors();
+    wrapped_tensors.push_back(tensor("base_model.model.blocks.0.proj.base_layer.weight", {3, 4}, std::vector<float>(12, 2.0F)));
+    const auto wrapped_weight = write("wrapped_weight", wrapped_tensors, R"({"r":2,"lora_alpha":2})");
+    require(assets::read_weight_adapter(wrapped_weight).replacements.count("blocks.0.proj.weight") == 1,
+            "base_layer.weight did not name the weight");
+
+    // Only a PEFT adapter has base_layer names to unwrap: native and replacement-only
+    // adapters keep the names they have.
+    assets::WeightAdapterBindings native_bindings;
+    for (const auto & info : base->tensors()) native_bindings.add(info.name, info.name);
+    native_bindings.add("blocks.0.proj.base_layer.weight", "blocks.0.proj.weight");
+    const auto native_dir = root / "native_base_layer";
+    std::filesystem::create_directories(native_dir);
+    for (const bool with_factors : {true, false}) {
+        std::vector<io::SafeTensorWriteEntry> native_tensors;
+        if (with_factors) {
+            native_tensors.push_back(tensor("blocks.0.proj.lora_A", {2, 4}, a));
+            native_tensors.push_back(tensor("blocks.0.proj.lora_B", {3, 2}, b));
+        }
+        native_tensors.push_back(tensor("blocks.0.proj.base_layer.weight", {3, 4}, std::vector<float>(12, 2.0F)));
+        const auto native_file = native_dir / (with_factors ? "with_factors.safetensors" : "replacement_only.safetensors");
+        io::write_safetensors_file(native_file, native_tensors);
+        auto read_native = assets::read_weight_adapter(native_file);
+        require(read_native.replacements.count("blocks.0.proj.base_layer.weight") == 1 &&
+                read_native.replacements.count("blocks.0.proj.weight") == 0, "a native adapter lost its base_layer name");
+        const auto bound = assets::bind_weight_adapter(*base, std::move(read_native), native_bindings,
+                                                        assets::WeightMergeMode::DeltaF32);
+        require(assets::make_weight_adapter_source(base, bound)->require_f32("blocks.0.proj.weight") ==
+                std::vector<float>(12, 2.0F), "a native base_layer replacement did not bind");
+    }
+
+    // PEFT's wrapper layout of a saved module, as written next to bias="all": the plain
+    // tensor, its modules_to_save.<adapter> copy, and the frozen original_module copy.
+    auto three = saved();
+    three.push_back(tensor("base_model.model.head.modules_to_save.default.w.bias", {1}, {9}));
+    three.push_back(int8_tensor("base_model.model.head.modules_to_save.default.codes", codes));
+    three.push_back(tensor("base_model.model.head.original_module.w.bias", {1}, {3}));
+    three.push_back(tensor("base_model.model.head.original_module.w.weight", {1, 2}, {1, 2}));
+    const auto three_dir = write("three_copies", three);
+    const auto three_read = assets::read_weight_adapter(three_dir, complete);
+    require(three_read.replacements.size() == read.replacements.size() &&
+            three_read.expected_tables.size() == read.expected_tables.size(),
+            "wrapper copies must load as one replacement set");
+    require(three_read.replacements.at("head.w.bias").values == std::vector<float>({9}), "wrapper copy changed the bias");
+    require(assets::make_weight_adapter_source(base, bind(three_dir, complete))->require_f32("head.w.bias") ==
+            std::vector<float>({9}), "three-copy layout was not applied");
+    auto wrapped_only = saved();
+    wrapped_only.erase(wrapped_only.begin() + 3);  // plain head.w.bias
+    wrapped_only.erase(wrapped_only.begin() + 3);  // plain head.codes
+    wrapped_only.push_back(tensor("base_model.model.head.modules_to_save.default.w.bias", {1}, {9}));
+    wrapped_only.push_back(int8_tensor("base_model.model.head.modules_to_save.default.codes", codes));
+    const auto wrapped_read = assets::read_weight_adapter(write("wrapped_only", wrapped_only), complete);
+    require(wrapped_read.replacements.at("head.w.bias").values == std::vector<float>({9}) &&
+            wrapped_read.expected_tables.count("head.codes") == 1, "a wrapped-only copy was not read");
+    auto unequal = saved();
+    unequal.push_back(tensor("base_model.model.head.modules_to_save.default.w.bias", {1}, {10}));
+    rejects_with([&] { assets::read_weight_adapter(write("unequal_copies", unequal), complete); },
+                 "different copies of head.w.bias", "unequal plain and wrapped copies");
+    auto unequal_table = saved();
+    unequal_table.push_back(int8_tensor("base_model.model.head.modules_to_save.default.codes", {0, 1, 1, 0}));
+    rejects_with([&] { assets::read_weight_adapter(write("unequal_tables", unequal_table), complete); },
+                 "different copies of head.codes", "unequal integer copies");
+
+    // PEFT matches modules_to_save by module name, so a nested module counts.
+    const auto nested_path = root / "nested_base.safetensors";
+    io::write_safetensors_file(nested_path, {
+        tensor("model.head.w.weight", {1, 2}, {1, 2}),
+        int8_tensor("model.head.codes", codes),
+        tensor("model.head.null_speaker", {2}, {4, 4}),
+        tensor("model.other.weight", {1, 2}, {1, 1}),
+    });
+    const auto nested_base = assets::open_tensor_source(nested_path);
+    assets::WeightAdapterBindings nested_bindings;
+    for (const auto & info : nested_base->tensors()) nested_bindings.add(info.name, info.name);
+    const auto nested_tensors = [&] {
+        return std::vector<io::SafeTensorWriteEntry>{
+            tensor("base_model.model.model.head.w.weight", {1, 2}, {7, 8}),
+            int8_tensor("base_model.model.model.head.codes", codes),
+            tensor("base_model.model.model.head.null_speaker", {2}, {5, 6}),
+        };
+    };
+    const auto nested_dir = write("nested", nested_tensors());
+    const auto nested = assets::read_weight_adapter(nested_dir, complete);
+    require(nested.replacements.count("model.head.null_speaker") == 1 && nested.expected_tables.count("model.head.codes") == 1,
+            "a nested saved module was not matched");
+    const auto nested_bound = assets::bind_weight_adapter(*nested_base, nested, nested_bindings,
+                                                          assets::WeightMergeMode::DeltaF32);
+    require(assets::make_weight_adapter_source(nested_base, nested_bound)->require_f32("model.head.null_speaker") ==
+            std::vector<float>({5, 6}), "nested saved module was not replaced");
+    auto nested_incomplete = nested_tensors();
+    nested_incomplete.pop_back();
+    rejects_with([&] {
+        assets::bind_weight_adapter(*nested_base, assets::read_weight_adapter(write("nested_incomplete", nested_incomplete), complete),
+                                    nested_bindings, assets::WeightMergeMode::DeltaF32);
+    }, "does not provide model.head.null_speaker", "incomplete nested saved module");
+    // PEFT matches an entry by string suffix of the module name, with no boundary.
+    auto suffix = nested_tensors();
+    suffix.push_back(tensor("base_model.model.model.subhead.scale", {1}, {1}));
+    require(assets::read_weight_adapter(write("suffix", suffix)).replacements.count("model.subhead.scale") == 1,
+            "an entry must match a module whose name ends with it");
+    auto not_suffix = nested_tensors();
+    not_suffix.push_back(tensor("base_model.model.model.headroom.scale", {1}, {1}));
+    rejects_with([&] { assets::read_weight_adapter(write("not_suffix", not_suffix)); },
+                 "unsupported adapter tensor", "a module name that only starts with the entry");
+
+    // Entry "predictor" saves "duration_predictor"; completeness uses the same rule.
+    const auto suffix_base_path = root / "suffix_base.safetensors";
+    io::write_safetensors_file(suffix_base_path, {
+        tensor("duration_predictor.null_speaker", {2}, {4, 4}),
+        tensor("duration_predictor.w.weight", {1, 2}, {1, 2}),
+    });
+    const auto suffix_base = assets::open_tensor_source(suffix_base_path);
+    assets::WeightAdapterBindings suffix_bindings;
+    for (const auto & info : suffix_base->tensors()) suffix_bindings.add(info.name, info.name);
+    const std::string predictor_config = R"({"r":2,"lora_alpha":2,"modules_to_save":["predictor"]})";
+    const auto predictor_dir = write("predictor", {
+        tensor("base_model.model.duration_predictor.null_speaker", {2}, {5, 6}),
+    }, predictor_config);
+    require(assets::read_weight_adapter(predictor_dir, complete).replacements.count("duration_predictor.null_speaker") == 1,
+            "entry predictor must save duration_predictor");
+    rejects_with([&] {
+        assets::bind_weight_adapter(*suffix_base, assets::read_weight_adapter(predictor_dir, complete), suffix_bindings,
+                                    assets::WeightMergeMode::DeltaF32);
+    }, "does not provide duration_predictor.w.weight", "incomplete module saved by suffix");
+
+    // A parameter directly on a wrapped module drops the adapter name: M.modules_to_save.<leaf>.
+    const auto direct_dir = write("direct", {
+        tensor("base_model.model.out_proj.modules_to_save.weight", {1, 2}, {7, 8}),
+        tensor("base_model.model.out_proj.modules_to_save.bias", {1}, {9}),
+        tensor("base_model.model.out_proj.original_module.bias", {1}, {0}),
+        tensor("base_model.model.out_proj.bias", {1}, {9}),
+        tensor("base_model.model.blk.token_out_proj.modules_to_save.default.x.bias", {1}, {3}),
+        tensor("base_model.model.blk.token_out_proj.original_module.x.bias", {1}, {0}),
+    }, R"({"r":2,"lora_alpha":2,"modules_to_save":["out_proj"]})");
+    const auto direct = assets::read_weight_adapter(direct_dir);
+    require(direct.replacements.size() == 3 && direct.replacements.count("out_proj.weight") == 1 &&
+            direct.replacements.at("out_proj.bias").values == std::vector<float>({9}) &&
+            direct.replacements.count("blk.token_out_proj.x.bias") == 1,
+            "a parameter directly on a wrapped module was not read");
+
+    // Formats that never consult adapter_config.json still do not.
+    const auto plain = root / "plain";
+    std::filesystem::create_directories(plain);
+    io::write_safetensors_file(plain / "weights.safetensors", {tensor("head.w.bias", {1}, {5})});
+    std::ofstream(plain / "adapter_config.json") << "not json";
+    require(assets::read_weight_adapter(plain / "weights.safetensors").replacements.count("head.w.bias") == 1,
+            "a replacement-only file must not need a valid adapter_config.json");
 }
 
 void run(const std::filesystem::path & root) {
@@ -155,6 +444,7 @@ int main(int argc, char ** argv) {
         debug::configure_logging({argc > 1 && std::string(argv[1]) == "--log", std::nullopt});
         std::filesystem::create_directories(root);
         run(root);
+        run_saved_modules(root);
         std::filesystem::remove_all(root);
         std::cout << "weight_adapter_test passed\n";
         return 0;

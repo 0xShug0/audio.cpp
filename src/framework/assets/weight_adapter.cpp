@@ -2,10 +2,13 @@
 
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <regex>
+#include <set>
 #include <stdexcept>
 
 namespace engine::assets {
@@ -25,6 +28,68 @@ std::string target_name(std::string name) {
         }
     }
     return name;
+}
+
+// PEFT names the weight or bias of a layer that carries LoRA factors
+// <module>.base_layer.<leaf>.
+std::string unwrap_base_layer(std::string name) {
+    for (const auto leaf : {".weight", ".bias"}) {
+        const std::string wrapped = std::string(".base_layer") + leaf;
+        if (ends_with(name, wrapped)) {
+            name.replace(name.size() - wrapped.size(), wrapped.size(), leaf);
+            break;
+        }
+    }
+    return name;
+}
+
+bool is_integer_dtype(const std::string & dtype) {
+    const auto lower = io::lowercase_ascii(dtype);
+    if (lower == "bool") return true;
+    // Safetensors spells integers I8..I64 and U8..U64; GGUF reuses those names.
+    return lower.size() > 1 && (lower[0] == 'i' || lower[0] == 'u') &&
+        std::isdigit(static_cast<unsigned char>(lower[1]));
+}
+
+// PEFT matches a modules_to_save entry by string suffix of the module name, with no
+// boundary: entry "predictor" saves "duration_predictor".
+bool is_saved_module(const std::string & module_name, const std::vector<std::string> & modules) {
+    return std::any_of(modules.begin(), modules.end(), [&](const std::string & module) {
+        return !module.empty() && ends_with(module_name, module);
+    });
+}
+
+// A tensor belongs to a saved module when a prefix of its name that ends before a
+// '.' is one.
+bool under_module(const std::string & name, const std::vector<std::string> & modules) {
+    for (size_t dot = name.find('.'); dot != std::string::npos; dot = name.find('.', dot + 1)) {
+        if (is_saved_module(name.substr(0, dot), modules)) return true;
+    }
+    return false;
+}
+
+// Where a tensor of a saved module lands. PEFT wraps a saved module M: the adapter
+// holds M.modules_to_save.<adapter>.<rest> (the adapter name is dropped when it is
+// the second-to-last part, so a parameter directly on M is M.modules_to_save.<leaf>)
+// next to the plain M.<rest>, and M.original_module.<rest>, the frozen copy of M.
+struct SavedPlacement {
+    enum class Kind { Plain, Wrapped, Original } kind = Kind::Plain;
+    std::string name;
+};
+
+std::optional<SavedPlacement> saved_placement(const std::string & name, const std::vector<std::string> & modules) {
+    for (const std::string_view marker : {".modules_to_save.", ".original_module."}) {
+        for (size_t at = name.find(marker); at != std::string::npos; at = name.find(marker, at + 1)) {
+            const auto module_name = name.substr(0, at);
+            if (!is_saved_module(module_name, modules)) continue;
+            if (marker == ".original_module.") return SavedPlacement{SavedPlacement::Kind::Original, {}};
+            auto rest = name.substr(at + marker.size());
+            if (const auto dot = rest.find('.'); dot != std::string::npos) rest.erase(0, dot + 1);
+            return SavedPlacement{SavedPlacement::Kind::Wrapped, module_name + "." + rest};
+        }
+    }
+    if (under_module(name, modules)) return SavedPlacement{SavedPlacement::Kind::Plain, name};
+    return std::nullopt;
 }
 
 enum class FactorFormat { Native, Peft, Comfy, LoKr };
@@ -139,6 +204,7 @@ WeightAdapter read_weight_adapter(const std::filesystem::path & path, const Weig
     const auto source = open_tensor_source(file);
     std::map<std::string, FactorNames> groups;
     WeightAdapter result;
+    std::vector<TensorMetadata> others;
     struct Suffix {
         std::string_view suffix;
         std::string_view part;
@@ -170,17 +236,15 @@ WeightAdapter read_weight_adapter(const std::filesystem::path & path, const Weig
             factor = true;
             break;
         }
-        if (factor) continue;
-        if (!ends_with(tensor.name, ".weight") && !ends_with(tensor.name, ".bias")) {
-            throw std::runtime_error("unsupported adapter tensor: " + tensor.name);
-        }
-        const auto name = target_name(tensor.name);
-        if (!result.replacements.emplace(name, WeightReplacement{tensor.shape, source->require_f32(tensor.name)}).second) {
-            throw std::runtime_error("duplicate adapter replacement: " + name);
-        }
+        if (!factor) others.push_back(tensor);
     }
+    // Only a PEFT adapter, a tensor no other format can explain, or PEFT's wrapper names consult the config.
     const bool needs_config = std::any_of(groups.begin(), groups.end(), [](const auto & entry) {
         return entry.second.format == FactorFormat::Peft;
+    }) || std::any_of(others.begin(), others.end(), [](const TensorMetadata & tensor) {
+        return (!ends_with(tensor.name, ".weight") && !ends_with(tensor.name, ".bias")) ||
+            tensor.name.find(".modules_to_save.") != std::string::npos ||
+            tensor.name.find(".original_module.") != std::string::npos;
     });
     const auto empty_config = json::Value::make_object({});
     const auto peft_config = needs_config && has_config ? json::parse_file(config_path) : empty_config;
@@ -192,6 +256,57 @@ WeightAdapter read_weight_adapter(const std::filesystem::path & path, const Weig
         json::optional_bool(peft_config, "lora_bias", false)) {
         throw std::runtime_error("adapter requires unsupported transposed, QALoRA, or bias updates");
     }
+    std::vector<std::string> saved_modules;
+    if (const auto * modules = peft_config.find("modules_to_save"); modules != nullptr && !modules->is_null()) {
+        for (const auto & module : modules->as_array()) saved_modules.push_back(module.as_string());
+    }
+    if (options.require_complete_saved_modules) result.saved_modules = saved_modules;
+    // A saved module is a replacement (floating point) or an expected table (integer).
+    // A copy under PEFT's wrapper, <module>.modules_to_save.<adapter>.<rest>, names
+    // <module>.<rest> and must equal the plain tensor when both are present.
+    const auto add_saved = [&](const std::string & name, const TensorMetadata & tensor, bool wrapped_copy) {
+        if (is_integer_dtype(tensor.dtype)) {
+            ExpectedWeightTable table{tensor.dtype, tensor.shape, source->require_tensor_data(tensor.name).bytes};
+            const auto [it, inserted] = result.expected_tables.emplace(name, table);
+            if (!inserted && !(wrapped_copy && it->second.dtype == table.dtype && it->second.shape == table.shape &&
+                               it->second.bytes == table.bytes)) {
+                throw std::runtime_error(wrapped_copy ? "adapter holds different copies of " + name
+                                                      : "duplicate adapter table: " + name);
+            }
+            return;
+        }
+        WeightReplacement replacement{tensor.shape, source->require_f32(tensor.name)};
+        const auto [it, inserted] = result.replacements.emplace(name, replacement);
+        if (!inserted && !(wrapped_copy && it->second.shape == replacement.shape &&
+                           it->second.values == replacement.values)) {
+            throw std::runtime_error(wrapped_copy ? "adapter holds different copies of " + name
+                                                  : "duplicate adapter replacement: " + name);
+        }
+    };
+    std::vector<std::pair<std::string, const TensorMetadata *>> wrapped;
+    const bool peft_factors = std::any_of(groups.begin(), groups.end(), [](const auto & entry) {
+        return entry.second.format == FactorFormat::Peft;
+    });
+    for (const auto & tensor : others) {
+        auto name = target_name(tensor.name);
+        if (peft_factors) name = unwrap_base_layer(std::move(name));
+        if (const auto placement = saved_placement(name, saved_modules)) {
+            using Kind = SavedPlacement::Kind;
+            if (placement->kind == Kind::Wrapped) {
+                wrapped.emplace_back(placement->name, &tensor);
+            } else if (placement->kind == Kind::Plain) {
+                add_saved(name, tensor, false);
+            }
+            continue;
+        }
+        if (!ends_with(tensor.name, ".weight") && !ends_with(tensor.name, ".bias")) {
+            throw std::runtime_error("unsupported adapter tensor: " + tensor.name);
+        }
+        if (!result.replacements.emplace(name, WeightReplacement{tensor.shape, source->require_f32(tensor.name)}).second) {
+            throw std::runtime_error("duplicate adapter replacement: " + name);
+        }
+    }
+    for (const auto & [name, tensor] : wrapped) add_saved(name, *tensor, true);
     for (const auto & [target, names] : groups) {
         const bool uses_config = names.format == FactorFormat::Peft && has_config;
         const auto & config = uses_config ? peft_config : empty_config;
@@ -264,6 +379,7 @@ const std::vector<WeightAdapterTarget> & WeightAdapterBindings::resolve(const st
 WeightAdapter bind_weight_adapter(const TensorSource & base, WeightAdapter adapter,
                                  const WeightAdapterBindings & bindings, WeightMergeMode merge_mode) {
     WeightAdapter result;
+    std::set<std::string> checked;
     for (auto & [name, update] : adapter.updates) {
         const auto & targets = bindings.resolve(name);
         if (const auto * low = std::get_if<LowRankWeightUpdate>(&update.factors)) {
@@ -323,6 +439,29 @@ WeightAdapter bind_weight_adapter(const TensorSource & base, WeightAdapter adapt
         }
         if (!result.replacements.emplace(targets[0].tensor, std::move(replacement)).second) {
             throw std::runtime_error("multiple adapter replacements target " + targets[0].tensor);
+        }
+    }
+    for (const auto & [name, table] : adapter.expected_tables) {
+        const auto & targets = bindings.resolve(name);
+        if (targets.size() != 1 || targets[0].first_row != 0 || targets[0].rows != 0) {
+            throw std::runtime_error("sliced adapter tables are not supported: " + name);
+        }
+        const auto & tensor = targets[0].tensor;
+        if (!base.has_tensor(tensor)) throw std::runtime_error("adapter table has no model tensor: " + tensor);
+        const auto actual = base.require_tensor_data(tensor);
+        if (io::lowercase_ascii(actual.metadata.dtype) != io::lowercase_ascii(table.dtype) || actual.metadata.shape != table.shape ||
+            actual.bytes != table.bytes) {
+            throw std::runtime_error("adapter table differs from the model's " + tensor);
+        }
+        checked.insert(tensor);
+    }
+    // A saved module replaces the whole module: nothing under it may be left to the base.
+    for (const auto & module : adapter.saved_modules) {
+        for (const auto & tensor : base.tensors()) {
+            if (under_module(tensor.name, {module}) && result.replacements.count(tensor.name) == 0 &&
+                checked.count(tensor.name) == 0) {
+                throw std::runtime_error("adapter does not provide " + tensor.name + " of saved module " + module);
+            }
         }
     }
     return result;
