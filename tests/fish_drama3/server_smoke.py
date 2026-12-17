@@ -153,7 +153,7 @@ try:
                       'seed': 123, 'max_tokens': 200, 'options': {'reference_text': speech['input']}}
     cloned = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': cloned_request})
     cloned_audio = base64.b64decode(cloned['audio'])
-    info, _ = wav_info(cloned_audio)
+    info, default_pcm = wav_info(cloned_audio)
     assert not cloned['custom_schema_output']['data']['reached_limit']
     (arguments.output_directory / 'drama3-http-clone.wav').write_bytes(cloned_audio)
     preencoded_request = {'text': cloned_request['text'], 'seed': 123, 'max_tokens': 200,
@@ -181,20 +181,28 @@ try:
 
     if arguments.lora_ids:
         # Keep the text, reference, sampler and seed fixed. Only the adapter changes.
-        def with_adapter(adapter_id):
-            options = dict(cloned_request['options'], lora_id=adapter_id)
+        def clone_pcm(adapter_id=None):
+            options = cloned_request['options'].copy()
+            if adapter_id is not None:
+                options['lora_id'] = adapter_id
             body = dict(cloned_request, options=options)
             result = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': body})
             return wav_info(base64.b64decode(result['audio']))[1]
 
         a, b = arguments.lora_ids
-        first_a = with_adapter(a)
-        first_b = with_adapter(b)
-        assert len({first_a, first_b, wav_info(cloned_audio)[1]}) == 3, 'Use two distinct, nonzero adapters.'
-        assert with_adapter(a) == first_a, 'Switching back to A changed seeded PCM.'
-        reset = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': cloned_request})
-        assert base64.b64decode(reset['audio']) == cloned_audio, 'Omitting the adapter failed to restore base audio.'
-        report['checks']['tower_lora'] = {'distinct': True, 'restored_a': True, 'restored_base': True}
+        # An empty ID overrides default_request_options.lora_id for this request.
+        base_pcm = clone_pcm('')
+        first_a = clone_pcm(a)
+        first_b = clone_pcm(b)
+        assert len({first_a, first_b, base_pcm}) == 3, 'Use two distinct, nonzero adapters.'
+        assert clone_pcm(a) == first_a, 'Switching back to A changed seeded PCM.'
+        assert clone_pcm('') == base_pcm, 'Clearing the adapter failed to restore base audio.'
+        # Leave a non-default adapter active so omission must actually switch back.
+        other_pcm = clone_pcm(b if first_a == default_pcm else a)
+        assert other_pcm != default_pcm, 'Expected a non-default adapter before testing omission.'
+        assert clone_pcm() == default_pcm, 'Omitting the adapter failed to restore default audio.'
+        report['checks']['tower_lora'] = {
+            'distinct': True, 'restored_a': True, 'restored_base': True, 'restored_default': True}
 
     # A positive request budget larger than the maximum context is capped after prefill.
     oversized = json_request('/v1/tasks/run', {'model': 'drama-3', 'request': {

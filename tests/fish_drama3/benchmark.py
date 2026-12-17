@@ -21,7 +21,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--base-url', default='http://127.0.0.1:8035')
 parser.add_argument('--output-directory', type=Path, required=True)
 parser.add_argument('--count', type=int, default=100)
-parser.add_argument('--lora-id', help='Use this installed tower adapter for warmup and measured PCM streams.')
+parser.add_argument('--lora-id', default='',
+                    help='Tower adapter for warmup and measured PCM streams (default: base in switching mode).')
 args = parser.parse_args()
 if args.count <= 0:
     parser.error('--count must be positive')
@@ -39,18 +40,19 @@ def request(path, body):
         (args.output_directory / 'http-error.txt').write_text(detail)
         raise RuntimeError(f'{path}: HTTP {error.code}: {detail}') from error
 
+# Keep reference preparation independent of the server's default request adapter.
 reference_text = 'Drama Three is running through the native audio cpp server.'
 reference_wav = args.output_directory.resolve() / 'reference.wav'
 reference_wav.write_bytes(request('/v1/audio/speech', {'model': 'drama-3', 'input': reference_text,
-                          'seed': 123, 'max_tokens': 150, 'response_format': 'wav'}))
+                          'seed': 123, 'max_tokens': 150, 'response_format': 'wav', 'options': {'lora_id': ''}}))
 prepared = json.loads(request('/v1/tasks/run', {'model': 'drama-3', 'request': {
     'text': 'Prepare the reference.', 'voice_ref': str(reference_wav),
-    'options': {'reference_text': reference_text, 'encode_reference_only': True}}}))
+    'options': {'reference_text': reference_text, 'encode_reference_only': True, 'lora_id': ''}}}))
 artifact = next(x for x in prepared['artifacts'] if x['id'] == 'drama3_reference_0')
 reference = json.loads(base64.b64decode(artifact['payload']))
 clone = {'model': 'drama-3', 'input': 'This voice reference came from the model itself.',
          'seed': 123, 'max_tokens': 200, 'voice_ref': str(reference_wav), 'response_format': 'wav',
-         'options': {'reference_text': reference_text}}
+         'options': {'reference_text': reference_text, 'lora_id': ''}}
 from_path = request('/v1/audio/speech', clone)
 uploaded = json.loads(json.dumps(clone))
 uploaded['voice_ref'] = {'type': 'base64', 'data': base64.b64encode(reference_wav.read_bytes()).decode()}
@@ -65,10 +67,7 @@ texts = ['Hello there.', 'The careful narrator paused, then spoke clearly.',
          'The morning train will arrive in fifteen minutes.']
 bodies = [{'model': 'drama-3', 'input': text, 'stream': True, 'response_format': 'pcm', 'stream_format': 'audio',
            'max_tokens': 500, 'seed': 123, 'temperature': 1.0, 'top_p': .9, 'top_k': 30,
-           'options': {'references': json.dumps([reference])}} for text in texts]
-if args.lora_id:
-    for body in bodies:
-        body['options']['lora_id'] = args.lora_id
+           'options': {'references': json.dumps([reference]), 'lora_id': args.lora_id}} for text in texts]
 (args.output_directory / 'requests.json').write_text(json.dumps(bodies, indent=2))
 parsed = urlparse(args.base_url)
 assert parsed.scheme == 'http', 'This localhost benchmark expects HTTP'

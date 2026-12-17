@@ -44,8 +44,12 @@ python tests/fish_drama3/server_smoke.py --base-url http://127.0.0.1:8035 \
 ```
 
 The probe uses its own generated reference for the sequence
-base → A → B → A → base. It verifies that the three outputs differ and both
-repeated outputs match exactly. Omit `--lora-ids` for ordinary server checks.
+base → A → B → A → base. It sends an empty `lora_id` for the base requests,
+checks that the three outputs differ and verifies both repeats exactly.
+It then activates a non-default adapter, omits `lora_id` on the next request
+and checks that the original default audio returns. To exercise a non-base
+default, set the model's `default_request_options.lora_id` to the value of
+`ID_A` and rerun the probe. Omit `--lora-ids` for ordinary server checks.
 
 ## Unit and HTTP Tests
 
@@ -154,9 +158,10 @@ zero CPU expert layers, context length 2048, eight threads, and concurrency one.
 To measure the overhead of switching support, run the benchmark on the
 same GGUF with no LoRA options, then with `fish_drama3.lora_root` set.
 Run again with `--lora-id "$ID_A"` to measure a warm adapter. The benchmark
-uses the base model for reference preparation in all three runs and selects
-the ID for warmup and measured streams. These timings exclude switching
-between different IDs.
+uses the base model for reference preparation in all three runs. In switching
+mode, warmup and measured streams use the base model unless you pass
+`--lora-id`, even when the server has a default request adapter. These
+timings exclude switching between different IDs.
 
 ## Prompt Cache HTTP Probe
 
