@@ -34,6 +34,24 @@ Tucker/conv, DoRA, QALoRA, and transposed PEFT updates are rejected explicitly.
 Full replacements are unscaled and take precedence over updates. Whether a zero
 user strength disables replacements is a model policy; YuE2 retains that behavior.
 
+A PEFT `adapter_config.json` that lists `modules_to_save` makes every tensor of
+such a module a full replacement whatever its name, bare parameters included. As
+in PEFT, an entry matches a module by string suffix of its name (`predictor`
+saves `duration_predictor`), and in an adapter with PEFT factors
+`<module>.base_layer.weight|bias` names `<module>.weight|bias`; other formats keep
+their tensor names. PEFT's wrapper layout is read too:
+`<module>.modules_to_save.<adapter>.<rest>` (`<module>.modules_to_save.<leaf>` for
+a parameter directly on the module) names `<module>.<rest>` and must equal the
+plain tensor when both are present, and `<module>.original_module.<rest>`, the
+frozen copy of the module, is skipped.
+Integer tensors of a saved module (vocabulary or code tables) are not applied:
+they are kept as expected tables, and `bind_weight_adapter()` fails unless the
+base holds the same dtype, shape, and bytes. A model that wants a saved module
+to be complete sets `WeightAdapterReadOptions::require_complete_saved_modules`;
+`bind_weight_adapter()` then also fails when the module leaves a base tensor
+neither replaced nor checked, which presumes that bindings of saved modules keep
+the adapter's tensor names. Strength scales updates only.
+
 Upload caching is optional. It retains one dtype per adapted tensor, replacing
 it rather than accumulating variants. Base storage is never overwritten, reads
 never apply an update twice, and the cache belongs to the adapted source.
