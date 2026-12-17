@@ -693,6 +693,56 @@ int main(int argc, char ** argv) {
                 "oversize headers must return 431 Request Header Fields Too Large: " + reply);
     }
 
+    // Buffered chunked framing/size errors must also return 4xx (not 500).
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle,
+                 "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\n"
+                 "Transfer-Encoding: chunked\r\n\r\nzz\r\n");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "400 Bad Request") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "invalid chunk size"),
+                "invalid chunk size must return 400 Bad Request: " + reply);
+    }
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle,
+                 "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\n"
+                 "Transfer-Encoding: chunked\r\n\r\n4\r\nabcdXX");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "400 Bad Request") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "not terminated by CRLF"),
+                "missing chunk CRLF must return 400 Bad Request: " + reply);
+    }
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle,
+                 "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\n"
+                 "Transfer-Encoding: chunked\r\n\r\n" + std::string(9000, 'a') + "\r\n");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "400 Bad Request") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "oversized chunk header"),
+                "oversized chunk header must return 400 Bad Request: " + reply);
+    }
+    {
+        const socket_t handle = connect_to_server();
+        send_raw(handle,
+                 "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\n"
+                 "Transfer-Encoding: chunked\r\n\r\n100000000\r\n");
+        const std::string reply = read_reply(handle);
+        close_socket(handle);
+        require(contains(reply, "413 Payload Too Large") &&
+                contains(reply, "invalid_request_error") &&
+                contains(reply, "chunk size exceeds the maximum"),
+                "oversized chunk size must return 413 Payload Too Large: " + reply);
+    }
+
     // A header terminator (\r\n\r\n) split across separate receives must still be
     // found by the incremental header scan.
     {
