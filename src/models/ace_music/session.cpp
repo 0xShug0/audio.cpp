@@ -4,6 +4,7 @@
 #include "engine/models/ace_music/render.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/io/json.h"
 #include "engine/framework/io/yaml.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
@@ -210,8 +211,13 @@ public:
             if (execution.backend_type() == core::BackendType::Cuda)
                 decoder_default = "cudnn";
 #endif
+            // Accept the original execution-plan key from v0.9.8-mr3-acemusic.
+            const auto plan_option = options().options.find("exec_plan");
+            const bool legacy_vae = plan_option != options().options.end() &&
+                io::json::parse(plan_option->second).find("decoder");
+            const char * vae_key = legacy_vae ? "decoder" : "vae";
             const auto plan = runtime::parse_exec_plan(options().options, "exec_plan",
-                {{"decoder", decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
+                {{vae_key, decoder_default, {{"ggml", {execution.backend_type()}, {}, {}, {}},
                                                {"cudnn", {core::BackendType::Cuda}, {}, {}, {}},
 #ifdef ENGINE_ACE_MUSIC_ANE
                                                {"ane", {core::BackendType::Metal}, {}, {}, {}},
@@ -222,15 +228,15 @@ public:
             const auto mem_saver = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"mem_saver"}).value_or("false"), "mem_saver");
             const bool implicit_gemm = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"decoder_implicit_gemm"}).value_or("true"),
-                "decoder_implicit_gemm");
+                runtime::find_option(options().options, {"vae_implicit_gemm", "decoder_implicit_gemm"}).value_or("true"),
+                "vae_implicit_gemm");
             const auto direct_output_conv = runtime::parse_bool_option(
-                runtime::find_option(options().options, {"decoder_direct_output_conv"}).value_or("false"),
-                "decoder_direct_output_conv");
-            auto tile_frames = runtime::parse_int_option(options().options, {"decoder_tile_frames"})
+                runtime::find_option(options().options, {"vae_direct_output_conv", "decoder_direct_output_conv"}).value_or("false"),
+                "vae_direct_output_conv");
+            auto tile_frames = runtime::parse_int_option(options().options, {"vae_tile_frames", "decoder_tile_frames"})
                 .value_or(assets_->decoder_chunk_frames);
             if (tile_frames <= assets_->decoder_chunk_overlap || tile_frames > assets_->decoder_chunk_frames)
-                throw runtime::InvalidRequestError("ACE Music decoder_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
+                throw runtime::InvalidRequestError("ACE Music vae_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
             std::unique_ptr<core::ExecutionContext> encoder_execution;
             const auto encoder_backend = mem_saver ? core::BackendType::Cpu :
                 plan.at("text_encoder").backend.value_or(execution.backend_type());
@@ -275,8 +281,8 @@ public:
             auto & renderer = render_execution_ ? *render_execution_ : execution;
             auto dit = std::make_unique<Denoiser>(renderer, assets_, dit_storage);
             auto decoder = std::make_unique<Decoder>(renderer, assets_,
-                plan.at("decoder").impl == "ane" ? DecoderImpl::Ane :
-                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml,
+                plan.at(vae_key).impl == "ane" ? DecoderImpl::Ane :
+                plan.at(vae_key).impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml,
                 tile_frames, direct_output_conv, vae_storage, implicit_gemm);
             silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
             sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),
