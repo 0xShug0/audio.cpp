@@ -2603,6 +2603,16 @@ audiocpp_add_model(gigaam_asr
 )
 
 # GigaAM's VAD: its own family, on the gigaam_asr Conformer runtime.
+audiocpp_add_model(speaker_encoders
+    SOURCES
+        src/community_models/speaker_encoders/session.cpp
+    INCLUDES
+        engine/community_models/speaker_encoders/session.h
+    LOADERS
+        engine::community_models::speaker_encoders::make_redimnet_loader
+        engine::community_models::speaker_encoders::make_wespeaker_loader
+)
+
 audiocpp_add_model(gigaam_vad
     SOURCES
         src/community_models/gigaam_vad/segments.cpp

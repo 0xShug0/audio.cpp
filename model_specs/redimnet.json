@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "family": "redimnet",
+  "display_name": "ReDimNet2+ LMFT",
+  "description": "192-dimensional speaker embeddings for single-speaker audio.",
+  "category": "audio_tools",
+  "status": "experimental",
+  "tasks": [
+    "spk"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "spk": [
+      "speaker_embedding"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "options": {
+    "request": [],
+    "session": []
+  },
+  "packages": [
+    {
+      "id": "redimnet_f32",
+      "display_name": "ReDimNet2+ LMFT F32",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "redimnet-GGUF",
+      "files": [
+        "redimnet-f32.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "Speaker embeddings",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/speaker_encoders.md"
+    ],
+    "recommended_package": "redimnet_f32"
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": "weights:"
+      }
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "family": "wespeaker",
+  "display_name": "WeSpeaker ResNet34-LM",
+  "description": "256-dimensional speaker embeddings for single-speaker audio.",
+  "category": "audio_tools",
+  "status": "experimental",
+  "tasks": [
+    "spk"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "spk": [
+      "speaker_embedding"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "options": {
+    "request": [],
+    "session": []
+  },
+  "packages": [
+    {
+      "id": "wespeaker_f32",
+      "display_name": "WeSpeaker ResNet34-LM F32",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "wespeaker-GGUF",
+      "files": [
+        "wespeaker-f32.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "Speaker embeddings",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/speaker_encoders.md"
+    ],
+    "recommended_package": "wespeaker_f32"
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": "weights:"
+      }
+    }
+  ]
+}
