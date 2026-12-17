@@ -198,7 +198,7 @@ public:
             kv_cache_alignment_ = runtime::parse_positive_i64_option(
                 options().options, {"ace_music.kv_cache_alignment", "kv_cache_alignment"}, default_alignment);
             if (kv_cache_alignment_ > 24576)
-                throw std::invalid_argument("ACE Music kv_cache_alignment must not exceed 24576");
+                throw runtime::InvalidRequestError("ACE Music kv_cache_alignment must not exceed 24576");
             const auto llm_storage = assets::parse_tensor_storage_type(
                 runtime::find_option(options().options, {"ace_music.llm_weight_type", "llm_weight_type"}).value_or("native"));
             const auto dit_storage = assets::parse_tensor_storage_type(
@@ -244,7 +244,7 @@ public:
             const auto embedding_backend = plan.at("text_embedding").backend.value_or(
                 cuda_hip ? core::BackendType::Cpu : encoder_backend);
             if (embedding_backend != encoder_backend && embedding_backend != core::BackendType::Cpu)
-                throw std::invalid_argument("ACE Music text_embedding.backend must match the text encoder or be cpu");
+                throw runtime::InvalidRequestError("ACE Music text_embedding.backend must match the text encoder or be cpu");
             if (embedding_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
                 encoder_execution = std::make_unique<core::ExecutionContext>(
                     core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});

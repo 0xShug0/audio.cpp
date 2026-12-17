@@ -175,17 +175,17 @@ parse_exec_plan(const std::unordered_map<std::string, std::string> & options, st
         try {
             value = io::json::parse(option->second);
         } catch (const std::exception & error) {
-            throw std::runtime_error(std::string(key) + ": " + error.what());
+            throw InvalidRequestError(std::string(key) + ": " + error.what());
         }
         if (!value.is_object()) {
-            throw std::runtime_error(std::string(key) + " must be a JSON object");
+            throw InvalidRequestError(std::string(key) + " must be a JSON object");
         }
     }
     for (const auto & entry : value.as_object()) {
         const auto & name = entry.first;
         if (std::find_if(components.begin(), components.end(),
                          [&](const auto & component) { return component.name == name; }) == components.end()) {
-            throw std::runtime_error(std::string(key) + ": unsupported component '" + name + "'");
+            throw InvalidRequestError(std::string(key) + ": unsupported component '" + name + "'");
         }
     }
     std::unordered_map<std::string, ComponentExecPlan> plans;
@@ -195,21 +195,21 @@ parse_exec_plan(const std::unordered_map<std::string, std::string> & options, st
         plan.impl = component.default_impl;
         if (const auto * settings = value.find(std::string(component.name))) {
             if (!settings->is_object()) {
-                throw std::runtime_error(component_key + " must be a JSON object");
+                throw InvalidRequestError(component_key + " must be a JSON object");
             }
             for (const auto & setting : settings->as_object()) {
                 const auto & field = setting.first;
                 const auto & item = setting.second;
                 if (field == "impl") {
                     if (!item.is_string() || item.as_string().empty()) {
-                        throw std::runtime_error(component_key + ".impl must be a nonempty string");
+                        throw InvalidRequestError(component_key + ".impl must be a nonempty string");
                     }
                     if (item.as_string() != "default") {
                         plan.impl = item.as_string();
                     }
                 } else if (field == "backend") {
                     if (!item.is_string()) {
-                        throw std::runtime_error(component_key + ".backend must be a string");
+                        throw InvalidRequestError(component_key + ".backend must be a string");
                     }
                     const std::pair<std::string_view, core::BackendType> backends[] = {
                         {"cpu", core::BackendType::Cpu},
@@ -225,27 +225,27 @@ parse_exec_plan(const std::unordered_map<std::string, std::string> & options, st
                         std::find_if(std::begin(backends), std::end(backends),
                                      [&](const auto & entry) { return entry.first == item.as_string(); });
                     if (backend == std::end(backends)) {
-                        throw std::runtime_error(component_key + ": unknown backend '" + item.as_string() + "'");
+                        throw InvalidRequestError(component_key + ": unknown backend '" + item.as_string() + "'");
                     }
                     plan.backend = backend->second;
                 } else if (field == "artifacts") {
                     if (!item.is_object()) {
-                        throw std::runtime_error(component_key + ".artifacts must be an object of named files");
+                        throw InvalidRequestError(component_key + ".artifacts must be an object of named files");
                     }
                     for (const auto & [role, file] : item.as_object()) {
                         if (!file.is_string() || file.as_string().empty()) {
-                            throw std::runtime_error(component_key + ".artifacts." + role +
+                            throw InvalidRequestError(component_key + ".artifacts." + role +
                                                      " must be a nonempty file path");
                         }
                         plan.artifacts.emplace(role, file.as_string());
                     }
                 } else if (field == "params") {
                     if (!item.is_object()) {
-                        throw std::runtime_error(component_key + ".params must be an object");
+                        throw InvalidRequestError(component_key + ".params must be an object");
                     }
                     plan.params = item.as_object();
                 } else {
-                    throw std::runtime_error(component_key + ": unknown field '" + field + "'");
+                    throw InvalidRequestError(component_key + ": unknown field '" + field + "'");
                 }
             }
         }
@@ -253,11 +253,11 @@ parse_exec_plan(const std::unordered_map<std::string, std::string> & options, st
         const auto implementation = std::find_if(implementations.begin(), implementations.end(),
                                                  [&](const auto & entry) { return entry.name == plan.impl; });
         if (implementation == implementations.end()) {
-            throw std::runtime_error(component_key + ": unsupported impl '" + plan.impl + "'");
+            throw InvalidRequestError(component_key + ": unsupported impl '" + plan.impl + "'");
         }
         if (plan.backend && std::find(implementation->backends.begin(), implementation->backends.end(),
                                       *plan.backend) == implementation->backends.end()) {
-            throw std::runtime_error(component_key + ": requested backend is not supported by implementation '" +
+            throw InvalidRequestError(component_key + ": requested backend is not supported by implementation '" +
                                      plan.impl + "'");
         }
         for (const auto & [role, _] : plan.artifacts) {
@@ -265,20 +265,20 @@ parse_exec_plan(const std::unordered_map<std::string, std::string> & options, st
                     implementation->required_artifacts.end() &&
                 std::find(implementation->optional_artifacts.begin(), implementation->optional_artifacts.end(), role) ==
                     implementation->optional_artifacts.end()) {
-                throw std::runtime_error(component_key + ": unsupported artifact role '" + role + "' for impl '" +
+                throw InvalidRequestError(component_key + ": unsupported artifact role '" + role + "' for impl '" +
                                          plan.impl + "'");
             }
         }
         for (const auto role : implementation->required_artifacts) {
             if (plan.artifacts.find(std::string(role)) == plan.artifacts.end()) {
-                throw std::runtime_error(component_key + ": impl '" + plan.impl + "' requires artifacts." +
+                throw InvalidRequestError(component_key + ": impl '" + plan.impl + "' requires artifacts." +
                                          std::string(role));
             }
         }
         for (const auto & [name, _] : plan.params) {
             if (std::find(implementation->params.begin(), implementation->params.end(), name) ==
                 implementation->params.end()) {
-                throw std::runtime_error(component_key + ": unsupported parameter '" + name + "' for impl '" +
+                throw InvalidRequestError(component_key + ": unsupported parameter '" + name + "' for impl '" +
                                          plan.impl + "'");
             }
         }
@@ -296,7 +296,7 @@ std::optional<OptionMatch> find_option_match(
         if (it != options.end() && !it->second.empty()) {
             if (match.has_value()) {
                 if (match->value != it->second) {
-                    throw std::runtime_error(
+                    throw InvalidRequestError(
                         "conflicting option values for " + match->key + " and " + std::string(key));
                 }
                 continue;
@@ -448,11 +448,16 @@ assets::TensorStorageType parse_tensor_storage_option(
     if (!match.has_value()) {
         return fallback;
     }
-    const auto storage_type = assets::parse_tensor_storage_type(match->value);
+    assets::TensorStorageType storage_type;
+    try {
+        storage_type = assets::parse_tensor_storage_type(match->value);
+    } catch (const std::runtime_error & error) {
+        throw InvalidRequestError(error.what());
+    }
     if (contains_tensor_storage_type(allowed, storage_type)) {
         return storage_type;
     }
-    throw std::runtime_error(match->key + " supports only " + join_tensor_storage_types(allowed));
+    throw InvalidRequestError(match->key + " supports only " + join_tensor_storage_types(allowed));
 }
 
 assets::TensorStorageType parse_tensor_storage_option(
