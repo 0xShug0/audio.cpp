@@ -121,15 +121,16 @@
       },
       {
         "name": "mem_saver",
-        "type": "bool",
-        "description": "Use CPU text encoding, cap VAE tiles at 64 frames and enable stage_release by default for offline generation.",
-        "default": false,
+        "type": "enum",
+        "values": ["off", "balanced", "aggressive"],
+        "description": "Balanced uses CPU text encoding and caps VAE tiles at 64 frames. Aggressive also enables stage release offline. Legacy true selects balanced and false selects off.",
+        "default": "off",
         "required": false
       },
       {
         "name": "stage_release",
         "type": "bool",
-        "description": "Release LM buffers before rendering. Offline only. Defaults to true only with offline mem_saver unless pipeline_overlap is explicitly enabled. Both cannot be explicitly enabled together.",
+        "description": "Release LM buffers before rendering. Offline only. Defaults to true only with offline mem_saver=aggressive unless pipeline_overlap is explicitly enabled. Both cannot be explicitly enabled together.",
         "required": false
       },
       {

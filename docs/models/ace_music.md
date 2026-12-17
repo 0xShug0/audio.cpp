@@ -83,8 +83,8 @@ lines from Q4_0 and all eight from Q8_0.
 | `dit_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Diffusion transformer matrix storage. |
 | `text_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Caption and lyric encoder storage, independently of the LLM and DiT. |
 | `vae_weight_type` | `native`, `f16`, `f32` | `native` | Waveform decoder matrix and convolution storage. F32 requires `exec_plan.vae.impl=ggml`; cuDNN and ANE require FP16. |
-| `mem_saver` | bool | `false` | Use CPU text encoding, cap VAE tiles at 64 frames and enable stage release by default offline. |
-| `stage_release` | bool | `false` unless offline with `mem_saver` | Release LM weights and graph buffers before rendering. Incompatible with streaming and `pipeline_overlap=true`. |
+| `mem_saver` | `off`, `balanced`, `aggressive` | `off` | Balanced uses CPU text encoding and caps VAE tiles at 64 frames. Aggressive also enables stage release offline. |
+| `stage_release` | bool | `false` unless offline with `mem_saver=aggressive` | Release LM weights and graph buffers before rendering. Incompatible with streaming and `pipeline_overlap=true`. |
 | `kv_cache_alignment` | integer, 1–24576 | `256` on CUDA, HIP and Vulkan, `64` on Metal, `1` elsewhere | Aligns AR KV capacity in tokens for grouped flash attention. Set `1` to disable padding. Padding can change generated tokens and must fit the context. |
 | `perf_mode` | `off`, `cuda_perf` | `off` | **Despite its name, `cuda_perf` can also improve performance on other backends.** It enables packed projections and, for offline generation without stage release, pipeline overlap. Explicit session options override either setting. |
 | `packed_projections` | bool | `false` | Pack language-model feed-forward and Gated DeltaNet input projections at load time. Can change generated tokens. |
@@ -121,12 +121,12 @@ On CUDA and HIP, the GGML decoder uses implicit GEMM for FP16 weights by default
 --session-option 'exec_plan={"text_embedding":{"backend":"cuda"}}'
 ```
 
-For lower Q8 VRAM usage, add `--session-option mem_saver=true`. Equivalent offline
-independent controls with the standard GGML decoder are:
+Use `--session-option mem_saver=balanced` for moderate VRAM savings.
+Existing `true`, `1`, `yes` and `on` values select `balanced`. The values
+`false`, `0` and `no` select `off`.
 
-```bash
---session-option 'exec_plan={"text_encoder":{"backend":"cpu"},"vae":{"impl":"ggml"}}' --session-option vae_tile_frames=64 --session-option stage_release=true
-```
+For the lowest offline VRAM usage, use `--session-option mem_saver=aggressive`.
+Streaming uses the same settings as `balanced` for both presets.
 
 With stage release, the LM generates all music tokens before rendering begins.
 This lowers peak VRAM at the cost of later first audio and weight transfers
