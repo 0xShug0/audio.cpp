@@ -63,6 +63,10 @@ std::optional<std::string> find_option(
 
 bool parse_bool_option(const std::string & value, std::string_view key);
 
+enum class MemorySaverLevel { Off, Balanced, Aggressive };
+
+MemorySaverLevel parse_memory_saver_level(std::string_view value);
+
 std::optional<int> parse_int_option(
     const std::unordered_map<std::string, std::string> & options,
     std::initializer_list<std::string_view> keys);

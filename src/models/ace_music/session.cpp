@@ -227,14 +227,9 @@ public:
                                                }},
                  {"text_embedding", "ggml", {{"ggml", {core::BackendType::Cpu, execution.backend_type()}, {}, {}, {}}}},
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
-            auto memory_level = runtime::find_option(options().options, {"mem_saver"}).value_or("off");
-            if (memory_level == "true" || memory_level == "1" || memory_level == "yes" || memory_level == "on")
-                memory_level = "balanced";
-            else if (memory_level == "false" || memory_level == "0" || memory_level == "no")
-                memory_level = "off";
-            if (memory_level != "off" && memory_level != "balanced" && memory_level != "aggressive")
-                throw runtime::InvalidRequestError("ACE Music mem_saver must be off, balanced or aggressive");
-            const bool mem_saver = memory_level != "off";
+            const auto memory_level = runtime::parse_memory_saver_level(
+                runtime::find_option(options().options, {"mem_saver"}).value_or("off"));
+            const bool mem_saver = memory_level != runtime::MemorySaverLevel::Off;
             const bool implicit_gemm = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"vae_implicit_gemm", "decoder_implicit_gemm"}).value_or("true"),
                 "vae_implicit_gemm");
@@ -264,7 +259,8 @@ public:
             const bool offline = task_.mode == runtime::RunMode::Offline;
             const auto overlap_option = runtime::find_option(options().options, {"pipeline_overlap"});
             const bool explicit_overlap = overlap_option && runtime::parse_bool_option(*overlap_option, "pipeline_overlap");
-            const bool release_default = memory_level == "aggressive" && offline && !explicit_overlap;
+            const bool release_default =
+                memory_level == runtime::MemorySaverLevel::Aggressive && offline && !explicit_overlap;
             stage_release_ = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"stage_release"}).value_or(release_default ? "true" : "false"),
                 "stage_release");

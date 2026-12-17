@@ -123,7 +123,7 @@
         "name": "mem_saver",
         "type": "enum",
         "values": ["off", "balanced", "aggressive"],
-        "description": "Balanced uses CPU text encoding and caps VAE tiles at 64 frames. Aggressive also enables stage release offline. Legacy true selects balanced and false selects off.",
+        "description": "Off (0) keeps defaults. Balanced (1) uses CPU text encoding and caps VAE tiles at 64 frames. Aggressive (2) also enables stage release offline. Legacy true selects balanced and false selects off.",
         "default": "off",
         "required": false
       },

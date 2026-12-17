@@ -122,8 +122,8 @@ On CUDA and HIP, the GGML decoder uses implicit GEMM for FP16 weights by default
 ```
 
 Use `--session-option mem_saver=balanced` for moderate VRAM savings.
-Existing `true`, `1`, `yes` and `on` values select `balanced`. The values
-`false`, `0` and `no` select `off`.
+Numeric levels `0`, `1` and `2` select `off`, `balanced` and `aggressive`, respectively.
+Legacy `true`, `yes` and `on` select `balanced`. The values `false` and `no` select `off`.
 
 For the lowest offline VRAM usage, use `--session-option mem_saver=aggressive`.
 Streaming uses the same settings as `balanced` for both presets.
