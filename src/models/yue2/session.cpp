@@ -276,6 +276,8 @@ runtime::ModelCliInterface yue2_cli_interface() {
         {"guidance_scale", "float", "Semantic classifier-free guidance scale. Default follows the upstream route defaults. Omitted defaults to 1.01 with cot=off, otherwise 1.0.", false, std::nullopt, "0", "20"},
         {"lyrics_guidance_scale", "float", "Separate lyrics guidance; omitted or equal to guidance_scale keeps single guidance.", false, std::nullopt, "0", "20"},
         {"num_inference_steps", "int", "NAR midpoint ODE steps. Default: 8.", false, "8", "1"},
+        {"semantic_codes", "string", "Complete JSON array of semantic codec indices to render."},
+        {"semantic_codes_file", "string", "Path to a complete JSON array of semantic codec indices."},
         {"semantic_prefix", "string", "JSON array of semantic codec indices to force as the start of the music stream."},
         {"semantic_prefix_file", "string", "Path to a JSON array of semantic codec indices to force as the start of the music stream."},
         {"nar_noise_file", "string", "Path to a raw float32 noise file for NAR generation, shaped [frames,64]."},

@@ -56,37 +56,37 @@ std::string abc_from_options(const std::unordered_map<std::string, std::string> 
     return {};
 }
 
-std::vector<int32_t> parse_semantic_prefix(const std::string & text, const std::string & source) {
+std::vector<int32_t> parse_semantic_codes(const std::string & text, const std::string & source) {
     engine::io::json::Value root;
     try {
         root = engine::io::json::parse(text);
     } catch (const std::exception & error) {
-        throw std::runtime_error("Yue2 " + source + " must be a JSON array of codec indices: " + error.what());
+        throw runtime::InvalidRequestError("Yue2 " + source + " must be a JSON array of codec indices: " + error.what());
     }
     if (!root.is_array()) {
-        throw std::runtime_error("Yue2 " + source + " must be a JSON array of codec indices");
+        throw runtime::InvalidRequestError("Yue2 " + source + " must be a JSON array of codec indices");
     }
     const auto & items = root.as_array();
     if (items.empty()) {
-        throw std::runtime_error("Yue2 " + source + " must contain at least one codec index");
+        throw runtime::InvalidRequestError("Yue2 " + source + " must contain at least one codec index");
     }
     std::vector<int32_t> out;
     out.reserve(items.size());
     for (size_t index = 0; index < items.size(); ++index) {
         const auto & item = items[index];
         if (!item.is_number()) {
-            throw std::runtime_error(
+            throw runtime::InvalidRequestError(
                 "Yue2 " + source + " entry " + std::to_string(index) + " is not a codec index");
         }
         int64_t value = 0;
         try {
             value = item.as_i64();
         } catch (const std::exception &) {
-            throw std::runtime_error(
+            throw runtime::InvalidRequestError(
                 "Yue2 " + source + " entry " + std::to_string(index) + " is not an integer");
         }
         if (value < 0 || value >= kCodecSize) {
-            throw std::runtime_error(
+            throw runtime::InvalidRequestError(
                 "Yue2 " + source + " entry " + std::to_string(index) + " is out of range [0," +
                 std::to_string(kCodecSize) + ")");
         }
@@ -95,18 +95,18 @@ std::vector<int32_t> parse_semantic_prefix(const std::string & text, const std::
     return out;
 }
 
-std::vector<int32_t> semantic_prefix_from_options(const std::unordered_map<std::string, std::string> & options) {
-    if (const auto prefix = runtime::find_option(options, {"semantic_prefix"})) {
-        if (!prefix->empty()) {
-            return parse_semantic_prefix(*prefix, "semantic_prefix");
-        }
+std::vector<int32_t> read_codes(
+    const std::unordered_map<std::string, std::string> & options, const std::string & key) {
+    const auto data = runtime::find_option(options, {key});
+    const auto file = runtime::find_option(options, {key + "_file"});
+    if (data && !data->empty()) {
+        return parse_semantic_codes(*data, key);
     }
-    if (const auto prefix_file = runtime::find_option(options, {"semantic_prefix_file"})) {
-        const std::filesystem::path path(*prefix_file);
-        if (!engine::io::is_existing_file(path)) {
-            throw std::runtime_error("Yue2 semantic_prefix_file does not exist: " + path.string());
+    if (file) {
+        if (!engine::io::is_existing_file(*file)) {
+            throw runtime::InvalidRequestError("Yue2 " + key + "_file does not exist: " + *file);
         }
-        return parse_semantic_prefix(engine::io::read_text_file(path), "semantic_prefix_file");
+        return parse_semantic_codes(engine::io::read_text_file(*file), key + "_file");
     }
     return {};
 }
@@ -184,6 +184,20 @@ void apply_options(
     apply_sampling(out.generation.semantic, "semantic");
     validate_sampling(out.generation.abc, "abc");
     validate_sampling(out.generation.semantic, "semantic");
+    if (options.count("semantic_codes") || options.count("semantic_codes_file")) {
+        if (options.count("semantic_codes") && options.count("semantic_codes_file")) {
+            throw runtime::InvalidRequestError("Yue2 supply only one of semantic_codes and semantic_codes_file");
+        }
+        if (options.count("semantic_prefix") || options.count("semantic_prefix_file") ||
+            (options.count("cot") && out.cot != Yue2CotMode::Off)) {
+            throw runtime::InvalidRequestError("Yue2 complete semantic codes require cot=off and no semantic prefix");
+        }
+        out.semantic_codes = read_codes(options, "semantic_codes");
+        if (out.semantic_codes.empty()) {
+            throw runtime::InvalidRequestError("Yue2 semantic_codes cannot be empty");
+        }
+        out.cot = Yue2CotMode::Off;
+    }
     out.abc = abc_from_options(options);
     if (!out.abc.empty() && out.cot == Yue2CotMode::Off) {
         throw std::runtime_error("Yue2 external ABC requires cot=melody or cot=full");
@@ -200,7 +214,7 @@ void apply_options(
             throw std::runtime_error("Yue2 stop_after=abc generates no score when abc or abc_file is supplied");
         }
     }
-    out.semantic_prefix = semantic_prefix_from_options(options);
+    out.semantic_prefix = read_codes(options, "semantic_prefix");
     if (!out.semantic_prefix.empty()) {
         if (static_cast<int64_t>(out.semantic_prefix.size()) > out.generation.semantic.max_tokens) {
             throw std::runtime_error("Yue2 semantic prefix is longer than semantic_max_tokens");

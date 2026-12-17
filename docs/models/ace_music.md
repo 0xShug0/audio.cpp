@@ -16,6 +16,29 @@ build/debug/bin/audiocpp_cli --task gen --family ace_music \
 For vocals, supply lyrics with `--request-option 'lyrics=...'`. Section labels
 such as `[Verse]` and `[Chorus]` may be included.
 
+## Render with YuE2
+
+The [offline pipeline](../../assets/pipeline/ace_music_yue2.json) uses ACE Music
+to compose a song and [YuE2](yue2.md) to render it. Both stages receive the
+same caption and lyrics. Use absolute model paths.
+
+```bash
+build/debug/bin/audiocpp_cli --pipeline assets/pipeline/ace_music_yue2.json \
+  --workflow-input ace_model=/models/ace-music-v1-flash-q4_0.gguf \
+  --workflow-input yue2_model=/models/Yue2-3B-GGUF \
+  --workflow-input 'caption=Acoustic folk pop, female vocals and guitar' \
+  --workflow-input 'lyrics=[Verse]
+Morning light across the water
+We follow the river home' \
+  --workflow-input duration_sec=30 --workflow-input seed=42 \
+  --backend cuda --out-dir song --log
+```
+
+ACE writes `song/compose/semantic.json` and skips audio rendering. YuE2
+writes `song/render/render.wav`. The JSON contains 25 codec indices per
+second in `[0, 32768)`, without vocabulary offsets or stop tokens.
+For a standalone export, use `--request-option stop_after=semantic --out-dir song`.
+
 ## Offline batching
 
 **Native offline batching is experimental.**
@@ -66,6 +89,8 @@ lines from Q4_0 and all eight from Q8_0.
 | Option | Values | Default | Meaning |
 |---|---|---|---|
 | `lyrics` | text | empty | Lyrics; empty selects instrumental generation. |
+| `stop_after` | `semantic`, `audio` | `audio` | Stop after exporting codes (offline only) or render the song. |
+| `export_semantic` | bool | `false` | Include `semantic.json` alongside the audio. |
 | `duration_sec` | float, 0.08–600 | `30` | Requested duration. Generation can end earlier. |
 | `language` | language code, `auto` | `auto` | Lyric language; automatic selection uses the plan and packaged language classifier. |
 | `num_inference_steps` | positive integer | `15` | Diffusion solver intervals. |

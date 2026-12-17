@@ -27,6 +27,27 @@ int main() {
         if (!rejected) return 1;
     }
     request.options.erase("lyrics_guidance_scale");
+    request.options["semantic_codes"] = "[0,32767,42]";
+    parsed = engine::models::yue2::parse_yue2_request(request, {});
+    if (parsed.cot != engine::models::yue2::Yue2CotMode::Off ||
+        parsed.semantic_codes != std::vector<int32_t>{0, 32767, 42} || !parsed.semantic_prefix.empty()) return 1;
+    for (const auto * invalid : {"[]", "[-1]", "[32768]", "[1.5]", "null"}) {
+        request.options["semantic_codes"] = invalid;
+        try {
+            (void) engine::models::yue2::parse_yue2_request(request, {});
+            return 1;
+        } catch (const runtime::InvalidRequestError &) {}
+    }
+    request.options["semantic_codes"] = "[1,2]";
+    for (const auto * key : {"semantic_prefix", "semantic_codes_file", "cot"}) {
+        request.options[key] = std::string(key) == "cot" ? "full" : "[3]";
+        try {
+            (void) engine::models::yue2::parse_yue2_request(request, {});
+            return 1;
+        } catch (const runtime::InvalidRequestError &) {}
+        request.options.erase(key);
+    }
+    request.options.erase("semantic_codes");
     request.input_artifacts.push_back(runtime::make_text_artifact(runtime::ArtifactKind::Custom, "example.state", "x"));
     try {
         (void) engine::models::yue2::parse_yue2_request(request, {});

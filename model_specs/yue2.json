@@ -89,6 +89,18 @@
         "required": false
       },
       {
+        "name": "semantic_codes",
+        "type": "string",
+        "description": "Complete JSON array of 25 Hz semantic codec indices to render without continuation.",
+        "required": false
+      },
+      {
+        "name": "semantic_codes_file",
+        "type": "string",
+        "description": "Path to a complete JSON array of 25 Hz semantic codec indices.",
+        "required": false
+      },
+      {
         "name": "semantic_prefix",
         "type": "string",
         "description": "JSON array of semantic codec indices to force as the start of the music stream.",
