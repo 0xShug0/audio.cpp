@@ -1993,3 +1993,7 @@ if (dialogue_sidon2 IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(dialogue_sidon2_lifecycle PRIVATE engine_runtime ggml)
     target_include_directories(dialogue_sidon2_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
 endif()
+
+if (speaker_encoders IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(speaker_encoders_probe tests/speaker_encoders/probe.cpp)
+endif()
