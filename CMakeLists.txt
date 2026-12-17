@@ -2540,6 +2540,7 @@ audiocpp_add_model(irodori_tts_v5
         src/models/irodori_tts_v5/condition_encoder.cpp
         src/models/irodori_tts_v5/dit.cpp
         src/models/irodori_tts_v5/duration.cpp
+        src/models/irodori_tts_v5/lora.cpp
         src/models/irodori_tts_v5/session.cpp
         src/models/irodori_tts_v5/text.cpp
     INCLUDES

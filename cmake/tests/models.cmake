@@ -722,6 +722,7 @@ if (irodori_tts_v5 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(irodori_tts_v5_text_test tests/irodori_tts_v5/test_text.cpp)
     add_engine_test(irodori_tts_v5_duration_test tests/irodori_tts_v5/test_duration.cpp)
     add_engine_test(irodori_tts_v5_guidance_test tests/irodori_tts_v5/test_guidance.cpp)
+    add_engine_test(irodori_tts_v5_lora_test tests/irodori_tts_v5/test_lora.cpp)
     add_engine_test_target(irodori_tts_v5_session_test tests/irodori_tts_v5/session_test.cpp)
 endif()
 

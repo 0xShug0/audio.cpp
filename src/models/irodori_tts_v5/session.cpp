@@ -17,6 +17,7 @@
 #include "engine/models/irodori_tts_v5/condition_encoder.h"
 #include "engine/models/irodori_tts_v5/dit.h"
 #include "engine/models/irodori_tts_v5/duration.h"
+#include "engine/models/irodori_tts_v5/lora.h"
 #include "engine/models/irodori_tts_v5/schedule.h"
 #include "engine/models/irodori_tts_v5/text.h"
 
@@ -823,7 +824,9 @@ IrodoriV5Session::IrodoriV5Session(runtime::TaskSpec task, runtime::SessionOptio
         task_.task != runtime::VoiceTaskKind::VoiceDesign) {
         throw std::runtime_error("Irodori-TTS v5 supports only TTS, voice-cloning, and voice-design tasks");
     }
-    impl_ = std::make_unique<Impl>(this->options(), require_assets(std::move(assets)), execution_context());
+    impl_ = std::make_unique<Impl>(
+        this->options(), apply_irodori_tts_v5_lora(require_assets(std::move(assets)), this->options().options),
+        execution_context());
 }
 
 IrodoriV5Session::~IrodoriV5Session() = default;
