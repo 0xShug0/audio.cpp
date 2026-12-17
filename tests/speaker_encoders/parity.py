@@ -60,11 +60,14 @@ def main():
             print(f'{len(x)} samples cosine={cosine:.9f} max_abs={error:.6g}')
             if not (cosine > 0.9999 and error < 0.002):
                 raise AssertionError('Embedding parity failure')
-        invalid = Path(tmp) / 'short.wav'
-        sf.write(invalid, audio[:100], sr)
-        result = subprocess.run([args.probe, args.model, invalid], capture_output=True)
-        if result.returncode != 1 or b'clip' not in result.stderr:
-            raise AssertionError('Expected a short-clip validation error')
+        # One sample beyond each inclusive boundary. The server maps only
+        # InvalidRequestError (probe exit 2) to a client error for these clips.
+        for samples in (1999, 480001):
+            invalid = Path(tmp) / 'invalid.wav'
+            sf.write(invalid, np.zeros(samples, dtype='float32'), sr)
+            result = subprocess.run([args.probe, args.model, invalid], capture_output=True)
+            if result.returncode != 2 or b'clip' not in result.stderr:
+                raise AssertionError(f'Expected InvalidRequestError for {samples} samples')
 
 
 if __name__ == '__main__':

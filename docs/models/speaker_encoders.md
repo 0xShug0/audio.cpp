@@ -39,11 +39,12 @@ curl -fL https://huggingface.co/suprim/redimnet2-plus-onnx/resolve/9a2023b695622
 python3 tools/gguf/speaker_encoders_convert.py redimnet r.onnx r.gguf --converter build/spk/bin/audiocpp_gguf
 ```
 
-For WeSpeaker, export only the ResNet. The native frontend handles feature
-extraction. The following export was tested on Linux with Python 3.12,
-PyTorch 2.8.0, pyannote.audio 4.0.7 and ONNX 1.23.2. Use a separate environment
-for this step if needed. The converter checks the exact export hashes since
-weights alone do not describe the original graph.
+**WeSpeaker export requires PyTorch 2.8.0** (`torch==2.8.0`). The converter
+checks the SHA-256 of the entire ONNX file. Even a change to the exporter
+version in the metadata changes the checksum. Use a separate export
+environment if needed. The tested Linux environment also used Python 3.12,
+pyannote.audio 4.0.7 and ONNX 1.23.2. Export only the ResNet because the
+native frontend handles feature extraction.
 
 ```sh
 curl -fL https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM/resolve/837717ddb9ff5507820346191109dc79c958d614/pytorch_model.bin -o pytorch_model.bin
@@ -67,8 +68,9 @@ python3 tests/speaker_encoders/benchmark.py "$probe" LibriSpeech/test-clean r.gg
 ```
 
 The parity check compares normalized outputs to ONNX Runtime at 16,000,
-64,000, 33,791 and 16,000 samples in one session, then checks short-input
-rejection. WeSpeaker uses an independent NumPy fbank reference.
+64,000, 33,791 and 16,000 samples in one session. It also checks that inputs
+one sample outside each duration limit raise `InvalidRequestError` (HTTP 400).
+WeSpeaker uses an independent NumPy fbank reference.
 
 The benchmark takes the first four lexicographically sorted utterances
 of at least four seconds per reader. It compares their first one and four

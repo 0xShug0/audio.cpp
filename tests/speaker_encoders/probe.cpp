@@ -1,4 +1,5 @@
 #include "engine/framework/audio/wav_reader.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/registry.h"
 #include "engine/framework/runtime/session.h"
 
@@ -47,6 +48,9 @@ int main(int argc, char ** argv) try {
         std::fflush(stdout);
     }
     return 0;
+} catch (const runtime::InvalidRequestError & e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return 2;
 } catch (const std::exception & e) {
     std::fprintf(stderr, "%s\n", e.what());
     return 1;
