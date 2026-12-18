@@ -203,6 +203,8 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
             -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF \
+            -DENGINE_ENABLE_NATIVE_CPU=OFF \
+            -DENGINE_ENABLE_CPU_ALL_VARIANTS=ON \
             -DAUDIOCPP_VERSION=${{ needs.get-version.outputs.version }} \
             ${{ env.CMAKE_ARGS }}
       - name: Build
@@ -230,54 +232,6 @@ jobs:
         with:
           name: audio-${{ needs.get-version.outputs.tag }}-lib-ubuntu-x64-cpu
           path: audio-${{ needs.get-version.outputs.tag }}-lib-ubuntu-x64-cpu.tar.gz
-
-
-  linux-cpu-portable:
-    name: Ubuntu x64 (CPU portable)
-    needs: [check-release, get-version]
-    if: ${{ needs.check-release.outputs.should_release == 'true' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          repository: ${{ inputs.source_repository || github.repository }}
-          ref: ${{ needs.get-version.outputs.source_sha }}
-      - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake make glslc libvulkan-dev spirv-headers
-      - name: Configure
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF \
-            -DENGINE_ENABLE_NATIVE_CPU=OFF \
-            -DENGINE_ENABLE_CPU_ALL_VARIANTS=ON \
-            -DAUDIOCPP_VERSION=${{ needs.get-version.outputs.version }} \
-            ${{ env.CMAKE_ARGS }}
-      - name: Build
-        run: cmake --build build --config Release --parallel "$(nproc)" --target ${{ env.BUILD_TARGETS }}
-      - name: Stage bundle
-        run: |
-          cp LICENSE build/bin/ 2>/dev/null || true
-          cp -r tools build/bin/tools 2>/dev/null || true
-          cp -r model_specs build/bin/model_specs 2>/dev/null || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: audio-${{ needs.get-version.outputs.tag }}-bin-ubuntu-x64-cpu-portable
-          path: build/bin/*
-      - name: Build and stage C API library
-        run: |
-          cmake -S . -B build -DAUDIOCPP_BUILD_C_API=ON
-          cmake --build build --parallel "$(nproc)" --target audiocpp
-          mkdir -p dist-lib/libs dist-lib/include
-          cp include/audiocpp.h dist-lib/include/
-          cp LICENSE dist-lib/
-          find build/bin -maxdepth 1 \( -name '*.so*' -o -name '*.dylib' \) -exec cp -P {} dist-lib/libs/ \;
-          mv build/bin/libaudiocpp* dist-lib/libs/
-          tar -czf audio-${{ needs.get-version.outputs.tag }}-lib-ubuntu-x64-cpu-portable.tar.gz -C dist-lib .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: audio-${{ needs.get-version.outputs.tag }}-lib-ubuntu-x64-cpu-portable
-          path: audio-${{ needs.get-version.outputs.tag }}-lib-ubuntu-x64-cpu-portable.tar.gz
 
 
   linux-vulkan:
@@ -980,7 +934,6 @@ jobs:
       - server-config-examples
       - macos-metal
       - linux-cpu
-      - linux-cpu-portable
       - linux-vulkan
       - linux-vulkan-portable
       - windows-cpu
@@ -1001,7 +954,6 @@ jobs:
         needs.server-config-examples.result == 'success' &&
         needs.macos-metal.result == 'success' &&
         needs.linux-cpu.result == 'success' &&
-        needs.linux-cpu-portable.result == 'success' &&
         needs.linux-vulkan.result == 'success' &&
         needs.linux-vulkan-portable.result == 'success' &&
         needs.windows-cpu.result == 'success' &&
