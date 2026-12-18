@@ -7,9 +7,7 @@ export function base64Bytes(data: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-// Reads the first channel of a 16-bit PCM WAV. The server writes these, so
-// other formats are an error.
-export function readPcm16Wav(bytes: Uint8Array): { sampleRate: number; samples: Float32Array<ArrayBuffer> } {
+export function pcm16WavInfo(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (offset: number) =>
     String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
@@ -32,13 +30,19 @@ export function readPcm16Wav(bytes: Uint8Array): { sampleRate: number; samples: 
         throw new Error('The reply audio is not 16-bit PCM.');
       }
       const frames = Math.floor(Math.min(size, bytes.length - body) / (2 * channels));
-      const samples = new Float32Array(frames);
-      for (let frame = 0; frame < frames; frame += 1) {
-        samples[frame] = view.getInt16(body + frame * 2 * channels, true) / 32768;
-      }
-      return { sampleRate, samples };
+      return { view, body, frames, channels, sampleRate };
     }
     offset = body + size + (size & 1);
   }
   throw new Error('The reply audio has no samples.');
+}
+
+// Voice chat consumes only the first channel.
+export function readPcm16Wav(bytes: Uint8Array): { sampleRate: number; samples: Float32Array<ArrayBuffer> } {
+  const { view, body, frames, channels, sampleRate } = pcm16WavInfo(bytes);
+  const samples = new Float32Array(frames);
+  for (let frame = 0; frame < frames; frame += 1) {
+    samples[frame] = view.getInt16(body + frame * 2 * channels, true) / 32768;
+  }
+  return { sampleRate, samples };
 }
