@@ -148,7 +148,7 @@ protected:
         const auto mode = audio::parse_audio_chunk_mode(request.options);
         const float seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(25.0f);
         if (!std::isfinite(seconds) || seconds < 0.02f || seconds > 25.0f) {
-            throw std::runtime_error("GigaAM audio_chunk_duration_sec must be between 0.02 and 25");
+            throw runtime::InvalidRequestError("GigaAM audio_chunk_duration_sec must be between 0.02 and 25");
         }
         const auto chunk_samples = static_cast<int64_t>(seconds * 16000);
         // vad (opt-in): chunks at the VAD's speech segments, so music or background noise that GigaAM-v4 would turn into
@@ -273,7 +273,7 @@ protected:
         const auto endpoint = runtime::find_option(request.options, {"endpoint_silence_ms"});
         stream_endpoint_ms_ = endpoint ? std::stoll(*endpoint) : 0;
         if (stream_endpoint_ms_ < 0) {
-            throw std::runtime_error("GigaAM endpoint_silence_ms must not be negative");
+            throw runtime::InvalidRequestError("GigaAM endpoint_silence_ms must not be negative");
         }
         if (stream_endpoint_ms_ > 0) {
             start_stream_vad();

@@ -57,19 +57,19 @@ private:
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Magenta RealTime 2");
         const auto start = std::chrono::steady_clock::now();
         const float duration = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(10.0F);
-        if (duration < 0.04F) throw std::runtime_error("Magenta duration_sec must be at least one 40 ms frame");
+        if (duration < 0.04F) throw runtime::InvalidRequestError("Magenta duration_sec must be at least one 40 ms frame");
         const int64_t frames = static_cast<int64_t>(std::ceil(duration * 25.0F));
         MagentaSamplingOptions sampling;
         sampling.temperature = runtime::parse_finite_float_option(request.options, {"temperature"}).value_or(1.3F);
         sampling.top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(40);
         sampling.seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(0);
         if (sampling.temperature < 0 || sampling.top_k < 0 || sampling.top_k > 1024)
-            throw std::runtime_error("Magenta temperature must be nonnegative and top_k must be between 0 and 1024");
+            throw runtime::InvalidRequestError("Magenta temperature must be nonnegative and top_k must be between 0 and 1024");
         const float scales[] = {
             runtime::parse_finite_float_option(request.options, {"guidance_scale"}).value_or(3.0F),
             runtime::parse_finite_float_option(request.options, {"note_guidance_scale"}).value_or(1.0F),
             runtime::parse_finite_float_option(request.options, {"drum_guidance_scale"}).value_or(1.0F)};
-        for (auto scale : scales) if (scale < -1 || scale > 7) throw std::runtime_error("Magenta guidance scales must be between -1 and 7");
+        for (auto scale : scales) if (scale < -1 || scale > 7) throw runtime::InvalidRequestError("Magenta guidance scales must be between -1 and 7");
         std::vector<float> embedding;
         if (request.audio_input) {
             const auto & audio = *request.audio_input;
@@ -87,7 +87,7 @@ private:
         std::array<int32_t, 132> controls;
         for (int i = 0; i < 128; ++i) controls[static_cast<size_t>(i)] = i * 11 + 6;
         const int drums = runtime::parse_int_option(request.options, {"drums"}).value_or(-1);
-        if (drums < -1 || drums > 1) throw std::runtime_error("Magenta drums must be -1, 0, or 1");
+        if (drums < -1 || drums > 1) throw runtime::InvalidRequestError("Magenta drums must be -1, 0, or 1");
         controls[128] = 1408 + 7 + drums;
         controls[129] = 1417 + 7 + static_cast<int32_t>(std::nearbyint((static_cast<double>(scales[0]) + 1) / 0.2));
         controls[130] = 1464 + 7 + static_cast<int32_t>(std::nearbyint((static_cast<double>(scales[1]) + 1) / 0.2));
@@ -95,13 +95,13 @@ private:
         std::vector<std::array<int32_t, 128>> piano;
         if (const auto path = runtime::find_option(request.options, {"pianoroll_file"})) {
             const auto data = io::json::parse_file(*path);
-            if (data.as_array().size() != static_cast<size_t>(frames)) throw std::runtime_error("Magenta pianoroll must have one row per generated 25 Hz frame");
+            if (data.as_array().size() != static_cast<size_t>(frames)) throw runtime::InvalidRequestError("Magenta pianoroll must have one row per generated 25 Hz frame");
             for (const auto & row : data.as_array()) {
-                if (row.as_array().size() != 128) throw std::runtime_error("Magenta pianoroll rows must have 128 pitch states");
+                if (row.as_array().size() != 128) throw runtime::InvalidRequestError("Magenta pianoroll rows must have 128 pitch states");
                 std::array<int32_t, 128> values;
                 for (size_t pitch = 0; pitch < 128; ++pitch) {
                     const auto value = row.as_array()[pitch].as_i64();
-                    if (value < -1 || value > 3) throw std::runtime_error("Magenta pitch states must be between -1 and 3");
+                    if (value < -1 || value > 3) throw runtime::InvalidRequestError("Magenta pitch states must be between -1 and 3");
                     values[pitch] = static_cast<int32_t>(value) + 7 + static_cast<int32_t>(pitch) * 11;
                 }
                 piano.push_back(values);

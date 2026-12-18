@@ -3,6 +3,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -349,7 +350,7 @@ runtime::TaskResult MossTtsdSession::run(const runtime::TaskRequest & request) {
     const bool has_voice_ref = request.voice.has_value() && request.voice->speaker.has_value()
         && request.voice->speaker->audio.has_value();
     if (samples_option.has_value() && has_voice_ref) {
-        throw std::runtime_error("MOSS-TTSD request cannot combine voice_samples with voice_ref");
+        throw runtime::InvalidRequestError("MOSS-TTSD request cannot combine voice_samples with voice_ref");
     }
     if (samples_option.has_value()) {
         for (const auto & path : parse_speaker_paths(*samples_option)) {

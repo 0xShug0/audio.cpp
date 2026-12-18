@@ -63,7 +63,7 @@ int64_t chunk_size_from_request(const runtime::TaskRequest & request) {
         {"text_chunk_size", "chunk_size"});
     const int64_t chunk_size = value.value_or(280);
     if (chunk_size <= 0) {
-        throw std::runtime_error("sanoTTS text_chunk_size must be positive");
+        throw runtime::InvalidRequestError("sanoTTS text_chunk_size must be positive");
     }
     return chunk_size;
 }
@@ -73,7 +73,7 @@ void validate_chunk_mode(const runtime::TaskRequest & request) {
             request.options,
             {"text_chunk_mode", "chunk_mode"})) {
         if (*value != "word_budget" && *value != "default") {
-            throw std::runtime_error("sanoTTS text_chunk_mode must be word_budget");
+            throw runtime::InvalidRequestError("sanoTTS text_chunk_mode must be word_budget");
         }
     }
 }
@@ -92,22 +92,22 @@ RequestOptions parse_request_options(const runtime::TaskRequest & request) {
         out.speaking_rate = *legacy_rate;
     }
     if (out.speaking_rate < 0.5F || out.speaking_rate > 2.0F) {
-        throw std::runtime_error("sanoTTS speaking_rate must be between 0.5 and 2.0");
+        throw runtime::InvalidRequestError("sanoTTS speaking_rate must be between 0.5 and 2.0");
     }
     if (speed) {
         if (*speed < 0.5F || *speed > 2.0F) {
-            throw std::runtime_error("sanoTTS speed must be between 0.5 and 2.0");
+            throw runtime::InvalidRequestError("sanoTTS speed must be between 0.5 and 2.0");
         }
         // Keep duration rounding and clamping in the existing decoder path.
         const float duration_scale = 1.0F / *speed;
         if (legacy_rate && *legacy_rate != duration_scale) {
-            throw std::runtime_error("sanoTTS speed and speaking_rate must be reciprocals when both are supplied");
+            throw runtime::InvalidRequestError("sanoTTS speed and speaking_rate must be reciprocals when both are supplied");
         }
         out.speaking_rate = duration_scale;
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"seed"})) {
         if (*value < 0) {
-            throw std::runtime_error("sanoTTS seed must not be negative");
+            throw runtime::InvalidRequestError("sanoTTS seed must not be negative");
         }
         out.seed = static_cast<uint64_t>(*value);
         out.seed_from_text = *value == 0;

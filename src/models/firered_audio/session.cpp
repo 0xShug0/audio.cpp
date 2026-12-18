@@ -111,7 +111,7 @@ FireRedAudioGenerationRequest make_generation_request(
         out.audio_no_latent_mask = std::move(encoded.audio_no_latent_mask);
         out.generated_text_language = request_language(request);
     } else {
-        throw std::runtime_error("unknown FireRedAudio template_name: " + mode);
+        throw runtime::InvalidRequestError("unknown FireRedAudio template_name: " + mode);
     }
     out.seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(out.seed);
     out.num_inference_steps = runtime::parse_positive_i64_option(
@@ -127,7 +127,7 @@ FireRedAudioGenerationRequest make_generation_request(
         out.max_new_audio_steps);
     out.min_new_audio_steps = runtime::parse_i64_option(request.options, {"min_audio_steps", "min_new_audio_steps"}).value_or(out.min_new_audio_steps);
     if (out.min_new_audio_steps < 0) {
-        throw std::runtime_error("FireRedAudio min_audio_steps must be non-negative");
+        throw runtime::InvalidRequestError("FireRedAudio min_audio_steps must be non-negative");
     }
     out.max_new_text_tokens = runtime::parse_positive_i64_option(
         request.options,
@@ -166,10 +166,10 @@ FireRedAudioUnderstandingRequest make_understanding_request(
         out.do_sample = false;
         out.repetition_penalty = 1.1F;
         if (out.enable_thinking) {
-            throw std::runtime_error("FireRedAudio ASR does not support enable_thinking");
+            throw runtime::InvalidRequestError("FireRedAudio ASR does not support enable_thinking");
         }
     } else {
-        throw std::runtime_error("unknown FireRedAudio ASR template_name: " + mode);
+        throw runtime::InvalidRequestError("unknown FireRedAudio ASR template_name: " + mode);
     }
     if (const auto top_k = runtime::parse_i64_option(request.options, {"top_k"})) {
         out.top_k = *top_k;

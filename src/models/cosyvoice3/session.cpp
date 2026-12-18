@@ -153,7 +153,7 @@ std::vector<std::string> split_paths(const std::string & value) {
 std::vector<runtime::TaskRequest> split_request(const runtime::TaskRequest & request) {    const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
     if (text_chunk_size <= 0) {
-        throw std::runtime_error("CosyVoice3 text_chunk_size must be positive");
+        throw runtime::InvalidRequestError("CosyVoice3 text_chunk_size must be positive");
     }
     const auto text_chunk_mode =
         engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
@@ -353,7 +353,7 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
         } else if (mode == "instruct") {
             text_tokens = tokenizer_->encode_instruct(chunk.text_input->text, instruction_text(chunk));
         } else {
-            throw std::runtime_error("unknown CosyVoice3 template_name: " + mode);
+            throw runtime::InvalidRequestError("unknown CosyVoice3 template_name: " + mode);
         }
         const auto & reference = frontend_->prepare_reference(*chunk.voice->speaker->audio);
         if (mem_saver_) {

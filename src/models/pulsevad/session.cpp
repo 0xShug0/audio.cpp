@@ -67,7 +67,7 @@ public:
         const int min_speech_ms = runtime::parse_int_option(options, {"min_speech_duration_ms"}).value_or(100);
         const int min_silence_ms = runtime::parse_int_option(options, {"min_silence_duration_ms"}).value_or(100);
         if (threshold < 0 || threshold > 1 || hop <= 0 || min_speech_ms < 0 || min_silence_ms < 0) {
-            throw std::runtime_error("Invalid PulseVAD threshold, hop, or minimum duration");
+            throw runtime::InvalidRequestError("Invalid PulseVAD threshold, hop, or minimum duration");
         }
         const int64_t length = static_cast<int64_t>(audio.samples.size());
         runtime::TaskResult result;

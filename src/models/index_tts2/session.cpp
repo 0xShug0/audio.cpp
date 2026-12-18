@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -398,13 +399,13 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
         IndexTTS2GenerationOptions generation;
         if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
             if (*value <= 0) {
-                throw std::runtime_error("IndexTTS2 max_tokens must be positive");
+                throw runtime::InvalidRequestError("IndexTTS2 max_tokens must be positive");
             }
             generation.max_mel_tokens = *value;
         }
         if (const auto value = runtime::parse_int_option(request.options, {"num_beams"})) {
             if (*value <= 0) {
-                throw std::runtime_error("IndexTTS2 num_beams must be positive");
+                throw runtime::InvalidRequestError("IndexTTS2 num_beams must be positive");
             }
             generation.num_beams = *value;
         }
@@ -417,7 +418,7 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
         const int text_chunk_tokens = runtime::parse_int_option(request.options, {"text_chunk_tokens"})
             .value_or(IndexTTS2Request{}.text_chunk_tokens);
         if (text_chunk_tokens <= 0 || text_chunk_tokens > 600) {
-            throw std::runtime_error("IndexTTS2 text_chunk_tokens must be between 1 and 600");
+            throw runtime::InvalidRequestError("IndexTTS2 text_chunk_tokens must be between 1 and 600");
         }
         const auto normalization = runtime::find_option(request.options, {"text_normalization"});
         const bool text_normalization = normalization

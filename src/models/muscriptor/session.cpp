@@ -78,7 +78,7 @@ MuScriptorOutputFormat output_format_from_request(const runtime::TaskRequest & r
     if (value == "json") {
         return MuScriptorOutputFormat::Json;
     }
-    throw std::runtime_error("MuScriptor output_format must be json or midi");
+    throw runtime::InvalidRequestError("MuScriptor output_format must be json or midi");
 }
 
 std::unique_ptr<runtime::IVoiceTaskSession> create_muscriptor_session(
@@ -269,10 +269,10 @@ runtime::TaskResult MuScriptorSession::transcribe(
     }
     generation.seed = static_cast<uint64_t>(runtime::parse_i64_option(request.options, {"seed"}).value_or(0));
     if (generation.prelude_forcing && generation.batch_size > 1) {
-        throw std::runtime_error("MuScriptor batch_size > 1 requires prelude_forcing=false");
+        throw runtime::InvalidRequestError("MuScriptor batch_size > 1 requires prelude_forcing=false");
     }
     if (generation.temperature < 0.0F) {
-        throw std::runtime_error("MuScriptor temperature must be non-negative");
+        throw runtime::InvalidRequestError("MuScriptor temperature must be non-negative");
     }
     const int64_t max_tokens = runtime::parse_positive_i64_option(request.options, {"max_tokens"}, 2000);
     const std::string instruments = runtime::find_option(request.options, {"instruments"}).value_or("");

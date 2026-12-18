@@ -113,7 +113,7 @@ FireRedTTS3BaseRequest make_base_request(
     }
     if (const auto stop = runtime::parse_finite_float_option(request.options, {"stop_threshold"})) {
         if (*stop < 0.0F || *stop > 1.0F) {
-            throw std::runtime_error("FireRedTTS3 Base stop_threshold must be in [0, 1]");
+            throw runtime::InvalidRequestError("FireRedTTS3 Base stop_threshold must be in [0, 1]");
         }
         out.stop_threshold = *stop;
     }
@@ -136,7 +136,7 @@ void apply_common_generation_options(
     }
     if (const auto stop = runtime::parse_finite_float_option(request.options, {"stop_threshold"})) {
         if (*stop < 0.0F || *stop > 1.0F) {
-            throw std::runtime_error("FireRedTTS3 Instruct stop_threshold must be in [0, 1]");
+            throw runtime::InvalidRequestError("FireRedTTS3 Instruct stop_threshold must be in [0, 1]");
         }
         out.stop_threshold = *stop;
     }
@@ -195,14 +195,14 @@ FireRedTTS3InstructRequest make_instruct_request(const runtime::TaskRequest & re
         apply_common_generation_options(request, 1234, 1.2F, out);
         return out;
     }
-    throw std::runtime_error("unknown FireRedTTS3 Instruct mode: " + mode);
+    throw runtime::InvalidRequestError("unknown FireRedTTS3 Instruct mode: " + mode);
 }
 
 std::vector<runtime::TaskRequest> split_request(const runtime::TaskRequest & request) {
     const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(default_text_chunk_size(request));
     if (text_chunk_size <= 0) {
-        throw std::runtime_error("FireRedTTS3 text_chunk_size must be positive");
+        throw runtime::InvalidRequestError("FireRedTTS3 text_chunk_size must be positive");
     }
     const auto text_chunk_mode =
         engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);

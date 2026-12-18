@@ -182,22 +182,22 @@ MioTTSGenerationOptions generation_options_from_request(
         out.do_sample = runtime::parse_bool_option(*value, "do_sample");
     }
     if (out.max_tokens <= 0) {
-        throw std::runtime_error("MioTTS max_tokens must be positive");
+        throw runtime::InvalidRequestError("MioTTS max_tokens must be positive");
     }
     if (out.temperature < 0.0F || out.temperature > 2.0F) {
-        throw std::runtime_error("MioTTS temperature must be in [0, 2]");
+        throw runtime::InvalidRequestError("MioTTS temperature must be in [0, 2]");
     }
     if (out.top_p < 0.0F || out.top_p > 1.0F) {
-        throw std::runtime_error("MioTTS top_p must be in [0, 1]");
+        throw runtime::InvalidRequestError("MioTTS top_p must be in [0, 1]");
     }
     if (out.repetition_penalty < 1.0F || out.repetition_penalty > 1.5F) {
-        throw std::runtime_error("MioTTS repetition_penalty must be in [1, 1.5]");
+        throw runtime::InvalidRequestError("MioTTS repetition_penalty must be in [1, 1.5]");
     }
     if (out.presence_penalty < 0.0F || out.presence_penalty > 1.0F) {
-        throw std::runtime_error("MioTTS presence_penalty must be in [0, 1]");
+        throw runtime::InvalidRequestError("MioTTS presence_penalty must be in [0, 1]");
     }
     if (out.frequency_penalty < 0.0F || out.frequency_penalty > 1.0F) {
-        throw std::runtime_error("MioTTS frequency_penalty must be in [0, 1]");
+        throw runtime::InvalidRequestError("MioTTS frequency_penalty must be in [0, 1]");
     }
     return out;
 }

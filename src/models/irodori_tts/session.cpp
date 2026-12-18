@@ -1021,7 +1021,7 @@ IrodoriTTSSession::make_request(const runtime::TaskRequest &request) const {
     }
     if (runtime::find_option(request.options, {"no_ref"}).has_value() &&
         out.no_ref) {
-      throw std::runtime_error(
+      throw runtime::InvalidRequestError(
           "Irodori-TTS speaker embedding cannot be combined with no_ref=true");
     }
     if (!assets_->config.use_speaker_condition) {
@@ -1036,30 +1036,30 @@ IrodoriTTSSession::make_request(const runtime::TaskRequest &request) const {
   if (const auto value = runtime::parse_finite_float_option(
           request.options, {"reference_duration_sec", "max_ref_sec"})) {
     if (*value < 0.0F) {
-      throw std::runtime_error(
+      throw runtime::InvalidRequestError(
           "Irodori-TTS reference_duration_sec must be non-negative");
     }
     out.max_ref_sec = *value;
   }
   out.generation = generation_options_from_request(request, assets_->config);
   if (out.generation.duration_scale <= 0.0F) {
-    throw std::runtime_error("Irodori-TTS duration_scale must be positive");
+    throw runtime::InvalidRequestError("Irodori-TTS duration_scale must be positive");
   }
   if (out.generation.min_seconds <= 0.0F ||
       out.generation.max_seconds < out.generation.min_seconds) {
-    throw std::runtime_error("Irodori-TTS invalid duration bounds");
+    throw runtime::InvalidRequestError("Irodori-TTS invalid duration bounds");
   }
   out.generation.guidance_mode =
       engine::io::lowercase_ascii(engine::io::trim_ascii_whitespace(out.generation.guidance_mode));
   const std::string mode = out.generation.guidance_mode;
   if (assets_->config.impl->validate_rf_guidance &&
       mode != "independent" && mode != "joint" && mode != "alternating") {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "Irodori-TTS guidance_mode must be independent, joint, or alternating");
   }
   if (assets_->config.impl->validate_rf_guidance &&
       out.generation.guidance_min_t > out.generation.guidance_max_t) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "Irodori-TTS guidance_min_t must be <= guidance_max_t");
   }
   return out;

@@ -319,13 +319,13 @@ const std::vector<std::string> & require_phoneme_chunks(
     const auto it = option_arrays.find(kPhonemesOption);
     if (it == option_arrays.end()) return none;
     if (it->second.empty()) {
-        throw std::runtime_error(
+        throw runtime::InvalidRequestError(
             "Kokoro 'phonemes' was set but holds no entries; pass the phonemes to synthesize, or "
             "leave the option unset to use the built-in G2P");
     }
     for (size_t index = 0; index < it->second.size(); ++index) {
         if (it->second[index].empty()) {
-            throw std::runtime_error(
+            throw runtime::InvalidRequestError(
                 "Kokoro supplied phoneme entry " + std::to_string(index) +
                 " is empty; every entry is rendered as its own chunk, so each one must carry "
                 "symbols -- drop the entry instead of leaving it blank");
@@ -392,7 +392,7 @@ void validate_request_options(
     const std::unordered_map<std::string, std::vector<std::string>> & option_arrays,
     const engine::model_spec::ModelContract & contract) {
     if (option_arrays.count(kPhonemeRulesOption)) {
-        throw std::runtime_error("Kokoro phoneme_rules must be a JSON string, not a string list");
+        throw runtime::InvalidRequestError("Kokoro phoneme_rules must be a JSON string, not a string list");
     }
     const bool old_phonemes = contract.request_option_keys.find(kPhonemesOption) == contract.request_option_keys.end();
     const bool old_rules = contract.request_option_keys.find(kPhonemeRulesOption) == contract.request_option_keys.end();

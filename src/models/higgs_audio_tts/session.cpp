@@ -3,6 +3,7 @@
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -107,7 +108,7 @@ HiggsGenerationOptions generation_options_from_request(
     options.repetition_penalty = 1.1F;
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Higgs TTS max_tokens must be non-negative");
+            throw runtime::InvalidRequestError("Higgs TTS max_tokens must be non-negative");
         }
         if (*value > 0) {
             options.max_tokens = *value;
@@ -138,10 +139,10 @@ HiggsGenerationOptions generation_options_from_request(
         options.seed = *value;
     }
     if (options.max_tokens > config.text.max_position_embeddings) {
-        throw std::runtime_error("Higgs TTS max_tokens exceeds model max_position_embeddings");
+        throw runtime::InvalidRequestError("Higgs TTS max_tokens exceeds model max_position_embeddings");
     }
     if (!(options.repetition_penalty > 0.0F) || !std::isfinite(options.repetition_penalty)) {
-        throw std::runtime_error("Higgs TTS repetition_penalty must be finite and positive");
+        throw runtime::InvalidRequestError("Higgs TTS repetition_penalty must be finite and positive");
     }
     return options;
 }
@@ -281,7 +282,7 @@ runtime::TaskResult HiggsTTSSession::synthesize(const runtime::TaskRequest & req
     if (streaming) {
         const auto frames = runtime::parse_i64_option(request.options, {"stream_frames_per_event"}).value_or(32);
         if (frames <= 0) {
-            throw std::runtime_error("Higgs TTS stream_frames_per_event must be positive");
+            throw runtime::InvalidRequestError("Higgs TTS stream_frames_per_event must be positive");
         }
         stream_config.frames_per_chunk = static_cast<size_t>(frames);
         stream_config.frame_width = static_cast<size_t>(assets_->config.audio.num_codebooks);

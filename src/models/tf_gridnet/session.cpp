@@ -118,7 +118,7 @@ runtime::TaskResult TFGridNetSession::run(const runtime::TaskRequest & request) 
     const int64_t overlap = std::llrint(double(overlap_seconds) * config.sample_rate);
     if (chunk_seconds < 0 || overlap_seconds < 0 ||
         (chunk_seconds > 0 && (chunk <= config.n_fft / 2 || overlap <= 0 || overlap >= chunk))) {
-        throw std::runtime_error("TF-GridNet requires 0 < overlap < chunk duration, or zero chunk duration for whole-file inference");
+        throw runtime::InvalidRequestError("TF-GridNet requires 0 < overlap < chunk duration, or zero chunk duration for whole-file inference");
     }
     std::vector<std::vector<float>> separated;
     if (chunk == 0 || samples <= chunk) {

@@ -4,6 +4,7 @@
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/models/moss/moss_tts_local/assets.h"
@@ -194,7 +195,7 @@ MossGenerationOptions generation_options_from_request(const runtime::TaskRequest
     MossGenerationOptions options;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_tokens"})) {
         if (*value <= 0) {
-            throw std::runtime_error("MOSS-TTS-Local max_tokens must be positive");
+            throw runtime::InvalidRequestError("MOSS-TTS-Local max_tokens must be positive");
         }
         options.max_new_frames = *value;
     }

@@ -49,7 +49,7 @@ VoxtralRealtimeGenerationOptions parse_generation_options(
         out.max_new_tokens = *max_new_tokens;
         out.max_new_tokens_set = true;
         if (out.max_new_tokens <= 0) {
-            throw std::runtime_error("VoxTral realtime max_tokens must be positive");
+            throw runtime::InvalidRequestError("VoxTral realtime max_tokens must be positive");
         }
     }
     if (const auto do_sample = runtime::find_option_match(options, {"do_sample"})) {
@@ -68,13 +68,13 @@ VoxtralRealtimeGenerationOptions parse_generation_options(
         out.seed = *seed;
     }
     if (out.temperature <= 0.0F) {
-        throw std::runtime_error("VoxTral realtime temperature must be positive");
+        throw runtime::InvalidRequestError("VoxTral realtime temperature must be positive");
     }
     if (out.top_p <= 0.0F || out.top_p > 1.0F) {
-        throw std::runtime_error("VoxTral realtime top_p must be in (0, 1]");
+        throw runtime::InvalidRequestError("VoxTral realtime top_p must be in (0, 1]");
     }
     if (out.top_k < 0) {
-        throw std::runtime_error("VoxTral realtime top_k must be non-negative");
+        throw runtime::InvalidRequestError("VoxTral realtime top_k must be non-negative");
     }
     return out;
 }

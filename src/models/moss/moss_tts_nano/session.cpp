@@ -2,6 +2,7 @@
 
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/codecs/moss_audio_tokenizer_codec_runtime.h"
@@ -82,13 +83,13 @@ MossTTSNanoGenerationOptions generation_options_from_request(
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         options.max_new_frames = *value;
         if (options.max_new_frames <= 0) {
-            throw std::runtime_error("MOSS-TTS-Nano max_tokens must be positive");
+            throw runtime::InvalidRequestError("MOSS-TTS-Nano max_tokens must be positive");
         }
     }
     if (const auto value = runtime::parse_int_option(request.options, {"active_codebooks"})) {
         options.active_codebooks = *value;
         if (options.active_codebooks <= 0 || options.active_codebooks > config.n_vq) {
-            throw std::runtime_error("MOSS-TTS-Nano active_codebooks is out of range");
+            throw runtime::InvalidRequestError("MOSS-TTS-Nano active_codebooks is out of range");
         }
     }
     options.seed = runtime::parse_u32_option(request.options, {"seed"})
@@ -118,25 +119,25 @@ MossTTSNanoGenerationOptions generation_options_from_request(
         options.sampling.audio_repetition_penalty = *value;
     }
     if (options.sampling.text_temperature <= 0.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano text_temperature must be positive");
+        throw runtime::InvalidRequestError("MOSS-TTS-Nano text_temperature must be positive");
     }
     if (options.sampling.audio_temperature <= 0.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano temperature must be positive");
+        throw runtime::InvalidRequestError("MOSS-TTS-Nano temperature must be positive");
     }
     if (options.sampling.text_top_p < 0.0F || options.sampling.text_top_p > 1.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano text_top_p must be within [0, 1]");
+        throw runtime::InvalidRequestError("MOSS-TTS-Nano text_top_p must be within [0, 1]");
     }
     if (options.sampling.audio_top_p < 0.0F || options.sampling.audio_top_p > 1.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano top_p must be within [0, 1]");
+        throw runtime::InvalidRequestError("MOSS-TTS-Nano top_p must be within [0, 1]");
     }
     if (options.sampling.text_top_k < 0) {
-        throw std::runtime_error("MOSS-TTS-Nano text_top_k must be non-negative");
+        throw runtime::InvalidRequestError("MOSS-TTS-Nano text_top_k must be non-negative");
     }
     if (options.sampling.audio_top_k < 0) {
-        throw std::runtime_error("MOSS-TTS-Nano top_k must be non-negative");
+        throw runtime::InvalidRequestError("MOSS-TTS-Nano top_k must be non-negative");
     }
     if (options.sampling.audio_repetition_penalty <= 0.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano repetition_penalty must be positive");
+        throw runtime::InvalidRequestError("MOSS-TTS-Nano repetition_penalty must be positive");
     }
     return options;
 }

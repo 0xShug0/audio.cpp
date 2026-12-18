@@ -50,7 +50,7 @@ ChunkStrategy parse_chunk_strategy(
   if (value == "stateless") {
     return ChunkStrategy::Stateless;
   }
-  throw std::runtime_error(
+  throw runtime::InvalidRequestError(
       "VoxCPM2 chunk_strategy must be continuation or stateless");
 }
 
@@ -878,39 +878,39 @@ VoxCPM2GenerationOptions VoxCPM2SessionBase::generation_options_from_request(
   }
   if (options.stream_left_context < 0 ||
       options.stream_left_context > kVoxCPM2MaxStreamLeftContext) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "VoxCPM2 stream_left_context must be between 0 and " +
         std::to_string(kVoxCPM2MaxStreamLeftContext));
   }
   if (options.min_tokens < 0) {
-    throw std::runtime_error("VoxCPM2 min_tokens must be non-negative");
+    throw runtime::InvalidRequestError("VoxCPM2 min_tokens must be non-negative");
   }
   if (options.max_tokens < 0) {
-    throw std::runtime_error("VoxCPM2 max_tokens must be non-negative");
+    throw runtime::InvalidRequestError("VoxCPM2 max_tokens must be non-negative");
   }
   if (options.max_tokens == 0) {
     options.max_tokens = assets_->config.max_length;
   }
   if (options.min_tokens > options.max_tokens) {
-    throw std::runtime_error("VoxCPM2 min_tokens must not exceed max_tokens");
+    throw runtime::InvalidRequestError("VoxCPM2 min_tokens must not exceed max_tokens");
   }
   if (options.max_tokens > assets_->config.max_length) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "VoxCPM2 max_tokens exceeds model config max_length");
   }
   if (options.num_inference_steps <= 0) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "VoxCPM2 num_inference_steps must be positive");
   }
   if (options.guidance_scale < 0.0F) {
-    throw std::runtime_error("VoxCPM2 guidance_scale must be non-negative");
+    throw runtime::InvalidRequestError("VoxCPM2 guidance_scale must be non-negative");
   }
   if (options.retry_badcase_max_times <= 0) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "VoxCPM2 retry_badcase_max_times must be positive");
   }
   if (options.retry_badcase_ratio_threshold <= 0.0F) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "VoxCPM2 retry_badcase_ratio_threshold must be positive");
   }
   reject_enabled_denoise(request.options, {"voxcpm2.denoise", "denoise"});

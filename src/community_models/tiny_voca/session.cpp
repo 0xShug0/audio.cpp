@@ -104,14 +104,14 @@ TinyVocaGenerationOptions TinyVocaSession::generation_options(const runtime::Tas
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"semitone_shift"})) {
         if (*value < -24 || *value > 24) {
-            throw std::runtime_error("tiny-voca semitone_shift must be between -24 and 24");
+            throw runtime::InvalidRequestError("tiny-voca semitone_shift must be between -24 and 24");
         }
         out.pitch_shift = static_cast<float>(*value) * kSemitone;
     }
     // The fine shift is the model's own pitch_shift; the two add up.
     if (const auto value = runtime::parse_finite_float_option(request.options, {"pitch_shift"})) {
         if (*value < -1.4F || *value > 1.4F) {
-            throw std::runtime_error("tiny-voca pitch_shift must be between -1.4 and 1.4");
+            throw runtime::InvalidRequestError("tiny-voca pitch_shift must be between -1.4 and 1.4");
         }
         out.pitch_shift += *value;
     }
@@ -119,7 +119,7 @@ TinyVocaGenerationOptions TinyVocaSession::generation_options(const runtime::Tas
         out.pitch_range = *value;
     }
     if (out.pitch_range < 0.0F || out.pitch_range > 3.0F) {
-        throw std::runtime_error("tiny-voca pitch_range must be between 0 and 3");
+        throw runtime::InvalidRequestError("tiny-voca pitch_range must be between 0 and 3");
     }
     if (const auto value = runtime::parse_u64_option(request.options, {"seed"})) {
         out.seed = static_cast<uint32_t>(*value);

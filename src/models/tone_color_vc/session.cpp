@@ -49,7 +49,7 @@ public:
         const auto started = std::chrono::steady_clock::now();
         const auto temperature = runtime::parse_finite_float_option(request.options, {"temperature"}).value_or(0.3f);
         const auto seed = runtime::parse_int_option(request.options, {"seed"}).value_or(1234);
-        if (temperature < 0 || seed < -1) throw std::runtime_error("Invalid Tone Color VC temperature or seed");
+        if (temperature < 0 || seed < -1) throw runtime::InvalidRequestError("Invalid Tone Color VC temperature or seed");
         runtime::TaskResult result;
         result.audio_output = runtime_.convert(*request.audio_input, *request.voice->speaker->audio,
             temperature, seed == -1 ? std::random_device{}() : static_cast<uint32_t>(seed));

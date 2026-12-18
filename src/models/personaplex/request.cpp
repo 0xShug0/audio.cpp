@@ -1,6 +1,7 @@
 #include "engine/models/personaplex/request.h"
 
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <cstring>
@@ -105,7 +106,7 @@ PersonaPlexGenerationOptions make_personaplex_generation_options(
         "text_temperature");
     if (out.do_sample &&
         (out.temperature <= 0.0F || out.text_temperature <= 0.0F)) {
-        throw std::runtime_error("PersonaPlex sampled decoding requires positive temperature and text_temperature");
+        throw runtime::InvalidRequestError("PersonaPlex sampled decoding requires positive temperature and text_temperature");
     }
     out.top_k = parse_nonnegative_i64(request.options, {"top_k"}, out.top_k, "top_k");
     out.text_top_k = parse_nonnegative_i64(request.options, {"text_top_k"}, out.top_k, "text_top_k");

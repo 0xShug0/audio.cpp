@@ -175,7 +175,7 @@ private:
             runtime::parse_float_option(request.options, {"audio_chunk_overlap_sec"}).value_or(4.0f);
         if (!std::isfinite(duration) || duration <= 0 || duration > 30 ||
             !std::isfinite(overlap) || overlap < 0 || overlap >= duration) {
-            throw std::runtime_error("CrisperWhisper requires 0 <= audio_chunk_overlap_sec < audio_chunk_duration_sec <= 30");
+            throw runtime::InvalidRequestError("CrisperWhisper requires 0 <= audio_chunk_overlap_sec < audio_chunk_duration_sec <= 30");
         }
         if (chunk_mode != audio::AudioChunkMode::Auto && chunk_mode != audio::AudioChunkMode::Fixed &&
             chunk_mode != audio::AudioChunkMode::None) {

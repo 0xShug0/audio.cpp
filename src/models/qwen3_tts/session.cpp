@@ -3,6 +3,7 @@
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/rknn/engine.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/models/qwen3_tts/prompt_tts_custom_voice.h"
@@ -63,7 +64,7 @@ Qwen3TTSGenerationOptions generation_options_from_request_impl(
     options.max_new_tokens = config.max_new_tokens;
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         if (*value <= 0) {
-            throw std::runtime_error("Qwen3 TTS max_tokens must be positive");
+            throw runtime::InvalidRequestError("Qwen3 TTS max_tokens must be positive");
         }
         options.max_new_tokens = *value;
     }
@@ -95,25 +96,25 @@ Qwen3TTSGenerationOptions generation_options_from_request_impl(
         options.subtalker_top_p = *value;
     }
     if (options.do_sample && options.temperature <= 0.0F) {
-        throw std::runtime_error("Qwen3 TTS temperature must be positive when sampling");
+        throw runtime::InvalidRequestError("Qwen3 TTS temperature must be positive when sampling");
     }
     if (options.top_k < 0) {
-        throw std::runtime_error("Qwen3 TTS top_k must be non-negative");
+        throw runtime::InvalidRequestError("Qwen3 TTS top_k must be non-negative");
     }
     if (options.top_p < 0.0F || options.top_p > 1.0F) {
-        throw std::runtime_error("Qwen3 TTS top_p must be in [0, 1]");
+        throw runtime::InvalidRequestError("Qwen3 TTS top_p must be in [0, 1]");
     }
     if (options.repetition_penalty <= 0.0F) {
-        throw std::runtime_error("Qwen3 TTS repetition_penalty must be positive");
+        throw runtime::InvalidRequestError("Qwen3 TTS repetition_penalty must be positive");
     }
     if (options.subtalker_do_sample && options.subtalker_temperature <= 0.0F) {
-        throw std::runtime_error("Qwen3 TTS subtalker_temperature must be positive when sampling");
+        throw runtime::InvalidRequestError("Qwen3 TTS subtalker_temperature must be positive when sampling");
     }
     if (options.subtalker_top_k < 0) {
-        throw std::runtime_error("Qwen3 TTS subtalker_top_k must be non-negative");
+        throw runtime::InvalidRequestError("Qwen3 TTS subtalker_top_k must be non-negative");
     }
     if (options.subtalker_top_p < 0.0F || options.subtalker_top_p > 1.0F) {
-        throw std::runtime_error("Qwen3 TTS subtalker_top_p must be in [0, 1]");
+        throw runtime::InvalidRequestError("Qwen3 TTS subtalker_top_p must be in [0, 1]");
     }
     options.seed = runtime::parse_u32_option(request.options, {"seed"})
         .value_or(runtime::random_u32_seed());
@@ -680,7 +681,7 @@ runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & req
     const int64_t stream_frames = streaming
         ? runtime::parse_int_option(request.options, {"stream_frames_per_event"}).value_or(12) : 0;
     if (streaming && stream_frames <= 0) {
-        throw std::runtime_error("Qwen3 TTS stream_frames_per_event must be positive");
+        throw runtime::InvalidRequestError("Qwen3 TTS stream_frames_per_event must be positive");
     }
     const auto stream_policy = streaming
         ? runtime::parse_streaming_audio_chunk_policy(
@@ -964,12 +965,12 @@ Qwen3TTSRequest Qwen3TTSSession::make_request(const runtime::TaskRequest & reque
         } else if (*value == "incremental") {
             out.text_conditioning_mode = Qwen3TextConditioningMode::Incremental;
         } else {
-            throw std::runtime_error("text_conditioning_mode must be prefill or incremental");
+            throw runtime::InvalidRequestError("text_conditioning_mode must be prefill or incremental");
         }
         // The ICL prompt always interleaves text with the reference codes, and the VoiceDesign and
         // CustomVoice prompts always prefill the text.
         if (!out.voice_clone.has_value() || out.voice_clone->mode != Qwen3VoiceCloneMode::SpeakerEmbeddingOnly) {
-            throw std::runtime_error("text_conditioning_mode applies only to Base voice cloning with x_vector_only_mode=true");
+            throw runtime::InvalidRequestError("text_conditioning_mode applies only to Base voice cloning with x_vector_only_mode=true");
         }
     }
     return out;
