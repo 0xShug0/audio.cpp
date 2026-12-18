@@ -1,6 +1,43 @@
 # Model-specific component tests, checkpoint tests and manual parity probes.
 # Included only when ENGINE_BUILD_MODEL_TESTS is enabled.
 
+# Experimental native encoder/duration parity; no ONNX Runtime linkage.
+add_engine_test_target(chotu_encoder_parity tests/chotu_tts/encoder_parity.cpp)
+add_engine_test_target(chotu_decoder_parity tests/chotu_tts/encoder_parity.cpp)
+target_compile_definitions(chotu_decoder_parity PRIVATE CHOTU_DECODER_PROBE)
+add_engine_test_target(chotu_vocoder_parity tests/chotu_tts/vocoder_parity.cpp)
+if (NOT chotu_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    target_sources(chotu_encoder_parity PRIVATE src/community_models/chotu_tts/encoder.cpp)
+    target_sources(chotu_decoder_parity PRIVATE src/community_models/chotu_tts/encoder.cpp src/community_models/chotu_tts/decoder.cpp)
+    target_sources(chotu_vocoder_parity PRIVATE src/community_models/chotu_tts/encoder.cpp src/community_models/chotu_tts/decoder.cpp src/community_models/chotu_tts/vocoder.cpp)
+endif()
+if (chotu_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(chotu_session_probe tests/chotu_tts/session_probe.cpp)
+    if (WIN32)
+        target_link_libraries(chotu_session_probe PRIVATE psapi)
+    endif()
+endif()
+
+# Optional Chotu ONNX reference probe. This is not a registered model family.
+set(AUDIOCPP_CHOTU_ORT_ROOT "" CACHE PATH "ONNX Runtime SDK for the Chotu C++ reference probe")
+if (AUDIOCPP_CHOTU_ORT_ROOT)
+    # Re-resolve when switching SDK roots instead of retaining a previous SDK.
+    unset(CHOTU_ORT_INCLUDE CACHE)
+    unset(CHOTU_ORT_LIBRARY CACHE)
+    find_path(CHOTU_ORT_INCLUDE onnxruntime_cxx_api.h PATHS "${AUDIOCPP_CHOTU_ORT_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+    find_library(CHOTU_ORT_LIBRARY onnxruntime PATHS "${AUDIOCPP_CHOTU_ORT_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+    add_engine_test_target(chotu_ort_probe tests/chotu_tts/onnx_probe.cpp)
+    target_sources(chotu_ort_probe PRIVATE src/models/kokoro_tts/g2p_multilingual.cpp)
+    target_include_directories(chotu_ort_probe PRIVATE "${CHOTU_ORT_INCLUDE}")
+    target_link_libraries(chotu_ort_probe PRIVATE "${CHOTU_ORT_LIBRARY}")
+    if (WIN32)
+        target_link_libraries(chotu_ort_probe PRIVATE psapi)
+        add_custom_command(TARGET chotu_ort_probe POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${AUDIOCPP_CHOTU_ORT_ROOT}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:chotu_ort_probe>")
+    endif()
+endif()
+
 # Haru checkpoint-level parity and conversation probes use the normal model objects.
 if (haru IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(haru_meanflow_parity tests/haru/meanflow_parity.cpp)

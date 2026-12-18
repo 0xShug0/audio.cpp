@@ -1,0 +1,5 @@
+# Offline conversion and independent ONNX reference only; native runtime uses neither.
+numpy==2.5.5
+onnx==1.23.2
+onnxruntime==1.32.0
+safetensors==0.7.0

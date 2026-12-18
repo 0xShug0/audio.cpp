@@ -1,0 +1,9 @@
+# Reference environment tested with Python 3.12.9 on Windows x64.
+onnxruntime==1.32.0
+numpy==2.5.5
+soundfile==0.14.0
+psutil==7.2.2
+misaki[en]==0.9.4
+spacy==3.8.21
+huggingface-hub==2.7.0
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl

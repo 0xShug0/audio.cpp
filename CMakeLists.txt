@@ -1413,6 +1413,23 @@ audiocpp_add_model(inflect_v2
         engine::models::inflect_v2::make_inflect_v2_loader
 )
 
+audiocpp_add_model(chotu_tts
+    SOURCES
+        src/community_models/chotu_tts/assets.cpp
+        src/community_models/chotu_tts/frontend.cpp
+        src/community_models/chotu_tts/encoder.cpp
+        src/community_models/chotu_tts/decoder.cpp
+        src/community_models/chotu_tts/vocoder.cpp
+        src/community_models/chotu_tts/session.cpp
+    INCLUDES
+        engine/community_models/chotu_tts/session.h
+    LOADERS
+        engine::community_models::chotu_tts::make_chotu_tts_loader
+)
+if (MSVC)
+    target_compile_options(engine_model_chotu_tts PRIVATE /utf-8)
+endif()
+
 audiocpp_add_model(tiny_voca
     SOURCES
         src/community_models/tiny_voca/assets.cpp
