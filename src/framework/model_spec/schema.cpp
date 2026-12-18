@@ -171,6 +171,7 @@ const std::unordered_set<std::string> & capabilities_for_task(const std::string 
         {"svc", {"speaker_reference", "singing"}},
         {"align", {"word_timestamps"}},
         {"vad", {"speech_segments", "chunk_planning"}},
+        {"speaker", {"speaker_embedding"}},
         {"wake_word", {"speech_segments", "stream_events"}},
         {"classify", {"scores"}},
         {"turn", {"turn_decision"}},

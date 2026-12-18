@@ -2602,6 +2602,19 @@ audiocpp_add_model(gigaam_asr
         engine::models::gigaam_asr::make_gigaam_asr_loader
 )
 
+audiocpp_add_model(speaker_encoders
+    ALIASES redimnet wespeaker
+    SOURCES
+        src/community_models/speaker_encoders/redimnet.cpp
+        src/community_models/speaker_encoders/wespeaker.cpp
+        src/community_models/speaker_encoders/session.cpp
+    INCLUDES
+        engine/community_models/speaker_encoders/session.h
+    LOADERS
+        engine::community_models::speaker_encoders::make_redimnet_loader
+        engine::community_models::speaker_encoders::make_wespeaker_loader
+)
+
 # GigaAM's VAD: its own family, on the gigaam_asr Conformer runtime.
 audiocpp_add_model(gigaam_vad
     SOURCES
