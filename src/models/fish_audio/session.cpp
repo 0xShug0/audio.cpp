@@ -6,6 +6,7 @@
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/filesystem.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session.h"
 #include "engine/framework/text/chunking.h"
@@ -129,7 +130,7 @@ std::size_t resolve_reference_cache_slots(const runtime::SessionOptions & option
         {"fish_audio.reference_cache_slots", "reference_cache_slots"})
         .value_or(kDefaultReferenceCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("fish_audio.reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("fish_audio.reference_cache_slots must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("fish_audio.reference_cache_slots is too large");
@@ -202,16 +203,16 @@ FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRe
         throw std::runtime_error("Fish Audio max_new_tokens must be positive after default resolution");
     }
     if (options.text_chunk_size <= 0) {
-        throw std::runtime_error("Fish Audio text_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("Fish Audio text_chunk_size must be positive");
     }
     if (!(options.top_p > 0.0F && options.top_p <= 1.0F)) {
-        throw std::runtime_error("Fish Audio top_p must be in (0, 1]");
+        throw engine::runtime::InvalidRequestError("Fish Audio top_p must be in (0, 1]");
     }
     if (options.top_k <= 0) {
-        throw std::runtime_error("Fish Audio top_k must be positive");
+        throw engine::runtime::InvalidRequestError("Fish Audio top_k must be positive");
     }
     if (!(options.temperature > 0.0F && options.temperature < 2.0F)) {
-        throw std::runtime_error("Fish Audio temperature must be in (0, 2)");
+        throw engine::runtime::InvalidRequestError("Fish Audio temperature must be in (0, 2)");
     }
     return options;
 }
@@ -529,7 +530,7 @@ const engine::codecs::FishDacCodes & FishAudioSession::resolve_reference_codes(c
     ReferenceCacheKey key;
     key.source_id = reference.cache_id;
     if (reference.cache_id.empty() && !reference.audio.has_value()) {
-        throw std::runtime_error("Fish Audio cached reference requires reference audio or a reference id");
+        throw engine::runtime::InvalidRequestError("Fish Audio cached reference requires reference audio or a reference id");
     }
     if (reference.audio.has_value() && reference.cache_id.empty()) {
         key.sample_rate = reference.audio->sample_rate;

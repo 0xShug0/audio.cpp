@@ -1,4 +1,5 @@
 #include "engine/community_models/confucius4_r2t2/session.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 
 #include "engine/framework/audio/chunking.h"
@@ -47,7 +48,7 @@ void validate_audio_encoder_weight_storage(engine::assets::TensorStorageType sto
         storage_type == engine::assets::TensorStorageType::F16) {
         return;
     }
-    throw std::runtime_error("confucius4_r2t2.audio_encoder_weight_type currently supports only native, f32, and f16");
+    throw engine::runtime::InvalidRequestError("confucius4_r2t2.audio_encoder_weight_type currently supports only native, f32, and f16");
 }
 
 engine::assets::TensorStorageType option_weight_type(
@@ -77,7 +78,7 @@ std::string request_language(const R2T2ASRAssets & assets, const runtime::TaskRe
     const auto language = resolve_language(raw);
     const auto & supported = assets.config.supported_languages;
     if (std::find(supported.begin(), supported.end(), language) == supported.end()) {
-        throw std::runtime_error("R2T2 ASR language is not supported by this model: " + raw);
+        throw engine::runtime::InvalidRequestError("R2T2 ASR language is not supported by this model: " + raw);
     }
     return language;
 }
@@ -174,7 +175,7 @@ R2T2ASRSession::R2T2ASRSession(
         throw std::runtime_error("confucius4_r2t2.unfixed_chunk_num and confucius4_r2t2.unfixed_token_num must be non-negative");
     }
     if (stream_config_.max_new_tokens <= 0) {
-        throw std::runtime_error("confucius4_r2t2.max_tokens must be positive");
+        throw engine::runtime::InvalidRequestError("confucius4_r2t2.max_tokens must be positive");
     }
     for (const auto & [key, value] : options.options) {
         (void) value;
@@ -191,7 +192,7 @@ R2T2ASRSession::R2T2ASRSession(
             key != "confucius4_r2t2.unfixed_token_num" &&
             key != "confucius4_r2t2.rollback_punctuation" &&
             key != "confucius4_r2t2.max_tokens") {
-            throw std::runtime_error("unknown R2T2 ASR session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown R2T2 ASR session option: " + key);
         }
     }
     assets_->model_weights->release_storage();
@@ -229,7 +230,7 @@ R2T2ASRRequest R2T2ASRSession::make_request(const runtime::TaskRequest & request
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         out.generation.max_new_tokens = *value;
         if (out.generation.max_new_tokens <= 0) {
-            throw std::runtime_error("R2T2 ASR max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("R2T2 ASR max_tokens must be positive");
         }
     }
     out.language = request_language(*assets_, request);

@@ -17,6 +17,7 @@
 #include "engine/models/ace_step/prompt_builder.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/audio/wav_reader.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 namespace engine::models::ace_step {
@@ -108,7 +109,7 @@ void apply_repaint_mode_strength(AceStepGenerationOptions & options, const runti
         return;
     }
     if (mode != "balanced") {
-        throw std::runtime_error("ACE-Step repaint_mode must be balanced, conservative, or aggressive");
+        throw engine::runtime::InvalidRequestError("ACE-Step repaint_mode must be balanced, conservative, or aggressive");
     }
     const float inv_strength = 1.0F - strength;
     options.repaint_injection_ratio = inv_strength;

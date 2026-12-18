@@ -2,6 +2,7 @@
 
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <chrono>
@@ -70,7 +71,7 @@ void validate_audio_encoder_weight_storage(engine::assets::TensorStorageType sto
         storage_type == engine::assets::TensorStorageType::F16) {
         return;
     }
-    throw std::runtime_error("qwen3_forced_aligner.audio_encoder_weight_type currently supports only native, f32, and f16");
+    throw engine::runtime::InvalidRequestError("qwen3_forced_aligner.audio_encoder_weight_type currently supports only native, f32, and f16");
 }
 
 }  // namespace
@@ -137,7 +138,7 @@ Qwen3ForcedAlignerSession::Qwen3ForcedAlignerSession(
             key != "qwen3_forced_aligner.audio_encoder_weight_type" &&
             key != "qwen3_forced_aligner.thinker_weight_type" &&
             key != "qwen3_forced_aligner.weight_type") {
-            throw std::runtime_error("unknown Qwen3 forced aligner session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown Qwen3 forced aligner session option: " + key);
         }
     }
     assets_->model_weights->release_storage();

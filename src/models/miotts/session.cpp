@@ -3,6 +3,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/speech_encoders/wavlm_encoder.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -130,7 +131,7 @@ std::string normalized_best_of_n_language(std::string value) {
     if (value == "ja" || value == "en" || value == "auto") {
         return value;
     }
-    throw std::runtime_error("MioTTS best_of_n_language must be auto, en, or ja");
+    throw engine::runtime::InvalidRequestError("MioTTS best_of_n_language must be auto, en, or ja");
 }
 
 int clamp_best_of_n(int n, int max_n) {
@@ -182,16 +183,16 @@ MioTTSGenerationOptions generation_options_from_request(
         out.do_sample = runtime::parse_bool_option(*value, "do_sample");
     }
     if (out.max_tokens <= 0) {
-        throw std::runtime_error("MioTTS max_tokens must be positive");
+        throw engine::runtime::InvalidRequestError("MioTTS max_tokens must be positive");
     }
     if (out.temperature < 0.0F || out.temperature > 2.0F) {
-        throw std::runtime_error("MioTTS temperature must be in [0, 2]");
+        throw engine::runtime::InvalidRequestError("MioTTS temperature must be in [0, 2]");
     }
     if (out.top_p < 0.0F || out.top_p > 1.0F) {
-        throw std::runtime_error("MioTTS top_p must be in [0, 1]");
+        throw engine::runtime::InvalidRequestError("MioTTS top_p must be in [0, 1]");
     }
     if (out.repetition_penalty < 1.0F || out.repetition_penalty > 1.5F) {
-        throw std::runtime_error("MioTTS repetition_penalty must be in [1, 1.5]");
+        throw engine::runtime::InvalidRequestError("MioTTS repetition_penalty must be in [1, 1.5]");
     }
     if (out.presence_penalty < 0.0F || out.presence_penalty > 1.0F) {
         throw std::runtime_error("MioTTS presence_penalty must be in [0, 1]");

@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -94,16 +95,16 @@ NeuTTSGenerationOptions request_generation_options(const runtime::TaskRequest & 
     }
     out.seed = runtime::parse_u64_option(request.options, {"seed"}).value_or(runtime::random_u64_seed());
     if (out.max_tokens < 0) {
-        throw std::runtime_error("NeuTTS max_tokens must be non-negative");
+        throw engine::runtime::InvalidRequestError("NeuTTS max_tokens must be non-negative");
     }
     if (out.min_tokens < 0 || (out.max_tokens > 0 && out.min_tokens > out.max_tokens)) {
         throw std::runtime_error("NeuTTS min_tokens must be non-negative and not exceed max_tokens");
     }
     if (out.temperature <= 0.0F) {
-        throw std::runtime_error("NeuTTS temperature must be positive");
+        throw engine::runtime::InvalidRequestError("NeuTTS temperature must be positive");
     }
     if (out.top_k <= 0 || out.top_k > std::numeric_limits<int>::max()) {
-        throw std::runtime_error("NeuTTS top_k must be a positive integer");
+        throw engine::runtime::InvalidRequestError("NeuTTS top_k must be a positive integer");
     }
     return out;
 }

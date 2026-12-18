@@ -3,6 +3,7 @@
 #include "engine/framework/debug/profiler.h"
 
 #include "engine/framework/core/backend.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -130,7 +131,7 @@ SortformerV2Session::DecodeConfig SortformerV2Session::decode_config(
     const auto threshold = runtime::parse_finite_float_option(options, {"speaker_threshold"});
     if (threshold.has_value()) config.threshold = *threshold;
     if (!(config.threshold >= 0.0f && config.threshold <= 1.0f)) {
-        throw std::runtime_error("speaker_threshold must be between 0 and 1");
+        throw engine::runtime::InvalidRequestError("speaker_threshold must be between 0 and 1");
     }
     const auto min_frames = runtime::parse_i64_option(options, {"speaker_min_frames"});
     if (min_frames.has_value()) config.min_frames = *min_frames;

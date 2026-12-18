@@ -1,4 +1,5 @@
 #include "engine/models/supertonic/session.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 
 #include "engine/framework/debug/profiler.h"
@@ -43,7 +44,7 @@ void validate_session_options(const runtime::SessionOptions & options) {
                 key == "supertonic.style_cache_slots") {
                 continue;
             }
-            throw std::runtime_error("unknown Supertonic session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown Supertonic session option: " + key);
         }
     }
 }
@@ -55,7 +56,7 @@ std::size_t resolve_style_cache_slots(const runtime::SessionOptions & options) {
         {"supertonic.style_cache_slots", "style_cache_slots"})
         .value_or(kDefaultStyleCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("supertonic.style_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("supertonic.style_cache_slots must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("supertonic.style_cache_slots is too large");
@@ -211,7 +212,7 @@ SupertonicGenerationOptions SupertonicSession::generation_options_from_request(c
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"num_inference_steps"})) {
         if (*value <= 0) {
-            throw std::runtime_error("Supertonic num_inference_steps must be positive");
+            throw engine::runtime::InvalidRequestError("Supertonic num_inference_steps must be positive");
         }
         options.num_inference_steps = static_cast<int>(*value);
     }

@@ -3,6 +3,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/filesystem.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/models/chatterbox/components.h"
@@ -290,7 +291,7 @@ void validate_chatterbox_options(const runtime::SessionOptions & options) {
             key != "chatterbox.encoder_condition_samples" &&
             key != "chatterbox.decoder_condition_samples" &&
             key != "chatterbox.t3_speech_cond_prompt_len") {
-            throw std::runtime_error("unknown Chatterbox session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown Chatterbox session option: " + key);
         }
     }
 }
@@ -333,7 +334,7 @@ std::size_t resolve_conditionals_cache_slots(const runtime::SessionOptions & opt
         {"chatterbox.conditionals_cache_slots", "conditionals_cache_slots"})
         .value_or(kDefaultConditionalsCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("chatterbox.conditionals_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("chatterbox.conditionals_cache_slots must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("chatterbox.conditionals_cache_slots is too large");
@@ -347,7 +348,7 @@ std::size_t resolve_vc_reference_cache_slots(const runtime::SessionOptions & opt
         {"chatterbox.vc_reference_cache_slots", "vc_reference_cache_slots"})
         .value_or(1);
     if (slots < 0) {
-        throw std::runtime_error("chatterbox.vc_reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("chatterbox.vc_reference_cache_slots must be non-negative");
     }
     return static_cast<std::size_t>(slots);
 }
@@ -429,7 +430,7 @@ void ChatterboxSession::prepare(const runtime::SessionPreparationRequest & reque
         throw std::runtime_error("Chatterbox prepare requires text input");
     }
     if (!request.voice.has_value() || !request.voice->speaker.has_value() || !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error("Chatterbox prepare requires speaker reference audio");
+        throw engine::runtime::InvalidRequestError("Chatterbox prepare requires speaker reference audio");
     }
     const auto session_config = make_voice_clone_config(request.options, request.text->language);
     voice_clone_config_ = session_config;

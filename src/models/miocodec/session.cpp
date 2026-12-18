@@ -5,6 +5,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/modules/speech_encoders/wavlm_encoder.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/models/miocodec/assets.h"
 #include "engine/models/miocodec/components.h"
@@ -45,7 +46,7 @@ engine::assets::TensorStorageType parse_miocodec_weight_type(
         storage_type == engine::assets::TensorStorageType::Q8_0) {
         return storage_type;
     }
-    throw std::runtime_error("miocodec.weight_type currently supports only native, f32, f16, bf16, and q8_0");
+    throw engine::runtime::InvalidRequestError("miocodec.weight_type currently supports only native, f32, f16, bf16, and q8_0");
 }
 
 }  // namespace

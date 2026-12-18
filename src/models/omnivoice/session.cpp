@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/rknn/engine.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -60,11 +61,11 @@ OmniVoiceGeneratorPerfMode perf_mode_from_options(const runtime::SessionOptions 
         }
         if (*value == "flash_attention") {
             if (mem_saver) {
-                throw std::runtime_error("omnivoice.perf_mode=flash_attention is not supported with omnivoice.mem_saver=true");
+                throw engine::runtime::InvalidRequestError("omnivoice.perf_mode=flash_attention is not supported with omnivoice.mem_saver=true");
             }
             return OmniVoiceGeneratorPerfMode::FlashAttention;
         }
-        throw std::runtime_error("Invalid omnivoice.perf_mode: " + *value);
+        throw engine::runtime::InvalidRequestError("Invalid omnivoice.perf_mode: " + *value);
     }
     return OmniVoiceGeneratorPerfMode::Standard;
 }

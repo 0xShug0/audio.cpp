@@ -4,6 +4,7 @@
 #include "engine/framework/conditioners/musiccoca_runtime.h"
 #include "engine/models/magenta_realtime_2/spectrostream.h"
 #include "engine/framework/audio/conversion.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -57,14 +58,14 @@ private:
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Magenta RealTime 2");
         const auto start = std::chrono::steady_clock::now();
         const float duration = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(10.0F);
-        if (duration < 0.04F) throw std::runtime_error("Magenta duration_sec must be at least one 40 ms frame");
+        if (duration < 0.04F) throw engine::runtime::InvalidRequestError("Magenta duration_sec must be at least one 40 ms frame");
         const int64_t frames = static_cast<int64_t>(std::ceil(duration * 25.0F));
         MagentaSamplingOptions sampling;
         sampling.temperature = runtime::parse_finite_float_option(request.options, {"temperature"}).value_or(1.3F);
         sampling.top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(40);
         sampling.seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(0);
         if (sampling.temperature < 0 || sampling.top_k < 0 || sampling.top_k > 1024)
-            throw std::runtime_error("Magenta temperature must be nonnegative and top_k must be between 0 and 1024");
+            throw engine::runtime::InvalidRequestError("Magenta temperature must be nonnegative and top_k must be between 0 and 1024");
         const float scales[] = {
             runtime::parse_finite_float_option(request.options, {"guidance_scale"}).value_or(3.0F),
             runtime::parse_finite_float_option(request.options, {"note_guidance_scale"}).value_or(1.0F),

@@ -4,6 +4,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/partial_text.h"
 #include "engine/framework/runtime/session_base.h"
@@ -136,7 +137,7 @@ private:
         const double chunk_seconds = runtime::parse_finite_float_option(
             request.options, {"audio_chunk_duration_sec"}).value_or(30.0F);
         if (chunk_seconds < 1.0 || chunk_seconds > 30.0) {
-            throw std::runtime_error("Edda audio_chunk_duration_sec must be between 1 and 30 seconds");
+            throw engine::runtime::InvalidRequestError("Edda audio_chunk_duration_sec must be between 1 and 30 seconds");
         }
         const auto window = static_cast<int64_t>(std::llround(chunk_seconds * kSampleRate));
         const auto samples = static_cast<int64_t>(audio_.size());
@@ -149,11 +150,11 @@ private:
             }
         } else if (chunk_mode == audio::AudioChunkMode::None) {
             if (samples > 30 * kSampleRate) {
-                throw std::runtime_error("Edda audio_chunk_mode=none requires audio of at most 30 seconds");
+                throw engine::runtime::InvalidRequestError("Edda audio_chunk_mode=none requires audio of at most 30 seconds");
             }
             spans_.push_back({0, samples});
         } else {
-            throw std::runtime_error("Edda audio_chunk_mode must be auto, silence, fixed, or none");
+            throw engine::runtime::InvalidRequestError("Edda audio_chunk_mode must be auto, silence, fixed, or none");
         }
         result_.text_output = runtime::Transcript{"", language_};
         started_ = true;

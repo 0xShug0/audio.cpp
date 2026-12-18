@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -253,7 +254,7 @@ void validate_generation_request(const GenerationRequest & request) {
         throw std::runtime_error("PocketTTS frames_after_eos must be -1 or non-negative");
     }
     if (request.temperature <= 0.0F) {
-        throw std::runtime_error("PocketTTS temperature must be positive");
+        throw engine::runtime::InvalidRequestError("PocketTTS temperature must be positive");
     }
 }
 
@@ -400,7 +401,7 @@ std::size_t resolve_voice_state_cache_slots(const runtime::SessionOptions & opti
         {"pocket_tts.voice_state_cache_slots", "voice_state_cache_slots"})
         .value_or(kDefaultVoiceStateCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("pocket_tts.voice_state_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("pocket_tts.voice_state_cache_slots must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("pocket_tts.voice_state_cache_slots is too large");

@@ -3,6 +3,7 @@
 #include "engine/models/voxtral_tts/acoustic.h"
 #include "engine/models/voxtral_tts/ar.h"
 #include "engine/models/voxtral_tts/codec.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -102,7 +103,7 @@ private:
         }
         const auto voice = assets_->voices.find(voice_id);
         if (voice == assets_->voices.end()) {
-            throw std::runtime_error("unknown Voxtral TTS voice_id: " + voice_id);
+            throw engine::runtime::InvalidRequestError("unknown Voxtral TTS voice_id: " + voice_id);
         }
         const auto max_frames = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(2048);
         const auto steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(7);

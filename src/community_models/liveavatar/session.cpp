@@ -1,5 +1,6 @@
 #include "engine/community_models/liveavatar/session.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <filesystem>
@@ -246,7 +247,7 @@ LiveAvatarGenerateRequest LiveAvatarSession::make_request(const engine::runtime:
         if (*value == "liveavatar") {
             out.blockwise_generation = true;
         } else if (*value != "offline") {
-            throw std::runtime_error("LiveAvatar generation_mode must be offline or liveavatar");
+            throw engine::runtime::InvalidRequestError("LiveAvatar generation_mode must be offline or liveavatar");
         }
     }
     const int64_t default_frames_per_clip = out.blockwise_generation ? 48 : assets_->config.default_frames;
@@ -292,7 +293,7 @@ LiveAvatarGenerateRequest LiveAvatarSession::make_request(const engine::runtime:
         engine::runtime::parse_int_option(request.options, {"vae_encoder_chunk_size", "liveavatar.vae_encoder_chunk_size"})
             .value_or(static_cast<int>(out.vae_encoder_chunk_size));
     if (out.vae_encoder_chunk_size <= 0) {
-        throw std::runtime_error("LiveAvatar vae_encoder_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("LiveAvatar vae_encoder_chunk_size must be positive");
     }
     out.vae_decoder_tile_size =
         engine::runtime::parse_int_option(request.options, {"vae_decoder_tile_size", "liveavatar.vae_decoder_tile_size"})

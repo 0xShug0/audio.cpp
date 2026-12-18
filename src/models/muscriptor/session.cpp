@@ -1,6 +1,7 @@
 #include "engine/models/muscriptor/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -48,7 +49,7 @@ MuScriptorPerfMode perf_mode_from_options(const runtime::SessionOptions & option
         if (*value == "flash_attention") {
             return MuScriptorPerfMode::FlashAttention;
         }
-        throw std::runtime_error("Invalid muscriptor.perf_mode: " + *value);
+        throw engine::runtime::InvalidRequestError("Invalid muscriptor.perf_mode: " + *value);
     }
     return MuScriptorPerfMode::FlashAttention;
 }
@@ -78,7 +79,7 @@ MuScriptorOutputFormat output_format_from_request(const runtime::TaskRequest & r
     if (value == "json") {
         return MuScriptorOutputFormat::Json;
     }
-    throw std::runtime_error("MuScriptor output_format must be json or midi");
+    throw engine::runtime::InvalidRequestError("MuScriptor output_format must be json or midi");
 }
 
 std::unique_ptr<runtime::IVoiceTaskSession> create_muscriptor_session(
@@ -272,7 +273,7 @@ runtime::TaskResult MuScriptorSession::transcribe(
         throw std::runtime_error("MuScriptor batch_size > 1 requires prelude_forcing=false");
     }
     if (generation.temperature < 0.0F) {
-        throw std::runtime_error("MuScriptor temperature must be non-negative");
+        throw engine::runtime::InvalidRequestError("MuScriptor temperature must be non-negative");
     }
     const int64_t max_tokens = runtime::parse_positive_i64_option(request.options, {"max_tokens"}, 2000);
     const std::string instruments = runtime::find_option(request.options, {"instruments"}).value_or("");

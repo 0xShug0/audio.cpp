@@ -5,6 +5,7 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -42,7 +43,7 @@ void validate_audio_encoder_weight_storage(assets::TensorStorageType storage_typ
         storage_type == assets::TensorStorageType::F16) {
         return;
     }
-    throw std::runtime_error("audio8_asr.audio_encoder_weight_type currently supports only native, f32, and f16");
+    throw engine::runtime::InvalidRequestError("audio8_asr.audio_encoder_weight_type currently supports only native, f32, and f16");
 }
 
 void validate_matmul_weight_storage(assets::TensorStorageType storage_type) {
@@ -53,7 +54,7 @@ void validate_matmul_weight_storage(assets::TensorStorageType storage_type) {
         storage_type == assets::TensorStorageType::Q8_0) {
         return;
     }
-    throw std::runtime_error("audio8_asr.weight_type supports only native, f32, f16, bf16, and q8_0");
+    throw engine::runtime::InvalidRequestError("audio8_asr.weight_type supports only native, f32, f16, bf16, and q8_0");
 }
 
 assets::TensorStorageType parse_encoder_weight_storage(const runtime::SessionOptions & session_options) {

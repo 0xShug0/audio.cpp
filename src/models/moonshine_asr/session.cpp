@@ -10,6 +10,7 @@
 #endif
 #include "engine/framework/assets/bundled_assets.h"
 #include "engine/framework/audio/chunking.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/registry.h"
@@ -137,7 +138,7 @@ runtime::TaskResult transcribe_moonshine_asr_with_chunking(
     const float seconds =
         engine::audio::parse_audio_chunk_seconds_override(options).value_or(kDefaultAudioChunkSeconds);
     if (!std::isfinite(seconds) || seconds <= 0.0F) {
-        throw std::runtime_error("Moonshine ASR audio_chunk_duration_sec must be positive");
+        throw engine::runtime::InvalidRequestError("Moonshine ASR audio_chunk_duration_sec must be positive");
     }
     const int64_t chunk_samples =
         static_cast<int64_t>(std::llround(static_cast<double>(seconds) * static_cast<double>(audio.sample_rate)));

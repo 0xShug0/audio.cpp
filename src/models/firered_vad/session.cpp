@@ -1,6 +1,7 @@
 #include "engine/models/firered_vad/session.h"
 #include "engine/models/firered_vad/runtime.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -84,7 +85,7 @@ private:
             size_t consumed = 0;
             result.threshold = std::stod(threshold->second, &consumed);
             if (consumed != threshold->second.size()) {
-                throw std::runtime_error("threshold must be a number");
+                throw engine::runtime::InvalidRequestError("threshold must be a number");
             }
         }
         result.min_speech_frames = ms_frames("min_speech_duration_ms", runtime_.causal() ? 8 : 20);

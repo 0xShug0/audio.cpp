@@ -1,4 +1,5 @@
 #include "engine/models/citrinet_asr/session.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/debug/profiler.h"
@@ -28,7 +29,7 @@ engine::assets::TensorStorageType citrinet_weight_type_from_options(const runtim
         storage_type == engine::assets::TensorStorageType::Q8_0) {
         return storage_type;
     }
-    throw std::runtime_error("citrinet_asr.weight_type currently supports only native, f32, f16, bf16, and q8_0");
+    throw engine::runtime::InvalidRequestError("citrinet_asr.weight_type currently supports only native, f32, f16, bf16, and q8_0");
 }
 
 class CitrinetASRLoader final : public runtime::IVoiceModelLoader {

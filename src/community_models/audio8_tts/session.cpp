@@ -1,4 +1,5 @@
 #include "engine/community_models/audio8_tts/session.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 
 #include "engine/framework/audio/wav_reader.h"
@@ -102,7 +103,7 @@ std::size_t resolve_reference_cache_slots(const runtime::SessionOptions & option
         {"audio8_tts.reference_cache_slots", "reference_cache_slots"})
         .value_or(kDefaultReferenceCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("audio8_tts.reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("audio8_tts.reference_cache_slots must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("audio8_tts.reference_cache_slots is too large");
@@ -130,7 +131,7 @@ Audio8TtsGenerationOptions generation_options_from_request(const runtime::TaskRe
     Audio8TtsGenerationOptions options;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_tokens", "max_new_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Audio8 TTS max_tokens must be non-negative");
+            throw engine::runtime::InvalidRequestError("Audio8 TTS max_tokens must be non-negative");
         }
         if (*value > 0) {
             options.max_new_tokens = *value;
@@ -146,16 +147,16 @@ Audio8TtsGenerationOptions generation_options_from_request(const runtime::TaskRe
         throw std::runtime_error("Audio8 TTS max_tokens must be positive after default resolution");
     }
     if (options.text_chunk_size <= 0) {
-        throw std::runtime_error("Audio8 TTS text_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("Audio8 TTS text_chunk_size must be positive");
     }
     if (!(options.top_p > 0.0F && options.top_p <= 1.0F)) {
-        throw std::runtime_error("Audio8 TTS top_p must be in (0, 1]");
+        throw engine::runtime::InvalidRequestError("Audio8 TTS top_p must be in (0, 1]");
     }
     if (options.top_k <= 0) {
-        throw std::runtime_error("Audio8 TTS top_k must be positive");
+        throw engine::runtime::InvalidRequestError("Audio8 TTS top_k must be positive");
     }
     if (!(options.temperature > 0.0F && options.temperature < 2.0F)) {
-        throw std::runtime_error("Audio8 TTS temperature must be in (0, 2)");
+        throw engine::runtime::InvalidRequestError("Audio8 TTS temperature must be in (0, 2)");
     }
     return options;
 }
@@ -437,7 +438,7 @@ void Audio8TtsSession::prepare(const runtime::SessionPreparationRequest & reques
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"max_tokens", "max_new_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Audio8 TTS max_tokens must be non-negative");
+            throw engine::runtime::InvalidRequestError("Audio8 TTS max_tokens must be non-negative");
         }
         if (*value > 0) {
             defaults.generation.max_new_tokens = *value;
@@ -494,7 +495,7 @@ const Audio8TtsCodes & Audio8TtsSession::resolve_reference_codes(const Audio8Tts
     ReferenceCacheKey key;
     key.source_id = reference.cache_id;
     if (reference.cache_id.empty() && !reference.audio.has_value()) {
-        throw std::runtime_error("Audio8 TTS cached reference requires reference audio or a reference id");
+        throw engine::runtime::InvalidRequestError("Audio8 TTS cached reference requires reference audio or a reference id");
     }
     if (reference.audio.has_value() && reference.cache_id.empty()) {
         key.sample_rate = reference.audio->sample_rate;

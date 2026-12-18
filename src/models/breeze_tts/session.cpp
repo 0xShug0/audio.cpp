@@ -3,6 +3,7 @@
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -46,7 +47,7 @@ std::vector<runtime::TaskRequest> split_request(const runtime::TaskRequest & req
     const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
     if (text_chunk_size <= 0) {
-        throw std::runtime_error("BreezeTTS text_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("BreezeTTS text_chunk_size must be positive");
     }
     const auto text_chunk_mode =
         engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
@@ -93,7 +94,7 @@ BreezePerfOptions perf_options_from_options(const runtime::SessionOptions & opti
     const auto * preset = std::find_if(std::begin(kPerfPresets), std::end(kPerfPresets),
         [&](const PerfPreset & entry) { return entry.name == perf_mode; });
     if (preset == std::end(kPerfPresets)) {
-        throw std::runtime_error("BreezeTTS perf_mode must be off or cuda_perf (got '" + perf_mode + "')");
+        throw engine::runtime::InvalidRequestError("BreezeTTS perf_mode must be off or cuda_perf (got '" + perf_mode + "')");
     }
     auto perf = preset->options;
     const std::pair<const char *, bool BreezePerfOptions::*> flags[] = {
@@ -161,7 +162,7 @@ std::size_t reference_cache_slots_from_options(const runtime::SessionOptions & o
         {"breeze_tts.reference_cache_slots", "reference_cache_slots"})
         .value_or(kDefaultReferenceCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("breeze_tts.reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("breeze_tts.reference_cache_slots must be non-negative");
     }
     if (static_cast<uint64_t>(slots) > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("breeze_tts.reference_cache_slots is too large");
@@ -430,7 +431,7 @@ BreezeGenerationRequest BreezeTTSSession::build_generation_request(
     generation.reference_text = runtime::find_option(request.options, {"reference_text"}).value_or("");
     generation.guidance_scale = runtime::parse_finite_float_option(request.options, {"guidance_scale"}).value_or(generation.guidance_scale);
     if (generation.guidance_scale < 0.0F) {
-        throw std::runtime_error("BreezeTTS guidance_scale must be non-negative");
+        throw engine::runtime::InvalidRequestError("BreezeTTS guidance_scale must be non-negative");
     }
     generation.temperature = runtime::parse_positive_finite_float_option(request.options, {"temperature"}).value_or(generation.temperature);
     generation.depth_temperature = runtime::parse_positive_finite_float_option(request.options, {"depth_temperature"}).value_or(generation.depth_temperature);

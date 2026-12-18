@@ -63,7 +63,7 @@ const runtime::SessionOptions & require_supported_backend_options(const runtime:
         } else if (key == "vibevoice.lora" || key == "vibevoice.lora_scale") {
             // Validated where the adapter is loaded.
         } else if (key.rfind("vibevoice.", 0) == 0) {
-            throw std::runtime_error("unknown VibeVoice session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown VibeVoice session option: " + key);
         }
     }
     return options;
@@ -76,13 +76,13 @@ VibeVoiceGenerationOptions generation_options_from_request(
     options.num_inference_steps = assets.config.diffusion_head.ddpm_num_inference_steps;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("VibeVoice max_tokens must be non-negative");
+            throw engine::runtime::InvalidRequestError("VibeVoice max_tokens must be non-negative");
         }
         options.max_tokens = *value;
     }
     if (const auto value = runtime::parse_finite_float_option(request.options, {"guidance_scale"})) {
         if (*value < 0.0F) {
-            throw std::runtime_error("VibeVoice guidance_scale must be non-negative");
+            throw engine::runtime::InvalidRequestError("VibeVoice guidance_scale must be non-negative");
         }
         options.guidance_scale = *value;
     }
@@ -94,7 +94,7 @@ VibeVoiceGenerationOptions generation_options_from_request(
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"num_inference_steps"})) {
         if (*value <= 0) {
-            throw std::runtime_error("VibeVoice num_inference_steps must be positive");
+            throw engine::runtime::InvalidRequestError("VibeVoice num_inference_steps must be positive");
         }
         options.num_inference_steps = *value;
     }
@@ -103,19 +103,19 @@ VibeVoiceGenerationOptions generation_options_from_request(
     }
     if (const auto value = runtime::parse_finite_float_option(request.options, {"temperature"})) {
         if (*value <= 0.0F) {
-            throw std::runtime_error("VibeVoice temperature must be positive");
+            throw engine::runtime::InvalidRequestError("VibeVoice temperature must be positive");
         }
         options.temperature = *value;
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"top_k"})) {
         if (*value < 0) {
-            throw std::runtime_error("VibeVoice top_k must be non-negative");
+            throw engine::runtime::InvalidRequestError("VibeVoice top_k must be non-negative");
         }
         options.top_k = *value;
     }
     if (const auto value = runtime::parse_finite_float_option(request.options, {"top_p"})) {
         if (*value <= 0.0F || *value > 1.0F) {
-            throw std::runtime_error("VibeVoice top_p must be in (0, 1]");
+            throw engine::runtime::InvalidRequestError("VibeVoice top_p must be in (0, 1]");
         }
         options.top_p = *value;
     }
@@ -340,7 +340,7 @@ VibeVoiceRequest VibeVoiceSession::make_request(const runtime::TaskRequest & req
     if (has_voice_ref) {
         const auto & speaker = *request.voice->speaker;
         if (speaker.cached_voice_id.has_value()) {
-            throw std::runtime_error("VibeVoice C++ session requires speaker reference audio, not a cached voice id");
+            throw engine::runtime::InvalidRequestError("VibeVoice C++ session requires speaker reference audio, not a cached voice id");
         }
         if (!speaker.audio.has_value()) {
             throw std::runtime_error("VibeVoice C++ session speaker condition requires audio");

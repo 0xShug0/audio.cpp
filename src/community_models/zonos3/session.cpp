@@ -155,18 +155,18 @@ Zonos3Session::Zonos3Session(runtime::TaskSpec task, const runtime::SessionOptio
     backbone.moe = runtime::resolve_moe_options(session, "zonos3", backbone.moe,
                                                      static_cast<size_t>(assets_->hparams.n_layer - 1));
     if (backbone.moe.cache_slots > 64) {
-        throw std::runtime_error("zonos3.expert_cache_size must be at most 64");
+        throw engine::runtime::InvalidRequestError("zonos3.expert_cache_size must be at most 64");
     }
     keep_reference_encoder_ = runtime::parse_bool_option(
         runtime::find_option(session, {"zonos3.keep_reference_encoder"}).value_or("false"), "zonos3.keep_reference_encoder");
     const auto slots = runtime::parse_i64_option(session, {"zonos3.voice_cache_slots"}).value_or(4);
-    if (slots < 0) throw std::runtime_error("zonos3.voice_cache_slots must be >= 0");
+    if (slots < 0) throw engine::runtime::InvalidRequestError("zonos3.voice_cache_slots must be >= 0");
     voices_.set_capacity(static_cast<size_t>(slots));
     stream_chunk_frames_ = static_cast<int>(runtime::parse_positive_i64_option(session, {"zonos3.stream_chunk_frames"}, 16));
-    if (stream_chunk_frames_ > 64) throw std::runtime_error("zonos3.stream_chunk_frames must be 1..64");
+    if (stream_chunk_frames_ > 64) throw engine::runtime::InvalidRequestError("zonos3.stream_chunk_frames must be 1..64");
     const auto encoder_backend = runtime::find_option(session, {"zonos3.encoder_backend"}).value_or("cpu");
     if (encoder_backend != "cpu" && encoder_backend != "same") {
-        throw std::runtime_error("zonos3.encoder_backend must be cpu or same");
+        throw engine::runtime::InvalidRequestError("zonos3.encoder_backend must be cpu or same");
     }
     core::BackendConfig encoder_config = options.backend;
     if (encoder_backend == "cpu") {

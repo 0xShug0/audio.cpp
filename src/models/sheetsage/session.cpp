@@ -5,6 +5,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -828,7 +829,7 @@ std::vector<int32_t> generate_tokens(
         update_grammar(tokenizer, state, *it);
     }
     if (max_sequence_length <= static_cast<int64_t>(ids.size())) {
-        throw std::runtime_error("SheetSage2 max_tokens must exceed the generation prefix length");
+        throw engine::runtime::InvalidRequestError("SheetSage2 max_tokens must exceed the generation prefix length");
     }
     decoder.reset_cached_decode(memory, memory_steps, max_sequence_length);
     std::vector<float> logits = decoder.prefill_cached_decode(ids);
@@ -967,7 +968,7 @@ runtime::TaskResult SheetSage2Session::run(const runtime::TaskRequest & request)
         {"max_tokens", "sheetsage2.max_tokens"},
         assets_->config.max_position_embeddings);
     if (max_tokens > assets_->config.max_position_embeddings) {
-        throw std::runtime_error("SheetSage2 max_tokens exceeds the decoder context");
+        throw engine::runtime::InvalidRequestError("SheetSage2 max_tokens exceeds the decoder context");
     }
     const SheetSage2Tokenizer tokenizer(assets_->config.input_audio_length_samples / assets_->config.sampling_rate);
     if (tokenizer.vocab_size != assets_->config.vocab_size) {

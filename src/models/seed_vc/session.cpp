@@ -9,6 +9,7 @@
 #include "engine/framework/modules/vocoders/hift_vocoder.h"
 #include "engine/framework/modules/speech_encoders/wav2vec2_encoder.h"
 #include "engine/framework/io/binary.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/model_routing.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -257,22 +258,22 @@ std::optional<engine::assets::TensorStorageType> parse_seed_vc_weight_type(const
 
 void validate_positive_audio(const runtime::AudioBuffer & audio, const char * role) {
     if (audio.sample_rate <= 0) {
-        throw std::runtime_error(std::string("Seed-VC ") + role + " audio sample rate must be positive");
+        throw engine::runtime::InvalidRequestError(std::string("Seed-VC ") + role + " audio sample rate must be positive");
     }
     if (audio.channels <= 0) {
-        throw std::runtime_error(std::string("Seed-VC ") + role + " audio channel count must be positive");
+        throw engine::runtime::InvalidRequestError(std::string("Seed-VC ") + role + " audio channel count must be positive");
     }
     if (audio.samples.empty()) {
-        throw std::runtime_error(std::string("Seed-VC ") + role + " audio must not be empty");
+        throw engine::runtime::InvalidRequestError(std::string("Seed-VC ") + role + " audio must not be empty");
     }
     if (audio.samples.size() % static_cast<size_t>(audio.channels) != 0) {
-        throw std::runtime_error(std::string("Seed-VC ") + role + " audio samples must be divisible by channels");
+        throw engine::runtime::InvalidRequestError(std::string("Seed-VC ") + role + " audio samples must be divisible by channels");
     }
 }
 
 const runtime::AudioBuffer & require_source_audio(const runtime::TaskRequest & request) {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Seed-VC request requires source audio_input");
+        throw engine::runtime::InvalidRequestError("Seed-VC request requires source audio_input");
     }
     validate_positive_audio(*request.audio_input, "source");
     return *request.audio_input;
@@ -281,7 +282,7 @@ const runtime::AudioBuffer & require_source_audio(const runtime::TaskRequest & r
 const runtime::AudioBuffer & require_target_audio(const runtime::TaskRequest & request) {
     if (!request.voice.has_value() || !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error("Seed-VC request requires target speaker reference audio");
+        throw engine::runtime::InvalidRequestError("Seed-VC request requires target speaker reference audio");
     }
     validate_positive_audio(*request.voice->speaker->audio, "target");
     return *request.voice->speaker->audio;
@@ -289,16 +290,16 @@ const runtime::AudioBuffer & require_target_audio(const runtime::TaskRequest & r
 
 void validate_common_generation_options(int num_inference_steps, float length_adjust) {
     if (num_inference_steps <= 0) {
-        throw std::runtime_error("Seed-VC num_inference_steps must be positive");
+        throw engine::runtime::InvalidRequestError("Seed-VC num_inference_steps must be positive");
     }
     if (!(length_adjust > 0.0F)) {
-        throw std::runtime_error("Seed-VC duration_scale must be positive");
+        throw engine::runtime::InvalidRequestError("Seed-VC duration_scale must be positive");
     }
 }
 
 float median_like_torch_1d(std::vector<float> values) {
     if (values.empty()) {
-        throw std::runtime_error("Seed-VC V1 f0 adjustment requires voiced F0 values");
+        throw engine::runtime::InvalidRequestError("Seed-VC V1 f0 adjustment requires voiced F0 values");
     }
     const size_t median_index = (values.size() - 1) / 2;
     std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(median_index), values.end());
@@ -672,7 +673,7 @@ runtime::TaskResult run_v2_voice_conversion(
         (assets.config.v2_mel.sample_rate / assets.config.v2_mel.hop_size) * kDitMaxContextSeconds;
     const int64_t max_source_window = max_context_window - target_mel.frames;
     if (max_source_window <= 0) {
-        throw std::runtime_error("Seed-VC V2 target prompt is too long for the DiT context window");
+        throw engine::runtime::InvalidRequestError("Seed-VC V2 target prompt is too long for the DiT context window");
     }
     const int64_t overlap_wave_len = kOverlapFrameLen * assets.config.v2_mel.hop_size;
     int64_t processed_frames = 0;
@@ -923,7 +924,7 @@ runtime::TaskResult run_v1_singing_voice_conversion(
         (mel_config.sample_rate / mel_config.hop_size) * kDitMaxContextSeconds;
     const int64_t max_source_window = max_context_window - target_mel.frames;
     if (max_source_window <= 0) {
-        throw std::runtime_error("Seed-VC V1 target prompt is too long for the DiT context window");
+        throw engine::runtime::InvalidRequestError("Seed-VC V1 target prompt is too long for the DiT context window");
     }
 
     const int64_t overlap_wave_len = kOverlapFrameLen * mel_config.hop_size;

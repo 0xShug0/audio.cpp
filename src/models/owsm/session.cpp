@@ -5,6 +5,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/partial_text.h"
 #include "engine/framework/runtime/session_base.h"
@@ -101,10 +102,10 @@ private:
         const auto max_tokens = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(0);
         const auto beam_size = runtime::parse_i64_option(request.options, {"num_beams", "beam_size"}).value_or(1);
         if (beam_size < 1 || beam_size > assets_->config.vocabulary_size) {
-            throw std::runtime_error("OWSM v4 num_beams must be positive and no larger than the vocabulary");
+            throw engine::runtime::InvalidRequestError("OWSM v4 num_beams must be positive and no larger than the vocabulary");
         }
         if (max_tokens < 0 || max_tokens > assets_->config.max_decode_tokens) {
-            throw std::runtime_error("OWSM v4 max_tokens must be between 0 and 374");
+            throw engine::runtime::InvalidRequestError("OWSM v4 max_tokens must be between 0 and 374");
         }
 
         const auto & input = *request.audio_input;
@@ -124,11 +125,11 @@ private:
         }
         const auto seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(30.0F);
         if (!std::isfinite(seconds) || seconds <= 0.0F || seconds > 30.0F) {
-            throw std::runtime_error("OWSM v4 audio_chunk_duration_sec must be positive and at most 30");
+            throw engine::runtime::InvalidRequestError("OWSM v4 audio_chunk_duration_sec must be positive and at most 30");
         }
         if (mode == audio::AudioChunkMode::None &&
             mono.size() > static_cast<size_t>(assets_->config.max_audio_samples)) {
-            throw std::runtime_error("OWSM v4 audio exceeds 30 seconds; use audio_chunk_mode=auto");
+            throw engine::runtime::InvalidRequestError("OWSM v4 audio exceeds 30 seconds; use audio_chunk_mode=auto");
         }
         const auto chunk_samples = mode == audio::AudioChunkMode::None
             ? static_cast<int64_t>(mono.size())

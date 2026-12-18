@@ -4,6 +4,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -68,7 +69,7 @@ void ensure_supported_language(const HviskeASRAssets & assets, const std::string
     }
     if (std::find(assets.config.supported_languages.begin(), assets.config.supported_languages.end(), language) ==
         assets.config.supported_languages.end()) {
-        throw std::runtime_error("Hviske ASR unsupported language: " + language);
+        throw engine::runtime::InvalidRequestError("Hviske ASR unsupported language: " + language);
     }
 }
 
@@ -244,13 +245,13 @@ HviskeDecodingOptions HviskeASRSession::decoding_options_for_request(
     options.max_new_tokens = assets_->config.decoder.max_new_tokens;
     if (const auto value = runtime::parse_i64_option(request_options, {"max_tokens"})) {
         if (*value <= 0) {
-            throw std::runtime_error("Hviske ASR max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("Hviske ASR max_tokens must be positive");
         }
         options.max_new_tokens = *value;
     }
     if (const auto value = runtime::parse_i64_option(request_options, {"num_beams"})) {
         if (*value <= 0) {
-            throw std::runtime_error("Hviske ASR num_beams must be positive");
+            throw engine::runtime::InvalidRequestError("Hviske ASR num_beams must be positive");
         }
         options.num_beams = *value;
     }
@@ -265,19 +266,19 @@ HviskeDecodingOptions HviskeASRSession::decoding_options_for_request(
     }
     if (const auto value = runtime::parse_finite_float_option(request_options, {"temperature"})) {
         if (*value <= 0.0f) {
-            throw std::runtime_error("Hviske ASR temperature must be positive");
+            throw engine::runtime::InvalidRequestError("Hviske ASR temperature must be positive");
         }
         options.temperature = *value;
     }
     if (const auto value = runtime::parse_i64_option(request_options, {"top_k"})) {
         if (*value < 0) {
-            throw std::runtime_error("Hviske ASR top_k must be non-negative");
+            throw engine::runtime::InvalidRequestError("Hviske ASR top_k must be non-negative");
         }
         options.top_k = *value;
     }
     if (const auto value = runtime::parse_finite_float_option(request_options, {"top_p"})) {
         if (*value <= 0.0f || *value > 1.0f) {
-            throw std::runtime_error("Hviske ASR top_p must be within (0, 1]");
+            throw engine::runtime::InvalidRequestError("Hviske ASR top_p must be within (0, 1]");
         }
         options.top_p = *value;
     }
@@ -318,7 +319,7 @@ std::vector<HviskeASRSession::Segment> HviskeASRSession::prepare_segments(
         engine::audio::parse_audio_chunk_seconds_override(options).value_or(
             static_cast<float>(assets_->config.max_audio_clip_seconds)));
     if (!(chunk_seconds > 0.0)) {
-        throw std::runtime_error("Hviske ASR audio_chunk_duration_sec must be positive");
+        throw engine::runtime::InvalidRequestError("Hviske ASR audio_chunk_duration_sec must be positive");
     }
     const int64_t chunk_size = std::max<int64_t>(
         1,

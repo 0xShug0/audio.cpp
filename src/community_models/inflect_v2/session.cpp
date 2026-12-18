@@ -5,6 +5,7 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/rknn/engine.h"
 #include "engine/framework/rknn/engine_resources.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -73,7 +74,7 @@ int64_t chunk_size_from_request(const runtime::TaskRequest & request) {
         {"text_chunk_size", "chunk_size"});
     const int64_t chunk_size = value.value_or(280);
     if (chunk_size <= 0) {
-        throw std::runtime_error("Inflect v2 text_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("Inflect v2 text_chunk_size must be positive");
     }
     return chunk_size;
 }
@@ -152,7 +153,7 @@ InflectV2GenerationOptions InflectV2Session::generation_options(
         out.speaking_rate = *value;
     }
     if (out.speaking_rate < 0.5F || out.speaking_rate > 2.0F) {
-        throw std::runtime_error("Inflect v2 speed must be between 0.5 and 2.0");
+        throw engine::runtime::InvalidRequestError("Inflect v2 speed must be between 0.5 and 2.0");
     }
     if (const auto value = runtime::parse_finite_float_option(
             request.options,

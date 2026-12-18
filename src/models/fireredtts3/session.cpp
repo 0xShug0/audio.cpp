@@ -1,4 +1,5 @@
 #include "engine/models/fireredtts3/session.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 
 #include "engine/framework/debug/profiler.h"
@@ -95,7 +96,7 @@ FireRedTTS3BaseRequest make_base_request(
     if (!request.voice.has_value() ||
         !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error("FireRedTTS3 Base voice clone requires reference audio");
+        throw engine::runtime::InvalidRequestError("FireRedTTS3 Base voice clone requires reference audio");
     }
     FireRedTTS3BaseRequest out;
     out.language = language;
@@ -113,7 +114,7 @@ FireRedTTS3BaseRequest make_base_request(
     }
     if (const auto stop = runtime::parse_finite_float_option(request.options, {"stop_threshold"})) {
         if (*stop < 0.0F || *stop > 1.0F) {
-            throw std::runtime_error("FireRedTTS3 Base stop_threshold must be in [0, 1]");
+            throw engine::runtime::InvalidRequestError("FireRedTTS3 Base stop_threshold must be in [0, 1]");
         }
         out.stop_threshold = *stop;
     }
@@ -136,7 +137,7 @@ void apply_common_generation_options(
     }
     if (const auto stop = runtime::parse_finite_float_option(request.options, {"stop_threshold"})) {
         if (*stop < 0.0F || *stop > 1.0F) {
-            throw std::runtime_error("FireRedTTS3 Instruct stop_threshold must be in [0, 1]");
+            throw engine::runtime::InvalidRequestError("FireRedTTS3 Instruct stop_threshold must be in [0, 1]");
         }
         out.stop_threshold = *stop;
     }
@@ -155,7 +156,7 @@ FireRedTTS3InstructRequest make_instruct_request(const runtime::TaskRequest & re
         if (!request.voice.has_value() ||
             !request.voice->speaker.has_value() ||
             !request.voice->speaker->audio.has_value()) {
-            throw std::runtime_error("FireRedTTS3 Instruct clone requires reference audio");
+            throw engine::runtime::InvalidRequestError("FireRedTTS3 Instruct clone requires reference audio");
         }
         out.task = FireRedTTS3InstructTask::Clone;
         out.prompt_audio = *request.voice->speaker->audio;
@@ -202,7 +203,7 @@ std::vector<runtime::TaskRequest> split_request(const runtime::TaskRequest & req
     const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(default_text_chunk_size(request));
     if (text_chunk_size <= 0) {
-        throw std::runtime_error("FireRedTTS3 text_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("FireRedTTS3 text_chunk_size must be positive");
     }
     const auto text_chunk_mode =
         engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
@@ -278,7 +279,7 @@ FireRedTTS3Session::FireRedTTS3Session(
         {"fireredtts3.reference_cache_slots"})
         .value_or(static_cast<int64_t>(kDefaultReferenceCacheSlots));
     if (reference_cache_slots < 0) {
-        throw std::runtime_error("fireredtts3.reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("fireredtts3.reference_cache_slots must be non-negative");
     }
     if (is_instruct) {
         instruct_runtime_ = std::make_unique<FireRedTTS3InstructRuntime>(

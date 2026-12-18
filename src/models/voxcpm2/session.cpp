@@ -201,7 +201,7 @@ size_t prompt_cache_slots_from_options(
       runtime::parse_i64_option(options, {"voxcpm2.prompt_cache_slots"})
           .value_or(kDefaultPromptCacheSlots);
   if (slots < 0) {
-    throw std::runtime_error("voxcpm2.prompt_cache_slots must be non-negative");
+    throw engine::runtime::InvalidRequestError("voxcpm2.prompt_cache_slots must be non-negative");
   }
   return static_cast<size_t>(slots);
 }
@@ -266,7 +266,7 @@ void validate_session_options(
         key == "voxcpm2.denoise" || key == "voxcpm2.load_denoiser") {
       continue;
     }
-    throw std::runtime_error("unknown VoxCPM2 session option: " + key);
+    throw engine::runtime::InvalidRequestError("unknown VoxCPM2 session option: " + key);
   }
 }
 
@@ -339,7 +339,7 @@ VoxCPM2SessionBase::VoxCPM2SessionBase(runtime::TaskSpec task,
       runtime::find_option(options.options, {"voxcpm2.perf_mode"})
           .value_or("off");
   if (perf_mode != "off" && perf_mode != "cuda_perf") {
-    throw std::runtime_error("voxcpm2.perf_mode must be off or cuda_perf");
+    throw engine::runtime::InvalidRequestError("voxcpm2.perf_mode must be off or cuda_perf");
   }
   generator_config_.optimized = perf_mode == "cuda_perf";
   debug::trace_log_scalar("voxcpm2.perf_mode", perf_mode);
@@ -886,7 +886,7 @@ VoxCPM2GenerationOptions VoxCPM2SessionBase::generation_options_from_request(
     throw std::runtime_error("VoxCPM2 min_tokens must be non-negative");
   }
   if (options.max_tokens < 0) {
-    throw std::runtime_error("VoxCPM2 max_tokens must be non-negative");
+    throw engine::runtime::InvalidRequestError("VoxCPM2 max_tokens must be non-negative");
   }
   if (options.max_tokens == 0) {
     options.max_tokens = assets_->config.max_length;
@@ -903,7 +903,7 @@ VoxCPM2GenerationOptions VoxCPM2SessionBase::generation_options_from_request(
         "VoxCPM2 num_inference_steps must be positive");
   }
   if (options.guidance_scale < 0.0F) {
-    throw std::runtime_error("VoxCPM2 guidance_scale must be non-negative");
+    throw engine::runtime::InvalidRequestError("VoxCPM2 guidance_scale must be non-negative");
   }
   if (options.retry_badcase_max_times <= 0) {
     throw std::runtime_error(

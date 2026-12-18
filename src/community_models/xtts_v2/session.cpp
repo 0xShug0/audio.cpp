@@ -1,4 +1,5 @@
 // xtts_v2 TTS session
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 #include "engine/community_models/xtts_v2/session.h"
 #include "engine/community_models/xtts_v2/gpt.h"
@@ -46,7 +47,7 @@ XttSv2TtsSession::XttSv2TtsSession(const runtime::TaskSpec & task,
     runtime::validate_spec_backed_session_options(options, *impl_->contract, "xtts_v2", "XTTS v2");
     const auto slots = runtime::parse_i64_option(options.options, {"xtts_v2.conditionals_cache_slots"}).value_or(1);
     if (slots < 0 || static_cast<uint64_t>(slots) > std::numeric_limits<size_t>::max()) {
-        throw std::runtime_error("xtts_v2.conditionals_cache_slots must be non-negative and fit size_t");
+        throw engine::runtime::InvalidRequestError("xtts_v2.conditionals_cache_slots must be non-negative and fit size_t");
     }
     impl_->conditionals_cache.set_capacity(static_cast<size_t>(slots));
 }
@@ -78,7 +79,7 @@ runtime::TaskResult XttSv2TtsSession::run(const runtime::TaskRequest & request) 
     const auto text_chunk_mode = engine::text::parse_text_chunk_mode_override(effective_options)
         .value_or(engine::text::TextChunkMode::Default);
     const auto lang = runtime::request_language(text_input, std::nullopt, effective_options).value_or("en");
-    if (xtts_v2_language_index(lang.c_str()) < 0) throw std::runtime_error("XTTS v2 unsupported language: " + lang);
+    if (xtts_v2_language_index(lang.c_str()) < 0) throw engine::runtime::InvalidRequestError("XTTS v2 unsupported language: " + lang);
     const float temperature = runtime::parse_finite_float_option(effective_options, {"temperature"}).value_or(0.75f);
     const int top_k = runtime::parse_int_option(effective_options, {"top_k"}).value_or(50);
     const float top_p = runtime::parse_finite_float_option(effective_options, {"top_p"}).value_or(0.85f);

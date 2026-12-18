@@ -127,24 +127,24 @@ void apply_options(
         out.seed = *seed;
     }
     if (out.seed >= (uint64_t{1} << 63U)) {
-        throw std::runtime_error("Yue2 seed must be in [0, 2^63)");
+        throw engine::runtime::InvalidRequestError("Yue2 seed must be in [0, 2^63)");
     }
     if (const auto value = runtime::parse_finite_float_option(options, {"guidance_scale", "cfg_scale"})) {
         if (*value < 0.0F || *value > 20.0F) {
-            throw std::runtime_error("Yue2 guidance_scale must be in [0,20]");
+            throw engine::runtime::InvalidRequestError("Yue2 guidance_scale must be in [0,20]");
         }
         out.cfg_scale = *value;
     }
     if (const auto value = runtime::parse_finite_float_option(options, {"lyrics_guidance_scale"})) {
         if (*value < 0.0F || *value > 20.0F) {
-            throw std::runtime_error("Yue2 lyrics_guidance_scale must be in [0,20]");
+            throw engine::runtime::InvalidRequestError("Yue2 lyrics_guidance_scale must be in [0,20]");
         }
         out.lyrics_guidance_scale = *value;
     }
     out.generation.ode_steps =
         runtime::parse_positive_i64_option(options, {"num_inference_steps"}, Yue2GenerationConfig{}.ode_steps);
     if (out.generation.ode_steps <= 0) {
-        throw std::runtime_error("Yue2 num_inference_steps must be positive");
+        throw engine::runtime::InvalidRequestError("Yue2 num_inference_steps must be positive");
     }
     auto apply_sampling = [&options](Yue2SamplingConfig & sampling, const std::string & prefix) {
         if (const auto value = runtime::parse_finite_float_option(options, {prefix + "_temperature"})) {
@@ -200,7 +200,7 @@ void apply_options(
     }
     out.abc = abc_from_options(options);
     if (!out.abc.empty() && out.cot == Yue2CotMode::Off) {
-        throw std::runtime_error("Yue2 external ABC requires cot=melody or cot=full");
+        throw engine::runtime::InvalidRequestError("Yue2 external ABC requires cot=melody or cot=full");
     }
     if (out.stop_after == Yue2StopAfter::Semantic) {
         // The semantic token stream is the only product of this stage.
@@ -208,7 +208,7 @@ void apply_options(
     }
     if (out.stop_after == Yue2StopAfter::Abc) {
         if (out.cot == Yue2CotMode::Off) {
-            throw std::runtime_error("Yue2 stop_after=abc requires cot=melody or cot=full");
+            throw engine::runtime::InvalidRequestError("Yue2 stop_after=abc requires cot=melody or cot=full");
         }
         if (!out.abc.empty()) {
             throw std::runtime_error("Yue2 stop_after=abc generates no score when abc or abc_file is supplied");
@@ -220,7 +220,7 @@ void apply_options(
             throw std::runtime_error("Yue2 semantic prefix is longer than semantic_max_tokens");
         }
         if (out.cot != Yue2CotMode::Off && out.abc.empty()) {
-            throw std::runtime_error("Yue2 semantic prefix requires abc or abc_file unless cot=off");
+            throw engine::runtime::InvalidRequestError("Yue2 semantic prefix requires abc or abc_file unless cot=off");
         }
     }
     if (const auto nar_noise_file = runtime::find_option(options, {"nar_noise_file"})) {

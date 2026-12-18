@@ -6,6 +6,7 @@
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/filesystem.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -139,7 +140,7 @@ public:
         }
         if (const auto chunk = runtime::parse_finite_float_option(request.options, {"audio_chunk_duration_sec"})) {
             if (*chunk < 0.5 || *chunk > 30) {
-                throw std::runtime_error("Overtone audio_chunk_duration_sec must be within 0.5..30");
+                throw engine::runtime::InvalidRequestError("Overtone audio_chunk_duration_sec must be within 0.5..30");
             }
             sampling.chunk_seconds = *chunk;
         }

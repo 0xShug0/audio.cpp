@@ -100,7 +100,7 @@ TinyVocaGenerationOptions TinyVocaSession::generation_options(const runtime::Tas
         out.speed = *request.voice->style->speaking_rate;
     }
     if (out.speed < 0.25F || out.speed > 4.0F) {
-        throw std::runtime_error("tiny-voca speed must be between 0.25 and 4");
+        throw engine::runtime::InvalidRequestError("tiny-voca speed must be between 0.25 and 4");
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"semitone_shift"})) {
         if (*value < -24 || *value > 24) {
@@ -111,7 +111,7 @@ TinyVocaGenerationOptions TinyVocaSession::generation_options(const runtime::Tas
     // The fine shift is the model's own pitch_shift; the two add up.
     if (const auto value = runtime::parse_finite_float_option(request.options, {"pitch_shift"})) {
         if (*value < -1.4F || *value > 1.4F) {
-            throw std::runtime_error("tiny-voca pitch_shift must be between -1.4 and 1.4");
+            throw engine::runtime::InvalidRequestError("tiny-voca pitch_shift must be between -1.4 and 1.4");
         }
         out.pitch_shift += *value;
     }

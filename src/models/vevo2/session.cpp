@@ -9,6 +9,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -173,7 +174,7 @@ void reject_unknown_options(const runtime::SessionOptions & options) {
             key != "vevo2.vocoder_conv_weight_type" &&
             key != "vevo2.weight_type" &&
             key != "vevo2.whisper_weight_type") {
-            throw std::runtime_error("unknown Vevo2 session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown Vevo2 session option: " + key);
         }
     }
 }
@@ -202,7 +203,7 @@ runtime::AudioBuffer load_audio_24k_mono(const std::filesystem::path & path) {
 
 void trim_audio_seconds(runtime::AudioBuffer & audio, float seconds) {
     if (seconds < 0.0F) {
-        throw std::runtime_error("Vevo2 reference_duration_sec must be non-negative");
+        throw engine::runtime::InvalidRequestError("Vevo2 reference_duration_sec must be non-negative");
     }
     const size_t max_samples = static_cast<size_t>(seconds * static_cast<float>(audio.sample_rate)) *
         static_cast<size_t>(audio.channels);
@@ -238,7 +239,7 @@ std::vector<runtime::TimeSpan> plan_source_audio_chunks(
         return {{0, static_cast<int64_t>(audio.samples.size() / static_cast<size_t>(audio.channels))}};
     }
     if (overlap_sec < 0.0F) {
-        throw std::runtime_error("Vevo2 cross_fade_duration_sec must be non-negative");
+        throw engine::runtime::InvalidRequestError("Vevo2 cross_fade_duration_sec must be non-negative");
     }
     const int64_t frames = static_cast<int64_t>(audio.samples.size() / static_cast<size_t>(audio.channels));
     const int64_t chunk_frames = static_cast<int64_t>(
@@ -246,10 +247,10 @@ std::vector<runtime::TimeSpan> plan_source_audio_chunks(
     const int64_t overlap_frames = static_cast<int64_t>(
         std::llround(static_cast<double>(overlap_sec) * static_cast<double>(audio.sample_rate)));
     if (chunk_frames <= 0) {
-        throw std::runtime_error("Vevo2 audio_chunk_duration_sec must be positive");
+        throw engine::runtime::InvalidRequestError("Vevo2 audio_chunk_duration_sec must be positive");
     }
     if (overlap_frames >= chunk_frames) {
-        throw std::runtime_error("Vevo2 cross_fade_duration_sec must be smaller than audio_chunk_duration_sec");
+        throw engine::runtime::InvalidRequestError("Vevo2 cross_fade_duration_sec must be smaller than audio_chunk_duration_sec");
     }
     if (frames <= chunk_frames) {
         return {{0, frames}};
@@ -1085,19 +1086,19 @@ Vevo2Request Vevo2Session::make_request(const runtime::TaskRequest & request) co
         out.generation.num_inference_steps = *value;
     }
     if (out.generation.num_inference_steps <= 0) {
-        throw std::runtime_error("Vevo2 num_inference_steps must be positive");
+        throw engine::runtime::InvalidRequestError("Vevo2 num_inference_steps must be positive");
     }
     if (const auto fm_noise_file = runtime::find_option(request.options, {"fm_noise_file"})) {
         out.generation.fm_noise_file = *fm_noise_file;
     }
     if (out.generation.max_new_tokens <= 0) {
-        throw std::runtime_error("Vevo2 max_tokens must be positive");
+        throw engine::runtime::InvalidRequestError("Vevo2 max_tokens must be positive");
     }
     if (!(out.generation.temperature > 0.0F)) {
-        throw std::runtime_error("Vevo2 temperature must be positive");
+        throw engine::runtime::InvalidRequestError("Vevo2 temperature must be positive");
     }
     if (!(out.generation.repetition_penalty > 0.0F)) {
-        throw std::runtime_error("Vevo2 repetition_penalty must be positive");
+        throw engine::runtime::InvalidRequestError("Vevo2 repetition_penalty must be positive");
     }
 
     if (const auto source_path = runtime::find_option(request.options, {"source_audio"})) {
@@ -1106,7 +1107,7 @@ Vevo2Request Vevo2Session::make_request(const runtime::TaskRequest & request) co
         out.refs.source_audio = normalize_audio_to_24k_mono(*request.audio_input);
     }
     if (out.path == Vevo2InferencePath::SourceAudioToTargetVoice && !out.refs.source_audio.has_value()) {
-        throw std::runtime_error("Vevo2 source-audio route requires source_audio or audio_input");
+        throw engine::runtime::InvalidRequestError("Vevo2 source-audio route requires source_audio or audio_input");
     }
 
     if (const auto prosody_path = runtime::find_option(request.options, {"prosody_ref"})) {

@@ -218,9 +218,9 @@ runtime::TaskResult AukSession::run(const runtime::TaskRequest & request) {
     const float guidance = assets_->flash ? 0.0F :
         runtime::parse_finite_float_option(request.options, {"guidance_scale"}).value_or(2.0F);
     const float sway = runtime::parse_finite_float_option(request.options, {"sway_sampling_coef"}).value_or(-1.0F);
-    if (steps <= 0) throw std::runtime_error("AuK num_inference_steps must be positive");
+    if (steps <= 0) throw engine::runtime::InvalidRequestError("AuK num_inference_steps must be positive");
     const auto requested_seed = runtime::parse_i64_option(request.options, {"seed"}).value_or(-1);
-    if (requested_seed < -1) throw std::runtime_error("AuK seed must be nonnegative or -1 for random");
+    if (requested_seed < -1) throw engine::runtime::InvalidRequestError("AuK seed must be nonnegative or -1 for random");
     const uint64_t seed = requested_seed == -1 ? runtime::random_u64_seed() : static_cast<uint64_t>(requested_seed);
     std::string instruction = request.text_input->text;
     // Without a voice description, text carries the complete upstream instruction.

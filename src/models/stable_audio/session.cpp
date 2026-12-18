@@ -1,5 +1,6 @@
 #include "engine/models/stable_audio/session.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/models/stable_audio/request.h"
@@ -212,7 +213,7 @@ StableAudioSession::StableAudioSession(
             continue;
         }
         if (key.rfind("stable_audio.", 0) == 0) {
-            throw std::runtime_error("unknown Stable Audio session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown Stable Audio session option: " + key);
         }
     }
 }

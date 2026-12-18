@@ -1,3 +1,4 @@
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/moe_options.h"
 #include "engine/models/ming3_audio/session.h"
 
@@ -218,7 +219,7 @@ private:
         const PreparedReference * reference = nullptr;
         if (request.voice && request.voice->speaker && request.voice->speaker->audio) {
             reference = &prepare_reference(*request.voice->speaker->audio, !transcript.empty(), generation.seed, offset);
-        } else if (!transcript.empty()) throw std::runtime_error("Ming3 Audio reference_text requires voice_ref audio");
+        } else if (!transcript.empty()) throw engine::runtime::InvalidRequestError("Ming3 Audio reference_text requires voice_ref audio");
         const auto label = text.find('\t');
         if (label != std::string::npos && label > 0 && label <= 16 &&
             std::all_of(text.begin(), text.begin() + label, [](unsigned char c) { return std::isalpha(c); })) text.erase(0, label + 1);

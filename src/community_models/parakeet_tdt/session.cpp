@@ -64,7 +64,7 @@ void validate_session_option_keys(
     for (const auto & [key, _] : validation_options.options) {
         if (key.rfind(family_prefix, 0) == 0 &&
             contract.session_option_keys.find(key) == contract.session_option_keys.end()) {
-            throw std::runtime_error("unknown Parakeet TDT session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown Parakeet TDT session option: " + key);
         }
     }
 }
@@ -293,7 +293,7 @@ runtime::RunMode ParakeetTDTSessionBase::run_mode_impl() const { return task_.mo
 ParakeetDecodeOptions ParakeetTDTSessionBase::decode_options_for_request(const runtime::TaskRequest & request) const try {
     ParakeetDecodeOptions opts;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_tokens"})) {
-        if (*value < 0) { throw std::runtime_error("Parakeet TDT max_tokens must be non-negative"); }
+        if (*value < 0) { throw engine::runtime::InvalidRequestError("Parakeet TDT max_tokens must be non-negative"); }
         opts.max_tokens = *value;
     }
     if (const auto value = runtime::find_option(request.options, {"keep_language_tags"})) {
@@ -747,7 +747,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_vad_chunks(
             static_cast<float>(center_samples_) /
             static_cast<float>(assets_->config.frontend.sample_rate));
     if (!(chunk_seconds > 0.0F)) {
-        throw std::runtime_error("Parakeet TDT audio_chunk_duration_sec must be positive");
+        throw engine::runtime::InvalidRequestError("Parakeet TDT audio_chunk_duration_sec must be positive");
     }
     const auto vad_options = engine::audio::VadAudioChunkOptions{
         static_cast<int64_t>(

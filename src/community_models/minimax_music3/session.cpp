@@ -3,6 +3,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/io/filesystem.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/runtime/options.h"
 
@@ -40,7 +41,7 @@ MiniMaxMusic3PerfOptions perf_options_from_session(const runtime::SessionOptions
     const auto preset = std::find_if(kPerfPresets.begin(), kPerfPresets.end(),
         [&](const auto & entry) { return entry.name == name; });
     if (preset == kPerfPresets.end()) {
-        throw std::runtime_error("Invalid minimax_music3.perf_mode: " + name);
+        throw engine::runtime::InvalidRequestError("Invalid minimax_music3.perf_mode: " + name);
     }
     auto settings = preset->settings;
     settings.kv_cache_alignment = runtime::parse_positive_i64_option(

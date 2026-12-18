@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -273,7 +274,7 @@ IndexTTS2Session::IndexTTS2Session(
             options.options,
             {"index_tts2.emotion_text_max_tokens", "index_tts2.emotion_text_max_new_tokens"})) {
         if (*value <= 0) {
-            throw std::runtime_error("index_tts2.emotion_text_max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("index_tts2.emotion_text_max_tokens must be positive");
         }
         emotion_text_max_tokens_ = *value;
     }
@@ -311,7 +312,7 @@ IndexTTS2Session::IndexTTS2Session(
             key != "index_tts2.emotion_text_cache_slots" &&
             key != "index_tts2.gpt.cuda_sampling_policy" &&
             key != "index_tts2.s2mel.cuda_sampling_policy") {
-            throw std::runtime_error("unknown IndexTTS2 session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown IndexTTS2 session option: " + key);
         }
     }
     if ((task_.mode != runtime::RunMode::Offline && task_.mode != runtime::RunMode::Streaming) ||
@@ -398,13 +399,13 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
         IndexTTS2GenerationOptions generation;
         if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
             if (*value <= 0) {
-                throw std::runtime_error("IndexTTS2 max_tokens must be positive");
+                throw engine::runtime::InvalidRequestError("IndexTTS2 max_tokens must be positive");
             }
             generation.max_mel_tokens = *value;
         }
         if (const auto value = runtime::parse_int_option(request.options, {"num_beams"})) {
             if (*value <= 0) {
-                throw std::runtime_error("IndexTTS2 num_beams must be positive");
+                throw engine::runtime::InvalidRequestError("IndexTTS2 num_beams must be positive");
             }
             generation.num_beams = *value;
         }

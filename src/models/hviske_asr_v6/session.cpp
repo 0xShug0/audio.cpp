@@ -3,6 +3,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/resampling.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -108,7 +109,7 @@ public:
         const double chunk_seconds = runtime::parse_finite_float_option(
             request.options, {"audio_chunk_duration_sec"}).value_or(28.0F);
         if (chunk_seconds < 0.001 || chunk_seconds > 30.0) {
-            throw std::runtime_error("Hviske v6 audio_chunk_duration_sec must be between 0.001 and 30 seconds");
+            throw engine::runtime::InvalidRequestError("Hviske v6 audio_chunk_duration_sec must be between 0.001 and 30 seconds");
         }
         const auto chunk_samples = static_cast<int64_t>(std::llround(chunk_seconds * 16000));
         std::vector<runtime::TimeSpan> spans;
@@ -121,11 +122,11 @@ public:
             }
         } else if (chunk_mode == audio::AudioChunkMode::None) {
             if (mono.size() > 30 * 16000) {
-                throw std::runtime_error("Hviske v6 audio_chunk_mode=none requires audio of at most 30 seconds; use auto or fixed for longform");
+                throw engine::runtime::InvalidRequestError("Hviske v6 audio_chunk_mode=none requires audio of at most 30 seconds; use auto or fixed for longform");
             }
             spans.push_back({0, static_cast<int64_t>(mono.size())});
         } else {
-            throw std::runtime_error("Hviske v6 audio_chunk_mode must be auto, silence, fixed, or none");
+            throw engine::runtime::InvalidRequestError("Hviske v6 audio_chunk_mode must be auto, silence, fixed, or none");
         }
         for (const auto & [begin, end] : spans) {
             std::vector<float> chunk(mono.begin() + begin, mono.begin() + end);

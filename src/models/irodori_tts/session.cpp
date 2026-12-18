@@ -157,7 +157,7 @@ generation_options_from_request(const runtime::TaskRequest &request,
   options.num_inference_steps = config.impl->default_inference_steps;
   if (const auto value = runtime::find_option(request.options, {"language"})) {
     if (*value != "ja") {
-      throw std::runtime_error("Irodori-TTS language must be ja");
+      throw engine::runtime::InvalidRequestError("Irodori-TTS language must be ja");
     }
   }
   if (const auto value =
@@ -1043,7 +1043,7 @@ IrodoriTTSSession::make_request(const runtime::TaskRequest &request) const {
   }
   out.generation = generation_options_from_request(request, assets_->config);
   if (out.generation.duration_scale <= 0.0F) {
-    throw std::runtime_error("Irodori-TTS duration_scale must be positive");
+    throw engine::runtime::InvalidRequestError("Irodori-TTS duration_scale must be positive");
   }
   if (out.generation.min_seconds <= 0.0F ||
       out.generation.max_seconds < out.generation.min_seconds) {

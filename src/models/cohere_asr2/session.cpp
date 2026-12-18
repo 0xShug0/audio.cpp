@@ -5,6 +5,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/registry.h"
 #include "engine/framework/runtime/session_base.h"
@@ -73,7 +74,7 @@ public:
             const auto & supported_languages = session.contract_->capabilities.languages;
             if (!language.empty() && language != "auto" &&
                 text::language_index(supported_languages, language) < 0)
-                throw std::runtime_error("Unsupported Cohere Transcribe 2.0 language: " + language);
+                throw engine::runtime::InvalidRequestError("Unsupported Cohere Transcribe 2.0 language: " + language);
             const auto mode = runtime::find_option(request.options, {"transcript_mode"}).value_or("verbatim");
             prompt = session.assets_->prompt(language, mode);
             const auto & source = *request.audio_input;

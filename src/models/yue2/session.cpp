@@ -4,6 +4,7 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/io/filesystem.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -81,7 +82,7 @@ PerfSettings perf_settings_from_options(
     const auto preset = std::find_if(kPerfPresets.begin(), kPerfPresets.end(),
         [&](const auto & entry) { return entry.name == name; });
     if (preset == kPerfPresets.end()) {
-        throw std::runtime_error("Invalid yue2.perf_mode: " + name);
+        throw engine::runtime::InvalidRequestError("Invalid yue2.perf_mode: " + name);
     }
     auto settings = preset->defaults;
     if (const auto value = runtime::find_option(options.options, {"yue2.packed_projections"})) {

@@ -1,4 +1,5 @@
 #include "engine/models/confucius4_tts/request.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 
 #include "engine/framework/runtime/options.h"
@@ -39,16 +40,16 @@ ConfuciusGenerationOptions generation_options(
     defaults.text_chunk_mode =
         engine::text::parse_text_chunk_mode_override(options).value_or(defaults.text_chunk_mode);
     if (!(defaults.temperature > 0.0F)) {
-        throw std::runtime_error("Confucius4-TTS temperature must be positive");
+        throw engine::runtime::InvalidRequestError("Confucius4-TTS temperature must be positive");
     }
     if (!(defaults.top_p > 0.0F && defaults.top_p <= 1.0F)) {
-        throw std::runtime_error("Confucius4-TTS top_p must be in (0, 1]");
+        throw engine::runtime::InvalidRequestError("Confucius4-TTS top_p must be in (0, 1]");
     }
     if (defaults.top_k <= 0) {
-        throw std::runtime_error("Confucius4-TTS top_k must be positive");
+        throw engine::runtime::InvalidRequestError("Confucius4-TTS top_k must be positive");
     }
     if (defaults.num_beams <= 0) {
-        throw std::runtime_error("Confucius4-TTS num_beams must be positive");
+        throw engine::runtime::InvalidRequestError("Confucius4-TTS num_beams must be positive");
     }
     if (defaults.max_tokens <= 0 || defaults.num_inference_steps <= 0 || defaults.max_text_tokens_per_segment <= 0) {
         throw std::runtime_error("Confucius4-TTS length and step options must be positive");
@@ -114,7 +115,7 @@ ConfuciusRequest make_confucius_request(
         throw std::runtime_error("Confucius4-TTS request text must not be empty");
     }
     if (!out.reference.audio.has_value() && out.reference.cache_id.empty()) {
-        throw std::runtime_error("Confucius4-TTS voice cloning requires speaker reference audio or cached_voice_id");
+        throw engine::runtime::InvalidRequestError("Confucius4-TTS voice cloning requires speaker reference audio or cached_voice_id");
     }
     return out;
 }

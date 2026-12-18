@@ -4,6 +4,7 @@
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/models/ace_step/prompt_builder.h"
 #include "engine/models/ace_step/repaint.h"
@@ -43,7 +44,7 @@ AceStepVAEDecodeConfig vae_decode_config_from_options(const runtime::SessionOpti
     const auto preset = std::find_if(kPerfPresets.begin(), kPerfPresets.end(),
         [&](const auto & entry) { return entry.name == name; });
     if (preset == kPerfPresets.end()) {
-        throw std::runtime_error("Invalid ace_step.perf_mode: " + name);
+        throw engine::runtime::InvalidRequestError("Invalid ace_step.perf_mode: " + name);
     }
     auto config = preset->vae_decode;
     if (const auto value = runtime::parse_i64_option(options.options, {"ace_step.vae_tile_frames"})) {
@@ -451,7 +452,7 @@ void AceStepSession::ensure_planner() {
         const auto preset = std::find_if(kPerfPresets.begin(), kPerfPresets.end(),
             [&](const auto & entry) { return entry.name == preset_name; });
         if (preset == kPerfPresets.end()) {
-            throw std::runtime_error("Invalid ace_step.perf_mode: " + preset_name);
+            throw engine::runtime::InvalidRequestError("Invalid ace_step.perf_mode: " + preset_name);
         }
         AceStepQwen3PlannerRuntime::GenerationConfig generation{4096, 512, 4032};
         generation.prefix_bucketing = runtime::parse_bool_option(

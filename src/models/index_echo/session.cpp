@@ -3,6 +3,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -133,7 +134,7 @@ public:
         const auto mode = audio::parse_audio_chunk_mode(request.options);
         const float seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(60.0F);
         if (!std::isfinite(seconds) || seconds < 1.0F || seconds > 60.0F) {
-            throw std::runtime_error("Index-Echo-S2TT audio_chunk_duration_sec must be between 1 and 60");
+            throw engine::runtime::InvalidRequestError("Index-Echo-S2TT audio_chunk_duration_sec must be between 1 and 60");
         }
         const int64_t chunk_samples = static_cast<int64_t>(seconds * 16000);
         std::vector<runtime::TimeSpan> windows;

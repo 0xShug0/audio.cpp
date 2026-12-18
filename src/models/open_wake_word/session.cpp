@@ -5,6 +5,7 @@
 #include "engine/framework/neon/execution.h"
 #endif
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -132,7 +133,7 @@ private:
         runtime::validate_spec_backed_request_options(options, arrays, *contract_, "OpenWakeWord");
         threshold_ = runtime::parse_finite_float_option(options, {"threshold"}).value_or(0.5F);
         if (threshold_ < 0 || threshold_ > 1) {
-            throw std::invalid_argument("OpenWakeWord threshold must be within [0,1]");
+            throw engine::runtime::InvalidRequestError("OpenWakeWord threshold must be within [0,1]");
         }
     }
     void observe(const std::vector<Score> &scores) {

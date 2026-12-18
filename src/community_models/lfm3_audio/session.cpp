@@ -87,7 +87,7 @@ int64_t frame_count(const runtime::AudioBuffer & audio) {
 double parse_max_pass_seconds(const runtime::SessionOptions & options) {
     const auto value = runtime::parse_finite_float_option(options.options, {"lfm3_audio.max_pass_duration_sec"}).value_or(kDefaultMaxPassSeconds);
     if (value < kMinChunkSeconds) {
-        throw std::runtime_error("lfm3_audio.max_pass_duration_sec must be at least 1");
+        throw engine::runtime::InvalidRequestError("lfm3_audio.max_pass_duration_sec must be at least 1");
     }
 
     return value;
@@ -103,7 +103,7 @@ Lfm3WeightOptions parse_weight_options(const runtime::SessionOptions & options) 
         } else if (*value == "f32") {
             out.type = Lfm3WeightType::F32;
         } else {
-            throw std::runtime_error("lfm3_audio.weight_type must be native, f16 or f32, not " + *value);
+            throw engine::runtime::InvalidRequestError("lfm3_audio.weight_type must be native, f16 or f32, not " + *value);
         }
     }
 

@@ -1,6 +1,7 @@
 #include "engine/models/personaplex/request.h"
 
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <cstring>
@@ -85,7 +86,7 @@ PersonaPlexGenerationOptions make_personaplex_generation_options(
     out.voice_id = runtime::find_option(request.options, {"voice_id"}).value_or(out.voice_id);
     if (!out.voice_prompt_audio.has_value() &&
         assets.voice_prompt_paths.find(out.voice_id) == assets.voice_prompt_paths.end()) {
-        throw std::runtime_error("unknown PersonaPlex voice_id: " + out.voice_id);
+        throw engine::runtime::InvalidRequestError("unknown PersonaPlex voice_id: " + out.voice_id);
     }
     const std::string request_text = request.text_input.has_value() ? request.text_input->text : "";
     out.system_prompt = wrapped_system_prompt(
@@ -105,7 +106,7 @@ PersonaPlexGenerationOptions make_personaplex_generation_options(
         "text_temperature");
     if (out.do_sample &&
         (out.temperature <= 0.0F || out.text_temperature <= 0.0F)) {
-        throw std::runtime_error("PersonaPlex sampled decoding requires positive temperature and text_temperature");
+        throw engine::runtime::InvalidRequestError("PersonaPlex sampled decoding requires positive temperature and text_temperature");
     }
     out.top_k = parse_nonnegative_i64(request.options, {"top_k"}, out.top_k, "top_k");
     out.text_top_k = parse_nonnegative_i64(request.options, {"text_top_k"}, out.top_k, "text_top_k");
@@ -118,7 +119,7 @@ PersonaPlexVoicePromptState load_personaplex_voice_prompt(
     const std::string & voice_id) {
     const auto it = assets.voice_prompt_paths.find(voice_id);
     if (it == assets.voice_prompt_paths.end()) {
-        throw std::runtime_error("unknown PersonaPlex voice_id: " + voice_id);
+        throw engine::runtime::InvalidRequestError("unknown PersonaPlex voice_id: " + voice_id);
     }
     const auto source = engine::assets::open_tensor_source(it->second);
     const auto embeddings_meta = source->require_metadata("embeddings");

@@ -5,6 +5,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -109,7 +110,7 @@ validate_session_setup(const runtime::TaskSpec &task,
         key != "fun_asr_nano.decoder_prefill_graph_arena_mb" &&
         key != "fun_asr_nano.decoder_decode_graph_arena_mb" &&
         key != "fun_asr_nano.decoder_weight_context_mb") {
-      throw std::runtime_error("unknown Fun-ASR-Nano session option: " + key);
+      throw engine::runtime::InvalidRequestError("unknown Fun-ASR-Nano session option: " + key);
     }
   }
   return options;
@@ -154,7 +155,7 @@ void validate_request_options(
         key != "audio_chunk_mode" && key != "audio_chunk_duration_sec" && key != "audio_chunk_seconds" &&
         key != "audio_chunk_duration_seconds" &&
         key != "audio_chunk_duration") {
-      throw std::runtime_error("unknown Fun-ASR-Nano request option: " + key);
+      throw engine::runtime::InvalidRequestError("unknown Fun-ASR-Nano request option: " + key);
     }
   }
 }
@@ -291,7 +292,7 @@ FunAsrNanoSession::make_request(const runtime::TaskRequest &request) const {
   if (const auto value =
           runtime::parse_int_option(request.options, {"max_tokens"})) {
     if (*value <= 0) {
-      throw std::runtime_error("Fun-ASR-Nano max_tokens must be positive");
+      throw engine::runtime::InvalidRequestError("Fun-ASR-Nano max_tokens must be positive");
     }
     out.generation.max_new_tokens = *value;
   }

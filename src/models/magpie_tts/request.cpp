@@ -1,4 +1,5 @@
 #include "engine/models/magpie_tts/request.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 
 #include "engine/framework/runtime/options.h"
@@ -33,7 +34,7 @@ int32_t parse_voice_id(
     size_t parsed = 0;
     const int64_t speaker = std::stoll(*value, &parsed);
     if (parsed != value->size()) {
-        throw std::runtime_error("MagpieTTS voice_id must be a baked voice index or name");
+        throw engine::runtime::InvalidRequestError("MagpieTTS voice_id must be a baked voice index or name");
     }
     if (speaker < 0 || speaker >= assets.config.speakers) {
         throw std::runtime_error("MagpieTTS voice_id is outside the baked voice range");
@@ -60,13 +61,13 @@ MagpieTTSGenerationOptions generation_options(
         engine::text::parse_text_chunk_mode_override(options).value_or(defaults.text_chunk_mode);
     defaults.seed = runtime::parse_u64_option(options, {"seed"}).value_or(defaults.seed);
     if (!(defaults.temperature >= 0.0F) || !std::isfinite(defaults.temperature)) {
-        throw std::runtime_error("MagpieTTS temperature must be finite and non-negative");
+        throw engine::runtime::InvalidRequestError("MagpieTTS temperature must be finite and non-negative");
     }
     if (defaults.top_k <= 0) {
-        throw std::runtime_error("MagpieTTS top_k must be positive");
+        throw engine::runtime::InvalidRequestError("MagpieTTS top_k must be positive");
     }
     if (!(defaults.guidance_scale >= 0.0F) || !std::isfinite(defaults.guidance_scale)) {
-        throw std::runtime_error("MagpieTTS guidance_scale must be finite and non-negative");
+        throw engine::runtime::InvalidRequestError("MagpieTTS guidance_scale must be finite and non-negative");
     }
     if (defaults.max_tokens <= 0 || (defaults.text_chunk_size && *defaults.text_chunk_size <= 0)) {
         throw std::runtime_error("MagpieTTS length options must be positive");

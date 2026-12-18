@@ -146,7 +146,7 @@ size_t prompt_cache_slots_from_options(
       options, {"voxcpm1.prompt_cache_slots", "voxcpm1.prompt_cache_slots"})
       .value_or(kDefaultPromptCacheSlots);
   if (slots < 0) {
-    throw std::runtime_error("voxcpm1.prompt_cache_slots must be non-negative");
+    throw engine::runtime::InvalidRequestError("voxcpm1.prompt_cache_slots must be non-negative");
   }
   return static_cast<size_t>(slots);
 }
@@ -208,7 +208,7 @@ void validate_session_options(
         key == "voxcpm1.denoise" || key == "voxcpm1.load_denoiser") {
       continue;
     }
-    throw std::runtime_error("unknown VoxCPM1 session option: " + key);
+    throw engine::runtime::InvalidRequestError("unknown VoxCPM1 session option: " + key);
   }
 }
 
@@ -719,7 +719,7 @@ VoxCPM1GenerationOptions VoxCPM1SessionBase::generation_options_from_request(
     throw std::runtime_error("VoxCPM1 min_tokens must be non-negative");
   }
   if (options.max_tokens < 0) {
-    throw std::runtime_error("VoxCPM1 max_tokens must be non-negative");
+    throw engine::runtime::InvalidRequestError("VoxCPM1 max_tokens must be non-negative");
   }
   if (options.max_tokens == 0) {
     options.max_tokens = assets_->config.max_length;
@@ -736,7 +736,7 @@ VoxCPM1GenerationOptions VoxCPM1SessionBase::generation_options_from_request(
         "VoxCPM1 num_inference_steps must be positive");
   }
   if (options.guidance_scale < 0.0F) {
-    throw std::runtime_error("VoxCPM1 guidance_scale must be non-negative");
+    throw engine::runtime::InvalidRequestError("VoxCPM1 guidance_scale must be non-negative");
   }
   if (options.retry_badcase_max_times <= 0) {
     throw std::runtime_error(

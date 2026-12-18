@@ -4,6 +4,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/models/qwen3_forced_aligner/session.h"
 #include "engine/framework/runtime/registry.h"
@@ -41,7 +42,7 @@ Qwen3ASRPerfSettings perf_settings_from_options(const runtime::SessionOptions & 
     const auto preset = std::find_if(kPerfPresets.begin(), kPerfPresets.end(),
         [&](const auto & entry) { return entry.name == name; });
     if (preset == kPerfPresets.end()) {
-        throw std::runtime_error("Invalid qwen3_asr.perf_mode: " + name);
+        throw engine::runtime::InvalidRequestError("Invalid qwen3_asr.perf_mode: " + name);
     }
     auto settings = preset->defaults;
     if (const auto value = runtime::find_option(options.options, {"qwen3_asr.attention"})) {
@@ -130,7 +131,7 @@ void validate_audio_encoder_weight_storage(engine::assets::TensorStorageType sto
         storage_type == engine::assets::TensorStorageType::F16) {
         return;
     }
-    throw std::runtime_error("qwen3_asr.audio_encoder_weight_type currently supports only native, f32, and f16");
+    throw engine::runtime::InvalidRequestError("qwen3_asr.audio_encoder_weight_type currently supports only native, f32, and f16");
 }
 
 engine::assets::TensorStorageType option_weight_type(
@@ -331,7 +332,7 @@ Qwen3ASRSession::Qwen3ASRSession(
             key != "qwen3_asr.forced_aligner_model_path" &&
             key != "qwen3_asr.aligner_model_path" &&
             key != "qwen3_asr.vad_model_path") {
-            throw std::runtime_error("unknown Qwen3 ASR session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown Qwen3 ASR session option: " + key);
         }
     }
     if (const auto aligner_path = runtime::find_option(
@@ -878,7 +879,7 @@ Qwen3ASRRequest Qwen3ASRSession::make_request(const runtime::TaskRequest & reque
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         out.generation.max_new_tokens = *value;
         if (out.generation.max_new_tokens <= 0) {
-            throw std::runtime_error("Qwen3 ASR max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("Qwen3 ASR max_tokens must be positive");
         }
     }
     if (const auto value = runtime::find_option(request.options, {"return_timestamps"})) {

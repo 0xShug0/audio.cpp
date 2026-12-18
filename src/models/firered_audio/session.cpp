@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/models/firered_audio/pipeline.h"
@@ -59,7 +60,7 @@ FireRedAudioGenerationRequest make_generation_request(
         if (!request.voice.has_value() ||
             !request.voice->speaker.has_value() ||
             !request.voice->speaker->audio.has_value()) {
-            throw std::runtime_error("FireRedAudio clone requires reference audio");
+            throw engine::runtime::InvalidRequestError("FireRedAudio clone requires reference audio");
         }
         out.prompt_audio = *request.voice->speaker->audio;
         out.prompt_audio_is_assistant = true;
@@ -243,7 +244,7 @@ FireRedAudioSession::FireRedAudioSession(
         {"firered_audio.reference_cache_slots"})
         .value_or(static_cast<int64_t>(kDefaultReferenceCacheSlots));
     if (reference_cache_slots < 0) {
-        throw std::runtime_error("firered_audio.reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("firered_audio.reference_cache_slots must be non-negative");
     }
     if (task_.task == runtime::VoiceTaskKind::Asr) {
         understanding_runtime_ = std::make_unique<FireRedAudioUnderstandingRuntime>(

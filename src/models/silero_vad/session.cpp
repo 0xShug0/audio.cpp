@@ -4,6 +4,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/filesystem.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <chrono>
@@ -71,7 +72,7 @@ engine::assets::TensorStorageType silero_weight_type_from_options(const runtime:
         storage_type == engine::assets::TensorStorageType::Q8_0) {
         return storage_type;
     }
-    throw std::runtime_error("silero_vad.weight_type currently supports only native, f32, f16, bf16, and q8_0");
+    throw engine::runtime::InvalidRequestError("silero_vad.weight_type currently supports only native, f32, f16, bf16, and q8_0");
 }
 
 class SileroVADLoader final : public runtime::IVoiceModelLoader {

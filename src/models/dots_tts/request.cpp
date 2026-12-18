@@ -1,6 +1,7 @@
 #include "engine/models/dots_tts/request.h"
 
 #include "engine/framework/audio/wav_reader.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -41,7 +42,7 @@ DotsOdeMethod parse_sampler_mode(const std::string & value) {
     if (value == "rk4") {
         return DotsOdeMethod::Rk4;
     }
-    throw std::runtime_error("DotTTS sampler_mode must be euler, midpoint, or rk4");
+    throw engine::runtime::InvalidRequestError("DotTTS sampler_mode must be euler, midpoint, or rk4");
 }
 
 DotsEditXVectorMode parse_edit_xvector_mode(const std::string & value) {
@@ -93,7 +94,7 @@ DotsGenerationOptions generation_options(
         throw std::runtime_error("DotTTS length and step options must be positive");
     }
     if (defaults.guidance_scale < 0.0F || !std::isfinite(defaults.guidance_scale)) {
-        throw std::runtime_error("DotTTS guidance_scale must be finite and non-negative");
+        throw engine::runtime::InvalidRequestError("DotTTS guidance_scale must be finite and non-negative");
     }
     if (defaults.speaker_scale < 0.0F || !std::isfinite(defaults.speaker_scale)) {
         throw std::runtime_error("DotTTS speaker_scale must be finite and non-negative");
@@ -130,7 +131,7 @@ std::optional<DotsPromptReference> voice_reference(const std::optional<runtime::
         return std::nullopt;
     }
     if (voice->speaker->cached_voice_id.has_value() && !voice->speaker->cached_voice_id->empty()) {
-        throw std::runtime_error("DotTTS cached_voice_id is not supported; pass reference audio for prompt prefill");
+        throw engine::runtime::InvalidRequestError("DotTTS cached_voice_id is not supported; pass reference audio for prompt prefill");
     }
     DotsPromptReference reference;
     if (voice->speaker->audio.has_value()) {
@@ -149,7 +150,7 @@ void apply_reference_text(DotsPromptReference & reference, const std::unordered_
 void apply_reference_duration(DotsPromptReference & reference, const std::unordered_map<std::string, std::string> & options) {
     if (const auto value = runtime::parse_float_option(options, {"reference_duration_sec"})) {
         if (!std::isfinite(*value) || *value < 0.0F) {
-            throw std::runtime_error("DotTTS reference_duration_sec must be finite and non-negative");
+            throw engine::runtime::InvalidRequestError("DotTTS reference_duration_sec must be finite and non-negative");
         }
         reference.duration_seconds = *value;
     }
@@ -197,16 +198,16 @@ DotsRequest make_dots_request(
     apply_reference_duration(out.reference, request.options);
     if (out.generation.template_name == DotsTemplateName::Edit) {
         if (!out.edit.source_audio.has_value()) {
-            throw std::runtime_error("DotTTS edit requires source_audio or audio_input");
+            throw engine::runtime::InvalidRequestError("DotTTS edit requires source_audio or audio_input");
         }
         if (out.edit.instruction.empty()) {
-            throw std::runtime_error("DotTTS edit requires instruction or request text");
+            throw engine::runtime::InvalidRequestError("DotTTS edit requires instruction or request text");
         }
     } else if (out.text.empty()) {
         throw std::runtime_error("DotTTS request text must not be empty");
     }
     if (!out.reference.reference_text.empty() && !out.reference.audio.has_value()) {
-        throw std::runtime_error("DotTTS reference_text requires prompt reference audio");
+        throw engine::runtime::InvalidRequestError("DotTTS reference_text requires prompt reference audio");
     }
     return out;
 }

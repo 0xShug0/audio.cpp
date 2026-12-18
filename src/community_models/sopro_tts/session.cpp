@@ -14,6 +14,7 @@
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -66,7 +67,7 @@ size_t voice_cache_slots(const runtime::SessionOptions & options) {
     const int64_t slots =
         runtime::parse_i64_option(options.options, {"sopro_tts.voice_cache_slots"}).value_or(0);
     if (slots < 0) {
-        throw std::runtime_error("sopro_tts.voice_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("sopro_tts.voice_cache_slots must be non-negative");
     }
     return static_cast<size_t>(slots);
 }
@@ -262,24 +263,24 @@ SoproRequestOptions SoproTTSSession::parse_options(const runtime::TaskRequest & 
         out.seed = runtime::random_u64_seed();
     }
     if (out.steps < 1) {
-        throw std::runtime_error("Sopro num_inference_steps must be positive");
+        throw engine::runtime::InvalidRequestError("Sopro num_inference_steps must be positive");
     }
     if (out.max_segment_chars < 1) {
-        throw std::runtime_error("Sopro text_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("Sopro text_chunk_size must be positive");
     }
     if (out.max_seconds <= 0.0F) {
-        throw std::runtime_error("Sopro max_duration_sec must be positive");
+        throw engine::runtime::InvalidRequestError("Sopro max_duration_sec must be positive");
     }
     if (out.ref_seconds <= 0.0F) {
-        throw std::runtime_error("Sopro reference_duration_sec must be positive");
+        throw engine::runtime::InvalidRequestError("Sopro reference_duration_sec must be positive");
     }
     if (out.min_seconds < 0.0F) {
-        throw std::runtime_error("Sopro min_duration_sec must not be negative");
+        throw engine::runtime::InvalidRequestError("Sopro min_duration_sec must not be negative");
     }
     // A min above max leaves min_steps > max_steps, which never lets the LM
     // emit EOS: every segment would run the full budget and be cut mid-word.
     if (out.min_seconds > out.max_seconds) {
-        throw std::runtime_error("Sopro min_duration_sec must not exceed max_duration_sec");
+        throw engine::runtime::InvalidRequestError("Sopro min_duration_sec must not exceed max_duration_sec");
     }
     // language_tag() rejects anything outside the four supported languages, so
     // fail before any weights are touched.
@@ -557,7 +558,7 @@ const SoproPromptState & SoproTTSSession::prompt_state(SoproVoice & voice, int64
     const auto & config = assets_->config;
     const int64_t chunk_frames = config.generation.stream_chunk_frames;
     if (chunk_frames < 64 || chunk_frames % config.hop_ratio() != 0) {
-        throw std::runtime_error("Sopro stream_chunk_frames must be a multiple of the hop ratio, at least 64");
+        throw engine::runtime::InvalidRequestError("Sopro stream_chunk_frames must be a multiple of the hop ratio, at least 64");
     }
     auto prompt = voice.prompt_states.find(steps);
     if (prompt == voice.prompt_states.end()) {

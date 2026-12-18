@@ -6,6 +6,7 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/rknn/engine.h"
 #include "engine/framework/rknn/engine_resources.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -65,7 +66,7 @@ int64_t chunk_size_from_request(const runtime::TaskRequest & request) {
         {"text_chunk_size", "chunk_size"});
     const int64_t chunk_size = value.value_or(280);
     if (chunk_size <= 0) {
-        throw std::runtime_error("Piper TTS text_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("Piper TTS text_chunk_size must be positive");
     }
     return chunk_size;
 }

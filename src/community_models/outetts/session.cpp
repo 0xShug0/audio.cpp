@@ -3,6 +3,7 @@
 #include "engine/framework/assets/weight_adapter.h"
 
 #include "engine/framework/audio/fft.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/debug/trace.h"
@@ -374,7 +375,7 @@ make_voice_profile(OuteTTSDacDecoder::EncodedReference encoded,
                    std::string reference_text,
                    const ReferenceAlignment &alignment) {
   if ((std::istringstream(reference_text) >> std::ws).eof())
-    throw std::runtime_error("OuteTTS reference_text must not be empty");
+    throw engine::runtime::InvalidRequestError("OuteTTS reference_text must not be empty");
   const size_t frame_count =
       std::min(encoded.codebook1.size(), encoded.codebook2.size());
   if (frame_count == 0)
@@ -737,7 +738,7 @@ runtime::TaskResult OuteTTSSession::run(const runtime::TaskRequest &request) {
   const auto explicit_max_tokens =
       runtime::parse_i64_option(request.options, {"max_tokens"});
   if (explicit_max_tokens.has_value() && *explicit_max_tokens <= 0) {
-    throw std::runtime_error("OuteTTS max_tokens must be positive");
+    throw engine::runtime::InvalidRequestError("OuteTTS max_tokens must be positive");
   }
   const int64_t chunk_token_budget = std::min<int64_t>(
       explicit_max_tokens.value_or(kAutomaticChunkTokenBudget),

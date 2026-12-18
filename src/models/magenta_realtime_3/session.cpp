@@ -6,6 +6,7 @@
 #include "engine/framework/audio/streaming_resampler.h"
 #include "engine/framework/codecs/spectrostream_codec_runtime.h"
 #include "engine/framework/conditioners/musiccoca_runtime.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -180,7 +181,7 @@ private:
         sampling.top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(30);
         sampling.seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(0);
         if (sampling.temperature < 0 || sampling.top_k < 0 || sampling.top_k > 1024)
-            throw std::runtime_error("Magenta temperature must be nonnegative and top_k must be in [0,1024]");
+            throw engine::runtime::InvalidRequestError("Magenta temperature must be nonnegative and top_k must be in [0,1024]");
         const double scales[] = {
             runtime::parse_finite_float_option(request.options, {"guidance_scale"}).value_or(1.4F),
             runtime::parse_finite_float_option(request.options, {"audio_guidance_scale"}).value_or(0.6F),
@@ -222,7 +223,7 @@ private:
         debug::trace_log_i32("magenta_realtime_3.style_codes", {12}, {style_.begin(), style_.end()});
         if (request.audio_input || (task_.mode == runtime::RunMode::Streaming && prepared_audio_)) {
             if (runtime::find_option(request.options, {"duration_sec"}))
-                throw std::runtime_error("Magenta duration_sec is only valid with masked audio input");
+                throw engine::runtime::InvalidRequestError("Magenta duration_sec is only valid with masked audio input");
         } else {
             const float seconds = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(10.0F);
             const double frames = std::ceil(static_cast<double>(seconds * 25.0F));

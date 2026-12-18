@@ -4,6 +4,7 @@
 #include "engine/community_models/vieneu_v3_turbo/orchestration.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -222,7 +223,7 @@ VieNeuTTSGenerationOptions generation_options_from_request(
     options.max_new_tokens = config.max_new_tokens;
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         if (*value <= 0) {
-            throw std::runtime_error("VieNeu-TTS TTS max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("VieNeu-TTS TTS max_tokens must be positive");
         }
         options.max_new_tokens = *value;
     }
@@ -348,7 +349,7 @@ std::size_t voice_prompt_cache_slots_from_options(const runtime::SessionOptions 
     const int64_t slots = runtime::parse_i64_option(options.options, {"vieneu_v3_turbo.voice_prompt_cache_slots"})
         .value_or(kDefaultCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("vieneu_v3_turbo.voice_prompt_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("vieneu_v3_turbo.voice_prompt_cache_slots must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("vieneu_v3_turbo.voice_prompt_cache_slots is too large");
@@ -364,7 +365,7 @@ void validate_talker_weight_storage(engine::assets::TensorStorageType storage_ty
         storage_type == engine::assets::TensorStorageType::Q8_0) {
         return;
     }
-    throw std::runtime_error("VieNeu-TTS TTS talker_weight_type currently supports only native, f32, f16, bf16, and q8_0");
+    throw engine::runtime::InvalidRequestError("VieNeu-TTS TTS talker_weight_type currently supports only native, f32, f16, bf16, and q8_0");
 }
 
 void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
@@ -475,7 +476,7 @@ VieNeuTTSSession::VieNeuTTSSession(
             key != "vieneu_v3_turbo.code_predictor_backend" &&
             key != "vieneu_v3_turbo.voice_prompt_cache_slots" &&
             key != "vieneu_v3_turbo.mem_saver") {
-            throw std::runtime_error("unknown VieNeu-TTS TTS session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown VieNeu-TTS TTS session option: " + key);
         }
     }
     talker_weights_ = talker_.create_weights_runtime(

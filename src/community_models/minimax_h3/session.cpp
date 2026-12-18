@@ -1,6 +1,7 @@
 #include "engine/community_models/minimax_h3/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -152,7 +153,7 @@ MiniMaxH3GenerateRequest MiniMaxH3Session::make_request(const runtime::TaskReque
     }
     out.steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(assets_->config.denoise_steps);
     if (out.steps <= 0) {
-        throw std::runtime_error("MiniMax-H3 num_inference_steps must be positive");
+        throw engine::runtime::InvalidRequestError("MiniMax-H3 num_inference_steps must be positive");
     }
     out.seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(out.seed);
     out.height = runtime::parse_int_option(request.options, {"height"}).value_or(assets_->config.height);

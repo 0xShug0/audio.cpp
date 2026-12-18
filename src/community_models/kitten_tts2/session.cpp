@@ -12,6 +12,7 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/transformers/causal_decoder_runtime.h"
 #include "engine/framework/modules/weight_binding.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -192,19 +193,19 @@ public:
             selected = &clone_voice(*reference, transcript->second);
         } else {
             if (task_.task == runtime::VoiceTaskKind::VoiceCloning)
-                throw std::runtime_error("Kitten voice cloning requires reference audio");
+                throw engine::runtime::InvalidRequestError("Kitten voice cloning requires reference audio");
             const auto found = voices_.find(name);
             if (found == voices_.end()) throw std::runtime_error("unknown Kitten TTS 2 voice: " + name);
             selected = &found->second;
         }
         const auto & voice = *selected;
         const auto parsed_seed = runtime::parse_i64_option(request.options, {"seed"});
-        if (parsed_seed && *parsed_seed < 0) throw std::runtime_error("Kitten seed must be non-negative");
+        if (parsed_seed && *parsed_seed < 0) throw engine::runtime::InvalidRequestError("Kitten seed must be non-negative");
         if (!request.option_arrays.empty()) throw std::runtime_error("Kitten TTS 2 does not accept list-valued options");
         const uint64_t seed = static_cast<uint64_t>(parsed_seed
             .value_or(static_cast<int64_t>(runtime::random_u64_seed() & 0x7fffffff)));
         auto size = text::parse_text_chunk_size_override(request.options).value_or(380);
-        if (size < 32 || size > 1000) throw std::runtime_error("Kitten text_chunk_size must be between 32 and 1000");
+        if (size < 32 || size > 1000) throw engine::runtime::InvalidRequestError("Kitten text_chunk_size must be between 32 and 1000");
         auto mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::TagAware);
         const auto chunks = runtime::chunk_text_request(request, size, mode);
         runtime::AudioBuffer audio{24000, 1, {}};

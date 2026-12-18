@@ -5,6 +5,7 @@
 
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -56,7 +57,7 @@ public:
         static const std::vector<std::string> languages = {
             "en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"};
         if (text::language_index(languages, language) < 0) {
-            throw std::runtime_error("Unsupported Cohere transcription language: " + language);
+            throw engine::runtime::InvalidRequestError("Unsupported Cohere transcription language: " + language);
         }
         const bool pnc = runtime::parse_bool_option(runtime::find_option(request.options, {"punc", "pnc"}).value_or("true"), "punc");
         const auto prompt_text = canary_asr::prompt_tokens(language, language, pnc);
@@ -71,7 +72,7 @@ public:
         const auto mode = audio::parse_audio_chunk_mode(request.options);
         const float seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(35.0f);
         if (!std::isfinite(seconds) || seconds < 0.04f || seconds > 35.0f) {
-            throw std::runtime_error("Cohere audio_chunk_duration_sec must be between 0.04 and 35");
+            throw engine::runtime::InvalidRequestError("Cohere audio_chunk_duration_sec must be between 0.04 and 35");
         }
         const int64_t chunk_samples = static_cast<int64_t>(seconds * 16000);
         std::vector<runtime::TimeSpan> chunks;
@@ -98,7 +99,7 @@ public:
         }
         const int64_t max_tokens = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(256);
         if (max_tokens < 1 || max_tokens > 1014) {
-            throw std::runtime_error("Cohere max_tokens must be between 1 and 1014");
+            throw engine::runtime::InvalidRequestError("Cohere max_tokens must be between 1 and 1014");
         }
         trace(debug::LogLevel::Info, "cohere_asr", "chunks=" + std::to_string(chunks.size()));
         runtime::TaskResult result;

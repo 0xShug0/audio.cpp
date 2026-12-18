@@ -153,7 +153,7 @@ std::vector<std::string> split_paths(const std::string & value) {
 std::vector<runtime::TaskRequest> split_request(const runtime::TaskRequest & request) {    const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
     if (text_chunk_size <= 0) {
-        throw std::runtime_error("CosyVoice3 text_chunk_size must be positive");
+        throw engine::runtime::InvalidRequestError("CosyVoice3 text_chunk_size must be positive");
     }
     const auto text_chunk_mode =
         engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
@@ -231,7 +231,7 @@ CosyVoice3Session::CosyVoice3Session(
         {"cosyvoice3.reference_cache_slots"})
         .value_or(static_cast<int64_t>(kDefaultReferenceCacheSlots));
     if (reference_cache_slots < 0) {
-        throw std::runtime_error("cosyvoice3.reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("cosyvoice3.reference_cache_slots must be non-negative");
     }
     auto conv1d_direct = modules::conv1d_direct::Policy::Auto;
     // The HiFT vocoder's convolutions (cosyvoice3.conv1d_direct, auto by default): see HiftVocoderConfig.
@@ -337,7 +337,7 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
     if (!request.voice.has_value() ||
         !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error("CosyVoice3 requires reference audio");
+        throw engine::runtime::InvalidRequestError("CosyVoice3 requires reference audio");
     }
 
     runtime::AudioBuffer merged_audio;

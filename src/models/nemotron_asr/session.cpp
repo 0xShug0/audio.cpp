@@ -1,6 +1,7 @@
 #include "engine/models/nemotron_asr/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -169,7 +170,7 @@ NemotronASRSessionBase::NemotronASRSessionBase(
                 key != "nemotron_asr.matmul_weight_type" &&
                 key != "nemotron_asr.conv_weight_type" &&
                 key != "nemotron_asr.mem_saver") {
-                throw std::runtime_error("unknown Nemotron ASR session option: " + key);
+                throw engine::runtime::InvalidRequestError("unknown Nemotron ASR session option: " + key);
             }
         }
     }
@@ -316,7 +317,7 @@ int64_t NemotronASRSessionBase::prompt_id_for_request(const runtime::TaskRequest
     }
     const auto it = assets_->config.prompt_dictionary.find(language);
     if (it == assets_->config.prompt_dictionary.end()) {
-        throw std::runtime_error("Nemotron ASR unsupported language prompt: " + language);
+        throw engine::runtime::InvalidRequestError("Nemotron ASR unsupported language prompt: " + language);
     }
     return it->second;
 }
@@ -339,7 +340,7 @@ NemotronDecodeOptions NemotronASRSessionBase::decode_options_for_request(const r
     NemotronDecodeOptions options;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Nemotron ASR max_tokens must be non-negative");
+            throw engine::runtime::InvalidRequestError("Nemotron ASR max_tokens must be non-negative");
         }
         options.max_tokens = *value;
     }

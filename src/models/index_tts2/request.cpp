@@ -1,6 +1,7 @@
 #include "engine/models/index_tts2/request.h"
 
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -32,12 +33,12 @@ std::vector<float> parse_emotion_vector(const std::string & value) {
         size_t parsed = 0;
         const float parsed_value = std::stof(item, &parsed);
         if (parsed != item.size() || !std::isfinite(parsed_value)) {
-            throw std::runtime_error("IndexTTS2 emotion_vector must contain finite floats");
+            throw engine::runtime::InvalidRequestError("IndexTTS2 emotion_vector must contain finite floats");
         }
         values.push_back(parsed_value);
     }
     if (values.size() != 8) {
-        throw std::runtime_error("IndexTTS2 emotion_vector must contain exactly 8 values");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 emotion_vector must contain exactly 8 values");
     }
     return values;
 }
@@ -93,7 +94,7 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
 
     if (const auto value = runtime::parse_finite_float_option(request.options, {"emotion_alpha"})) {
         if (*value < 0.0F || *value > 1.0F) {
-            throw std::runtime_error("IndexTTS2 emotion_alpha must be in [0, 1]");
+            throw engine::runtime::InvalidRequestError("IndexTTS2 emotion_alpha must be in [0, 1]");
         }
         out.emotion_alpha = *value;
     }
@@ -129,7 +130,7 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     }
     if (const auto value = runtime::parse_int_option(request.options, {"interval_silence_ms"})) {
         if (*value < 0) {
-            throw std::runtime_error("IndexTTS2 interval_silence_ms must be non-negative");
+            throw engine::runtime::InvalidRequestError("IndexTTS2 interval_silence_ms must be non-negative");
         }
         out.interval_silence_ms = *value;
     }
@@ -176,7 +177,7 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     }
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         if (*value <= 0) {
-            throw std::runtime_error("IndexTTS2 max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("IndexTTS2 max_tokens must be positive");
         }
         out.generation.max_mel_tokens = *value;
     }
@@ -190,19 +191,19 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     }
 
     if (out.generation.top_k <= 0) {
-        throw std::runtime_error("IndexTTS2 top_k must be positive");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 top_k must be positive");
     }
     if (!(out.generation.top_p > 0.0F && out.generation.top_p <= 1.0F)) {
-        throw std::runtime_error("IndexTTS2 top_p must be in (0, 1]");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 top_p must be in (0, 1]");
     }
     if (!(out.generation.temperature > 0.0F)) {
-        throw std::runtime_error("IndexTTS2 temperature must be positive");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 temperature must be positive");
     }
     if (out.generation.num_beams <= 0) {
-        throw std::runtime_error("IndexTTS2 num_beams must be positive");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 num_beams must be positive");
     }
     if (!(out.generation.duration_factor > 0.0F)) {
-        throw std::runtime_error("IndexTTS2 duration_scale must be positive");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 duration_scale must be positive");
     }
     return out;
 }

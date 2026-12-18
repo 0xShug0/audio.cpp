@@ -6,6 +6,7 @@
 #include "engine/framework/audio/streaming_resampler.h"
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/registry.h"
 #include "engine/framework/runtime/session_base.h"
@@ -148,7 +149,7 @@ protected:
         const auto mode = audio::parse_audio_chunk_mode(request.options);
         const float seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(25.0f);
         if (!std::isfinite(seconds) || seconds < 0.02f || seconds > 25.0f) {
-            throw std::runtime_error("GigaAM audio_chunk_duration_sec must be between 0.02 and 25");
+            throw engine::runtime::InvalidRequestError("GigaAM audio_chunk_duration_sec must be between 0.02 and 25");
         }
         const auto chunk_samples = static_cast<int64_t>(seconds * 16000);
         // vad (opt-in): chunks at the VAD's speech segments, so music or background noise that GigaAM-v4 would turn into

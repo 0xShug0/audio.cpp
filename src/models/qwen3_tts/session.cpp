@@ -3,6 +3,7 @@
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/rknn/engine.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/models/qwen3_tts/prompt_tts_custom_voice.h"
@@ -63,7 +64,7 @@ Qwen3TTSGenerationOptions generation_options_from_request_impl(
     options.max_new_tokens = config.max_new_tokens;
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         if (*value <= 0) {
-            throw std::runtime_error("Qwen3 TTS max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("Qwen3 TTS max_tokens must be positive");
         }
         options.max_new_tokens = *value;
     }
@@ -95,25 +96,25 @@ Qwen3TTSGenerationOptions generation_options_from_request_impl(
         options.subtalker_top_p = *value;
     }
     if (options.do_sample && options.temperature <= 0.0F) {
-        throw std::runtime_error("Qwen3 TTS temperature must be positive when sampling");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS temperature must be positive when sampling");
     }
     if (options.top_k < 0) {
-        throw std::runtime_error("Qwen3 TTS top_k must be non-negative");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS top_k must be non-negative");
     }
     if (options.top_p < 0.0F || options.top_p > 1.0F) {
-        throw std::runtime_error("Qwen3 TTS top_p must be in [0, 1]");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS top_p must be in [0, 1]");
     }
     if (options.repetition_penalty <= 0.0F) {
-        throw std::runtime_error("Qwen3 TTS repetition_penalty must be positive");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS repetition_penalty must be positive");
     }
     if (options.subtalker_do_sample && options.subtalker_temperature <= 0.0F) {
-        throw std::runtime_error("Qwen3 TTS subtalker_temperature must be positive when sampling");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS subtalker_temperature must be positive when sampling");
     }
     if (options.subtalker_top_k < 0) {
-        throw std::runtime_error("Qwen3 TTS subtalker_top_k must be non-negative");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS subtalker_top_k must be non-negative");
     }
     if (options.subtalker_top_p < 0.0F || options.subtalker_top_p > 1.0F) {
-        throw std::runtime_error("Qwen3 TTS subtalker_top_p must be in [0, 1]");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS subtalker_top_p must be in [0, 1]");
     }
     options.seed = runtime::parse_u32_option(request.options, {"seed"})
         .value_or(runtime::random_u32_seed());
@@ -193,7 +194,7 @@ PerfSettings perf_settings_from_options(const runtime::SessionOptions & options)
     const auto preset = std::find_if(kPerfPresets.begin(), kPerfPresets.end(),
         [&](const auto & entry) { return entry.name == name; });
     if (preset == kPerfPresets.end()) {
-        throw std::runtime_error("Invalid qwen3_tts.perf_mode: " + name);
+        throw engine::runtime::InvalidRequestError("Invalid qwen3_tts.perf_mode: " + name);
     }
     auto settings = preset->defaults;
     if (const auto value = runtime::find_option(options.options, {"qwen3_tts.attention"})) {
@@ -244,7 +245,7 @@ std::size_t voice_prompt_cache_slots_from_options(const runtime::SessionOptions 
     const int64_t slots = runtime::parse_i64_option(options.options, {"qwen3_tts.voice_prompt_cache_slots"})
         .value_or(kDefaultCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("qwen3_tts.voice_prompt_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("qwen3_tts.voice_prompt_cache_slots must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("qwen3_tts.voice_prompt_cache_slots is too large");
@@ -260,7 +261,7 @@ void validate_talker_weight_storage(engine::assets::TensorStorageType storage_ty
         storage_type == engine::assets::TensorStorageType::Q8_0) {
         return;
     }
-    throw std::runtime_error("Qwen3 TTS talker_weight_type currently supports only native, f32, f16, bf16, and q8_0");
+    throw engine::runtime::InvalidRequestError("Qwen3 TTS talker_weight_type currently supports only native, f32, f16, bf16, and q8_0");
 }
 
 void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
@@ -445,7 +446,7 @@ Qwen3TTSSession::Qwen3TTSSession(
             key != "qwen3_tts.stream_decoder" &&
             key != "qwen3_tts.stitch_decode" &&
             key != "qwen3_tts.mem_saver") {
-            throw std::runtime_error("unknown Qwen3 TTS session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown Qwen3 TTS session option: " + key);
         }
     }
     auto talker_backend = options.backend;

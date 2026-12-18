@@ -4,6 +4,7 @@
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -49,7 +50,7 @@ engine::assets::TensorStorageType rvc_weight_type_from_options(const runtime::Se
         storage_type == engine::assets::TensorStorageType::Q8_0) {
         return storage_type;
     }
-    throw std::runtime_error("rvc.weight_type currently supports only native, f32, f16, bf16, and q8_0");
+    throw engine::runtime::InvalidRequestError("rvc.weight_type currently supports only native, f32, f16, bf16, and q8_0");
 }
 
 std::size_t user_voice_cache_slots_from_options(const runtime::SessionOptions & options) {
@@ -59,7 +60,7 @@ std::size_t user_voice_cache_slots_from_options(const runtime::SessionOptions & 
         {"rvc.voice_cache_slots"})
         .value_or(kDefaultCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("rvc.voice_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("rvc.voice_cache_slots must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("rvc.voice_cache_slots is too large");
@@ -71,7 +72,7 @@ const RvcVoiceModel & select_packaged_voice(const RvcAssets & assets, const runt
     std::string voice_id = runtime::find_option(request.options, {"voice_id"}).value_or("default");
     const auto voice = assets.voices.find(voice_id);
     if (voice == assets.voices.end()) {
-        throw std::runtime_error("unknown RVC voice id: " + voice_id);
+        throw engine::runtime::InvalidRequestError("unknown RVC voice id: " + voice_id);
     }
     return voice->second;
 }

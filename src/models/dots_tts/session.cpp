@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/audio/resampling.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/sampling/torch_random.h"
@@ -40,7 +41,7 @@ std::size_t reference_cache_slots_from_options(const runtime::SessionOptions & o
         {"dots_tts.reference_cache_slots"})
         .value_or(static_cast<int64_t>(kDefaultPromptFeatureCacheSlots));
     if (slots < 0) {
-        throw std::runtime_error("dots_tts.reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("dots_tts.reference_cache_slots must be non-negative");
     }
     if (static_cast<uint64_t>(slots) > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("dots_tts.reference_cache_slots is too large");
@@ -98,7 +99,7 @@ std::string normalized_language_tag(const std::string & language) {
         return {};
     }
     if (stripped == "AUTO_DETECT") {
-        throw std::runtime_error("DotTTS language=auto_detect requires the Python language detector and is not supported by the native session");
+        throw engine::runtime::InvalidRequestError("DotTTS language=auto_detect requires the Python language detector and is not supported by the native session");
     }
     return stripped;
 }
@@ -853,7 +854,7 @@ std::vector<DotsLatentMatrix> DotsSession::generate_edit_latent_patches(
         throw std::runtime_error("DotTTS edit source audio produced no latent patches");
     }
     if (request.generation.max_tokens <= source_patch_count) {
-        throw std::runtime_error("DotTTS edit max_tokens must exceed source audio patch count");
+        throw engine::runtime::InvalidRequestError("DotTTS edit max_tokens must exceed source audio patch count");
     }
     const int64_t target_audio_tokens = request.generation.max_tokens - source_patch_count;
     const bool use_xvector = resolve_edit_use_xvector(request.edit.use_xvector, rendered.auto_uses_xvector);

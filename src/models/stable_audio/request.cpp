@@ -1,6 +1,7 @@
 #include "engine/models/stable_audio/request.h"
 #include "engine/framework/io/text.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -62,7 +63,7 @@ std::vector<float> durations_from_request(const std::unordered_map<std::string, 
         durations.resize(static_cast<size_t>(batch_size), durations.front());
     }
     if (durations.size() != static_cast<size_t>(batch_size)) {
-        throw std::runtime_error("Stable Audio duration count must be one or match batch_size");
+        throw engine::runtime::InvalidRequestError("Stable Audio duration count must be one or match batch_size");
     }
     for (const float duration : durations) {
         require_positive(duration, "duration");
@@ -84,7 +85,7 @@ std::vector<std::string> prompts_from_request(const runtime::TaskRequest & reque
         prompts.resize(static_cast<size_t>(batch_size), prompts.front());
     }
     if (prompts.size() != static_cast<size_t>(batch_size)) {
-        throw std::runtime_error("Stable Audio prompt count must be one or match batch_size");
+        throw engine::runtime::InvalidRequestError("Stable Audio prompt count must be one or match batch_size");
     }
     return prompts;
 }
@@ -99,7 +100,7 @@ std::vector<std::string> negative_prompts_from_request(const runtime::TaskReques
         prompts.resize(static_cast<size_t>(batch_size), prompts.front());
     }
     if (prompts.size() != static_cast<size_t>(batch_size)) {
-        throw std::runtime_error("Stable Audio negative_prompt count must be one or match batch_size");
+        throw engine::runtime::InvalidRequestError("Stable Audio negative_prompt count must be one or match batch_size");
     }
     return prompts;
 }
@@ -108,7 +109,7 @@ std::vector<StableAudioInpaintRegion> inpaint_regions_from_request(const std::un
     const auto starts_value = runtime::find_option(options, {"inpaint_mask_start_sec", "inpaint_start"});
     const auto ends_value = runtime::find_option(options, {"inpaint_mask_end_sec", "inpaint_end"});
     if (starts_value.has_value() != ends_value.has_value()) {
-        throw std::runtime_error("Stable Audio inpaint start/end options must be provided together");
+        throw engine::runtime::InvalidRequestError("Stable Audio inpaint start/end options must be provided together");
     }
     if (!starts_value.has_value()) {
         return {};
@@ -116,13 +117,13 @@ std::vector<StableAudioInpaintRegion> inpaint_regions_from_request(const std::un
     const auto starts = split_float_list(*starts_value, "inpaint_mask_start_sec");
     const auto ends = split_float_list(*ends_value, "inpaint_mask_end_sec");
     if (starts.size() != ends.size()) {
-        throw std::runtime_error("Stable Audio inpaint start/end counts must match");
+        throw engine::runtime::InvalidRequestError("Stable Audio inpaint start/end counts must match");
     }
     std::vector<StableAudioInpaintRegion> regions;
     regions.reserve(starts.size());
     for (size_t i = 0; i < starts.size(); ++i) {
         if (!std::isfinite(starts[i]) || !std::isfinite(ends[i]) || starts[i] < 0.0F || ends[i] <= starts[i]) {
-            throw std::runtime_error("Stable Audio inpaint regions must be finite and ordered");
+            throw engine::runtime::InvalidRequestError("Stable Audio inpaint regions must be finite and ordered");
         }
         regions.push_back(StableAudioInpaintRegion{starts[i], ends[i]});
     }
@@ -151,13 +152,13 @@ StableAudioRequest parse_stable_audio_request(const runtime::TaskRequest & reque
     out.durations_seconds = durations_from_request(options, out.batch_size);
     if (const auto value = runtime::parse_int_option(request.options, {"num_inference_steps"})) {
         if (*value <= 0) {
-            throw std::runtime_error("Stable Audio num_inference_steps must be positive");
+            throw engine::runtime::InvalidRequestError("Stable Audio num_inference_steps must be positive");
         }
         out.num_inference_steps = *value;
     }
     if (const auto value = runtime::find_option(request.options, {"sampler_mode", "sampler"})) {
         if (*value != "pingpong" && *value != "euler") {
-            throw std::runtime_error("Stable Audio sampler_mode must be pingpong or euler");
+            throw engine::runtime::InvalidRequestError("Stable Audio sampler_mode must be pingpong or euler");
         }
         out.sampler = *value;
     }
@@ -193,7 +194,7 @@ StableAudioRequest parse_stable_audio_request(const runtime::TaskRequest & reque
     }
     const auto audio_input_kind = runtime::find_option(request.options, {"audio_input_kind"});
     if (audio_input_kind.has_value() && *audio_input_kind != "init_audio" && *audio_input_kind != "inpaint_audio") {
-        throw std::runtime_error("Stable Audio audio_input_kind must be init_audio or inpaint_audio");
+        throw engine::runtime::InvalidRequestError("Stable Audio audio_input_kind must be init_audio or inpaint_audio");
     }
     if (request.audio_input.has_value() && (!audio_input_kind.has_value() || *audio_input_kind == "init_audio")) {
         out.init_audio = request.audio_input;

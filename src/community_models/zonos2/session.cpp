@@ -139,7 +139,7 @@ Zonos2Session::Zonos2Session(runtime::TaskSpec task, const runtime::SessionOptio
     stream_context_frames_ = static_cast<int>(session_int(session, "zonos2.stream_context_frames", 24, 16, 64));
     const auto encoder_backend = runtime::find_option(session, {"zonos2.encoder_backend"}).value_or("cpu");
     if (encoder_backend != "cpu" && encoder_backend != "same") {
-        throw std::runtime_error("zonos2.encoder_backend must be cpu or same");
+        throw engine::runtime::InvalidRequestError("zonos2.encoder_backend must be cpu or same");
     }
     core::BackendConfig encoder_config = options.backend;
     if (encoder_backend == "cpu") {

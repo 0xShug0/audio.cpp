@@ -1,6 +1,7 @@
 #include "engine/models/smart_turn/session.h"
 
 #include "engine/models/smart_turn/runtime.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -44,7 +45,7 @@ public:
         }
         const float threshold = runtime::parse_finite_float_option(request.options, {"threshold"}).value_or(0.5f);
         if (threshold < 0.0f || threshold > 1.0f) {
-            throw std::runtime_error("Smart Turn threshold must be between 0 and 1");
+            throw engine::runtime::InvalidRequestError("Smart Turn threshold must be between 0 and 1");
         }
         const auto started = std::chrono::steady_clock::now();
         const float probability = runtime_.completion_probability(audio.samples);

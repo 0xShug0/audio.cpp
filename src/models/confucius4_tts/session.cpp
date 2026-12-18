@@ -1,5 +1,6 @@
 #include "engine/models/confucius4_tts/session.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/codepoints.h"
@@ -76,7 +77,7 @@ std::size_t reference_cache_slots_from_options(const runtime::SessionOptions & o
         {"confucius4_tts.reference_cache_slots"})
         .value_or(kDefaultReferenceCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error("confucius4_tts.reference_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("confucius4_tts.reference_cache_slots must be non-negative");
     }
     if (static_cast<uint64_t>(slots) > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error("confucius4_tts.reference_cache_slots is too large");

@@ -302,14 +302,14 @@ EchoTtsSession::EchoTtsSession(
       } else if (mode == "joint") {
           cfg_mode_ = EchoCfgMode::Joint;
       } else {
-          throw std::runtime_error("echo_tts.cfg_mode must be 'independent' or 'joint'");
+          throw engine::runtime::InvalidRequestError("echo_tts.cfg_mode must be 'independent' or 'joint'");
       }
     }
     const auto slots = runtime::parse_int_option(
         RuntimeSessionBase::options().options, {"echo_tts.reference_cache_slots"});
     if (slots.has_value()) {
         if (*slots < 0) {
-            throw std::runtime_error("echo_tts.reference_cache_slots must be non-negative");
+            throw engine::runtime::InvalidRequestError("echo_tts.reference_cache_slots must be non-negative");
         }
         reference_cache_.set_capacity(static_cast<std::size_t>(*slots));
     } else {

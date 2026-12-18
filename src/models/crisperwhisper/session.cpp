@@ -3,6 +3,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/partial_text.h"
 #include "engine/framework/runtime/session_base.h"
@@ -182,7 +183,7 @@ private:
             throw std::runtime_error("CrisperWhisper continuation supports auto, auto_overlap, fixed or none audio chunking");
         }
         if (chunk_mode == audio::AudioChunkMode::None && audio_.size() > 480000) {
-            throw std::runtime_error("CrisperWhisper audio exceeds 30 seconds; use audio_chunk_mode=auto");
+            throw engine::runtime::InvalidRequestError("CrisperWhisper audio exceeds 30 seconds; use audio_chunk_mode=auto");
         }
         hop_ = static_cast<int64_t>((duration - overlap) * 16000);
         window_ = static_cast<int64_t>(duration * 16000);

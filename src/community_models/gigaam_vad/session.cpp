@@ -5,6 +5,7 @@
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -128,7 +129,7 @@ private:
             throw std::runtime_error("GigaAM VAD minimum durations must be non-negative");
         }
         if (o.limit < 1.0) {
-            throw std::runtime_error("GigaAM VAD max_segment_duration_sec must be at least 1");
+            throw engine::runtime::InvalidRequestError("GigaAM VAD max_segment_duration_sec must be at least 1");
         }
         return o;
     }

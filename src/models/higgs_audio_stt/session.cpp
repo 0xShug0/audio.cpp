@@ -2,6 +2,7 @@
 
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -333,7 +334,7 @@ std::vector<HiggsAudioSTTSession::AudioChunkPlan> HiggsAudioSTTSession::audio_ch
     const int64_t frames = audio_frame_count(audio);
     const auto seconds = engine::audio::parse_audio_chunk_seconds_override(request.options).value_or(4.0F);
     if (!(seconds > 0.0F)) {
-        throw std::runtime_error("Higgs Audio STT audio_chunk_duration_sec must be positive");
+        throw engine::runtime::InvalidRequestError("Higgs Audio STT audio_chunk_duration_sec must be positive");
     }
     const int64_t samples = static_cast<int64_t>(
         std::llround(static_cast<double>(seconds) * static_cast<double>(audio.sample_rate)));
@@ -379,7 +380,7 @@ HiggsAudioSTTRequest HiggsAudioSTTSession::make_request(const runtime::TaskReque
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         out.generation.max_new_tokens = *value;
         if (out.generation.max_new_tokens <= 0) {
-            throw std::runtime_error("Higgs Audio STT max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("Higgs Audio STT max_tokens must be positive");
         }
     }
     if (const auto value = runtime::find_option(request.options, {"enable_thinking"})) {

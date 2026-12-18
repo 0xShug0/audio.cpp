@@ -2,6 +2,7 @@
 
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/codecs/moss_audio_tokenizer_codec_runtime.h"
@@ -71,7 +72,7 @@ MossTTSNanoPrefillMode option_prefill_mode(const runtime::SessionOptions & optio
     if (it->second == "single_row") {
         return MossTTSNanoPrefillMode::SingleRow;
     }
-    throw std::runtime_error("moss_tts_nano.prefill_mode must be batched or single_row");
+    throw engine::runtime::InvalidRequestError("moss_tts_nano.prefill_mode must be batched or single_row");
 }
 
 MossTTSNanoGenerationOptions generation_options_from_request(
@@ -82,7 +83,7 @@ MossTTSNanoGenerationOptions generation_options_from_request(
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         options.max_new_frames = *value;
         if (options.max_new_frames <= 0) {
-            throw std::runtime_error("MOSS-TTS-Nano max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano max_tokens must be positive");
         }
     }
     if (const auto value = runtime::parse_int_option(request.options, {"active_codebooks"})) {
@@ -118,25 +119,25 @@ MossTTSNanoGenerationOptions generation_options_from_request(
         options.sampling.audio_repetition_penalty = *value;
     }
     if (options.sampling.text_temperature <= 0.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano text_temperature must be positive");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano text_temperature must be positive");
     }
     if (options.sampling.audio_temperature <= 0.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano temperature must be positive");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano temperature must be positive");
     }
     if (options.sampling.text_top_p < 0.0F || options.sampling.text_top_p > 1.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano text_top_p must be within [0, 1]");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano text_top_p must be within [0, 1]");
     }
     if (options.sampling.audio_top_p < 0.0F || options.sampling.audio_top_p > 1.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano top_p must be within [0, 1]");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano top_p must be within [0, 1]");
     }
     if (options.sampling.text_top_k < 0) {
-        throw std::runtime_error("MOSS-TTS-Nano text_top_k must be non-negative");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano text_top_k must be non-negative");
     }
     if (options.sampling.audio_top_k < 0) {
-        throw std::runtime_error("MOSS-TTS-Nano top_k must be non-negative");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano top_k must be non-negative");
     }
     if (options.sampling.audio_repetition_penalty <= 0.0F) {
-        throw std::runtime_error("MOSS-TTS-Nano repetition_penalty must be positive");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano repetition_penalty must be positive");
     }
     return options;
 }
@@ -250,7 +251,7 @@ MossTTSNanoSession::MossTTSNanoSession(
             key != "moss_tts_nano.local_frame_weight_type" &&
             key != "moss_tts_nano.weight_type" &&
             key != "moss_tts_nano.prefill_mode") {
-            throw std::runtime_error("unknown MOSS-TTS-Nano session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown MOSS-TTS-Nano session option: " + key);
         }
     }
     assets_->model_weights->release_storage();
@@ -508,7 +509,7 @@ MossTTSNanoRequest MossTTSNanoSession::make_request(const runtime::TaskRequest &
         out.prompt_audio = *request.voice->speaker->audio;
         out.has_prompt_audio = true;
     } else if (!out.prompt_text.empty()) {
-        throw std::runtime_error("MOSS-TTS-Nano reference_text requires --voice-ref");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano reference_text requires --voice-ref");
     }
     out.generation = generation_options_from_request(request, assets_->config);
     return out;

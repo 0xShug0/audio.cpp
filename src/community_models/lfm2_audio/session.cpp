@@ -99,7 +99,7 @@ double parse_max_pass_seconds(const runtime::SessionOptions & options) {
     const auto value =
         runtime::parse_finite_float_option(options.options, {"lfm2_audio.max_pass_duration_sec", "lfm2_audio.max_pass_seconds"}).value_or(kDefaultMaxPassSeconds);
     if (value < kMinChunkSeconds) {
-        throw std::runtime_error("lfm2_audio.max_pass_duration_sec must be at least 1");
+        throw engine::runtime::InvalidRequestError("lfm2_audio.max_pass_duration_sec must be at least 1");
     }
 
     return value;
@@ -117,7 +117,7 @@ bool parse_cpu_repack(const runtime::SessionOptions & options) {
 size_t parse_conversation_cache_slots(const runtime::SessionOptions & options) {
     const int64_t slots = runtime::parse_i64_option(options.options, {"lfm2_audio.conversation_cache_slots"}).value_or(4);
     if (slots < 0) {
-        throw std::runtime_error("lfm2_audio.conversation_cache_slots must be non-negative");
+        throw engine::runtime::InvalidRequestError("lfm2_audio.conversation_cache_slots must be non-negative");
     }
 
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<size_t>::max())) {
@@ -407,7 +407,7 @@ std::vector<runtime::TimeSpan> Lfm2AudioSession::plan_chunks(
     const auto requested = audio::parse_audio_chunk_seconds_override(request.options);
     const double seconds = requested ? *requested : std::min<double>(kDefaultChunkSeconds, max_pass_seconds_);
     if (!std::isfinite(seconds) || seconds < kMinChunkSeconds) {
-        throw std::runtime_error("LFM2-Audio audio_chunk_duration_sec must be at least 1");
+        throw engine::runtime::InvalidRequestError("LFM2-Audio audio_chunk_duration_sec must be at least 1");
     }
 
     const auto chunk_samples = static_cast<int64_t>(std::llround(seconds * kSampleRate));
@@ -603,7 +603,7 @@ Lfm2AudioTtsSession::RequestOptions Lfm2AudioTtsSession::parse_request(const run
     sampling.temperature = runtime::parse_finite_float_option(request.options, {"temperature"}).value_or(sampling.temperature);
     sampling.top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(static_cast<int>(sampling.top_k));
     if (sampling.temperature < 0.0f || sampling.top_k < 0) {
-        throw std::runtime_error("LFM2-Audio temperature and top_k must not be negative");
+        throw engine::runtime::InvalidRequestError("LFM2-Audio temperature and top_k must not be negative");
     }
 
     out.text_chunk_size = text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
@@ -900,14 +900,14 @@ Lfm2AudioChatSession::RequestOptions Lfm2AudioChatSession::parse_request(const r
     sampling.temperature = runtime::parse_finite_float_option(request.options, {"temperature"}).value_or(sampling.temperature);
     sampling.top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(static_cast<int>(sampling.top_k));
     if (sampling.temperature < 0.0f || sampling.top_k < 0) {
-        throw std::runtime_error("LFM2-Audio temperature and top_k must not be negative");
+        throw engine::runtime::InvalidRequestError("LFM2-Audio temperature and top_k must not be negative");
     }
 
     auto & text_sampling = out.reply.text_sampling;
     text_sampling.temperature = runtime::parse_finite_float_option(request.options, {"text_temperature"}).value_or(text_sampling.temperature);
     text_sampling.top_k = runtime::parse_int_option(request.options, {"text_top_k"}).value_or(static_cast<int>(text_sampling.top_k));
     if (text_sampling.temperature < 0.0f || text_sampling.top_k < 0) {
-        throw std::runtime_error("LFM2-Audio text_temperature and text_top_k must not be negative");
+        throw engine::runtime::InvalidRequestError("LFM2-Audio text_temperature and text_top_k must not be negative");
     }
 
     sampling.seed = runtime::parse_u64_option(request.options, {"seed"}).value_or(runtime::random_u64_seed());

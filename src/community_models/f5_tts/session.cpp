@@ -4,6 +4,7 @@
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -200,7 +201,7 @@ runtime::TaskResult F5TTSSession::run(const runtime::TaskRequest & request) {
         req.steps = std::stoi(*v);
     }
     if (req.steps <= 0) {
-        throw std::runtime_error("num_inference_steps must be positive");
+        throw engine::runtime::InvalidRequestError("num_inference_steps must be positive");
     }
     if (const auto v = runtime::find_option(request.options, {"cfg_strength", "guidance_scale"})) {
         req.cfg_strength = std::stof(*v);

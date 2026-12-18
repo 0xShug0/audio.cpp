@@ -6,6 +6,7 @@
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/decoders/ctc_host_decoder.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/partial_text.h"
 #include "engine/framework/runtime/session_base.h"
@@ -104,7 +105,7 @@ private:
         }
         if (mode == audio::AudioChunkMode::None &&
             mono.size() > static_cast<size_t>(assets_->config.max_audio_samples)) {
-            throw std::runtime_error("OWSM-CTC v4 audio exceeds 30 seconds; use audio_chunk_mode=auto");
+            throw engine::runtime::InvalidRequestError("OWSM-CTC v4 audio exceeds 30 seconds; use audio_chunk_mode=auto");
         }
         if (language_token < 0) {
             language_token = assets_->token_id("<nolang>");

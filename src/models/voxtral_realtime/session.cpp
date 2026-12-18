@@ -1,6 +1,7 @@
 #include "engine/models/voxtral_realtime/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/partial_text.h"
@@ -49,7 +50,7 @@ VoxtralRealtimeGenerationOptions parse_generation_options(
         out.max_new_tokens = *max_new_tokens;
         out.max_new_tokens_set = true;
         if (out.max_new_tokens <= 0) {
-            throw std::runtime_error("VoxTral realtime max_tokens must be positive");
+            throw engine::runtime::InvalidRequestError("VoxTral realtime max_tokens must be positive");
         }
     }
     if (const auto do_sample = runtime::find_option_match(options, {"do_sample"})) {
@@ -68,13 +69,13 @@ VoxtralRealtimeGenerationOptions parse_generation_options(
         out.seed = *seed;
     }
     if (out.temperature <= 0.0F) {
-        throw std::runtime_error("VoxTral realtime temperature must be positive");
+        throw engine::runtime::InvalidRequestError("VoxTral realtime temperature must be positive");
     }
     if (out.top_p <= 0.0F || out.top_p > 1.0F) {
-        throw std::runtime_error("VoxTral realtime top_p must be in (0, 1]");
+        throw engine::runtime::InvalidRequestError("VoxTral realtime top_p must be in (0, 1]");
     }
     if (out.top_k < 0) {
-        throw std::runtime_error("VoxTral realtime top_k must be non-negative");
+        throw engine::runtime::InvalidRequestError("VoxTral realtime top_k must be non-negative");
     }
     return out;
 }
@@ -145,7 +146,7 @@ VoxtralRealtimeSession::VoxtralRealtimeSession(
             key != "voxtral_realtime.stream_decode_cache_steps" &&
             key != "voxtral_realtime.stream_batch_tokens" &&
             key != "voxtral_realtime.weight_type") {
-            throw std::runtime_error("unknown VoxTral realtime session option: " + key);
+            throw engine::runtime::InvalidRequestError("unknown VoxTral realtime session option: " + key);
         }
     }
     assets_->model_weights->release_storage();
