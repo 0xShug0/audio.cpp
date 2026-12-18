@@ -2490,7 +2490,7 @@
           if (voiceRef) body.voice_ref = voiceRef;
           else if (quickStartVoice) body.voice = demoVoiceSources[quickStartVoice] || quickStartVoice;
           else if (selected.default_voice) body.voice = selected.default_voice;
-          if (referenceText.trim() && supportsRequestOption(selected, 'reference_text')) {
+          if (needsVoice && referenceText.trim() && supportsRequestOption(selected, 'reference_text')) {
             body.reference_text = referenceText;
           }
           if (selected.task === 'vdes' && instructions.trim()) {
