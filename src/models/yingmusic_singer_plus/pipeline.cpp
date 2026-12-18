@@ -71,7 +71,7 @@ runtime::AudioBuffer SingerPipeline::generate_aligned(const runtime::AudioBuffer
     if (melody.sample_rate <= 0 || melody.channels <= 0 ||
         melody.samples.size() % size_t(melody.channels) ||
         !std::isfinite(options.audio_chunk_duration_sec) || options.audio_chunk_duration_sec <= 0)
-        throw std::invalid_argument("YingMusic aligned generation requires valid melody audio and a positive audio_chunk_duration_sec");
+        throw engine::runtime::InvalidRequestError("YingMusic aligned generation requires valid melody audio and a positive audio_chunk_duration_sec");
     const int64_t source_samples = int64_t(melody.samples.size() / melody.channels);
     std::string aligned_text;
     int64_t previous_end = 0;

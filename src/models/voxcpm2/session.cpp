@@ -892,7 +892,7 @@ VoxCPM2GenerationOptions VoxCPM2SessionBase::generation_options_from_request(
     options.max_tokens = assets_->config.max_length;
   }
   if (options.min_tokens > options.max_tokens) {
-    throw std::runtime_error("VoxCPM2 min_tokens must not exceed max_tokens");
+    throw engine::runtime::InvalidRequestError("VoxCPM2 min_tokens must not exceed max_tokens");
   }
   if (options.max_tokens > assets_->config.max_length) {
     throw std::runtime_error(

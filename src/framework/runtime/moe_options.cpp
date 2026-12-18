@@ -1,5 +1,6 @@
 #include "engine/framework/runtime/moe_options.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/errors.h"
 #include <algorithm>
 #include <stdexcept>
 
@@ -13,14 +14,14 @@ moe::PolicyConfig resolve_moe_policies(const std::unordered_map<std::string, std
             const auto end = selected->find(',', offset);
             const auto name = selected->substr(offset, end == std::string::npos ? end : end - offset);
             if (name == "default") {
-                if (offset || end != std::string::npos) throw std::invalid_argument("default MoE policy cannot be combined with another selection");
+                if (offset || end != std::string::npos) throw InvalidRequestError("default MoE policy cannot be combined with another selection");
             } else if (name.rfind("placement_", 0) == 0) {
-                if (placement) throw std::invalid_argument("multiple MoE placement policies selected");
+                if (placement) throw InvalidRequestError("multiple MoE placement policies selected");
                 config.placement.name = name; placement = true;
             } else if (name.rfind("cache_", 0) == 0) {
-                if (eviction) throw std::invalid_argument("multiple MoE eviction policies selected");
+                if (eviction) throw InvalidRequestError("multiple MoE eviction policies selected");
                 config.eviction.name = name; eviction = true;
-            } else throw std::invalid_argument("unknown MoE policy: " + name);
+            } else throw InvalidRequestError("unknown MoE policy: " + name);
             if (end == std::string::npos) break;
             offset = end + 1;
         }
@@ -31,11 +32,11 @@ moe::PolicyConfig resolve_moe_policies(const std::unordered_map<std::string, std
         if (item.first.rfind(placement, 0) == 0) config.placement.parameters.emplace(item.first.substr(placement.size()), item.second);
         else if (item.first.rfind(eviction, 0) == 0) config.eviction.parameters.emplace(item.first.substr(eviction.size()), item.second);
         else if (item.first.rfind("moe_policy_params.", 0) == 0)
-            throw std::invalid_argument("MoE policy parameters require placement or eviction scope: " + item.first);
+            throw InvalidRequestError("MoE policy parameters require placement or eviction scope: " + item.first);
     }
     if (const auto share = find_option(options, {"moe_cpu_share"})) {
         if (config.placement.name != "default" || !config.placement.parameters.empty())
-            throw std::invalid_argument("moe_cpu_share conflicts with an explicit placement policy");
+            throw InvalidRequestError("moe_cpu_share conflicts with an explicit placement policy");
         config.placement.name = "placement_cpu_share";
         config.placement.parameters.emplace("share", *share);
     }
@@ -48,7 +49,7 @@ moe::EngineConfig resolve_moe_options(
     const auto alias = [&](std::string_view shared, std::string_view local) {
         const std::string legacy = prefix + std::string(local);
         if (options.count(std::string(shared)) && options.count(legacy))
-            throw std::invalid_argument("MoE options contain both " + std::string(shared) + " and " + legacy);
+            throw InvalidRequestError("MoE options contain both " + std::string(shared) + " and " + legacy);
         return legacy;
     };
     const auto disk = alias("moe_disk_experts", "disk_experts");
@@ -64,17 +65,17 @@ moe::EngineConfig resolve_moe_options(
         policy.host_cache_slots = *slots;
     if (policy.host_cache_slots < 0 || (policy.host_cache_slots &&
         (policy.residency != moe::Residency::Staged || policy.pin_host_weights)))
-        throw std::invalid_argument("moe_host_expert_cache_size must be nonnegative and requires unpinned staged experts when enabled");
+        throw InvalidRequestError("moe_host_expert_cache_size must be nonnegative and requires unpinned staged experts when enabled");
     if (const auto value = find_option(options, {"moe_overlap_prefill"}))
         policy.overlap_prefill = parse_bool_option(*value, "moe_overlap_prefill");
     const auto readers = alias("moe_disk_expert_read_threads", "disk_expert_read_threads");
     policy.read_threads = parse_positive_i64_option(options,
         {"moe_disk_expert_read_threads", readers}, policy.read_threads);
-    if (policy.read_threads > 64) throw std::invalid_argument("MoE disk expert read threads must be between 1 and 64");
+    if (policy.read_threads > 64) throw InvalidRequestError("MoE disk expert read threads must be between 1 and 64");
     const auto cpu = alias("moe_cpu_expert_layers", "cpu_expert_layers");
     if (const auto value = parse_i64_option(options, {"moe_cpu_expert_layers", cpu})) {
         if (*value < 0 || static_cast<uint64_t>(*value) > moe_layers)
-            throw std::invalid_argument("MoE CPU expert layer count exceeds the number of MoE layers");
+            throw InvalidRequestError("MoE CPU expert layer count exceeds the number of MoE layers");
         policy.cpu_layers.resize(static_cast<size_t>(*value));
         for (size_t i = 0; i < policy.cpu_layers.size(); ++i) policy.cpu_layers[i] = i;
     }

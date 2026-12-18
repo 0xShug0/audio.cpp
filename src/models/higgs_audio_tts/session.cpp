@@ -282,7 +282,7 @@ runtime::TaskResult HiggsTTSSession::synthesize(const runtime::TaskRequest & req
     if (streaming) {
         const auto frames = runtime::parse_i64_option(request.options, {"stream_frames_per_event"}).value_or(32);
         if (frames <= 0) {
-            throw std::runtime_error("Higgs TTS stream_frames_per_event must be positive");
+            throw engine::runtime::InvalidRequestError("Higgs TTS stream_frames_per_event must be positive");
         }
         stream_config.frames_per_chunk = static_cast<size_t>(frames);
         stream_config.frame_width = static_cast<size_t>(assets_->config.audio.num_codebooks);

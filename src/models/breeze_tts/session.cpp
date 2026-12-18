@@ -383,7 +383,7 @@ runtime::TaskResult BreezeTTSSession::generate_stream(const runtime::TaskRequest
     const auto frames_per_event = runtime::parse_i64_option(request.options, {"stream_frames_per_event"})
         .value_or(16);
     if (frames_per_event <= 0) {
-        throw std::runtime_error("BreezeTTS stream_frames_per_event must be positive");
+        throw engine::runtime::InvalidRequestError("BreezeTTS stream_frames_per_event must be positive");
     }
     const auto lookahead = runtime::parse_i64_option(request.options, {"stream_lookahead_margin"}).value_or(0);
     if (lookahead < 0) {

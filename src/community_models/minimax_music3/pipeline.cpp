@@ -1,4 +1,5 @@
 #include "engine/community_models/minimax_music3/pipeline.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
@@ -151,16 +152,16 @@ struct MiniMaxMusic3PipelineRuntime::Impl {
 
     runtime::AudioBuffer generate(const MiniMaxMusic3Request & request) {
         if (request.duration_sec <= 0.0) {
-            throw std::runtime_error("MiniMax Music 3 duration_sec must be positive");
+            throw engine::runtime::InvalidRequestError("MiniMax Music 3 duration_sec must be positive");
         }
         if (request.num_inference_steps <= 0) {
-            throw std::runtime_error("MiniMax Music 3 num_inference_steps must be positive");
+            throw engine::runtime::InvalidRequestError("MiniMax Music 3 num_inference_steps must be positive");
         }
         if (request.guidance_scale <= 0.0F || request.ar_guidance_scale <= 0.0F) {
             throw std::runtime_error("MiniMax Music 3 guidance scales must be positive");
         }
         if (request.top_k <= 0) {
-            throw std::runtime_error("MiniMax Music 3 top_k must be positive");
+            throw engine::runtime::InvalidRequestError("MiniMax Music 3 top_k must be positive");
         }
         const int64_t target_frames = std::min<int64_t>(
             assets->config.max_audio_frames,
@@ -184,16 +185,16 @@ struct MiniMaxMusic3PipelineRuntime::Impl {
         const MiniMaxMusic3Request & request,
         const std::vector<uint64_t> & take_seeds) {
         if (request.duration_sec <= 0.0) {
-            throw std::runtime_error("MiniMax Music 3 duration_sec must be positive");
+            throw engine::runtime::InvalidRequestError("MiniMax Music 3 duration_sec must be positive");
         }
         if (request.num_inference_steps <= 0) {
-            throw std::runtime_error("MiniMax Music 3 num_inference_steps must be positive");
+            throw engine::runtime::InvalidRequestError("MiniMax Music 3 num_inference_steps must be positive");
         }
         if (request.guidance_scale <= 0.0F || request.ar_guidance_scale <= 0.0F) {
             throw std::runtime_error("MiniMax Music 3 guidance scales must be positive");
         }
         if (request.top_k <= 0) {
-            throw std::runtime_error("MiniMax Music 3 top_k must be positive");
+            throw engine::runtime::InvalidRequestError("MiniMax Music 3 top_k must be positive");
         }
         const int64_t takes = static_cast<int64_t>(take_seeds.size());
         if (takes <= 0) {

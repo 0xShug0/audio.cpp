@@ -65,7 +65,7 @@ public:
             if (!request.audio_input) throw engine::runtime::InvalidRequestError("Cohere Transcribe 2.0 requires audio input");
             forced = session.task_ == runtime::VoiceTaskKind::Alignment;
             if (forced && (!request.text_input || request.text_input->text.empty()))
-                throw std::runtime_error("Cohere forced alignment requires transcript text");
+                throw engine::runtime::InvalidRequestError("Cohere forced alignment requires transcript text");
             timestamps = forced || runtime::parse_bool_option(
                 runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
             if (timestamps && !session.alignment_) session.alignment_ = std::make_unique<AlignmentProcessor>(*session.assets_, session.execution_context().config().threads);

@@ -47,7 +47,7 @@ std::pair<std::string, std::string> resolve_voice(
     if (key.empty()) return {id, ""};
     static const auto codes = text::LanguageMap::exact({
         {"en-us", "", {"en", "us", "american", "american english"}}});
-    if (!codes.find(key)) throw std::runtime_error("unsupported Kitten language: " + *hint + " (English only: en-us)");
+    if (!codes.find(key)) throw engine::runtime::InvalidRequestError("unsupported Kitten language: " + *hint + " (English only: en-us)");
     return {id, "en-us"};
 }
 
@@ -107,7 +107,7 @@ PreparedFrontendText prepare_frontend_text(const runtime::Transcript &text, cons
         return {std::move(normalized), std::move(ps)};
     }
     if (language_code != "en-us") {
-        throw std::runtime_error("unsupported Kitten language code: " + language_code + " (English only: en-us)");
+        throw engine::runtime::InvalidRequestError("unsupported Kitten language code: " + language_code + " (English only: en-us)");
     }
     namespace prep = engine::text::normalization;
     static const prep::PreparationOptions options{

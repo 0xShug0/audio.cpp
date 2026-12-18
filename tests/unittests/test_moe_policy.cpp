@@ -1,5 +1,6 @@
 #include "engine/framework/moe_engine/moe_policy.h"
 #include "engine/framework/runtime/moe_options.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/debug/profiler.h"
 
@@ -137,7 +138,7 @@ void option_contracts() {
         require(translated.policies.placement.name == "placement_cpu_share" && translated.policies.placement.parameters.at("share") == "0.5", "legacy CPU share was not translated to placement selection");
         bool conflict = false;
         try { (void)resolve_moe_options({{"moe_disk_experts", "true"}, {prefix + "disk_experts", "false"}}, family, defaults, 6); }
-        catch (const std::invalid_argument &) { conflict = true; }
+        catch (const engine::runtime::InvalidRequestError &) { conflict = true; }
         require(conflict, "shared/family option conflict was silently accepted");
     }
     const auto combined = engine::runtime::resolve_moe_policies({{"moe_policy", "placement_cpu_share,cache_frequency_aware"},

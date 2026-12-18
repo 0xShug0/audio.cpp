@@ -98,7 +98,7 @@ NeuTTSGenerationOptions request_generation_options(const runtime::TaskRequest & 
         throw engine::runtime::InvalidRequestError("NeuTTS max_tokens must be non-negative");
     }
     if (out.min_tokens < 0 || (out.max_tokens > 0 && out.min_tokens > out.max_tokens)) {
-        throw std::runtime_error("NeuTTS min_tokens must be non-negative and not exceed max_tokens");
+        throw engine::runtime::InvalidRequestError("NeuTTS min_tokens must be non-negative and not exceed max_tokens");
     }
     if (out.temperature <= 0.0F) {
         throw engine::runtime::InvalidRequestError("NeuTTS temperature must be positive");

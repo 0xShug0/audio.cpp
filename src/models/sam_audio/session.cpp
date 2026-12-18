@@ -73,15 +73,15 @@ public:
         const auto image_path = runtime::find_option(request.options, {"reference_image_file", "reference_image_path"});
         const auto video_path = runtime::find_option(request.options, {"reference_video_file", "reference_video_path"});
         if (image_path && video_path)
-            throw std::runtime_error("SAM Audio accepts either reference_image_file or reference_video_file, not both");
+            throw engine::runtime::InvalidRequestError("SAM Audio accepts either reference_image_file or reference_video_file, not both");
         if (steps <= 0 || requested_seed < -1 || requested_seed > UINT32_MAX)
-            throw std::runtime_error("SAM Audio requires positive steps and a seed from -1 through 4294967295");
+            throw engine::runtime::InvalidRequestError("SAM Audio requires positive steps and a seed from -1 through 4294967295");
         const uint32_t seed = requested_seed == -1 ? runtime::random_u32_seed() : static_cast<uint32_t>(requested_seed);
         const auto start = std::chrono::steady_clock::now();
         const auto & input = *request.audio_input;
         const auto mono = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
             input.samples, input.sample_rate, input.channels, assets_->sample_rate);
-        if (mono.empty()) throw std::runtime_error("SAM Audio input audio is empty");
+        if (mono.empty()) throw engine::runtime::InvalidRequestError("SAM Audio input audio is empty");
         const auto encoded = encoder_->encode(mono);
         const auto text = text_->encode(request.text_input->text);
         DiTConditioning conditioning;

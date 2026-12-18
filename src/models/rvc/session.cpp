@@ -133,7 +133,7 @@ runtime::RunMode RvcSession::run_mode() const {
 
 void RvcSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio.has_value()) {
-        throw std::runtime_error("RVC prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("RVC prepare() requires an audio contract");
     }
     if (request.audio->sample_rate <= 0 || request.audio->channels <= 0 || request.audio->max_input_samples <= 0) {
         throw std::runtime_error("RVC prepare() received an invalid audio contract");

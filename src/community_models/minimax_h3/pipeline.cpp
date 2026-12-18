@@ -1,4 +1,5 @@
 #include "engine/community_models/minimax_h3/pipeline.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/community_models/minimax_h3/audio_vae_decoder.h"
 #include "engine/community_models/minimax_h3/dit_acceleration.h"
@@ -252,7 +253,7 @@ MiniMaxH3GenerateResult MiniMaxH3PipelineRuntime::generate(const MiniMaxH3Genera
         throw std::runtime_error("MiniMax-H3 DiT acceleration currently requires the Euler sampler");
     }
     if (request.dit_acceleration == MiniMaxH3DiTAccelerationMode::Spectrum && cfg_enabled) {
-        throw std::runtime_error("MiniMax-H3 Spectrum acceleration currently requires guidance_scale=1.0");
+        throw engine::runtime::InvalidRequestError("MiniMax-H3 Spectrum acceleration currently requires guidance_scale=1.0");
     }
     if (request.dit_layerwise) {
         const auto weight_start = Clock::now();

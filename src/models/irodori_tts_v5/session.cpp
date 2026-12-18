@@ -313,7 +313,7 @@ public:
             codec_execution_ = std::make_unique<core::ExecutionContext>(codec_config);
             codec_execution = codec_execution_.get();
         } else if (codec_backend != "same") {
-            throw std::runtime_error("Invalid irodori_tts_v5.codec_backend: " + codec_backend);
+            throw engine::runtime::InvalidRequestError("Invalid irodori_tts_v5.codec_backend: " + codec_backend);
         }
         encoder_ = std::make_unique<IrodoriV5ConditionEncoder>(assets_, execution_context, condition_arena,
                                                                condition_weights, weight_type);

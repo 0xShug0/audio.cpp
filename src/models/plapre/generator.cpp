@@ -1,4 +1,5 @@
 #include "engine/models/plapre/generator.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/attention_fallback.h"
@@ -186,14 +187,14 @@ struct PlapreLlamaGenerator::Impl {
             !std::isfinite(options.temperature) || options.temperature < 0 ||
             !std::isfinite(options.top_p) || options.top_p <= 0 || options.top_p > 1 ||
             options.top_k < -1 || options.stop_ids.empty()) {
-            throw std::runtime_error("invalid Plapre sampling options");
+            throw engine::runtime::InvalidRequestError("invalid Plapre sampling options");
         }
         for (const auto id : options.stop_ids) {
             if (id < 0 || id >= config_.vocabulary) throw std::runtime_error("Plapre stop token is outside the vocabulary");
         }
         const auto steps = static_cast<int64_t>(embeddings.size() / config_.hidden);
         if (options.max_tokens > config_.context_length - steps) {
-            throw std::runtime_error("Plapre prompt and max_tokens exceed the model context length");
+            throw engine::runtime::InvalidRequestError("Plapre prompt and max_tokens exceed the model context length");
         }
         const auto prefill_start = std::chrono::steady_clock::now();
         // CUDA's single-query vector kernel requires a 256-aligned K/V extent.

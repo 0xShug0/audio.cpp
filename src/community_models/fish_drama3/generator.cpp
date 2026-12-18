@@ -179,7 +179,7 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.kv_cache_type"})) {
         if (*value == "f16") backbone_config.kv_cache_type = GGML_TYPE_F16;
         else if (*value == "f32") backbone_config.kv_cache_type = GGML_TYPE_F32;
-        else throw std::runtime_error("fish_drama3.kv_cache_type requires f32 or f16");
+        else throw engine::runtime::InvalidRequestError("fish_drama3.kv_cache_type requires f32 or f16");
     }
     debug::trace_log_scalar("fish_drama3.perf_mode", perf_mode);
     debug::trace_log_scalar("fish_drama3.device_sampling", device_sampling_);
@@ -210,7 +210,7 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     auto codec_backend = options.backend;
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.codec_backend"})) {
         if (*value == "cpu") codec_backend.type = core::BackendType::Cpu;
-        else if (*value != "same") throw std::runtime_error("fish_drama3.codec_backend requires cpu or same");
+        else if (*value != "same") throw engine::runtime::InvalidRequestError("fish_drama3.codec_backend requires cpu or same");
     }
     codec_execution_ = std::make_unique<core::ExecutionContext>(codec_backend);
     codecs::FishDacCodecRuntimeOptions codec_options;

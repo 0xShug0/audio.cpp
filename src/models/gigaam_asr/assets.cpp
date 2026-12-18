@@ -1,4 +1,5 @@
 #include "engine/models/gigaam_asr/model.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/io/text.h"
 #include "engine/framework/model_spec/package.h"
@@ -46,7 +47,7 @@ std::vector<float> GigaAMAssets::language_embedding(std::string language) const 
     std::vector<int> slot_counts(languages.size() + 1, 0);
     std::string tag;
     if (language.empty() || language.back() == '-') {
-        throw std::runtime_error("Invalid GigaAM language hint: " + language);
+        throw engine::runtime::InvalidRequestError("Invalid GigaAM language hint: " + language);
     }
     while (std::getline(tags, tag, '-')) {
         // The reference deduplicates split tags before lookup strips whitespace and folds aliases.
@@ -60,7 +61,7 @@ std::vector<float> GigaAMAssets::language_embedding(std::string language) const 
         }
         const auto found = std::find(languages.begin(), languages.end(), tag == "kz" ? "kk" : tag);
         if (found == languages.end()) {
-            throw std::runtime_error("Unsupported GigaAM language hint: " + tag);
+            throw engine::runtime::InvalidRequestError("Unsupported GigaAM language hint: " + tag);
         }
         ++slot_counts[1 + static_cast<size_t>(found - languages.begin())];
     }

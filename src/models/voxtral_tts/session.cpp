@@ -40,7 +40,7 @@ public:
             runtime::find_option(options.options, {"voxtral_tts.kv_cache_type"}).value_or("f16"));
         if (cache != assets::TensorStorageType::F32 && cache != assets::TensorStorageType::F16 &&
             cache != assets::TensorStorageType::BF16) {
-            throw std::runtime_error("Voxtral TTS kv_cache_type must be f32, f16, or bf16");
+            throw engine::runtime::InvalidRequestError("Voxtral TTS kv_cache_type must be f32, f16, or bf16");
         }
         ar_ = std::make_unique<VoxtralMinistralARRuntime>(*assets_, execution_context(), storage,
                                                          assets::ggml_type_for_tensor_storage(cache));

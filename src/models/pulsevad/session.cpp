@@ -46,7 +46,7 @@ public:
             request.options, kRequestAliases, "PulseVAD", "request");
         runtime::validate_spec_backed_request_options(options, request.option_arrays, *contract_, "PulseVAD");
         if (!request.audio) {
-            throw std::runtime_error("PulseVAD preparation requires an audio contract");
+            throw engine::runtime::InvalidRequestError("PulseVAD preparation requires an audio contract");
         }
         mark_prepared();
     }

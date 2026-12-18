@@ -174,7 +174,7 @@ runtime::RunMode HiggsAudioSTTSession::run_mode() const {
 void HiggsAudioSTTSession::prepare(const runtime::SessionPreparationRequest & request) {
     const auto prepare_start = Clock::now();
     if (!request.audio.has_value()) {
-        throw std::runtime_error("Higgs Audio STT prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("Higgs Audio STT prepare() requires an audio contract");
     }
     mark_prepared();
     debug::timing_log_scalar("higgs_audio_stt.prepare_ms", engine::debug::elapsed_ms(prepare_start, Clock::now()));

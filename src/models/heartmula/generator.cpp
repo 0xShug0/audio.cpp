@@ -1,4 +1,5 @@
 #include "engine/models/heartmula/generator.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/sampling/torch_random.h"
 
@@ -38,7 +39,7 @@ int32_t sample_topk_row(
         throw std::runtime_error("HeartMuLa sampler requires logits");
     }
     if (!(temperature > 0.0F)) {
-        throw std::runtime_error("HeartMuLa sampler temperature must be positive");
+        throw engine::runtime::InvalidRequestError("HeartMuLa sampler temperature must be positive");
     }
     if (topk <= 0 || topk > vocab_size) {
         throw std::runtime_error("HeartMuLa sampler topk is out of range");

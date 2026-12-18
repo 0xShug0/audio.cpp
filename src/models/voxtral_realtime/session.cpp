@@ -168,7 +168,7 @@ runtime::RunMode VoxtralRealtimeSession::run_mode() const {
 
 void VoxtralRealtimeSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio.has_value()) {
-        throw std::runtime_error("VoxTral realtime prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("VoxTral realtime prepare() requires an audio contract");
     }
     mark_prepared();
 }

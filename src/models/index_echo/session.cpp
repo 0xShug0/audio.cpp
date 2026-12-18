@@ -125,7 +125,7 @@ public:
         const float temperature = runtime::parse_finite_float_option(request.options, {"temperature"}).value_or(0.0F);
         const int64_t seed = runtime::parse_i64_option(request.options, {"seed"}).value_or(0);
         if (temperature < 0.0F || temperature > 2.0F || seed < 0 || seed > INT32_MAX) {
-            throw std::runtime_error("Index-Echo-S2TT requires temperature in [0, 2] and seed in [0, 2147483647]");
+            throw engine::runtime::InvalidRequestError("Index-Echo-S2TT requires temperature in [0, 2] and seed in [0, 2147483647]");
         }
         const auto & input = *request.audio_input;
         const auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(input.samples, input.sample_rate,

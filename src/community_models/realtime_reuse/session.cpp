@@ -1,6 +1,7 @@
 #include "engine/community_models/realtime_reuse/session.h"
 #include "engine/community_models/realtime_reuse/frontend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -30,7 +31,7 @@ public:
         require_prepared("Real-time RE-USE run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Real-time RE-USE");
         if (!request.audio_input || request.audio_input->channels != 1 || request.audio_input->samples.empty())
-            throw std::runtime_error("Real-time RE-USE requires nonempty mono audio");
+            throw engine::runtime::InvalidRequestError("Real-time RE-USE requires nonempty mono audio");
         const auto started = std::chrono::steady_clock::now();
         const auto & input = *request.audio_input;
         runtime::TaskResult result;
@@ -51,7 +52,7 @@ public:
     }
     runtime::StreamEvent process_audio_chunk(const runtime::AudioChunk & chunk) override {
         if (!active_) throw std::runtime_error("Real-time RE-USE stream has not started");
-        if (chunk.channels != 1) throw std::runtime_error("Real-time RE-USE streaming requires mono audio");
+        if (chunk.channels != 1) throw engine::runtime::InvalidRequestError("Real-time RE-USE streaming requires mono audio");
         if (!frontend_) {
             sample_rate_ = chunk.sample_rate;
             frontend_ = std::make_unique<StreamingFrontend>(*runtime_, sample_rate_, execution_context().config().threads);

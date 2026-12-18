@@ -149,7 +149,7 @@ runtime::RunMode HTDemucsSession::run_mode() const {
 
 void HTDemucsSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio.has_value()) {
-        throw std::runtime_error("HTDemucs prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("HTDemucs prepare() requires an audio contract");
     }
     const auto & config = pipeline_->config();
     if (request.audio->sample_rate != config.sample_rate) {

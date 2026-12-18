@@ -141,7 +141,7 @@ private:
             throw std::runtime_error("CrisperWhisper alignment and verbatimize require transcript text input");
         }
         if (task_ == runtime::VoiceTaskKind::Alignment && transcription_mode_ == "verbatimize") {
-            throw std::runtime_error("CrisperWhisper alignment requires transcription_mode=verbatim or intended");
+            throw engine::runtime::InvalidRequestError("CrisperWhisper alignment requires transcription_mode=verbatim or intended");
         }
         max_tokens_ = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(256);
         return_timestamps_ = runtime::parse_bool_option(

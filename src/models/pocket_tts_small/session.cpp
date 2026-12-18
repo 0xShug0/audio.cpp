@@ -580,7 +580,7 @@ SessionConfig Session::resolve_config() const {
     const auto & flow = plan.at("flow");
     config.native_flow = flow.impl == "native";
     if (const auto value = runtime::find_option(options().options, {"pocket_tts_small.kv_cache_type"})) {
-        if (*value != "f32" && *value != "f16") throw std::runtime_error("pocket_tts_small.kv_cache_type must be f32 or f16");
+        if (*value != "f32" && *value != "f16") throw engine::runtime::InvalidRequestError("pocket_tts_small.kv_cache_type must be f32 or f16");
         config.kv_cache_type = *value == "f16" ? GGML_TYPE_F16 : GGML_TYPE_F32;
     }
     auto attention = core::AttentionPreference::Auto;

@@ -165,7 +165,7 @@ runtime::RunMode MmsForcedAlignerSession::run_mode() const {
 
 void MmsForcedAlignerSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio.has_value() || !request.text.has_value()) {
-        throw std::runtime_error("MMS forced aligner prepare() requires audio and transcript contracts");
+        throw engine::runtime::InvalidRequestError("MMS forced aligner prepare() requires audio and transcript contracts");
     }
     mark_prepared();
 }
@@ -185,7 +185,7 @@ runtime::TaskResult MmsForcedAlignerSession::run(const runtime::TaskRequest & re
         throw engine::runtime::InvalidRequestError("MMS forced aligner run() requires audio_input");
     }
     if (!request.text_input.has_value() || request.text_input->text.empty() || request.text_input->language.empty()) {
-        throw std::runtime_error("MMS forced aligner run() requires transcript text and language");
+        throw engine::runtime::InvalidRequestError("MMS forced aligner run() requires transcript text and language");
     }
     runtime::validate_spec_backed_request_options(request.options, *contract_, "MMS forced aligner");
     const auto wall_start = Clock::now();

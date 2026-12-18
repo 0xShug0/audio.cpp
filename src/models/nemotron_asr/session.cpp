@@ -229,7 +229,7 @@ runtime::RunMode NemotronASROfflineSession::run_mode() const {
 void NemotronASROfflineSession::prepare(const runtime::SessionPreparationRequest & request) {
     const auto prepare_start = Clock::now();
     if (!request.audio.has_value()) {
-        throw std::runtime_error("Nemotron ASR prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("Nemotron ASR prepare() requires an audio contract");
     }
     validate_request_options(request.options);
     const int64_t lookahead = lookahead_for_options(request.options);
@@ -453,7 +453,7 @@ runtime::RunMode NemotronASRStreamingSession::run_mode() const {
 void NemotronASRStreamingSession::prepare(const runtime::SessionPreparationRequest & request) {
     const auto prepare_start = Clock::now();
     if (!request.audio.has_value()) {
-        throw std::runtime_error("Nemotron ASR streaming prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("Nemotron ASR streaming prepare() requires an audio contract");
     }
     validate_request_options(request.options);
     streaming_options_ = request.options;

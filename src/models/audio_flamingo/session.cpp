@@ -56,7 +56,7 @@ public:
     runtime::RunMode run_mode() const override { return task_.mode; }
     void prepare(const runtime::SessionPreparationRequest & request) override {
         if (!request.audio) {
-            throw std::runtime_error("Audio Flamingo requires an audio preparation contract");
+            throw engine::runtime::InvalidRequestError("Audio Flamingo requires an audio preparation contract");
         }
         mark_prepared();
     }

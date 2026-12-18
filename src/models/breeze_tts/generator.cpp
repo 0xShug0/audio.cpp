@@ -1,4 +1,5 @@
 #include "engine/models/breeze_tts/generator.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -1635,7 +1636,7 @@ struct BreezeGeneratorRuntime::Impl {
         const double prompt_ms = engine::debug::measure_ms([&] {
             if (!reference_codes.empty()) {
                 if (request.reference_text.empty()) {
-                    throw std::runtime_error("BreezeTTS clone requires reference_text");
+                    throw engine::runtime::InvalidRequestError("BreezeTTS clone requires reference_text");
                 }
                 cond_branch = tokenizer.build_clone(request.text, request.instruction, request.reference_text, reference_frames);
                 if (use_cfg) {
@@ -1850,7 +1851,7 @@ struct BreezeGeneratorRuntime::Impl {
         const double prompt_ms = engine::debug::measure_ms([&] {
             if (!reference_codes.empty()) {
                 if (request.reference_text.empty()) {
-                    throw std::runtime_error("BreezeTTS clone requires reference_text");
+                    throw engine::runtime::InvalidRequestError("BreezeTTS clone requires reference_text");
                 }
                 cond_branch = tokenizer.build_clone(request.text, request.instruction, request.reference_text, reference_frames);
                 if (use_cfg) {

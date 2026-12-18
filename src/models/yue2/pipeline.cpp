@@ -1,4 +1,5 @@
 #include "engine/models/yue2/pipeline.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -579,7 +580,7 @@ private:
         config.decoder_latent_dim = assets->config.vae.latent_dim;
         if (assets->config.vae.use_u1) {
             if (vae_weight_type != assets::TensorStorageType::Native && vae_weight_type != assets::TensorStorageType::F32)
-                throw std::invalid_argument("YuE2 U1 + D256 requires yue2.vae_weight_type=native or f32");
+                throw engine::runtime::InvalidRequestError("YuE2 U1 + D256 requires yue2.vae_weight_type=native or f32");
             config.decoder_latent_dim = 128;
             config.decoder_input_kernel = 13;
             config.decoder_input_stride = 2;

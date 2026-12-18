@@ -1,4 +1,5 @@
 #include "engine/community_models/nemotron_transcribe/assets.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/model_spec/package.h"
 
@@ -139,7 +140,7 @@ void parse_decoder(const json::Value & root, TranscribeAssets & assets) {
 
 assets::TensorStorageType transcribe_weight_type(std::string_view value) {
     if (value != "native" && value != "f32" && value != "f16" && value != "bf16" && value != "q8_0")
-        throw std::runtime_error("Nemotron Transcribe weight_type must be native, f32, f16, bf16 or q8_0");
+        throw engine::runtime::InvalidRequestError("Nemotron Transcribe weight_type must be native, f32, f16, bf16 or q8_0");
     return assets::parse_tensor_storage_type(value);
 }
 

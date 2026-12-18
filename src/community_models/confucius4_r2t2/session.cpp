@@ -169,7 +169,7 @@ R2T2ASRSession::R2T2ASRSession(
         stream_config_.max_new_tokens = *value;
     }
     if (stream_config_.chunk_seconds <= 0.0) {
-        throw std::runtime_error("confucius4_r2t2.chunk_size_ms must be positive");
+        throw engine::runtime::InvalidRequestError("confucius4_r2t2.chunk_size_ms must be positive");
     }
     if (stream_config_.unfixed_chunk_num < 0 || stream_config_.unfixed_token_num < 0) {
         throw std::runtime_error("confucius4_r2t2.unfixed_chunk_num and confucius4_r2t2.unfixed_token_num must be non-negative");

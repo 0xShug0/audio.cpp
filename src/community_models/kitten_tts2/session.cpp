@@ -189,7 +189,7 @@ public:
         if (reference) {
             const auto transcript = request.options.find("reference_text");
             if (transcript == request.options.end() || transcript->second.find_first_not_of(" \r\n\t") == std::string::npos)
-                throw std::runtime_error("Kitten voice cloning requires reference_text matching the reference audio");
+                throw engine::runtime::InvalidRequestError("Kitten voice cloning requires reference_text matching the reference audio");
             selected = &clone_voice(*reference, transcript->second);
         } else {
             if (task_.task == runtime::VoiceTaskKind::VoiceCloning)
@@ -459,11 +459,11 @@ private:
         if (!std::isfinite(sampling_options.temperature) || sampling_options.temperature < 0 ||
             !std::isfinite(sampling_options.top_p) || sampling_options.top_p <= 0 || sampling_options.top_p > 1 ||
             !std::isfinite(sampling_options.min_p) || sampling_options.min_p < 0 || sampling_options.min_p > 1 || sampling_options.top_k < 0)
-            throw std::runtime_error("invalid Kitten TTS 2 sampling options");
+            throw engine::runtime::InvalidRequestError("invalid Kitten TTS 2 sampling options");
         sampling_options.do_sample=sampling_options.temperature>0;
         if (!sampling_options.do_sample) sampling_options.temperature=1;
         const float repetition=runtime::parse_float_option(options,{"repetition_penalty"}).value_or(1.1f);
-        if (!std::isfinite(repetition) || repetition < 1) throw std::runtime_error("invalid Kitten repetition_penalty");
+        if (!std::isfinite(repetition) || repetition < 1) throw engine::runtime::InvalidRequestError("invalid Kitten repetition_penalty");
         sampling::HfSampler sampler;
         sampling::HfSamplerScratch scratch;
         std::vector<int32_t> codes;

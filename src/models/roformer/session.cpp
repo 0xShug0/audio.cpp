@@ -148,7 +148,7 @@ RoformerSession::RoformerSession(
         {config.family() + ".num_overlap"},
         config.inference_num_overlap);
     if (overlap > chunk_size_) {
-        throw std::runtime_error(config.family() + ".num_overlap must not exceed chunk_size");
+        throw engine::runtime::InvalidRequestError(config.family() + ".num_overlap must not exceed chunk_size");
     }
     step_ = chunk_size_ / overlap;
     fade_size_ = chunk_size_ / 10;
@@ -182,7 +182,7 @@ runtime::RunMode RoformerSession::run_mode() const {
 
 void RoformerSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio.has_value()) {
-        throw std::runtime_error("RoFormer prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("RoFormer prepare() requires an audio contract");
     }
     if (request.audio->sample_rate != assets_->config.sample_rate) {
         throw std::runtime_error(

@@ -40,7 +40,7 @@ public:
 
     void prepare(const runtime::SessionPreparationRequest & request) override {
         if (!request.audio.has_value()) {
-            throw std::runtime_error("SAMSONE requires an audio preparation contract");
+            throw engine::runtime::InvalidRequestError("SAMSONE requires an audio preparation contract");
         }
         mark_prepared();
     }

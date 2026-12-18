@@ -70,7 +70,7 @@ public:
     runtime::VoiceTaskKind task_kind() const override { return runtime::VoiceTaskKind::Asr; }
     runtime::RunMode run_mode() const override { return runtime::RunMode::Offline; }
     void prepare(const runtime::SessionPreparationRequest & request) override {
-        if (!request.audio) throw std::runtime_error("Hviske v6 requires audio preparation");
+        if (!request.audio) throw engine::runtime::InvalidRequestError("Hviske v6 requires audio preparation");
         mark_prepared();
     }
     runtime::TaskResult run(const runtime::TaskRequest & request) override {

@@ -391,7 +391,7 @@ runtime::RunMode ParakeetTDTOfflineSession::run_mode() const { return run_mode_i
 void ParakeetTDTOfflineSession::prepare(const runtime::SessionPreparationRequest & request) {
     const auto prepare_start = Clock::now();
     if (!request.audio.has_value()) {
-        throw std::runtime_error("Parakeet TDT prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("Parakeet TDT prepare() requires an audio contract");
     }
     int64_t capacity_samples = request.audio->max_input_samples;
     int capacity_channels = request.audio->channels;
@@ -883,7 +883,7 @@ void ParakeetTDTStreamingSession::prepare(
     const runtime::SessionPreparationRequest& request) {
     const auto prepare_start = Clock::now();
     if (!request.audio.has_value()) {
-        throw std::runtime_error("Parakeet TDT buffered streaming prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("Parakeet TDT buffered streaming prepare() requires an audio contract");
     }
     if (request.audio->sample_rate != assets_->config.frontend.sample_rate ||
         request.audio->channels != 1) {

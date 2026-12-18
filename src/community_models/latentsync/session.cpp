@@ -5,6 +5,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/options.h"
@@ -68,7 +69,7 @@ public:
         require_prepared("LatentSync run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "LatentSync");
         const auto video_path = runtime::find_option(request.options, {"reference_video_file"});
-        if (!request.audio_input || !video_path || video_path->empty()) throw std::runtime_error("LatentSync requires audio and reference_video_file");
+        if (!request.audio_input || !video_path || video_path->empty()) throw engine::runtime::InvalidRequestError("LatentSync requires audio and reference_video_file");
         LatentSyncGenerationOptions options;
         options.steps = runtime::parse_positive_i64_option(request.options, {"num_inference_steps"}, 20);
         options.cache_interval = runtime::parse_positive_i64_option(request.options, {"cache_interval"}, 1);

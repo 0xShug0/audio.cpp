@@ -436,7 +436,7 @@ HeartMuLaPromptRequest HeartMuLaSession::make_request(const runtime::TaskRequest
         throw std::runtime_error("HeartMuLa does not consume audio_input");
     }
     if (request.voice.has_value() && request.voice->speaker.has_value()) {
-        throw std::runtime_error("HeartMuLa does not consume speaker references");
+        throw engine::runtime::InvalidRequestError("HeartMuLa does not consume speaker references");
     }
     if (!request.input_artifacts.empty()) {
         throw runtime::InvalidRequestError("HeartMuLa does not consume input artifacts");
@@ -445,10 +445,10 @@ HeartMuLaPromptRequest HeartMuLaSession::make_request(const runtime::TaskRequest
     out.tags = request_tags(request);
     out.lyrics = request_lyrics(request);
     if (out.tags.empty()) {
-        throw std::runtime_error("HeartMuLa requires non-empty tags");
+        throw engine::runtime::InvalidRequestError("HeartMuLa requires non-empty tags");
     }
     if (out.lyrics.empty()) {
-        throw std::runtime_error("HeartMuLa requires non-empty lyrics");
+        throw engine::runtime::InvalidRequestError("HeartMuLa requires non-empty lyrics");
     }
     out.options = generation_options_from_request(request);
     return out;

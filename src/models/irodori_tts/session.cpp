@@ -77,7 +77,7 @@ IrodoriCodecBackend parse_codec_backend(const runtime::SessionOptions & options)
     if (*value == "cpu") {
       return IrodoriCodecBackend::Cpu;
     }
-    throw std::runtime_error("Invalid irodori_tts.codec_backend: " + *value);
+    throw engine::runtime::InvalidRequestError("Invalid irodori_tts.codec_backend: " + *value);
   }
   return IrodoriCodecBackend::Same;
 }

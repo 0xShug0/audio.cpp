@@ -65,7 +65,7 @@ std::unordered_map<std::string, std::string> normalize_request_options(
 
 void ensure_supported_language(const HviskeASRAssets & assets, const std::string & language) {
     if (language.empty()) {
-        throw std::runtime_error("Hviske ASR requires a language");
+        throw engine::runtime::InvalidRequestError("Hviske ASR requires a language");
     }
     if (std::find(assets.config.supported_languages.begin(), assets.config.supported_languages.end(), language) ==
         assets.config.supported_languages.end()) {
@@ -208,7 +208,7 @@ runtime::RunMode HviskeASRSession::run_mode() const {
 void HviskeASRSession::prepare(const runtime::SessionPreparationRequest & request) {
     const auto prepare_start = Clock::now();
     if (!request.audio.has_value()) {
-        throw std::runtime_error("Hviske ASR prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("Hviske ASR prepare() requires an audio contract");
     }
     const auto & frontend_config = assets_->config.frontend;
     const int64_t frames = prepared_frontend_frames(*request.audio, assets_->config);

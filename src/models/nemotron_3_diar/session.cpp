@@ -4,6 +4,7 @@
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/attention_fallback.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -193,7 +194,7 @@ runtime::RunMode Session::run_mode() const { return task_.mode; }
 
 void Session::prepare(const runtime::SessionPreparationRequest & request) {
     if (request.audio.has_value() && request.audio->sample_rate != 0 && request.audio->sample_rate != kSampleRate) {
-        throw std::runtime_error("Nemotron 3 diarization requires 16 kHz audio");
+        throw engine::runtime::InvalidRequestError("Nemotron 3 diarization requires 16 kHz audio");
     }
     mark_prepared();
     if (task_.mode == runtime::RunMode::Streaming) reset();
@@ -206,7 +207,7 @@ Session::DecodeConfig Session::decode_config(
     if (const auto value = runtime::parse_i64_option(options, {"speaker_min_frames"})) config.min_frames = *value;
     if (const auto value = runtime::parse_i64_option(options, {"speaker_pad_frames"})) config.pad_frames = *value;
     if (config.threshold < 0.0F || config.threshold > 1.0F || config.min_frames < 0 || config.pad_frames < 0) {
-        throw std::runtime_error("invalid Nemotron 3 diarization decode options");
+        throw engine::runtime::InvalidRequestError("invalid Nemotron 3 diarization decode options");
     }
     return config;
 }
@@ -488,7 +489,7 @@ void Session::run_batch(
         validate_request_options(request.options, *contract_);
         if (!request.audio_input.has_value() || request.audio_input->sample_rate != kSampleRate ||
             request.audio_input->channels <= 0) {
-            throw std::runtime_error("Nemotron 3 diarization requires 16 kHz audio input");
+            throw engine::runtime::InvalidRequestError("Nemotron 3 diarization requires 16 kHz audio input");
         }
         decoding.push_back(decode_config(request.options));
         states.push_back(std::make_unique<AoscState>(

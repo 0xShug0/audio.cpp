@@ -158,7 +158,7 @@ runtime::RunMode Qwen3ForcedAlignerSession::run_mode() const {
 
 void Qwen3ForcedAlignerSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio.has_value() || !request.text.has_value()) {
-        throw std::runtime_error("Qwen3 forced aligner prepare() requires audio and transcript contracts");
+        throw engine::runtime::InvalidRequestError("Qwen3 forced aligner prepare() requires audio and transcript contracts");
     }
     mark_prepared();
 }
@@ -181,7 +181,7 @@ runtime::TaskResult Qwen3ForcedAlignerSession::run_single(const runtime::TaskReq
         throw engine::runtime::InvalidRequestError("Qwen3 forced aligner run() requires audio_input");
     }
     if (!request.text_input.has_value() || request.text_input->text.empty() || request.text_input->language.empty()) {
-        throw std::runtime_error("Qwen3 forced aligner run() requires transcript text and language");
+        throw engine::runtime::InvalidRequestError("Qwen3 forced aligner run() requires transcript text and language");
     }
     const int64_t run_index = run_index_++;
     if (request.audio_input->channels <= 0) {

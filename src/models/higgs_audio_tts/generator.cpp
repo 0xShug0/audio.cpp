@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/kv_cache.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/sampling/torch_random.h"
@@ -32,16 +33,16 @@ void validate_generation_options(const HiggsGenerationOptions & options) {
         throw std::runtime_error("Higgs TTS max_tokens must be positive after default resolution");
     }
     if (!(options.temperature > 0.0F)) {
-        throw std::runtime_error("Higgs TTS temperature must be positive");
+        throw engine::runtime::InvalidRequestError("Higgs TTS temperature must be positive");
     }
     if (options.top_p.has_value() && !(*options.top_p > 0.0F)) {
-        throw std::runtime_error("Higgs TTS top_p must be positive");
+        throw engine::runtime::InvalidRequestError("Higgs TTS top_p must be positive");
     }
     if (options.top_k.has_value() && *options.top_k < 0) {
-        throw std::runtime_error("Higgs TTS top_k must be non-negative");
+        throw engine::runtime::InvalidRequestError("Higgs TTS top_k must be non-negative");
     }
     if (!(options.repetition_penalty > 0.0F) || !std::isfinite(options.repetition_penalty)) {
-        throw std::runtime_error("Higgs TTS repetition_penalty must be finite and positive");
+        throw engine::runtime::InvalidRequestError("Higgs TTS repetition_penalty must be finite and positive");
     }
 }
 

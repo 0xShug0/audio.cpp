@@ -40,7 +40,7 @@ public:
     runtime::RunMode run_mode() const override { return mode_; }
     void prepare(const runtime::SessionPreparationRequest & request) override {
         if (!request.audio || request.audio->sample_rate <= 0 || request.audio->channels <= 0) {
-            throw std::runtime_error("MOSS-Transcribe-Diarize requires an audio preparation contract");
+            throw engine::runtime::InvalidRequestError("MOSS-Transcribe-Diarize requires an audio preparation contract");
         }
         mark_prepared();
     }

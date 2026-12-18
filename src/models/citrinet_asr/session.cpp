@@ -127,7 +127,7 @@ runtime::RunMode CitrinetASRSession::run_mode() const {
 
 void CitrinetASRSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio.has_value()) {
-        throw std::runtime_error("Citrinet ASR prepare() requires an audio contract");
+        throw engine::runtime::InvalidRequestError("Citrinet ASR prepare() requires an audio contract");
     }
     mark_prepared();
 }

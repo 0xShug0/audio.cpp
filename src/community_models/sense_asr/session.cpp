@@ -306,7 +306,7 @@ runtime::RunMode SenseAsrSession::run_mode() const { return task_.mode; }
 void SenseAsrSession::prepare(
     const runtime::SessionPreparationRequest &request) {
   if (!request.audio.has_value()) {
-    throw std::runtime_error("SenseVoice prepare() requires an audio contract");
+    throw engine::runtime::InvalidRequestError("SenseVoice prepare() requires an audio contract");
   }
   mark_prepared();
 }
