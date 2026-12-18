@@ -108,6 +108,15 @@ int main(int argc, char ** argv) try {
     std::ofstream(root / "dict") << "银行家 100 n\n长大 100 v\n";
     std::ofstream(root / "hmm") << "0 0 0 0\n0 0 0 0\n0 0 0 0\n0 0 0 0\n0 0 0 0\n银:0\n行:0\n家:0\n长:0\n";
     const JiebaSegmenter jieba(root / "dict", root / "hmm");
+    const auto copied = [&] {
+        std::ofstream(root / "duplicates", std::ios::binary)
+            << "长江大桥 1 n\r\n长江 10 n\n大桥 10 n\n长江大桥 100 n";
+        const JiebaSegmenter source(root / "duplicates", root / "hmm");
+        return JiebaSegmenter(source);
+    }();
+    std::filesystem::remove(root / "duplicates");
+    require(copied.cut("长江大桥") == std::vector<std::string>{"长江大桥"},
+        "Copied Jieba owns dictionary data and uses the last duplicate frequency");
     const auto mixed = reader.pronounce("银行家，AI😀", jieba);
     std::vector<std::string> values;
     for (const auto & reading : mixed) values.push_back(reading.value);

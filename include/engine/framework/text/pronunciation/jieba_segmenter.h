@@ -47,9 +47,21 @@ private:
                      size_t begin, size_t end, std::vector<std::string> & words) const;
     double emit_probability(size_t state, const std::string & cp) const;
 
-    std::unordered_map<std::string, double> weights_;  // word -> log(freq/freq_sum)
+    // Views point into immutable storage shared by copies of this segmenter.
+    std::shared_ptr<const std::string> dictionary_;
+    struct Entry {
+        std::string_view word;
+        double weight;
+        size_t next;
+    };
+    std::vector<Entry> entries_;
+    std::vector<size_t> buckets_;  // One-based indices, newest entry first.
+    const Entry * lookup(std::string_view word) const;
     double min_weight_ = 0.0;
-    std::unordered_map<char32_t, size_t> max_length_by_first_;
+    // Direct indexing for common Han initials, sparse storage for other scripts.
+    std::vector<size_t> han_lengths_;
+    std::unordered_map<char32_t, size_t> other_lengths_;
+    void index_word(std::string_view word);
     double start_prob_[4] = {};
     double trans_prob_[4][4] = {};
     std::unordered_map<std::string, double> emit_prob_[4];
