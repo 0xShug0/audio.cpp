@@ -1,3 +1,4 @@
+#include "mandarin_reference.h"
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
 #include "engine/framework/debug/profiler.h"
 #include "test_assert.h"
@@ -20,9 +21,31 @@ void rejects(F operation, const std::string & label) {
 }
 }  // namespace
 
-int main() try {
+int main(int argc, char ** argv) try {
     engine::debug::configure_logging({true, std::nullopt});
     const auto started = std::chrono::steady_clock::now();
+    if (argc == 4 && std::string(argv[2]) == "--reference") {
+        run_mandarin_reference(argv[3]);
+        engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(started));
+        return 0;
+    }
+    const auto combined = MandarinPinyinReader(engine::io::json::parse(
+        R"({"银":"yin2","行":"xing2","银行":"yin2 hang2","你":"ni3","好":"hao3","你好":"ni3 hao3"})").as_object());
+    const auto split = MandarinPinyinReader(
+        engine::io::json::parse(R"({"银":"yin2","行":"xing2","你":"ni3","好":"hao3"})").as_object(),
+        engine::io::json::parse(R"({"银行":["yin2","hang2"],"你好":["ni3","hao3"]})").as_object());
+    for (const auto * json_reader : {&combined, &split}) {
+        require(json_reader->lazy_pinyin("银行行OK") == std::vector<std::string>{"yin2", "hang2", "xing2", "OK"},
+            "Owned JSON dictionary uses phrase and character readings after source destruction");
+        require(json_reader->lazy_pinyin(std::vector<std::string>{"银行行"}) ==
+            std::vector<std::string>{"yin2", "xing2", "xing2"}, "Honor explicit word boundaries");
+        require(json_reader->lazy_pinyin("你好", {engine::text::PinyinStyle::Tone3, true}) ==
+            std::vector<std::string>{"ni2", "hao3"}, "Apply tone sandhi to JSON phrase readings");
+    }
+    rejects([] { MandarinPinyinReader invalid(engine::io::json::parse(R"({"银行":"yin2"})").as_object()); },
+        "Combined JSON requires one syllable per character");
+    rejects([] { MandarinPinyinReader invalid(engine::io::json::parse(R"({"银行":["yin2",""]})").as_object()); },
+        "Empty phrase syllable");
     const auto dictionary = engine::io::json::parse(R"({
         "characters":{"银":"yin2","行":"xing2","家":"jia1","女":"nǚ","𠀀":"he1"},
         "phrases":{"银行":["yin2","hang2"],"坏词":["huai4"]},
@@ -48,6 +71,17 @@ int main() try {
     for (const std::string invalid : {std::string("\xe4\xbd", 2), std::string("\xc0\xaf", 2), std::string("\xed\xa0\x80", 3)})
         rejects([&] { MandarinPinyinReader::read_word(phrases, characters, invalid); }, "Malformed UTF-8 word");
 
+    const auto contextual = engine::io::json::parse(R"({"银行":"yin2 hang2","行":"xing2","家":"jia1"})");
+    const auto & dict = contextual.as_object();
+    const auto predict = [](size_t i) -> std::string { return i == 0 ? "hang2" : ""; };
+    require(MandarinPinyinReader::read_word(dict, U"银行", predict) == std::vector<std::string>{"yin2", "hang2"},
+        "Whole phrases take priority over contextual readings");
+    require(MandarinPinyinReader::read_word(dict, U"行家！", predict) == std::vector<std::string>{"hang2", "jia1", "！"},
+        "Resolve polyphones, then dictionary characters, preserving punctuation");
+    require(MandarinPinyinReader::read_word(dict, U"行", predict) == std::vector<std::string>{"hang2"},
+        "An isolated polyphone uses the contextual reading");
+    rejects([&] { MandarinPinyinReader::read_word(phrases, U"坏词", predict); }, "Incomplete contextual phrase");
+
     const auto root = std::filesystem::temp_directory_path() /
         ("mandarin-pinyin-test-" + std::to_string(started.time_since_epoch().count()));
     std::filesystem::create_directories(root);
@@ -55,6 +89,117 @@ int main() try {
     std::ofstream(character_path) << "# codepoints\n94F6\tyin2\r\n884C\txing2\n5BB6\tjia1\n957F\tchang2\n5927\tda4\n8863\tyi1\n0x20000\the1\n4E00\t\n";
     std::ofstream(phrase_path) << "银行\tyin2 hang2\r\n长大\tzhang3 da4\n长大衣\tchang2 da4 yi1\n";
     const MandarinPinyinReader reader(character_path, phrase_path);
+    std::ofstream(character_path) << "4F60\tni3\n597D\thao3\n4E0D\tbu4\n662F\tshi4\n4E00\tyi1\n5929\ttian1\n";
+    std::ofstream(phrase_path) << "你好\tni3 hao3\n";
+    const MandarinPinyinReader mandarin(character_path, phrase_path);
+    std::ofstream(character_path) << "516D\tliu6\n";
+    const MandarinPinyinReader invalid_tone(character_path, phrase_path);
+    rejects([&] { invalid_tone.lazy_pinyin("六"); }, "Invalid numbered tone");
+    require(invalid_tone.read_text("六") == std::vector<std::string>{"liu6"}, "Raw dictionary lookup remains literal");
+    using namespace engine::text;
+    PinyinOptions options;
+    options.tone_sandhi = true;
+    require(mandarin.lazy_pinyin("你好，ABC 123") == std::vector<std::string>{"ni3", "hao3", "，ABC 123"},
+        "Raw text preserves non-Han runs and dictionary tones");
+    require(mandarin.lazy_pinyin(std::vector<std::string>{"你好", "不是", "一天"}, options) ==
+        std::vector<std::string>{"ni2", "hao3", "bu2", "shi4", "yi4", "tian1"}, "Word-level tone sandhi");
+    require(mandarin.lazy_pinyin(std::vector<std::string>{"你", "好"}, options) ==
+        std::vector<std::string>{"ni3", "hao3"}, "Sandhi respects word boundaries");
+    std::ofstream(root / "dict") << "银行家 100 n\n长大 100 v\n";
+    std::ofstream(root / "hmm") << "0 0 0 0\n0 0 0 0\n0 0 0 0\n0 0 0 0\n0 0 0 0\n银:0\n行:0\n家:0\n长:0\n";
+    const JiebaSegmenter jieba(root / "dict", root / "hmm");
+    const auto copied = [&] {
+        std::ofstream(root / "duplicates", std::ios::binary)
+            << "长江大桥 1 n\r\n长江 10 n\n大桥 10 n\n长江大桥 100 n";
+        const JiebaSegmenter source(root / "duplicates", root / "hmm");
+        return JiebaSegmenter(source);
+    }();
+    std::filesystem::remove(root / "duplicates");
+    require(copied.cut("长江大桥") == std::vector<std::string>{"长江大桥"},
+        "Copied Jieba owns dictionary data and uses the last duplicate frequency");
+    const auto mixed = reader.pronounce("银行家，AI😀", jieba);
+    std::vector<std::string> values;
+    for (const auto & reading : mixed) values.push_back(reading.value);
+    require(values == std::vector<std::string>{"yin2", "hang2", "jia1", "，", "A", "I", "😀"},
+        "Find embedded phrases and split non-Han text by Unicode character");
+    require(mixed[0].word_start && !mixed[2].word_start && mixed[4].kind == PinyinReading::Kind::Literal, "Jieba boundaries and literals");
+    const auto unknown = reader.pronounce("兙5", jieba);
+    require(unknown.size() == 2 && unknown[0].kind == PinyinReading::Kind::Unresolved &&
+        unknown[1].kind == PinyinReading::Kind::Literal, "Distinguish unknown Han from literal digits");
+    const auto adjacent = reader.pronounce("银行家长大", jieba);
+    require(adjacent.size() == 5 && adjacent[3].word_start && adjacent[3].value == "zhang3", "Adjacent words");
+    const auto check_tones = [](std::u32string_view word, std::vector<std::string> input,
+                              const std::vector<std::string> & expected) {
+        engine::text::apply_mandarin_tone_sandhi(word, input);
+        require(input == expected, "Mandarin surface tones");
+    };
+    check_tones(U"你好", {"ni3","hao3"}, {"ni2","hao3"});
+    check_tones(U"展览馆", {"zhan3","lan3","guan3"}, {"zhan2","lan2","guan3"});
+    check_tones(U"好不好", {"hao3","bu4","hao3"}, {"hao3","bu5","hao3"});
+    check_tones(U"看不到", {"kan4","bu2","dao4"}, {"kan4","bu5","dao4"});
+    check_tones(U"忍不住", {"ren3","bu2","zhu4"}, {"ren3","bu5","zhu4"});
+    check_tones(U"舍不得", {"she3","bu4","de2"}, {"she3","bu5","de2"});
+    check_tones(U"用不着", {"yong4","bu4","zhao2"}, {"yong4","bu5","zhao2"});
+    check_tones(U"听不懂", {"ting1","bu4","dong3"}, {"ting1","bu5","dong3"});
+    // Jieba separates 我 from 不去. The full sentence is covered by the model fixture.
+    check_tones(U"我", {"wo3"}, {"wo3"});
+    check_tones(U"不去", {"bu4","qu4"}, {"bu2","qu4"});
+    check_tones(U"搞不定", {"gao3","bu2","ding4"}, {"gao3","bu5","ding4"});
+    check_tones(U"拿不准", {"na2","bu4","zhun3"}, {"na2","bu5","zhun3"});
+    check_tones(U"第十一年", {"di4","shi2","yi1","nian2"}, {"di4","shi2","yi1","nian2"});
+    check_tones(U"十一岁", {"shi2","yi1","sui4"}, {"shi2","yi1","sui4"});
+    std::vector<std::string> number{"yi1","bai3","yi4","shi2"};
+    apply_mandarin_tone_sandhi(U"一百一十", number, {}, U"百十");
+    require(number == std::vector<std::string>{"yi4","bai3","yi1","shi2"}, "Initial and internal numeric 一");
+    check_tones(U"不不不", {"bu4","bu4","bu4"}, {"bu4","bu4","bu4"});
+    check_tones(U"我说不", {"wo3","shuo1","bu4"}, {"wo3","shuo1","bu4"});
+    check_tones(U"十一月", {"shi2","yi1","yue4"}, {"shi2","yi1","yue4"});
+    check_tones(U"二十一日", {"er4","shi2","yi1","ri4"}, {"er4","shi2","yi1","ri4"});
+    check_tones(U"十一号", {"shi2","yi1","hao4"}, {"shi2","yi1","hao4"});
+    check_tones(U"不是", {"bu4","shi4"}, {"bu2","shi4"});
+    check_tones(U"一个", {"yi1","ge4"}, {"yi2","ge4"});
+    check_tones(U"看一看", {"kan4","yi1","kan4"}, {"kan4","yi5","kan4"});
+    check_tones(U"第一名", {"di4","yi1","ming2"}, {"di4","yi1","ming2"});
+    check_tones(U"一二三", {"yi1","er4","san1"}, {"yi1","er4","san1"});
+    check_tones(U"你，好", {"ni3","，","hao3"}, {"ni3","，","hao3"});
+    rejects([] { std::vector<std::string> r{"ni3"}; apply_mandarin_tone_sandhi(U"你好", r); }, "Misaligned sandhi input");
+    rejects([] { std::vector<std::string> r{"yi6","ge4"}; apply_mandarin_tone_sandhi(U"一个", r); }, "Invalid tone before sandhi");
+    using Match = MandarinToneOverride::Match;
+    const std::vector<MandarinToneOverride> overrides = {
+        {Match::Prefix, U"一月", 0, 1},
+        {Match::Suffix, U"儿", 0, 5, {U"女儿"}},
+    };
+    std::vector<std::string> calendar{"yi1", "yue4", "fen4"};
+    apply_mandarin_tone_sandhi(U"一月份", calendar, overrides);
+    require(calendar == std::vector<std::string>{"yi1", "yue4", "fen4"}, "Calendar override after sandhi");
+    std::vector<std::string> flower{"hua1", "er2"};
+    apply_mandarin_tone_sandhi(U"花儿", flower, overrides);
+    require(flower.back() == "er5", "Neutral suffix");
+    std::vector<std::string> daughter{"nv3", "er2"};
+    apply_mandarin_tone_sandhi(U"女儿", daughter, overrides);
+    require(daughter.back() == "er2", "Exact exclusion");
+    std::vector<std::string> literal{"花", "儿"};
+    apply_mandarin_tone_sandhi(U"花儿", literal, overrides);
+    require(literal.back() == "儿", "Keep unresolved suffix");
+    apply_mandarin_tone_sandhi(U"花儿", flower, {{Match::Prefix, U"花儿", 1, 2}, {Match::Suffix, U"儿", 0, 5}});
+    require(flower.back() == "er5", "Later override wins");
+    rejects([&] { apply_mandarin_tone_sandhi(U"花儿", flower, {{Match::Suffix, U"儿", 1, 5}}); }, "Invalid index");
+    rejects([&] { apply_mandarin_tone_sandhi(U"花儿", flower, {{Match::Suffix, U"儿", 0, 6}}); }, "Invalid tone");
+    const PinyinOptions zhuyin{PinyinStyle::Bopomofo};
+    require(format_pinyin("ma1", zhuyin) == "ㄇㄚ" && format_pinyin("ma2", zhuyin) == "ㄇㄚˊ" &&
+        format_pinyin("ma3", zhuyin) == "ㄇㄚˇ" && format_pinyin("ma4", zhuyin) == "ㄇㄚˋ" &&
+        format_pinyin("ma5", zhuyin) == "ㄇㄚ˙" && format_pinyin("ma0", zhuyin) == "ㄇㄚ˙",
+        "Zhuyin tones");
+    require(mandarin.lazy_pinyin("你好！", zhuyin) == std::vector<std::string>{"ㄋㄧˇ","ㄏㄠˇ","！"}, "Zhuyin and literals");
+    require(format_pinyin("yuè", zhuyin) == "ㄩㄝˋ" && format_pinyin("zhōng", {PinyinStyle::BopomofoFirst}) == "ㄓ",
+        "Zhuyin marked input and first symbol");
+    rejects([&] { format_pinyin("liu6", zhuyin); }, "Invalid Zhuyin tone");
+    rejects([&] { format_pinyin("ma10", zhuyin); }, "Duplicate Zhuyin tone");
+    require(format_pinyin("liu4", zhuyin) == "ㄌㄧㄡˋ", "Zhuyin without a model dictionary");
+    require(reader.segment("长大衣银行家") == std::vector<std::string>{"长大衣", "银行", "家"}, "MMSEG");
+    require(format_pinyin("nǚ") == "nv3" && format_pinyin("lüe4", {PinyinStyle::Tone}) == "lüè",
+        "Umlaut conversion and tone placement");
+    require(format_pinyin("liu2", {PinyinStyle::FinalsTone3}) == "iou2", "Standard expanded final");
     for (const std::string invalid : {"missing separator\n", "4E00oops\tyi1\n", "110000\tyi1\n", "D800\tyi1\n", "FFFFFFFFF\tyi1\n"}) {
         std::ofstream(character_path) << invalid;
         rejects([&] { MandarinPinyinReader malformed(character_path, phrase_path); }, "Malformed codepoint data fails explicitly");

@@ -7,8 +7,12 @@
   {"language":"j", "voice":"jf_alpha", "text":"こんにちは。これは音声合成のテストです。今日はいい天気ですね。"},
   {"language":"z", "voice":"zf_xiaobei", "text":"你好，这是一个语音合成测试。今天天气很好，祝你有愉快的一天。"},
   {"language":"j", "voice":"jf_alpha", "text":"東京から大阪まで電車で行きます。明日は学校で日本語を勉強します。"},
+  {"language":"z", "voice":"zf_xiaobei", "text":"银行家和音乐家一起去了重庆。"},
   {"language":"z", "voice":"zf_xiaobei", "text":"银行今天开门了吗？重庆是一个美丽的城市。我们正在学习中文。"},
   {"language":"e", "voice":"ef_dora", "text":"¿Cómo estás? Tengo 25 años y me gusta la música."},
   {"language":"j", "voice":"jf_alpha", "text":"私は25歳です。学校には100人の学生がいます。"},
+  {"language":"z", "voice":"zf_xiaobei", "text":"今天气温是3.14度，明天还会下雨吗？"},
+  {"language":"z", "voice":"zf_xiaobei", "text":"请读《春天的故事》，再读【第一章】。"},
+  {"language":"z", "voice":"zf_xiaobei", "text":"你好,世界!再见。"},
   {"language":"z", "voice":"zf_xiaobei", "text":"我今年25岁，买了12个苹果。"}
 ]

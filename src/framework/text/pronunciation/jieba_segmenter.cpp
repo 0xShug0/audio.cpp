@@ -29,9 +29,11 @@
 
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/io/binary.h"
 #include "engine/framework/io/json.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -54,45 +56,57 @@ constexpr size_t kStateS = 3;
 
 }  // namespace
 
+void JiebaSegmenter::index_word(std::string_view word) {
+    const auto length = count_codepoints(word);
+    if (length < 2) return;
+    const auto cp = first_codepoint(word);
+    auto & longest = kJiebaHan.contains(cp) ? han_lengths_[cp - kJiebaHan.first] : other_lengths_[cp];
+    longest = std::max(longest, length);
+}
+
 JiebaSegmenter::JiebaSegmenter(const std::filesystem::path & dict_path,
                                const std::filesystem::path & hmm_path) {
     // --- dictionary: <word> <freq> <tag>, weight = log(freq / freq_sum) ---
-    std::ifstream dict(dict_path);
-    if (!dict) {
-        throw std::runtime_error("cannot open jieba dictionary " + dict_path.string());
-    }
-    std::vector<std::pair<std::string, double>> entries;
-    entries.reserve(400000);
+    const auto blob = io::read_binary_blob(dict_path);
+    if (blob.empty()) throw std::runtime_error("empty jieba dictionary " + dict_path.string());
+    dictionary_ = std::make_shared<const std::string>(reinterpret_cast<const char *>(blob.data()), blob.size());
+    std::string_view remaining(*dictionary_);
+    const size_t rows = std::count(remaining.begin(), remaining.end(), '\n') + 1;
+    entries_.reserve(rows);
+    buckets_.resize(rows * 2);
+    han_lengths_.resize(kJiebaHan.last - kJiebaHan.first + 1, 1);
     double freq_sum = 0.0;
-    std::string line;
-    while (std::getline(dict, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        const size_t first = line.find(' ');
-        if (first == std::string::npos) continue;
-        const size_t second = line.find(' ', first + 1);
-        if (second == std::string::npos) continue;
-        std::string word = line.substr(0, first);
-        const double freq = std::strtod(line.c_str() + first + 1, nullptr);
+    while (!remaining.empty()) {
+        const auto newline = remaining.find('\n');
+        const auto row = remaining.substr(0, newline);
+        remaining.remove_prefix(newline == remaining.npos ? remaining.size() : newline + 1);
+        const auto first = row.find(' ');
+        if (first == row.npos) continue;
+        const auto second = row.find(' ', first + 1);
+        if (second == row.npos) continue;
+        const auto word = row.substr(0, first);
+        const char * start = row.data() + first + 1;
+        const char * end = row.data() + second;
+        uint32_t integer;
+        const auto parsed = std::from_chars(start, end, integer);
+        const double freq = parsed.ec == std::errc{} && parsed.ptr == end
+            ? static_cast<double>(integer) : std::strtod(start, nullptr);
         freq_sum += freq;
-        const auto length = text::count_codepoints(word);
-        if (length > 1) {
-            auto & longest = max_length_by_first_[first_codepoint(word)];
-            longest = std::max(longest, length);
-        }
-        entries.emplace_back(std::move(word), freq);
+        index_word(word);
+        auto & head = buckets_[std::hash<std::string_view>{}(word) % buckets_.size()];
+        entries_.push_back({word, freq, head});
+        head = entries_.size();
     }
-    if (entries.empty() || !(freq_sum > 0.0)) {
+    if (entries_.empty() || !(freq_sum > 0.0)) {
         throw std::runtime_error("empty jieba dictionary " + dict_path.string());
     }
-    weights_.reserve(entries.size() * 2);
-    double min_weight = std::numeric_limits<double>::infinity();
-    for (const auto & [word, freq] : entries) {
-        const double weight = std::log(freq / freq_sum);
-        weights_[word] = weight;
-        min_weight = std::min(min_weight, weight);
+    min_weight_ = std::numeric_limits<double>::infinity();
+    for (auto & entry : entries_) {
+        entry.weight = std::log(entry.weight / freq_sum);
+        min_weight_ = std::min(min_weight_, entry.weight);
     }
-    min_weight_ = min_weight;
 
+    std::string line;
     // --- HMM: start/trans/emit tables (cppjieba hmm_model.utf8) ---
     std::ifstream hmm(hmm_path);
     if (!hmm) {
@@ -145,16 +159,13 @@ JiebaSegmenter::JiebaSegmenter(std::shared_ptr<const io::json::Value> frequencie
                                const io::json::Value & emissions) : frequencies_(std::move(frequencies)) {
     if (!(total > 0) || !frequencies_ || frequencies_->as_object().empty())
         throw std::invalid_argument("Expected positive Jieba frequency total and a nonempty dictionary");
+    han_lengths_.resize(kJiebaHan.last - kJiebaHan.first + 1, 1);
     const double log_total = std::log(total);
     min_weight_ = -log_total;
     for (const auto & [word, value] : frequencies_->as_object()) {
         const double frequency = value.as_number();
         if (!(frequency > 0) || word.empty()) throw std::invalid_argument("Invalid Jieba dictionary entry");
-        const auto length = count_codepoints(word);
-        if (length > 1) {
-            auto & longest = max_length_by_first_[first_codepoint(word)];
-            longest = std::max(longest, length);
-        }
+        index_word(word);
     }
     for (size_t i = 0; i < kStates.size(); ++i) {
         const std::string state(1, kStates[i]);
@@ -169,10 +180,20 @@ JiebaSegmenter::JiebaSegmenter(std::shared_ptr<const io::json::Value> frequencie
     }
 }
 
+const JiebaSegmenter::Entry * JiebaSegmenter::lookup(std::string_view word) const {
+    size_t id = buckets_[std::hash<std::string_view>{}(word) % buckets_.size()];
+    while (id) {
+        const auto & entry = entries_[id - 1];
+        if (entry.word == word) return &entry;
+        id = entry.next;
+    }
+    return nullptr;
+}
+
 bool JiebaSegmenter::contains_word(const std::string & word) const {
     if (frequencies_) return frequencies_->find(word) != nullptr;
-    const auto found = weights_.find(word);
-    return found != weights_.end() && std::isfinite(found->second);
+    const auto * found = lookup(word);
+    return found && std::isfinite(found->weight);
 }
 
 bool JiebaSegmenter::is_separator(std::string_view cp) const {
@@ -288,8 +309,11 @@ void JiebaSegmenter::segment_range(const std::vector<std::string> & runes,
         auto & best = route[k];
         best = {kMinDouble, 1};
         word.clear();
-        const auto first = max_length_by_first_.find(first_codepoint(runes[begin + k]));
-        const size_t limit = first == max_length_by_first_.end() ? 1 : std::min(first->second, n - k);
+        const auto cp = first_codepoint(runes[begin + k]);
+        size_t longest = 1;
+        if (kJiebaHan.contains(cp)) longest = han_lengths_[cp - kJiebaHan.first];
+        else if (const auto it = other_lengths_.find(cp); it != other_lengths_.end()) longest = it->second;
+        const size_t limit = std::min(longest, n - k);
         for (size_t len = 1; len <= limit; ++len) {
             word += runes[begin + k + len - 1];
             double weight = min_weight_;
@@ -298,8 +322,7 @@ void JiebaSegmenter::segment_range(const std::vector<std::string> & runes,
                 if (!frequency) continue;
                 weight += std::log(frequency->as_number());
             } else {
-                const auto it = weights_.find(word);
-                if (it != weights_.end()) weight = it->second;
+                if (const auto * entry = lookup(word)) weight = entry->weight;
                 else if (len > 1) continue;
             }
             const double score = weight + route[k + len].weight;
