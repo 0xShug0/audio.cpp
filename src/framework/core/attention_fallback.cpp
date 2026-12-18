@@ -10,6 +10,7 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 
 // ggml-hip publicly defines GGML_USE_CUDA for its consumers (hipified CUDA
 // sources), so GGML_USE_CUDA alone does not imply a real CUDA toolchain with
@@ -42,7 +43,7 @@ AttentionPreference parse_preference_value(const std::string & value, const char
     if (lowered == "eager" || lowered == "off" || lowered == "0") {
         return AttentionPreference::Eager;
     }
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         std::string(option_name) + " must be 'auto', 'flash', or 'eager' (got '" + value + "')");
 }
 

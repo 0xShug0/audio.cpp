@@ -1,4 +1,5 @@
 #include "engine/framework/moe_engine/moe_policy.h"
+#include "engine/framework/runtime/errors.h"
 
 #include <stdexcept>
 
@@ -17,9 +18,9 @@ PreparedPolicy prepare_policy(const PolicyConfig & config) {
     static const std::unordered_map<std::string, CacheFactory> evictions{
         {"default", prepare_lru}, {"cache_frequency_aware", prepare_frequency}};
     const auto placement = placements.find(config.placement.name);
-    if (placement == placements.end()) throw std::invalid_argument("unknown MoE placement policy: " + config.placement.name);
+    if (placement == placements.end()) throw runtime::InvalidRequestError("unknown MoE placement policy: " + config.placement.name);
     const auto eviction = evictions.find(config.eviction.name);
-    if (eviction == evictions.end()) throw std::invalid_argument("unknown MoE eviction policy: " + config.eviction.name);
+    if (eviction == evictions.end()) throw runtime::InvalidRequestError("unknown MoE eviction policy: " + config.eviction.name);
     auto prepared = placement->second(config.placement.parameters);
     auto cache = eviction->second(config.eviction.parameters);
     prepared.requirements.cpu_execution |= cache.requirements.cpu_execution;

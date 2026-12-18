@@ -155,7 +155,7 @@ public:
             runtime::validate_spec_backed_session_options(options, *contract_, family_name, "Kitten TTS 2");
         }
 #ifndef ENGINE_HAVE_NEON
-        if (neon_vocoder) throw engine::runtime::InvalidRequestError("Kitten NEON vocoder requires ENGINE_ENABLE_NEON=ON");
+        if (neon_vocoder) throw std::runtime_error("Kitten NEON vocoder requires ENGINE_ENABLE_NEON=ON");
 #endif
         load_voices(assets_->resources.require_file("default_voices"));
         waveform_ = std::make_unique<WaveformDecoder>(assets_->resources.open_tensor_source("s3gen"), execution_context(), neon_vocoder);

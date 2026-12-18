@@ -1,4 +1,5 @@
 #include "engine/framework/moe_engine/moe_policy.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -10,7 +11,7 @@ namespace {
 void validate_parameters(const PolicyParameters & parameters, std::initializer_list<const char *> keys) {
     for (const auto & parameter : parameters) {
         if (std::none_of(keys.begin(), keys.end(), [&](const char * key) { return parameter.first == key; }))
-            throw std::invalid_argument("unknown MoE placement parameter: " + parameter.first);
+            throw runtime::InvalidRequestError("unknown MoE placement parameter: " + parameter.first);
     }
 }
 class CpuShare final : public PlacementPolicy {
@@ -98,7 +99,7 @@ private:
 PreparedPolicy prepare_cpu_share(const PolicyParameters & parameters) {
     validate_parameters(parameters, {"share"});
     const double share = runtime::parse_finite_float_option(parameters, {"share"}).value_or(0);
-    if (share < 0 || share > 1) throw std::invalid_argument("MoE placement share must be between zero and one");
+    if (share < 0 || share > 1) throw runtime::InvalidRequestError("MoE placement share must be between zero and one");
     PreparedPolicy prepared;
     prepared.requirements.cpu_execution = share > 0;
     prepared.active_placement = share > 0;
@@ -112,7 +113,7 @@ PreparedPolicy prepare_cost_aware(const PolicyParameters & parameters) {
     const double cpu = runtime::parse_finite_float_option(parameters, {"cpu_ms_per_row"}).value_or(0.02F);
     const double gpu = runtime::parse_finite_float_option(parameters, {"gpu_ms_per_row"}).value_or(0.002F);
     const double upload = runtime::parse_finite_float_option(parameters, {"upload_bytes_per_ms"}).value_or(10000000.F);
-    if (cpu <= 0 || gpu <= 0 || upload <= 0) throw std::invalid_argument("MoE cost estimates must be positive");
+    if (cpu <= 0 || gpu <= 0 || upload <= 0) throw runtime::InvalidRequestError("MoE cost estimates must be positive");
     PreparedPolicy prepared;
     prepared.requirements.cpu_execution = true;
     prepared.requirements.phase_times = true;

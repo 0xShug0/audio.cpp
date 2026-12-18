@@ -1,4 +1,5 @@
 #include "engine/framework/moe_engine/moe_policy.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -38,14 +39,14 @@ private:
 };
 }
 PreparedPolicy prepare_lru(const PolicyParameters & parameters) {
-    if (!parameters.empty()) throw std::invalid_argument("default MoE eviction has no parameters");
+    if (!parameters.empty()) throw runtime::InvalidRequestError("default MoE eviction has no parameters");
     PreparedPolicy prepared;
     prepared.eviction = [](size_t) { return std::make_unique<Lru>(); };
     return prepared;
 }
 PreparedPolicy prepare_frequency(const PolicyParameters & parameters) {
     for (const auto & item : parameters)
-        if (item.first != "decay_steps") throw std::invalid_argument("unknown MoE eviction parameter: " + item.first);
+        if (item.first != "decay_steps") throw runtime::InvalidRequestError("unknown MoE eviction parameter: " + item.first);
     const auto decay = runtime::parse_positive_i64_option(parameters, {"decay_steps"}, 128);
     PreparedPolicy prepared;
     prepared.requirements.cache_accesses = true;

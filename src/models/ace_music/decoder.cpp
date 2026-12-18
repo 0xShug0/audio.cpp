@@ -71,7 +71,7 @@ public:
             if (e.backend_type() != core::BackendType::Cuda)
                 throw engine::runtime::InvalidRequestError("ACE Music decoder=cudnn requires the CUDA backend");
 #ifndef GGML_CUDA_CUDNN_CONV2D
-            throw engine::runtime::InvalidRequestError("ACE Music decoder=cudnn requires a build with GGML_CUDA_CUDNN_CONV2D=ON");
+            throw std::runtime_error("ACE Music decoder=cudnn requires a build with GGML_CUDA_CUDNN_CONV2D=ON");
 #endif
         }
         if (storage != assets::TensorStorageType::Native && storage != assets::TensorStorageType::F16 &&
@@ -96,7 +96,7 @@ public:
         }
 #else
         if (implementation == DecoderImpl::Ane)
-            throw engine::runtime::InvalidRequestError("ACE Music decoder=ane requires a build with ANE support");
+            throw std::invalid_argument("ACE Music decoder=ane requires a build with ANE support");
 #endif
         const auto & source = *assets->decoder;
         const auto tensor = [&](const std::string & name) {

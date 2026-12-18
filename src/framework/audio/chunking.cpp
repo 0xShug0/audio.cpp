@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/errors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -183,7 +184,7 @@ AudioChunkMode parse_audio_chunk_mode(
     if (*mode == "silence") {
         return AudioChunkMode::Silence;
     }
-    throw std::runtime_error("audio_chunk_mode must be auto, fixed, quiet_energy, vad, none, or silence");
+    throw runtime::InvalidRequestError("audio_chunk_mode must be auto, fixed, quiet_energy, vad, none, or silence");
 }
 
 std::optional<float> parse_audio_chunk_seconds_override(

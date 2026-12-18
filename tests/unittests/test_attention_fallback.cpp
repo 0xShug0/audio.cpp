@@ -1,4 +1,5 @@
 #include "engine/framework/core/attention_fallback.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "test_assert.h"
 
@@ -28,7 +29,7 @@ void test_parse_attention_preference() {
     bool threw = false;
     try {
         engine::core::parse_attention_preference("sometimes", "breeze_tts.attention");
-    } catch (const std::runtime_error & error) {
+    } catch (const engine::runtime::InvalidRequestError & error) {
         threw = true;
         require(
             std::string(error.what()).find("breeze_tts.attention") != std::string::npos,

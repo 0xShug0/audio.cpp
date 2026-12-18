@@ -1,4 +1,5 @@
 #include "engine/framework/audio/chunking.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "test_assert.h"
 
@@ -688,9 +689,13 @@ void test_audio_chunk_mode_parser() {
         engine::audio::parse_audio_chunk_mode(options) == engine::audio::AudioChunkMode::None,
         "none audio chunk mode");
     options["audio_chunk_mode"] = "json";
-    require_throws([&]() {
+    bool rejected = false;
+    try {
         (void) engine::audio::parse_audio_chunk_mode(options);
-    }, "invalid audio chunk mode");
+    } catch (const engine::runtime::InvalidRequestError &) {
+        rejected = true;
+    }
+    engine::test::require(rejected, "invalid audio chunk mode");
 }
 
 void test_slice_audio_buffer_preserves_channels() {

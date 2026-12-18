@@ -158,7 +158,7 @@ void option_contracts() {
         try {
             const auto resolved = resolve_moe_options(options, "test", {}, 4);
             (void)moe::prepare_policy(resolved.policies);
-        } catch (const std::exception &) { rejected = true; }
+        } catch (const engine::runtime::InvalidRequestError &) { rejected = true; }
         require(rejected, "invalid policy or parameter was accepted");
     }
     for (const auto * zero : {"0", "0.0", "-0", "0e0"}) {
