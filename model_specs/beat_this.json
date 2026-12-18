@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "family": "beat_this",
+  "display_name": "Beat This!",
+  "description": "Offline beat and downbeat tracking in seconds.",
+  "category": "audio_tools",
+  "status": "supported",
+  "tasks": [
+    "midi"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "music"
+  ],
+  "capabilities": {},
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "options": {
+    "load": [],
+    "session": [],
+    "request": [
+      {
+        "name": "output_format",
+        "type": "enum",
+        "values": [
+          "json"
+        ],
+        "default": "json",
+        "description": "Write beat and downbeat timestamps as JSON.",
+        "required": false
+      }
+    ]
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "shiwano/beat-this-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "beat_this_final0",
+      "display_name": "Beat This! final0 F32",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "Beat-This-GGUF",
+      "files": [
+        "beat_this-final0.gguf"
+      ]
+    },
+    {
+      "id": "beat_this_small0",
+      "display_name": "Beat This! small0 F32",
+      "default": false,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "Beat-This-GGUF",
+      "files": [
+        "beat_this-small0.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/beat_this.md"
+    ],
+    "recommended_package": "beat_this_final0"
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": "weights:"
+      }
+    }
+  ]
+}

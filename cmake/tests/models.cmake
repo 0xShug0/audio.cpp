@@ -161,6 +161,11 @@ if (auk IN_LIST AUDIOCPP_LINKED_MODELS)
     target_sources(auk_vae_test PRIVATE src/community_models/auk/vae.cpp)
 endif()
 
+# beat_this
+if (beat_this IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(beat_this_probe tests/beat_this/probe.cpp)
+endif()
+
 # campplus_shared_default_probe
 add_engine_test_target(campplus_shared_default_probe tests/glm_tts/campplus_shared_default_probe.cpp)
 set_target_properties(campplus_shared_default_probe PROPERTIES EXCLUDE_FROM_ALL TRUE)
