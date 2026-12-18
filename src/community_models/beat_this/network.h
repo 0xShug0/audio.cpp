@@ -3,7 +3,9 @@
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/feed_forward_modules.h"
+#include "engine/framework/modules/norm_modules.h"
 
 #include <array>
 #include <map>
@@ -25,33 +27,30 @@ public:
 
 private:
     using Tensor = ggml_tensor *;
-    struct Affine {
-        Tensor scale, bias;
-    };
     struct Convolution {
-        Tensor kernel;
-        Affine norm;
+        modules::Conv2dWeights weights;
+        modules::ChannelAffineWeights norm;
     };
     struct Block {
-        Tensor attention_norm;
+        modules::NormWeights attention_norm;
         modules::LinearWeights qkv, gates, output;
-        Tensor ff_norm;
+        modules::NormWeights ff_norm;
         modules::FeedForwardWeights ff;
     };
 
     void build(int frames);
     Tensor block(Tensor x, const Block & layer);
     Tensor linear(Tensor x, const modules::LinearWeights & weights);
-    Tensor norm(Tensor x, Tensor gamma);
-    Tensor affine(Tensor x, const Affine & weights);
+    Tensor norm(Tensor x, const modules::NormWeights & weights);
+    core::TensorValue affine(const core::TensorValue & x, const modules::ChannelAffineWeights & weights);
     Tensor convolution(Tensor x, const Convolution & layer);
 
     core::BackendWeightStore store_;
     core::PreparedGraph graph_;
-    Affine input_norm_;
+    modules::ChannelAffineWeights input_norm_;
     Convolution stem_;
     std::array<Convolution, 3> convolutions_;
-    Tensor output_norm_;
+    modules::NormWeights output_norm_;
     std::array<Block, 3> frequency_, time_;
     std::array<Block, 6> layers_;
     modules::LinearWeights frontend_, head_;
