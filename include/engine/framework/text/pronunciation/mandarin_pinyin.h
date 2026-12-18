@@ -6,13 +6,27 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace engine::text {
 
-// Dictionary lookup only: no normalization, segmentation, tone changes or
-// pronunciation prediction. Returned syllables preserve dictionary spelling.
+enum class PinyinStyle {
+    Normal, Tone, Tone2, Tone3, Initials, Finals, FinalsTone, FinalsTone2, FinalsTone3, FirstLetter
+};
+
+struct PinyinOptions {
+    PinyinStyle style = PinyinStyle::Tone3;
+    bool tone_sandhi = false;
+    bool neutral_tone_with_five = true;
+    bool v_to_u = false;
+    bool strict = true;  // Standard initials and expanded finals.
+};
+
+// Convert one syllable from marked or numbered pinyin.
+std::string format_pinyin(std::string_view syllable, PinyinOptions options = {});
+
 class MandarinPinyinReader {
 public:
     // JSON values may be a space-separated string or an array of syllables.
@@ -34,10 +48,24 @@ public:
     // (including punctuation/whitespace) retain their original UTF-8 bytes.
     std::vector<std::string> read_text(const std::string & text) const;
 
+    // First readings, using pypinyin TONE3 dictionaries. Raw input uses
+    // forward maximum matching. Explicit words (e.g. Jieba output) bound
+    // both phrase lookup and sandhi. Non-Han runs remain literal.
+    std::vector<std::string> lazy_pinyin(std::string_view text, PinyinOptions options = {}) const;
+    std::vector<std::string> lazy_pinyin(const std::vector<std::string> & words, PinyinOptions options = {}) const;
+    // Split runs by pypinyin Han membership, without consulting a dictionary.
+    static std::vector<std::string> split_runs(std::string_view text);
+    // Dictionary MMSEG. Unmatched characters are returned individually.
+    std::vector<std::string> segment(std::string_view text) const;
+
 private:
+    void convert(std::string_view text, bool word, const PinyinOptions * options,
+        std::vector<std::string> & output) const;
+    const std::vector<std::string> * match(const struct CodepointSpan * start, size_t available) const;
+
     std::unordered_map<uint32_t, std::string> characters_;
     std::unordered_map<std::string, std::vector<std::string>> phrases_;
-    size_t max_phrase_chars_ = 0;
+    std::unordered_map<char32_t, size_t> max_length_by_first_;
 };
 
 }  // namespace engine::text

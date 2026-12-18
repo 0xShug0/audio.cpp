@@ -1,3 +1,4 @@
+#include "mandarin_reference.h"
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
 #include "engine/framework/debug/profiler.h"
 #include "test_assert.h"
@@ -20,9 +21,14 @@ void rejects(F operation, const std::string & label) {
 }
 }  // namespace
 
-int main() try {
+int main(int argc, char ** argv) try {
     engine::debug::configure_logging({true, std::nullopt});
     const auto started = std::chrono::steady_clock::now();
+    if (argc == 4 && std::string(argv[2]) == "--reference") {
+        run_mandarin_reference(argv[3]);
+        engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(started));
+        return 0;
+    }
     const auto dictionary = engine::io::json::parse(R"({
         "characters":{"银":"yin2","行":"xing2","家":"jia1","女":"nǚ","𠀀":"he1"},
         "phrases":{"银行":["yin2","hang2"],"坏词":["huai4"]},
@@ -55,6 +61,26 @@ int main() try {
     std::ofstream(character_path) << "# codepoints\n94F6\tyin2\r\n884C\txing2\n5BB6\tjia1\n957F\tchang2\n5927\tda4\n8863\tyi1\n0x20000\the1\n4E00\t\n";
     std::ofstream(phrase_path) << "银行\tyin2 hang2\r\n长大\tzhang3 da4\n长大衣\tchang2 da4 yi1\n";
     const MandarinPinyinReader reader(character_path, phrase_path);
+    std::ofstream(character_path) << "4F60\tni3\n597D\thao3\n4E0D\tbu4\n662F\tshi4\n4E00\tyi1\n5929\ttian1\n";
+    std::ofstream(phrase_path) << "你好\tni3 hao3\n";
+    const MandarinPinyinReader mandarin(character_path, phrase_path);
+    std::ofstream(character_path) << "516D\tliu6\n";
+    const MandarinPinyinReader invalid_tone(character_path, phrase_path);
+    rejects([&] { invalid_tone.lazy_pinyin("六"); }, "Invalid numbered tone");
+    require(invalid_tone.read_text("六") == std::vector<std::string>{"liu6"}, "Raw dictionary lookup remains literal");
+    using namespace engine::text;
+    PinyinOptions options;
+    options.tone_sandhi = true;
+    require(mandarin.lazy_pinyin("你好，ABC 123") == std::vector<std::string>{"ni3", "hao3", "，ABC 123"},
+        "Raw text preserves non-Han runs and dictionary tones");
+    require(mandarin.lazy_pinyin(std::vector<std::string>{"你好", "不是", "一天"}, options) ==
+        std::vector<std::string>{"ni2", "hao3", "bu2", "shi4", "yi4", "tian1"}, "Word-level tone sandhi");
+    require(mandarin.lazy_pinyin(std::vector<std::string>{"你", "好"}, options) ==
+        std::vector<std::string>{"ni3", "hao3"}, "Sandhi respects word boundaries");
+    require(reader.segment("长大衣银行家") == std::vector<std::string>{"长大衣", "银行", "家"}, "MMSEG");
+    require(format_pinyin("nǚ") == "nv3" && format_pinyin("lüe4", {PinyinStyle::Tone}) == "lüè",
+        "Umlaut conversion and tone placement");
+    require(format_pinyin("liu2", {PinyinStyle::FinalsTone3}) == "iou2", "Standard expanded final");
     for (const std::string invalid : {"missing separator\n", "4E00oops\tyi1\n", "110000\tyi1\n", "D800\tyi1\n", "FFFFFFFFF\tyi1\n"}) {
         std::ofstream(character_path) << invalid;
         rejects([&] { MandarinPinyinReader malformed(character_path, phrase_path); }, "Malformed codepoint data fails explicitly");
