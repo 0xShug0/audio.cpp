@@ -1,5 +1,4 @@
 #include "engine/community_models/vieneu_v3_turbo/loader.h"
-#include "engine/models/qwen3_tts/conditioning.h"
 
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/model_spec/package.h"
@@ -30,7 +29,7 @@ runtime::CapabilitySet capabilities(const VieNeuTTSAssets & assets) {
         };
         out.supports_speaker_reference = true;
     }
-    out.languages = engine::models::qwen3_tts::codec_languages(assets.config.talker.codec_language_id);
+    out.languages = {"Auto", "en", "vi"};
     return out;
 }
 
