@@ -237,7 +237,13 @@ try {
   await page.getByText('Auto play', { exact: true }).click();
   console.log('PASS offline playback retains device rate and samples after lower-rate streaming');
 
+  await choose('voxmel-tts-clone');
+  await page.locator('#reference').fill('The train arrived on time.');
   await choose('voxmel-tts');
+  assert.equal(await page.locator('#reference').count(), 0);
+  await page.locator('button.run').click(); await complete();
+  assert.equal(requests.at(-1).body.model, 'voxmel-tts');
+  assert.equal('reference_text' in requests.at(-1).body, false);
   assert.equal(await page.getByRole('checkbox', { name: 'Streaming mode', exact: true }).count(), 0);
   assert.equal(await page.getByRole('checkbox', { name: 'Auto play', exact: true }).count(), 1);
   console.log('PASS non-streaming model offers autoplay without streaming');

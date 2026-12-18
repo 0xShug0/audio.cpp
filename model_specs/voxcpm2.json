@@ -150,6 +150,12 @@
         "default": false
       },
       {
+        "name": "reference_text",
+        "type": "string",
+        "description": "Transcript of the reference audio when using ultimate_clone.",
+        "required": false
+      },
+      {
         "name": "prompt_text",
         "type": "string",
         "description": "Transcript for continuation prompt audio, distinct from the base voice reference.",
