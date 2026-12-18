@@ -2,14 +2,23 @@
 
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/core/backend_weight_store.h"
-#include "engine/framework/core/execution_context.h"
+#include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/modules/primitive_modules.h"
+#include "engine/framework/modules/structural_modules.h"
+#include "engine/framework/modules/weight_binding.h"
 
+#include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace engine::community_models::speaker_encoders {
-using Tensor = ggml_tensor *;
+using core::ModuleBuildContext;
+using core::TensorShape;
+using core::TensorValue;
+using core::ensure_backend_addressable_layout;
+using core::reshape_tensor;
+namespace binding = modules::binding;
+constexpr auto f32 = assets::TensorStorageType::F32;
 
 struct Assets {
     std::string family;
@@ -17,59 +26,52 @@ struct Assets {
     std::shared_ptr<const assets::TensorSource> source;
 };
 
-struct Weights {
-    core::BackendWeightStore store;
-    const assets::TensorSource & source;
-    std::unordered_map<std::string, Tensor> tensors;
-    Weights(core::ExecutionContext & exec, const Assets & model)
-        : store(exec.backend(), exec.backend_type(), model.family, 2 << 20), source(*model.source) {}
-    Tensor operator()(const std::string & key, std::initializer_list<int64_t> shape) {
-        auto & t = tensors[key];
-        if (!t) t = store.load_f32_tensor(source, key, shape).tensor;
-        return t;
-    }
+struct Encoder {
+    virtual ~Encoder() = default;
+    virtual std::vector<float> features(const std::vector<float> & mono) const = 0;
+    virtual TensorValue build(ModuleBuildContext & ctx, const TensorValue & input) const = 0;
+
+    int64_t feature_width;
+    modules::LinearWeights head;
 };
 
-// GGML axes are fastest first. Spatial tensors are [time, frequency, channels];
-// pointwise linear layers and attention use [channels, positions].
-struct Graph {
-    ggml_context * c;
-    Weights & w;
+std::unique_ptr<Encoder> bind_redimnet(core::BackendWeightStore &, const assets::TensorSource &, core::BackendType);
+std::unique_ptr<Encoder> bind_wespeaker(core::BackendWeightStore &, const assets::TensorSource &);
 
-    Tensor transpose(Tensor x) { return ggml_cont(c, ggml_transpose(c, x)); }
-    Tensor swap12(Tensor x) { return ggml_cont(c, ggml_permute(c, x, 0, 2, 1, 3)); }
-    Tensor add(Tensor x, Tensor y) { return ggml_add(c, x, y); }
-    Tensor mul(Tensor x, Tensor y) { return ggml_mul(c, x, y); }
-    Tensor relu(Tensor x) { return ggml_relu(c, x); }
-    Tensor linear(Tensor x, const std::string & p, int out) {
-        return add(ggml_mul_mat(c, w(p + ".weight", {out, x->ne[0]}), x), w(p + ".bias", {out}));
-    }
-    Tensor conv(Tensor x, const std::string & p, int out, int kt = 3, int kf = 3, int stride = 1, int groups = 1) {
-        const auto in = x->ne[2] / groups;
-        auto kernel = w(p + ".weight", {out, in, kf, kt});
-        auto input = ggml_reshape_4d(c, x, x->ne[0], x->ne[1], in, groups);
-        // Strided, non-overlapping ReDimNet patches use the group as batch.
-        auto col = ggml_im2col(c, kernel, input, groups > 1 ? kt : stride, groups > 1 ? kf : stride,
-                               groups > 1 ? 0 : kt / 2, groups > 1 ? 0 : kf / 2, 1, 1, true, GGML_TYPE_F32);
-        auto patches = ggml_reshape_3d(c, col, in * kt * kf, col->ne[1] * col->ne[2], groups);
-        auto filters = ggml_reshape_3d(c, kernel, in * kt * kf, out / groups, groups);
-        auto y = swap12(ggml_mul_mat(c, filters, patches));
-        y = ggml_reshape_2d(c, y, out, patches->ne[1]);
-        return ggml_reshape_3d(c, transpose(add(y, w(p + ".bias", {out}))), col->ne[1], col->ne[2], out);
-    }
-    Tensor deviation(Tensor x, Tensor mean, float eps) {
-        auto ss = ggml_sum_rows(c, ggml_sqr(c, ggml_sub(c, x, ggml_repeat(c, mean, x))));
-        return ggml_sqrt(c, ggml_scale_bias(c, ss, 1.f / (x->ne[0] - 1), eps));
-    }
-};
+// The exported convolutions project FP32 patches with filters on the left.
+// Conv2dModule's standard lowering reverses the operands. ReDimNet additionally
+// batches independent groups of non-overlapping patches.
+inline TensorValue project_patches(ModuleBuildContext & ctx, const TensorValue & x,
+                                   const modules::Conv2dWeights & weights, int stride = 1, int groups = 1) {
+    const auto [out, in, kf, kt] = weights.weight.shape.dims;
+    const auto input = reshape_tensor(ctx, x, TensorShape::from_dims({groups, in, x.shape.at(2), x.shape.at(3)}));
+    auto * col = ggml_im2col(ctx.ggml, weights.weight.tensor, input.tensor, groups > 1 ? kt : stride,
+                             groups > 1 ? kf : stride, groups > 1 ? 0 : kt / 2, groups > 1 ? 0 : kf / 2,
+                             1, 1, true, GGML_TYPE_F32);
+    const auto [depth, time, freq, batch] = col->ne;
+    const auto rows = time * freq;
+    auto columns = core::wrap_tensor(col, TensorShape::from_dims({batch, freq, time, depth}));
+    auto patches = reshape_tensor(ctx, columns, TensorShape::from_dims({groups, rows, depth}));
+    auto filters = reshape_tensor(ctx, weights.weight, TensorShape::from_dims({groups, out / groups, depth}));
+    auto rhs = modules::TransposeModule({{0, 2, 1}, 3}).build(ctx, filters);
+    auto y = modules::MatMulModule().build(ctx, patches, rhs);
+    y = modules::TransposeModule({{1, 0, 2}, 3}).build(ctx, y);
+    // Materialize even singleton groups. Eliding this copy slows WeSpeaker on Vulkan.
+    y.tensor = ggml_cont(ctx.ggml, y.tensor);
+    y = reshape_tensor(ctx, y, TensorShape::from_dims({rows, out}));
+    y = modules::AddModule(false, true).build(ctx, y, *weights.bias);
+    y = modules::TransposeModule({{1, 0}, 2}).build(ctx, y);
+    return reshape_tensor(ctx, ensure_backend_addressable_layout(ctx, y), TensorShape::from_dims({1, out, freq, time}));
+}
 
-struct EncoderGraph {
-    Tensor input;
-    Tensor output;
-    std::vector<float> data;
-};
-
-EncoderGraph build_redimnet(Graph graph, const std::vector<float> & mono);
-EncoderGraph build_wespeaker(Graph graph, const std::vector<float> & mono);
-
+// Sample variance uses N-1. WeightedStatisticsModule computes population moments.
+inline modules::WeightedStatisticsOutputs frame_statistics(ModuleBuildContext & ctx, const TensorValue & x, float eps) {
+    auto mean = modules::ReduceMeanModule({-1}).build(ctx, x);
+    auto repeated = modules::RepeatModule({x.shape}).build(ctx, mean);
+    auto diff = core::wrap_tensor(ggml_sub(ctx.ggml, x.tensor, repeated.tensor), x.shape);
+    auto squared = modules::MulModule().build(ctx, diff, diff);
+    auto ss = modules::ReduceSumModule({-1}).build(ctx, squared);
+    auto variance = modules::ScaleBiasModule({1.f / (x.shape.last_dim() - 1), eps}).build(ctx, ss);
+    return {mean, modules::SqrtModule().build(ctx, variance)};
+}
 }  // namespace engine::community_models::speaker_encoders
