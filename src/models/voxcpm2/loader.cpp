@@ -47,6 +47,7 @@ runtime::ModelCliInterface cli(const VoxCPM2Assets &) {
       {"stream_chunk_policy", "grow|fixed", "Streaming decoder cadence: grow emits one patch first, then doubles toward stream_frames_per_event; fixed uses the configured size. Ignored offline.", false, "grow"},
       {"stream_frames_per_event", "int", "Maximum generated latent patches per streaming decoder event. Set to 1 for one-patch emission. Ignored offline.", false, "4", "1"},
       {"stream_left_context", "int", "Previous patches decoded as streaming left context.", false, "3", "0", "8"},
+      {"reference_text", "string", "Transcript of the reference audio when using ultimate_clone.", false},
       {"prompt_text", "string", "Transcript for continuation prompt audio, distinct from the base voice reference.", false},
       {"ultimate_clone", "bool", "Use the voice reference itself as the continuation prompt. Requires reference audio and reference_text or prompt_text; cannot be combined with explicit prompt audio.", false, "false"},
       {"chunk_strategy", "continuation|stateless", "Long-form continuation or independent generation per chunk. Offline only. Default: continuation.", false, "continuation"},
