@@ -29,6 +29,21 @@ int main(int argc, char ** argv) try {
         engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(started));
         return 0;
     }
+    const auto combined = MandarinPinyinReader(engine::io::json::parse(
+        R"({"银":"yin2","行":"xing2","银行":"yin2 hang2","你":"ni3","好":"hao3","你好":"ni3 hao3"})").as_object());
+    const auto split = MandarinPinyinReader(
+        engine::io::json::parse(R"({"银":"yin2","行":"xing2","你":"ni3","好":"hao3"})").as_object(),
+        engine::io::json::parse(R"({"银行":["yin2","hang2"],"你好":["ni3","hao3"]})").as_object());
+    for (const auto * json_reader : {&combined, &split}) {
+        require(json_reader->lazy_pinyin("银行行OK") == std::vector<std::string>{"yin2", "hang2", "xing2", "OK"},
+            "Owned JSON dictionary uses phrase and character readings after source destruction");
+        require(json_reader->lazy_pinyin(std::vector<std::string>{"银行行"}) ==
+            std::vector<std::string>{"yin2", "xing2", "xing2"}, "Honor explicit word boundaries");
+        require(json_reader->lazy_pinyin("你好", {engine::text::PinyinStyle::Tone3, true}) ==
+            std::vector<std::string>{"ni2", "hao3"}, "Apply tone sandhi to JSON phrase readings");
+    }
+    rejects([] { MandarinPinyinReader invalid(engine::io::json::parse(R"({"银行":"yin2"})").as_object()); },
+        "Combined JSON requires one syllable per character");
     const auto dictionary = engine::io::json::parse(R"({
         "characters":{"银":"yin2","行":"xing2","家":"jia1","女":"nǚ","𠀀":"he1"},
         "phrases":{"银行":["yin2","hang2"],"坏词":["huai4"]},

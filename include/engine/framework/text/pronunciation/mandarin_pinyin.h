@@ -39,6 +39,12 @@ public:
     static std::vector<std::string> read_word(const io::json::Value::Object & phrases,
         const io::json::Value::Object & characters, const std::string & word);
 
+    // Copy parsed UTF-8 dictionaries once. Single-character keys in a combined
+    // dictionary also supply the fallback readings for unmatched words.
+    explicit MandarinPinyinReader(const io::json::Value::Object & words);
+    MandarinPinyinReader(const io::json::Value::Object & characters,
+        const io::json::Value::Object & phrases);
+
     // Own two TSV dictionaries: hexadecimal codepoint<TAB>syllable and
     // UTF-8 phrase<TAB>space-separated syllables. No trie or pronunciation normalization.
     MandarinPinyinReader(const std::filesystem::path & characters,
@@ -59,6 +65,7 @@ public:
     std::vector<std::string> segment(std::string_view text) const;
 
 private:
+    void add_phrase(const std::string & phrase, std::vector<std::string> syllables);
     void convert(std::string_view text, bool word, const PinyinOptions * options,
         std::vector<std::string> & output) const;
     const std::vector<std::string> * match(const struct CodepointSpan * start, size_t available) const;

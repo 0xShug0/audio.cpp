@@ -15,6 +15,8 @@ Header: `engine/framework/text/pronunciation/mandarin_pinyin.h`.
 | --- | --- |
 | `lookup_word(dictionary, word)` | Exact JSON lookup; returns syllables from a string or array. Missing keys return an empty vector. |
 | `read_word(phrases, characters, word)` | Exact caller-segmented word first; otherwise character readings. Does not select a different phrase boundary. |
+| `MandarinPinyinReader(words)` | Load one JSON dictionary. Single-character keys supply fallback readings. |
+| `MandarinPinyinReader(characters, phrases)` | Load separate JSON character and phrase dictionaries. |
 | `MandarinPinyinReader(character_path, phrase_path)` | Load and own character and phrase TSV dictionaries once. |
 | `read_text(text)` | Longest phrase at each position, followed by character lookup; unknown characters retain their original bytes. |
 | `split_runs(text)` | Split Han and non-Han runs using pypinyin character coverage. |
@@ -25,7 +27,19 @@ Header: `engine/framework/text/pronunciation/mandarin_pinyin.h`.
 
 ## Pronunciation
 
-Generate the two TSV files once with `python tools/gguf/mandarin_pinyin_prepare.py DIRECTORY`
+Existing GGUF resources can supply the dictionary directly. Choose the constructor
+that matches the parsed resource.
+
+```cpp
+using engine::text::MandarinPinyinReader;
+MandarinPinyinReader kokoro(zh.require("chars").as_object(), zh.require("phrases").as_object());
+MandarinPinyinReader yingmusic(mandarin.require("word_pinyin").as_object());
+```
+
+Use `read_text()` for literal dictionary readings, including YingMusic’s `○` → `ling2`.
+`lazy_pinyin()` preserves `○` because it falls outside pypinyin’s Han ranges.
+
+For a standalone dictionary, generate the two TSV files once with `python tools/gguf/mandarin_pinyin_prepare.py DIRECTORY`
 using `pypinyin==0.55.0`. The exporter selects the first reading for each
 character or phrase position. Load the files once per frontend.
 
@@ -61,9 +75,10 @@ auto sentence = reader.read_text("银行家");
 
 ## Ownership and lifecycle
 
-JSON objects are borrowed only for the static function call. Results own their
-strings. The TSV reader owns its dictionaries and retains no open files after
-construction. Reads are immutable and thread-safe. There are no request caches,
+Static lookup functions borrow JSON for the duration of the call. Results own
+their strings. Both JSON and TSV constructors build owned dictionaries. Construct
+the reader once per frontend and release the source JSON when possible to avoid
+keeping two copies. TSV files close after construction. Reads are immutable and thread-safe. There are no request caches,
 callbacks or global initialization.
 
 ## Data and mathematical contracts
@@ -80,8 +95,7 @@ boundaries remain with the caller.
 
 ## Configuration and backends
 
-There are two concrete input forms: borrowed JSON and owned TSV dictionaries.
-Both run on the CPU independently of the inference backend. Dictionaries can
+JSON and TSV dictionaries run on the CPU independently of the inference backend. Dictionaries can
 come from existing model resources; no download, Python runtime or new model
 option is required.
 

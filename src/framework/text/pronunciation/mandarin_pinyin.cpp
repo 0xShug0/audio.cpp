@@ -72,6 +72,44 @@ std::vector<std::string> MandarinPinyinReader::read_word(const io::json::Value::
     return result;
 }
 
+void MandarinPinyinReader::add_phrase(const std::string & phrase, std::vector<std::string> syllables) {
+    const auto length = count_codepoints(phrase);
+    if (length == 0 || length != syllables.size())
+        throw std::runtime_error("Mandarin pinyin: one pronunciation per character required for " + phrase);
+    auto & maximum = max_length_by_first_[first_codepoint(phrase)];
+    maximum = (std::max)(maximum, length);
+    phrases_[phrase] = std::move(syllables);
+}
+
+MandarinPinyinReader::MandarinPinyinReader(const io::json::Value::Object & words) {
+    for (const auto & [word, value] : words) {
+        std::vector<std::string> syllables;
+        append_pronunciation(value, word, syllables);
+        if (syllables.size() == 1 && count_codepoints(word) == 1)
+            characters_.emplace(first_codepoint(word), std::move(syllables.front()));
+        else
+            add_phrase(word, std::move(syllables));
+    }
+}
+
+MandarinPinyinReader::MandarinPinyinReader(const io::json::Value::Object & characters,
+    const io::json::Value::Object & phrases) {
+    characters_.reserve(characters.size());
+    for (const auto & [key, value] : characters) {
+        std::vector<std::string> syllables;
+        append_pronunciation(value, key, syllables);
+        if (count_codepoints(key) != 1 || syllables.size() != 1)
+            throw std::runtime_error("Mandarin pinyin: expected one character and one reading for " + key);
+        characters_.emplace(first_codepoint(key), std::move(syllables.front()));
+    }
+    phrases_.reserve(phrases.size());
+    for (const auto & [word, value] : phrases) {
+        std::vector<std::string> syllables;
+        append_pronunciation(value, word, syllables);
+        add_phrase(word, std::move(syllables));
+    }
+}
+
 MandarinPinyinReader::MandarinPinyinReader(const std::filesystem::path & character_path,
     const std::filesystem::path & phrase_path) {
     std::ifstream characters(character_path);
@@ -106,12 +144,7 @@ MandarinPinyinReader::MandarinPinyinReader(const std::filesystem::path & charact
         std::istringstream input(line.substr(tab + 1));
         std::string syllable;
         while (input >> syllable) syllables.push_back(std::move(syllable));
-        const auto length = count_codepoints(phrase);
-        if (length == 0 || length != syllables.size())
-            throw std::runtime_error("Mandarin pinyin: one pronunciation per character required for " + phrase);
-        auto & maximum = max_length_by_first_[first_codepoint(phrase)];
-        maximum = (std::max)(maximum, length);
-        phrases_[phrase] = std::move(syllables);
+        add_phrase(phrase, std::move(syllables));
     }
     if (phrases.bad()) throw std::runtime_error("Mandarin pinyin: failed to read " + phrase_path.string());
 }
