@@ -74,7 +74,7 @@ public:
         if (image_path && video_path)
             throw std::runtime_error("SAM Audio accepts either reference_image_file or reference_video_file, not both");
         if (steps <= 0 || requested_seed < -1 || requested_seed > UINT32_MAX)
-            throw std::runtime_error("SAM Audio requires positive steps and a seed from -1 through 4294967295");
+            throw runtime::InvalidRequestError("SAM Audio requires positive steps and a seed from -1 through 4294967295");
         const uint32_t seed = requested_seed == -1 ? runtime::random_u32_seed() : static_cast<uint32_t>(requested_seed);
         const auto start = std::chrono::steady_clock::now();
         const auto & input = *request.audio_input;
@@ -122,7 +122,7 @@ public:
                 const auto & kind = values[0].as_string();
                 const double start = values[1].as_number(), end = values[2].as_number();
                 if ((kind != "+" && kind != "-") || !std::isfinite(start) || !std::isfinite(end) || start < 0 || end <= start)
-                    throw std::runtime_error("SAM Audio anchor requires a +/- label and finite 0 <= start < end");
+                    throw runtime::InvalidRequestError("SAM Audio anchor requires a +/- label and finite 0 <= start < end");
                 const auto begin = static_cast<int64_t>(std::min<double>(conditioning.frames, std::ceil(start * assets_->sample_rate / hop)));
                 const auto stop = static_cast<int64_t>(std::min<double>(conditioning.frames, std::ceil(end * assets_->sample_rate / hop)));
                 std::fill(conditioning.anchors.begin() + begin, conditioning.anchors.begin() + stop, kind == "+" ? 1 : 2);

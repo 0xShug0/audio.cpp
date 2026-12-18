@@ -9,6 +9,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -1085,19 +1086,19 @@ Vevo2Request Vevo2Session::make_request(const runtime::TaskRequest & request) co
         out.generation.num_inference_steps = *value;
     }
     if (out.generation.num_inference_steps <= 0) {
-        throw std::runtime_error("Vevo2 num_inference_steps must be positive");
+        throw runtime::InvalidRequestError("Vevo2 num_inference_steps must be positive");
     }
     if (const auto fm_noise_file = runtime::find_option(request.options, {"fm_noise_file"})) {
         out.generation.fm_noise_file = *fm_noise_file;
     }
     if (out.generation.max_new_tokens <= 0) {
-        throw std::runtime_error("Vevo2 max_tokens must be positive");
+        throw runtime::InvalidRequestError("Vevo2 max_tokens must be positive");
     }
     if (!(out.generation.temperature > 0.0F)) {
-        throw std::runtime_error("Vevo2 temperature must be positive");
+        throw runtime::InvalidRequestError("Vevo2 temperature must be positive");
     }
     if (!(out.generation.repetition_penalty > 0.0F)) {
-        throw std::runtime_error("Vevo2 repetition_penalty must be positive");
+        throw runtime::InvalidRequestError("Vevo2 repetition_penalty must be positive");
     }
 
     if (const auto source_path = runtime::find_option(request.options, {"source_audio"})) {

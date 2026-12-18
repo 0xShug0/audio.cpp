@@ -293,7 +293,7 @@ runtime::RunMode ParakeetTDTSessionBase::run_mode_impl() const { return task_.mo
 ParakeetDecodeOptions ParakeetTDTSessionBase::decode_options_for_request(const runtime::TaskRequest & request) const try {
     ParakeetDecodeOptions opts;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_tokens"})) {
-        if (*value < 0) { throw std::runtime_error("Parakeet TDT max_tokens must be non-negative"); }
+        if (*value < 0) { throw runtime::InvalidRequestError("Parakeet TDT max_tokens must be non-negative"); }
         opts.max_tokens = *value;
     }
     if (const auto value = runtime::find_option(request.options, {"keep_language_tags"})) {
@@ -309,7 +309,7 @@ ParakeetDecodeOptions ParakeetTDTSessionBase::decode_options_for_request(const r
         hotwords = request.text_input->text;
     const auto strength = runtime::parse_float_option(request.options, {"hotwords_score"}).value_or(2.f);
     if (!std::isfinite(strength) || strength < 0 || strength > 100)
-        throw std::runtime_error(std::string(implementation.hotword_name) + " hotwords_score must be between 0 and 100");
+        throw runtime::InvalidRequestError(std::string(implementation.hotword_name) + " hotwords_score must be between 0 and 100");
     if (hotwords || array != request.option_arrays.end()) {
         if (!native_hotwords) throw std::runtime_error("hotwords currently require a Phonon-2 package");
         std::vector<PhononHotword> terms;
@@ -509,7 +509,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run(const runtime::TaskRequest & 
     decode_options.audio_end_sample = target_samples;
     const auto chunk_mode = engine::audio::parse_audio_chunk_mode(normalized_request.options);
     if (chunk_mode == engine::audio::AudioChunkMode::QuietEnergy) {
-        throw std::runtime_error("Parakeet TDT supports audio_chunk_mode=auto, fixed, vad, or none");
+        throw runtime::InvalidRequestError("Parakeet TDT supports audio_chunk_mode=auto, fixed, vad, or none");
     }
     runtime::TaskResult result;
     const bool use_long_form =

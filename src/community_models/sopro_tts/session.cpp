@@ -262,24 +262,24 @@ SoproRequestOptions SoproTTSSession::parse_options(const runtime::TaskRequest & 
         out.seed = runtime::random_u64_seed();
     }
     if (out.steps < 1) {
-        throw std::runtime_error("Sopro num_inference_steps must be positive");
+        throw runtime::InvalidRequestError("Sopro num_inference_steps must be positive");
     }
     if (out.max_segment_chars < 1) {
-        throw std::runtime_error("Sopro text_chunk_size must be positive");
+        throw runtime::InvalidRequestError("Sopro text_chunk_size must be positive");
     }
     if (out.max_seconds <= 0.0F) {
-        throw std::runtime_error("Sopro max_duration_sec must be positive");
+        throw runtime::InvalidRequestError("Sopro max_duration_sec must be positive");
     }
     if (out.ref_seconds <= 0.0F) {
-        throw std::runtime_error("Sopro reference_duration_sec must be positive");
+        throw runtime::InvalidRequestError("Sopro reference_duration_sec must be positive");
     }
     if (out.min_seconds < 0.0F) {
-        throw std::runtime_error("Sopro min_duration_sec must not be negative");
+        throw runtime::InvalidRequestError("Sopro min_duration_sec must not be negative");
     }
     // A min above max leaves min_steps > max_steps, which never lets the LM
     // emit EOS: every segment would run the full budget and be cut mid-word.
     if (out.min_seconds > out.max_seconds) {
-        throw std::runtime_error("Sopro min_duration_sec must not exceed max_duration_sec");
+        throw runtime::InvalidRequestError("Sopro min_duration_sec must not exceed max_duration_sec");
     }
     // language_tag() rejects anything outside the four supported languages, so
     // fail before any weights are touched.

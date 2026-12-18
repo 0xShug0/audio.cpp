@@ -66,7 +66,7 @@ runtime::TaskResult ApolloSession::run(const runtime::TaskRequest & request) {
     const int64_t pad_samples = std::llrint(static_cast<double>(pad_seconds) * input.sample_rate);
     if (chunk_seconds < 0 || overlap_seconds < 0 || pad_seconds < 0 ||
         (chunk_seconds > 0 && (chunk_samples <= assets_->config.n_fft / 2 || overlap_samples * 2 > chunk_samples))) {
-        throw std::runtime_error("Apollo chunk size must exceed the STFT pad and overlap must not exceed half the chunk size");
+        throw runtime::InvalidRequestError("Apollo chunk size must exceed the STFT pad and overlap must not exceed half the chunk size");
     }
 
     const auto planar = audio::deinterleave_to_planar_channels(input.samples, input.channels);

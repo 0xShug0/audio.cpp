@@ -68,7 +68,7 @@ MiraGenerationOptions generation_options(const runtime::TaskRequest & request) {
     if (out.max_new_tokens < 1 || out.top_k < 1 || out.temperature <= 0.0F ||
         out.top_p <= 0.0F || out.top_p > 1.0F || out.min_p < 0.0F ||
         out.min_p > 1.0F || out.repetition_penalty < 1.0F) {
-        throw std::runtime_error("MiraTTS generation options are outside their valid ranges");
+        throw runtime::InvalidRequestError("MiraTTS generation options are outside their valid ranges");
     }
     return out;
 }

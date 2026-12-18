@@ -1,5 +1,6 @@
 #include "engine/community_models/liveavatar/session.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <filesystem>
@@ -246,7 +247,7 @@ LiveAvatarGenerateRequest LiveAvatarSession::make_request(const engine::runtime:
         if (*value == "liveavatar") {
             out.blockwise_generation = true;
         } else if (*value != "offline") {
-            throw std::runtime_error("LiveAvatar generation_mode must be offline or liveavatar");
+            throw runtime::InvalidRequestError("LiveAvatar generation_mode must be offline or liveavatar");
         }
     }
     const int64_t default_frames_per_clip = out.blockwise_generation ? 48 : assets_->config.default_frames;

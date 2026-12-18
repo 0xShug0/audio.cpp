@@ -44,9 +44,9 @@ public:
         if (input.size() < static_cast<size_t>(assets_->config.kernel)) throw std::runtime_error("MossFormer2 audio is shorter than the encoder kernel");
         const auto seconds = runtime::parse_finite_float_option(request.options, {"audio_chunk_duration_sec"}).value_or(2.0f);
         const auto overlap_seconds = runtime::parse_finite_float_option(request.options, {"audio_chunk_overlap_sec"}).value_or(0.5f);
-        if (seconds < 0) throw std::runtime_error("MossFormer2 chunk duration must be non-negative");
+        if (seconds < 0) throw runtime::InvalidRequestError("MossFormer2 chunk duration must be non-negative");
         if (overlap_seconds < 0 || (seconds > 0 && overlap_seconds >= seconds)) {
-            throw std::runtime_error("MossFormer2 chunk overlap must be non-negative and smaller than chunk duration");
+            throw runtime::InvalidRequestError("MossFormer2 chunk overlap must be non-negative and smaller than chunk duration");
         }
         const int64_t samples = input.size();
         const int64_t window = std::llrint(seconds * assets_->config.sample_rate);
@@ -146,7 +146,7 @@ public:
         const float overlap_seconds = runtime::parse_finite_float_option(request.options, {"audio_chunk_overlap_sec"})
             .value_or(seconds / 4.0F);
         if (seconds < 0 || overlap_seconds < 0 || (seconds > 0 && overlap_seconds >= seconds))
-            throw std::runtime_error("MossFormer2 restoration overlap must be non-negative and smaller than chunk duration");
+            throw runtime::InvalidRequestError("MossFormer2 restoration overlap must be non-negative and smaller than chunk duration");
         int64_t window = std::llrint(double(seconds) * rate), overlap = std::llrint(double(overlap_seconds) * rate);
         if (window && assets_->impl->use_vocoder) {
             const auto hop = assets_->config.hop_length;

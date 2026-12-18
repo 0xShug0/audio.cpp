@@ -229,7 +229,7 @@ R2T2ASRRequest R2T2ASRSession::make_request(const runtime::TaskRequest & request
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         out.generation.max_new_tokens = *value;
         if (out.generation.max_new_tokens <= 0) {
-            throw std::runtime_error("R2T2 ASR max_tokens must be positive");
+            throw runtime::InvalidRequestError("R2T2 ASR max_tokens must be positive");
         }
     }
     out.language = request_language(*assets_, request);

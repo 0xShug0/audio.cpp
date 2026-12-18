@@ -7,6 +7,7 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/registry.h"
 
@@ -112,7 +113,7 @@ GraniteSpeech5RequestOptions granite_speech5_resolve_request_options(
 
     if (const auto max_tokens = runtime::parse_int_option(request.options, {"max_tokens"})) {
         if (*max_tokens < kGraniteSpeech5MinMaxTokens || *max_tokens > kGraniteSpeech5MaxMaxTokens) {
-            throw std::runtime_error(
+            throw runtime::InvalidRequestError(
                 "granite_speech5 max_tokens must be in [1, 16383], got " +
                 std::to_string(*max_tokens));
         }
@@ -124,7 +125,7 @@ GraniteSpeech5RequestOptions granite_speech5_resolve_request_options(
         resolved.chunk_mode != engine::audio::AudioChunkMode::Fixed &&
         resolved.chunk_mode != engine::audio::AudioChunkMode::Vad &&
         resolved.chunk_mode != engine::audio::AudioChunkMode::None) {
-        throw std::runtime_error(
+        throw runtime::InvalidRequestError(
             "granite_speech5 audio_chunk_mode must be auto, fixed, vad, or none");
     }
 
@@ -133,7 +134,7 @@ GraniteSpeech5RequestOptions granite_speech5_resolve_request_options(
         if (seconds.has_value()) {
             if (!std::isfinite(*seconds) || *seconds <= 0.0F ||
                 *seconds > kGraniteSpeech5MaxChunkSeconds) {
-                throw std::runtime_error(
+                throw runtime::InvalidRequestError(
                     "granite_speech5 audio_chunk_duration_sec must be positive finite <= 120");
             }
             resolved.chunk_duration_sec = *seconds;

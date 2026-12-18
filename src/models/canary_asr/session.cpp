@@ -74,7 +74,7 @@ public:
         }
         const float seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(40.0f);
         if (!std::isfinite(seconds) || seconds <= 0.0f || seconds > 40.0f) {
-            throw std::runtime_error("Canary audio_chunk_duration_sec must be positive and at most 40");
+            throw runtime::InvalidRequestError("Canary audio_chunk_duration_sec must be positive and at most 40");
         }
         const int64_t chunk_samples = mode == audio::AudioChunkMode::None ? static_cast<int64_t>(mono.size())
             : static_cast<int64_t>(seconds * 16000);
@@ -98,7 +98,7 @@ public:
         result.text_output = runtime::Transcript{"", target};
         const int64_t max_tokens = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(0);
         if (max_tokens < 0) {
-            throw std::runtime_error("Canary max_tokens must not be negative");
+            throw runtime::InvalidRequestError("Canary max_tokens must not be negative");
         }
         for (const auto & chunk : chunks) {
             const auto start = mono.begin() + chunk.copy_start_sample;

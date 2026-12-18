@@ -226,7 +226,7 @@ generation_options(const runtime::TaskRequest &request,
       out.temperature < 0.0F || out.repetition_penalty <= 0.0F ||
       out.top_p <= 0.0F || out.top_p > 1.0F || out.min_p < 0.0F ||
       out.min_p > 1.0F) {
-    throw std::runtime_error("invalid OuteTTS generation options");
+    throw runtime::InvalidRequestError("invalid OuteTTS generation options");
   }
   return out;
 }
@@ -737,7 +737,7 @@ runtime::TaskResult OuteTTSSession::run(const runtime::TaskRequest &request) {
   const auto explicit_max_tokens =
       runtime::parse_i64_option(request.options, {"max_tokens"});
   if (explicit_max_tokens.has_value() && *explicit_max_tokens <= 0) {
-    throw std::runtime_error("OuteTTS max_tokens must be positive");
+    throw runtime::InvalidRequestError("OuteTTS max_tokens must be positive");
   }
   const int64_t chunk_token_budget = std::min<int64_t>(
       explicit_max_tokens.value_or(kAutomaticChunkTokenBudget),

@@ -967,7 +967,7 @@ runtime::TaskResult SheetSage2Session::run(const runtime::TaskRequest & request)
         {"max_tokens", "sheetsage2.max_tokens"},
         assets_->config.max_position_embeddings);
     if (max_tokens > assets_->config.max_position_embeddings) {
-        throw std::runtime_error("SheetSage2 max_tokens exceeds the decoder context");
+        throw runtime::InvalidRequestError("SheetSage2 max_tokens exceeds the decoder context");
     }
     const SheetSage2Tokenizer tokenizer(assets_->config.input_audio_length_samples / assets_->config.sampling_rate);
     if (tokenizer.vocab_size != assets_->config.vocab_size) {

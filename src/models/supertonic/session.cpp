@@ -211,7 +211,7 @@ SupertonicGenerationOptions SupertonicSession::generation_options_from_request(c
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"num_inference_steps"})) {
         if (*value <= 0) {
-            throw std::runtime_error("Supertonic num_inference_steps must be positive");
+            throw runtime::InvalidRequestError("Supertonic num_inference_steps must be positive");
         }
         options.num_inference_steps = static_cast<int>(*value);
     }

@@ -4,6 +4,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/core/execution_context.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/models/audiosr/autoencoder.h"
@@ -38,7 +39,7 @@ uint32_t parse_seed(const std::unordered_map<std::string, std::string> & options
         return 42;
     }
     if (seed > 2147483647) {
-        throw std::runtime_error("AudioSR seed is outside int range");
+        throw runtime::InvalidRequestError("AudioSR seed is outside int range");
     }
     return static_cast<uint32_t>(seed);
 }
@@ -430,19 +431,19 @@ AudioSROptions parse_audiosr_options(const std::unordered_map<std::string, std::
     out.num_inference_steps = static_cast<int>(
         engine::runtime::parse_i64_option(options, {"num_inference_steps"}).value_or(out.num_inference_steps));
     if (out.num_inference_steps <= 0) {
-        throw std::runtime_error("AudioSR num_inference_steps must be positive");
+        throw runtime::InvalidRequestError("AudioSR num_inference_steps must be positive");
     }
     out.guidance_scale = engine::runtime::parse_finite_float_option(
         options,
         {"guidance_scale"}).value_or(out.guidance_scale);
     if (!std::isfinite(out.guidance_scale)) {
-        throw std::runtime_error("AudioSR guidance_scale must be finite");
+        throw runtime::InvalidRequestError("AudioSR guidance_scale must be finite");
     }
     out.ddim_eta = engine::runtime::parse_finite_float_option(
         options,
         {"ddim_eta"}).value_or(out.ddim_eta);
     if (!std::isfinite(out.ddim_eta) || out.ddim_eta < 0.0F) {
-        throw std::runtime_error("AudioSR ddim_eta must be finite and non-negative");
+        throw runtime::InvalidRequestError("AudioSR ddim_eta must be finite and non-negative");
     }
     out.audio_chunk_duration_sec = engine::runtime::parse_positive_finite_float_option(
         options,
@@ -451,10 +452,10 @@ AudioSROptions parse_audiosr_options(const std::unordered_map<std::string, std::
         options,
         {"audio_chunk_overlap_sec", "overlap_duration", "overlap_duration_sec"}).value_or(out.audio_chunk_overlap_sec);
     if (!std::isfinite(out.audio_chunk_overlap_sec) || out.audio_chunk_overlap_sec < 0.0F) {
-        throw std::runtime_error("AudioSR audio_chunk_overlap_sec must be finite and non-negative");
+        throw runtime::InvalidRequestError("AudioSR audio_chunk_overlap_sec must be finite and non-negative");
     }
     if (out.audio_chunk_duration_sec <= out.audio_chunk_overlap_sec) {
-        throw std::runtime_error("AudioSR audio_chunk_duration_sec must be greater than audio_chunk_overlap_sec");
+        throw runtime::InvalidRequestError("AudioSR audio_chunk_duration_sec must be greater than audio_chunk_overlap_sec");
     }
     out.seed = parse_seed(options);
     return out;

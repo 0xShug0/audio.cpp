@@ -1,4 +1,5 @@
 #include "engine/models/yue2/types.h"
+#include "engine/framework/runtime/errors.h"
 
 #include <stdexcept>
 
@@ -26,7 +27,7 @@ Yue2CotMode parse_cot_mode(const std::string & value) {
     if (value == "full") {
         return Yue2CotMode::Full;
     }
-    throw std::runtime_error("yue2.cot must be one of off, melody, or full");
+    throw runtime::InvalidRequestError("yue2.cot must be one of off, melody, or full");
 }
 
 const char * cot_instruction(Yue2CotMode mode) noexcept {
@@ -63,7 +64,7 @@ Yue2StopAfter parse_stop_after(const std::string & value) {
     if (value == "audio") {
         return Yue2StopAfter::Audio;
     }
-    throw std::runtime_error("yue2.stop_after must be one of abc, semantic, or audio");
+    throw runtime::InvalidRequestError("yue2.stop_after must be one of abc, semantic, or audio");
 }
 
 float request_guidance_scale(const Yue2Request & request) noexcept {

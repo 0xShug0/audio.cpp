@@ -122,13 +122,13 @@ private:
             throw std::runtime_error("GigaAM VAD segmentation must be speech or longform");
         }
         if (o.threshold < 0.0f || o.threshold > 1.0f || o.neg_threshold < 0.0f || o.neg_threshold > o.threshold) {
-            throw std::runtime_error("GigaAM VAD needs 0 <= neg_threshold <= threshold <= 1");
+            throw runtime::InvalidRequestError("GigaAM VAD needs 0 <= neg_threshold <= threshold <= 1");
         }
         if (o.min_speech < 0.0 || o.min_silence < 0.0) {
             throw std::runtime_error("GigaAM VAD minimum durations must be non-negative");
         }
         if (o.limit < 1.0) {
-            throw std::runtime_error("GigaAM VAD max_segment_duration_sec must be at least 1");
+            throw runtime::InvalidRequestError("GigaAM VAD max_segment_duration_sec must be at least 1");
         }
         return o;
     }

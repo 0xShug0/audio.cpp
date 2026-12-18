@@ -286,7 +286,7 @@ void KrokoASRSession::configure_request(
         decoder_options.method =
             KrokoDecodingMethod::ModifiedBeamSearch;
     } else {
-        throw std::runtime_error(
+        throw runtime::InvalidRequestError(
             "Kroko decoding_method must be greedy_search or modified_beam_search");
     }
     const int64_t max_active_paths =
@@ -295,7 +295,7 @@ void KrokoASRSession::configure_request(
             .value_or(4);
     if (max_active_paths < 1 ||
         max_active_paths > 64) {
-        throw std::runtime_error(
+        throw runtime::InvalidRequestError(
             "Kroko num_beams must be between 1 and 64");
     }
     decoder_options.max_active_paths =

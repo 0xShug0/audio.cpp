@@ -468,7 +468,7 @@ SenseAsrSession::audio_chunk_plan(const runtime::TaskRequest &request) {
     return {};
   }
   if (mode == engine::audio::AudioChunkMode::QuietEnergy) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "SenseVoice supports audio_chunk_mode=auto, fixed, or none");
   }
   const auto &audio = *request.audio_input;
@@ -479,7 +479,7 @@ SenseAsrSession::audio_chunk_plan(const runtime::TaskRequest &request) {
         engine::audio::parse_audio_chunk_seconds_override(request.options)
             .value_or(kDefaultChunkSeconds);
     if (!(seconds > 0.0F)) {
-      throw std::runtime_error(
+      throw runtime::InvalidRequestError(
           "SenseVoice audio_chunk_duration_sec must be positive");
     }
     const auto vad_options = engine::audio::VadAudioChunkOptions{
@@ -492,7 +492,7 @@ SenseAsrSession::audio_chunk_plan(const runtime::TaskRequest &request) {
             std::llround(0.25 * static_cast<double>(audio.sample_rate))),
     };
     if (vad_options.max_chunk_samples <= 0) {
-      throw std::runtime_error(
+      throw runtime::InvalidRequestError(
           "SenseVoice audio_chunk_duration_sec produced an empty chunk");
     }
     const auto spans =
@@ -508,19 +508,19 @@ SenseAsrSession::audio_chunk_plan(const runtime::TaskRequest &request) {
       engine::audio::parse_audio_chunk_seconds_override(request.options)
           .value_or(kDefaultChunkSeconds);
   if (!(seconds > 0.0F)) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "SenseVoice audio_chunk_duration_sec must be positive");
   }
   const double sample_count =
       static_cast<double>(seconds) * static_cast<double>(audio.sample_rate);
   if (sample_count >=
       static_cast<double>(std::numeric_limits<int64_t>::max())) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "SenseVoice audio_chunk_duration_sec is too large");
   }
   const int64_t samples = static_cast<int64_t>(std::llround(sample_count));
   if (samples <= 0) {
-    throw std::runtime_error(
+    throw runtime::InvalidRequestError(
         "SenseVoice audio_chunk_duration_sec produced an empty chunk");
   }
   const auto chunks = engine::audio::plan_audio_chunks(

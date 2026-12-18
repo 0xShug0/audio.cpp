@@ -339,7 +339,7 @@ NemotronDecodeOptions NemotronASRSessionBase::decode_options_for_request(const r
     NemotronDecodeOptions options;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Nemotron ASR max_tokens must be non-negative");
+            throw runtime::InvalidRequestError("Nemotron ASR max_tokens must be non-negative");
         }
         options.max_tokens = *value;
     }

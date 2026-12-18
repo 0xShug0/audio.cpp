@@ -73,7 +73,7 @@ int64_t chunk_size_from_request(const runtime::TaskRequest & request) {
         {"text_chunk_size", "chunk_size"});
     const int64_t chunk_size = value.value_or(280);
     if (chunk_size <= 0) {
-        throw std::runtime_error("Inflect v2 text_chunk_size must be positive");
+        throw runtime::InvalidRequestError("Inflect v2 text_chunk_size must be positive");
     }
     return chunk_size;
 }
@@ -81,7 +81,7 @@ int64_t chunk_size_from_request(const runtime::TaskRequest & request) {
 void validate_chunk_mode(const runtime::TaskRequest & request) {
     if (const auto value = runtime::find_option(request.options, {"text_chunk_mode", "chunk_mode"})) {
         if (*value != "word_budget" && *value != "default") {
-            throw std::runtime_error(
+            throw runtime::InvalidRequestError(
                 "Inflect v2 text_chunk_mode must be word_budget");
         }
     }
@@ -152,7 +152,7 @@ InflectV2GenerationOptions InflectV2Session::generation_options(
         out.speaking_rate = *value;
     }
     if (out.speaking_rate < 0.5F || out.speaking_rate > 2.0F) {
-        throw std::runtime_error("Inflect v2 speed must be between 0.5 and 2.0");
+        throw runtime::InvalidRequestError("Inflect v2 speed must be between 0.5 and 2.0");
     }
     if (const auto value = runtime::parse_finite_float_option(
             request.options,

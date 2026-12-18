@@ -54,7 +54,7 @@ std::unordered_map<std::string, std::string> validate_request_options(
     runtime::validate_spec_backed_request_options(options, contract, "Niagara ASR");
     const auto it = options.find("audio_chunk_mode");
     if (it != options.end() && it->second != "none") {
-        throw std::runtime_error("Niagara ASR supports only audio_chunk_mode=none");
+        throw runtime::InvalidRequestError("Niagara ASR supports only audio_chunk_mode=none");
     }
     return options;
 }

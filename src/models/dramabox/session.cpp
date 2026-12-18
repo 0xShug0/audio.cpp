@@ -113,7 +113,7 @@ DramaBoxRequest parse_dramabox_request(const runtime::TaskRequest & request, con
     out.steps = runtime::parse_int_option(request.options, {"num_inference_steps"})
         .value_or(config.diffusion_steps);
     if (out.steps <= 0) {
-        throw std::runtime_error("DramaBox num_inference_steps must be positive");
+        throw runtime::InvalidRequestError("DramaBox num_inference_steps must be positive");
     }
     out.cfg_scale = runtime::parse_float_option(request.options, {"guidance_scale"})
         .value_or(config.default_cfg_scale);
@@ -146,14 +146,14 @@ DramaBoxRequest parse_dramabox_request(const runtime::TaskRequest & request, con
         out.has_inline_target_voice = true;
     }
     if (out.reference_duration_sec <= 0.0F) {
-        throw std::runtime_error("DramaBox reference_duration_sec must be positive");
+        throw runtime::InvalidRequestError("DramaBox reference_duration_sec must be positive");
     }
     if (out.duration_sec < 0.0F) {
-        throw std::runtime_error("DramaBox duration_sec must be non-negative");
+        throw runtime::InvalidRequestError("DramaBox duration_sec must be non-negative");
     }
     if (out.audio_chunk_threshold_sec <= 0.0F || out.audio_chunk_duration_sec <= 0.0F ||
         out.cross_fade_duration_sec < 0.0F) {
-        throw std::runtime_error("DramaBox chunking options must be positive, with non-negative cross_fade_duration_sec");
+        throw runtime::InvalidRequestError("DramaBox chunking options must be positive, with non-negative cross_fade_duration_sec");
     }
     return out;
 }

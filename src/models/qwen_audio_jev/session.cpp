@@ -67,7 +67,7 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
             } else {
                 if (value.as_object().size() != 2 || json::require_string(value, "true").empty() ||
                     json::require_string(value, "false").empty()) {
-                    throw std::runtime_error("Jev Noul requires true and false descriptions");
+                    throw runtime::InvalidRequestError("Jev Noul requires true and false descriptions");
                 }
                 std::unique_ptr<cJSON, decltype(&cJSON_Delete)> ordered(cJSON_Parse(criteria->c_str()), &cJSON_Delete);
                 if (!ordered) throw std::runtime_error("Cannot parse Jev criteria");
@@ -85,7 +85,7 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
         const auto value = json::parse(*criteria);
         if (question.type == "choice" && value.is_object()) {
             if (value.as_object().size() < 2 || value.as_object().size() > 64) {
-                throw std::runtime_error("Jev Choice requires 2 to 64 options");
+                throw runtime::InvalidRequestError("Jev Choice requires 2 to 64 options");
             }
             // Like D1-Omni, retain source object order: it defines both the prompt
             // and the association between output logits and option names.
@@ -97,7 +97,7 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
                 const auto & description = value.require(label);
                 if (label.find_first_not_of(" \t\r\n") == std::string::npos ||
                     (!description.is_null() && description.as_string().find_first_not_of(" \t\r\n") == std::string::npos)) {
-                    throw std::runtime_error("Jev Choice names and descriptions must be nonempty");
+                    throw runtime::InvalidRequestError("Jev Choice names and descriptions must be nonempty");
                 }
                 if (item != ordered->child) question.criteria_json += ',';
                 question.criteria_json += json::stringify_string(label) + ":" +
@@ -141,30 +141,30 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
             }
         }
     } else {
-        throw std::runtime_error("Jev decision_type must be choice, noul or score");
+        throw runtime::InvalidRequestError("Jev decision_type must be choice, noul or score");
     }
     if (const auto roles = runtime::find_option(request.options, {"audio_roles"})) {
         const auto value = json::parse(*roles);
         for (const auto & role : value.as_array()) {
             const auto & name = role.as_string();
             if (name != "input" && name != "reference" && name != "comparison") {
-                throw std::runtime_error("Jev audio roles must be input, reference or comparison");
+                throw runtime::InvalidRequestError("Jev audio roles must be input, reference or comparison");
             }
             question.audio_roles.push_back(name);
         }
         if (question.audio_roles.empty() || question.audio_roles.size() > 2) {
-            throw std::runtime_error("Jev audio_roles must describe one or two recordings");
+            throw runtime::InvalidRequestError("Jev audio_roles must describe one or two recordings");
         }
     }
     if (const auto mapping = runtime::find_option(request.options, {"score_values"})) {
         const auto value = json::parse(*mapping);
         if (question.type != "score" || value.as_array().size() != question.criteria.size()) {
-            throw std::runtime_error("Jev score_values requires one number per Score level");
+            throw runtime::InvalidRequestError("Jev score_values requires one number per Score level");
         }
         for (const auto & item : value.as_array()) {
             const auto number = item.as_number();
             if (!std::isfinite(number) || (!question.score_values.empty() && number <= question.score_values.back())) {
-                throw std::runtime_error("Jev score_values must be finite and strictly increasing");
+                throw runtime::InvalidRequestError("Jev score_values must be finite and strictly increasing");
             }
             question.score_values.push_back(number);
         }

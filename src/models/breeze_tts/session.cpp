@@ -46,7 +46,7 @@ std::vector<runtime::TaskRequest> split_request(const runtime::TaskRequest & req
     const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
     if (text_chunk_size <= 0) {
-        throw std::runtime_error("BreezeTTS text_chunk_size must be positive");
+        throw runtime::InvalidRequestError("BreezeTTS text_chunk_size must be positive");
     }
     const auto text_chunk_mode =
         engine::text::parse_text_chunk_mode_override(request.options).value_or(engine::text::TextChunkMode::Default);
@@ -382,11 +382,11 @@ runtime::TaskResult BreezeTTSSession::generate_stream(const runtime::TaskRequest
     const auto frames_per_event = runtime::parse_i64_option(request.options, {"stream_frames_per_event"})
         .value_or(16);
     if (frames_per_event <= 0) {
-        throw std::runtime_error("BreezeTTS stream_frames_per_event must be positive");
+        throw runtime::InvalidRequestError("BreezeTTS stream_frames_per_event must be positive");
     }
     const auto lookahead = runtime::parse_i64_option(request.options, {"stream_lookahead_margin"}).value_or(0);
     if (lookahead < 0) {
-        throw std::runtime_error("BreezeTTS stream_lookahead_margin must be non-negative");
+        throw runtime::InvalidRequestError("BreezeTTS stream_lookahead_margin must be non-negative");
     }
     runtime::StreamingAudioConfig config;
     config.frames_per_chunk = static_cast<size_t>(frames_per_event);
@@ -430,7 +430,7 @@ BreezeGenerationRequest BreezeTTSSession::build_generation_request(
     generation.reference_text = runtime::find_option(request.options, {"reference_text"}).value_or("");
     generation.guidance_scale = runtime::parse_finite_float_option(request.options, {"guidance_scale"}).value_or(generation.guidance_scale);
     if (generation.guidance_scale < 0.0F) {
-        throw std::runtime_error("BreezeTTS guidance_scale must be non-negative");
+        throw runtime::InvalidRequestError("BreezeTTS guidance_scale must be non-negative");
     }
     generation.temperature = runtime::parse_positive_finite_float_option(request.options, {"temperature"}).value_or(generation.temperature);
     generation.depth_temperature = runtime::parse_positive_finite_float_option(request.options, {"depth_temperature"}).value_or(generation.depth_temperature);

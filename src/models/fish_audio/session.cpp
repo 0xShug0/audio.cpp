@@ -6,6 +6,7 @@
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/filesystem.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session.h"
 #include "engine/framework/text/chunking.h"
@@ -184,7 +185,7 @@ FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRe
     FishAudioGenerationOptions options;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_new_tokens", "max_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Fish Audio max_new_tokens must be non-negative");
+            throw runtime::InvalidRequestError("Fish Audio max_new_tokens must be non-negative");
         }
         if (*value > 0) {
             options.max_new_tokens = *value;
@@ -202,16 +203,16 @@ FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRe
         throw std::runtime_error("Fish Audio max_new_tokens must be positive after default resolution");
     }
     if (options.text_chunk_size <= 0) {
-        throw std::runtime_error("Fish Audio text_chunk_size must be positive");
+        throw runtime::InvalidRequestError("Fish Audio text_chunk_size must be positive");
     }
     if (!(options.top_p > 0.0F && options.top_p <= 1.0F)) {
-        throw std::runtime_error("Fish Audio top_p must be in (0, 1]");
+        throw runtime::InvalidRequestError("Fish Audio top_p must be in (0, 1]");
     }
     if (options.top_k <= 0) {
-        throw std::runtime_error("Fish Audio top_k must be positive");
+        throw runtime::InvalidRequestError("Fish Audio top_k must be positive");
     }
     if (!(options.temperature > 0.0F && options.temperature < 2.0F)) {
-        throw std::runtime_error("Fish Audio temperature must be in (0, 2)");
+        throw runtime::InvalidRequestError("Fish Audio temperature must be in (0, 2)");
     }
     return options;
 }
@@ -337,21 +338,21 @@ std::vector<FishAudioReference> multi_reference_cond_from_options(
     }
     const auto root = engine::io::json::parse(*value);
     if (!root.is_array()) {
-        throw std::runtime_error("Fish Audio multi_reference_cond must be a JSON array");
+        throw runtime::InvalidRequestError("Fish Audio multi_reference_cond must be a JSON array");
     }
     std::vector<FishAudioReference> references;
     references.reserve(root.as_array().size());
     for (const auto & item : root.as_array()) {
         if (!item.is_object()) {
-            throw std::runtime_error("Fish Audio multi_reference_cond entries must be objects");
+            throw runtime::InvalidRequestError("Fish Audio multi_reference_cond entries must be objects");
         }
         const auto audio_path = engine::io::json::require_string(item, "audio");
         const auto text = engine::io::json::require_string(item, "text");
         if (audio_path.empty()) {
-            throw std::runtime_error("Fish Audio multi_reference_cond audio path must not be empty");
+            throw runtime::InvalidRequestError("Fish Audio multi_reference_cond audio path must not be empty");
         }
         if (text.empty()) {
-            throw std::runtime_error("Fish Audio multi_reference_cond text must not be empty");
+            throw runtime::InvalidRequestError("Fish Audio multi_reference_cond text must not be empty");
         }
         references.push_back(FishAudioReference{
             read_saved_reference_audio(audio_path),
@@ -483,7 +484,7 @@ void FishAudioSession::prepare(const runtime::SessionPreparationRequest & reques
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"max_new_tokens", "max_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Fish Audio max_new_tokens must be non-negative");
+            throw runtime::InvalidRequestError("Fish Audio max_new_tokens must be non-negative");
         }
         if (*value > 0) {
             defaults.generation.max_new_tokens = *value;

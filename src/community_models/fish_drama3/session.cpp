@@ -150,7 +150,7 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
             postprocess.postprocess_output = runtime::parse_bool_option(*value, "postprocess_output");
         }
         if (const auto value = runtime::parse_positive_finite_float_option(effective.options, {"duration_sec"})) {
-            if (streaming) throw std::runtime_error("Drama 3 duration_sec requires offline mode");
+            if (streaming) throw runtime::InvalidRequestError("Drama 3 duration_sec requires offline mode");
             postprocess.duration_seconds = *value;
         }
     } catch (const std::runtime_error & error) {

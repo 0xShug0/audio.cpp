@@ -4,6 +4,7 @@
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/models/ace_step/prompt_builder.h"
 #include "engine/models/ace_step/repaint.h"
@@ -296,7 +297,7 @@ runtime::TaskResult AceStepSession::run(const runtime::TaskRequest &request) {
     const bool flow_edit_morph = ace_step_request_uses_flow_edit_morph(ace_request);
     if (ace_request.rewrite_caption) {
         if (flow_edit_morph || !route.uses_planner) {
-            throw std::runtime_error("ACE-Step rewrite_caption requires a planner route");
+            throw runtime::InvalidRequestError("ACE-Step rewrite_caption requires a planner route");
         }
         const auto planner_ensure_start = Clock::now();
         ensure_planner();

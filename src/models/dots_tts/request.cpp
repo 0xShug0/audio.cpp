@@ -1,6 +1,7 @@
 #include "engine/models/dots_tts/request.h"
 
 #include "engine/framework/audio/wav_reader.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -28,7 +29,7 @@ DotsTemplateName parse_template_name(const std::string & value) {
     if (value == "edit") {
         return DotsTemplateName::Edit;
     }
-    throw std::runtime_error("DotTTS template_name must be tts, instruction_tts, text_to_audio, tts_interleave, or edit");
+    throw runtime::InvalidRequestError("DotTTS template_name must be tts, instruction_tts, text_to_audio, tts_interleave, or edit");
 }
 
 DotsOdeMethod parse_sampler_mode(const std::string & value) {
@@ -41,7 +42,7 @@ DotsOdeMethod parse_sampler_mode(const std::string & value) {
     if (value == "rk4") {
         return DotsOdeMethod::Rk4;
     }
-    throw std::runtime_error("DotTTS sampler_mode must be euler, midpoint, or rk4");
+    throw runtime::InvalidRequestError("DotTTS sampler_mode must be euler, midpoint, or rk4");
 }
 
 DotsEditXVectorMode parse_edit_xvector_mode(const std::string & value) {
@@ -54,7 +55,7 @@ DotsEditXVectorMode parse_edit_xvector_mode(const std::string & value) {
     if (value == "off" || value == "false" || value == "0") {
         return DotsEditXVectorMode::Off;
     }
-    throw std::runtime_error("DotTTS use_xvector must be auto, on, or off");
+    throw runtime::InvalidRequestError("DotTTS use_xvector must be auto, on, or off");
 }
 
 runtime::AudioBuffer read_audio_buffer(const std::filesystem::path & path) {
@@ -93,10 +94,10 @@ DotsGenerationOptions generation_options(
         throw std::runtime_error("DotTTS length and step options must be positive");
     }
     if (defaults.guidance_scale < 0.0F || !std::isfinite(defaults.guidance_scale)) {
-        throw std::runtime_error("DotTTS guidance_scale must be finite and non-negative");
+        throw runtime::InvalidRequestError("DotTTS guidance_scale must be finite and non-negative");
     }
     if (defaults.speaker_scale < 0.0F || !std::isfinite(defaults.speaker_scale)) {
-        throw std::runtime_error("DotTTS speaker_scale must be finite and non-negative");
+        throw runtime::InvalidRequestError("DotTTS speaker_scale must be finite and non-negative");
     }
     return defaults;
 }
@@ -149,7 +150,7 @@ void apply_reference_text(DotsPromptReference & reference, const std::unordered_
 void apply_reference_duration(DotsPromptReference & reference, const std::unordered_map<std::string, std::string> & options) {
     if (const auto value = runtime::parse_float_option(options, {"reference_duration_sec"})) {
         if (!std::isfinite(*value) || *value < 0.0F) {
-            throw std::runtime_error("DotTTS reference_duration_sec must be finite and non-negative");
+            throw runtime::InvalidRequestError("DotTTS reference_duration_sec must be finite and non-negative");
         }
         reference.duration_seconds = *value;
     }

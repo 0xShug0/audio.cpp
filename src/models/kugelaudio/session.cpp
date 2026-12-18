@@ -135,7 +135,7 @@ private:
             runtime::find_option(request.options, {"do_sample"}).value_or("false"), "do_sample");
         const auto seed = runtime::parse_i64_option(request.options, {"seed"}).value_or(1234);
         if (seed < -1) {
-            throw std::runtime_error("KugelAudio seed must be -1 or non-negative");
+            throw runtime::InvalidRequestError("KugelAudio seed must be -1 or non-negative");
         }
         options.seed = seed == -1 ? static_cast<uint32_t>(runtime::random_u64_seed()) : static_cast<uint32_t>(seed);
         const auto chunk_size = text::parse_text_chunk_size_override(request.options).value_or(300);

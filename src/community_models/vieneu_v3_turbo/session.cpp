@@ -4,6 +4,7 @@
 #include "engine/community_models/vieneu_v3_turbo/orchestration.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -222,7 +223,7 @@ VieNeuTTSGenerationOptions generation_options_from_request(
     options.max_new_tokens = config.max_new_tokens;
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         if (*value <= 0) {
-            throw std::runtime_error("VieNeu-TTS TTS max_tokens must be positive");
+            throw runtime::InvalidRequestError("VieNeu-TTS TTS max_tokens must be positive");
         }
         options.max_new_tokens = *value;
     }
@@ -594,7 +595,7 @@ runtime::TaskResult VieNeuTTSSession::synthesize(const runtime::TaskRequest & re
     if (const auto encode_only = runtime::find_option(request.options, {"encode_reference_only"});
         encode_only.has_value() && runtime::parse_bool_option(*encode_only, "encode_reference_only")) {
         if (streaming) {
-            throw std::runtime_error("VieNeu-TTS encode_reference_only is only supported in offline mode");
+            throw runtime::InvalidRequestError("VieNeu-TTS encode_reference_only is only supported in offline mode");
         }
         const auto voice_clone = make_voice_clone_input(request);
         if (!voice_clone.has_value() || voice_clone->reference_audio.samples.empty()) {
@@ -981,11 +982,11 @@ std::optional<Qwen3VoiceCloneInput> VieNeuTTSSession::make_voice_clone_input(
                         vals.push_back(std::stof(token));
                     }
                 } catch (const std::exception & e) {
-                    throw std::runtime_error("Failed to parse float value '" + token + "' in speaker_embedding option: " + e.what());
+                    throw runtime::InvalidRequestError("Failed to parse float value '" + token + "' in speaker_embedding option: " + e.what());
                 }
             }
             if (vals.size() != 192) {
-                throw std::runtime_error("speaker_embedding option must contain exactly 192 comma-separated float values, but got " + std::to_string(vals.size()));
+                throw runtime::InvalidRequestError("speaker_embedding option must contain exactly 192 comma-separated float values, but got " + std::to_string(vals.size()));
             }
             voice_clone.speaker_embedding = vals;
         }
@@ -1004,7 +1005,7 @@ std::optional<Qwen3VoiceCloneInput> VieNeuTTSSession::make_voice_clone_input(
                 "speaker embedding alone");
         }
         if (x_vector_only && !voice_clone.speaker_embedding.has_value()) {
-            throw std::runtime_error(
+            throw runtime::InvalidRequestError(
                 "VieNeu-TTS x_vector_only_mode needs speaker_embedding_file or speaker_embedding");
         }
         voice_clone.mode = x_vector_only

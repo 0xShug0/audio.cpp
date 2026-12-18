@@ -119,7 +119,7 @@ private:
         options_.num_beams = runtime::parse_positive_i64_option(request.options, {"num_beams"}, 1);
         options_.length_penalty = runtime::parse_finite_float_option(request.options, {"length_penalty"}).value_or(1.0f);
         if (assets_->drafter && (options_.block < 2 || options_.block > assets_->drafter->block)) {
-            throw std::runtime_error("Edda draft_block must be between 2 and " + std::to_string(assets_->drafter->block));
+            throw runtime::InvalidRequestError("Edda draft_block must be between 2 and " + std::to_string(assets_->drafter->block));
         }
         const auto & audio = *request.audio_input;
         audio_ = audio::mixdown_interleaved_to_mono_average(audio.samples, audio.channels);
@@ -136,7 +136,7 @@ private:
         const double chunk_seconds = runtime::parse_finite_float_option(
             request.options, {"audio_chunk_duration_sec"}).value_or(30.0F);
         if (chunk_seconds < 1.0 || chunk_seconds > 30.0) {
-            throw std::runtime_error("Edda audio_chunk_duration_sec must be between 1 and 30 seconds");
+            throw runtime::InvalidRequestError("Edda audio_chunk_duration_sec must be between 1 and 30 seconds");
         }
         const auto window = static_cast<int64_t>(std::llround(chunk_seconds * kSampleRate));
         const auto samples = static_cast<int64_t>(audio_.size());
@@ -149,11 +149,11 @@ private:
             }
         } else if (chunk_mode == audio::AudioChunkMode::None) {
             if (samples > 30 * kSampleRate) {
-                throw std::runtime_error("Edda audio_chunk_mode=none requires audio of at most 30 seconds");
+                throw runtime::InvalidRequestError("Edda audio_chunk_mode=none requires audio of at most 30 seconds");
             }
             spans_.push_back({0, samples});
         } else {
-            throw std::runtime_error("Edda audio_chunk_mode must be auto, silence, fixed, or none");
+            throw runtime::InvalidRequestError("Edda audio_chunk_mode must be auto, silence, fixed, or none");
         }
         result_.text_output = runtime::Transcript{"", language_};
         started_ = true;

@@ -68,7 +68,7 @@ runtime::TaskResult WhistleAsrSession::run(const runtime::TaskRequest & request)
     std::string language = request.text_input ? request.text_input->language : std::string();
     if (const auto hint = request.options.find("language"); hint != request.options.end()) {
         if (!language.empty() && language != hint->second) {
-            throw std::invalid_argument("Whistle request contains conflicting language hints");
+            throw runtime::InvalidRequestError("Whistle request contains conflicting language hints");
         }
         language = hint->second;
     }

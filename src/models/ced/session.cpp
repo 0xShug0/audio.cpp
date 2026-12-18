@@ -55,7 +55,7 @@ public:
         if (!request.audio_input) throw std::runtime_error("CED requires audio_input");
         const int top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(10);
         if (top_k < 1 || static_cast<size_t>(top_k) > assets_->config.labels.size()) {
-            throw std::runtime_error("CED top_k is outside the label count");
+            throw runtime::InvalidRequestError("CED top_k is outside the label count");
         }
         const auto started = std::chrono::steady_clock::now();
         const auto & audio = *request.audio_input;

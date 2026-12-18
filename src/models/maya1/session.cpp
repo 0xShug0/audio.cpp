@@ -96,7 +96,7 @@ generation_options(const runtime::TaskRequest &request,
   }
   if (out.temperature <= 0.0F || out.top_p <= 0.0F || out.top_p > 1.0F ||
       out.repetition_penalty <= 0.0F) {
-    throw std::runtime_error("Maya1 sampling options are invalid");
+    throw runtime::InvalidRequestError("Maya1 sampling options are invalid");
   }
   return out;
 }

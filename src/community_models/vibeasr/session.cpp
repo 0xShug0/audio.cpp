@@ -157,7 +157,7 @@ VibeASRSession::RequestOptions VibeASRSession::parse_request_options(const runti
     RequestOptions out;
     if (const auto value = runtime::find_option(request.options, {"output_format"}); value.has_value()) {
         if (*value != "text" && *value != "json") {
-            throw std::runtime_error("VibeASR output_format must be text or json");
+            throw runtime::InvalidRequestError("VibeASR output_format must be text or json");
         }
         out.output_format = *value;
     }

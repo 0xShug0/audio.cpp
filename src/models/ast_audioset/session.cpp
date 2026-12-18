@@ -85,7 +85,7 @@ public:
         }
         const int top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(10);
         if (top_k <= 0 || top_k > static_cast<int>(assets_->config.labels.size())) {
-            throw std::runtime_error("AST AudioSet top_k must be between 1 and 527");
+            throw runtime::InvalidRequestError("AST AudioSet top_k must be between 1 and 527");
         }
         const auto logits = runtime_.classify(features);
         const size_t classes = assets_->config.labels.size();

@@ -56,7 +56,7 @@ runtime::TaskResult ReuseSession::run(const runtime::TaskRequest & request) {
     const int64_t overlap = std::llrint(static_cast<double>(overlap_seconds) * input.sample_rate);
     if (seconds < 0 || overlap_seconds < 0 ||
         (seconds > 0 && (chunk_samples <= input.sample_rate / 50 || overlap >= chunk_samples))) {
-        throw std::runtime_error("RE-USE chunk duration must exceed 20 ms and overlap must be shorter than a chunk");
+        throw runtime::InvalidRequestError("RE-USE chunk duration must exceed 20 ms and overlap must be shorter than a chunk");
     }
     const auto planar = input.channels == 1 ? std::vector<float>{}
         : audio::deinterleave_to_planar_channels(input.samples, input.channels);
