@@ -427,7 +427,7 @@ void ChatterboxSession::prepare(const runtime::SessionPreparationRequest & reque
         return;
     }
     if (!request.text.has_value() || request.text->text.empty()) {
-        throw std::runtime_error("Chatterbox prepare requires text input");
+        throw engine::runtime::InvalidRequestError("Chatterbox prepare requires text input");
     }
     if (!request.voice.has_value() || !request.voice->speaker.has_value() || !request.voice->speaker->audio.has_value()) {
         throw engine::runtime::InvalidRequestError("Chatterbox prepare requires speaker reference audio");
@@ -550,7 +550,7 @@ runtime::TaskResult ChatterboxSession::run_voice_conversion(const runtime::TaskR
 runtime::TaskResult ChatterboxSession::run_voice_cloning(const runtime::TaskRequest & request) {
     const auto wall_start = std::chrono::steady_clock::now();
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("Chatterbox voice cloning requires text_input");
+        throw engine::runtime::InvalidRequestError("Chatterbox voice cloning requires text_input");
     }
     if (!voice_clone_config_.has_value() || !cached_conditionals_.has_value()) {
         throw std::runtime_error("Chatterbox voice cloning requires cached prepared conditionals");

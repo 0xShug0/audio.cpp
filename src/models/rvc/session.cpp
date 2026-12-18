@@ -150,7 +150,7 @@ runtime::TaskResult RvcSession::run(const runtime::TaskRequest & request) {
     }
     runtime::validate_spec_backed_request_options(validation_options, *contract_, "RVC");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("RVC run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("RVC run() requires audio_input");
     }
     const auto & input_audio = *request.audio_input;
     if (input_audio.sample_rate <= 0 || input_audio.channels <= 0 || input_audio.samples.empty()) {

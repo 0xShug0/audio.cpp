@@ -62,7 +62,7 @@ public:
 
         Request(Session & owner, const runtime::TaskRequest & input) : session(owner), request(input) {
             runtime::validate_spec_backed_request_options(request.options, *session.contract_, "Cohere Transcribe 2.0");
-            if (!request.audio_input) throw std::runtime_error("Cohere Transcribe 2.0 requires audio input");
+            if (!request.audio_input) throw engine::runtime::InvalidRequestError("Cohere Transcribe 2.0 requires audio input");
             forced = session.task_ == runtime::VoiceTaskKind::Alignment;
             if (forced && (!request.text_input || request.text_input->text.empty()))
                 throw std::runtime_error("Cohere forced alignment requires transcript text");

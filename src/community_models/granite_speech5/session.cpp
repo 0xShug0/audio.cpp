@@ -7,6 +7,7 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/registry.h"
 
@@ -368,7 +369,7 @@ runtime::TaskResult GraniteSpeech5Session::run(const runtime::TaskRequest & requ
     std::lock_guard<std::mutex> guard(run_mutex_);
     require_prepared("Granite Speech 2B run()");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Granite Speech 2B run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Granite Speech 2B run() requires audio_input");
     }
     const auto wall_start = Clock::now();
     const GraniteSpeech5RequestOptions options = granite_speech5_resolve_request_options(request);

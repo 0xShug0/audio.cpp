@@ -117,7 +117,7 @@ public:
         validation_options.erase("max_text_tokens");
         runtime::validate_spec_backed_request_options(validation_options, *contract_, "Index-Echo");
         if (!request.audio_input.has_value()) {
-            throw std::runtime_error("Index-Echo-S2TT requires audio input");
+            throw engine::runtime::InvalidRequestError("Index-Echo-S2TT requires audio input");
         }
         const auto language = runtime::find_option(request.options, {"target_language"}).value_or("en");
         const auto glossary = runtime::find_option(request.options, {"glossary"}).value_or("");

@@ -365,7 +365,7 @@ std::vector<HiggsAudioSTTSession::AudioChunkPlan> HiggsAudioSTTSession::audio_ch
 
 HiggsAudioSTTRequest HiggsAudioSTTSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Higgs Audio STT run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Higgs Audio STT run() requires audio_input");
     }
     HiggsAudioSTTRequest out;
     out.audio = *request.audio_input;

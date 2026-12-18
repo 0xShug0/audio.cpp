@@ -311,7 +311,7 @@ runtime::TaskResult VibeVoiceSession::synthesize(const runtime::TaskRequest & re
 
 VibeVoiceRequest VibeVoiceSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("VibeVoice requires non-empty text input");
+        throw engine::runtime::InvalidRequestError("VibeVoice requires non-empty text input");
     }
     if (request.voice.has_value() && request.voice->style.has_value()) {
         const auto & style = *request.voice->style;

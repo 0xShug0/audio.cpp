@@ -1,4 +1,5 @@
 #include "engine/models/ace_music/decoder.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -62,25 +63,25 @@ public:
           implicit_gemm(selected == DecoderImpl::Ggml && selected_implicit_gemm), stage_release(staged),
           store(e.backend(), e.backend_type(), "ace_music.decoder.weights", 2 * 1024 * 1024) {
         if (direct_output_conv && (e.backend_type() != core::BackendType::Cuda || selected != DecoderImpl::Ggml))
-            throw std::invalid_argument("ACE Music vae_direct_output_conv=true requires CUDA and exec_plan.vae.impl=ggml");
+            throw engine::runtime::InvalidRequestError("ACE Music vae_direct_output_conv=true requires CUDA and exec_plan.vae.impl=ggml");
         tile_frames = requested_frames ? requested_frames : assets->decoder_chunk_frames;
         if (tile_frames <= assets->decoder_chunk_overlap || tile_frames > assets->decoder_chunk_frames)
-            throw std::invalid_argument("ACE Music vae_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
+            throw engine::runtime::InvalidRequestError("ACE Music vae_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
         if (implementation == DecoderImpl::Cudnn) {
             if (e.backend_type() != core::BackendType::Cuda)
-                throw std::invalid_argument("ACE Music decoder=cudnn requires the CUDA backend");
+                throw engine::runtime::InvalidRequestError("ACE Music decoder=cudnn requires the CUDA backend");
 #ifndef GGML_CUDA_CUDNN_CONV2D
-            throw std::runtime_error("ACE Music decoder=cudnn requires a build with GGML_CUDA_CUDNN_CONV2D=ON");
+            throw engine::runtime::InvalidRequestError("ACE Music decoder=cudnn requires a build with GGML_CUDA_CUDNN_CONV2D=ON");
 #endif
         }
         if (storage != assets::TensorStorageType::Native && storage != assets::TensorStorageType::F16 &&
             storage != assets::TensorStorageType::F32)
-            throw std::invalid_argument("ACE Music vae_weight_type must be native, f16 or f32");
+            throw engine::runtime::InvalidRequestError("ACE Music vae_weight_type must be native, f16 or f32");
         if (implementation == DecoderImpl::Cudnn && assets::resolve_tensor_storage_type(
                 *assets->decoder, "output.weight", storage) != assets::TensorStorageType::F16)
-            throw std::invalid_argument("ACE Music cuDNN decoder requires vae_weight_type=f16 or native F16 weights; use exec_plan.vae.impl=ggml for F32");
+            throw engine::runtime::InvalidRequestError("ACE Music cuDNN decoder requires vae_weight_type=f16 or native F16 weights; use exec_plan.vae.impl=ggml for F32");
         if (implementation == DecoderImpl::Ane && storage == assets::TensorStorageType::F32)
-            throw std::invalid_argument("ACE Music ANE decoder requires FP16 weights; use exec_plan.vae.impl=ggml for vae_weight_type=f32");
+            throw engine::runtime::InvalidRequestError("ACE Music ANE decoder requires FP16 weights; use exec_plan.vae.impl=ggml for vae_weight_type=f32");
         stft.n_fft = stft.win_length = assets->fft_size;
         stft.hop_length = assets->hop_size;
         stft.center = true;
@@ -89,13 +90,13 @@ public:
 #ifdef ENGINE_ACE_MUSIC_ANE
         if (implementation == DecoderImpl::Ane) {
             if (e.backend_type() != core::BackendType::Metal)
-                throw std::invalid_argument("ACE Music decoder=ane requires Metal");
+                throw engine::runtime::InvalidRequestError("ACE Music decoder=ane requires Metal");
             ane_decoder = std::make_unique<AneDecoder>(*assets);
             return;
         }
 #else
         if (implementation == DecoderImpl::Ane)
-            throw std::invalid_argument("ACE Music decoder=ane requires a build with ANE support");
+            throw engine::runtime::InvalidRequestError("ACE Music decoder=ane requires a build with ANE support");
 #endif
         const auto & source = *assets->decoder;
         const auto tensor = [&](const std::string & name) {

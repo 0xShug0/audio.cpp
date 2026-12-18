@@ -4,6 +4,7 @@
 #include "engine/models/micro_wake_word/runtime.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -58,7 +59,7 @@ public:
         require_prepared("microWakeWord run");
         runtime::validate_spec_backed_request_options(
             request.options, request.option_arrays, *contract_, "microWakeWord");
-        if (!request.audio_input) throw std::runtime_error("microWakeWord requires audio_input");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("microWakeWord requires audio_input");
         configure(request.options);
         reset_state();
         const auto started = std::chrono::steady_clock::now();

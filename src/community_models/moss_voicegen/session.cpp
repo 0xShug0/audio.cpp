@@ -1,6 +1,7 @@
 #include "engine/community_models/moss_voicegen/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -252,7 +253,7 @@ runtime::TaskResult MossVoiceGenSession::run(const runtime::TaskRequest & reques
     require_prepared("MOSS-VoiceGenerator run()");
     const auto wall_start = Clock::now();
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MOSS-VoiceGenerator requires text to speak");
+        throw engine::runtime::InvalidRequestError("MOSS-VoiceGenerator requires text to speak");
     }
 
     // The voice description arrives either as a request option or as a style tag on the

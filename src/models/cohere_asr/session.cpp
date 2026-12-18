@@ -51,7 +51,7 @@ public:
         validation_options.erase("pnc");
         runtime::validate_spec_backed_request_options(validation_options, *contract_, "Cohere ASR");
         if (!request.audio_input) {
-            throw std::runtime_error("Cohere ASR requires audio input");
+            throw engine::runtime::InvalidRequestError("Cohere ASR requires audio input");
         }
         const auto language = runtime::find_option(request.options, {"language"}).value_or("en");
         static const std::vector<std::string> languages = {

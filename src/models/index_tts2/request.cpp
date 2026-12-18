@@ -28,7 +28,7 @@ std::vector<float> parse_emotion_vector(const std::string & value) {
     while (std::getline(stream, item, ',')) {
         item = engine::io::trim_ascii_whitespace(item);
         if (item.empty()) {
-            throw std::runtime_error("IndexTTS2 emotion_vector contains an empty item");
+            throw engine::runtime::InvalidRequestError("IndexTTS2 emotion_vector contains an empty item");
         }
         size_t parsed = 0;
         const float parsed_value = std::stof(item, &parsed);
@@ -54,7 +54,7 @@ const runtime::AudioBuffer * speaker_audio_from_request(const runtime::TaskReque
 
 void require_valid_audio(const runtime::AudioBuffer & audio, const char * label) {
     if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
-        throw std::runtime_error(std::string("IndexTTS2 ") + label + " audio is empty or invalid");
+        throw engine::runtime::InvalidRequestError(std::string("IndexTTS2 ") + label + " audio is empty or invalid");
     }
 }
 
@@ -79,14 +79,14 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
         out.text = engine::io::trim_ascii_whitespace(*value);
     }
     if (out.text.empty()) {
-        throw std::runtime_error("IndexTTS2 request requires text_input or text option");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 request requires text_input or text option");
     }
 
     if (const auto * speaker = speaker_audio_from_request(request)) {
         require_valid_audio(*speaker, "speaker reference");
         out.speaker_audio = *speaker;
     } else {
-        throw std::runtime_error("IndexTTS2 request requires --voice-ref or voice.speaker.audio");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 request requires --voice-ref or voice.speaker.audio");
     }
     if (const auto value = runtime::find_option(request.options, {"language"})) {
         out.language = normalize_index_tts2_language(*value);
@@ -116,10 +116,10 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
         const auto & text = *request.voice->style->emotion;
         if (!engine::io::trim_ascii_whitespace(text).empty()) {
             if (use_emotion_text_value.has_value() && !out.use_emotion_text) {
-                throw std::runtime_error("IndexTTS2 --emotion conflicts with use_emotion_text=false");
+                throw engine::runtime::InvalidRequestError("IndexTTS2 --emotion conflicts with use_emotion_text=false");
             }
             if (out.emotion_text.has_value() && *out.emotion_text != text) {
-                throw std::runtime_error("IndexTTS2 --emotion conflicts with emotion_text");
+                throw engine::runtime::InvalidRequestError("IndexTTS2 --emotion conflicts with emotion_text");
             }
             out.use_emotion_text = true;
             out.emotion_text = text;
@@ -136,7 +136,7 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     }
     if (const auto value = runtime::parse_int_option(request.options, {"text_chunk_tokens"})) {
         if (*value <= 0 || *value > 600) {
-            throw std::runtime_error("IndexTTS2 text_chunk_tokens must be between 1 and 600");
+            throw engine::runtime::InvalidRequestError("IndexTTS2 text_chunk_tokens must be between 1 and 600");
         }
         out.text_chunk_tokens = *value;
     }

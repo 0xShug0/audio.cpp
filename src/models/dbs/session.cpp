@@ -3,6 +3,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -51,7 +52,7 @@ public:
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("DBS run");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "DBS");
-        if (!request.audio_input) throw std::runtime_error("DBS requires audio input");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("DBS requires audio input");
         const auto start = std::chrono::steady_clock::now();
         const auto & input = *request.audio_input;
         const auto & c = assets_->config;

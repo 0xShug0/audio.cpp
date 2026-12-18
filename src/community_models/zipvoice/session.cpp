@@ -292,7 +292,7 @@ public:
 private:
     void validate_request(const runtime::TaskRequest & request) const {
         if (!request.text_input.has_value() || request.text_input->text.empty()) {
-            throw std::runtime_error("zipvoice requires input text");
+            throw engine::runtime::InvalidRequestError("zipvoice requires input text");
         }
         const runtime::AudioBuffer * ref = reference_audio(request);
         if (ref == nullptr || ref->samples.empty()) {

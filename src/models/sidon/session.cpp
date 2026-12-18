@@ -3,6 +3,7 @@
 #include "engine/models/sidon/runtime.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -29,14 +30,14 @@ public:
 
     void prepare(const runtime::SessionPreparationRequest & request) override {
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Sidon");
-        if (!request.audio) throw std::runtime_error("Sidon requires input audio");
+        if (!request.audio) throw engine::runtime::InvalidRequestError("Sidon requires input audio");
         mark_prepared();
     }
 
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("Sidon run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Sidon");
-        if (!request.audio_input) throw std::runtime_error("Sidon requires --audio");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("Sidon requires --audio");
         const auto started = std::chrono::steady_clock::now();
         auto samples = prepare_audio(*request.audio_input);
         runtime::AudioBuffer output;

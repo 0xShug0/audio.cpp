@@ -97,7 +97,7 @@ public:
         if (talker_frontend_) {
             const std::string text = result.text_output ? result.text_output->text :
                 request.text_input ? request.text_input->text : "";
-            if (text.empty()) throw std::runtime_error("Ming3 Audio Talker requires nonempty text");
+            if (text.empty()) throw engine::runtime::InvalidRequestError("Ming3 Audio Talker requires nonempty text");
             result.audio_output = runtime::AudioBuffer{assets_->talker.codec.sample_rate, 1, synthesize(text, request)};
         }
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start));
@@ -107,7 +107,7 @@ public:
 private:
     std::mutex request_mutex_;
     std::string transcribe(const runtime::TaskRequest & request) {
-        if (!request.audio_input) throw std::runtime_error("Ming3 Audio requires input audio");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("Ming3 Audio requires input audio");
         if (thinker_options_.moe.residency == moe::Residency::Staged && task_.task == runtime::VoiceTaskKind::SpeechToSpeech) {
             decoder_.reset();
             talker_.reset();

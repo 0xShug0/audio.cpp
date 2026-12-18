@@ -3,6 +3,7 @@
 #include "engine/framework/codecs/snac_decoder_runtime.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -96,7 +97,7 @@ generation_options(const runtime::TaskRequest &request,
   }
   if (out.temperature <= 0.0F || out.top_p <= 0.0F || out.top_p > 1.0F ||
       out.repetition_penalty <= 0.0F) {
-    throw std::runtime_error("Maya1 sampling options are invalid");
+    throw engine::runtime::InvalidRequestError("Maya1 sampling options are invalid");
   }
   return out;
 }
@@ -191,11 +192,11 @@ runtime::TaskResult Maya1Session::run(const runtime::TaskRequest &request) {
   runtime::validate_spec_backed_request_options(request.options, *contract_,
                                                 "Maya1");
   if (!request.text_input.has_value() || request.text_input->text.empty()) {
-    throw std::runtime_error("Maya1 requires non-empty text");
+    throw engine::runtime::InvalidRequestError("Maya1 requires non-empty text");
   }
   const auto instruct = runtime::find_option(request.options, {"instruct"});
   if (!instruct.has_value() || instruct->empty()) {
-    throw std::runtime_error("Maya1 requires an instruct voice description");
+    throw engine::runtime::InvalidRequestError("Maya1 requires an instruct voice description");
   }
   auto options = generation_options(request, assets_->generation);
   debug::trace_log_scalar("maya1.instruct", *instruct);

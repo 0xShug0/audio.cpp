@@ -5,6 +5,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/binary.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/sampling/torch_random.h"
@@ -422,7 +423,7 @@ runtime::TaskResult GlmTTSSession::run(
     const auto wall_start = Clock::now();
     if (!request.text_input.has_value() ||
         request.text_input->text.empty()) {
-        throw std::runtime_error("GLM-TTS requires text input");
+        throw engine::runtime::InvalidRequestError("GLM-TTS requires text input");
     }
     const auto * audio = reference_audio(request);
     if (audio == nullptr) {

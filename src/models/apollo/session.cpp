@@ -3,6 +3,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -46,7 +47,7 @@ runtime::TaskResult ApolloSession::run(const runtime::TaskRequest & request) {
     require_prepared("Apollo run");
     runtime::validate_spec_backed_request_options(request.options, *contract_, "Apollo");
     if (!request.audio_input) {
-        throw std::runtime_error("Apollo requires audio_input");
+        throw engine::runtime::InvalidRequestError("Apollo requires audio_input");
     }
     const auto started = std::chrono::steady_clock::now();
     const auto & input = *request.audio_input;

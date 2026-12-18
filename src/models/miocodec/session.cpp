@@ -162,7 +162,7 @@ runtime::TaskResult MioCodecSession::run(const runtime::TaskRequest & request) {
     const auto wall_start = Clock::now();
     require_prepared("MioCodec run");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("MioCodec run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("MioCodec run() requires audio_input");
     }
     if (!request.voice.has_value() || !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {

@@ -7,6 +7,7 @@
 #include "engine/models/sherpa_kws/zipformer.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/filesystem.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -102,7 +103,7 @@ public:
 
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("sherpa KWS run");
-        if (!request.audio_input) throw std::runtime_error("sherpa KWS requires audio_input");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("sherpa KWS requires audio_input");
         configure(request);
         reset_runtime();
         const auto started = std::chrono::steady_clock::now();

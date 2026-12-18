@@ -699,7 +699,7 @@ runtime::TaskResult OuteTTSSession::run(const runtime::TaskRequest &request) {
   const auto wall_start = Clock::now();
   require_prepared("OuteTTS run");
   if (!request.text_input.has_value() || request.text_input->text.empty()) {
-    throw std::runtime_error("OuteTTS requires text input");
+    throw engine::runtime::InvalidRequestError("OuteTTS requires text input");
   }
   const auto *voice_audio = reference_audio(request);
   std::optional<OuteTTSVoiceProfile> request_profile;

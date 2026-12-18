@@ -3,6 +3,7 @@
 #include "engine/models/samsone/assets.h"
 #include "engine/models/samsone/runtime.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -48,7 +49,7 @@ public:
         require_prepared("SAMSONE run");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "SAMSONE");
         if (!request.audio_input.has_value()) {
-            throw std::runtime_error("SAMSONE requires audio input");
+            throw engine::runtime::InvalidRequestError("SAMSONE requires audio input");
         }
         const std::string instruction = runtime::find_option(request.options, {"instruct"}).value_or(kDefaultInstruction);
         const int64_t max_tokens = runtime::parse_positive_i64_option(request.options, {"max_tokens"}, 100);

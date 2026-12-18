@@ -759,7 +759,7 @@ VoxCPM1GenerationOptions VoxCPM1SessionBase::generation_options_from_request(
 void VoxCPM1SessionBase::validate_request(
     const runtime::TaskRequest &request) const {
   if (!request.text_input.has_value()) {
-    throw std::runtime_error("VoxCPM1 requires text input");
+    throw engine::runtime::InvalidRequestError("VoxCPM1 requires text input");
   }
   if (request.text_input->text.empty()) {
     throw std::runtime_error("VoxCPM1 text input must not be empty");

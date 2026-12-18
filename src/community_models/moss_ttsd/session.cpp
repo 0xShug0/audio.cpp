@@ -3,6 +3,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -275,7 +276,7 @@ MossTtsdSession::GeneratedChunk MossTtsdSession::generate_chunk(
 ReferenceAudio MossTtsdSession::encode_reference(const runtime::AudioBuffer & audio) {
     const auto rate = static_cast<int>(codec_->sampling_rate());
     if (audio.samples.empty()) {
-        throw std::runtime_error("MOSS-TTSD reference recording is empty");
+        throw engine::runtime::InvalidRequestError("MOSS-TTSD reference recording is empty");
     }
     std::vector<float> mono = engine::audio::convert_interleaved_audio_to_mono_linear_resampled(
         audio.samples, audio.sample_rate, audio.channels, rate);

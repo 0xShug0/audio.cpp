@@ -105,7 +105,7 @@ private:
         const auto begin = std::chrono::steady_clock::now();
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "KugelAudio");
         if (!request.text_input || request.text_input->text.empty()) {
-            throw std::runtime_error("KugelAudio requires non-empty text");
+            throw engine::runtime::InvalidRequestError("KugelAudio requires non-empty text");
         }
         auto voice_id = runtime::find_option(request.options, {"voice_id"}).value_or("default");
         const auto & condition = request.voice ? request.voice : prepared_voice_;

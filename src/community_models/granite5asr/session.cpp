@@ -9,6 +9,7 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/registry.h"
@@ -441,7 +442,7 @@ void Granite5ASROfflineSession::prepare(const runtime::SessionPreparationRequest
 runtime::TaskResult Granite5ASROfflineSession::run(const runtime::TaskRequest & request) {
     require_prepared("Granite 5 ASR run()");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Granite 5 ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Granite 5 ASR run() requires audio_input");
     }
     const auto wall_start = Clock::now();
     const auto transcript = transcribe_audio(*request.audio_input, request.options);

@@ -6,6 +6,7 @@
 #include "engine/community_models/mira_tts/prompt.h"
 #include "engine/community_models/mira_tts/speaker_encoder.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -257,7 +258,7 @@ runtime::TaskResult MiraTTSOfflineSession::run(
     runtime::validate_spec_backed_request_options(
         request.options, *contract_, "MiraTTS");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MiraTTS requires non-empty text input");
+        throw engine::runtime::InvalidRequestError("MiraTTS requires non-empty text input");
     }
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("MiraTTS run requires an offline session");
@@ -321,7 +322,7 @@ void MiraTTSOfflineSession::start_stream(
         throw std::runtime_error("MiraTTS start_stream requires a streaming session");
     }
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MiraTTS streaming requires non-empty text input");
+        throw engine::runtime::InvalidRequestError("MiraTTS streaming requires non-empty text input");
     }
     reset();
     const int64_t chunk_size = engine::text::parse_text_chunk_size_override(

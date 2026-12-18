@@ -91,7 +91,7 @@ FireRedTTS3BaseRequest make_base_request(
     const FireRedTTS3TextTokenizer & tokenizer,
     const runtime::TaskRequest & request, const std::string & language) {
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("FireRedTTS3 Base requires text input");
+        throw engine::runtime::InvalidRequestError("FireRedTTS3 Base requires text input");
     }
     if (!request.voice.has_value() ||
         !request.voice->speaker.has_value() ||
@@ -151,7 +151,7 @@ FireRedTTS3InstructRequest make_instruct_request(const runtime::TaskRequest & re
     out.instruction = runtime::find_option(request.options, {"instruct", "instruction"}).value_or("");
     if (mode == "instruct_tts") {
         if (out.text.empty()) {
-            throw std::runtime_error("FireRedTTS3 Instruct clone requires text input");
+            throw engine::runtime::InvalidRequestError("FireRedTTS3 Instruct clone requires text input");
         }
         if (!request.voice.has_value() ||
             !request.voice->speaker.has_value() ||
@@ -178,7 +178,7 @@ FireRedTTS3InstructRequest make_instruct_request(const runtime::TaskRequest & re
     }
     if (mode == "semantic_edit") {
         if (!request.audio_input.has_value() || out.instruction.empty()) {
-            throw std::runtime_error("FireRedTTS3 semantic edit requires input audio and instruction");
+            throw engine::runtime::InvalidRequestError("FireRedTTS3 semantic edit requires input audio and instruction");
         }
         out.task = FireRedTTS3InstructTask::SemanticEdit;
         out.input_audio = *request.audio_input;
@@ -189,7 +189,7 @@ FireRedTTS3InstructRequest make_instruct_request(const runtime::TaskRequest & re
     }
     if (mode == "acoustic_edit") {
         if (!request.audio_input.has_value() || out.instruction.empty()) {
-            throw std::runtime_error("FireRedTTS3 acoustic edit requires input audio and instruction");
+            throw engine::runtime::InvalidRequestError("FireRedTTS3 acoustic edit requires input audio and instruction");
         }
         out.task = FireRedTTS3InstructTask::AcousticEdit;
         out.input_audio = *request.audio_input;

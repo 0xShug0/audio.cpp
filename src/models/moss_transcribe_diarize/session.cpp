@@ -3,6 +3,7 @@
 
 #include "engine/framework/io/text.h"
 #include "engine/framework/model_spec/package.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -48,7 +49,7 @@ public:
         require_prepared("MOSS-Transcribe-Diarize run");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "MOSS-Transcribe-Diarize");
         if (!request.audio_input) {
-            throw std::runtime_error("MOSS-Transcribe-Diarize requires audio_input");
+            throw engine::runtime::InvalidRequestError("MOSS-Transcribe-Diarize requires audio_input");
         }
         const auto started = std::chrono::steady_clock::now();
         const auto max_tokens = runtime::parse_positive_i64_option(request.options, {"max_tokens"}, default_max_tokens_);

@@ -177,7 +177,7 @@ VoxtralRealtimeRequest VoxtralRealtimeSession::make_request(
     const runtime::TaskRequest & request,
     bool streaming) const {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("VoxTral realtime ASR request requires audio_input");
+        throw engine::runtime::InvalidRequestError("VoxTral realtime ASR request requires audio_input");
     }
     VoxtralRealtimeRequest out;
     out.audio = *request.audio_input;

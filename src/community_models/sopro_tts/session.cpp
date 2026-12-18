@@ -336,7 +336,7 @@ std::unique_ptr<SoproSynthesisState> SoproTTSSession::begin_synthesis(
     }
     runtime::validate_spec_backed_request_options(validation_options, *contract_, "Sopro");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("Sopro requires non-empty text input");
+        throw engine::runtime::InvalidRequestError("Sopro requires non-empty text input");
     }
     const runtime::AudioBuffer * reference = reference_audio(request);
     if (reference == nullptr || reference->samples.empty()) {

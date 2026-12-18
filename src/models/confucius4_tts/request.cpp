@@ -56,7 +56,7 @@ ConfuciusGenerationOptions generation_options(
     }
     if (defaults.cross_fade_duration_sec < 0.0F || defaults.edge_fade_duration_sec < 0.0F ||
         defaults.edge_pad_duration_sec < 0.0F) {
-        throw std::runtime_error("Confucius4-TTS fade durations must be non-negative");
+        throw engine::runtime::InvalidRequestError("Confucius4-TTS fade durations must be non-negative");
     }
     return defaults;
 }
@@ -112,7 +112,7 @@ ConfuciusRequest make_confucius_request(
         out.reference = std::move(*reference);
     }
     if (out.text.empty()) {
-        throw std::runtime_error("Confucius4-TTS request text must not be empty");
+        throw engine::runtime::InvalidRequestError("Confucius4-TTS request text must not be empty");
     }
     if (!out.reference.audio.has_value() && out.reference.cache_id.empty()) {
         throw engine::runtime::InvalidRequestError("Confucius4-TTS voice cloning requires speaker reference audio or cached_voice_id");

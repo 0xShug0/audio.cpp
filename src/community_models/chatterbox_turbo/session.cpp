@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -77,7 +78,7 @@ runtime::RunMode ChatterboxTurboSession::run_mode() const {
 
 void ChatterboxTurboSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.text.has_value() || request.text->text.empty()) {
-        throw std::runtime_error("Chatterbox Turbo prepare requires text input");
+        throw engine::runtime::InvalidRequestError("Chatterbox Turbo prepare requires text input");
     }
     if (request.voice.has_value() && request.voice->speaker.has_value() && request.voice->speaker->audio.has_value()) {
         throw std::runtime_error(
@@ -94,7 +95,7 @@ runtime::TaskResult ChatterboxTurboSession::run(const runtime::TaskRequest & req
     const auto wall_start = std::chrono::steady_clock::now();
     require_prepared("Chatterbox Turbo run");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("Chatterbox Turbo run requires text input");
+        throw engine::runtime::InvalidRequestError("Chatterbox Turbo run requires text input");
     }
     const auto config = make_generate_config(request.options);
     const int64_t text_chunk_size =

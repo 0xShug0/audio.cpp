@@ -55,7 +55,7 @@ FireRedAudioGenerationRequest make_generation_request(
             (request.audio_input.has_value() ? "acoustic_edit" : "tts_clone"));
     if (mode == "tts_clone") {
         if (!request.text_input.has_value() || request.text_input->text.empty()) {
-            throw std::runtime_error("FireRedAudio clone requires text input");
+            throw engine::runtime::InvalidRequestError("FireRedAudio clone requires text input");
         }
         if (!request.voice.has_value() ||
             !request.voice->speaker.has_value() ||
@@ -80,7 +80,7 @@ FireRedAudioGenerationRequest make_generation_request(
         out.generated_text_language = language;
     } else if (mode == "voice_design") {
         if (!request.text_input.has_value() || request.text_input->text.empty()) {
-            throw std::runtime_error("FireRedAudio voice design requires text input");
+            throw engine::runtime::InvalidRequestError("FireRedAudio voice design requires text input");
         }
         const auto instruction = runtime::find_option(request.options, {"instruct", "instruction"}).value_or("");
         if (instruction.empty()) {
@@ -92,7 +92,7 @@ FireRedAudioGenerationRequest make_generation_request(
         out.generated_text_language = request_language(request);
     } else if (mode == "semantic_edit" || mode == "acoustic_edit") {
         if (!request.audio_input.has_value()) {
-            throw std::runtime_error("FireRedAudio edit requires input audio");
+            throw engine::runtime::InvalidRequestError("FireRedAudio edit requires input audio");
         }
         const auto instruction = runtime::find_option(request.options, {"instruct", "instruction"}).value_or("");
         if (instruction.empty()) {
@@ -140,7 +140,7 @@ FireRedAudioGenerationRequest make_generation_request(
 FireRedAudioUnderstandingRequest make_understanding_request(
     const runtime::TaskRequest & request) {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("FireRedAudio ASR/understanding requires input audio");
+        throw engine::runtime::InvalidRequestError("FireRedAudio ASR/understanding requires input audio");
     }
     FireRedAudioUnderstandingRequest out;
     out.audio = *request.audio_input;

@@ -204,7 +204,7 @@ DotsRequest make_dots_request(
             throw engine::runtime::InvalidRequestError("DotTTS edit requires instruction or request text");
         }
     } else if (out.text.empty()) {
-        throw std::runtime_error("DotTTS request text must not be empty");
+        throw engine::runtime::InvalidRequestError("DotTTS request text must not be empty");
     }
     if (!out.reference.reference_text.empty() && !out.reference.audio.has_value()) {
         throw engine::runtime::InvalidRequestError("DotTTS reference_text requires prompt reference audio");

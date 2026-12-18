@@ -4,6 +4,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -43,7 +44,7 @@ runtime::TaskResult ReuseSession::run(const runtime::TaskRequest & request) {
     require_prepared("RE-USE run");
     runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "RE-USE");
     if (!request.audio_input) {
-        throw std::runtime_error("RE-USE requires audio_input");
+        throw engine::runtime::InvalidRequestError("RE-USE requires audio_input");
     }
     const auto started = std::chrono::steady_clock::now();
     const auto & input = *request.audio_input;
@@ -56,7 +57,7 @@ runtime::TaskResult ReuseSession::run(const runtime::TaskRequest & request) {
     const int64_t overlap = std::llrint(static_cast<double>(overlap_seconds) * input.sample_rate);
     if (seconds < 0 || overlap_seconds < 0 ||
         (seconds > 0 && (chunk_samples <= input.sample_rate / 50 || overlap >= chunk_samples))) {
-        throw std::runtime_error("RE-USE chunk duration must exceed 20 ms and overlap must be shorter than a chunk");
+        throw engine::runtime::InvalidRequestError("RE-USE chunk duration must exceed 20 ms and overlap must be shorter than a chunk");
     }
     const auto planar = input.channels == 1 ? std::vector<float>{}
         : audio::deinterleave_to_planar_channels(input.samples, input.channels);
@@ -141,7 +142,7 @@ void ReuseSession::run_batch(
         runtime::validate_spec_backed_request_options(
             request.options, request.option_arrays, *contract_, "RE-USE");
         if (!request.audio_input) {
-            throw std::runtime_error("RE-USE requires audio_input");
+            throw engine::runtime::InvalidRequestError("RE-USE requires audio_input");
         }
         const auto & input = *request.audio_input;
         if (input.channels < 1 || input.samples.empty() || input.samples.size() % input.channels != 0) {

@@ -100,7 +100,7 @@ std::vector<std::vector<float>> reference_to_codec_stereo(const runtime::AudioBu
     const int channels = std::max(1, audio.channels);
     const int64_t frames = channels > 0 ? static_cast<int64_t>(audio.samples.size()) / channels : 0;
     if (frames <= 0) {
-        throw std::runtime_error("MOSS-TTS-Local voice reference audio is empty");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Local voice reference audio is empty");
     }
 
     // De-interleave into per-channel streams, then force exactly two channels
@@ -300,7 +300,7 @@ bool MossTTSLocalSession::ReferenceAudioCacheKeyEqual::operator()(
 runtime::TaskResult MossTTSLocalSession::run(const runtime::TaskRequest & request) {
     const auto wall_start = std::chrono::steady_clock::now();
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MOSS-TTS-Local requires text input");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Local requires text input");
     }
     const bool has_reference = request.voice.has_value() && request.voice->speaker.has_value() &&
         request.voice->speaker->audio.has_value();

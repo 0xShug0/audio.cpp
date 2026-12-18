@@ -1,6 +1,7 @@
 #include "engine/models/soulx_flashhead/session.h"
 #include "engine/models/soulx_flashhead/pipeline.h"
 #include "engine/framework/audio/conversion.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/options.h"
@@ -89,7 +90,7 @@ class Session final : public runtime::RuntimeSessionBase,
         if (!active_)
             throw std::runtime_error("FlashHead stream has not started");
         if (!received_samples_)
-            throw std::runtime_error("FlashHead requires non-empty audio input");
+            throw engine::runtime::InvalidRequestError("FlashHead requires non-empty audio input");
         auto final = publish(pipeline_.push({}, true), true);
         active_ = false;
         if (!collect_artifacts_ && !sink_)
@@ -101,12 +102,12 @@ class Session final : public runtime::RuntimeSessionBase,
     }
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         if (!request.audio_input)
-            throw std::runtime_error("FlashHead requires audio input");
+            throw engine::runtime::InvalidRequestError("FlashHead requires audio input");
         start_stream(request);
         collect_artifacts_ = true;
         const auto & input = *request.audio_input;
         if (input.samples.empty())
-            throw std::runtime_error("FlashHead requires non-empty audio input");
+            throw engine::runtime::InvalidRequestError("FlashHead requires non-empty audio input");
         auto audio = engine::audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
             input.samples, input.sample_rate, input.channels, 16000);
         process_audio_chunk({16000, 1, 0, std::move(audio)});

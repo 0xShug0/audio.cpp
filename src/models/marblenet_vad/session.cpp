@@ -147,7 +147,7 @@ void MarbleNetVADSession::prepare(const runtime::SessionPreparationRequest & req
 runtime::TaskResult MarbleNetVADSession::run(const runtime::TaskRequest & request) {
     require_prepared("MarbleNet VAD run()");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("MarbleNet VAD run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("MarbleNet VAD run() requires audio_input");
     }
     const auto wall_start = std::chrono::steady_clock::now();
     const float threshold = runtime::parse_float_option(

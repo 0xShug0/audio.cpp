@@ -44,7 +44,7 @@ public:
         require_prepared("GigaAM VAD run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "GigaAM VAD");
         if (!request.audio_input) {
-            throw std::runtime_error("GigaAM VAD requires audio_input");
+            throw engine::runtime::InvalidRequestError("GigaAM VAD requires audio_input");
         }
         const auto started = std::chrono::steady_clock::now();
         const auto & audio = *request.audio_input;

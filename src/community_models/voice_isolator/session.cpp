@@ -6,6 +6,7 @@
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/audio/streaming_resampler.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -66,7 +67,7 @@ public:
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_,
             "Voice Isolator");
         if (!request.audio_input || request.audio_input->channels < 1 || request.audio_input->samples.empty()) {
-            throw std::runtime_error("Voice Isolator requires nonempty input audio");
+            throw engine::runtime::InvalidRequestError("Voice Isolator requires nonempty input audio");
         }
         const auto started = std::chrono::steady_clock::now();
         const auto & input = *request.audio_input;

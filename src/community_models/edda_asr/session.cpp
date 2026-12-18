@@ -102,7 +102,7 @@ private:
     void begin(const runtime::TaskRequest & request) {
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Edda");
         if (!request.audio_input) {
-            throw std::runtime_error("Edda requires audio input");
+            throw engine::runtime::InvalidRequestError("Edda requires audio input");
         }
         reset();
         start_time_ = std::chrono::steady_clock::now();

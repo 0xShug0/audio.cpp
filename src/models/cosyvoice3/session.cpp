@@ -332,7 +332,7 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
         return result;
     }
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("CosyVoice3 requires text input");
+        throw engine::runtime::InvalidRequestError("CosyVoice3 requires text input");
     }
     if (!request.voice.has_value() ||
         !request.voice->speaker.has_value() ||

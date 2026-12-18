@@ -960,7 +960,7 @@ runtime::TaskResult SheetSage2Session::run(const runtime::TaskRequest & request)
     require_prepared("SheetSage2 run");
     runtime::validate_spec_backed_request_options(request.options, *contract_, "SheetSage2");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("SheetSage2 run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("SheetSage2 run() requires audio_input");
     }
     const auto total_start = Clock::now();
     const int64_t max_tokens = runtime::parse_positive_i64_option(

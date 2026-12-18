@@ -270,7 +270,7 @@ runtime::TaskResult MoonshineSTTSession::run(const runtime::TaskRequest & reques
         throw std::runtime_error("Moonshine ASR run() requires an offline session");
     }
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Moonshine ASR requires audio input");
+        throw engine::runtime::InvalidRequestError("Moonshine ASR requires audio input");
     }
     auto normalized_request = request;
     normalized_request.options = normalize_request_options(request.options, *contract_);

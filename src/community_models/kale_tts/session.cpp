@@ -78,7 +78,7 @@ runtime::TaskResult KaleTtsSession::run(const runtime::TaskRequest & request) {
     require_prepared("kale-tts run");
     const auto start = std::chrono::steady_clock::now();
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("kale-tts requires text input");
+        throw engine::runtime::InvalidRequestError("kale-tts requires text input");
     }
     runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, kModelName);
 

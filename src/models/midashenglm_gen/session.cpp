@@ -1,5 +1,6 @@
 #include "engine/models/midashenglm_gen/session.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/debug/profiler.h"
@@ -182,7 +183,7 @@ engine::runtime::TaskResult MiDashengLmGenSession::run(const engine::runtime::Ta
     require_prepared("MiDashengLM-Gen run");
     engine::runtime::validate_spec_backed_request_options(request.options, *contract_, "MiDashengLM-Gen");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MiDashengLM-Gen requires --text input");
+        throw engine::runtime::InvalidRequestError("MiDashengLM-Gen requires --text input");
     }
     const auto options = generation_options(request);
     const auto prompt = tokenizer_->encode_batch({request.text_input->text});

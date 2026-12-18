@@ -4,6 +4,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
@@ -36,7 +37,7 @@ std::vector<std::string> supplied_phonemes(
     const std::unordered_map<std::string, std::vector<std::string>> & arrays) {
     const auto it = arrays.find("phonemes");
     const auto scalar = options.find("phonemes");
-    if (it != arrays.end() && scalar != options.end()) throw std::runtime_error("Kitten phonemes was supplied twice");
+    if (it != arrays.end() && scalar != options.end()) throw engine::runtime::InvalidRequestError("Kitten phonemes was supplied twice");
     std::vector<std::string> chunks;
     if (it != arrays.end()) chunks = it->second;
     else if (scalar != options.end()) {
@@ -45,9 +46,9 @@ std::vector<std::string> supplied_phonemes(
         const auto values = engine::io::json::parse(scalar->second);
         for (const auto & value : values.as_array()) chunks.push_back(value.as_string());
     } else return chunks;
-    if (chunks.empty()) throw std::runtime_error("Kitten phonemes must contain at least one chunk");
+    if (chunks.empty()) throw engine::runtime::InvalidRequestError("Kitten phonemes must contain at least one chunk");
     for (const auto & chunk : chunks) {
-        if (engine::io::trim_ascii_whitespace(chunk).empty()) throw std::runtime_error("Kitten phoneme chunks must not be empty");
+        if (engine::io::trim_ascii_whitespace(chunk).empty()) throw engine::runtime::InvalidRequestError("Kitten phoneme chunks must not be empty");
     }
     return chunks;
 }
@@ -122,24 +123,24 @@ KittenTTSSession::KittenTTSSession(runtime::TaskSpec task, runtime::SessionOptio
     const auto graph_capacity_mode = runtime::resolve_graph_capacity_mode(
         RuntimeSessionBase::options(), runtime::GraphCapacityMode::Grow, {"kitten_tts.graph_capacity_mode"});
     if (graph_capacity_mode == runtime::GraphCapacityMode::Unsupported) {
-        throw std::runtime_error("Kitten TTS graph_capacity_mode=unsupported is not implemented");
+        throw engine::runtime::InvalidRequestError("Kitten TTS graph_capacity_mode=unsupported is not implemented");
     }
     graph_capacity_controller_ = runtime::GraphCapacityController(graph_capacity_mode);
     fixed_token_capacity_ = runtime::parse_positive_i64_option(session_options, {"kitten_tts.max_input_tokens"},
                                                                std::min<int64_t>(512, weights_->context_length));
     pre_tail_token_capacity_ = runtime::parse_i64_option(session_options, {"kitten_tts.pre_tail_tokens"}).value_or(0);
     if (pre_tail_token_capacity_ < 0) {
-        throw std::runtime_error("kitten_tts.pre_tail_tokens must be non-negative");
+        throw engine::runtime::InvalidRequestError("kitten_tts.pre_tail_tokens must be non-negative");
     }
     rng_seed_ = runtime::random_u64_seed();
     if (fixed_token_capacity_ > weights_->context_length) {
-        throw std::runtime_error("Kitten fixed token capacity exceeds model context length");
+        throw engine::runtime::InvalidRequestError("Kitten fixed token capacity exceeds model context length");
     }
     if (pre_tail_token_capacity_ > 0 && pre_tail_token_capacity_ < fixed_token_capacity_) {
-        throw std::runtime_error("Kitten pre-tail token capacity must be at least max_input_tokens");
+        throw engine::runtime::InvalidRequestError("Kitten pre-tail token capacity must be at least max_input_tokens");
     }
     if (pre_tail_token_capacity_ > weights_->context_length) {
-        throw std::runtime_error("Kitten pre-tail token capacity exceeds model context length");
+        throw engine::runtime::InvalidRequestError("Kitten pre-tail token capacity exceeds model context length");
     }
 }
 
@@ -171,7 +172,7 @@ runtime::MappedGraphCapacityAdapter KittenTTSSession::make_graph_capacity_adapte
                 throw std::runtime_error("Kitten graph capacity request size must be positive");
             }
             if (request_size > weights_->context_length) {
-                throw std::runtime_error("Kitten request exceeds model context length");
+                throw engine::runtime::InvalidRequestError("Kitten request exceeds model context length");
             }
             return request_size;
         },
@@ -301,7 +302,7 @@ void KittenTTSSession::prepare(const runtime::SessionPreparationRequest &request
 runtime::TaskResult KittenTTSSession::run(const runtime::TaskRequest &request) {
     require_prepared("Kitten TTS run()");
     if (!request.text_input.has_value()) {
-        throw std::runtime_error("Kitten TTS run requires text_input");
+        throw engine::runtime::InvalidRequestError("Kitten TTS run requires text_input");
     }
     auto validation_options = request.options;
     validation_options.erase("voice_id");

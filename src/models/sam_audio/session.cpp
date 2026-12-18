@@ -7,6 +7,7 @@
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -54,7 +55,7 @@ public:
 
     void prepare(const runtime::SessionPreparationRequest & request) override {
         if (!request.audio || request.audio->sample_rate <= 0 || request.audio->channels <= 0)
-            throw std::runtime_error("SAM Audio requires input audio");
+            throw engine::runtime::InvalidRequestError("SAM Audio requires input audio");
         mark_prepared();
     }
 

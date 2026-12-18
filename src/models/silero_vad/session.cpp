@@ -175,7 +175,7 @@ runtime::TaskResult SileroVADSession::run(const runtime::TaskRequest & request) 
         throw std::runtime_error("Silero VAD offline run called on non-offline session");
     }
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Silero VAD offline run requires audio_input");
+        throw engine::runtime::InvalidRequestError("Silero VAD offline run requires audio_input");
     }
     const auto config = silero_config_from_options(request.options, &default_config_);
     const auto wall_start = std::chrono::steady_clock::now();

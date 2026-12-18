@@ -4,6 +4,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -203,7 +204,7 @@ runtime::TaskResult RoformerSession::run(const runtime::TaskRequest & request) {
     require_prepared("RoFormer run()");
     runtime::validate_spec_backed_request_options(request.options, *contract_, assets_->config.family());
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("RoFormer run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("RoFormer run() requires audio_input");
     }
     const auto total_start = Clock::now();
 

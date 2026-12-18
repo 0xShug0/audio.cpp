@@ -8,6 +8,7 @@
 #include "engine/framework/audio/utilities/utility_api.h"
 #include "engine/framework/audio/utilities/zipenhancer.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <chrono>
@@ -131,7 +132,7 @@ public:
         const auto wall_start = std::chrono::steady_clock::now();
         require_prepared("builtin_audio_utils run");
         if (!request.audio_input.has_value()) {
-            throw std::runtime_error("builtin_audio_utils requires --audio");
+            throw engine::runtime::InvalidRequestError("builtin_audio_utils requires --audio");
         }
         const auto & input = *request.audio_input;
         const auto prep_start = std::chrono::steady_clock::now();

@@ -4,6 +4,7 @@
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -52,7 +53,7 @@ public:
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("CED run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "CED");
-        if (!request.audio_input) throw std::runtime_error("CED requires audio_input");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("CED requires audio_input");
         const int top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(10);
         if (top_k < 1 || static_cast<size_t>(top_k) > assets_->config.labels.size()) {
             throw std::runtime_error("CED top_k is outside the label count");

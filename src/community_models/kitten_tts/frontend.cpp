@@ -1,4 +1,5 @@
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 #include "engine/framework/text/language.h"
 #include "engine/community_models/kitten_tts/frontend.h"
@@ -34,7 +35,7 @@ std::pair<std::string, std::string> resolve_voice(
         }
     }
     if (auto alias = assets.voice_aliases.find(id); alias != assets.voice_aliases.end()) id = alias->second;
-    if (!assets.voices.count(id)) throw std::runtime_error("unknown Kitten voice id: " + id);
+    if (!assets.voices.count(id)) throw engine::runtime::InvalidRequestError("unknown Kitten voice id: " + id);
     if (multilingual) {
         const auto & expected = assets.voice_languages.at(id);
         if (hint && *hint != expected)
@@ -184,7 +185,7 @@ KittenFrontendSessionState resolve_kitten_frontend_session_state(const std::opti
     std::tie(state.voice_id, state.language_code) = resolve_voice(voice, assets, text ? text->language : "");
     const auto voice_it = assets.voices.find(state.voice_id);
     if (voice_it == assets.voices.end()) {
-        throw std::runtime_error("unknown Kitten voice id: " + state.voice_id);
+        throw engine::runtime::InvalidRequestError("unknown Kitten voice id: " + state.voice_id);
     }
     state.voice_pack = &voice_it->second;
     state.speaking_rate = apply_speed_prior(resolve_speaking_rate(voice), state.voice_id, assets);

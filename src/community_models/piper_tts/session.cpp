@@ -190,7 +190,7 @@ PiperTtsGenerationOptions PiperTtsSession::generation_options(
         out.duration_variation = *value;
     }
     if (out.duration_variation < 0.0F || out.duration_variation > 2.0F) {
-        throw std::runtime_error("Piper TTS duration_variation must be between 0.0 and 2.0");
+        throw engine::runtime::InvalidRequestError("Piper TTS duration_variation must be between 0.0 and 2.0");
     }
     if (const auto value = runtime::parse_u32_option(request.options, {"seed"})) {
         out.seed = *value;
@@ -201,7 +201,7 @@ PiperTtsGenerationOptions PiperTtsSession::generation_options(
 runtime::TaskResult PiperTtsSession::run(const runtime::TaskRequest & request) {
     require_prepared("Piper TTS run");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("Piper TTS requires --text input");
+        throw engine::runtime::InvalidRequestError("Piper TTS requires --text input");
     }
     if (request.audio_input.has_value()) {
         throw std::runtime_error("Piper TTS does not accept audio input");

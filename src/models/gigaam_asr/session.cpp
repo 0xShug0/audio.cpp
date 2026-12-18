@@ -138,7 +138,7 @@ protected:
         }
         runtime::validate_spec_backed_request_options(request.options, *contract_, "GigaAM ASR");
         if (!request.audio_input) {
-            throw std::runtime_error("GigaAM requires audio input");
+            throw engine::runtime::InvalidRequestError("GigaAM requires audio input");
         }
         auto language = assets_->language_embedding(runtime::find_option(request.options, {"language"}).value_or(""));
         const auto & audio_input = *request.audio_input;

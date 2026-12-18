@@ -219,7 +219,7 @@ void R2T2ASRSession::prepare(const runtime::SessionPreparationRequest & request)
 
 R2T2ASRRequest R2T2ASRSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("R2T2 ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("R2T2 ASR run() requires audio_input");
     }
     R2T2ASRRequest out;
     out.audio = *request.audio_input;

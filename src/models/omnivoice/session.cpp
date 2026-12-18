@@ -904,7 +904,7 @@ runtime::TaskResult OmniVoiceSession::finalize() {
 
 OmniVoiceRequest OmniVoiceSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.text_input.has_value() && !session_defaults_.text.has_value()) {
-        throw std::runtime_error("OmniVoice run() requires text_input");
+        throw engine::runtime::InvalidRequestError("OmniVoice run() requires text_input");
     }
     OmniVoiceRequest out;
     if (request.text_input.has_value()) {

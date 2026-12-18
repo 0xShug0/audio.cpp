@@ -393,7 +393,7 @@ HiggsGenerationRequest HiggsTTSSession::make_generation_request(
     const runtime::TaskRequest & request,
     const HiggsCodecEncodeOutput * resolved_reference_codes) {
     if (!request.text_input.has_value()) {
-        throw std::runtime_error("Higgs TTS requires text input");
+        throw engine::runtime::InvalidRequestError("Higgs TTS requires text input");
     }
     const std::string reference_text = runtime::find_option(request.options, {"reference_text"}).value_or("");
 

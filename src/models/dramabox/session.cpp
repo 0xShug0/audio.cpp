@@ -154,7 +154,7 @@ DramaBoxRequest parse_dramabox_request(const runtime::TaskRequest & request, con
     }
     if (out.audio_chunk_threshold_sec <= 0.0F || out.audio_chunk_duration_sec <= 0.0F ||
         out.cross_fade_duration_sec < 0.0F) {
-        throw std::runtime_error("DramaBox chunking options must be positive, with non-negative cross_fade_duration_sec");
+        throw engine::runtime::InvalidRequestError("DramaBox chunking options must be positive, with non-negative cross_fade_duration_sec");
     }
     return out;
 }

@@ -1033,7 +1033,7 @@ Vevo2Request Vevo2Session::make_request(const runtime::TaskRequest & request) co
         out.refs.target_text = *target_text;
     }
     if (out.path == Vevo2InferencePath::TextProsodyToTargetVoice && out.refs.target_text.empty()) {
-        throw std::runtime_error("Vevo2 text/prosody route requires text_input or target_text");
+        throw engine::runtime::InvalidRequestError("Vevo2 text/prosody route requires text_input or target_text");
     }
 
     if (const auto style_ref_text = runtime::find_option(request.options, {"style_ref_text"})) {

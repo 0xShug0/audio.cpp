@@ -2,6 +2,7 @@
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -265,7 +266,7 @@ MossTtsV15Session::GeneratedChunk MossTtsV15Session::generate_chunk(
 ReferenceAudio MossTtsV15Session::encode_reference(const runtime::AudioBuffer & audio) {
     const auto rate = static_cast<int>(codec_->sampling_rate());
     if (audio.samples.empty()) {
-        throw std::runtime_error("MOSS-TTS-v1.5 reference recording is empty");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-v1.5 reference recording is empty");
     }
 
     // Downmix and resample to the codec's rate: it is mono at 24 kHz, and a reference
@@ -314,7 +315,7 @@ runtime::TaskResult MossTtsV15Session::run(const runtime::TaskRequest & request)
     // session reports the first one's time as well.
     backbone_->reset_timing();
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MOSS-TTS-v1.5 requires text to speak");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-v1.5 requires text to speak");
     }
 
     // The voice description arrives either as a request option or as a style tag on the

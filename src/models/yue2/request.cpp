@@ -177,7 +177,7 @@ void apply_options(
             sampling.penalty_window < 1 ||
             sampling.min_tokens < 0 ||
             sampling.max_tokens < sampling.min_tokens) {
-            throw std::runtime_error("Yue2 " + prefix + " sampling options are invalid");
+            throw engine::runtime::InvalidRequestError("Yue2 " + prefix + " sampling options are invalid");
         }
     };
     apply_sampling(out.generation.abc, "abc");
@@ -211,7 +211,7 @@ void apply_options(
             throw engine::runtime::InvalidRequestError("Yue2 stop_after=abc requires cot=melody or cot=full");
         }
         if (!out.abc.empty()) {
-            throw std::runtime_error("Yue2 stop_after=abc generates no score when abc or abc_file is supplied");
+            throw engine::runtime::InvalidRequestError("Yue2 stop_after=abc generates no score when abc or abc_file is supplied");
         }
     }
     out.semantic_prefix = read_codes(options, "semantic_prefix");

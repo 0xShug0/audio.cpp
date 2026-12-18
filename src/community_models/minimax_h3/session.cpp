@@ -149,7 +149,7 @@ MiniMaxH3GenerateRequest MiniMaxH3Session::make_request(const runtime::TaskReque
         out.prompt = request.text_input->text;
     }
     if (out.prompt.empty()) {
-        throw std::runtime_error("MiniMax-H3 requires non-empty text_input");
+        throw engine::runtime::InvalidRequestError("MiniMax-H3 requires non-empty text_input");
     }
     out.steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(assets_->config.denoise_steps);
     if (out.steps <= 0) {

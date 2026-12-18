@@ -356,7 +356,7 @@ runtime::TaskResult NemotronASROfflineSession::run(const runtime::TaskRequest & 
         throw std::runtime_error("Nemotron ASR offline run called on non-offline session");
     }
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Nemotron ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Nemotron ASR run() requires audio_input");
     }
     validate_request_options(request.options);
     const auto wall_start = Clock::now();

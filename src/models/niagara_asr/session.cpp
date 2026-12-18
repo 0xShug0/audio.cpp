@@ -3,6 +3,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/host_ops.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -145,7 +146,7 @@ std::string NiagaraAsrSession::decode(const NiagaraInferenceResult & inference) 
 runtime::TaskResult NiagaraAsrSession::run(const runtime::TaskRequest & request) {
     require_prepared("Niagara ASR run()");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Niagara ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Niagara ASR run() requires audio_input");
     }
     (void) validate_request_options(request.options, require_contract(contract_));
     const auto wall_start = Clock::now();

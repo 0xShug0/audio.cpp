@@ -521,7 +521,7 @@ FishAudioRequest FishAudioSession::make_request(const runtime::TaskRequest & req
         out.references.clear();
     }
     if (out.text.empty()) {
-        throw std::runtime_error("Fish Audio request text must not be empty");
+        throw engine::runtime::InvalidRequestError("Fish Audio request text must not be empty");
     }
     return out;
 }

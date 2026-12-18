@@ -177,7 +177,7 @@ public:
         require_prepared("Kitten TTS 2 run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Kitten TTS 2");
         if (!request.text_input || request.text_input->text.empty())
-            throw std::runtime_error("Kitten TTS 2 requires non-empty text_input");
+            throw engine::runtime::InvalidRequestError("Kitten TTS 2 requires non-empty text_input");
         std::string name = json::optional_string(assets_->config, "default_voice", "Bruno");
         const runtime::AudioBuffer * reference = request.audio_input ? &*request.audio_input : nullptr;
         if (request.voice && request.voice->speaker) {

@@ -488,7 +488,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run(const runtime::TaskRequest & 
     auto normalized_request = request;
     normalized_request.options = normalize_request_options(request.options, *contract_);
     if (!normalized_request.audio_input.has_value()) {
-        throw std::runtime_error("Parakeet TDT run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Parakeet TDT run() requires audio_input");
     }
     if (normalized_request.audio_input->sample_rate <= 0 ||
         normalized_request.audio_input->channels <= 0 ||
@@ -561,7 +561,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_long_form(
             "Parakeet TDT long-form mode requires mono 16 kHz audio");
     }
     if (audio.samples.empty()) {
-        throw std::runtime_error("Parakeet TDT long-form mode requires non-empty audio");
+        throw engine::runtime::InvalidRequestError("Parakeet TDT long-form mode requires non-empty audio");
     }
 
     decoder_->reset_state();
@@ -659,7 +659,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_independent_windows(
             "Parakeet TDT long-form mode requires mono 16 kHz audio");
     }
     if (audio.samples.empty()) {
-        throw std::runtime_error("Parakeet TDT long-form mode requires non-empty audio");
+        throw engine::runtime::InvalidRequestError("Parakeet TDT long-form mode requires non-empty audio");
     }
 
     const int64_t total_samples = static_cast<int64_t>(audio.samples.size());

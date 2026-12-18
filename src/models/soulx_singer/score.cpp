@@ -1,4 +1,5 @@
 #include "engine/models/soulx_singer/score.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/modules/lookup_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/weight_binding.h"
@@ -38,14 +39,14 @@ SingingScore parse_score(const io::json::Value &meta, const std::map<std::string
     }
     const auto count = phonemes.size();
     if (!count || duration.size() != count || pitches.size() != count || types.size() != count)
-        throw std::invalid_argument("Singing score fields must have matching nonempty note counts");
+        throw engine::runtime::InvalidRequestError("Singing score fields must have matching nonempty note counts");
     std::vector<std::string> ph;
     std::vector<double> dur;
     std::vector<int32_t> pitch, type;
     for (size_t i = 0; i < count; ++i) {
         if (!std::isfinite(duration[i]) || duration[i] < 0 || pitches[i] < 0 || pitches[i] > 255 ||
             types[i] < 0 || types[i] > 255)
-            throw std::invalid_argument("Invalid singing note duration, pitch or type");
+            throw engine::runtime::InvalidRequestError("Invalid singing note duration, pitch or type");
         const auto ty = phonemes[i] == "<SP>" ? 1 : types[i];
         if (!ph.empty() && ph.back() == "<SP>" && phonemes[i] == "<SP>" && pitch.back() == pitches[i] &&
             type.back() == ty)

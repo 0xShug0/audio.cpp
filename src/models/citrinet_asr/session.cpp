@@ -135,7 +135,7 @@ void CitrinetASRSession::prepare(const runtime::SessionPreparationRequest & requ
 runtime::TaskResult CitrinetASRSession::run(const runtime::TaskRequest & request) {
     require_prepared("Citrinet ASR run()");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Citrinet ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Citrinet ASR run() requires audio_input");
     }
     const auto wall_start = std::chrono::steady_clock::now();
     const auto transcription = runtime_.transcribe_audio(*request.audio_input);

@@ -55,7 +55,7 @@ std::shared_ptr<const engine::model_spec::ModelContract> require_contract(
 
 std::string request_text(const runtime::TaskRequest & request) {
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("NeuTTS requires non-empty text input");
+        throw engine::runtime::InvalidRequestError("NeuTTS requires non-empty text input");
     }
     return request.text_input->text;
 }

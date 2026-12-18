@@ -1,4 +1,5 @@
 #include "engine/models/yingmusic_singer_plus/pipeline.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/text/text_normalization.h"
@@ -21,10 +22,10 @@ runtime::AudioBuffer SingerPipeline::generate(const runtime::AudioBuffer & refer
     const runtime::AudioBuffer & melody, const std::string & reference_text,
     const std::string & lyrics, const GenerationOptions & options) {
     if (reference_text.empty() || lyrics.empty())
-        throw std::invalid_argument("YingMusic requires reference_text and target lyrics");
+        throw engine::runtime::InvalidRequestError("YingMusic requires reference_text and target lyrics");
     if (options.steps <= 0 || !std::isfinite(options.guidance_scale) || options.guidance_scale < 0 ||
         !std::isfinite(options.timestep_shift) || options.timestep_shift <= 0)
-        throw std::invalid_argument("YingMusic requires positive steps and timestep_shift, and nonnegative guidance_scale");
+        throw engine::runtime::InvalidRequestError("YingMusic requires positive steps and timestep_shift, and nonnegative guidance_scale");
     if (!options.lyric_segments.empty()) return generate_aligned(reference, melody, reference_text, lyrics, options);
     const auto started = std::chrono::steady_clock::now();
     uint64_t offset = 0;
@@ -78,16 +79,16 @@ runtime::AudioBuffer SingerPipeline::generate_aligned(const runtime::AudioBuffer
     for (const auto & line : options.lyric_segments) {
         if (line.text.empty() || line.span.start_sample < previous_end || line.span.end_sample <= line.span.start_sample ||
             line.span.end_sample > source_samples || line.line < previous_line || line.line < 0)
-            throw std::invalid_argument("YingMusic lyric segments must be ordered, nonoverlapping and inside the melody");
+            throw engine::runtime::InvalidRequestError("YingMusic lyric segments must be ordered, nonoverlapping and inside the melody");
         if (double(line.span.end_sample - line.span.start_sample) / melody.sample_rate > options.audio_chunk_duration_sec)
-            throw std::invalid_argument("YingMusic lyric segment exceeds audio_chunk_duration_sec; align shorter lyric phrases");
+            throw engine::runtime::InvalidRequestError("YingMusic lyric segment exceeds audio_chunk_duration_sec; align shorter lyric phrases");
         aligned_text += (aligned_text.empty() ? "" : " ") + line.text;
         previous_end = line.span.end_sample;
         previous_line = line.line;
     }
     if (text::collapse_ascii_whitespace(text::replace_all(lyrics, "|", " ")) !=
         text::collapse_ascii_whitespace(aligned_text))
-        throw std::invalid_argument("YingMusic lyric segments do not match the requested lyrics");
+        throw engine::runtime::InvalidRequestError("YingMusic lyric segments do not match the requested lyrics");
 
     uint64_t offset = 0;
     const auto prompt = codec_.encode(reference, options.reference_silence_sec, options.seed, offset);

@@ -1,6 +1,7 @@
 #include "engine/models/meanvc2/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -129,7 +130,7 @@ runtime::TaskResult MeanVC2Session::run(const runtime::TaskRequest & request) {
     }
     runtime::validate_spec_backed_request_options(request.options, *contract_, "MeanVC2");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("MeanVC2 requires --audio source audio");
+        throw engine::runtime::InvalidRequestError("MeanVC2 requires --audio source audio");
     }
     auto result = convert(request, *request.audio_input);
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
@@ -155,7 +156,7 @@ void MeanVC2Session::start_stream(const runtime::TaskRequest & request) {
     if (!request.voice.has_value() ||
         !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error("MeanVC2 streaming requires --voice-ref target speaker audio");
+        throw engine::runtime::InvalidRequestError("MeanVC2 streaming requires --voice-ref target speaker audio");
     }
     reset();
     streaming_request_ = request;
@@ -358,7 +359,7 @@ runtime::TaskResult MeanVC2Session::convert(
     if (!request.voice.has_value() ||
         !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error("MeanVC2 requires --voice-ref target speaker audio");
+        throw engine::runtime::InvalidRequestError("MeanVC2 requires --voice-ref target speaker audio");
     }
     const auto source_audio = prepare_meanvc2_source_audio_16k(source_input);
     frontend_.reset();

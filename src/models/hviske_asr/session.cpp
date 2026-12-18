@@ -292,7 +292,7 @@ std::vector<HviskeASRSession::Segment> HviskeASRSession::prepare_segments(
     const runtime::AudioBuffer & audio,
     const std::unordered_map<std::string, std::string> & options) const {
     if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
-        throw std::runtime_error("Hviske ASR requires non-empty audio input");
+        throw engine::runtime::InvalidRequestError("Hviske ASR requires non-empty audio input");
     }
     const int sample_rate = static_cast<int>(assets_->config.frontend.sample_rate);
     const auto waveform = engine::audio::convert_interleaved_audio_to_mono_linear_resampled(
@@ -374,7 +374,7 @@ runtime::TaskResult HviskeASRSession::run(const runtime::TaskRequest & request) 
     validation_options.erase("punctuation");
     runtime::validate_spec_backed_request_options(validation_options, *contract_, "Hviske ASR");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Hviske ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Hviske ASR run() requires audio_input");
     }
     const auto wall_start = Clock::now();
     const auto config_start = Clock::now();

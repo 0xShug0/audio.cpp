@@ -171,7 +171,7 @@ VibeASRSession::RequestOptions VibeASRSession::parse_request_options(const runti
 
 runtime::AudioBuffer VibeASRSession::normalize(const runtime::AudioBuffer & audio) const {
     if (audio.samples.empty()) {
-        throw std::runtime_error("VibeASR requires non-empty audio");
+        throw engine::runtime::InvalidRequestError("VibeASR requires non-empty audio");
     }
     auto mono = engine::audio::mixdown_interleaved_to_mono_average(audio.samples, audio.channels);
     if (audio.sample_rate != kSampleRate) {
@@ -326,7 +326,7 @@ std::string VibeASRSession::decode_tokens(const std::vector<int32_t> & token_ids
 runtime::TaskResult VibeASRSession::run(const runtime::TaskRequest & request) {
     require_prepared("VibeASR run()");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("VibeASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("VibeASR run() requires audio_input");
     }
     const auto wall_start = Clock::now();
     const auto options = parse_request_options(request);

@@ -162,7 +162,7 @@ void TinyVocaSession::speak(
 runtime::TaskResult TinyVocaSession::run(const runtime::TaskRequest & request) {
     require_prepared("tiny-voca run");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("tiny-voca requires text input");
+        throw engine::runtime::InvalidRequestError("tiny-voca requires text input");
     }
     if (request.audio_input.has_value()) {
         throw std::runtime_error("tiny-voca does not accept audio input");

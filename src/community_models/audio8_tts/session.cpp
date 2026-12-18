@@ -480,7 +480,7 @@ Audio8TtsRequest Audio8TtsSession::make_request(const runtime::TaskRequest & req
             "--reference-text, a cached --voice-id, or the multi_reference_cond option");
     }
     if (out.text.empty()) {
-        throw std::runtime_error("Audio8 TTS request text must not be empty");
+        throw engine::runtime::InvalidRequestError("Audio8 TTS request text must not be empty");
     }
     // Apply the shared language-aware Chinese-script policy to text and references.
     const auto language = runtime::script_language(request);

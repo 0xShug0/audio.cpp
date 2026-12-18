@@ -74,7 +74,7 @@ public:
         runtime::validate_spec_backed_request_options(
             request.options, request.option_arrays, *contract_, "AST AudioSet");
         if (!request.audio_input.has_value()) {
-            throw std::runtime_error("AST AudioSet requires audio_input");
+            throw engine::runtime::InvalidRequestError("AST AudioSet requires audio_input");
         }
         const auto started = std::chrono::steady_clock::now();
         const size_t values_per_item = static_cast<size_t>(assets_->config.max_length * assets_->config.num_mel_bins);

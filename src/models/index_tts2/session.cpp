@@ -394,7 +394,7 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
         }
         text = engine::io::trim_ascii_whitespace(text);
         if (text.empty()) {
-            throw std::runtime_error("IndexTTS2 request requires text_input or text option");
+            throw engine::runtime::InvalidRequestError("IndexTTS2 request requires text_input or text option");
         }
         IndexTTS2GenerationOptions generation;
         if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
@@ -418,7 +418,7 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
         const int text_chunk_tokens = runtime::parse_int_option(request.options, {"text_chunk_tokens"})
             .value_or(IndexTTS2Request{}.text_chunk_tokens);
         if (text_chunk_tokens <= 0 || text_chunk_tokens > 600) {
-            throw std::runtime_error("IndexTTS2 text_chunk_tokens must be between 1 and 600");
+            throw engine::runtime::InvalidRequestError("IndexTTS2 text_chunk_tokens must be between 1 and 600");
         }
         const auto normalization = runtime::find_option(request.options, {"text_normalization"});
         const bool text_normalization = normalization
@@ -813,7 +813,7 @@ runtime::TaskResult IndexTTS2Session::synthesize(const runtime::TaskRequest & re
     const auto wall_start = Clock::now();
     auto parsed = parse_index_tts2_request(request);
     if (!parsed.speaker_audio.has_value()) {
-        throw std::runtime_error("IndexTTS2 request requires speaker audio");
+        throw engine::runtime::InvalidRequestError("IndexTTS2 request requires speaker audio");
     }
     const runtime::AudioBuffer * emotion_audio = parsed.emotion_audio.has_value()
         ? &*parsed.emotion_audio

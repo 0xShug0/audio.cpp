@@ -128,7 +128,7 @@ void validate_task_route_request(const AceStepRequest &request, const AceStepTas
     }
     if (ace_step_request_uses_flow_edit_morph(request)) {
         if (!request.source_audio.has_value()) {
-            throw std::runtime_error("ACE-Step text2music flow_edit_morph requires source audio");
+            throw engine::runtime::InvalidRequestError("ACE-Step text2music flow_edit_morph requires source audio");
         }
         throw std::runtime_error("ACE-Step text2music flow_edit_morph requires missing component: flow-edit diffusion overlay");
     }
@@ -139,7 +139,7 @@ void validate_task_route_source_input(
     const AceStepTaskRoute &route,
     const AceStepPlan &plan) {
     if (!ace_step_route_has_required_source_audio_input(route, request, plan)) {
-        throw std::runtime_error("ACE-Step task '" + std::string(route.name) + "' requires source audio");
+        throw engine::runtime::InvalidRequestError("ACE-Step task '" + std::string(route.name) + "' requires source audio");
     }
 }
 

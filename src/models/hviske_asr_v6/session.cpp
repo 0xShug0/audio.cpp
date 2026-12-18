@@ -80,7 +80,7 @@ public:
         validation_options.erase("punctuation");
         validation_options.erase("punctuated");
         runtime::validate_spec_backed_request_options(validation_options, request.option_arrays, *contract_, "Hviske v6");
-        if (!request.audio_input) throw std::runtime_error("Hviske v6 requires audio input");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("Hviske v6 requires audio input");
         const auto started = std::chrono::steady_clock::now();
         const auto & audio = *request.audio_input;
         auto mono = audio::mixdown_interleaved_to_mono_average(audio.samples, audio.channels);

@@ -2,6 +2,7 @@
 
 #include "engine/models/universr/frontend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/sampling/torch_random.h"
@@ -34,7 +35,7 @@ runtime::RunMode UniverSRSession::run_mode() const { return task_.mode; }
 
 void UniverSRSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio || request.audio->sample_rate <= 0 || request.audio->channels < 1) {
-        throw std::runtime_error("UniverSR requires input audio with a valid sample rate and channel count");
+        throw engine::runtime::InvalidRequestError("UniverSR requires input audio with a valid sample rate and channel count");
     }
     mark_prepared();
 }
@@ -43,7 +44,7 @@ runtime::TaskResult UniverSRSession::run(const runtime::TaskRequest & request) {
     require_prepared("UniverSR run");
     runtime::validate_spec_backed_request_options(request.options, *contract_, "UniverSR");
     if (!request.audio_input) {
-        throw std::runtime_error("UniverSR requires audio_input");
+        throw engine::runtime::InvalidRequestError("UniverSR requires audio_input");
     }
     const auto started = std::chrono::steady_clock::now();
     const auto & input = *request.audio_input;

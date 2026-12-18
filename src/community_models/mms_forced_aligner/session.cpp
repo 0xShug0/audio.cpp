@@ -5,6 +5,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -77,7 +78,7 @@ MmsTextNormalization parse_text_normalization(const std::string & value) {
     if (value == "pre_romanized") {
         return MmsTextNormalization::PreRomanized;
     }
-    throw std::runtime_error("MMS forced aligner text_normalization must be latin or pre_romanized, got '" + value + "'");
+    throw engine::runtime::InvalidRequestError("MMS forced aligner text_normalization must be latin or pre_romanized, got '" + value + "'");
 }
 
 MmsStarFrequency parse_star_frequency(const std::string & value) {
@@ -87,7 +88,7 @@ MmsStarFrequency parse_star_frequency(const std::string & value) {
     if (value == "edges") {
         return MmsStarFrequency::Edges;
     }
-    throw std::runtime_error("MMS forced aligner star_frequency must be segment or edges, got '" + value + "'");
+    throw engine::runtime::InvalidRequestError("MMS forced aligner star_frequency must be segment or edges, got '" + value + "'");
 }
 
 float parse_merge_threshold_sec(const std::unordered_map<std::string, std::string> & options) {
@@ -96,7 +97,7 @@ float parse_merge_threshold_sec(const std::unordered_map<std::string, std::strin
         return 0.0F;
     }
     if (*value < 0.0F) {
-        throw std::runtime_error("MMS forced aligner merge_threshold_sec must be non-negative");
+        throw engine::runtime::InvalidRequestError("MMS forced aligner merge_threshold_sec must be non-negative");
     }
     return *value;
 }
@@ -181,7 +182,7 @@ runtime::TaskResult MmsForcedAlignerSession::run(const runtime::TaskRequest & re
             "so each request receives one audio block and its transcript block");
     }
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("MMS forced aligner run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("MMS forced aligner run() requires audio_input");
     }
     if (!request.text_input.has_value() || request.text_input->text.empty() || request.text_input->language.empty()) {
         throw std::runtime_error("MMS forced aligner run() requires transcript text and language");

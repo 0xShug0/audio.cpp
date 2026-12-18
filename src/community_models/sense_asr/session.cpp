@@ -8,6 +8,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/decoders/ctc_host_decoder.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/registry.h"
@@ -433,7 +434,7 @@ void SenseAsrSession::complete_stream(runtime::TaskResult &) {
 SenseAsrSession::AsrRequest
 SenseAsrSession::make_request(const runtime::TaskRequest &request) const {
   if (!request.audio_input.has_value()) {
-    throw std::runtime_error("SenseVoice run() requires audio_input");
+    throw engine::runtime::InvalidRequestError("SenseVoice run() requires audio_input");
   }
   (void)audio_frame_count(*request.audio_input);
   AsrRequest out;

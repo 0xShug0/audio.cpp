@@ -824,7 +824,7 @@ std::vector<DotsLatentMatrix> DotsSession::generate_edit_latent_patches(
         throw std::runtime_error("DotTTS edit target_text is missing and instruction renders an empty target transcript");
     }
     if (!request.edit.source_audio.has_value()) {
-        throw std::runtime_error("DotTTS edit requires source audio");
+        throw engine::runtime::InvalidRequestError("DotTTS edit requires source audio");
     }
 
     const int64_t samples_per_patch = assets_->config.patch_size * audio_vae_.hop_size();

@@ -1,4 +1,5 @@
 #include "engine/models/chatterbox/vc.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
@@ -42,7 +43,7 @@ runtime::AudioBuffer trim_mono_audio(
 
 void validate_config(const ChatterboxVoiceConversionConfig & config) {
     if (config.num_inference_steps <= 0) {
-        throw std::runtime_error("Chatterbox VC num_inference_steps must be positive");
+        throw engine::runtime::InvalidRequestError("Chatterbox VC num_inference_steps must be positive");
     }
     if (!(config.s3gen_cfg_rate >= 0.0F)) {
         throw std::runtime_error("Chatterbox VC s3gen_cfg_rate must be non-negative");

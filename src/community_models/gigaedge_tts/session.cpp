@@ -70,7 +70,7 @@ public:
             try {
                 conv1d_direct = modules::conv1d_direct::parse_policy(value);
             } catch (const std::invalid_argument &) {
-                throw std::runtime_error("gigaedge_tts.conv1d_direct must be auto, off, scalar, avx2 or avx512 (got '" +
+                throw engine::runtime::InvalidRequestError("gigaedge_tts.conv1d_direct must be auto, off, scalar, avx2 or avx512 (got '" +
                                          value + "')");
             }
         }

@@ -241,7 +241,7 @@ void SanoTtsSession::prepare(const runtime::SessionPreparationRequest & request)
 runtime::TaskResult SanoTtsSession::run(const runtime::TaskRequest & request) {
     require_prepared("sanoTTS run");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("sanoTTS requires --text input");
+        throw engine::runtime::InvalidRequestError("sanoTTS requires --text input");
     }
     if (request.audio_input.has_value()) {
         throw std::runtime_error("sanoTTS does not accept audio input");

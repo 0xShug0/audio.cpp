@@ -82,7 +82,7 @@ private:
         require_prepared("OWSM-CTC v4 run");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "OWSM-CTC v4");
         if (!request.audio_input) {
-            throw std::runtime_error("OWSM-CTC v4 requires audio input");
+            throw engine::runtime::InvalidRequestError("OWSM-CTC v4 requires audio input");
         }
         const auto started = std::chrono::steady_clock::now();
         auto [language, target, language_token, task_token] =

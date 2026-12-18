@@ -153,7 +153,7 @@ std::vector<std::vector<float>> reference_to_audio_tokenizer_stereo(const runtim
     const int channels = std::max(1, audio.channels);
     const int64_t frames = channels > 0 ? static_cast<int64_t>(audio.samples.size()) / channels : 0;
     if (frames <= 0) {
-        throw std::runtime_error("MOSS-TTS-Nano voice reference audio is empty");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano voice reference audio is empty");
     }
     std::vector<std::vector<float>> stereo(2, std::vector<float>(static_cast<size_t>(frames)));
 #ifdef _OPENMP
@@ -497,7 +497,7 @@ runtime::TaskResult MossTTSNanoSession::synthesize(const runtime::TaskRequest & 
 
 MossTTSNanoRequest MossTTSNanoSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MOSS-TTS-Nano run() requires --text");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano run() requires --text");
     }
     MossTTSNanoRequest out;
     out.text = request.text_input->text;

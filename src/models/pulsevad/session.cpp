@@ -2,6 +2,7 @@
 
 #include "engine/models/pulsevad/runtime.h"
 #include "engine/framework/audio/probability_segmenter.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -55,7 +56,7 @@ public:
             request.options, kRequestAliases, "PulseVAD", "request");
         runtime::validate_spec_backed_request_options(options, request.option_arrays, *contract_, "PulseVAD");
         if (!request.audio_input) {
-            throw std::runtime_error("PulseVAD requires audio_input");
+            throw engine::runtime::InvalidRequestError("PulseVAD requires audio_input");
         }
         const auto started = std::chrono::steady_clock::now();
         const auto & audio = *request.audio_input;

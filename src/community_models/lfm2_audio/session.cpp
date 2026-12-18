@@ -495,7 +495,7 @@ runtime::TaskResult Lfm2AudioSession::run(const runtime::TaskRequest & request) 
     require_prepared("LFM2-Audio run()");
     reached_max_tokens_ = false;
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("LFM2-Audio run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("LFM2-Audio run() requires audio_input");
     }
 
     const auto wall_start = std::chrono::steady_clock::now();
@@ -570,7 +570,7 @@ void Lfm2AudioTtsSession::prepare(const runtime::SessionPreparationRequest & req
 
 Lfm2AudioTtsSession::RequestOptions Lfm2AudioTtsSession::parse_request(const runtime::TaskRequest & request) const {
     if (!request.text_input.has_value() || io::trim_ascii_whitespace(request.text_input->text).empty()) {
-        throw std::runtime_error("LFM2-Audio TTS requires text_input");
+        throw engine::runtime::InvalidRequestError("LFM2-Audio TTS requires text_input");
     }
 
     reject_options(request, {"audio_chunk_mode", "audio_chunk_duration_sec", "audio_chunk_seconds", "text_temperature", "text_top_k", "return_codes"}, "TTS");

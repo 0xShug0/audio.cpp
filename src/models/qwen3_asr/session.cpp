@@ -55,7 +55,7 @@ Qwen3ASRPerfSettings perf_settings_from_options(const runtime::SessionOptions & 
     }
     if (const auto value = runtime::find_option(options.options, {"qwen3_asr.kv_cache_type"})) {
         if (*value != "f32" && *value != "f16") {
-            throw std::runtime_error("qwen3_asr.kv_cache_type must be f32 or f16");
+            throw engine::runtime::InvalidRequestError("qwen3_asr.kv_cache_type must be f32 or f16");
         }
         settings.kv_cache_type = *value == "f16" ? GGML_TYPE_F16 : GGML_TYPE_F32;
     }
@@ -64,7 +64,7 @@ Qwen3ASRPerfSettings perf_settings_from_options(const runtime::SessionOptions & 
     settings.offline_batch_size = runtime::parse_positive_i64_option(
         options.options, {"qwen3_asr.offline_batch_size"}, settings.offline_batch_size);
     if (settings.offline_batch_size > 2) {
-        throw std::runtime_error("qwen3_asr.offline_batch_size must be 1 or 2");
+        throw engine::runtime::InvalidRequestError("qwen3_asr.offline_batch_size must be 1 or 2");
     }
     debug::trace_log_scalar("qwen3_asr.perf_mode", name);
     debug::trace_log_scalar("qwen3_asr.attention", std::string_view(!settings.attention ? "mixed" :
@@ -691,7 +691,7 @@ runtime::StreamEvent Qwen3ASRSession::process_available_stream_chunks(bool final
     const auto seconds = engine::audio::parse_audio_chunk_seconds_override(streaming_request_.options)
         .value_or(kDefaultStreamingWindowSeconds);
     if (!(seconds > 0.0F)) {
-        throw std::runtime_error("Qwen3 ASR streaming audio_chunk_seconds must be positive");
+        throw engine::runtime::InvalidRequestError("Qwen3 ASR streaming audio_chunk_seconds must be positive");
     }
     const int64_t window_frames =
         static_cast<int64_t>(std::llround(static_cast<double>(seconds) * static_cast<double>(streaming_audio_.sample_rate)));
@@ -787,7 +787,7 @@ std::vector<Qwen3ASRSession::AudioChunkPlan> Qwen3ASRSession::audio_chunk_plan(c
         (mode == engine::audio::AudioChunkMode::Auto && return_timestamps)) {
         const auto seconds = engine::audio::parse_audio_chunk_seconds_override(request.options).value_or(15.0F);
         if (!(seconds > 0.0F)) {
-            throw std::runtime_error("Qwen3 ASR audio_chunk_seconds must be positive");
+            throw engine::runtime::InvalidRequestError("Qwen3 ASR audio_chunk_seconds must be positive");
         }
         const auto options = engine::audio::VadAudioChunkOptions{
             static_cast<int64_t>(std::llround(static_cast<double>(seconds) * static_cast<double>(audio.sample_rate))),
@@ -807,7 +807,7 @@ std::vector<Qwen3ASRSession::AudioChunkPlan> Qwen3ASRSession::audio_chunk_plan(c
     }
     const auto seconds = engine::audio::parse_audio_chunk_seconds_override(request.options).value_or(return_timestamps ? 15.0F : 30.0F);
     if (!(seconds > 0.0F)) {
-        throw std::runtime_error("Qwen3 ASR audio_chunk_seconds must be positive");
+        throw engine::runtime::InvalidRequestError("Qwen3 ASR audio_chunk_seconds must be positive");
     }
     const int64_t samples = static_cast<int64_t>(
         std::llround(static_cast<double>(seconds) * static_cast<double>(request.audio_input->sample_rate)));
@@ -864,7 +864,7 @@ runtime::IOfflineVoiceTaskSession & Qwen3ASRSession::vad_session() {
 
 Qwen3ASRRequest Qwen3ASRSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Qwen3 ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Qwen3 ASR run() requires audio_input");
     }
     Qwen3ASRRequest out;
     out.audio = *request.audio_input;

@@ -4,6 +4,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
 #include <algorithm>
@@ -171,7 +172,7 @@ runtime::TaskResult HTDemucsSession::run(const runtime::TaskRequest & request) {
     require_prepared("HTDemucs run()");
     runtime::validate_spec_backed_request_options(request.options, *contract_, family_name_);
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("HTDemucs run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("HTDemucs run() requires audio_input");
     }
 
     const auto & config = pipeline_->config();

@@ -3,6 +3,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
 #include <algorithm>
@@ -43,7 +44,7 @@ std::vector<runtime::TimeSpan> plan_nemo_conformer_ctc_chunks(
     const runtime::AudioBuffer & audio,
     const std::unordered_map<std::string, std::string> & options) {
     if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
-        throw std::runtime_error("NeMo Conformer-CTC requires non-empty audio");
+        throw engine::runtime::InvalidRequestError("NeMo Conformer-CTC requires non-empty audio");
     }
     const auto mode = engine::audio::parse_audio_chunk_mode(options);
     if (mode == engine::audio::AudioChunkMode::Vad) {
@@ -128,7 +129,7 @@ runtime::TaskResult NemoConformerCtcSession::run(const runtime::TaskRequest & re
     const auto wall_start = std::chrono::steady_clock::now();
     require_prepared("NeMo Conformer-CTC run()");
     if (!request.audio_input.has_value()) {
-        throw std::invalid_argument("NeMo Conformer-CTC requires audio input");
+        throw engine::runtime::InvalidRequestError("NeMo Conformer-CTC requires audio input");
     }
     runtime::validate_spec_backed_request_options(
         request.options, request.option_arrays, *contract_, "NeMo Conformer-CTC");

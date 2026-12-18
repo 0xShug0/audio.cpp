@@ -39,7 +39,7 @@ public:
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("FireRed VAD run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "FireRed VAD");
-        if (!request.audio_input) throw std::runtime_error("FireRed VAD requires audio_input");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("FireRed VAD requires audio_input");
         const auto started = std::chrono::steady_clock::now();
         auto result = runtime_.detect(*request.audio_input, parse_options(request.options));
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));

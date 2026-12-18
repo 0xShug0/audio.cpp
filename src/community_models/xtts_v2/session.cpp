@@ -74,7 +74,7 @@ runtime::TaskResult XttSv2TtsSession::run(const runtime::TaskRequest & request) 
     auto effective_options = c.preparation.options;
     for (const auto & option : request.options) effective_options.insert_or_assign(option.first, option.second);
     const auto & text_input = request.text_input ? request.text_input : c.preparation.text;
-    if (!text_input || text_input->text.empty()) throw std::runtime_error("XTTS v2 requires text input");
+    if (!text_input || text_input->text.empty()) throw engine::runtime::InvalidRequestError("XTTS v2 requires text input");
     const auto text_chunk_size = engine::text::parse_text_chunk_size_override(effective_options).value_or(256);
     const auto text_chunk_mode = engine::text::parse_text_chunk_mode_override(effective_options)
         .value_or(engine::text::TextChunkMode::Default);
@@ -87,7 +87,7 @@ runtime::TaskResult XttSv2TtsSession::run(const runtime::TaskRequest & request) 
     const int max_mel_tokens = runtime::parse_int_option(effective_options, {"max_mel_tokens"}).value_or(c.assets->hyper_params.max_mel_tokens);
     if (temperature < 0 || top_k < 0 || top_p < 0 || top_p > 1 || repetition_penalty < 1 ||
         max_mel_tokens < 1 || max_mel_tokens > static_cast<int>(c.assets->hyper_params.max_mel_tokens)) {
-        throw std::runtime_error("XTTS v2 invalid sampling options; max_mel_tokens must fit the model context");
+        throw engine::runtime::InvalidRequestError("XTTS v2 invalid sampling options; max_mel_tokens must fit the model context");
     }
 
     const auto seed = runtime::parse_u32_option(effective_options, {"seed"});

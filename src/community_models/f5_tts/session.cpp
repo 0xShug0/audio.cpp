@@ -171,7 +171,7 @@ void F5TTSSession::prepare(const runtime::SessionPreparationRequest & request) {
 
 runtime::TaskResult F5TTSSession::run(const runtime::TaskRequest & request) {
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("F5-TTS requires input text");
+        throw engine::runtime::InvalidRequestError("F5-TTS requires input text");
     }
     const runtime::AudioBuffer * ref = reference_audio(request);
     if (ref == nullptr || ref->samples.empty()) {

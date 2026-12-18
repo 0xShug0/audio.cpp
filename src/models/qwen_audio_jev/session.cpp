@@ -4,6 +4,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -43,7 +44,7 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
     if (option && request.text_input && *option != question.text) {
         throw std::runtime_error("Jev text_input and question option disagree");
     }
-    if (question.text.empty()) throw std::runtime_error("Qwen-Audio-Jev requires text_input or a question option");
+    if (question.text.empty()) throw engine::runtime::InvalidRequestError("Qwen-Audio-Jev requires text_input or a question option");
     if (question.text.find("<decide>") != std::string::npos ||
         question.text.find("<decide_streaming>") != std::string::npos) {
         throw std::runtime_error("Jev question must not contain reserved decision markers");
@@ -271,7 +272,7 @@ public:
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("Jev run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Qwen-Audio-Jev");
-        if (!request.audio_input) throw std::runtime_error("Qwen-Audio-Jev requires audio_input");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("Qwen-Audio-Jev requires audio_input");
         const auto started = std::chrono::steady_clock::now();
         const auto question = parse_question(request);
         std::vector<const runtime::AudioBuffer *> recordings{&*request.audio_input};

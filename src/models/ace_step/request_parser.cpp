@@ -120,7 +120,7 @@ void apply_repaint_mode_strength(AceStepGenerationOptions & options, const runti
 
 AceStepRequest ace_step_parse_request(const runtime::TaskRequest &request) {
     if (!request.text_input.has_value()) {
-        throw std::runtime_error("ACE-Step requires text_input");
+        throw engine::runtime::InvalidRequestError("ACE-Step requires text_input");
     }
     AceStepRequest out;
     out.prompt = request.text_input->text;

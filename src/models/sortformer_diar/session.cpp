@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/core/backend.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/models/sortformer_diar/frontend.h"
@@ -243,7 +244,7 @@ runtime::TaskResult SortformerDiarSession::run(const runtime::TaskRequest & requ
         throw std::runtime_error("Sortformer diar session only supports offline mode");
     }
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Sortformer diar offline run requires audio_input");
+        throw engine::runtime::InvalidRequestError("Sortformer diar offline run requires audio_input");
     }
     const auto config = parse_sortformer_postprocess_config(request.options, default_postprocess_);
     return run_offline_diarization(*request.audio_input, config);

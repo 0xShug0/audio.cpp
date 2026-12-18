@@ -987,7 +987,7 @@ IrodoriTTSSession::synthesize(const runtime::TaskRequest &request, bool streamin
 IrodoriRequest
 IrodoriTTSSession::make_request(const runtime::TaskRequest &request) const {
   if (!request.text_input.has_value()) {
-    throw std::runtime_error("Irodori-TTS requires text input");
+    throw engine::runtime::InvalidRequestError("Irodori-TTS requires text input");
   }
   IrodoriRequest out;
   out.text = normalize_text(request.text_input->text);

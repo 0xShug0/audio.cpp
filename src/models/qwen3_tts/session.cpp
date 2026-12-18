@@ -207,24 +207,24 @@ PerfSettings perf_settings_from_options(const runtime::SessionOptions & options)
     }
     if (const auto value = runtime::find_option(options.options, {"qwen3_tts.kv_cache_write"})) {
         if (*value != "standard" && *value != "optimized") {
-            throw std::runtime_error("qwen3_tts.kv_cache_write must be standard or optimized");
+            throw engine::runtime::InvalidRequestError("qwen3_tts.kv_cache_write must be standard or optimized");
         }
         settings.optimized_kv_cache_write = *value == "optimized";
     }
     if (const auto value = runtime::find_option(options.options, {"qwen3_tts.kv_cache_type"})) {
         if (*value != "f32" && *value != "f16") {
-            throw std::runtime_error("qwen3_tts.kv_cache_type must be f32 or f16");
+            throw engine::runtime::InvalidRequestError("qwen3_tts.kv_cache_type must be f32 or f16");
         }
         settings.kv_cache_type = *value == "f16" ? GGML_TYPE_F16 : GGML_TYPE_F32;
     }
     settings.kv_cache_alignment = runtime::parse_i64_option(
         options.options, {"qwen3_tts.talker_kv_cache_alignment"}).value_or(settings.kv_cache_alignment);
     if (settings.kv_cache_alignment <= 0) {
-        throw std::runtime_error("qwen3_tts.talker_kv_cache_alignment must be positive");
+        throw engine::runtime::InvalidRequestError("qwen3_tts.talker_kv_cache_alignment must be positive");
     }
     if (const auto value = runtime::find_option(options.options, {"qwen3_tts.stream_decoder"})) {
         if (*value != "windowed" && *value != "stateful") {
-            throw std::runtime_error("qwen3_tts.stream_decoder must be windowed or stateful");
+            throw engine::runtime::InvalidRequestError("qwen3_tts.stream_decoder must be windowed or stateful");
         }
         settings.stateful_decoder = *value == "stateful";
     }
@@ -352,7 +352,7 @@ Qwen3TTSSession::Qwen3TTSSession(
     const auto activation_type = runtime::find_option(options.options,
         {"qwen3_tts.activation_type"}).value_or("f32");
     if (activation_type != "f32" && activation_type != "bf16")
-        throw std::runtime_error("qwen3_tts.activation_type must be f32 or bf16");
+        throw engine::runtime::InvalidRequestError("qwen3_tts.activation_type must be f32 or bf16");
     debug::trace_log_scalar("qwen3_tts.activation_type", activation_type);
 
     conv_weight_storage_type_ = perf.conv_weight_type;
@@ -472,7 +472,7 @@ Qwen3TTSSession::Qwen3TTSSession(
     speech_decoder_code_groups_ = decoder_config.num_quantizers;
     if (decoder_plan.impl == "rknn") {
         if (perf.stateful_decoder) {
-            throw std::runtime_error("qwen3_tts.stream_decoder=stateful requires the GGML speech decoder");
+            throw engine::runtime::InvalidRequestError("qwen3_tts.stream_decoder=stateful requires the GGML speech decoder");
         }
         rknn_decoder_ = std::make_unique<RknnSpeechDecoder>(
             rknn_model_path, rknn_first_path, rknn_window_path,
@@ -681,7 +681,7 @@ runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & req
     const int64_t stream_frames = streaming
         ? runtime::parse_int_option(request.options, {"stream_frames_per_event"}).value_or(12) : 0;
     if (streaming && stream_frames <= 0) {
-        throw std::runtime_error("Qwen3 TTS stream_frames_per_event must be positive");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS stream_frames_per_event must be positive");
     }
     const auto stream_policy = streaming
         ? runtime::parse_streaming_audio_chunk_policy(
@@ -887,7 +887,7 @@ const Qwen3VoiceClonePrompt & Qwen3TTSSession::resolve_voice_prompt(
 
 Qwen3TTSRequest Qwen3TTSSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.text_input.has_value()) {
-        throw std::runtime_error("Qwen3 TTS requires text input");
+        throw engine::runtime::InvalidRequestError("Qwen3 TTS requires text input");
     }
     Qwen3TTSRequest out;
     out.text = request.text_input->text;
@@ -965,7 +965,7 @@ Qwen3TTSRequest Qwen3TTSSession::make_request(const runtime::TaskRequest & reque
         } else if (*value == "incremental") {
             out.text_conditioning_mode = Qwen3TextConditioningMode::Incremental;
         } else {
-            throw std::runtime_error("text_conditioning_mode must be prefill or incremental");
+            throw engine::runtime::InvalidRequestError("text_conditioning_mode must be prefill or incremental");
         }
         // The ICL prompt always interleaves text with the reference codes, and the VoiceDesign and
         // CustomVoice prompts always prefill the text.

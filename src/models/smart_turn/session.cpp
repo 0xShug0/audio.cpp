@@ -38,7 +38,7 @@ public:
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("Smart Turn run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Smart Turn");
-        if (!request.audio_input) throw std::runtime_error("Smart Turn requires audio_input");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("Smart Turn requires audio_input");
         const auto & audio = *request.audio_input;
         if (audio.sample_rate != 16000 || audio.channels != 1) {
             throw std::runtime_error("Smart Turn requires 16000 Hz mono audio");

@@ -348,7 +348,7 @@ runtime::Transcript Audio8ASRSession::transcribe_audio(const runtime::AudioBuffe
 runtime::TaskResult Audio8ASRSession::run(const runtime::TaskRequest & request) {
     require_prepared("Audio8 ASR run()");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Audio8 ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Audio8 ASR run() requires audio_input");
     }
     const auto wall_start = Clock::now();
     auto transcript = transcribe_audio(*request.audio_input);

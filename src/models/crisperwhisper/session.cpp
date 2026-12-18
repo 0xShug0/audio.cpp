@@ -130,7 +130,7 @@ private:
     void begin(const runtime::TaskRequest & request) {
         runtime::validate_spec_backed_request_options(request.options, *contract_, "CrisperWhisper");
         if (!request.audio_input) {
-            throw std::runtime_error("CrisperWhisper requires audio input");
+            throw engine::runtime::InvalidRequestError("CrisperWhisper requires audio input");
         }
         reset();
         start_time_ = std::chrono::steady_clock::now();
@@ -176,7 +176,7 @@ private:
             runtime::parse_float_option(request.options, {"audio_chunk_overlap_sec"}).value_or(4.0f);
         if (!std::isfinite(duration) || duration <= 0 || duration > 30 ||
             !std::isfinite(overlap) || overlap < 0 || overlap >= duration) {
-            throw std::runtime_error("CrisperWhisper requires 0 <= audio_chunk_overlap_sec < audio_chunk_duration_sec <= 30");
+            throw engine::runtime::InvalidRequestError("CrisperWhisper requires 0 <= audio_chunk_overlap_sec < audio_chunk_duration_sec <= 30");
         }
         if (chunk_mode != audio::AudioChunkMode::Auto && chunk_mode != audio::AudioChunkMode::Fixed &&
             chunk_mode != audio::AudioChunkMode::None) {

@@ -177,10 +177,10 @@ runtime::TaskResult AukSession::run(const runtime::TaskRequest & request) {
     runtime::validate_spec_backed_request_options(request.options, *contract_, "AuK");
     const auto session_started = std::chrono::steady_clock::now();
     if (!request.text_input || request.text_input->text.empty()) {
-        throw std::runtime_error("AuK requires a text instruction");
+        throw engine::runtime::InvalidRequestError("AuK requires a text instruction");
     }
     if (task_.task == runtime::VoiceTaskKind::AudioGeneration && !request.audio_input) {
-        throw std::runtime_error("AuK audio editing requires source audio");
+        throw engine::runtime::InvalidRequestError("AuK audio editing requires source audio");
     }
     if (!request.input_artifacts.empty()) {
         throw runtime::InvalidRequestError("AuK cached artifacts are not supported");
@@ -195,7 +195,7 @@ runtime::TaskResult AukSession::run(const runtime::TaskRequest & request) {
         }
         if (unsupported_style || !request.voice->speaker || request.voice->speaker->cached_voice_id ||
             !request.voice->speaker->audio) {
-            throw std::runtime_error("AuK voice conditioning requires speaker audio; cached voices and style fields are unsupported");
+            throw engine::runtime::InvalidRequestError("AuK voice conditioning requires speaker audio; cached voices and style fields are unsupported");
         }
         if (reference_input) throw std::runtime_error("AuK accepts only one reference: audio_input or speaker audio");
         reference_input = &*request.voice->speaker->audio;

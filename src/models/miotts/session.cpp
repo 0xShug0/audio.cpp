@@ -647,7 +647,7 @@ runtime::TaskResult MioTTSSession::run(const runtime::TaskRequest & request) {
     const auto wall_start = Clock::now();
     require_prepared("MioTTS run");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MioTTS run() requires text_input");
+        throw engine::runtime::InvalidRequestError("MioTTS run() requires text_input");
     }
     int64_t text_length;
     try {

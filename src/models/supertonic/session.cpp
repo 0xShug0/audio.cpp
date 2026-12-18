@@ -235,7 +235,7 @@ SupertonicGenerationOptions SupertonicSession::generation_options_from_request(c
 
 void SupertonicSession::validate_request(const runtime::TaskRequest & request) const {
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("Supertonic requires --text input");
+        throw engine::runtime::InvalidRequestError("Supertonic requires --text input");
     }
     if (request.audio_input.has_value()) {
         throw std::runtime_error("Supertonic does not accept audio input");

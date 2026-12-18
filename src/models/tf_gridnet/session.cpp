@@ -3,6 +3,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -80,7 +81,7 @@ runtime::RunMode TFGridNetSession::run_mode() const { return task_.mode; }
 void TFGridNetSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio || request.audio->sample_rate <= 0 || request.audio->channels <= 0 ||
         (assets_->config.microphones != 1 && request.audio->channels != assets_->config.microphones)) {
-        throw std::runtime_error("TF-GridNet requires audio matching the checkpoint microphone count");
+        throw engine::runtime::InvalidRequestError("TF-GridNet requires audio matching the checkpoint microphone count");
     }
     mark_prepared();
 }
@@ -89,7 +90,7 @@ runtime::TaskResult TFGridNetSession::run(const runtime::TaskRequest & request) 
     require_prepared("TF-GridNet run");
     runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "TF-GridNet");
     const auto started = std::chrono::steady_clock::now();
-    if (!request.audio_input) throw std::runtime_error("TF-GridNet requires input audio");
+    if (!request.audio_input) throw engine::runtime::InvalidRequestError("TF-GridNet requires input audio");
     const auto & audio = *request.audio_input;
     const auto & config = assets_->config;
     if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.size() % audio.channels ||
@@ -118,7 +119,7 @@ runtime::TaskResult TFGridNetSession::run(const runtime::TaskRequest & request) 
     const int64_t overlap = std::llrint(double(overlap_seconds) * config.sample_rate);
     if (chunk_seconds < 0 || overlap_seconds < 0 ||
         (chunk_seconds > 0 && (chunk <= config.n_fft / 2 || overlap <= 0 || overlap >= chunk))) {
-        throw std::runtime_error("TF-GridNet requires 0 < overlap < chunk duration, or zero chunk duration for whole-file inference");
+        throw engine::runtime::InvalidRequestError("TF-GridNet requires 0 < overlap < chunk duration, or zero chunk duration for whole-file inference");
     }
     std::vector<std::vector<float>> separated;
     if (chunk == 0 || samples <= chunk) {

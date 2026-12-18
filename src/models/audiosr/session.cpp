@@ -1,5 +1,6 @@
 #include "engine/models/audiosr/session.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/debug/profiler.h"
@@ -104,7 +105,7 @@ engine::runtime::TaskResult AudioSRSession::run(const engine::runtime::TaskReque
     require_prepared("AudioSR run");
     engine::runtime::validate_spec_backed_request_options(request.options, *contract_, "AudioSR");
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("AudioSR requires --audio input");
+        throw engine::runtime::InvalidRequestError("AudioSR requires --audio input");
     }
     engine::runtime::TaskResult result;
     result.audio_output = pipeline_->run(*request.audio_input, parse_audiosr_options(request.options));

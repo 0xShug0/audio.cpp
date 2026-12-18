@@ -267,7 +267,7 @@ FunAsrNanoSession::run(const runtime::TaskRequest &request) {
 FunAsrNanoSession::AsrRequest
 FunAsrNanoSession::make_request(const runtime::TaskRequest &request) const {
   if (!request.audio_input.has_value()) {
-    throw std::runtime_error("Fun-ASR-Nano run() requires audio_input");
+    throw engine::runtime::InvalidRequestError("Fun-ASR-Nano run() requires audio_input");
   }
   (void)audio_frame_count(*request.audio_input);
 

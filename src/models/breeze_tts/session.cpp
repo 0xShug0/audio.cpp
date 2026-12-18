@@ -323,7 +323,7 @@ runtime::TaskResult BreezeTTSSession::run(const runtime::TaskRequest & request) 
         throw std::runtime_error("BreezeTTS run requires an offline session");
     }
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("BreezeTTS requires text input");
+        throw engine::runtime::InvalidRequestError("BreezeTTS requires text input");
     }
     runtime::AudioBuffer merged;
     auto chunks = split_request(request);
@@ -363,7 +363,7 @@ runtime::TaskResult BreezeTTSSession::generate_stream(const runtime::TaskRequest
     validate_request_options(request.options, *contract_);
     require_prepared("BreezeTTS streaming");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("BreezeTTS streaming requires text input");
+        throw engine::runtime::InvalidRequestError("BreezeTTS streaming requires text input");
     }
     const auto started_at = std::chrono::steady_clock::now();
     const auto chunks = split_request(request);

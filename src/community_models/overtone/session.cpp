@@ -118,7 +118,7 @@ public:
         require_prepared("Overtone run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Overtone");
         if (!request.audio_input || request.audio_input->samples.empty()) {
-            throw std::runtime_error("Overtone requires nonempty input audio");
+            throw engine::runtime::InvalidRequestError("Overtone requires nonempty input audio");
         }
         const auto started = std::chrono::steady_clock::now();
 

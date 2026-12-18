@@ -1,6 +1,7 @@
 #include "engine/models/tone_color_vc/session.h"
 #include "engine/models/tone_color_vc/runtime.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -36,16 +37,16 @@ public:
 
     void prepare(const runtime::SessionPreparationRequest & request) override {
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Tone Color VC");
-        if (!request.audio) throw std::runtime_error("Tone Color VC requires source audio");
+        if (!request.audio) throw engine::runtime::InvalidRequestError("Tone Color VC requires source audio");
         mark_prepared();
     }
 
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("Tone Color VC run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Tone Color VC");
-        if (!request.audio_input) throw std::runtime_error("Tone Color VC requires --audio");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("Tone Color VC requires --audio");
         if (!request.voice || !request.voice->speaker || !request.voice->speaker->audio)
-            throw std::runtime_error("Tone Color VC requires --voice-ref target speaker audio");
+            throw engine::runtime::InvalidRequestError("Tone Color VC requires --voice-ref target speaker audio");
         const auto started = std::chrono::steady_clock::now();
         const auto temperature = runtime::parse_finite_float_option(request.options, {"temperature"}).value_or(0.3f);
         const auto seed = runtime::parse_int_option(request.options, {"seed"}).value_or(1234);

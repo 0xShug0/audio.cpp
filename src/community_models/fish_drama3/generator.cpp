@@ -150,12 +150,12 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
         options.options, {"fish_drama3.lora_max_rank"}, kMaxLoraRank);
     tower_config.lora_scale = runtime::parse_finite_float_option(options.options, {"fish_drama3.lora_scale"}).value_or(1.0F);
     if (tower_config.lora_max_rank > kMaxLoraRank || tower_config.lora_scale < 0)
-        throw std::runtime_error("Drama 3 requires lora_max_rank in [1, 64] and nonnegative lora_scale");
+        throw engine::runtime::InvalidRequestError("Drama 3 requires lora_max_rank in [1, 64] and nonnegative lora_scale");
     if (!tower_config.lora.empty() && !tower_config.lora_root.empty())
-        throw std::runtime_error("Choose either fish_drama3.lora or fish_drama3.lora_root");
+        throw engine::runtime::InvalidRequestError("Choose either fish_drama3.lora or fish_drama3.lora_root");
     if (!tower_config.lora_root.empty()) {
         if (!streaming || !std::filesystem::is_directory(tower_config.lora_root))
-            throw std::runtime_error("Dynamic Drama 3 LoRA requires a streaming session and an adapter directory");
+            throw engine::runtime::InvalidRequestError("Dynamic Drama 3 LoRA requires a streaming session and an adapter directory");
         tower_config.lora_root = std::filesystem::canonical(tower_config.lora_root);
     }
 
@@ -164,7 +164,7 @@ Drama3Generator::Drama3Generator(std::shared_ptr<const Drama3Assets> assets,
     const auto perf_mode = runtime::find_option(options.options, {"fish_drama3.perf_mode"}).value_or("off");
     const auto preset = std::find_if(kPerfPresets.begin(), kPerfPresets.end(),
         [&](const auto & entry) { return entry.name == perf_mode; });
-    if (preset == kPerfPresets.end()) throw std::runtime_error("Invalid fish_drama3.perf_mode: " + perf_mode);
+    if (preset == kPerfPresets.end()) throw engine::runtime::InvalidRequestError("Invalid fish_drama3.perf_mode: " + perf_mode);
     device_sampling_ = preset->device_sampling;
     if (const auto value = runtime::find_option(options.options, {"fish_drama3.device_sampling"})) {
         device_sampling_ = runtime::parse_bool_option(*value, "fish_drama3.device_sampling");

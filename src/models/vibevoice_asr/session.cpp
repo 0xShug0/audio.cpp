@@ -901,7 +901,7 @@ runtime::TaskResult VibeVoiceASRSession::finalize() {
 
 VibeVoiceASRRequest VibeVoiceASRSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("VibeVoice-ASR run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("VibeVoice-ASR run() requires audio_input");
     }
     VibeVoiceASRRequest out;
     out.audio = *request.audio_input;

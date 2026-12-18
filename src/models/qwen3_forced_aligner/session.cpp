@@ -178,7 +178,7 @@ runtime::TaskResult Qwen3ForcedAlignerSession::run(const runtime::TaskRequest & 
 
 runtime::TaskResult Qwen3ForcedAlignerSession::run_single(const runtime::TaskRequest & request) {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("Qwen3 forced aligner run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("Qwen3 forced aligner run() requires audio_input");
     }
     if (!request.text_input.has_value() || request.text_input->text.empty() || request.text_input->language.empty()) {
         throw std::runtime_error("Qwen3 forced aligner run() requires transcript text and language");

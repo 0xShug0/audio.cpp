@@ -267,7 +267,7 @@ void MiniMaxMusic3Session::prepare(const runtime::SessionPreparationRequest & re
 
 MiniMaxMusic3Request MiniMaxMusic3Session::parse_request(const runtime::TaskRequest & request) const {
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MiniMax Music 3 requires non-empty text input");
+        throw engine::runtime::InvalidRequestError("MiniMax Music 3 requires non-empty text input");
     }
     MiniMaxMusic3Request out;
     out.prompt = request.text_input->text;

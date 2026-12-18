@@ -64,7 +64,7 @@ public:
         require_prepared("Audio Flamingo run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Audio Flamingo");
         if (!request.audio_input) {
-            throw std::runtime_error("Audio Flamingo requires audio input");
+            throw engine::runtime::InvalidRequestError("Audio Flamingo requires audio input");
         }
         AudioFlamingoGenerationOptions generation;
         generation.max_new_tokens = runtime::parse_positive_i64_option(request.options, {"max_tokens"}, assets_->config.max_new_tokens);

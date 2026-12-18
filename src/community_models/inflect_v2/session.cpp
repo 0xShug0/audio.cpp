@@ -172,7 +172,7 @@ InflectV2GenerationOptions InflectV2Session::generation_options(
 runtime::TaskResult InflectV2Session::run(const runtime::TaskRequest & request) {
     require_prepared("Inflect v2 run");
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("Inflect v2 requires --text input");
+        throw engine::runtime::InvalidRequestError("Inflect v2 requires --text input");
     }
     if (request.audio_input.has_value()) {
         throw std::runtime_error("Inflect v2 does not accept audio input");

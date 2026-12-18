@@ -634,7 +634,7 @@ runtime::TaskResult VieNeuTTSSession::synthesize(const runtime::TaskRequest & re
     }
     const auto phoneme_chunks = split_phoneme_chunks(phonemes, text_chunk_size, min_chunk_chars);
     if (phoneme_chunks.empty()) {
-        throw std::runtime_error("VieNeu-TTS TTS requires non-empty text");
+        throw engine::runtime::InvalidRequestError("VieNeu-TTS TTS requires non-empty text");
     }
     const VieNeuTTSRequest first_request = make_request(request);
     if (!first_request.voice_clone.has_value()) {
@@ -918,7 +918,7 @@ const Qwen3VoiceClonePrompt & VieNeuTTSSession::resolve_voice_prompt(
 
 VieNeuTTSRequest VieNeuTTSSession::make_request(const runtime::TaskRequest & request) const {
     if (!request.text_input.has_value()) {
-        throw std::runtime_error("VieNeu-TTS TTS requires text input");
+        throw engine::runtime::InvalidRequestError("VieNeu-TTS TTS requires text input");
     }
     VieNeuTTSRequest out;
     out.text = request.text_input->text;

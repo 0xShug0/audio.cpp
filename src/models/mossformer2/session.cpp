@@ -4,6 +4,7 @@
 #include "engine/models/mossformer2/routing.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/options.h"
@@ -34,7 +35,7 @@ public:
         require_prepared("MossFormer2 run");
         const auto started = std::chrono::steady_clock::now();
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "MossFormer2");
-        if (!request.audio_input) throw std::runtime_error("MossFormer2 requires input audio");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("MossFormer2 requires input audio");
         const auto & audio = *request.audio_input;
         if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty() || audio.samples.size() % audio.channels) {
             throw std::runtime_error("MossFormer2 invalid input audio");
@@ -133,7 +134,7 @@ public:
         require_prepared("MossFormer2 run");
         const auto started = std::chrono::steady_clock::now();
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "MossFormer2");
-        if (!request.audio_input) throw std::runtime_error("MossFormer2 requires input audio");
+        if (!request.audio_input) throw engine::runtime::InvalidRequestError("MossFormer2 requires input audio");
         const auto & audio = *request.audio_input;
         if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty() || audio.samples.size() % audio.channels) {
             throw std::runtime_error("MossFormer2 invalid input audio");

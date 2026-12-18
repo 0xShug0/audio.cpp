@@ -6,6 +6,7 @@
 #include "engine/framework/rknn/engine_resources.h"
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -90,13 +91,13 @@ KokoroTTSSession::KokoroTTSSession(
         if (!value.is_number() || !std::isfinite(value.as_number()) || value.as_number() < 0 ||
             value.as_number() >= static_cast<double>(std::numeric_limits<int64_t>::max()) ||
             std::floor(value.as_number()) != value.as_number()) {
-            throw std::runtime_error("kokoro_tts.exec_plan.generator.params.overlap must be a nonnegative integer");
+            throw engine::runtime::InvalidRequestError("kokoro_tts.exec_plan.generator.params.overlap must be a nonnegative integer");
         }
         rknn_generator_overlap_ = value.as_i64();
     }
     if (const auto gain = generator_plan.params.find("gain"); gain != generator_plan.params.end()) {
         if (!gain->second.is_bool()) {
-            throw std::runtime_error("kokoro_tts.exec_plan.generator.params.gain must be a boolean");
+            throw engine::runtime::InvalidRequestError("kokoro_tts.exec_plan.generator.params.gain must be a boolean");
         }
         rknn_generator_gain_ = gain->second.as_bool();
     }
@@ -157,7 +158,7 @@ KokoroTTSSession::KokoroTTSSession(
         session_options,
         {"kokoro_tts.pre_tail_tokens"}).value_or(0);
     if (pre_tail_token_capacity_ < 0) {
-        throw std::runtime_error("kokoro_tts.pre_tail_tokens must be non-negative");
+        throw engine::runtime::InvalidRequestError("kokoro_tts.pre_tail_tokens must be non-negative");
     }
     rng_seed_ = runtime::random_u64_seed();
     if (fixed_token_capacity_ > weights_->context_length) {
@@ -392,7 +393,7 @@ void validate_request_options(
     const std::unordered_map<std::string, std::vector<std::string>> & option_arrays,
     const engine::model_spec::ModelContract & contract) {
     if (option_arrays.count(kPhonemeRulesOption)) {
-        throw std::runtime_error("Kokoro phoneme_rules must be a JSON string, not a string list");
+        throw engine::runtime::InvalidRequestError("Kokoro phoneme_rules must be a JSON string, not a string list");
     }
     const bool old_phonemes = contract.request_option_keys.find(kPhonemesOption) == contract.request_option_keys.end();
     const bool old_rules = contract.request_option_keys.find(kPhonemeRulesOption) == contract.request_option_keys.end();
@@ -648,7 +649,7 @@ runtime::TaskResult KokoroTTSSession::generate_stream(const runtime::TaskRequest
 runtime::TaskResult KokoroTTSSession::synthesize(const runtime::TaskRequest & request, bool streaming) {
     require_prepared("Kokoro TTS run()");
     if (!request.text_input.has_value()) {
-        throw std::runtime_error("Kokoro TTS run requires text_input");
+        throw engine::runtime::InvalidRequestError("Kokoro TTS run requires text_input");
     }
     validate_request_options(request.options, request.option_arrays, *contract_);
     const auto voice = voice_with_request_options(request.voice, request.text_input, request.options);

@@ -178,7 +178,7 @@ void apply_request_generation_options(
 
 GenerationRequest build_generation_request(const runtime::TaskRequest & request, const ModelConfig & config) {
     if (!request.text_input.has_value()) {
-        throw std::runtime_error("PocketTTS run requires text_input");
+        throw engine::runtime::InvalidRequestError("PocketTTS run requires text_input");
     }
     validate_supported_style(request.voice);
 

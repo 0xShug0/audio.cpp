@@ -90,7 +90,7 @@ private:
         const auto begin = std::chrono::steady_clock::now();
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Voxtral TTS");
         if (!request.text_input || request.text_input->text.empty()) {
-            throw std::runtime_error("Voxtral TTS requires non-empty text");
+            throw engine::runtime::InvalidRequestError("Voxtral TTS requires non-empty text");
         }
         auto voice_id = runtime::find_option(request.options, {"voice_id"}).value_or("casual_male");
         if (request.voice && request.voice->speaker) {

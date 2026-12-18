@@ -59,7 +59,7 @@ PersonaPlexRequest make_personaplex_request(
     const runtime::TaskRequest & request,
     const PersonaPlexAssets & assets) {
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("PersonaPlex requires audio input");
+        throw engine::runtime::InvalidRequestError("PersonaPlex requires audio input");
     }
     PersonaPlexRequest out;
     out.audio = *request.audio_input;

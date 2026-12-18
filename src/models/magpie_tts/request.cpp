@@ -101,7 +101,7 @@ MagpieTTSRequest make_magpie_tts_request(
         .value_or(out.generation.language.empty() ? "en" : out.generation.language);
     out.generation = generation_options(assets, request.voice, request.options, out.generation);
     if (out.text.empty()) {
-        throw std::runtime_error("MagpieTTS request text must not be empty");
+        throw engine::runtime::InvalidRequestError("MagpieTTS request text must not be empty");
     }
     return out;
 }

@@ -278,7 +278,7 @@ runtime::TaskResult SortformerV2Session::run(const runtime::TaskRequest & reques
     const auto wall_start = std::chrono::steady_clock::now();
     require_prepared("Sortformer v2 run()");
     if (task_.mode != runtime::RunMode::Offline) throw std::runtime_error("Sortformer v2 run() requires offline mode");
-    if (!request.audio_input.has_value()) throw std::runtime_error("Sortformer v2 run() requires audio_input");
+    if (!request.audio_input.has_value()) throw engine::runtime::InvalidRequestError("Sortformer v2 run() requires audio_input");
     runtime::validate_spec_backed_request_options(request.options, *contract_, "Sortformer v2");
     if (request.audio_input->sample_rate != kSampleRate || request.audio_input->channels <= 0 ||
         request.audio_input->samples.size() % static_cast<size_t>(request.audio_input->channels) != 0) {

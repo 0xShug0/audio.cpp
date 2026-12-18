@@ -158,7 +158,7 @@ void MuScriptorSession::start_stream(const runtime::TaskRequest & request) {
     reset();
     streaming_request_ = request;
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("MuScriptor streaming requires audio_input format");
+        throw engine::runtime::InvalidRequestError("MuScriptor streaming requires audio_input format");
     }
     streaming_audio_.sample_rate = request.audio_input->sample_rate;
     streaming_audio_.channels = request.audio_input->channels;
@@ -255,7 +255,7 @@ runtime::TaskResult MuScriptorSession::transcribe(
     runtime::validate_spec_backed_request_options(request.options, *contract_, "MuScriptor");
     const auto total_start = Clock::now();
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error("MuScriptor run() requires audio_input");
+        throw engine::runtime::InvalidRequestError("MuScriptor run() requires audio_input");
     }
     MuScriptorGenerationOptions generation;
     if (const auto value = runtime::find_option(request.options, {"do_sample"})) {

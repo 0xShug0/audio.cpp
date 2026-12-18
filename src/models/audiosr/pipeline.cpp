@@ -4,6 +4,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/core/execution_context.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/models/audiosr/autoencoder.h"
@@ -351,7 +352,7 @@ struct AudioSRPipelineRuntime::Impl {
         int64_t chunk_samples,
         int64_t overlap_samples) {
         if (chunk_samples <= overlap_samples) {
-            throw std::runtime_error("AudioSR audio_chunk_duration_sec must be greater than audio_chunk_overlap_sec");
+            throw engine::runtime::InvalidRequestError("AudioSR audio_chunk_duration_sec must be greater than audio_chunk_overlap_sec");
         }
         const int64_t step_samples = chunk_samples - overlap_samples;
         const size_t total_samples = mono_48k.size();
@@ -430,7 +431,7 @@ AudioSROptions parse_audiosr_options(const std::unordered_map<std::string, std::
     out.num_inference_steps = static_cast<int>(
         engine::runtime::parse_i64_option(options, {"num_inference_steps"}).value_or(out.num_inference_steps));
     if (out.num_inference_steps <= 0) {
-        throw std::runtime_error("AudioSR num_inference_steps must be positive");
+        throw engine::runtime::InvalidRequestError("AudioSR num_inference_steps must be positive");
     }
     out.guidance_scale = engine::runtime::parse_finite_float_option(
         options,
@@ -442,7 +443,7 @@ AudioSROptions parse_audiosr_options(const std::unordered_map<std::string, std::
         options,
         {"ddim_eta"}).value_or(out.ddim_eta);
     if (!std::isfinite(out.ddim_eta) || out.ddim_eta < 0.0F) {
-        throw std::runtime_error("AudioSR ddim_eta must be finite and non-negative");
+        throw engine::runtime::InvalidRequestError("AudioSR ddim_eta must be finite and non-negative");
     }
     out.audio_chunk_duration_sec = engine::runtime::parse_positive_finite_float_option(
         options,
@@ -451,10 +452,10 @@ AudioSROptions parse_audiosr_options(const std::unordered_map<std::string, std::
         options,
         {"audio_chunk_overlap_sec", "overlap_duration", "overlap_duration_sec"}).value_or(out.audio_chunk_overlap_sec);
     if (!std::isfinite(out.audio_chunk_overlap_sec) || out.audio_chunk_overlap_sec < 0.0F) {
-        throw std::runtime_error("AudioSR audio_chunk_overlap_sec must be finite and non-negative");
+        throw engine::runtime::InvalidRequestError("AudioSR audio_chunk_overlap_sec must be finite and non-negative");
     }
     if (out.audio_chunk_duration_sec <= out.audio_chunk_overlap_sec) {
-        throw std::runtime_error("AudioSR audio_chunk_duration_sec must be greater than audio_chunk_overlap_sec");
+        throw engine::runtime::InvalidRequestError("AudioSR audio_chunk_duration_sec must be greater than audio_chunk_overlap_sec");
     }
     out.seed = parse_seed(options);
     return out;
@@ -476,7 +477,7 @@ engine::runtime::AudioBuffer AudioSRPipelineRuntime::run(
         ? 0
         : samples_from_seconds(options.audio_chunk_overlap_sec, "audio_chunk_overlap_sec");
     if (overlap_samples >= chunk_samples) {
-        throw std::runtime_error("AudioSR audio_chunk_duration_sec must be greater than audio_chunk_overlap_sec");
+        throw engine::runtime::InvalidRequestError("AudioSR audio_chunk_duration_sec must be greater than audio_chunk_overlap_sec");
     }
     const auto mono_48k = audio_to_mono_48k(input);
     if (static_cast<int64_t>(mono_48k.size()) > chunk_samples) {

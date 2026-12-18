@@ -1,4 +1,5 @@
 #include "engine/framework/vision/media/image.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/vision/media/processing.h"
 #include "pipeline_internal.h"
 
@@ -757,10 +758,10 @@ LiveAvatarGenerateShared prepare_liveavatar_generate_shared(
         throw std::runtime_error("LiveAvatar target_cache_blocks must be non-negative");
     }
     if (!request.blockwise_generation && request.denoiser_layerwise && (!request.fused_cfg || request.guidance_scale <= 1.0F)) {
-        throw std::runtime_error("LiveAvatar denoiser_layerwise requires batched_cfg=true and guidance_scale > 1");
+        throw engine::runtime::InvalidRequestError("LiveAvatar denoiser_layerwise requires batched_cfg=true and guidance_scale > 1");
     }
     if (request.blockwise_generation && request.guidance_scale != 0.0F) {
-        throw std::runtime_error("LiveAvatar blockwise mode requires guidance_scale=0");
+        throw engine::runtime::InvalidRequestError("LiveAvatar blockwise mode requires guidance_scale=0");
     }
     engine::debug::trace_log_scalar("liveavatar.input.reference_image_path", request.reference_image_path);
     engine::debug::trace_log_scalar("liveavatar.input.audio_sample_rate", request.audio.sample_rate);
