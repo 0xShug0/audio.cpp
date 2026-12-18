@@ -1,6 +1,7 @@
 #include "engine/community_models/speaker_encoders/session.h"
 
 #include "graph.h"
+#include "engine/framework/core/execution_context.h"
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
@@ -21,7 +22,8 @@ namespace {
 class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
     std::shared_ptr<const Assets> model_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
-    std::unique_ptr<Weights> weights_;
+    std::unique_ptr<core::BackendWeightStore> weights_;
+    std::unique_ptr<Encoder> encoder_;
     ggml_gallocr_ptr allocator_;
 
   public:
@@ -54,29 +56,33 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         auto & exec = execution_context();
         ggml_context_ptr ctx(ggml_init({8 << 20, nullptr, true}));
         auto c = ctx.get();
-        auto fresh = weights_ ? nullptr : std::make_unique<Weights>(exec, *model_);
-        Graph graph{c, fresh ? *fresh : *weights_};
-        auto [input, out, data] = family() == "redimnet" ? build_redimnet(graph, mono)
-                                                        : build_wespeaker(graph, mono);
-        ggml_set_input(input);
-        if (fresh) {
-            fresh->store.upload();
-            weights_ = std::move(fresh);
+        if (!encoder_) {
+            auto store = std::make_unique<core::BackendWeightStore>(exec.backend(), exec.backend_type(), family(), 2 << 20);
+            auto encoder = family() == "redimnet" ? bind_redimnet(*store, *model_->source, exec.backend_type())
+                                                  : bind_wespeaker(*store, *model_->source);
+            store->upload();
+            weights_ = std::move(store);
+            encoder_ = std::move(encoder);
         }
+        ModuleBuildContext build{c, nullptr, exec.backend_type(), true};
+        const auto data = encoder_->features(mono);
+        const auto width = encoder_->feature_width;
+        auto input = core::make_tensor(build, GGML_TYPE_F32,
+                                       TensorShape::from_dims({static_cast<int64_t>(data.size()) / width, width}));
+        ggml_set_input(input.tensor);
+        const auto pooled = encoder_->build(build, input);
+        const auto & head = encoder_->head;
+        auto out = modules::LinearModule({pooled.shape.last_dim(), head.weight.shape.at(0)})
+                       .build(build, pooled, head).tensor;
         auto gf = ggml_new_graph_custom(c, 8192, false);
         ggml_build_forward_expand(gf, out);
-        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
-            auto node = ggml_graph_node(gf, i);
-            if (!ggml_backend_supports_op(exec.backend(), node))
-                throw std::runtime_error(family() + " backend does not support " + ggml_op_name(node->op));
-        }
+        core::validate_backend_graph_supported(exec.backend(), gf, model_->family.c_str());
         if (!ggml_gallocr_alloc_graph(allocator_.get(), gf))
             throw std::runtime_error("speaker graph allocation failed");
-        ggml_backend_tensor_set(input, data.data(), 0, data.size() * sizeof(float));
+        core::write_tensor_f32(input, data);
         if (core::compute_backend_graph(exec.backend(), gf) != GGML_STATUS_SUCCESS)
             throw std::runtime_error("speaker graph execution failed");
-        std::vector<float> embedding(ggml_nelements(out));
-        ggml_backend_tensor_get(out, embedding.data(), 0, ggml_nbytes(out));
+        auto embedding = core::read_tensor_f32(out);
         double sum = 0;
         for (float v : embedding)
             sum += double(v) * v;
