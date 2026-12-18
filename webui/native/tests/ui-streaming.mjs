@@ -31,6 +31,9 @@ for (let i = 0; i < 6400; ++i) {
   wav.writeInt16LE(Math.round(1000 * Math.sin(i * .08)), 44 + i * 4);
   wav.writeInt16LE(Math.round(1000 * Math.cos(i * .09)), 46 + i * 4);
 }
+const offlineWav = Buffer.from(wav);
+offlineWav.writeUInt32LE(48000, 24);
+offlineWav.writeUInt32LE(48000 * 4, 28);
 const audio = wav.toString('base64');
 const registered = new Map();
 const requests = [];
@@ -61,7 +64,7 @@ const server = createServer(async (req, res) => {
       requests.push({ path: url.pathname, body: data });
       res.writeHead(200, { 'Content-Type': 'audio/wav' });
       if (holdSpeech) await new Promise(resolve => { releaseSpeech = resolve; });
-      res.end(wav); return;
+      res.end(offlineWav); return;
     } else if (url.pathname === '/v1/tasks/stream') {
       requests.push({ path: url.pathname, body: data });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
@@ -97,14 +100,16 @@ try {
     window.playbackProbe = { contexts: 0, starts: [], stops: 0 };
     const NativeAudioContext = window.AudioContext;
     window.AudioContext = class extends NativeAudioContext {
-      constructor(options) { super(options); ++window.playbackProbe.contexts; }
+      constructor(options) { super({ sampleRate: 48000, ...options }); ++window.playbackProbe.contexts; }
       createBufferSource() {
         const source = super.createBufferSource();
         const start = source.start.bind(source), stop = source.stop.bind(source);
         source.start = (...args) => {
           window.playbackProbe.starts.push({
             channels: source.buffer.numberOfChannels, time: args[0], rate: this.sampleRate,
-            frames: source.buffer.length, last: source.buffer.getChannelData(1).at(-1)
+            frames: source.buffer.length, last: source.buffer.getChannelData(1).at(-1),
+            samples: Array.from({ length: source.buffer.numberOfChannels },
+              (_, channel) => Array.from(source.buffer.getChannelData(channel)))
           });
           return start(...args);
         };
@@ -221,6 +226,17 @@ try {
   assert.equal(await starts(), 5);
   console.log('PASS disabling streaming restores original request, mode, and manual playback');
 
+  await page.getByText('Auto play', { exact: true }).click();
+  await page.locator('button.run').click(); await complete();
+  const offline = await page.evaluate(() => window.playbackProbe.starts.at(-1));
+  assert.equal(await starts(), 6);
+  const firstOffline = await page.evaluate(() => window.playbackProbe.starts[0]);
+  assert.equal(offline.rate, 48000);
+  assert.equal(offline.frames, 6400);
+  assert.deepEqual(offline.samples, firstOffline.samples);
+  await page.getByText('Auto play', { exact: true }).click();
+  console.log('PASS offline playback retains device rate and samples after lower-rate streaming');
+
   await choose('voxmel-tts');
   assert.equal(await page.getByRole('checkbox', { name: 'Streaming mode', exact: true }).count(), 0);
   assert.equal(await page.getByRole('checkbox', { name: 'Auto play', exact: true }).count(), 1);
@@ -237,7 +253,7 @@ try {
   emitStream();
   await page.waitForFunction(() => document.querySelector('[aria-label="Streaming text"]')?.textContent === 'Hello again');
   finishStream(); await complete();
-  assert.equal(await starts(), 5);
+  assert.equal(await starts(), 6);
   console.log('PASS text-only streaming handles deltas and snapshots without audio playback');
   assert.deepEqual(errors, []);
   console.log('PASS no browser runtime errors');
