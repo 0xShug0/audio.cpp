@@ -59,14 +59,15 @@ inline void validate_spec_backed_session_options(
     for (const auto & [key, _] : options.options) {
         if (key.rfind(family_prefix, 0) == 0 &&
             contract.session_option_keys.find(key) == contract.session_option_keys.end()) {
-            throw InvalidRequestError("unknown " + std::string(model_name) + " session option: " + key);
+            throw std::runtime_error("unknown " + std::string(model_name) + " session option: " + key);
         }
     }
 }
 
 // An unknown request option is the caller's to fix (a misspelled or
 // misplaced key), so it is an InvalidRequestError: servers answer 400 and the
-// C API AUDIOCPP_ERR_INVALID_ARGUMENT.
+// C API AUDIOCPP_ERR_INVALID_ARGUMENT. Unknown session options stay
+// runtime_error: they come from the server's own configuration.
 inline void validate_spec_backed_request_options(
     const std::unordered_map<std::string, std::string> & options,
     const engine::model_spec::ModelContract & contract,
@@ -116,7 +117,7 @@ inline std::unordered_map<std::string, std::string> apply_option_v1_compatibilit
         }
         auto current = options.find(alias.current_key);
         if (current != options.end()) {
-            throw InvalidRequestError(
+            throw std::runtime_error(
                 std::string(model_name) + " " + std::string(scope_name) +
                 " options contain both " + alias.legacy_key + " and " +
                 alias.current_key + "; use " + alias.current_key);
