@@ -28,6 +28,11 @@ add_engine_test(audiotools_loudness_test tests/unittests/test_audiotools_loudnes
 # backend_device_resolution
 add_engine_test(backend_device_resolution_test tests/unittests/test_backend_device_resolution.cpp)
 
+# Beat This! log-mel extraction, chunk aggregation and peak picking
+if (beat_this IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(beat_this_processing_test tests/beat_this/processing.cpp)
+endif()
+
 # Bundled asset paths beside the module (default VAD model)
 add_engine_test(bundled_assets_test tests/unittests/test_bundled_assets.cpp $<TARGET_FILE_DIR:bundled_assets_test>)
 

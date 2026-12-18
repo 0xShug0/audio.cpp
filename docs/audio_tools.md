@@ -4,6 +4,7 @@
 |---|---|---|---|
 | Apollo | `apollo` | `s2s` music restoration | [Apollo](models/apollo.md) |
 | AudioSR | `audiosr` | `s2s` audio super-resolution | [AudioSR](#audiosr) |
+| Beat This! | `beat_this` | `midi` beat and downbeat tracking | [Beat This!](models/beat_this.md) |
 | BS-RoFormer | `bs_roformer` | `sep` | [BS-RoFormer](#bs-roformer) |
 | Built-in audio utilities | `builtin_audio_utils` | `s2s` denoise/enhance/super-resolution | [Built-in audio utilities](#built-in-audio-utilities) |
 | Chatterbox | `chatterbox` | `vc` (also TTS and cloning) | [Chatterbox](tts.md#chatterbox) |

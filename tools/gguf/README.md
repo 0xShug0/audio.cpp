@@ -27,6 +27,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [audio8_tts/audio8_tts_codec_prepare.py](audio8_tts/audio8_tts_codec_prepare.py) | Prepare source weights or package assets |
 | [audio8_tts/audio8_tts_convert.py](audio8_tts/audio8_tts_convert.py) | Model weights to GGUF |
 | [auk_convert.py](auk_convert.py) | Model weights to GGUF |
+| [beat_this_convert.py](beat_this_convert.py) | Beat This! final0 and small0 checkpoints to F32 GGUF |
 | [bs_roformer_weights_prepare.py](bs_roformer_weights_prepare.py) | Prepare source weights or package assets |
 | [canary_asr_weights_prepare.py](canary_asr_weights_prepare.py) | Prepare source weights or package assets |
 | [ced_convert.py](ced_convert.py) | Model weights to GGUF |

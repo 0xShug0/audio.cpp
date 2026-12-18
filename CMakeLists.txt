@@ -1967,6 +1967,15 @@ audiocpp_add_model(moss_voicegen
         moss
 )
 
+audiocpp_add_model(beat_this
+    SOURCES
+        src/community_models/beat_this/network.cpp
+        src/community_models/beat_this/processing.cpp
+        src/community_models/beat_this/session.cpp
+    INCLUDES engine/community_models/beat_this/session.h
+    LOADERS engine::community_models::beat_this::make_beat_this_loader
+)
+
 audiocpp_add_model(dettato
     SOURCES
         src/community_models/dettato/assets.cpp src/community_models/dettato/frontend.cpp
