@@ -101,7 +101,13 @@ try {
       createBufferSource() {
         const source = super.createBufferSource();
         const start = source.start.bind(source), stop = source.stop.bind(source);
-        source.start = (...args) => { window.playbackProbe.starts.push({ channels: source.buffer.numberOfChannels, time: args[0] }); return start(...args); };
+        source.start = (...args) => {
+          window.playbackProbe.starts.push({
+            channels: source.buffer.numberOfChannels, time: args[0], rate: this.sampleRate,
+            frames: source.buffer.length, last: source.buffer.getChannelData(1).at(-1)
+          });
+          return start(...args);
+        };
         source.stop = (...args) => { ++window.playbackProbe.stops; return stop(...args); };
         return source;
       }
@@ -167,6 +173,11 @@ try {
   assert.equal(await starts(), 1, 'streaming alone must not autoplay');
   await page.getByRole('button', { name: 'Play live', exact: true }).click();
   await page.waitForFunction(() => window.playbackProbe.starts.length === 2);
+  const live = await page.evaluate(() => window.playbackProbe.starts[1]);
+  assert.equal(live.channels, 2);
+  assert.equal(live.rate, 16000, 'resample the continuous output, not each WAV');
+  assert.equal(live.frames, 6400);
+  assert.equal(live.last, wav.readInt16LE(wav.length - 2) / 32768);
   assert.equal(loads.at(-1).mode, 'streaming');
   assert.equal(requests.at(-1).path, '/v1/tasks/stream');
   assert.equal(requests.at(-1).body.request.text, original.input);

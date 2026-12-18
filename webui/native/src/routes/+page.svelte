@@ -2282,7 +2282,7 @@
         await playback.begin();
         for (const audio of pending) {
           if (generation !== playbackGeneration) return;
-          await playback.push(audio);
+          await playback.push(audio, true);
           if (generation !== playbackGeneration) return;
           streamedAudioPlayed = true;
         }
@@ -2317,7 +2317,7 @@
         }
         try {
           await livePlaybackStart;
-          await playback.push(base64Bytes(audio).buffer);
+          await playback.push(base64Bytes(audio).buffer, true);
           streamedAudioPlayed = true;
         }
         catch (error) {
