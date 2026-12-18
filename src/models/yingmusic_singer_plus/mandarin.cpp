@@ -23,6 +23,7 @@ public:
           jieba_(std::shared_ptr<const io::json::Value>(resources_, &resources_->require("jieba_frequencies")),
                  resources_->require("jieba_total").as_number(),
                  resources_->require("hmm_start"), resources_->require("hmm_trans"), resources_->require("hmm_emit")) {
+        numeric_chars_ = text::utf8_to_utf32(resources_->require("numeric_chars").as_string());
         for (const auto & item : resources_->require("poly_chars").as_array())
             polyphones_.insert(text::utf8_to_utf32(item.as_string()).at(0));
         const auto & vocabulary = resources_->require("bert_vocabulary").as_array();
@@ -115,9 +116,6 @@ private:
     U pronounce(const std::vector<U> & words, const std::vector<std::string> & predictions) const {
         using Match = text::MandarinToneOverride::Match;
         static const std::vector<text::MandarinToneOverride> overrides = {
-            {Match::Prefix, U"一月", 0, 1},
-            {Match::Prefix, U"一日", 0, 1},
-            {Match::Prefix, U"一号", 0, 1},
             {Match::Suffix, U"儿", 0, 5, {U"儿", U"女儿", U"老儿", U"男儿", U"少儿", U"小儿"}},
         };
         const auto & dictionary = resources_->require("word_pinyin").as_object();
@@ -128,7 +126,7 @@ private:
                 return predictions.at(character + i);
             });
             try {
-                text::apply_mandarin_tone_sandhi(word, readings, overrides);
+                text::apply_mandarin_tone_sandhi(word, readings, overrides, numeric_chars_);
                 for (size_t i = 0; i < readings.size(); ++i) {
                     if (!bopomofo.empty()) bopomofo += U'|';
                     const auto & reading = readings[i];
@@ -174,6 +172,7 @@ private:
     text::JiebaSegmenter jieba_;
     std::unordered_map<std::string, int32_t> vocabulary_;
     std::unordered_set<char32_t> polyphones_;
+    U numeric_chars_;
     std::vector<std::pair<U, U>> ipa_rules_;
 };
 MandarinFrontend::MandarinFrontend(core::ExecutionContext & e, const assets::TensorSource & s, const std::filesystem::path & resources)

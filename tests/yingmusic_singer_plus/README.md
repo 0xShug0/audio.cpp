@@ -26,6 +26,7 @@ For tokenization, supply `--frontend-inputs /path/to/text-list.json` to the Pyth
 Run each backend separately. For end-to-end lifecycle, compare a repeated deterministic request after a different-length request and after server model unload/reload. Compare the resulting audio, not just successful teardown.
 
 Run the same component with `--cases tests/yingmusic_singer_plus/mandarin_cases.json`
-to check trailing and repeated 不. These expected IDs use the packaged phone
-vocabulary. Upstream drops standalone 不 in these positions, which can also
+to check potential complements, numbers, calendar dates and trailing or repeated 不.
+The first 31 cases use upstream token IDs. The last three use the packaged
+phone vocabulary to preserve every character. Upstream drops standalone 不 in these positions, which can also
 shift the polyphone prediction for 重庆.

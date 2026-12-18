@@ -127,6 +127,26 @@ int main(int argc, char ** argv) try {
     check_tones(U"你好", {"ni3","hao3"}, {"ni2","hao3"});
     check_tones(U"展览馆", {"zhan3","lan3","guan3"}, {"zhan2","lan2","guan3"});
     check_tones(U"好不好", {"hao3","bu4","hao3"}, {"hao3","bu5","hao3"});
+    check_tones(U"看不到", {"kan4","bu2","dao4"}, {"kan4","bu5","dao4"});
+    check_tones(U"忍不住", {"ren3","bu2","zhu4"}, {"ren3","bu5","zhu4"});
+    check_tones(U"舍不得", {"she3","bu4","de2"}, {"she3","bu5","de2"});
+    check_tones(U"用不着", {"yong4","bu4","zhao2"}, {"yong4","bu5","zhao2"});
+    check_tones(U"听不懂", {"ting1","bu4","dong3"}, {"ting1","bu5","dong3"});
+    // Jieba separates 我 from 不去. The full sentence is covered by the model fixture.
+    check_tones(U"我", {"wo3"}, {"wo3"});
+    check_tones(U"不去", {"bu4","qu4"}, {"bu2","qu4"});
+    check_tones(U"搞不定", {"gao3","bu2","ding4"}, {"gao3","bu5","ding4"});
+    check_tones(U"拿不准", {"na2","bu4","zhun3"}, {"na2","bu5","zhun3"});
+    check_tones(U"第十一年", {"di4","shi2","yi1","nian2"}, {"di4","shi2","yi1","nian2"});
+    check_tones(U"十一岁", {"shi2","yi1","sui4"}, {"shi2","yi1","sui4"});
+    std::vector<std::string> number{"yi1","bai3","yi4","shi2"};
+    apply_mandarin_tone_sandhi(U"一百一十", number, {}, U"百十");
+    require(number == std::vector<std::string>{"yi4","bai3","yi1","shi2"}, "Initial and internal numeric 一");
+    check_tones(U"不不不", {"bu4","bu4","bu4"}, {"bu4","bu4","bu4"});
+    check_tones(U"我说不", {"wo3","shuo1","bu4"}, {"wo3","shuo1","bu4"});
+    check_tones(U"十一月", {"shi2","yi1","yue4"}, {"shi2","yi1","yue4"});
+    check_tones(U"二十一日", {"er4","shi2","yi1","ri4"}, {"er4","shi2","yi1","ri4"});
+    check_tones(U"十一号", {"shi2","yi1","hao4"}, {"shi2","yi1","hao4"});
     check_tones(U"不是", {"bu4","shi4"}, {"bu2","shi4"});
     check_tones(U"一个", {"yi1","ge4"}, {"yi2","ge4"});
     check_tones(U"看一看", {"kan4","yi1","kan4"}, {"kan4","yi5","kan4"});

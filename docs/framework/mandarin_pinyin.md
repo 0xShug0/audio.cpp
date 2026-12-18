@@ -147,7 +147,7 @@ with a learned model, or implement the Python extension hooks.
   preserve NeMo’s one-symbol-per-character handling of mixed text.
 - YingMusic uses the contextual `read_word` overload with its packaged JSON
   and neural polyphone predictor. It applies `apply_mandarin_tone_sandhi`
-  before converting readings to Bopomofo. Its model-local table supplies calendar and 儿 overrides.
+  before converting readings to Bopomofo. Its model-local table supplies 儿 overrides.
 
 Optional tone overrides run after standard sandhi. Each rule targets a
 zero-based character within the matched prefix or suffix. Tone 5 is neutral.
@@ -162,6 +162,13 @@ static const std::vector<engine::text::MandarinToneOverride> rules = {
 };
 engine::text::apply_mandarin_tone_sandhi(word, readings, rules);
 ```
+
+Pass one segmented word at a time. As in YingMusic, medial 不 pronounced
+bu in a three-character word takes neutral tone. Segmentation matters.
+For 我不去, the groups are 我 and 不去, so 不 takes second tone.
+YingMusic supplies the GGUF’s `numeric_chars` as the fourth argument.
+This extends Unicode number categories to Han numerals classified as letters.
+Noninitial 一 keeps first tone in numeric words regardless of the following unit.
 
 Use the standalone operation once on underlying tones. It changes each third
 tone followed by another third tone within the supplied group, handles 一 and

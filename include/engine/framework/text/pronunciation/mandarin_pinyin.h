@@ -46,11 +46,13 @@ struct MandarinToneOverride {
     std::vector<std::u32string> exclusions = {};  // Exact words.
 };
 
-// Apply word-level surface tones in place, before phonetic rendering.
+// Apply surface tones to one segmented word, before phonetic rendering.
+// numeric_characters extends Unicode number categories with Han numerals.
 // Supply one numbered syllable or unchanged literal per character.
 // Overrides run in order after sandhi. The last match at each position wins.
 void apply_mandarin_tone_sandhi(std::u32string_view word, std::vector<std::string> & readings,
-    const std::vector<MandarinToneOverride> & overrides = {});
+    const std::vector<MandarinToneOverride> & overrides = {},
+    std::u32string_view numeric_characters = {});
 
 // Convert one syllable from marked or numbered pinyin.
 std::string format_pinyin(std::string_view syllable, PinyinOptions options = {});

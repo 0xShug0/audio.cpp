@@ -514,7 +514,7 @@ std::vector<PinyinReading> MandarinPinyinReader::pronounce(
 }
 
 void apply_mandarin_tone_sandhi(std::u32string_view word, std::vector<std::string> & readings,
-    const std::vector<MandarinToneOverride> & overrides) {
+    const std::vector<MandarinToneOverride> & overrides, std::u32string_view numeric_characters) {
     for (const auto & rule : overrides) {
         if (rule.index >= rule.pattern.size() || rule.tone < 1 || rule.tone > 5)
             throw std::invalid_argument("Mandarin tone override requires a valid pattern index and tone 1-5");
@@ -530,21 +530,38 @@ void apply_mandarin_tone_sandhi(std::u32string_view word, std::vector<std::strin
 
     // The caller supplies the prosodic group. Scan left to right so the
     // following syllable still carries its underlying tone.
-    constexpr std::u32string_view digits = U"零〇一二三四五六七八九";
-    for (size_t i = 0; i + 1 < word.size(); ++i) {
+    constexpr std::u32string_view digits = U"零〇一二三四五六七八九十";
+    const bool numeric = word.find(U'一') != word.npos &&
+        std::any_of(word.begin(), word.end(), [&](char32_t cp) {
+            return cp != U'一' && (is_unicode_number(cp) || digits.find(cp) != digits.npos ||
+                numeric_characters.find(cp) != word.npos);
+        });
+    for (size_t i = 0; i < word.size(); ++i) {
         auto & tone = readings[i].back();
+        if (tone < '0' || tone > '5') continue;
+        if (word[i] == U'一' && numeric && (i != 0 || digits.find(word[1]) != digits.npos)) {
+            tone = '1';
+            continue;
+        }
+        if (i + 1 == word.size()) break;
         const auto next = readings[i + 1].back();
-        if (tone < '0' || tone > '5' || next < '0' || next > '5') continue;
+        if (next < '0' || next > '5') continue;
         if (tone == '3' && next == '3') tone = '2';
         if (word[i] != U'一' && word[i] != U'不') continue;
-        if (i && word[i - 1] == word[i + 1] && word[i] != word[i - 1]) {
+        if (i && word[i - 1] == word[i + 1] && word[i] != word[i - 1] && !numeric) {
             tone = '5';
         } else if (word[i] == U'不') {
-            if (next == '4' && word != U"不字" && word[i + 1] != U'不') tone = '2';
-        } else if ((i && word[i - 1] == U'第') || digits.find(word[i + 1]) != digits.npos) {
+            const bool medial = word.size() == 3 && i == 1 && word[0] != U'不' && word[2] != U'不';
+            if (medial && readings[i].compare(0, 2, "bu") == 0) {
+                tone = '5';
+            } else if (next == '4' && word != U"不字" && word[i + 1] != U'不') {
+                tone = '2';
+            }
+        } else if ((i && word[i - 1] == U'第') ||
+                   (i == 0 && std::u32string_view(U"月日号").find(word[1]) != word.npos)) {
             tone = '1';
-        } else if (next >= '1' && next <= '4') {
-            tone = next == '4' ? '2' : '4';
+        } else if (numeric || (next >= '1' && next <= '4')) {
+            tone = next == '4' || (numeric && (next == '5' || next == '0')) ? '2' : '4';
         }
     }
 
