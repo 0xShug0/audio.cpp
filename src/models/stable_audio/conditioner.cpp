@@ -71,7 +71,9 @@ std::vector<float> StableAudioConditionerInputs::normalized_seconds(const std::v
         throw std::runtime_error("Stable Audio seconds_total conditioner range is invalid");
     }
     for (const float duration : durations) {
-        const float clamped = std::min(std::max(duration, min_value), max_value);
+        // Both Small checkpoints can clip on fractional seconds_total. Round only the embedding input.
+        const float seconds = assets_->config.medium_architecture ? duration : std::ceil(duration);
+        const float clamped = std::min(std::max(seconds, min_value), max_value);
         out.push_back((clamped - min_value) / (max_value - min_value));
     }
     return out;
