@@ -265,14 +265,8 @@ std::optional<runtime::StreamEvent> SopranoTTSOfflineSession::next_stream_event(
         {},
     });
     streaming_chunks_.push_back(std::move(audio));
-    if (stream_sink_) {
-        stream_sink_(event);
-    }
     ++streaming_index_;
     return event;
-}
-void SopranoTTSOfflineSession::set_stream_event_sink(runtime::StreamEventCallback sink) {
-    stream_sink_ = std::move(sink);
 }
 runtime::TaskResult SopranoTTSOfflineSession::finish_stream() {
     if (!streaming_started_) {
