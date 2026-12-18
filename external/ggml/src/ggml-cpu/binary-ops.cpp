@@ -120,6 +120,27 @@ static void apply_binary_op(const ggml_compute_params * params, ggml_tensor * ds
             continue;
         }
 
+        if constexpr (std::is_same_v<src0_t, float> && std::is_same_v<src1_t, float> && std::is_same_v<dst_t, float>) {
+            // Channel biases are scalar broadcasts along a time row. A single
+            // vectorizable loop keeps the load and dispatch outside that row.
+            if (ne10 == 1 && nb00 == sizeof(float)) {
+                const float bias = *src1_ptr;
+                int64_t i = 0;
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_NEON)
+                if constexpr (op == op_add) {
+                    const auto bias_vector = vdupq_n_f32(bias);
+                    for (; i + 4 <= ne0; i += 4) {
+                        vst1q_f32(dst_ptr + i, vaddq_f32(vld1q_f32(src0_ptr + i), bias_vector));
+                    }
+                }
+#endif
+                for (; i < ne0; ++i) {
+                    dst_ptr[i] = op(src0_ptr[i], bias);
+                }
+                continue;
+            }
+        }
+
         if (is_src1_contiguous_rows) {
             // src1 is broadcastable across src0 and dst in i1, i2, i3
             const int64_t nr0 = ne00 / ne10;
@@ -168,6 +189,28 @@ static void binary_op(const ggml_compute_params * params, ggml_tensor * dst) {
 }
 
 void ggml_compute_forward_add_non_quantized(const ggml_compute_params * params, ggml_tensor * dst) {
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_NEON)
+    const auto * a = dst->src[0];
+    const auto * b = dst->src[1];
+    if (params->nth == 1 && dst->type == GGML_TYPE_F32 && a->type == GGML_TYPE_F32 && b->type == GGML_TYPE_F32 &&
+        ggml_are_same_shape(a, dst) && ggml_are_same_shape(b, dst) &&
+        ggml_is_contiguous(a) && ggml_is_contiguous(b) && ggml_is_contiguous(dst)) {
+        // Residual additions often reuse one input buffer. Loading both
+        // vectors before writing keeps the same vector loop for that case.
+        const auto * x = static_cast<const float *>(a->data);
+        const auto * y = static_cast<const float *>(b->data);
+        auto * out = static_cast<float *>(dst->data);
+        const int64_t count = ggml_nelements(dst);
+        int64_t i = 0;
+        for (; i + 4 <= count; i += 4) {
+            vst1q_f32(out + i, vaddq_f32(vld1q_f32(x + i), vld1q_f32(y + i)));
+        }
+        for (; i < count; ++i) {
+            out[i] = x[i] + y[i];
+        }
+        return;
+    }
+#endif
     binary_op<op_add>(params, dst);
 }
 

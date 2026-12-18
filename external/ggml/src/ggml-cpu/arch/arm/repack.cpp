@@ -1775,9 +1775,55 @@ void ggml_gemv_q8_0_4x8_q8_0(int                        n,
 
 #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
     const block_q8_0x4 * b_ptr = (const block_q8_0x4 *) vx;
+    const auto * activation = static_cast<const block_q8_0 *>(vy);
+    int c = 0;
 
-    for (int c = 0; c < nc; c += ncols_interleaved) {
-        const block_q8_0 * a_ptr = (const block_q8_0 *) vy;
+#if defined(__ANDROID__)
+    // Reuse each input block and its scale across four packed groups.
+    // Independent accumulators let in-order cores overlap the dot products.
+    const auto dot_group = [](const block_q8_0x4 & weights, const int8x16_t * input,
+                              float input_scale, float32x4_t acc) {
+        const auto low = vld1q_s8_x4(weights.qs);
+        const auto high = vld1q_s8_x4(weights.qs + 64);
+        int32x4_t first = vdupq_n_s32(0);
+        int32x4_t second = vdupq_n_s32(0);
+        first = vdotq_s32(first, low.val[0], input[0]);
+        second = vdotq_s32(second, low.val[1], input[0]);
+        first = vdotq_s32(first, low.val[2], input[1]);
+        second = vdotq_s32(second, low.val[3], input[1]);
+        first = vdotq_s32(first, high.val[0], input[2]);
+        second = vdotq_s32(second, high.val[1], input[2]);
+        first = vdotq_s32(first, high.val[2], input[3]);
+        second = vdotq_s32(second, high.val[3], input[3]);
+        const auto scale = vcvt_f32_f16(vld1_f16(reinterpret_cast<const __fp16 *>(weights.d)));
+        return vfmaq_f32(acc, vcvtq_f32_s32(vpaddq_s32(first, second)), vmulq_n_f32(scale, input_scale));
+    };
+    constexpr int groups = 4;
+    constexpr int rows_per_tile = groups * ncols_interleaved;
+    for (; c <= nc - rows_per_tile; c += rows_per_tile) {
+        float32x4_t sums[groups]{};
+        for (int b = 0; b < nb; ++b) {
+            const auto chunks = vld1_s8_x4(activation[b].qs);
+            const int8x16_t input[] = {
+                vcombine_s8(chunks.val[0], chunks.val[0]), vcombine_s8(chunks.val[1], chunks.val[1]),
+                vcombine_s8(chunks.val[2], chunks.val[2]), vcombine_s8(chunks.val[3], chunks.val[3]),
+            };
+            const float scale = GGML_CPU_FP16_TO_FP32(activation[b].d);
+            #pragma clang loop unroll(full)
+            for (int group = 0; group < groups; ++group) {
+                sums[group] = dot_group(b_ptr[group * nb + b], input, scale, sums[group]);
+            }
+        }
+        for (int group = 0; group < groups; ++group) {
+            vst1q_f32(s + group * ncols_interleaved, sums[group]);
+        }
+        b_ptr += groups * nb;
+        s += rows_per_tile;
+    }
+#endif
+
+    for (; c < nc; c += ncols_interleaved) {
+        const block_q8_0 * a_ptr = activation;
         float32x4_t        acc   = vdupq_n_f32(0);
 
         for (int b = 0; b < nb; b++) {
