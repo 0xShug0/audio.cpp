@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/community_models/zonos3/assets.h"
-#include "engine/community_models/zonos3/tokenizer.h"
+#include "engine/community_models/zonos3/shared/tokenizer.h"
 
 #include <cstddef>
 #include <cstdint>

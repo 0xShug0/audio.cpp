@@ -1,6 +1,6 @@
 // zonos3_tokenizer_test <backbone-ptq.gguf> <tokenizer_vectors.json>
 // The SuperBPE ids must equal ZONOS3's tests/fixtures/tokenizer-expected.json for every case.
-#include "engine/community_models/zonos3/tokenizer.h"
+#include "engine/community_models/zonos3/shared/tokenizer.h"
 #include "engine/framework/assets/gguf_metadata.h"
 #include "engine/framework/io/json.h"
 

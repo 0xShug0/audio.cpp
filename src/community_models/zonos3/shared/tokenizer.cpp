@@ -1,5 +1,5 @@
+#include "engine/community_models/zonos3/shared/tokenizer.h"
 #include "engine/framework/text/codepoints.h"
-#include "engine/community_models/zonos3/tokenizer.h"
 
 #include "engine/framework/io/json.h"
 #include "engine/framework/runtime/errors.h"
@@ -38,6 +38,31 @@ std::string byte_encode(const std::string & text) {
     std::string out;
     out.reserve(text.size() * 2);
     for (const unsigned char byte : text) out += symbols[byte];
+    return out;
+}
+
+// Inverse of byte_symbols: the bytes of a vocabulary entry; added tokens (type 3) are their own text.
+std::vector<std::string> decode_token_bytes(const tokenizers::LlamaBpeGgufVocabulary & vocabulary) {
+    const auto & symbols = byte_symbols();
+    std::vector<int> byte_of(256 + 68, -1);
+    for (int b = 0; b < 256; ++b) {
+        size_t offset = 0;
+        byte_of[unicode_cpt_from_utf8(symbols[static_cast<size_t>(b)], offset)] = b;
+    }
+    std::vector<std::string> out(vocabulary.tokens.size());
+    for (size_t id = 0; id < out.size(); ++id) {
+        const auto & token = vocabulary.tokens[id];
+        if (vocabulary.token_types[id] == 3) {
+            out[id] = token;
+            continue;
+        }
+        for (const auto cp : text::utf8_to_utf32(token)) {
+            if (cp >= byte_of.size() || byte_of[cp] < 0) {
+                throw std::runtime_error("zonos3: tokenizer token is not a byte-level symbol string");
+            }
+            out[id].push_back(static_cast<char>(byte_of[cp]));
+        }
+    }
     return out;
 }
 
@@ -88,8 +113,11 @@ tokenizers::LlamaBpeTokenizerSpec make_spec(const std::string & tokenizer_json) 
 
 }  // namespace
 
-Zonos3Tokenizer::Zonos3Tokenizer(const std::string & tokenizer_json)
-    : bpe_(tokenizers::load_llama_bpe_tokenizer(make_spec(tokenizer_json))) {}
+Zonos3Tokenizer::Zonos3Tokenizer(const std::string & tokenizer_json) {
+    const auto spec = make_spec(tokenizer_json);
+    token_bytes_ = decode_token_bytes(*spec.gguf_vocabulary);
+    bpe_ = tokenizers::load_llama_bpe_tokenizer(spec);
+}
 
 Zonos3Tokenizer::~Zonos3Tokenizer() = default;
 
@@ -147,5 +175,7 @@ std::vector<int32_t> Zonos3Tokenizer::text_ids(const std::string & utf8) const {
     out.push_back(3);
     return out;
 }
+
+std::vector<int32_t> Zonos3Tokenizer::bpe_ids(const std::string & utf8) const { return bpe_->encode(utf8, true); }
 
 }  // namespace engine::models::zonos3

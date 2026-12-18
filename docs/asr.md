@@ -49,6 +49,7 @@ For Qwen3-ASR adapter loading and merged GGUF export, see the [LoRA guide](lora.
 | Voxtral Realtime | `voxtral_realtime` | offline, streaming | [Voxtral Realtime](models/voxtral_realtime.md) |
 | Whisper large-v3-turbo, TheWhisper large-v3-turbo | `crisperwhisper` | offline, streaming | [Plain Whisper checkpoints](models/crisperwhisper.md#plain-whisper-checkpoints) |
 | Whistle (experimental) | `whistle_asr` | offline | [Whistle ASR](models/whistle_asr.md) |
+| ZONOS3-Small | `zonos3_small` | offline | [ZONOS3-Small](models/zonos3_small.md) |
 
 This page covers ASR models. Detailed Qwen3 transcription notes live in the [Qwen3 ASR guide](models/qwen3_asr.md); forced alignment has a [separate guide](models/qwen3_forced_aligner.md).
 

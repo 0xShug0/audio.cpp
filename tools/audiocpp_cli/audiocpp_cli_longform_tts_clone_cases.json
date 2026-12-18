@@ -798,6 +798,70 @@
           }
         }
       ]
+    },
+    {
+      "id": "zonos3_small_tts_longform",
+      "coverage": "ZONOS3-Small without a voice: repeated requests in one session, long-form text through the framework chunker with the voice carried across chunks, and RTF measurement",
+      "family": "zonos3_small",
+      "model": "models/ZONOS3-Small-GGUF/backbone-q8_0.gguf",
+      "task": "tts",
+      "mode": "offline",
+      "outputs": [
+        "audio"
+      ],
+      "requests": [
+        {
+          "id": "tts_longform_cold",
+          "text_repeat": {
+            "text": "At dawn the harbor station opens its windows. Porters stack wooden crates, bakers cross the square, and a violinist practices under the archway. Later, the lighthouse keeper reports a calm northern channel; the station master checks every ticket before sunset. ",
+            "chars": 783
+          },
+          "seed": 1234,
+          "text_chunk_size": 400
+        },
+        {
+          "id": "tts_longform_repeat",
+          "text_repeat": {
+            "text": "At dawn the harbor station opens its windows. Porters stack wooden crates, bakers cross the square, and a violinist practices under the archway. Later, the lighthouse keeper reports a calm northern channel; the station master checks every ticket before sunset. ",
+            "chars": 783
+          },
+          "seed": 1234,
+          "text_chunk_size": 400
+        }
+      ]
+    },
+    {
+      "id": "zonos3_small_voice_clone_longform",
+      "coverage": "ZONOS3-Small cloning from a reference clip: the clip is encoded once and reused from the session cache, long-form text through the framework chunker, and RTF measurement",
+      "family": "zonos3_small",
+      "model": "models/ZONOS3-Small-GGUF/backbone-q8_0.gguf",
+      "task": "clon",
+      "mode": "offline",
+      "outputs": [
+        "audio"
+      ],
+      "requests": [
+        {
+          "id": "clone_longform_cold",
+          "text_repeat": {
+            "text": "At dawn the harbor station opens its windows. Porters stack wooden crates, bakers cross the square, and a violinist practices under the archway. Later, the lighthouse keeper reports a calm northern channel; the station master checks every ticket before sunset. ",
+            "chars": 783
+          },
+          "voice_ref": "assets/resources/sample.wav",
+          "seed": 1234,
+          "text_chunk_size": 400
+        },
+        {
+          "id": "clone_longform_cached_voice",
+          "text_repeat": {
+            "text": "At dawn the harbor station opens its windows. Porters stack wooden crates, bakers cross the square, and a violinist practices under the archway. Later, the lighthouse keeper reports a calm northern channel; the station master checks every ticket before sunset. ",
+            "chars": 783
+          },
+          "voice_ref": "assets/resources/sample.wav",
+          "seed": 1234,
+          "text_chunk_size": 400
+        }
+      ]
     }
   ]
 }

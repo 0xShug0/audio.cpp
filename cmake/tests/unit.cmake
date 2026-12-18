@@ -541,6 +541,12 @@ add_engine_test(weight_adapter_source_test tests/unittests/test_weight_adapter_s
 # zipformer_modules
 add_engine_test(zipformer_modules_test tests/unittests/test_zipformer_modules.cpp)
 
+# zonos3_small: chat-format rows, generation programs, tag normalization and host sampling
+if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(zonos3_small_prompt_test tests/zonos3_small/prompt_test.cpp
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/zonos3_small/prompt_cases.json")
+endif()
+
 # conv1d_direct: the direct Conv1d / ConvTranspose1d custom op against the ggml im2col path
 add_engine_test(conv1d_direct_test tests/unittests/test_conv1d_direct.cpp)
 

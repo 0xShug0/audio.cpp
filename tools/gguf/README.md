@@ -155,3 +155,4 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [yue2_convert.py](yue2_convert.py) | Model weights to GGUF |
 | [zipvoice/zipvoice_convert.py](zipvoice/zipvoice_convert.py) | Model weights to GGUF |
 | [zipvoice/zipvoice_zh_dictionary_export.py](zipvoice/zipvoice_zh_dictionary_export.py) | Export weights or package assets |
+| [zonos3_small_convert.py](zonos3_small_convert.py) | Model weights to GGUF |

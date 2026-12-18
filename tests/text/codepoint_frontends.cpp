@@ -14,8 +14,8 @@
 #elif defined(TEXT_CODEPOINT_MODEL_REVERB)
 #include "engine/community_models/reverb/frontend.h"
 #elif defined(TEXT_CODEPOINT_MODEL_ZONOS3)
-#include "engine/community_models/zonos3/textnorm.h"
-#include "engine/community_models/zonos3/tokenizer.h"
+#include "engine/community_models/zonos3/shared/textnorm.h"
+#include "engine/community_models/zonos3/shared/tokenizer.h"
 #elif defined(TEXT_CODEPOINT_MODEL_F5_TTS)
 #include "engine/community_models/f5_tts/synthesize.h"
 #elif defined(TEXT_CODEPOINT_MODEL_SANOTTS)
