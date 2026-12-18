@@ -74,8 +74,10 @@ public:
         taps_ = input(440, length); voice_ = input(128);
         mcep_ = input(48, length); aperiodicity_ = input(5, length);
         auto norm = [&](ggml_tensor * x, int i) {
-            return ggml_add(g, ggml_mul(g, ggml_norm(g, x, 1e-5F), ggml_reshape_1d(g, nw_[i], 120)),
-                ggml_reshape_1d(g, nb_[i], 120));
+            return modules::LayerNormModule({120, 1e-5F}).build(context,
+                detail::wrap(x,{1,length,120}),
+                {detail::wrap(ggml_reshape_1d(g,nw_[i],120),{120}),
+                 detail::wrap(ggml_reshape_1d(g,nb_[i],120),{120})}).tensor;
         };
         auto * film = ggml_cont(g, detail::project(context,
             ggml_silu(g, detail::project(context, voice_, film0_, 128,16,1)), film2_,16,960,1));
@@ -94,11 +96,19 @@ public:
             auto * y = ggml_cont(g, ggml_transpose(g, dw.tensor));
             trace_["dw" + std::to_string(i)] = y;
             y = norm(y,i + 1);
-            auto * scale = ggml_scale_bias(g, ggml_view_1d(g, film,120,i * 240 * sizeof(float)),1,1);
+            auto * scale = ggml_view_1d(g, film,120,i * 240 * sizeof(float));
             auto * bias = ggml_view_1d(g, film,120,(i * 240 + 120) * sizeof(float));
-            y = ggml_add(g, ggml_mul(g,y,scale),bias);
-            y = ggml_silu(g, detail::project(context,y,pw1_[i],120,240,length));
-            x = ggml_add(g,x,detail::project(context,y,pw2_[i],240,120,length));
+            y = modules::AdaptiveLayerNormModule({120,1e-5F,modules::AdaptiveLayerNormMode::Affine})
+                .build(context,detail::wrap(y,{1,length,120}),
+                    modules::AdaptiveLayerNormParameters{detail::wrap(bias,{1,1,120}),
+                        detail::wrap(scale,{1,1,120})}).tensor;
+            modules::FeedForwardConfig config;
+            config.hidden_size = 120; config.intermediate_size = 240;
+            config.activation = modules::FeedForwardActivation::Silu;
+            config.projection_precision = GGML_PREC_F32;
+            auto ffn = modules::FeedForwardModule(config).build(context,detail::wrap(y,{1,length,120}),
+                {pw1_[i].weight,pw1_[i].bias,pw2_[i].weight,pw2_[i].bias});
+            x = ggml_add(g,x,ffn.tensor);
             trace_["block" + std::to_string(i)] = x;
         }
         x = norm(x,5);

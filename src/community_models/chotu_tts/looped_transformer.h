@@ -4,6 +4,8 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/feed_forward_modules.h"
+#include "engine/framework/modules/weight_binding.h"
+#include "engine/framework/modules/positional_modules.h"
 #include "engine/framework/modules/attention/scaled_dot_product_attention.h"
 #include <cmath>
 #include <map>
@@ -15,8 +17,8 @@ inline core::TensorValue wrap(ggml_tensor * t, std::initializer_list<int64_t> sh
 }
 inline modules::LinearWeights load_linear(core::BackendWeightStore & store,
     const assets::TensorSource & source, const std::string & prefix, int in, int out) {
-    return {store.load_f32_tensor(source, prefix + ".weight", {out, in}),
-        store.load_f32_tensor(source, prefix + ".bias", {out})};
+    return modules::binding::linear_from_source(store, source, prefix,
+        assets::TensorStorageType::F32, out, in, true);
 }
 inline ggml_tensor * project(core::ModuleBuildContext & context, ggml_tensor * x,
     const modules::LinearWeights & w, int in, int out, int64_t length) {
@@ -25,17 +27,15 @@ inline ggml_tensor * project(core::ModuleBuildContext & context, ggml_tensor * x
 }
 
 struct LoopWeights {
-    ggml_tensor * n1w, * n1b, * n2w, * n2b;
+    modules::NormWeights norm1, norm2;
     modules::LinearWeights qkv, out;
     modules::GatedFeedForwardWeights ffn;
 };
 inline LoopWeights load_loop(core::BackendWeightStore & store, const assets::TensorSource & source,
     const std::string & prefix, int width) {
     LoopWeights w{};
-    w.n1w = store.load_f32_tensor(source, prefix + ".norm1.weight", {width}).tensor;
-    w.n1b = store.load_f32_tensor(source, prefix + ".norm1.bias", {width}).tensor;
-    w.n2w = store.load_f32_tensor(source, prefix + ".norm2.weight", {width}).tensor;
-    w.n2b = store.load_f32_tensor(source, prefix + ".norm2.bias", {width}).tensor;
+    w.norm1 = modules::binding::norm_from_source(store, source, prefix + ".norm1", width);
+    w.norm2 = modules::binding::norm_from_source(store, source, prefix + ".norm2", width);
     w.qkv = load_linear(store, source, prefix + ".qkv", width, 3 * width);
     w.out = load_linear(store, source, prefix + ".out_proj", width, width);
     w.ffn.up_gate_proj = load_linear(store, source, prefix + ".ffn.w_gate_up", width, 4 * width);
@@ -44,7 +44,7 @@ inline LoopWeights load_loop(core::BackendWeightStore & store, const assets::Ten
 }
 struct LoopInputs {
     ggml_tensor * hidden, * embedding, * sink_k, * sink_v, * old_k, * old_v, * cos, * sin, * mask;
-    ggml_tensor * film_scale = nullptr; // Already 1 + gamma. Applied only after norm1.
+    ggml_tensor * film_scale = nullptr; // Zero-centered gamma. Applied only after norm1.
     ggml_tensor * film_bias = nullptr;
 };
 
@@ -56,13 +56,17 @@ inline ggml_tensor * build_loop(core::ModuleBuildContext & context, const LoopWe
     const int dim = width / heads;
     const int64_t length = in.hidden->ne[1];
     const int64_t all = in.sink_k->ne[1] + in.old_k->ne[1] + length;
-    const auto norm = [&](ggml_tensor * v, ggml_tensor * weight, ggml_tensor * bias) {
-        return ggml_add(ctx, ggml_mul(ctx, ggml_norm(ctx, v, 1.0e-5F), weight), bias);
+    const auto norm = [&](ggml_tensor * v, const modules::NormWeights & weights) {
+        return modules::LayerNormModule({width, 1.0e-5F}).build(context,
+            wrap(v, {1, length, width}), weights).tensor;
     };
-    auto * normalized = norm(ggml_add(ctx, in.hidden, in.embedding), w.n1w, w.n1b);
+    auto * normalized = norm(ggml_add(ctx, in.hidden, in.embedding), w.norm1);
     trace[prefix + "norm1"] = normalized;
     if (in.film_scale) {
-        normalized = ggml_add(ctx, ggml_mul(ctx, normalized, in.film_scale), in.film_bias);
+        normalized = modules::AdaptiveLayerNormModule({width, 1.0e-5F, modules::AdaptiveLayerNormMode::Affine})
+            .build(context, wrap(normalized, {1, length, width}),
+                modules::AdaptiveLayerNormParameters{wrap(in.film_bias, {1, 1, width}),
+                    wrap(in.film_scale, {1, 1, width})}).tensor;
         trace[prefix + "conditioned"] = normalized;
     }
     // Own the trace storage rather than LinearModule's final reshape view.
@@ -74,10 +78,14 @@ inline ggml_tensor * build_loop(core::ModuleBuildContext & context, const LoopWe
         return ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
     };
     const auto rotate = [&](ggml_tensor * v) {
-        auto * a = ggml_view_3d(ctx, v, dim / 2, length, heads, v->nb[1], v->nb[2], 0);
-        auto * b = ggml_view_3d(ctx, v, dim / 2, length, heads, v->nb[1], v->nb[2], dim / 2 * sizeof(float));
-        return ggml_concat(ctx, ggml_sub(ctx, ggml_mul(ctx, a, in.cos), ggml_mul(ctx, b, in.sin)),
-            ggml_add(ctx, ggml_mul(ctx, a, in.sin), ggml_mul(ctx, b, in.cos)), 0);
+        // SplitRoPE broadcasts its batch axis. Treat independent heads as batches
+        // so the shared position table need not be materialized once per head.
+        auto * batched = ggml_reshape_4d(ctx, v, dim, length, 1, heads);
+        auto rotated = modules::SplitRoPEModule({dim}).build(context, wrap(batched, {heads, 1, length, dim}),
+            wrap(in.cos, {1, 1, length, dim / 2}), wrap(in.sin, {1, 1, length, dim / 2})).tensor;
+        // K is read back as persistent state after graph execution; own storage
+        // rather than marking only a reshape view as a graph output.
+        return ggml_cont(ctx, ggml_reshape_3d(ctx, rotated, dim, length, heads));
     };
     auto * q = rotate(split(0));
     auto * k = rotate(split(1));
@@ -108,7 +116,7 @@ inline ggml_tensor * build_loop(core::ModuleBuildContext & context, const LoopWe
     config.packed_gate_first = true;
     config.projection_precision = GGML_PREC_F32;
     auto ffn = modules::GatedFeedForwardModule(config).build(context,
-        wrap(norm(residual, w.n2w, w.n2b), {1, length, width}), w.ffn);
+        wrap(norm(residual, w.norm2), {1, length, width}), w.ffn);
     auto * output = ggml_add(ctx, residual, ffn.tensor);
     trace[prefix + "output"] = output;
     return output;

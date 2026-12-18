@@ -53,8 +53,8 @@ def main():
             # its deliberate out-of-vocabulary filtering. The native API is strict.
             phones = "".join(symbols[value] for value in item["ids"][1:-1])
             cases.extend([
-                {"id":case_id, "text":phones, "options":{"voice_id":voice,"input_type":"phonemes"}},
-                {"id":case_id + "_text", "text":item["text"], "options":{"voice_id":voice,"input_type":"text"}},
+                {"id":case_id, "text":item["text"], "options":{"voice_id":voice}, "option_arrays":{"phonemes":[phones]}},
+                {"id":case_id + "_text", "text":item["text"], "options":{"voice_id":voice}},
             ])
             pairs.append({"id":case_id,"voice":voice,"case":item["id"],"text":item["text"],
                 "reference_phonemes":item["phonemes"],"filtered_phonemes":phones,"filtered_symbols":item["unmapped"]})

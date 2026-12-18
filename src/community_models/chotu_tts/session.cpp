@@ -8,17 +8,15 @@
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/language.h"
 #include <algorithm>
 #include <chrono>
 
 namespace engine::community_models::chotu_tts {
 namespace {
-bool english(std::string value) {
-    for (auto & c : value) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        if (c == '_') c = '-';
-    }
-    return value.empty() || value == "en" || value == "en-us" || value == "en-gb" || value == "english";
+bool english(const std::string & value) {
+    static const text::LanguageMap languages = {"en", "en-US", "en-GB"};
+    return value.empty() || languages.find(value).has_value();
 }
 class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession,
                       public runtime::StreamingTtsSessionBase {
@@ -47,10 +45,29 @@ private:
         require_prepared("Chotu run");
         const auto started = std::chrono::steady_clock::now();
         runtime::validate_spec_backed_request_options(request.options,request.option_arrays,*contract_,"Chotu");
-        if (!request.option_arrays.empty()) throw runtime::InvalidRequestError("Chotu options are scalar");
-        if (!request.text_input || request.text_input->text.empty() || request.audio_input)
-            throw runtime::InvalidRequestError("Chotu requires nonempty text and does not accept audio input");
-        if (!english(request.text_input->language) || !english(runtime::find_option(request.options,{"language"}).value_or("en")))
+        for (const auto & option : request.option_arrays)
+            if (option.first != "phonemes") throw runtime::InvalidRequestError("Chotu only accepts phonemes as a list option");
+        const auto supplied = request.option_arrays.find("phonemes");
+        const auto serialized = request.options.find("phonemes");
+        const bool has_phonemes = supplied != request.option_arrays.end() || serialized != request.options.end();
+        std::vector<std::string> sentences;
+        if (supplied != request.option_arrays.end()) {
+            if (serialized != request.options.end()) throw runtime::InvalidRequestError("Chotu phonemes was supplied twice");
+            sentences = supplied->second;
+        } else if (serialized != request.options.end()) {
+            // CLI/server transport list options as JSON; C++/C callers use option_arrays.
+            try {
+                const auto values = io::json::parse(serialized->second);
+                for (const auto & value : values.as_array()) sentences.push_back(value.as_string());
+            } catch (const std::exception &) {
+                throw runtime::InvalidRequestError("Chotu phonemes must be a JSON string_list");
+            }
+        }
+        if (request.audio_input || (!has_phonemes && (!request.text_input || request.text_input->text.empty())))
+            throw runtime::InvalidRequestError("Chotu requires text or phonemes and does not accept audio input");
+        if (has_phonemes && sentences.empty())
+            throw runtime::InvalidRequestError("Chotu phonemes must contain at least one entry");
+        if ((request.text_input && !english(request.text_input->language)) || !english(runtime::find_option(request.options,{"language"}).value_or("en")))
             throw runtime::InvalidRequestError("Chotu currently supports English only");
         auto voice_id = runtime::find_option(request.options,{"voice_id"}).value_or("af_heart");
         const auto voice = request.voice ? request.voice : prepared_voice_;
@@ -63,23 +80,23 @@ private:
         }
         const auto speaker = assets_->voices.find(voice_id);
         if (speaker == assets_->voices.end()) throw runtime::InvalidRequestError("unknown Chotu voice: " + voice_id);
-        const auto input_type = runtime::find_option(request.options,{"input_type"}).value_or("text");
-        if (input_type != "text" && input_type != "phonemes") throw runtime::InvalidRequestError("Chotu input_type must be text or phonemes");
         int64_t chunk_size;
         text::TextChunkMode chunk_mode;
         try {
             chunk_size = text::parse_text_chunk_size_override(request.options).value_or(400);
             chunk_mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::Default);
         } catch (const std::exception & e) { throw runtime::InvalidRequestError(e.what()); }
-        const auto chunks = input_type == "phonemes" ? std::vector<runtime::TaskRequest>{request} :
-            runtime::chunk_text_request(request,chunk_size,chunk_mode);
+        if (!has_phonemes) for (const auto & chunk : runtime::chunk_text_request(request,chunk_size,chunk_mode))
+            sentences.push_back(phonemize(chunk.text_input->text,voice_id[0] == 'b'));
+        // Validate every entry before emitting audio, including later list entries.
+        std::vector<std::vector<int32_t>> tokenized;
+        for (const auto & phones : sentences) {
+            try { tokenized.push_back(phoneme_ids(phones,*assets_)); }
+            catch (const std::invalid_argument & e) { throw runtime::InvalidRequestError(e.what()); }
+        }
         runtime::AudioBuffer audio{24000,1,{}};
         int64_t blocks = 0;
-        for (const auto & chunk : chunks) {
-            const auto phones = input_type == "phonemes" ? chunk.text_input->text : phonemize(chunk.text_input->text,voice_id[0] == 'b');
-            std::vector<int32_t> ids;
-            try { ids = phoneme_ids(phones,*assets_); }
-            catch (const std::invalid_argument & e) { throw runtime::InvalidRequestError(e.what()); }
+        for (const auto & ids : tokenized) {
             EncoderInput enc;
             enc.voice = speaker->second; enc.kv.resize(4 * 2 * 4 * 60 * 24);
             DecoderInput dec;
@@ -108,7 +125,7 @@ private:
             }
         }
         if (audio.samples.empty()) throw runtime::InvalidRequestError("Chotu text produced no speech");
-        debug::trace_log_scalar("chotu_tts.text_chunks",static_cast<int64_t>(chunks.size()));
+        debug::trace_log_scalar("chotu_tts.text_chunks",static_cast<int64_t>(tokenized.size()));
         debug::trace_log_scalar("chotu_tts.audio_blocks",blocks);
         debug::trace_log_scalar("chotu_tts.encoder_graph_builds",static_cast<int64_t>(encoder_->graph_builds()));
         debug::trace_log_scalar("chotu_tts.decoder_graph_builds",static_cast<int64_t>(decoder_->graph_builds()));

@@ -19,7 +19,9 @@ def prepare(args):
         item["phonemes"] = "".join(symbols[v] for v in item["ids"][1:-1])
     cases = []
     def add(name,text,voice="af_heart",input_type="phonemes",**extra):
-        cases.append({"id":name,"text":text,"options":{"voice_id":voice,"input_type":input_type},**extra})
+        case = {"id":name,"text":text,"options":{"voice_id":voice},**extra}
+        if input_type == "phonemes": case["option_arrays"] = {"phonemes":[text]}
+        cases.append(case)
     first = original[0]
     add("reuse_a",first["phonemes"],reference="stream_" + first["id"])
     add("reuse_b",first["phonemes"],"bf_emma",reference="stream_bf_emma")
@@ -52,7 +54,7 @@ def compare(args):
     cases = json.loads(args.cases.read_text(encoding="utf-8"))["cases"]
     report = json.loads((args.native / "report.json").read_text(encoding="utf-8"))
     if not cases or [c["id"] for c in cases] != [c["id"] for c in report["cases"]]: raise ValueError("session case mismatch")
-    if report["invalid_requests_rejected"] != 8 or not report["sink_recovery"]: raise ValueError("missing lifecycle checks")
+    if report["invalid_requests_rejected"] != 13 or not report["sink_recovery"] or not report["phoneme_contract"]: raise ValueError("missing lifecycle checks")
     fixture = json.loads((args.component_reference / "cases.json").read_text(encoding="utf-8"))["cases"]
     checks = []
     for item in cases:

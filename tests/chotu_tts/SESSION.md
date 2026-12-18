@@ -1,5 +1,9 @@
 # Chotu registered session validation
 
+The subsequent maintainer cleanup and current `phonemes` list contract are
+validated in [REVIEW.md](REVIEW.md). Recorded results below describe the initial
+runtime milestone; current probes additionally exercise the list contract.
+
 This completes the public CPU route on top of the
 [native vocoder milestone](VOCODER.md). `community_models/chotu_tts` provides
 the spec-backed loader factory beside the session. A single

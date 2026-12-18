@@ -10,6 +10,19 @@ are not supported by this integration yet.
 
 ## Build and convert
 
+The ready-to-use [FP32 GGUF](https://huggingface.co/estebanstifli/Chotu-TTS-v0.3-GGUF)
+is available as package `chotu_tts_v0_3_f32`. Install it with:
+
+```powershell
+python tools/model_manager_v2.py install chotu_tts_v0_3_f32 --models-root models
+```
+
+The catalog pins Hugging Face revision `4bac501eaae9134ea196d81b868121ca2e665a93`.
+The published file is 3,691,648 bytes, SHA256
+`0d99610252c3f4a46e4ca758e3d87ed17ff2f0ae69a767a7d52b11e7c10ca317`.
+Use `models/Chotu-TTS-v0.3-GGUF/chotu-tts-v0.3-f32.gguf` as the model path
+in the CLI/server examples below. Local conversion is optional.
+
 Include `chotu_tts` in a custom model build (`AUDIOCPP_MODEL_SET=custom`,
 `AUDIOCPP_MODELS=chotu_tts`). Build `audiocpp_cli`, `audiocpp_server` and
 `audiocpp_gguf` using the repository's platform build instructions.
@@ -35,8 +48,7 @@ environment and build the native converter before running:
 
 Conversion uses Python once. The resulting GGUF embeds Model Spec v1, the
 weights, config, vocabulary and voices. It can be moved without those source
-files. No hosted GGUF package is published yet, so the model spec deliberately
-has no download entries. Omitting `--assets` produces a component-test archive,
+files. Omitting `--assets` produces a component-test archive,
 which cannot be loaded as a public TTS model. The converter verifies hashes of
 the pinned source assets and preserves an existing output on conversion failure.
 
@@ -51,8 +63,13 @@ the directory named `espeak-ng-data` containing `phontab`.
 This frontend implements the Python Misaki **eSpeak fallback**. It does not
 include Misaki's Python lexicon/POS pipeline, so text normalization,
 pronunciation and prosody can differ from the upstream demo. For an exact
-token-level comparison, supply the reference phoneme string with
-`--request-option input_type=phonemes`. Unsupported symbols are rejected.
+token-level comparison, supply reference phonemes with
+`--request-option 'phonemes=["PHONEMES"]'`. This `string_list` takes precedence
+over text: each entry is a separate sentence with fresh state, bypassing G2P
+and text chunking. Text is optional at the session API level. Empty lists,
+empty entries and unsupported symbols are rejected before audio is emitted.
+The former `input_type` option is no longer accepted.
+Regenerate older runtime GGUFs with the converter to embed the updated spec.
 Long text is split into chunks with fresh state, which can also change pauses
 and prosody relative to a single upstream phoneme stream. The
 [listening comparison pack](../../tests/chotu_tts/LISTENING.md) provides both
@@ -72,7 +89,7 @@ build/windows-cpu-release/bin/audiocpp_cli.exe `
 ```
 
 Request defaults are implemented by the session: `voice_id=af_heart`,
-`input_type=text`, `language=en`, `text_chunk_size=400`,
+`language=en`, `text_chunk_size=400`,
 `text_chunk_mode=default`. Voice selection determines the pronunciation dialect.
 Text uses the framework chunker; prephonemized input bypasses text chunking.
 Each chunk has fresh recurrent state. Within it, eight phonemes are committed

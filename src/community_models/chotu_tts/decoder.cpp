@@ -71,10 +71,9 @@ public:
             const auto prefix = "loop" + std::to_string(layer) + "_";
             auto * gamma = ggml_view_1d(ctx, film, width, layer * 2 * width * sizeof(float));
             auto * beta = ggml_view_1d(ctx, film, width, (layer * 2 + 1) * width * sizeof(float));
-            auto * scale = ggml_scale_bias(ctx, gamma, 1.0F, 1.0F);
             x = detail::build_loop(context, loop_weights_,
                 {x, loop_[layer], sink_k_[layer], sink_v_[layer], old_k_[layer], old_v_[layer],
-                 cos_, sin_, mask_, scale, beta}, width, 0.15811388300841897F, trace_, prefix);
+                 cos_, sin_, mask_, gamma, beta}, width, 0.15811388300841897F, trace_, prefix);
         }
         trace_["output"] = ggml_cont(ctx, detail::project(context, x, output_projection_, width, 88, length));
         if (!retain_traces_) {

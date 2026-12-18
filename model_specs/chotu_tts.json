@@ -2,7 +2,7 @@
   "schema_version": 1,
   "family": "chotu_tts",
   "display_name": "Chotu-TTS v0.3",
-  "description": "Native FP32 English TTS with eight built-in voices. Convert the pinned upstream checkpoint locally; no hosted GGUF package is published yet.",
+  "description": "Native CPU FP32 English TTS with eight built-in voices and a standalone GGUF package.",
   "category": "tts",
   "status": "experimental",
   "tasks": [
@@ -46,15 +46,10 @@
         "default": "af_heart"
       },
       {
-        "name": "input_type",
-        "type": "enum",
-        "description": "English text or an already phonemized Misaki/Kokoro English symbol string.",
-        "values": [
-          "text",
-          "phonemes"
-        ],
-        "required": false,
-        "default": "text"
+        "name": "phonemes",
+        "type": "string_list",
+        "description": "Prephonemized Misaki/Kokoro English strings, one per sentence. Takes precedence over text and bypasses G2P and text chunking.",
+        "required": false
       },
       {
         "name": "language",
@@ -88,9 +83,28 @@
     "session": [],
     "load": []
   },
-  "packages": [],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "estebanstifli/Chotu-TTS-v0.3-GGUF",
+      "revision": "4bac501eaae9134ea196d81b868121ca2e665a93",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "chotu_tts_v0_3_f32",
+      "display_name": "Chotu-TTS v0.3 F32 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "Chotu-TTS-v0.3-GGUF",
+      "files": ["chotu-tts-v0.3-f32.gguf"]
+    }
+  ],
   "dependencies": [],
   "ui": {
+    "recommended_package": "chotu_tts_v0_3_f32",
     "tags": [
       "TTS",
       "GGUF"

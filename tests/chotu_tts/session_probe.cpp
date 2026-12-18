@@ -52,12 +52,16 @@ int main(int argc,char ** argv) {
             rt::TaskRequest request;
             request.text_input = rt::Transcript{item.require("text").as_string(),"en"};
             for (const auto & option : item.require("options").as_object()) request.options[option.first] = option.second.as_string();
+            if (const auto * arrays = item.find("option_arrays"))
+                for (const auto & option : arrays->as_object())
+                    for (const auto & value : option.second.as_array()) request.option_arrays[option.first].push_back(value.as_string());
             if (const auto * expected = item.find("expected_phonemes")) {
                 const auto actual = phonemize(request.text_input->text,request.options.at("voice_id")[0] == 'b');
                 if (actual != expected->as_string()) throw std::runtime_error("frontend mismatch " + id + "\nactual: " + actual + "\nreference: " + expected->as_string());
             }
-            const auto chunks = request.options.at("input_type") == "phonemes" ? std::vector<rt::TaskRequest>{request} :
-                rt::chunk_text_request(request,400,engine::text::TextChunkMode::Default);
+            const auto phones = request.option_arrays.find("phonemes");
+            const auto chunk_count = phones != request.option_arrays.end() ? phones->second.size() :
+                rt::chunk_text_request(request,400,engine::text::TextChunkMode::Default).size();
             size_t samples = 0, events = 0;
             double wall_ms = 0;
             {
@@ -84,21 +88,54 @@ int main(int argc,char ** argv) {
             }
             reports.push_back(Value::make_object({{"id",string(id)},{"samples",number(samples)},{"wall_ms",number(wall_ms)},
                 {"rtf",number(wall_ms / (samples / 24.0))},{"events",number(events)},
-                {"text_chunks",number(chunks.size())},{"memory_after_release",memory()}}));
+                {"text_chunks",number(chunk_count)},{"memory_after_release",memory()}}));
         }
         auto invalid = [&](rt::TaskRequest request) {
             bool failed = false;
             try { (void)run->run(request); } catch (const rt::InvalidRequestError &) { failed = true; }
-            require(failed,"invalid request accepted"); ++rejected;
+            if (!failed) throw std::runtime_error("invalid request accepted at index " + std::to_string(rejected));
+            ++rejected;
         };
         auto bad = first_request; bad.options["voice_id"] = "missing"; invalid(bad);
         bad = first_request; bad.text_input->language = "es"; invalid(bad);
         bad = first_request; bad.options["speed"] = "2"; invalid(bad);
         bad = first_request; bad.options["input_type"] = "invalid"; invalid(bad);
-        bad = first_request; bad.text_input->text.clear(); invalid(bad);
+        bad = first_request; bad.option_arrays.clear(); bad.text_input->text.clear(); invalid(bad);
         bad = first_request; bad.options["text_chunk_size"] = "0"; invalid(bad);
         bad = first_request; bad.audio_input = rt::AudioBuffer{}; invalid(bad);
         bad = first_request; bad.option_arrays["voice_id"] = {"af_heart"}; invalid(bad);
+        bad = first_request; bad.option_arrays["phonemes"] = {}; invalid(bad);
+        bad = first_request; bad.option_arrays["phonemes"] = {""}; invalid(bad);
+        bad = first_request; bad.option_arrays["phonemes"] = {"\x01"}; invalid(bad);
+        bad = first_request; bad.option_arrays.clear(); bad.options["phonemes"] = "hello"; invalid(bad);
+        bad = first_request; bad.options["language"] = "es"; invalid(bad);
+        require(first_request.option_arrays.count("phonemes"),"first case must supply phonemes");
+        auto explicit_phones = first_request;
+        explicit_phones.text_input->text = "This text must be ignored.";
+        explicit_phones.options["text_chunk_size"] = "1";
+        require(run->run(explicit_phones).audio_output->samples == first_audio,"phonemes did not override text/chunking");
+        explicit_phones.text_input.reset();
+        require(run->run(explicit_phones).audio_output->samples == first_audio,"phonemes-only request failed");
+        for (const auto & language : {"EN_us","en-GB","English","en"}) {
+            explicit_phones.options["language"] = language;
+            require(run->run(explicit_phones).audio_output->samples == first_audio,"English alias changed audio");
+        }
+        explicit_phones.option_arrays["phonemes"].push_back(first_request.option_arrays.at("phonemes").front());
+        auto doubled = first_audio; doubled.insert(doubled.end(),first_audio.begin(),first_audio.end());
+        require(run->run(explicit_phones).audio_output->samples == doubled,"phoneme sentences leaked state");
+        std::vector<float> listed_events;
+        stream->set_stream_event_sink([&](const rt::StreamEvent & event) {
+            const auto & pcm = event.audio_output->samples;
+            listed_events.insert(listed_events.end(),pcm.begin(),pcm.end());
+        });
+        stream->start_stream(explicit_phones);
+        require(stream->finish_stream().audio_output->samples == doubled && listed_events == doubled,"phoneme-list streaming mismatch");
+        listed_events.clear();
+        explicit_phones.option_arrays["phonemes"].push_back("\x01");
+        bool invalid_list = false;
+        try { stream->start_stream(explicit_phones); } catch (const rt::InvalidRequestError &) { invalid_list = true; }
+        require(invalid_list && listed_events.empty(),"invalid phoneme list emitted partial audio");
+        stream->set_stream_event_sink({});
         require(run->run(first_request).audio_output->samples == first_audio,"failed request changed next audio");
         stream->set_stream_event_sink([](const rt::StreamEvent &) { throw std::runtime_error("intentional sink failure"); });
         bool interrupted = false;
@@ -108,7 +145,7 @@ int main(int argc,char ** argv) {
         require(stream->finish_stream().audio_output->samples == first_audio,"failed stream changed next audio");
         write_json(output / "report.json",Value::make_object({{"cases",Value::make_array(std::move(reports))},
             {"load_two_sessions_ms",number(load_ms)},{"invalid_requests_rejected",number(rejected)},
-            {"sink_recovery",Value::make_bool(true)}}));
+            {"sink_recovery",Value::make_bool(true)},{"phoneme_contract",Value::make_bool(true)}}));
         std::cout << "Passed " << cases.size() << " session cases; rejected " << rejected << " invalid requests\n";
     } catch (const std::exception & e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
