@@ -7,6 +7,7 @@
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/language.h"
 
 
 #include <algorithm>
@@ -920,9 +921,13 @@ VieNeuTTSRequest VieNeuTTSSession::make_request(const runtime::TaskRequest & req
     if (!request.text_input.has_value()) {
         throw std::runtime_error("VieNeu-TTS TTS requires text input");
     }
+    const auto language = text::language_key(request.text_input->language);
+    if (!language.empty() && language != "auto" && language != "en" && language != "vi") {
+        throw runtime::InvalidRequestError("VieNeu-TTS unsupported language: " + request.text_input->language);
+    }
+    // VieNeu encodes pronunciation in the phonemes. Both languages use the default Auto codec prompt.
     VieNeuTTSRequest out;
     out.text = request.text_input->text;
-    out.language = !request.text_input->language.empty() ? request.text_input->language : "Auto";
     out.generation = generation_options_from_request(request, assets_->config);
     out.voice_clone = make_voice_clone_input(request);
     return out;
