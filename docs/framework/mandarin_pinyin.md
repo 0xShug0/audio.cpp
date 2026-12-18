@@ -7,6 +7,10 @@ per Han character with the [pypinyin 0.55.0](https://github.com/mozillazg/python
 rules ([MIT license](pypinyin-LICENSE.txt)). Text normalization and mapping
 syllables to model tokens stay separate.
 
+Kokoro and YingMusic keep their own number normalization outside the reader.
+Magpie uppercases its input before pronunciation and maps syllables directly
+to phone and tone IDs.
+
 ## Public API
 
 Header: `engine/framework/text/pronunciation/mandarin_pinyin.h`.
@@ -15,10 +19,13 @@ Header: `engine/framework/text/pronunciation/mandarin_pinyin.h`.
 | --- | --- |
 | `lookup_word(dictionary, word)` | Exact JSON lookup; returns syllables from a string or array. Missing keys return an empty vector. |
 | `read_word(phrases, characters, word)` | Exact caller-segmented word first; otherwise character readings. Does not select a different phrase boundary. |
+| `read_word(dictionary, word, resolve)` | Prefer an exact multi-character phrase. Otherwise call the resolver with each word-relative character index. An empty result uses the character dictionary, then the literal character. |
 | `MandarinPinyinReader(words)` | Load one JSON dictionary. Single-character keys supply fallback readings. |
 | `MandarinPinyinReader(characters, phrases)` | Load separate JSON character and phrase dictionaries. |
 | `MandarinPinyinReader(character_path, phrase_path)` | Load and own character and phrase TSV dictionaries once. |
 | `read_text(text)` | Longest phrase at each position, followed by character lookup; unknown characters retain their original bytes. |
+| `pronounce(text, segmenter, coverage)` | Return one reading for each input character, with a word-start flag and a kind (syllable, literal or unresolved Han). |
+| `apply_mandarin_tone_sandhi(word, readings)` | Adjust numbered readings in place for one prosodic group. Literal characters interrupt tone changes. |
 | `split_runs(text)` | Split Han and non-Han runs using pypinyin character coverage. |
 | `segment(text)` | Forward maximum matching against the phrase dictionary. Unmatched characters are individual segments. |
 | `lazy_pinyin(text, options)` | Segment Han runs and pronounce them. Preserve each non-Han run as a single string. |
@@ -58,6 +65,28 @@ and 一 rules in that order. Supplying separate words 你 and 好 keeps both
 third tones. Raw text uses pypinyin's dictionary segmentation. Jieba is
 optional and uses its own dictionary and HMM.
 
+## Word boundaries and mixed text
+
+Use `reader.pronounce(text, jieba)` for a character-aligned result. Each Han
+run is segmented independently. Dictionary phrases may occur inside a word
+but cannot cross a word boundary. A literal such as `5` stays distinguishable
+from a neutral-tone syllable. The caller decides whether to reject or preserve
+an unresolved Han character. Use `HanCoverage::UnifiedIdeographs` to restrict
+pronunciation to U+4E00 through U+9FFF.
+
+For contextual pronunciation, `read_word(dictionary, word, resolve)` borrows a
+combined dictionary. The resolver receives a zero-based character index and
+returns a numbered syllable or an empty string to defer to the dictionary.
+The reader never stores the resolver. Use `PinyinStyle::Bopomofo` for Zhuyin
+or `PinyinStyle::BopomofoFirst` for the first symbol. Both work with
+`format_pinyin()` and `lazy_pinyin()` without a Zhuyin dictionary.
+Tones 0 and 5 are neutral and tone 1 has no mark.
+
+```cpp
+auto syllable = format_pinyin("yue4", {PinyinStyle::Bopomofo});  // ㄩㄝˋ
+auto first = format_pinyin("yuè", {PinyinStyle::BopomofoFirst});  // ㄩ
+```
+
 ## Raw lookup
 
 ```cpp
@@ -79,7 +108,7 @@ Static lookup functions borrow JSON for the duration of the call. Results own
 their strings. Both JSON and TSV constructors build owned dictionaries. Construct
 the reader once per frontend and release the source JSON when possible to avoid
 keeping two copies. TSV files close after construction. Reads are immutable and thread-safe. There are no request caches,
-callbacks or global initialization.
+stored callbacks or global initialization.
 
 ## Data and mathematical contracts
 
@@ -102,7 +131,7 @@ option is required.
 ## Errors and limitations
 
 Missing files, malformed codepoints or TSV separators, invalid JSON value types and empty
-matched pronunciations fail explicitly. `read_word` rejects missing character
+matched pronunciations fail explicitly. The two-dictionary `read_word` rejects missing character
 readings and incomplete phrase readings. `read_text` preserves unresolved
 characters. The pronunciation API expects TONE3 dictionaries with explicit
 tones 1–5. It does not enumerate alternative readings, predict polyphones
@@ -110,9 +139,36 @@ with a learned model, or implement the Python extension hooks.
 
 ## Callers and validation
 
-Kokoro uses `read_word` after its own segmentation. YingMusic uses `lookup_word`
-alongside its learned polyphone predictor. Magpie owns a TSV reader and passes
-its Mandarin spans to `read_text`.
+- Kokoro uses `pronounce` with the basic Han block, so a longer word
+  such as 银行家 can use the embedded reading for 银行. IPA mapping and word
+  separators stay in Kokoro.
+- Magpie loads the bundled Jieba dictionary and HMM on first Mandarin use.
+  It uses the character-aligned output of `pronounce` to
+  preserve NeMo’s one-symbol-per-character handling of mixed text.
+- YingMusic uses the contextual `read_word` overload with its packaged JSON
+  and neural polyphone predictor. It applies `apply_mandarin_tone_sandhi`
+  before converting readings to Bopomofo. Its model-local table supplies calendar and 儿 overrides.
+
+Optional tone overrides run after standard sandhi. Each rule targets a
+zero-based character within the matched prefix or suffix. Tone 5 is neutral.
+Exclusions match complete words. Later rules win at the same position.
+Literal characters retain their original spelling.
+
+```cpp
+using Match = engine::text::MandarinToneOverride::Match;
+static const std::vector<engine::text::MandarinToneOverride> rules = {
+    {Match::Prefix, U"一月", 0, 1},
+    {Match::Suffix, U"儿", 0, 5, {U"儿", U"女儿"}},
+};
+engine::text::apply_mandarin_tone_sandhi(word, readings, rules);
+```
+
+Use the standalone operation once on underlying tones. It changes each third
+tone followed by another third tone within the supplied group, handles 一 and
+不 before fourth tones, and recognizes reduplication and ordinals. Grouping
+affects the result. For example, 展览馆 as one group yields zhan2 lan2 guan3.
+The existing `PinyinOptions::tone_sandhi` retains pypinyin compatibility.
+Avoid applying both operations to the same readings.
 
 The checkpoint-free `mandarin_pinyin_test` checks both JSON value formats,
 exact-word versus longest-phrase behavior, raw pronunciation preservation,

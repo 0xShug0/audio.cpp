@@ -5,7 +5,9 @@
 
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
+#include "engine/framework/text/pronunciation/jieba_segmenter.h"
 
 #include <algorithm>
 #include <array>
@@ -51,13 +53,6 @@ std::string read_file(const fs::path & path) {
     ss << in.rdbuf();
     return ss.str();
 }
-
-// The Mandarin dictionary's accepted character ranges, including its PUA readings.
-const text::CodepointMatchOptions kMandarinCharacters{{
-    {0x3007, 0x3007}, {0xE815, 0xE864}, text::cjk_extension_a_block, text::cjk_unified_ideographs_block,
-    text::cjk_compatibility_ideographs_block, text::cjk_extension_b_block, {0x2A703, 0x2B73F}, {0x2B740, 0x2B81D},
-    {0x2B825, 0x2BF6E}, {0x2C029, 0x2CE93}, {0x2D016, 0x2D016}, {0x2D11B, 0x2EBD9},
-    {0x2F80A, 0x2FA1F}, {0x30000, 0x3134A}, {0x31350, 0x32389}}};
 
 std::string ascii_upper(std::string text) {
     std::string out;
@@ -409,62 +404,29 @@ public:
     }
 
     std::vector<int32_t> encode(const std::string & raw_text) const {
-        std::vector<std::string> pinyin;
-        const auto chars = text::split_codepoints(ascii_upper(raw_text));
-        for (size_t begin = 0; begin < chars.size();) {
-            const bool han = text::process_codepoints(chars[begin], kMandarinCharacters);
-            size_t end = begin + 1;
-            while (end < chars.size() && text::process_codepoints(chars[end], kMandarinCharacters) == han) {
-                ++end;
+        namespace prep = text::normalization;
+        const auto prepared = prep::prepare_text(raw_text,
+            {prep::UnicodeForm::Preserve, prep::Whitespace::Preserve, prep::LetterCase::Upper});
+        const auto readings = pinyin_reader_->pronounce(prepared, *jieba_);
+        const auto space = token_to_id_.at(" ");
+        std::vector<int32_t> ids{space};
+        auto append = [&](const std::string & symbol) {
+            const auto it = token_to_id_.find(symbol);
+            if (it != token_to_id_.end() && (it->second != space || ids.back() != space))
+                ids.push_back(it->second);
+        };
+        for (const auto & reading : readings) {
+            const auto & value = reading.value;
+            if (reading.kind != text::PinyinReading::Kind::Syllable) {
+                append(value);
+                continue;
             }
-            if (han) {
-                const auto span = text::slice_codepoints(chars, begin, end - begin);
-                auto readings = pinyin_reader_->read_text(span);
-                pinyin.insert(pinyin.end(), std::make_move_iterator(readings.begin()), std::make_move_iterator(readings.end()));
-            } else {
-                for (size_t index = begin; index < end; ++index) {
-                    pinyin.push_back(chars[index]);
-                }
-            }
-            begin = end;
+            const auto found = phonemes_.find(value.substr(0, value.size() - 1));
+            if (found == phonemes_.end()) continue;
+            for (const auto & phone : found->second) append(phone);
+            append("#" + value.substr(value.size() - 1));
         }
-
-        std::vector<std::string> symbols;
-        for (const auto & value : pinyin) {
-            if (!value.empty() && value.back() >= '1' && value.back() <= '5') {
-                const auto syllable = value.substr(0, value.size() - 1);
-                const auto found = phonemes_.find(syllable);
-                if (found == phonemes_.end()) {
-                    continue;
-                }
-                symbols.insert(symbols.end(), found->second.begin(), found->second.end());
-                symbols.push_back("#" + value.substr(value.size() - 1));
-            } else {
-                symbols.push_back(value);
-            }
-        }
-
-        std::vector<std::string> kept;
-        for (const auto & symbol : symbols) {
-            if (symbol == " ") {
-                if (!kept.empty() && kept.back() != " ") {
-                    kept.push_back(symbol);
-                }
-            } else if (token_to_id_.count(symbol) != 0) {
-                kept.push_back(symbol);
-            }
-        }
-        while (!kept.empty() && kept.back() == " ") {
-            kept.pop_back();
-        }
-        kept.insert(kept.begin(), " ");
-        kept.push_back(" ");
-
-        std::vector<int32_t> ids;
-        ids.reserve(kept.size());
-        for (const auto & symbol : kept) {
-            ids.push_back(token_to_id_.at(symbol));
-        }
+        if (ids.size() == 1 || ids.back() != space) ids.push_back(space);
         return ids;
     }
 
@@ -475,6 +437,7 @@ public:
 private:
     fs::path root_;
     fs::path data_dir_;
+    std::optional<text::JiebaSegmenter> jieba_;
     std::optional<engine::text::MandarinPinyinReader> pinyin_reader_;
     std::unordered_map<std::string, std::vector<std::string>> phonemes_;
     std::unordered_map<std::string, int32_t> token_to_id_;
@@ -488,6 +451,7 @@ private:
         if (phoneme_path.empty()) {
             throw std::runtime_error("MagpieTTS Mandarin pinyin dictionary is missing");
         }
+        jieba_.emplace(data_dir_ / "jieba.dict.utf8", data_dir_ / "hmm_model.utf8");
         pinyin_reader_.emplace(data_dir_ / "pinyin_chars.tsv", data_dir_ / "pinyin_phrases.tsv");
         load_phonemes(phoneme_path);
         const auto tokens = exact_mandarin_tokens();

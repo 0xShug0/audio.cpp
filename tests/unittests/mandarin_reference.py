@@ -12,7 +12,7 @@ import pytest
 
 directory = Path(sys.argv[1]).resolve()
 tests = Path(pypinyin.__file__).resolve().parents[1] / "tests"
-styles = "NORMAL TONE TONE2 TONE3 INITIALS FINALS FINALS_TONE FINALS_TONE2 FINALS_TONE3 FIRST_LETTER".split()
+styles = "NORMAL TONE TONE2 TONE3 INITIALS FINALS FINALS_TONE FINALS_TONE2 FINALS_TONE3 FIRST_LETTER BOPOMOFO BOPOMOFO_FIRST".split()
 
 
 def call(op, **kwargs):
@@ -169,7 +169,16 @@ def compare():
     from pypinyin.contrib import tone_convert
     syllables = {s for readings in PINYIN_DICT.values() for s in readings.split(",")}
     checks = 0
-    for name in styles[:-1]:
+    from pypinyin.style.bopomofo import converter
+    for name in styles:
+        if name == "FIRST_LETTER":
+            continue
+        if name.startswith("BOPOMOFO"):
+            reference = getattr(converter, "to_" + name.lower())
+            for syllable in sorted(syllables):
+                assert convert(syllable, Style[name]) == reference(syllable), (name, syllable)
+                checks += 1
+            continue
         reference = getattr(tone_convert, "to_" + name.lower())
         for kwargs in ([{}, {"strict": False}] if name.startswith(("INITIALS", "FINALS")) else [{}]):
             for syllable in sorted(syllables):

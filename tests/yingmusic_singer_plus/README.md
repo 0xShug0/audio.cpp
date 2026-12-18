@@ -24,3 +24,8 @@ The full 32-step `denoise` comparison can accumulate drift below the strict 0.99
 For tokenization, supply `--frontend-inputs /path/to/text-list.json` to the Python reference. The input list can also contain timed cases with `lines`, `start_frames` and `frames`; these compare the model-local timed frontend against upstream’s sentence aligner. Its JSON output contains upstream token IDs. Pass that output as `--cases`, with `--mode text_cases --vocabulary /path/to/prepared-model/phone_vocab.json`, to the component binary. It compares complete token sequences exactly. The regular `--reference` fixture remains required by the component executable.
 
 Run each backend separately. For end-to-end lifecycle, compare a repeated deterministic request after a different-length request and after server model unload/reload. Compare the resulting audio, not just successful teardown.
+
+Run the same component with `--cases tests/yingmusic_singer_plus/mandarin_cases.json`
+to check trailing and repeated 不. These expected IDs use the packaged phone
+vocabulary. Upstream drops standalone 不 in these positions, which can also
+shift the polyphone prediction for 重庆.

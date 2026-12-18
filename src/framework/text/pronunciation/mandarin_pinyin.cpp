@@ -1,6 +1,7 @@
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
 
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/pronunciation/jieba_segmenter.h"
 #include "engine/framework/text/preparation.h"
 
 #include <utf8proc.h>
@@ -29,7 +30,11 @@ void append_pronunciation(const io::json::Value & pronunciation,
     } else {
         const auto & syllables = pronunciation.as_array();
         result.reserve(result.size() + syllables.size());
-        for (const auto & syllable : syllables) result.push_back(syllable.as_string());
+        for (const auto & syllable : syllables) {
+            if (syllable.as_string().empty())
+                throw std::runtime_error("Mandarin pinyin: empty syllable for " + word);
+            result.push_back(syllable.as_string());
+        }
     }
     if (result.size() == before) throw std::runtime_error("Mandarin pinyin: empty pronunciation for " + word);
 }
@@ -68,6 +73,34 @@ std::vector<std::string> MandarinPinyinReader::read_word(const io::json::Value::
         append_pronunciation(reading->second, character, result);
         if (result.size() != before + 1) throw std::runtime_error("Mandarin pinyin: single-character pronunciation required for " + character);
         offset += static_cast<size_t>(bytes);
+    }
+    return result;
+}
+
+std::vector<std::string> MandarinPinyinReader::read_word(const io::json::Value::Object & dictionary,
+    std::u32string_view word, const std::function<std::string(size_t)> & resolve) {
+    if (word.size() > 1) {
+        auto phrase = lookup_word(dictionary, utf32_to_utf8(word));
+        if (!phrase.empty()) {
+            if (phrase.size() != word.size())
+                throw std::runtime_error("Mandarin pinyin: one pronunciation per character required for " + utf32_to_utf8(word));
+            return phrase;
+        }
+    }
+    std::vector<std::string> result;
+    result.reserve(word.size());
+    for (size_t i = 0; i < word.size(); ++i) {
+        auto reading = resolve(i);
+        if (!reading.empty()) {
+            result.push_back(std::move(reading));
+            continue;
+        }
+        auto key = utf32_to_utf8(word.substr(i, 1));
+        const auto found = dictionary.find(key);
+        if (found == dictionary.end()) result.push_back(std::move(key));
+        else append_pronunciation(found->second, key, result);
+        if (result.size() != i + 1)
+            throw std::runtime_error("Mandarin pinyin: single-character pronunciation required for " + key);
     }
     return result;
 }
@@ -168,7 +201,7 @@ size_t run_end(const std::vector<CodepointSpan> & spans, size_t i) {
     return i;
 }
 
-void sandhi(const CodepointSpan * word, std::string * readings, size_t size) {
+void pypinyin_sandhi(const CodepointSpan * word, std::string * readings, size_t size) {
     // ToneSandhiMixin counts the trailing third tones, then changes that
     // many minus one from the left. It does not change every adjacent pair.
     size_t trailing = 0;
@@ -233,6 +266,58 @@ std::string standard_final(std::string base, size_t initial) {
                                         "en in uen vn ang iang uang eng ing ueng ong iong er E ";
     return finals.find(" " + base + " ") == std::string_view::npos ? "" : base;
 }
+
+// pypinyin 0.55.0 style/bopomofo.py (MIT). Collapse digraphs before
+// mapping the remaining letters so each symbol has one Zhuyin equivalent.
+std::string bopomofo(std::string base, char tone, bool first) {
+    if (base == "m" && tone != '5') base = "mu";
+    if (base == "n" && tone != '5') base = "N";
+    if (base == "r" && tone == '5') base = "er";
+    const auto replace = [&](std::string_view from, std::string_view to) {
+        const auto pos = base.find(from);
+        if (pos != base.npos) base.replace(pos, from.size(), to);
+    };
+    replace("iu", "iou");
+    replace("ui", "uei");
+    replace("ong", "ung");
+    if (base.front() == 'y') base.replace(0, base[1] == 'i' ? 2 : 1, "i");
+    if (base.front() == 'w') base.replace(0, base[1] == 'u' ? 2 : 1, "u");
+    replace("iu", "v");
+    if (base.find_first_of("jqx") == 0 && base[1] == 'u') base[1] = 'v';
+    const auto nasal = base.find_first_of("iuv");
+    if (nasal != base.npos && base[nasal + 1] == 'n') base.insert(nasal + 1, "e");
+    if (base.find_first_of("zcs") == 0 && base[1] == 'h') {
+        base[0] -= 'a' - 'A';
+        base.erase(1, base[2] == 'i' ? 2 : 1);
+    } else if (base.find_first_of("zcsr") == 0 && base[1] == 'i') {
+        base.erase(1, 1);
+    }
+    replace("ai", "A");
+    replace("ei", "I");
+    replace("ao", "O");
+    replace("ou", "U");
+    replace("ang", "K");
+    replace("eng", "G");
+    replace("an", "M");
+    replace("en", "N");
+    replace("er", "R");
+    replace("eh", "E");
+    replace("ie", "iE");
+    replace("ve", "vE");
+
+    constexpr std::string_view letters = "bpmfdtnlgkhjqxZCSrzcsiuvaoeEAIOUMNKGR";
+    constexpr std::u32string_view symbols = U"ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ";
+    static_assert(letters.size() == symbols.size());
+    std::u32string out;
+    for (char c : base) {
+        const auto pos = letters.find(c);
+        if (pos == letters.npos) throw std::runtime_error("Invalid pinyin for Bopomofo: " + base);
+        out += symbols[pos];
+    }
+    if (first) out.resize(1);
+    else if (tone != '1') out += U"ˊˇˋ˙"[tone - '2'];
+    return utf32_to_utf8(out);
+}
 }  // namespace
 
 std::string format_pinyin(std::string_view syllable, PinyinOptions options) {
@@ -256,11 +341,15 @@ std::string format_pinyin(std::string_view syllable, PinyinOptions options) {
             else return std::string(syllable);
         }
     }
-    if (const auto pos = base.find_first_of("12345"); pos != base.npos) {
-        tone = base[pos];
+    const bool zhuyin = style == Style::Bopomofo || style == Style::BopomofoFirst;
+    if (const auto pos = base.find_first_of(zhuyin ? "012345" : "12345"); pos != base.npos) {
+        tone = base[pos] == '0' ? '5' : base[pos];
         base.erase(pos, 1);
     }
     if (base.empty()) return {};
+    if (zhuyin) {
+        return bopomofo(std::move(base), tone, style == Style::BopomofoFirst);
+    }
     if (style == Style::FirstLetter) base.resize(1);
     if (style == Style::Initials || style == Style::Finals || style == Style::FinalsTone ||
         style == Style::FinalsTone2 || style == Style::FinalsTone3) {
@@ -373,7 +462,7 @@ void MandarinPinyinReader::convert(std::string_view text, bool word, const Pinyi
                 if (value != spans[i + j - first].text && (value.size() < 2 || value.back() < '1' || value.back() > '5'))
                     throw std::runtime_error("Mandarin pinyin: expected TONE3 with tones 1-5, got " + value);
             }
-            if (options->tone_sandhi) sandhi(&spans[i], output.data() + first, n);
+            if (options->tone_sandhi) pypinyin_sandhi(&spans[i], output.data() + first, n);
             const bool format = options->style != PinyinStyle::Tone3 || !options->neutral_tone_with_five || options->v_to_u;
             for (size_t j = first; format && j < output.size(); ++j) {
                 auto & value = output[j];
@@ -384,6 +473,89 @@ void MandarinPinyinReader::convert(std::string_view text, bool word, const Pinyi
             }
         }
         i += n;
+    }
+}
+
+std::vector<PinyinReading> MandarinPinyinReader::pronounce(
+    std::string_view text, const JiebaSegmenter & segmenter, HanCoverage coverage) const {
+    const auto spans = codepoint_spans(text);
+    using Kind = PinyinReading::Kind;
+    const auto han = [coverage](char32_t cp) {
+        return coverage == HanCoverage::UnifiedIdeographs ? is_cjk_unified_ideograph(cp) : is_han(cp);
+    };
+    std::vector<PinyinReading> result;
+    result.reserve(spans.size());
+    std::vector<std::string> readings;
+    for (size_t i = 0; i < spans.size();) {
+        if (!han(spans[i].codepoint)) {
+            result.push_back({std::string(spans[i].text), Kind::Literal, false});
+            ++i;
+            continue;
+        }
+        const auto start = spans[i].start;
+        size_t end = i + 1;
+        while (end < spans.size() && han(spans[end].codepoint)) ++end;
+        const PinyinOptions options;
+        for (const auto & word : segmenter.cut(text.substr(start, spans[end - 1].end - start))) {
+            readings.clear();
+            convert(word, false, &options, readings);
+            if (readings.empty() || readings.size() > end - i)
+                throw std::runtime_error("Mandarin segmentation does not align with the input");
+            bool first = true;
+            for (auto & reading : readings) {
+                const auto kind = reading == spans[i++].text ? Kind::Unresolved : Kind::Syllable;
+                result.push_back({std::move(reading), kind, first});
+                first = false;
+            }
+        }
+        if (i != end) throw std::runtime_error("Mandarin segmentation omitted input characters");
+    }
+    return result;
+}
+
+void apply_mandarin_tone_sandhi(std::u32string_view word, std::vector<std::string> & readings,
+    const std::vector<MandarinToneOverride> & overrides) {
+    for (const auto & rule : overrides) {
+        if (rule.index >= rule.pattern.size() || rule.tone < 1 || rule.tone > 5)
+            throw std::invalid_argument("Mandarin tone override requires a valid pattern index and tone 1-5");
+    }
+    if (word.size() != readings.size())
+        throw std::runtime_error("Mandarin sandhi requires one reading per character");
+    for (size_t i = 0; i < word.size(); ++i) {
+        const auto & value = readings[i];
+        if (value.size() >= 2 && value.back() >= '0' && value.back() <= '5') continue;
+        if (value != utf32_to_utf8(word.substr(i, 1)))
+            throw std::runtime_error("Invalid numbered pinyin: " + value);
+    }
+
+    // The caller supplies the prosodic group. Scan left to right so the
+    // following syllable still carries its underlying tone.
+    constexpr std::u32string_view digits = U"零〇一二三四五六七八九";
+    for (size_t i = 0; i + 1 < word.size(); ++i) {
+        auto & tone = readings[i].back();
+        const auto next = readings[i + 1].back();
+        if (tone < '0' || tone > '5' || next < '0' || next > '5') continue;
+        if (tone == '3' && next == '3') tone = '2';
+        if (word[i] != U'一' && word[i] != U'不') continue;
+        if (i && word[i - 1] == word[i + 1] && word[i] != word[i - 1]) {
+            tone = '5';
+        } else if (word[i] == U'不') {
+            if (next == '4' && word != U"不字" && word[i + 1] != U'不') tone = '2';
+        } else if ((i && word[i - 1] == U'第') || digits.find(word[i + 1]) != digits.npos) {
+            tone = '1';
+        } else if (next >= '1' && next <= '4') {
+            tone = next == '4' ? '2' : '4';
+        }
+    }
+
+    for (const auto & rule : overrides) {
+        if (rule.pattern.size() > word.size()) continue;
+        const size_t start = rule.match == MandarinToneOverride::Match::Prefix ? 0 : word.size() - rule.pattern.size();
+        if (word.substr(start, rule.pattern.size()) != rule.pattern) continue;
+        if (std::find(rule.exclusions.begin(), rule.exclusions.end(), word) != rule.exclusions.end()) continue;
+        auto & reading = readings[start + rule.index];
+        if (reading.size() >= 2 && reading.back() >= '0' && reading.back() <= '5')
+            reading.back() = static_cast<char>('0' + rule.tone);
     }
 }
 

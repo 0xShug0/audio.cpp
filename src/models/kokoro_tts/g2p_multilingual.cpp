@@ -169,6 +169,7 @@ struct MultilingualG2P::Impl {
     mutable std::set<std::string> ja_words;
     mutable std::shared_ptr<const Value> zh;
     mutable std::unique_ptr<text::JiebaSegmenter> jieba;
+    mutable std::unique_ptr<text::MandarinPinyinReader> pinyin;
     mutable std::unique_ptr<text::MecabReader> mecab;
     explicit Impl(std::filesystem::path path) : root(std::move(path)) {}
     void load_ja() const {
@@ -254,7 +255,7 @@ struct MultilingualG2P::Impl {
         return out;
     }
 
-    std::string chinese(const std::string & text) const {
+    void load_zh() const {
         std::call_once(zh_once, [&] {
             const auto g2p_path = root / "g2p/zh.json";
             if (!std::filesystem::is_regular_file(g2p_path)) {
@@ -266,35 +267,50 @@ struct MultilingualG2P::Impl {
             jieba = std::make_unique<text::JiebaSegmenter>(
                 std::shared_ptr<const Value>(zh, &zh->require("frequency")), zh->require("total").as_number(),
                 zh->require("start"), zh->require("transition"), zh->require("emission"));
+            pinyin = std::make_unique<text::MandarinPinyinReader>(
+                zh->require("chars").as_object(), zh->require("phrases").as_object());
         });
-        const auto & characters = zh->require("chars").as_object();
-        const auto & phrases = zh->require("phrases").as_object();
+    }
+
+    static std::string prepare_chinese(const std::string & input) {
+        static const std::vector<text::CodepointReplacement> punctuation = {
+            {{U'、', U'、'}, ", "}, {{U'，', U'，'}, ", "}, {{U'。', U'。'}, ". "},
+            {{U'．', U'．'}, ". "}, {{U'！', U'！'}, "! "}, {{U'：', U'：'}, ": "},
+            {{U'；', U'；'}, "; "}, {{U'？', U'？'}, "? "}, {{U'«', U'«'}, " “"},
+            {{U'»', U'»'}, "” "}, {{U'《', U'《'}, " “"}, {{U'》', U'》'}, "” "},
+            {{U'「', U'「'}, " “"}, {{U'」', U'」'}, "” "}, {{U'【', U'【'}, " “"},
+            {{U'】', U'】'}, "” "}, {{U'（', U'（'}, " ("}, {{U'）', U'）'}, ") "}
+        };
+        const auto mapped = text::replace_codepoints(input, punctuation);
+        return prep::prepare_text(mapped, {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
+    }
+
+    std::string chinese_ipa(const std::vector<text::PinyinReading> & readings) const {
         const auto & ipa = zh->require("ipa").as_object();
-        U text32 = engine::text::utf8_to_utf32(normalize_numbers(text, false));
         std::string out;
-        for (size_t start = 0; start < text32.size();) {
-            if (!text::is_cjk_unified_ideograph(text32[start])) {
-                const U punct = U"、，。．！：；？《》「」（）";
-                const U mapped = U",,..!:;?“”“”()";
-                auto p = punct.find(text32[start]);
-                out += engine::text::utf32_to_utf8(U(1, p == U::npos ? text32[start] : mapped[p]));
-                if (p != U::npos || U(U",.!?:;").find(text32[start]) != U::npos) out += ' ';
-                ++start; continue;
+        bool previous_syllable = false;
+        for (const auto & reading : readings) {
+            if (reading.kind == text::PinyinReading::Kind::Unresolved)
+                throw std::runtime_error("Missing Chinese pronunciation for " + reading.value);
+            if (reading.kind == text::PinyinReading::Kind::Literal) {
+                out += reading.value;
+            } else {
+                if (previous_syllable && reading.word_start) out += ' ';
+                const auto found = ipa.find(reading.value);
+                if (found == ipa.end()) throw std::runtime_error("Missing Chinese pinyin mapping: " + reading.value);
+                out += found->second.as_string();
             }
-            size_t end = start; while (end < text32.size() && text::is_cjk_unified_ideograph(text32[end])) ++end;
-            const auto words = jieba->cut(engine::text::utf32_to_utf8(text32.substr(start, end - start)));
-            for (size_t i = 0; i < words.size(); ++i) {
-                for (const auto & syllable : engine::text::MandarinPinyinReader::read_word(
-                         phrases, characters, words[i])) {
-                    auto found = ipa.find(syllable);
-                    if (found == ipa.end()) throw std::runtime_error("Missing Chinese pinyin mapping: " + syllable);
-                    out += found->second.as_string();
-                }
-                if (i + 1 < words.size()) out += ' ';
-            }
-            start = end;
+            previous_syllable = reading.kind == text::PinyinReading::Kind::Syllable;
         }
-        return prep::prepare_text(out, kPhonemeSpacing);
+        return out;
+    }
+
+    std::string chinese(const std::string & input) const {
+        load_zh();
+        const auto prepared = prepare_chinese(input);
+        const auto normalized = normalize_numbers(prepared, false);
+        const auto readings = pinyin->pronounce(normalized, *jieba, text::HanCoverage::UnifiedIdeographs);
+        return chinese_ipa(readings);
     }
 };
 MultilingualG2P::MultilingualG2P(const std::filesystem::path & root) : impl_(std::make_unique<Impl>(root)) {}

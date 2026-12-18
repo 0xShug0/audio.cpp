@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -13,7 +14,8 @@
 namespace engine::text {
 
 enum class PinyinStyle {
-    Normal, Tone, Tone2, Tone3, Initials, Finals, FinalsTone, FinalsTone2, FinalsTone3, FirstLetter
+    Normal, Tone, Tone2, Tone3, Initials, Finals, FinalsTone, FinalsTone2, FinalsTone3, FirstLetter,
+    Bopomofo, BopomofoFirst
 };
 
 struct PinyinOptions {
@@ -23,6 +25,32 @@ struct PinyinOptions {
     bool v_to_u = false;
     bool strict = true;  // Standard initials and expanded finals.
 };
+
+class JiebaSegmenter;
+
+enum class HanCoverage { Pypinyin, UnifiedIdeographs };
+
+// One entry per source character. A literal interrupts the current word.
+struct PinyinReading {
+    std::string value;
+    enum class Kind { Syllable, Literal, Unresolved } kind;
+    bool word_start;
+};
+
+struct MandarinToneOverride {
+    enum class Match { Prefix, Suffix };
+    Match match;
+    std::u32string pattern;
+    size_t index;  // Zero-based within the matched pattern.
+    int tone;      // 1–5, with 5 for neutral.
+    std::vector<std::u32string> exclusions = {};  // Exact words.
+};
+
+// Apply word-level surface tones in place, before phonetic rendering.
+// Supply one numbered syllable or unchanged literal per character.
+// Overrides run in order after sandhi. The last match at each position wins.
+void apply_mandarin_tone_sandhi(std::u32string_view word, std::vector<std::string> & readings,
+    const std::vector<MandarinToneOverride> & overrides = {});
 
 // Convert one syllable from marked or numbered pinyin.
 std::string format_pinyin(std::string_view syllable, PinyinOptions options = {});
@@ -38,6 +66,11 @@ public:
     // A missing character reading throws rather than guessing a pronunciation.
     static std::vector<std::string> read_word(const io::json::Value::Object & phrases,
         const io::json::Value::Object & characters, const std::string & word);
+
+    // Prefer a multi-character entry, then resolve ambiguous characters in
+    // context before consulting single-character entries. Unknowns stay literal.
+    static std::vector<std::string> read_word(const io::json::Value::Object & dictionary,
+        std::u32string_view word, const std::function<std::string(size_t)> & resolve);
 
     // Copy parsed UTF-8 dictionaries once. Single-character keys in a combined
     // dictionary also supply the fallback readings for unmatched words.
@@ -59,6 +92,11 @@ public:
     // both phrase lookup and sandhi. Non-Han runs remain literal.
     std::vector<std::string> lazy_pinyin(std::string_view text, PinyinOptions options = {}) const;
     std::vector<std::string> lazy_pinyin(const std::vector<std::string> & words, PinyinOptions options = {}) const;
+    // Segment Han runs, then match dictionary phrases within each word.
+    // Restrict to the basic block for vocabularies without extension characters.
+    std::vector<PinyinReading> pronounce(std::string_view text, const JiebaSegmenter & segmenter,
+        HanCoverage coverage = HanCoverage::Pypinyin) const;
+
     // Split runs by pypinyin Han membership, without consulting a dictionary.
     static std::vector<std::string> split_runs(std::string_view text);
     // Dictionary MMSEG. Unmatched characters are returned individually.
