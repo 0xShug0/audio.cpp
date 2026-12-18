@@ -53,7 +53,7 @@ void validate_session_option_keys(
         if (key.rfind(family_prefix, 0) == 0 &&
             contract.session_option_keys.find(key) ==
                 contract.session_option_keys.end()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "unknown GLM-TTS session option: " + key);
         }
     }
@@ -108,7 +108,7 @@ size_t requested_reference_cache_slots(
         {"glm_tts.reference_cache_slots", "reference_cache_slots"})
         .value_or(static_cast<int64_t>(kDefaultReferenceCacheSlots));
     if (slots < 0) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "glm_tts.reference_cache_slots must be non-negative");
     }
     if (static_cast<uint64_t>(slots) >
@@ -427,13 +427,13 @@ runtime::TaskResult GlmTTSSession::run(
     }
     const auto * audio = reference_audio(request);
     if (audio == nullptr) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "GLM-TTS requires --voice-ref reference audio");
     }
     const auto reference_text = runtime::find_option(
         request.options, {"reference_text"});
     if (!reference_text.has_value() || reference_text->empty()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "GLM-TTS requires --reference-text matching --voice-ref");
     }
     const uint32_t seed = runtime::parse_u32_option(

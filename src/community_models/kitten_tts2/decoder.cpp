@@ -1,4 +1,5 @@
 #include "engine/community_models/kitten_tts2/decoder.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/codecs/s3gen_runtime.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/models/chatterbox/components.h"
@@ -30,7 +31,7 @@ struct WaveformDecoder::Impl {
             threads = context.config().threads;
             neon_vocoder = std::make_unique<NeonVocoder>(*runtime.vocoder().weights());
 #else
-            throw std::runtime_error("Kitten NEON vocoder requires ENGINE_ENABLE_NEON=ON");
+            throw engine::runtime::InvalidRequestError("Kitten NEON vocoder requires ENGINE_ENABLE_NEON=ON");
 #endif
         }
     }

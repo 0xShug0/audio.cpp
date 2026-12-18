@@ -54,7 +54,7 @@ std::vector<T> numbers(const json::Value & value) {
         const double number = item.as_number();
         if (!std::isfinite(number) || number < static_cast<double>(std::numeric_limits<T>::lowest()) ||
             number >= static_cast<double>(std::numeric_limits<T>::max()))
-            throw std::runtime_error("invalid Kitten voice value");
+            throw engine::runtime::InvalidRequestError("invalid Kitten voice value");
         if constexpr (std::is_integral_v<T>) {
             if (std::floor(number) != number) throw std::runtime_error("Kitten voice token must be an integer");
         }
@@ -155,7 +155,7 @@ public:
             runtime::validate_spec_backed_session_options(options, *contract_, family_name, "Kitten TTS 2");
         }
 #ifndef ENGINE_HAVE_NEON
-        if (neon_vocoder) throw std::runtime_error("Kitten NEON vocoder requires ENGINE_ENABLE_NEON=ON");
+        if (neon_vocoder) throw engine::runtime::InvalidRequestError("Kitten NEON vocoder requires ENGINE_ENABLE_NEON=ON");
 #endif
         load_voices(assets_->resources.require_file("default_voices"));
         waveform_ = std::make_unique<WaveformDecoder>(assets_->resources.open_tensor_source("s3gen"), execution_context(), neon_vocoder);
@@ -195,13 +195,13 @@ public:
             if (task_.task == runtime::VoiceTaskKind::VoiceCloning)
                 throw engine::runtime::InvalidRequestError("Kitten voice cloning requires reference audio");
             const auto found = voices_.find(name);
-            if (found == voices_.end()) throw std::runtime_error("unknown Kitten TTS 2 voice: " + name);
+            if (found == voices_.end()) throw engine::runtime::InvalidRequestError("unknown Kitten TTS 2 voice: " + name);
             selected = &found->second;
         }
         const auto & voice = *selected;
         const auto parsed_seed = runtime::parse_i64_option(request.options, {"seed"});
         if (parsed_seed && *parsed_seed < 0) throw engine::runtime::InvalidRequestError("Kitten seed must be non-negative");
-        if (!request.option_arrays.empty()) throw std::runtime_error("Kitten TTS 2 does not accept list-valued options");
+        if (!request.option_arrays.empty()) throw engine::runtime::InvalidRequestError("Kitten TTS 2 does not accept list-valued options");
         const uint64_t seed = static_cast<uint64_t>(parsed_seed
             .value_or(static_cast<int64_t>(runtime::random_u64_seed() & 0x7fffffff)));
         auto size = text::parse_text_chunk_size_override(request.options).value_or(380);

@@ -185,14 +185,14 @@ void RoformerSession::prepare(const runtime::SessionPreparationRequest & request
         throw engine::runtime::InvalidRequestError("RoFormer prepare() requires an audio contract");
     }
     if (request.audio->sample_rate != assets_->config.sample_rate) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "RoFormer prepare() sample rate mismatch: expected " +
             std::to_string(assets_->config.sample_rate) + ", got " +
             std::to_string(request.audio->sample_rate));
     }
     const bool mono_compatible = assets_->config.channels == 2 && request.audio->channels == 1;
     if (request.audio->channels != assets_->config.channels && !mono_compatible) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "RoFormer prepare() channel mismatch: expected " +
             std::to_string(assets_->config.channels) + ", got " +
             std::to_string(request.audio->channels));

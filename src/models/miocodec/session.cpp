@@ -166,7 +166,7 @@ runtime::TaskResult MioCodecSession::run(const runtime::TaskRequest & request) {
     }
     if (!request.voice.has_value() || !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error("MioCodec run() requires voice speaker audio for the global reference");
+        throw engine::runtime::InvalidRequestError("MioCodec run() requires voice speaker audio for the global reference");
     }
     auto timing_start = Clock::now();
     const auto source_audio = prepare_miocodec_mono_audio(*request.audio_input, assets_->config.sample_rate);

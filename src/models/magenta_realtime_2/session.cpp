@@ -70,14 +70,14 @@ private:
             runtime::parse_finite_float_option(request.options, {"guidance_scale"}).value_or(3.0F),
             runtime::parse_finite_float_option(request.options, {"note_guidance_scale"}).value_or(1.0F),
             runtime::parse_finite_float_option(request.options, {"drum_guidance_scale"}).value_or(1.0F)};
-        for (auto scale : scales) if (scale < -1 || scale > 7) throw std::runtime_error("Magenta guidance scales must be between -1 and 7");
+        for (auto scale : scales) if (scale < -1 || scale > 7) throw engine::runtime::InvalidRequestError("Magenta guidance scales must be between -1 and 7");
         std::vector<float> embedding;
         if (request.audio_input) {
             const auto & audio = *request.audio_input;
             embedding = musiccoca_->embed_audio(engine::audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
                 audio.samples, audio.sample_rate, audio.channels, 16000));
         } else {
-            if (!request.text_input || request.text_input->text.empty()) throw std::runtime_error("Magenta requires a text prompt or audio style input");
+            if (!request.text_input || request.text_input->text.empty()) throw engine::runtime::InvalidRequestError("Magenta requires a text prompt or audio style input");
             embedding = musiccoca_->embed_text(request.text_input->text);
             const auto mapper = runtime::find_option(request.options, {"use_mapper"});
             if (!mapper || runtime::parse_bool_option(*mapper, "use_mapper")) embedding = musiccoca_->map_text(embedding);
@@ -88,7 +88,7 @@ private:
         std::array<int32_t, 132> controls;
         for (int i = 0; i < 128; ++i) controls[static_cast<size_t>(i)] = i * 11 + 6;
         const int drums = runtime::parse_int_option(request.options, {"drums"}).value_or(-1);
-        if (drums < -1 || drums > 1) throw std::runtime_error("Magenta drums must be -1, 0, or 1");
+        if (drums < -1 || drums > 1) throw engine::runtime::InvalidRequestError("Magenta drums must be -1, 0, or 1");
         controls[128] = 1408 + 7 + drums;
         controls[129] = 1417 + 7 + static_cast<int32_t>(std::nearbyint((static_cast<double>(scales[0]) + 1) / 0.2));
         controls[130] = 1464 + 7 + static_cast<int32_t>(std::nearbyint((static_cast<double>(scales[1]) + 1) / 0.2));
@@ -96,9 +96,9 @@ private:
         std::vector<std::array<int32_t, 128>> piano;
         if (const auto path = runtime::find_option(request.options, {"pianoroll_file"})) {
             const auto data = io::json::parse_file(*path);
-            if (data.as_array().size() != static_cast<size_t>(frames)) throw std::runtime_error("Magenta pianoroll must have one row per generated 25 Hz frame");
+            if (data.as_array().size() != static_cast<size_t>(frames)) throw engine::runtime::InvalidRequestError("Magenta pianoroll must have one row per generated 25 Hz frame");
             for (const auto & row : data.as_array()) {
-                if (row.as_array().size() != 128) throw std::runtime_error("Magenta pianoroll rows must have 128 pitch states");
+                if (row.as_array().size() != 128) throw engine::runtime::InvalidRequestError("Magenta pianoroll rows must have 128 pitch states");
                 std::array<int32_t, 128> values;
                 for (size_t pitch = 0; pitch < 128; ++pitch) {
                     const auto value = row.as_array()[pitch].as_i64();

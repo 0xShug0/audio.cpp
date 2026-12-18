@@ -1,4 +1,5 @@
 #include "engine/community_models/overtone/runtime.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/community_models/overtone/config.h"
 #include "engine/community_models/overtone/spectral.h"
@@ -102,7 +103,7 @@ const Config & Model::config() const noexcept {
 std::vector<float> Model::enhance(const std::vector<float> & wav_stereo, const SampleRequest & request) const {
     State & state = *state_;
     if (request.solver != "euler" && request.solver != "midpoint") {
-        throw std::runtime_error("Overtone solver must be \"euler\" or \"midpoint\", got " + request.solver);
+        throw engine::runtime::InvalidRequestError("Overtone solver must be \"euler\" or \"midpoint\", got " + request.solver);
     }
     if (request.steps < 1) {
         throw std::runtime_error("Overtone needs at least one sampling step");

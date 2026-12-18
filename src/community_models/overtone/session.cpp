@@ -125,13 +125,13 @@ public:
         SampleRequest sampling;
         if (const auto steps = runtime::parse_int_option(request.options, {"steps"})) {
             if (*steps < 1 || *steps > 16) {
-                throw std::runtime_error("Overtone steps must be within 1..16");
+                throw engine::runtime::InvalidRequestError("Overtone steps must be within 1..16");
             }
             sampling.steps = *steps;
         }
         if (const auto solver = runtime::find_option(request.options, {"solver"})) {
             if (*solver != "euler" && *solver != "midpoint") {
-                throw std::runtime_error("Overtone solver must be \"euler\" or \"midpoint\", got " + *solver);
+                throw engine::runtime::InvalidRequestError("Overtone solver must be \"euler\" or \"midpoint\", got " + *solver);
             }
             sampling.solver = *solver;
         }
@@ -147,7 +147,7 @@ public:
         if (const auto overlap =
                 runtime::parse_finite_float_option(request.options, {"audio_chunk_overlap_sec"})) {
             if (*overlap < 0.0 || *overlap >= sampling.chunk_seconds) {
-                throw std::runtime_error(
+                throw engine::runtime::InvalidRequestError(
                     "Overtone audio_chunk_overlap_sec must be nonnegative and smaller than the chunk duration");
             }
             sampling.overlap_seconds = *overlap;

@@ -38,7 +38,7 @@ runtime::RunMode ApolloSession::run_mode() const { return task_.mode; }
 
 void ApolloSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio || request.audio->sample_rate != assets_->config.sample_rate || request.audio->channels < 1) {
-        throw std::runtime_error("Apollo requires 44.1 kHz input audio");
+        throw engine::runtime::InvalidRequestError("Apollo requires 44.1 kHz input audio");
     }
     mark_prepared();
 }
@@ -57,7 +57,7 @@ runtime::TaskResult ApolloSession::run(const runtime::TaskRequest & request) {
     }
     const int64_t samples = static_cast<int64_t>(input.samples.size() / input.channels);
     if (samples <= assets_->config.n_fft / 2) {
-        throw std::runtime_error("Apollo input must be longer than the STFT reflection pad");
+        throw engine::runtime::InvalidRequestError("Apollo input must be longer than the STFT reflection pad");
     }
     const float chunk_seconds = runtime::parse_finite_float_option(request.options, {"audio_chunk_duration_sec"}).value_or(0.0f);
     const float overlap_seconds = runtime::parse_finite_float_option(request.options, {"audio_chunk_overlap_sec"}).value_or(1.0f);

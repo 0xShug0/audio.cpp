@@ -983,7 +983,7 @@ runtime::TaskResult SheetSage2Session::run(const runtime::TaskRequest & request)
         static_cast<int>(assets_->config.sampling_rate),
         std::max(1, RuntimeSessionBase::options().backend.threads));
     if (static_cast<int64_t>(waveform.size()) <= assets_->config.n_fft) {
-        throw std::runtime_error("SheetSage2 input audio is too short for the audio frontend");
+        throw engine::runtime::InvalidRequestError("SheetSage2 input audio is too short for the audio frontend");
     }
     engine::debug::timing_log_scalar("sheetsage2.frontend_ms", engine::debug::elapsed_ms(frontend_start, Clock::now()));
 

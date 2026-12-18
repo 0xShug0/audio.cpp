@@ -1,4 +1,5 @@
 #include "engine/community_models/lfm2_audio/tts.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/debug/profiler.h"
 
@@ -102,14 +103,14 @@ std::string lfm2_tts_system_prompt(const std::string & language, const std::stri
     // LFM2.5-Audio-1.5B-JP model card, "TTS".
     if (language == "ja") {
         if (!voice.empty()) {
-            throw std::runtime_error("the Japanese LFM2-Audio checkpoint has one voice; leave the voice unset, not " + voice);
+            throw engine::runtime::InvalidRequestError("the Japanese LFM2-Audio checkpoint has one voice; leave the voice unset, not " + voice);
         }
 
         return "Perform TTS in japanese.";
     }
 
     if (language != "en") {
-        throw std::runtime_error("LFM2-Audio has no TTS prompt for language " + language);
+        throw engine::runtime::InvalidRequestError("LFM2-Audio has no TTS prompt for language " + language);
     }
 
     const std::string wanted = voice.empty() ? kEnglishVoices[0].id : voice;
@@ -122,7 +123,7 @@ std::string lfm2_tts_system_prompt(const std::string & language, const std::stri
         known += (known.empty() ? "" : ", ") + std::string(entry.id);
     }
 
-    throw std::runtime_error("unknown LFM2-Audio voice " + wanted + "; the voices are " + known);
+    throw engine::runtime::InvalidRequestError("unknown LFM2-Audio voice " + wanted + "; the voices are " + known);
 }
 
 Lfm2Prompt make_lfm2_tts_prompt(const Lfm2TextTokenizer & tokenizer, const std::string & system_prompt, const std::string & text) {

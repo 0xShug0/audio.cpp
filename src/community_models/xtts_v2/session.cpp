@@ -101,7 +101,7 @@ runtime::TaskResult XttSv2TtsSession::run(const runtime::TaskRequest & request) 
         ref_buf = &*request.audio_input;
     }
     if (ref_buf == nullptr) {
-        throw std::runtime_error("xtts_v2: voice cloning requires a reference WAV (--voice-ref)");
+        throw engine::runtime::InvalidRequestError("xtts_v2: voice cloning requires a reference WAV (--voice-ref)");
     }
 
     // The same canonical reference can reuse conditioning across text chunks

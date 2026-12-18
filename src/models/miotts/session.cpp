@@ -541,7 +541,7 @@ MioTTSSession::MioTTSSession(
     best_of_n_max_ = runtime::parse_int_option(options.options, {"miotts.best_of_n_max"})
         .value_or(8);
     if (best_of_n_default_ <= 0) {
-        throw std::runtime_error("MioTTS best_of_n_default must be positive");
+        throw engine::runtime::InvalidRequestError("MioTTS best_of_n_default must be positive");
     }
     if (best_of_n_max_ <= 0) {
         throw std::runtime_error("MioTTS best_of_n_max must be positive");
@@ -659,7 +659,7 @@ runtime::TaskResult MioTTSSession::run(const runtime::TaskRequest & request) {
     engine::debug::trace_log_scalar("miotts.text_length", text_length);
     if (!request.voice.has_value() || !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error("MioTTS run() requires voice speaker audio");
+        throw engine::runtime::InvalidRequestError("MioTTS run() requires voice speaker audio");
     }
     auto timing_start = Clock::now();
     const auto reference_audio = miocodec::prepare_miocodec_mono_audio(

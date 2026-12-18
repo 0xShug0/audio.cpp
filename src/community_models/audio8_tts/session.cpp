@@ -261,7 +261,7 @@ std::vector<Audio8TtsReference> references_from_voice(
     if (speaker.audio.has_value()) {
         auto reference_text = runtime::find_option(options, {kReferenceTextOption});
         if (!reference_text.has_value()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 std::string(role) + " with inline reference audio requires reference_text option");
         }
         return {Audio8TtsReference{
@@ -280,21 +280,21 @@ std::vector<Audio8TtsReference> multi_reference_cond_from_options(
     }
     const auto root = engine::io::json::parse(*value);
     if (!root.is_array()) {
-        throw std::runtime_error("Audio8 TTS multi_reference_cond must be a JSON array");
+        throw engine::runtime::InvalidRequestError("Audio8 TTS multi_reference_cond must be a JSON array");
     }
     std::vector<Audio8TtsReference> references;
     references.reserve(root.as_array().size());
     for (const auto & item : root.as_array()) {
         if (!item.is_object()) {
-            throw std::runtime_error("Audio8 TTS multi_reference_cond entries must be objects");
+            throw engine::runtime::InvalidRequestError("Audio8 TTS multi_reference_cond entries must be objects");
         }
         const auto audio_path = engine::io::json::require_string(item, "audio");
         const auto text = engine::io::json::require_string(item, "text");
         if (audio_path.empty()) {
-            throw std::runtime_error("Audio8 TTS multi_reference_cond audio path must not be empty");
+            throw engine::runtime::InvalidRequestError("Audio8 TTS multi_reference_cond audio path must not be empty");
         }
         if (text.empty()) {
-            throw std::runtime_error("Audio8 TTS multi_reference_cond text must not be empty");
+            throw engine::runtime::InvalidRequestError("Audio8 TTS multi_reference_cond text must not be empty");
         }
         references.push_back(Audio8TtsReference{
             read_saved_reference_audio(audio_path),
@@ -475,7 +475,7 @@ Audio8TtsRequest Audio8TtsSession::make_request(const runtime::TaskRequest & req
         out.references.clear();
     }
     if (task_.task == runtime::VoiceTaskKind::VoiceCloning && out.references.empty()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Audio8 TTS voice cloning requires a speaker reference: --voice-ref <wav> with "
             "--reference-text, a cached --voice-id, or the multi_reference_cond option");
     }

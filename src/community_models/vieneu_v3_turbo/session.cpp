@@ -595,7 +595,7 @@ runtime::TaskResult VieNeuTTSSession::synthesize(const runtime::TaskRequest & re
     if (const auto encode_only = runtime::find_option(request.options, {"encode_reference_only"});
         encode_only.has_value() && runtime::parse_bool_option(*encode_only, "encode_reference_only")) {
         if (streaming) {
-            throw std::runtime_error("VieNeu-TTS encode_reference_only is only supported in offline mode");
+            throw engine::runtime::InvalidRequestError("VieNeu-TTS encode_reference_only is only supported in offline mode");
         }
         const auto voice_clone = make_voice_clone_input(request);
         if (!voice_clone.has_value() || voice_clone->reference_audio.samples.empty()) {
@@ -638,7 +638,7 @@ runtime::TaskResult VieNeuTTSSession::synthesize(const runtime::TaskRequest & re
     }
     const VieNeuTTSRequest first_request = make_request(request);
     if (!first_request.voice_clone.has_value()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "VieNeu-TTS TTS requires a voice: --voice-ref, reference_codes_file, or "
             "speaker_embedding_file with x_vector_only_mode=true");
     }
@@ -999,7 +999,7 @@ std::optional<Qwen3VoiceCloneInput> VieNeuTTSSession::make_voice_clone_input(
         }
         if (!x_vector_only && reference_audio == nullptr && !reference_codes_file.has_value() &&
             !reference_codes_inline.has_value()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "VieNeu-TTS voice cloning needs reference audio (--voice-ref) or "
                 "reference_codes_file; pass x_vector_only_mode=true to clone from the "
                 "speaker embedding alone");

@@ -57,7 +57,7 @@ public:
     void prepare(const runtime::SessionPreparationRequest &request) override {
         configure(request.options, request.option_arrays);
         if (!request.audio || request.audio->sample_rate != 16000 || request.audio->channels != 1) {
-            throw std::invalid_argument("OpenWakeWord requires 16000 Hz mono audio");
+            throw engine::runtime::InvalidRequestError("OpenWakeWord requires 16000 Hz mono audio");
         }
         mark_prepared();
     }
@@ -66,7 +66,7 @@ public:
         require_prepared("OpenWakeWord run");
         configure(request.options, request.option_arrays);
         if (!request.audio_input || request.audio_input->sample_rate != 16000 || request.audio_input->channels != 1) {
-            throw std::invalid_argument("OpenWakeWord requires 16000 Hz mono audio");
+            throw engine::runtime::InvalidRequestError("OpenWakeWord requires 16000 Hz mono audio");
         }
         reset();
         observe(runtime_.push(request.audio_input->samples));

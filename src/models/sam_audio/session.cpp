@@ -67,7 +67,7 @@ public:
         }
         runtime::validate_spec_backed_request_options(validation_options, request.option_arrays, *contract_, "SAM Audio");
         if (!request.audio_input || !request.text_input)
-            throw std::runtime_error("SAM Audio requires audio and a text description");
+            throw engine::runtime::InvalidRequestError("SAM Audio requires audio and a text description");
         const int steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(16);
         const int64_t requested_seed = runtime::parse_i64_option(request.options, {"seed"}).value_or(42);
         const auto image_path = runtime::find_option(request.options, {"reference_image_file", "reference_image_path"});

@@ -199,7 +199,7 @@ MiniMaxH3GenerateRequest MiniMaxH3Session::make_request(const runtime::TaskReque
     const auto end_sigma = runtime::parse_float_option(request.options, {"first_block_cache_end_sigma", "minimax_h3.first_block_cache_end_sigma"});
     if (start_sigma.has_value() || end_sigma.has_value()) {
         if (!start_sigma.has_value() || !end_sigma.has_value()) {
-            throw std::runtime_error("MiniMax-H3 first-block cache sigma window requires both start and end sigma");
+            throw engine::runtime::InvalidRequestError("MiniMax-H3 first-block cache sigma window requires both start and end sigma");
         }
         out.first_block_cache_start_sigma = *start_sigma;
         out.first_block_cache_end_sigma = *end_sigma;
@@ -227,7 +227,7 @@ MiniMaxH3GenerateRequest MiniMaxH3Session::make_request(const runtime::TaskReque
         runtime::parse_float_option(request.options, {"spectrum_ridge_lambda", "minimax_h3.spectrum_ridge_lambda"})
             .value_or(out.spectrum_ridge_lambda);
     if (out.text_layerwise_batch <= 0 || out.dit_layerwise_batch <= 0 || out.dit_mlp_chunk_tokens < 0) {
-        throw std::runtime_error("MiniMax-H3 layerwise batch values must be valid");
+        throw engine::runtime::InvalidRequestError("MiniMax-H3 layerwise batch values must be valid");
     }
     if (out.first_block_cache_start_percent < 0.0F || out.first_block_cache_start_percent > 1.0F ||
         out.first_block_cache_end_percent < 0.0F || out.first_block_cache_end_percent > 1.0F ||

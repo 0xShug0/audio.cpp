@@ -677,7 +677,7 @@ void OuteTTSSession::prepare(
     const auto reference_text =
         runtime::find_option(request.options, {"reference_text"}).value_or("");
     if (reference_text.empty()) {
-      throw std::runtime_error(
+      throw engine::runtime::InvalidRequestError(
           "OuteTTS voice cloning requires --reference-text");
     }
     const auto &audio = *request.voice->speaker->audio;
@@ -708,7 +708,7 @@ runtime::TaskResult OuteTTSSession::run(const runtime::TaskRequest &request) {
     const auto reference_text =
         runtime::find_option(request.options, {"reference_text"}).value_or("");
     if (reference_text.empty())
-      throw std::runtime_error(
+      throw engine::runtime::InvalidRequestError(
           "OuteTTS voice cloning requires --reference-text");
     const auto language = runtime::find_option(
                               request.options, {"reference_language"})

@@ -353,7 +353,7 @@ KokoroSynthesisInput build_supplied_or_text_input(
     try {
         return build_kokoro_synthesis_input(*chunk_request.text_input, state, assets, chunk_phonemes);
     } catch (const std::exception & error) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Kokoro supplied phoneme entry " + std::to_string(chunk_index) + ": " + error.what());
     }
 }

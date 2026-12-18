@@ -61,14 +61,14 @@ public:
         const auto started = std::chrono::steady_clock::now();
         const auto & audio = *request.audio_input;
         if (audio.sample_rate != 16000 || audio.channels != 1) {
-            throw std::runtime_error("PulseVAD requires 16000 Hz mono audio");
+            throw engine::runtime::InvalidRequestError("PulseVAD requires 16000 Hz mono audio");
         }
         const float threshold = runtime::parse_finite_float_option(options, {"threshold"}).value_or(0.5f);
         const int hop = runtime::parse_int_option(options, {"hop_size_samples"}).value_or(1600);
         const int min_speech_ms = runtime::parse_int_option(options, {"min_speech_duration_ms"}).value_or(100);
         const int min_silence_ms = runtime::parse_int_option(options, {"min_silence_duration_ms"}).value_or(100);
         if (threshold < 0 || threshold > 1 || hop <= 0 || min_speech_ms < 0 || min_silence_ms < 0) {
-            throw std::runtime_error("Invalid PulseVAD threshold, hop, or minimum duration");
+            throw engine::runtime::InvalidRequestError("Invalid PulseVAD threshold, hop, or minimum duration");
         }
         const int64_t length = static_cast<int64_t>(audio.samples.size());
         runtime::TaskResult result;

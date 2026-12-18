@@ -62,7 +62,7 @@ void validate_session_options(
             contract.session_option_keys.find(key) ==
                 contract.session_option_keys.end() &&
             kPackageIndependent.find(key) == kPackageIndependent.end()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "unknown Inflect v2 session option: " + key);
         }
     }
@@ -82,7 +82,7 @@ int64_t chunk_size_from_request(const runtime::TaskRequest & request) {
 void validate_chunk_mode(const runtime::TaskRequest & request) {
     if (const auto value = runtime::find_option(request.options, {"text_chunk_mode", "chunk_mode"})) {
         if (*value != "word_budget" && *value != "default") {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "Inflect v2 text_chunk_mode must be word_budget");
         }
     }
@@ -161,7 +161,7 @@ InflectV2GenerationOptions InflectV2Session::generation_options(
         out.variation = *value;
     }
     if (out.variation < 0.0F || out.variation > 1.0F) {
-        throw std::runtime_error("Inflect v2 variation must be between 0.0 and 1.0");
+        throw engine::runtime::InvalidRequestError("Inflect v2 variation must be between 0.0 and 1.0");
     }
     if (const auto value = runtime::parse_u32_option(request.options, {"seed"})) {
         out.seed = *value;
@@ -175,13 +175,13 @@ runtime::TaskResult InflectV2Session::run(const runtime::TaskRequest & request) 
         throw engine::runtime::InvalidRequestError("Inflect v2 requires --text input");
     }
     if (request.audio_input.has_value()) {
-        throw std::runtime_error("Inflect v2 does not accept audio input");
+        throw engine::runtime::InvalidRequestError("Inflect v2 does not accept audio input");
     }
     if (!request.text_input->language.empty() &&
         request.text_input->language != "en" &&
         request.text_input->language != "en-us" &&
         request.text_input->language != "English") {
-        throw std::runtime_error("Inflect v2 supports English only");
+        throw engine::runtime::InvalidRequestError("Inflect v2 supports English only");
     }
     validate_chunk_mode(request);
     const int64_t chunk_size = chunk_size_from_request(request);
@@ -189,7 +189,7 @@ runtime::TaskResult InflectV2Session::run(const runtime::TaskRequest & request) 
         request.text_input->text,
         chunk_size);
     if (chunks.empty()) {
-        throw std::runtime_error("Inflect v2 text must not be empty");
+        throw engine::runtime::InvalidRequestError("Inflect v2 text must not be empty");
     }
 
     const auto base_options = generation_options(request);

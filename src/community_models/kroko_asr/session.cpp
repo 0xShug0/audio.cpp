@@ -5,6 +5,7 @@
 #include "engine/community_models/kroko_asr/frontend.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -201,7 +202,7 @@ float non_negative_finite_option(
     if (value < 0.0F) {
         const auto match =
             runtime::find_option_match(options, keys);
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             (match.has_value() ? match->key : "Kroko option") +
             " must be non-negative");
     }
@@ -244,7 +245,7 @@ KrokoASRSession::KrokoASRSession(
         if (key.rfind("kroko_asr.", 0) == 0 &&
             contract_->session_option_keys.find(key) ==
                 contract_->session_option_keys.end()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "unknown Kroko ASR session option: " + key);
         }
     }
@@ -267,7 +268,7 @@ runtime::RunMode KrokoASRSession::run_mode() const {
 void KrokoASRSession::prepare(
     const runtime::SessionPreparationRequest & request) {
     if (!request.audio.has_value()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Kroko ASR prepare() requires an audio contract");
     }
     mark_prepared();
@@ -286,7 +287,7 @@ void KrokoASRSession::configure_request(
         decoder_options.method =
             KrokoDecodingMethod::ModifiedBeamSearch;
     } else {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Kroko decoding_method must be greedy_search or modified_beam_search");
     }
     const int64_t max_active_paths =
@@ -295,7 +296,7 @@ void KrokoASRSession::configure_request(
             .value_or(4);
     if (max_active_paths < 1 ||
         max_active_paths > 64) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Kroko num_beams must be between 1 and 64");
     }
     decoder_options.max_active_paths =
@@ -522,7 +523,7 @@ runtime::TaskResult KrokoASRSession::run(
             "Kroko ASR run() requires an offline session");
     }
     if (!request.audio_input.has_value()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Kroko ASR requires --audio");
     }
     const std::string language = request_language(request);

@@ -233,10 +233,10 @@ namespace {
 
 void validate_generation_request(const GenerationRequest & request) {
     if (request.text.empty()) {
-        throw std::runtime_error("PocketTTS text prompt is required");
+        throw engine::runtime::InvalidRequestError("PocketTTS text prompt is required");
     }
     if (request.max_steps < 0) {
-        throw std::runtime_error("PocketTTS max_frames must be non-negative");
+        throw engine::runtime::InvalidRequestError("PocketTTS max_frames must be non-negative");
     }
     if (request.max_tokens <= 0) {
         throw std::runtime_error("PocketTTS text_chunk_tokens must be positive");
@@ -302,7 +302,7 @@ VoiceConditioningPlan resolve_voice_conditioning_plan(
         + (has_path(voice.clone_audio_path) ? 1 : 0)
         + (voice.clone_audio.has_value() ? 1 : 0);
     if (provided > 1) {
-        throw std::runtime_error("PocketTTS voice config must choose only one of preset_name, embedding_path, clone_audio_path, or clone_audio");
+        throw engine::runtime::InvalidRequestError("PocketTTS voice config must choose only one of preset_name, embedding_path, clone_audio_path, or clone_audio");
     }
     if (has_string(voice.clone_prompt_text) && !has_path(voice.clone_audio_path) && !voice.clone_audio.has_value()) {
         throw std::runtime_error("PocketTTS clone_prompt_text requires clone_audio_path or clone_audio");

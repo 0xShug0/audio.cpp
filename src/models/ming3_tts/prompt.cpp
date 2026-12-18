@@ -1,4 +1,5 @@
 #include "engine/models/ming3_tts/prompt.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/models/ming3_tts/language.h"
 
 #include "engine/framework/debug/trace.h"
@@ -38,31 +39,31 @@ MingPrompt MingPromptBuilder::build(const std::string & text, const MingPromptOp
         {"DIALECT", "DIALECT"}, {"IP", "IP"}, {"VOICE_DESIGN", "VOICE_DESIGN"},
         {"STYLE", "VOICE_DESIGN"}, {"FREEFORM", "FREEFORM"}};
     const auto found = aliases.find(task);
-    if (found == aliases.end()) throw std::runtime_error("unsupported Ming template_name: " + options.template_name);
+    if (found == aliases.end()) throw engine::runtime::InvalidRequestError("unsupported Ming template_name: " + options.template_name);
     task = found->second;
     std::string language = io::trim_ascii_whitespace(options.language);
     if (task == "DIALECT" && !language.empty()) {
         debug::log_message(debug::LogLevel::Warning, "ming3_tts", "The dialect template ignores language");
         language.clear();
     }
-    if (task == "MULTILINGUAL" && language.empty()) throw std::runtime_error("Ming multilingual requires language");
+    if (task == "MULTILINGUAL" && language.empty()) throw engine::runtime::InvalidRequestError("Ming multilingual requires language");
     std::string instruction = io::trim_ascii_whitespace(options.instruct);
-    if (task == "FREEFORM" && instruction.empty()) throw std::runtime_error("Ming freeform requires instruct");
+    if (task == "FREEFORM" && instruction.empty()) throw engine::runtime::InvalidRequestError("Ming freeform requires instruct");
     static const std::map<std::string, std::set<std::string>> allowed{
         {"BASIC", {"speed", "pitch", "volume"}}, {"EMOTION", {"emotion"}}, {"DIALECT", {"dialect"}},
         {"VOICE_DESIGN", {"style"}}, {"IP", {"ip"}}};
     if (const auto fields = allowed.find(task); fields != allowed.end()) {
-        if (!instruction.empty()) throw std::runtime_error("Ming " + task + " uses structured controls, not raw instruct");
-        if (options.controls.empty()) throw std::runtime_error("Ming " + task + " requires controls");
+        if (!instruction.empty()) throw engine::runtime::InvalidRequestError("Ming " + task + " uses structured controls, not raw instruct");
+        if (options.controls.empty()) throw engine::runtime::InvalidRequestError("Ming " + task + " requires controls");
         for (const auto & [name, value] : options.controls) {
             (void) value;
-            if (!fields->second.count(name)) throw std::runtime_error("unsupported Ming " + task + " control: " + name);
+            if (!fields->second.count(name)) throw engine::runtime::InvalidRequestError("unsupported Ming " + task + " control: " + name);
         }
         auto schema = io::trim_ascii_whitespace(options.instruction_schema);
         std::transform(schema.begin(), schema.end(), schema.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (schema.empty()) schema = task == "DIALECT" ? "en" : "zh";
         if (schema != "en" && schema != "english" && schema != "zh" && schema != "chinese") {
-            throw std::runtime_error("unsupported Ming instruction_schema: " + schema);
+            throw engine::runtime::InvalidRequestError("unsupported Ming instruction_schema: " + schema);
         }
         const bool english = schema == "en" || schema == "english";
         const std::array<const char *, 8> names = english
@@ -83,12 +84,12 @@ MingPrompt MingPromptBuilder::build(const std::string & text, const MingPromptOp
         instruction += ip == options.controls.end() ? "null" : io::json::stringify_string(ip->second);
         instruction += "}]}";
     } else if (!options.controls.empty()) {
-        throw std::runtime_error("Ming " + task + " does not accept structured controls");
+        throw engine::runtime::InvalidRequestError("Ming " + task + " does not accept structured controls");
     }
     std::string prompt = "Please generate speech based on the following description.\n";
     prompt += language_instruction(language, LanguagePrompt::TTS);
     const auto target = io::trim_ascii_whitespace(text);
-    if (target.empty()) throw std::runtime_error("Ming text must not be empty");
+    if (target.empty()) throw engine::runtime::InvalidRequestError("Ming text must not be empty");
     std::vector<std::string> pieces{"<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n",
         "<|im_start|>user\n", prompt};
     for (size_t i = 0; i < speakers; ++i) {

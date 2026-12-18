@@ -33,7 +33,7 @@ float parse_nonnegative_float(
         return fallback;
     }
     if (*value < 0.0F) {
-        throw std::runtime_error(std::string("PersonaPlex ") + name + " must be non-negative");
+        throw engine::runtime::InvalidRequestError(std::string("PersonaPlex ") + name + " must be non-negative");
     }
     return *value;
 }
@@ -64,7 +64,7 @@ PersonaPlexRequest make_personaplex_request(
     PersonaPlexRequest out;
     out.audio = *request.audio_input;
     if (out.audio.sample_rate <= 0 || out.audio.channels <= 0 || out.audio.samples.empty()) {
-        throw std::runtime_error("PersonaPlex audio input is empty");
+        throw engine::runtime::InvalidRequestError("PersonaPlex audio input is empty");
     }
 
     out.generation = make_personaplex_generation_options(request, assets);

@@ -37,12 +37,12 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
     Question question;
     question.id = runtime::find_option(request.options, {"question_id"}).value_or("q1");
     if (question.id.find_first_not_of(" \t\r\n") == std::string::npos) {
-        throw std::runtime_error("Jev question_id must be nonempty");
+        throw engine::runtime::InvalidRequestError("Jev question_id must be nonempty");
     }
     const auto option = runtime::find_option(request.options, {"question"});
     question.text = request.text_input ? request.text_input->text : option.value_or("");
     if (option && request.text_input && *option != question.text) {
-        throw std::runtime_error("Jev text_input and question option disagree");
+        throw engine::runtime::InvalidRequestError("Jev text_input and question option disagree");
     }
     if (question.text.empty()) throw engine::runtime::InvalidRequestError("Qwen-Audio-Jev requires text_input or a question option");
     if (question.text.find("<decide>") != std::string::npos ||
@@ -149,7 +149,7 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
         for (const auto & role : value.as_array()) {
             const auto & name = role.as_string();
             if (name != "input" && name != "reference" && name != "comparison") {
-                throw std::runtime_error("Jev audio roles must be input, reference or comparison");
+                throw engine::runtime::InvalidRequestError("Jev audio roles must be input, reference or comparison");
             }
             question.audio_roles.push_back(name);
         }
@@ -160,12 +160,12 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
     if (const auto mapping = runtime::find_option(request.options, {"score_values"})) {
         const auto value = json::parse(*mapping);
         if (question.type != "score" || value.as_array().size() != question.criteria.size()) {
-            throw std::runtime_error("Jev score_values requires one number per Score level");
+            throw engine::runtime::InvalidRequestError("Jev score_values requires one number per Score level");
         }
         for (const auto & item : value.as_array()) {
             const auto number = item.as_number();
             if (!std::isfinite(number) || (!question.score_values.empty() && number <= question.score_values.back())) {
-                throw std::runtime_error("Jev score_values must be finite and strictly increasing");
+                throw engine::runtime::InvalidRequestError("Jev score_values must be finite and strictly increasing");
             }
             question.score_values.push_back(number);
         }
@@ -175,7 +175,7 @@ Question parse_question(const runtime::TaskRequest & request, bool streaming = f
 
 std::string question_prompt(const Question & question, size_t recordings) {
     if (!question.audio_roles.empty() && question.audio_roles.size() != recordings) {
-        throw std::runtime_error("Jev audio_roles must match the recording count");
+        throw engine::runtime::InvalidRequestError("Jev audio_roles must match the recording count");
     }
     // Field order is part of the trained text input, not general JSON output.
     std::string prompt = "<|im_start|>system\nYou are an audio decision model. Base each answer on the supplied audio.\n\n"
@@ -189,7 +189,7 @@ std::string question_prompt(const Question & question, size_t recordings) {
         json::stringify_string(question.type) + ",\"instructions\":" + json::stringify_string(question.text) +
         ",\"criteria\":" + question.criteria_json + "}}}<|im_end|>\n<|im_start|>user\n";
     if (prompt.find("<decide>") != std::string::npos || prompt.find("<decide_streaming>") != std::string::npos) {
-        throw std::runtime_error("Jev question and criteria must not contain reserved decision markers");
+        throw engine::runtime::InvalidRequestError("Jev question and criteria must not contain reserved decision markers");
     }
     return prompt;
 }
@@ -250,7 +250,7 @@ public:
               value.text.decode_cache_steps = runtime::parse_int_option(options.options,
                   {"qwen_audio_jev.context_size"}).value_or(2048);
               if (value.text.decode_cache_steps < 256 || value.text.decode_cache_steps > 8192) {
-                  throw std::runtime_error("Jev context_size must be between 256 and 8192 tokens");
+                  throw engine::runtime::InvalidRequestError("Jev context_size must be between 256 and 8192 tokens");
               }
               return value;
           }()),
@@ -310,7 +310,7 @@ public:
         if (marker.size() != 1) throw std::runtime_error("Jev tokenizer must contain a trained <decide> token");
         tokens.insert(tokens.end(), marker.begin(), marker.end());
         if (tokens.size() > static_cast<size_t>(config_.text.decode_cache_steps)) {
-            throw std::runtime_error("Jev audio and question exceed context_size");
+            throw engine::runtime::InvalidRequestError("Jev audio and question exceed context_size");
         }
         debug::trace_log_i32("qwen_audio_jev.input_ids", {static_cast<int64_t>(tokens.size())}, tokens);
         const auto logits = pipeline_.decide(tokens, spans);
@@ -335,7 +335,7 @@ public:
         require_prepared("Jev start_stream");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Qwen-Audio-Jev");
         if (request.voice && request.voice->speaker && request.voice->speaker->audio) {
-            throw std::runtime_error("Jev streaming accepts one audio stream, without a second reference");
+            throw engine::runtime::InvalidRequestError("Jev streaming accepts one audio stream, without a second reference");
         }
         reset();
         stream_started_ = std::chrono::steady_clock::now();

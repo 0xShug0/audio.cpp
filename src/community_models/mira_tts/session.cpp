@@ -80,7 +80,7 @@ size_t reference_cache_slots(const runtime::SessionOptions & options) {
         {"mira_tts.reference_cache_slots", "reference_cache_slots"})
         .value_or(static_cast<int64_t>(kDefaultReferenceCacheSlots));
     if (slots < 0) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "mira_tts.reference_cache_slots must be non-negative");
     }
     if (static_cast<uint64_t>(slots) >
@@ -223,7 +223,7 @@ const runtime::AudioBuffer & MiraTTSOfflineSession::reference_audio(
     }
     if (request.audio_input.has_value()) return *request.audio_input;
     if (prepared_reference_.has_value()) return *prepared_reference_;
-    throw std::runtime_error(
+    throw engine::runtime::InvalidRequestError(
         "MiraTTS requires a reference voice in voice.speaker.audio or audio_input");
 }
 

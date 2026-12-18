@@ -696,7 +696,7 @@ runtime::StreamEvent Qwen3ASRSession::process_available_stream_chunks(bool final
     const int64_t window_frames =
         static_cast<int64_t>(std::llround(static_cast<double>(seconds) * static_cast<double>(streaming_audio_.sample_rate)));
     if (window_frames <= 0) {
-        throw std::runtime_error("Qwen3 ASR streaming audio_chunk_seconds produced an empty chunk");
+        throw engine::runtime::InvalidRequestError("Qwen3 ASR streaming audio_chunk_seconds produced an empty chunk");
     }
 
     int64_t processed_chunks = 0;
@@ -778,7 +778,7 @@ std::vector<Qwen3ASRSession::AudioChunkPlan> Qwen3ASRSession::audio_chunk_plan(c
         return {};
     }
     if (mode == engine::audio::AudioChunkMode::QuietEnergy) {
-        throw std::runtime_error("Qwen3 ASR does not support audio_chunk_mode=quiet_energy");
+        throw engine::runtime::InvalidRequestError("Qwen3 ASR does not support audio_chunk_mode=quiet_energy");
     }
     const bool return_timestamps = request_return_timestamps(request);
     const auto & audio = *request.audio_input;
@@ -795,7 +795,7 @@ std::vector<Qwen3ASRSession::AudioChunkPlan> Qwen3ASRSession::audio_chunk_plan(c
             static_cast<int64_t>(std::llround(0.25 * static_cast<double>(audio.sample_rate))),
         };
         if (options.max_chunk_samples <= 0) {
-            throw std::runtime_error("Qwen3 ASR audio_chunk_seconds produced an empty chunk");
+            throw engine::runtime::InvalidRequestError("Qwen3 ASR audio_chunk_seconds produced an empty chunk");
         }
         const auto spans = engine::audio::plan_vad_audio_chunks(audio, vad_session(), options);
         std::vector<AudioChunkPlan> plan;
@@ -812,7 +812,7 @@ std::vector<Qwen3ASRSession::AudioChunkPlan> Qwen3ASRSession::audio_chunk_plan(c
     const int64_t samples = static_cast<int64_t>(
         std::llround(static_cast<double>(seconds) * static_cast<double>(request.audio_input->sample_rate)));
     if (samples <= 0) {
-        throw std::runtime_error("Qwen3 ASR audio_chunk_seconds produced an empty chunk");
+        throw engine::runtime::InvalidRequestError("Qwen3 ASR audio_chunk_seconds produced an empty chunk");
     }
     const auto chunks = engine::audio::plan_audio_chunks(
         frames,

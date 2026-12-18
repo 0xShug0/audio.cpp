@@ -338,7 +338,7 @@ runtime::TaskResult MossTtsdSession::run(const runtime::TaskRequest & request) {
     require_prepared("MOSS-TTSD run()");
     const auto wall_start = Clock::now();
     if (!request.text_input.has_value() || request.text_input->text.empty()) {
-        throw std::runtime_error("MOSS-TTSD requires dialogue text to speak");
+        throw engine::runtime::InvalidRequestError("MOSS-TTSD requires dialogue text to speak");
     }
     const std::string dialogue = request.text_input->text;
 
@@ -350,7 +350,7 @@ runtime::TaskResult MossTtsdSession::run(const runtime::TaskRequest & request) {
     const bool has_voice_ref = request.voice.has_value() && request.voice->speaker.has_value()
         && request.voice->speaker->audio.has_value();
     if (samples_option.has_value() && has_voice_ref) {
-        throw std::runtime_error("MOSS-TTSD request cannot combine voice_samples with voice_ref");
+        throw engine::runtime::InvalidRequestError("MOSS-TTSD request cannot combine voice_samples with voice_ref");
     }
     if (samples_option.has_value()) {
         for (const auto & path : parse_speaker_paths(*samples_option)) {

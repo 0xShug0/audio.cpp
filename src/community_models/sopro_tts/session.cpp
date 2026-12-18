@@ -340,7 +340,7 @@ std::unique_ptr<SoproSynthesisState> SoproTTSSession::begin_synthesis(
     }
     const runtime::AudioBuffer * reference = reference_audio(request);
     if (reference == nullptr || reference->samples.empty()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Sopro requires reference voice audio (voice preset or voice_ref) for zero-shot cloning");
     }
 

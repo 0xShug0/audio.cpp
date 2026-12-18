@@ -1,4 +1,5 @@
 #include "engine/community_models/tiny_voca/runtime.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/community_models/tiny_voca/source_filter.h"
 #include "engine/framework/assets/tensor_source.h"
@@ -522,7 +523,7 @@ TinyVocaOutput TinyVocaRuntime::synthesize(
         throw std::runtime_error("tiny-voca: an utterance needs between 1 and " + std::to_string(c.max_tokens) + " phoneme tokens");
     }
     if (options.voice < 0 || options.voice >= static_cast<int64_t>(c.voices.size())) {
-        throw std::runtime_error("tiny-voca: unknown voice");
+        throw engine::runtime::InvalidRequestError("tiny-voca: unknown voice");
     }
     const auto total_start = std::chrono::steady_clock::now();
 

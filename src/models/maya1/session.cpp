@@ -93,7 +93,7 @@ generation_options(const runtime::TaskRequest &request,
                  .value_or(runtime::random_u64_seed());
   if (out.max_tokens <= 0 || out.min_tokens < 0 ||
       out.min_tokens > out.max_tokens) {
-    throw std::runtime_error("Maya1 token limits are invalid");
+    throw engine::runtime::InvalidRequestError("Maya1 token limits are invalid");
   }
   if (out.temperature <= 0.0F || out.top_p <= 0.0F || out.top_p > 1.0F ||
       out.repetition_penalty <= 0.0F) {
@@ -162,7 +162,7 @@ Maya1Session::Maya1Session(
   }
   if (codec_storage != assets::TensorStorageType::Native &&
       codec_storage != assets::TensorStorageType::F32) {
-    throw std::runtime_error(
+    throw engine::runtime::InvalidRequestError(
         "Maya1 codec_weight_type supports only native or f32; when setting "
         "weight_type for the AR model, set maya1.codec_weight_type=f32 explicitly");
   }

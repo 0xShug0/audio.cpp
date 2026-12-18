@@ -1,4 +1,5 @@
 #include "engine/models/fun_asr_nano/prompt.h"
+#include "engine/framework/runtime/errors.h"
 
 #include <algorithm>
 #include <limits>
@@ -21,7 +22,7 @@ std::string language_name(const std::string &language) {
   if (language == "ja") {
     return "日文";
   }
-  throw std::runtime_error("unsupported Fun-ASR-Nano prompt language: " +
+  throw engine::runtime::InvalidRequestError("unsupported Fun-ASR-Nano prompt language: " +
                            language);
 }
 

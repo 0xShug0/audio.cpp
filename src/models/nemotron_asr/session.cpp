@@ -266,7 +266,7 @@ std::optional<SpeakerTaggingOptions> NemotronASRSessionBase::speaker_tagging_for
     if (!path.has_value()) {
         for (const char * key : {"speaker_mode", "speaker_mask", "speaker_segment_gap_sec", "speaker_segment_max_sec"}) {
             if (options.count(key) != 0) {
-                throw std::runtime_error(std::string("Nemotron ASR ") + key + " requires speaker_probabilities");
+                throw engine::runtime::InvalidRequestError(std::string("Nemotron ASR ") + key + " requires speaker_probabilities");
             }
         }
         return std::nullopt;
@@ -275,18 +275,18 @@ std::optional<SpeakerTaggingOptions> NemotronASRSessionBase::speaker_tagging_for
     out.probabilities = *path;
     const auto mode = runtime::find_option(options, {"speaker_mode"}).value_or("masked");
     if (mode != "attribution" && mode != "masked") {
-        throw std::runtime_error("Nemotron ASR speaker_mode must be attribution or masked");
+        throw engine::runtime::InvalidRequestError("Nemotron ASR speaker_mode must be attribution or masked");
     }
     out.masked = mode == "masked";
     const auto mask = runtime::find_option(options, {"speaker_mask"}).value_or("mel");
     if (mask != "mel" && mask != "audio") {
-        throw std::runtime_error("Nemotron ASR speaker_mask must be mel or audio");
+        throw engine::runtime::InvalidRequestError("Nemotron ASR speaker_mask must be mel or audio");
     }
     out.audio_mask = mask == "audio";
     if (const auto value = runtime::parse_finite_float_option(options, {"speaker_segment_gap_sec"})) out.gap_sec = *value;
     if (const auto value = runtime::parse_finite_float_option(options, {"speaker_segment_max_sec"})) out.max_event_sec = *value;
     if (out.gap_sec < 0.0 || out.max_event_sec <= 0.0) {
-        throw std::runtime_error("Nemotron ASR speaker_segment_gap_sec must be >= 0 and speaker_segment_max_sec > 0");
+        throw engine::runtime::InvalidRequestError("Nemotron ASR speaker_segment_gap_sec must be >= 0 and speaker_segment_max_sec > 0");
     }
     return out;
 }

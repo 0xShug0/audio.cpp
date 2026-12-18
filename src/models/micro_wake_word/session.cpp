@@ -49,7 +49,7 @@ public:
         runtime::validate_spec_backed_request_options(
             request.options, request.option_arrays, *contract_, "microWakeWord");
         if (!request.audio || request.audio->sample_rate != 16000 || request.audio->channels != 1) {
-            throw std::runtime_error("microWakeWord requires 16000 Hz mono audio");
+            throw engine::runtime::InvalidRequestError("microWakeWord requires 16000 Hz mono audio");
         }
         configure(request.options);
         mark_prepared();
@@ -91,7 +91,7 @@ public:
         require_prepared("microWakeWord stream");
         if (!stream_started_) throw std::runtime_error("microWakeWord stream was not started");
         if (chunk.sample_rate != 16000 || chunk.channels != 1) {
-            throw std::runtime_error("microWakeWord requires 16000 Hz mono audio chunks");
+            throw engine::runtime::InvalidRequestError("microWakeWord requires 16000 Hz mono audio chunks");
         }
         if (chunk.start_sample != received_samples_) {
             throw std::runtime_error("microWakeWord requires contiguous streaming audio chunks");
@@ -130,7 +130,7 @@ private:
         smoothing_window_ = runtime::parse_int_option(options, {"sliding_window_size"})
                                 .value_or(network_.config().sliding_window_size);
         if (threshold_ < 0.0F || threshold_ > 1.0F || smoothing_window_ < 1) {
-            throw std::runtime_error("invalid microWakeWord threshold or sliding window size");
+            throw engine::runtime::InvalidRequestError("invalid microWakeWord threshold or sliding window size");
         }
     }
 

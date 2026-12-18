@@ -275,7 +275,7 @@ MiniMaxMusic3Request MiniMaxMusic3Session::parse_request(const runtime::TaskRequ
         out.lyrics = *lyrics;
     }
     if (out.lyrics.empty()) {
-        throw std::runtime_error("MiniMax Music 3 requires lyrics");
+        throw engine::runtime::InvalidRequestError("MiniMax Music 3 requires lyrics");
     }
     if (const auto value = runtime::parse_finite_float_option(request.options, {"duration_sec", "duration_seconds"})) {
         out.duration_sec = *value;
@@ -305,19 +305,19 @@ MiniMaxMusic3Request MiniMaxMusic3Session::parse_request(const runtime::TaskRequ
         out.ensemble_takes = *value;
     }
     if (out.ensemble_takes < 1 || out.ensemble_takes > 16) {
-        throw std::runtime_error("MiniMax Music 3 ensemble_takes must be in [1, 16]");
+        throw engine::runtime::InvalidRequestError("MiniMax Music 3 ensemble_takes must be in [1, 16]");
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"ensemble_prefix_frames"})) {
         out.ensemble_prefix_frames = *value;
     }
     if (out.ensemble_prefix_frames < 0) {
-        throw std::runtime_error("MiniMax Music 3 ensemble_prefix_frames must be non-negative");
+        throw engine::runtime::InvalidRequestError("MiniMax Music 3 ensemble_prefix_frames must be non-negative");
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"flow_chunk_hop_frames"})) {
         out.flow_chunk_hop_frames = *value;
     }
     if (out.flow_chunk_hop_frames < 0) {
-        throw std::runtime_error("MiniMax Music 3 flow_chunk_hop_frames must be non-negative");
+        throw engine::runtime::InvalidRequestError("MiniMax Music 3 flow_chunk_hop_frames must be non-negative");
     }
     return out;
 }

@@ -775,7 +775,7 @@ runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & req
     }
     const Qwen3TTSRequest first_request = make_request(chunk_requests.front());
     if (!first_request.voice_clone.has_value()) {
-        throw std::runtime_error("Qwen3 base TTS requires voice clone reference audio");
+        throw engine::runtime::InvalidRequestError("Qwen3 base TTS requires voice clone reference audio");
     }
     if (speech_encoder_ == nullptr || speaker_encoder_ == nullptr) {
         throw std::runtime_error("Qwen3 base TTS session is missing voice clone runtimes");

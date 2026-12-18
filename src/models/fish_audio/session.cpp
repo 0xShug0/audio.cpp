@@ -185,7 +185,7 @@ FishAudioGenerationOptions generation_options_from_request(const runtime::TaskRe
     FishAudioGenerationOptions options;
     if (const auto value = runtime::parse_i64_option(request.options, {"max_new_tokens", "max_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Fish Audio max_new_tokens must be non-negative");
+            throw engine::runtime::InvalidRequestError("Fish Audio max_new_tokens must be non-negative");
         }
         if (*value > 0) {
             options.max_new_tokens = *value;
@@ -319,7 +319,7 @@ std::vector<FishAudioReference> references_from_voice(
     if (speaker.audio.has_value()) {
         auto reference_text = runtime::find_option(options, {kReferenceTextOption});
         if (!reference_text.has_value()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 std::string(role) + " with inline reference audio requires reference_text option");
         }
         return {FishAudioReference{
@@ -484,7 +484,7 @@ void FishAudioSession::prepare(const runtime::SessionPreparationRequest & reques
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"max_new_tokens", "max_tokens"})) {
         if (*value < 0) {
-            throw std::runtime_error("Fish Audio max_new_tokens must be non-negative");
+            throw engine::runtime::InvalidRequestError("Fish Audio max_new_tokens must be non-negative");
         }
         if (*value > 0) {
             defaults.generation.max_new_tokens = *value;

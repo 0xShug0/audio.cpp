@@ -1,4 +1,5 @@
 #include "engine/models/fireredtts3/tokenizer_text.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/tokenizers/llama_bpe.h"
 
@@ -215,7 +216,7 @@ std::string FireRedTTS3TextTokenizer::build_base_prompt(
     std::string_view reference_text,
     std::string_view text) const {
     if (!is_supported_language(language)) {
-        throw std::runtime_error("unsupported FireRedTTS3 Base language tag: " + std::string(language));
+        throw engine::runtime::InvalidRequestError("unsupported FireRedTTS3 Base language tag: " + std::string(language));
     }
     return "<|" + std::string(language) + "|><|sot|>" +
         std::string(reference_text) + std::string(text) + "<|eot|>";

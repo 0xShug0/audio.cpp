@@ -176,7 +176,7 @@ runtime::TaskResult MmsForcedAlignerSession::run(const runtime::TaskRequest & re
     if (chunk_mode == engine::audio::AudioChunkMode::Fixed ||
         chunk_mode == engine::audio::AudioChunkMode::QuietEnergy ||
         chunk_mode == engine::audio::AudioChunkMode::Vad) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "MMS forced aligner does not support standalone audio chunking; "
             "split audio and transcript into matching blocks before alignment "
             "so each request receives one audio block and its transcript block");
@@ -193,7 +193,7 @@ runtime::TaskResult MmsForcedAlignerSession::run(const runtime::TaskRequest & re
     const std::string & language = request.text_input->language;
     if (const auto it = request.options.find("language"); it != request.options.end() && !it->second.empty()) {
         if (!kLanguages.equivalent(it->second, language)) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "MMS forced aligner request language '" + language + "' conflicts with option language '" +
                 it->second + "'");
         }
@@ -214,7 +214,7 @@ runtime::TaskResult MmsForcedAlignerSession::run(const runtime::TaskRequest & re
         language,
         processor_options);
     if (static_cast<int64_t>(prepared.target_ids.size()) > max_target_tokens_) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "MMS forced aligner transcript has " + std::to_string(prepared.target_ids.size()) +
             " target tokens, exceeding max_target_tokens=" + std::to_string(max_target_tokens_));
     }

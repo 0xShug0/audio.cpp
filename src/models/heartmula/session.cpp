@@ -433,7 +433,7 @@ runtime::TaskResult HeartMuLaSession::run(const runtime::TaskRequest & request) 
 
 HeartMuLaPromptRequest HeartMuLaSession::make_request(const runtime::TaskRequest & request) const {
     if (request.audio_input.has_value()) {
-        throw std::runtime_error("HeartMuLa does not consume audio_input");
+        throw engine::runtime::InvalidRequestError("HeartMuLa does not consume audio_input");
     }
     if (request.voice.has_value() && request.voice->speaker.has_value()) {
         throw engine::runtime::InvalidRequestError("HeartMuLa does not consume speaker references");

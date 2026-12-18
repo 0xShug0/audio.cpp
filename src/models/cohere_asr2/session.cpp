@@ -267,7 +267,7 @@ private:
         stream_request_.options = request.options;
         const auto chunk_mode = audio::parse_audio_chunk_mode(request.options);
         if (chunk_mode == audio::AudioChunkMode::None)
-            throw std::runtime_error("Cohere live ASR requires audio chunking; use auto, quiet_energy, vad or fixed");
+            throw engine::runtime::InvalidRequestError("Cohere live ASR requires audio chunking; use auto, quiet_energy, vad or fixed");
         stream_seconds_ = audio::parse_audio_chunk_seconds_override(request.options).value_or(35.0f);
         partial_seconds_ = runtime::parse_finite_float_option(request.options, {"streaming_partial_interval_sec"}).value_or(0.0f);
         if (partial_seconds_ < 0 || partial_seconds_ > 5 || (partial_seconds_ > 0 && partial_seconds_ < 0.02f))

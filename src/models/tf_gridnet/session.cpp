@@ -95,7 +95,7 @@ runtime::TaskResult TFGridNetSession::run(const runtime::TaskRequest & request) 
     const auto & config = assets_->config;
     if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.size() % audio.channels ||
         (config.microphones != 1 && audio.channels != config.microphones)) {
-        throw std::runtime_error("TF-GridNet input audio format does not match the checkpoint");
+        throw engine::runtime::InvalidRequestError("TF-GridNet input audio format does not match the checkpoint");
     }
     std::vector<float> input;
     if (config.microphones == 1) {
@@ -112,7 +112,7 @@ runtime::TaskResult TFGridNetSession::run(const runtime::TaskRequest & request) 
         input = audio::interleave_planar_channels(planar, config.microphones, planar.size() / config.microphones);
     }
     const int64_t samples = input.size() / config.microphones;
-    if (samples <= config.n_fft / 2) throw std::runtime_error("TF-GridNet input must exceed its STFT reflection pad");
+    if (samples <= config.n_fft / 2) throw engine::runtime::InvalidRequestError("TF-GridNet input must exceed its STFT reflection pad");
     const float chunk_seconds = runtime::parse_finite_float_option(request.options, {"audio_chunk_duration_sec"}).value_or(2.4f);
     const float overlap_seconds = runtime::parse_finite_float_option(request.options, {"audio_chunk_overlap_sec"}).value_or(1.6f);
     const int64_t chunk = std::llrint(double(chunk_seconds) * config.sample_rate);

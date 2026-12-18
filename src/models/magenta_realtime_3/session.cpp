@@ -187,24 +187,24 @@ private:
             runtime::parse_finite_float_option(request.options, {"audio_guidance_scale"}).value_or(0.6F),
             runtime::parse_finite_float_option(request.options, {"role_guidance_scale"}).value_or(3.6F)};
         if (scales[0] < -1 || scales[0] > 4 || scales[1] < 0 || scales[1] > 2 || scales[2] < -1 || scales[2] > 4)
-            throw std::runtime_error("Magenta guidance out of range: style/role [-1,4], audio [0,2]");
+            throw engine::runtime::InvalidRequestError("Magenta guidance out of range: style/role [-1,4], audio [0,2]");
         const std::array<std::string, 8> roles = {"masked", "bass", "drums", "other", "bass+drums",
                                                 "bass+other", "drums+other", "bass+drums+other"};
         const auto role = runtime::find_option(request.options, {"target_role"}).value_or("masked");
         const auto found = std::find(roles.begin(), roles.end(), role);
-        if (found == roles.end()) throw std::runtime_error("Invalid Magenta target_role: " + role);
+        if (found == roles.end()) throw engine::runtime::InvalidRequestError("Invalid Magenta target_role: " + role);
         controls_ = {static_cast<int32_t>(found - roles.begin()) - 1,
                      static_cast<int32_t>(std::nearbyint((scales[0] + 1) / 0.2)),
                      static_cast<int32_t>(std::nearbyint(scales[1] / 0.1)),
                      static_cast<int32_t>(std::nearbyint((scales[2] + 1) / 0.2))};
         const int levels = runtime::parse_int_option(request.options, {"style_rvq_levels"}).value_or(6);
-        if (levels < 0 || levels > 12) throw std::runtime_error("Magenta style_rvq_levels must be in [0,12]");
+        if (levels < 0 || levels > 12) throw engine::runtime::InvalidRequestError("Magenta style_rvq_levels must be in [0,12]");
         style_.fill(-1);
         std::vector<float> embedding;
         if (request.voice && request.voice->speaker && request.voice->speaker->audio) {
             const auto & reference = *request.voice->speaker->audio;
             validate_audio(reference.sample_rate, reference.channels, reference.samples);
-            if (reference.samples.empty()) throw std::runtime_error("Magenta audio style reference is empty");
+            if (reference.samples.empty()) throw engine::runtime::InvalidRequestError("Magenta audio style reference is empty");
             embedding = musiccoca_->embed_audio(audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
                 reference.samples, reference.sample_rate, reference.channels, 16000));
         } else if (request.text_input && !request.text_input->text.empty()) {
@@ -228,7 +228,7 @@ private:
             const float seconds = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(10.0F);
             const double frames = std::ceil(static_cast<double>(seconds * 25.0F));
             if (seconds < 0.04F || frames >= static_cast<double>(std::numeric_limits<int64_t>::max()))
-                throw std::runtime_error("Magenta duration_sec is outside the supported frame range");
+                throw engine::runtime::InvalidRequestError("Magenta duration_sec is outside the supported frame range");
             masked_frames_ = static_cast<int64_t>(frames);
         }
         decoder_->reset(sampling);

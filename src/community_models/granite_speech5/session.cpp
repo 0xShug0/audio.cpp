@@ -113,7 +113,7 @@ GraniteSpeech5RequestOptions granite_speech5_resolve_request_options(
 
     if (const auto max_tokens = runtime::parse_int_option(request.options, {"max_tokens"})) {
         if (*max_tokens < kGraniteSpeech5MinMaxTokens || *max_tokens > kGraniteSpeech5MaxMaxTokens) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "granite_speech5 max_tokens must be in [1, 16383], got " +
                 std::to_string(*max_tokens));
         }
@@ -125,7 +125,7 @@ GraniteSpeech5RequestOptions granite_speech5_resolve_request_options(
         resolved.chunk_mode != engine::audio::AudioChunkMode::Fixed &&
         resolved.chunk_mode != engine::audio::AudioChunkMode::Vad &&
         resolved.chunk_mode != engine::audio::AudioChunkMode::None) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "granite_speech5 audio_chunk_mode must be auto, fixed, vad, or none");
     }
 
@@ -134,7 +134,7 @@ GraniteSpeech5RequestOptions granite_speech5_resolve_request_options(
         if (seconds.has_value()) {
             if (!std::isfinite(*seconds) || *seconds <= 0.0F ||
                 *seconds > kGraniteSpeech5MaxChunkSeconds) {
-                throw std::runtime_error(
+                throw engine::runtime::InvalidRequestError(
                     "granite_speech5 audio_chunk_duration_sec must be positive finite <= 120");
             }
             resolved.chunk_duration_sec = *seconds;
@@ -376,17 +376,17 @@ runtime::TaskResult GraniteSpeech5Session::run(const runtime::TaskRequest & requ
 
     const bool vad_available = engine::io::is_existing_file(vad_model_path_);
     if (options.chunk_mode == engine::audio::AudioChunkMode::Vad && !vad_available) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Granite Speech 2B audio_chunk_mode 'vad' requires granite_speech5.vad_model_path "
             "to point at an existing VAD weights file");
     }
 
     const runtime::AudioBuffer & input = *request.audio_input;
     if (input.channels <= 0) {
-        throw std::runtime_error("Granite Speech 2B run() requires a positive channel count");
+        throw engine::runtime::InvalidRequestError("Granite Speech 2B run() requires a positive channel count");
     }
     if (input.sample_rate <= 0) {
-        throw std::runtime_error("Granite Speech 2B run() requires a positive sample rate");
+        throw engine::runtime::InvalidRequestError("Granite Speech 2B run() requires a positive sample rate");
     }
     if (input.samples.size() % static_cast<size_t>(input.channels) != 0) {
         throw std::runtime_error("Granite Speech 2B interleaved samples do not match the channel count");

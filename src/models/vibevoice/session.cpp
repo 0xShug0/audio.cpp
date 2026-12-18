@@ -88,7 +88,7 @@ VibeVoiceGenerationOptions generation_options_from_request(
     }
     if (const auto value = runtime::parse_finite_float_option(request.options, {"max_length_times"})) {
         if (*value <= 0.0F) {
-            throw std::runtime_error("VibeVoice max_length_times must be positive");
+            throw engine::runtime::InvalidRequestError("VibeVoice max_length_times must be positive");
         }
         options.max_length_times = *value;
     }
@@ -317,7 +317,7 @@ VibeVoiceRequest VibeVoiceSession::make_request(const runtime::TaskRequest & req
         const auto & style = *request.voice->style;
         if (style.speaking_rate != 1.0F || style.language.has_value() || style.emotion.has_value()
             || style.pitch_shift.has_value() || style.energy_scale.has_value() || !style.tags.empty()) {
-            throw std::runtime_error("VibeVoice C++ session does not consume style conditions");
+            throw engine::runtime::InvalidRequestError("VibeVoice C++ session does not consume style conditions");
         }
     }
     if (!request.input_artifacts.empty()) {
@@ -332,7 +332,7 @@ VibeVoiceRequest VibeVoiceSession::make_request(const runtime::TaskRequest & req
     }
     const bool has_voice_ref = request.voice.has_value() && request.voice->speaker.has_value();
     if (!voice_sample_paths.empty() && has_voice_ref) {
-        throw std::runtime_error("VibeVoice request cannot combine voice_samples option with voice_ref");
+        throw engine::runtime::InvalidRequestError("VibeVoice request cannot combine voice_samples option with voice_ref");
     }
     if (!voice_sample_paths.empty()) {
         out.speakers = resolve_voice_sample_prompts(voice_sample_paths);
@@ -343,7 +343,7 @@ VibeVoiceRequest VibeVoiceSession::make_request(const runtime::TaskRequest & req
             throw engine::runtime::InvalidRequestError("VibeVoice C++ session requires speaker reference audio, not a cached voice id");
         }
         if (!speaker.audio.has_value()) {
-            throw std::runtime_error("VibeVoice C++ session speaker condition requires audio");
+            throw engine::runtime::InvalidRequestError("VibeVoice C++ session speaker condition requires audio");
         }
         out.speakers.push_back(VibeVoiceSpeakerPrompt{*speaker.audio});
     }

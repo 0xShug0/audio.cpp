@@ -146,10 +146,10 @@ SortformerV2Session::DecodeConfig SortformerV2Session::decode_config(
 void SortformerV2Session::prepare(const runtime::SessionPreparationRequest & request) {
     if (request.audio.has_value()) {
         if (request.audio->sample_rate > 0 && request.audio->sample_rate != kSampleRate) {
-            throw std::runtime_error("Sortformer v2 requires 16 kHz audio");
+            throw engine::runtime::InvalidRequestError("Sortformer v2 requires 16 kHz audio");
         }
         if (request.audio->channels <= 0) {
-            throw std::runtime_error("Sortformer v2 requires a positive channel count");
+            throw engine::runtime::InvalidRequestError("Sortformer v2 requires a positive channel count");
         }
     }
     mark_prepared();
@@ -282,7 +282,7 @@ runtime::TaskResult SortformerV2Session::run(const runtime::TaskRequest & reques
     runtime::validate_spec_backed_request_options(request.options, *contract_, "Sortformer v2");
     if (request.audio_input->sample_rate != kSampleRate || request.audio_input->channels <= 0 ||
         request.audio_input->samples.size() % static_cast<size_t>(request.audio_input->channels) != 0) {
-        throw std::runtime_error("Sortformer v2 run() received an invalid audio layout");
+        throw engine::runtime::InvalidRequestError("Sortformer v2 run() received an invalid audio layout");
     }
     const auto features = compute_sortformer_v2_features(
         *request.audio_input, *assets_, execution_context().config().threads);

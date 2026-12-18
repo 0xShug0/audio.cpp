@@ -749,13 +749,13 @@ LiveAvatarGenerateShared prepare_liveavatar_generate_shared(
         throw std::runtime_error("LiveAvatar num_clips must be positive");
     }
     if (request.denoiser_layerwise_batch <= 0) {
-        throw std::runtime_error("LiveAvatar denoiser_layerwise_batch must be positive");
+        throw engine::runtime::InvalidRequestError("LiveAvatar denoiser_layerwise_batch must be positive");
     }
     if (request.vae_encoder_chunk_size <= 0) {
         throw std::runtime_error("LiveAvatar vae_encoder_chunk_size must be positive");
     }
     if (request.target_cache_blocks < 0) {
-        throw std::runtime_error("LiveAvatar target_cache_blocks must be non-negative");
+        throw engine::runtime::InvalidRequestError("LiveAvatar target_cache_blocks must be non-negative");
     }
     if (!request.blockwise_generation && request.denoiser_layerwise && (!request.fused_cfg || request.guidance_scale <= 1.0F)) {
         throw engine::runtime::InvalidRequestError("LiveAvatar denoiser_layerwise requires batched_cfg=true and guidance_scale > 1");

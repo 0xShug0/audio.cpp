@@ -39,7 +39,7 @@ bool flag(const std::unordered_map<std::string, std::string> & options, const ch
 int bounded_option(const runtime::SessionOptions & options, const char * key, int fallback, int minimum, int maximum) {
     const auto value = runtime::parse_i64_option(options.options, {key}).value_or(fallback);
     if (value < minimum || value > maximum)
-        throw std::runtime_error(std::string(key) + " is outside the supported range");
+        throw engine::runtime::InvalidRequestError(std::string(key) + " is outside the supported range");
     return static_cast<int>(value);
 }
 
@@ -115,7 +115,7 @@ public:
         decoder_config.max_context = runtime::parse_positive_i64_option(options.options,
             {"nemotron_transcribe.max_context"}, decoder_config.max_context);
         if (decoder_config.max_context > assets_->maximum_context)
-            throw std::runtime_error("Nemotron Transcribe max_context exceeds the backbone context limit");
+            throw engine::runtime::InvalidRequestError("Nemotron Transcribe max_context exceeds the backbone context limit");
         max_context_ = decoder_config.max_context;
         decoder_config.prefill_batch_size = bounded_option(options, "nemotron_transcribe.prefill_batch_size",
             static_cast<int>(decoder_config.prefill_batch_size), 1, 2048);

@@ -131,7 +131,7 @@ AceStepRequest ace_step_parse_request(const runtime::TaskRequest &request) {
     out.source_audio = request.audio_input;
     if (const auto reference_audio = request.options.find("reference_audio"); reference_audio != request.options.end()) {
         if (reference_audio->second.empty()) {
-            throw std::runtime_error("ACE-Step reference_audio must be a non-empty WAV path");
+            throw engine::runtime::InvalidRequestError("ACE-Step reference_audio must be a non-empty WAV path");
         }
         auto wav = audio::read_wav_f32(std::filesystem::path(reference_audio->second));
         out.reference = AceStepReferenceCondition{

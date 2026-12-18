@@ -287,7 +287,7 @@ LiveAvatarGenerateRequest LiveAvatarSession::make_request(const engine::runtime:
         engine::runtime::parse_int_option(request.options, {"denoiser_layerwise_batch", "liveavatar.denoiser_layerwise_batch"})
             .value_or(static_cast<int>(out.denoiser_layerwise_batch));
     if (out.denoiser_layerwise_batch <= 0) {
-        throw std::runtime_error("LiveAvatar denoiser_layerwise_batch must be positive");
+        throw engine::runtime::InvalidRequestError("LiveAvatar denoiser_layerwise_batch must be positive");
     }
     out.vae_encoder_chunk_size =
         engine::runtime::parse_int_option(request.options, {"vae_encoder_chunk_size", "liveavatar.vae_encoder_chunk_size"})
@@ -299,13 +299,13 @@ LiveAvatarGenerateRequest LiveAvatarSession::make_request(const engine::runtime:
         engine::runtime::parse_int_option(request.options, {"vae_decoder_tile_size", "liveavatar.vae_decoder_tile_size"})
             .value_or(static_cast<int>(out.vae_decoder_tile_size));
     if (out.vae_decoder_tile_size < 0) {
-        throw std::runtime_error("LiveAvatar vae_decoder_tile_size must be non-negative");
+        throw engine::runtime::InvalidRequestError("LiveAvatar vae_decoder_tile_size must be non-negative");
     }
     out.target_cache_blocks =
         engine::runtime::parse_int_option(request.options, {"target_cache_blocks", "liveavatar.target_cache_blocks"})
             .value_or(static_cast<int>(out.target_cache_blocks));
     if (out.target_cache_blocks < 0) {
-        throw std::runtime_error("LiveAvatar target_cache_blocks must be non-negative");
+        throw engine::runtime::InvalidRequestError("LiveAvatar target_cache_blocks must be non-negative");
     }
     if (const auto value = engine::runtime::find_option(request.options, {"vae_cache_f16", "liveavatar.vae_cache_f16"})) {
         out.vae_cache_f16 = engine::runtime::parse_bool_option(*value, "vae_cache_f16");

@@ -274,7 +274,7 @@ protected:
         const auto endpoint = runtime::find_option(request.options, {"endpoint_silence_ms"});
         stream_endpoint_ms_ = endpoint ? std::stoll(*endpoint) : 0;
         if (stream_endpoint_ms_ < 0) {
-            throw std::runtime_error("GigaAM endpoint_silence_ms must not be negative");
+            throw engine::runtime::InvalidRequestError("GigaAM endpoint_silence_ms must not be negative");
         }
         if (stream_endpoint_ms_ > 0) {
             start_stream_vad();

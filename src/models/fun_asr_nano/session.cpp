@@ -216,7 +216,7 @@ void FunAsrNanoSession::prepare(
     const runtime::SessionPreparationRequest &request) {
   const auto started = Clock::now();
   if (!request.audio.has_value()) {
-    throw std::runtime_error(
+    throw engine::runtime::InvalidRequestError(
         "Fun-ASR-Nano prepare() requires an audio contract");
   }
   mark_prepared();
@@ -320,7 +320,7 @@ FunAsrNanoSession::audio_chunk_plan(const runtime::TaskRequest &request) const {
       engine::audio::parse_audio_chunk_seconds_override(request.options)
           .value_or(kDefaultChunkSeconds);
   if (!std::isfinite(seconds) || !(seconds > 0.0F)) {
-    throw std::runtime_error(
+    throw engine::runtime::InvalidRequestError(
         "Fun-ASR-Nano audio_chunk_duration_sec must be positive");
   }
   const double sample_count =

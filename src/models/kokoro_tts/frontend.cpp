@@ -1,4 +1,5 @@
 #include "engine/models/kokoro_tts/frontend.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/language.h"
 #include "engine/framework/text/language.h"
 
@@ -38,7 +39,7 @@ std::string resolve_language_code_alias(const std::string & value) {
         {"it", "i", {"i", "it-it"}}, {"ja", "j", {"j", "ja-jp"}}, {"pt", "p", {"p", "pt-br"}},
         {"zh", "z", {"z", "zh-cn", "cmn"}}});
     if (auto code = codes.find(normalized)) return std::string(*code);
-    throw std::runtime_error("unsupported Kokoro language: " + value);
+    throw engine::runtime::InvalidRequestError("unsupported Kokoro language: " + value);
 }
 
 std::string resolve_voice_id(
@@ -63,19 +64,19 @@ std::vector<std::pair<const KokoroVoicePack *, double>> resolve_voice_blend(
     while (begin != expression.end()) {
         std::match_results<std::string::const_iterator> match;
         if (!std::regex_search(begin, expression.end(), match, component, std::regex_constants::match_continuous)) {
-            throw std::runtime_error("invalid Kokoro voice blend: " + expression);
+            throw engine::runtime::InvalidRequestError("invalid Kokoro voice blend: " + expression);
         }
         const auto id = match[1].str();
         const auto it = assets.voices.find(id);
         if (it == assets.voices.end()) {
-            throw std::runtime_error("unknown Kokoro voice id: " + id);
+            throw engine::runtime::InvalidRequestError("unknown Kokoro voice id: " + id);
         }
         double weight = 1.0;
         if (match[2].matched) {
             std::istringstream number(io::trim_ascii_whitespace(match[2].str()));
             if (!(number >> weight) || number.peek() != std::char_traits<char>::eof() ||
                 !std::isfinite(weight) || weight < 0.0) {
-                throw std::runtime_error("Kokoro voice weights must be finite and nonnegative: " + expression);
+                throw engine::runtime::InvalidRequestError("Kokoro voice weights must be finite and nonnegative: " + expression);
             }
         }
         voices.emplace_back(&it->second, weight);
@@ -83,11 +84,11 @@ std::vector<std::pair<const KokoroVoicePack *, double>> resolve_voice_blend(
         begin = match[0].second;
         if (begin == expression.end()) break;
         if (*begin++ != '+' || begin == expression.end()) {
-            throw std::runtime_error("invalid Kokoro voice blend: " + expression);
+            throw engine::runtime::InvalidRequestError("invalid Kokoro voice blend: " + expression);
         }
     }
     if (!std::isfinite(total_weight) || total_weight <= 0.0) {
-        throw std::runtime_error("Kokoro voice weights must have a positive finite sum: " + expression);
+        throw engine::runtime::InvalidRequestError("Kokoro voice weights must have a positive finite sum: " + expression);
     }
     for (auto & entry : voices) entry.second /= total_weight;
     return voices;
@@ -98,7 +99,7 @@ std::string resolve_language_code(const std::optional<std::string> & hint, const
     const auto language_code = resolve_language_code_alias(*hint);
     const auto expected = language_code_from_voice_id(voice_id);
     if (language_code != expected) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Kokoro voice/language mismatch: voice " + voice_id +
             " requires lang_code=" + expected +
             " but request resolved to " + language_code);

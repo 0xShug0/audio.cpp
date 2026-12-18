@@ -57,7 +57,7 @@ int64_t positive_request_i64(
     const char * label) {
     const auto value = engine::runtime::parse_i64_option(request.options, keys).value_or(fallback);
     if (value <= 0) {
-        throw std::runtime_error(std::string("MiDashengLM-Gen ") + label + " must be positive");
+        throw engine::runtime::InvalidRequestError(std::string("MiDashengLM-Gen ") + label + " must be positive");
     }
     return value;
 }
@@ -69,7 +69,7 @@ float finite_request_float(
     const char * label) {
     const auto value = engine::runtime::parse_finite_float_option(request.options, keys).value_or(fallback);
     if (!std::isfinite(value)) {
-        throw std::runtime_error(std::string("MiDashengLM-Gen ") + label + " must be finite");
+        throw engine::runtime::InvalidRequestError(std::string("MiDashengLM-Gen ") + label + " must be finite");
     }
     return value;
 }

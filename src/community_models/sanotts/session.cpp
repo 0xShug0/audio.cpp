@@ -93,7 +93,7 @@ RequestOptions parse_request_options(const runtime::TaskRequest & request) {
         out.speaking_rate = *legacy_rate;
     }
     if (out.speaking_rate < 0.5F || out.speaking_rate > 2.0F) {
-        throw std::runtime_error("sanoTTS speaking_rate must be between 0.5 and 2.0");
+        throw engine::runtime::InvalidRequestError("sanoTTS speaking_rate must be between 0.5 and 2.0");
     }
     if (speed) {
         if (*speed < 0.5F || *speed > 2.0F) {
@@ -244,19 +244,19 @@ runtime::TaskResult SanoTtsSession::run(const runtime::TaskRequest & request) {
         throw engine::runtime::InvalidRequestError("sanoTTS requires --text input");
     }
     if (request.audio_input.has_value()) {
-        throw std::runtime_error("sanoTTS does not accept audio input");
+        throw engine::runtime::InvalidRequestError("sanoTTS does not accept audio input");
     }
     const std::string voice_language =
         assets_->graph == SanoTtsGraph::Nano ? "en" : assets_->piper.language;
     if (!piper_tts::accepts_language(voice_language, request.text_input->language)) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "this sanoTTS voice supports language '" + voice_language + "' only");
     }
     validate_chunk_mode(request);
     const int64_t chunk_size = chunk_size_from_request(request);
     auto chunks = SanoTtsFrontend::split_text(request.text_input->text, chunk_size);
     if (chunks.empty()) {
-        throw std::runtime_error("sanoTTS text must not be empty");
+        throw engine::runtime::InvalidRequestError("sanoTTS text must not be empty");
     }
 
     const auto request_options = parse_request_options(request);

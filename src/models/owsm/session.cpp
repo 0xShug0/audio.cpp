@@ -121,7 +121,7 @@ private:
         const auto mode = audio::parse_audio_chunk_mode(request.options);
         if (mode != audio::AudioChunkMode::Auto && mode != audio::AudioChunkMode::Fixed &&
             mode != audio::AudioChunkMode::None) {
-            throw std::runtime_error("OWSM v4 supports auto, fixed, and none audio chunking");
+            throw engine::runtime::InvalidRequestError("OWSM v4 supports auto, fixed, and none audio chunking");
         }
         const auto seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(30.0F);
         if (!std::isfinite(seconds) || seconds <= 0.0F || seconds > 30.0F) {

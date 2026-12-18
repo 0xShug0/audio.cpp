@@ -49,7 +49,7 @@ public:
         const auto started = std::chrono::steady_clock::now();
         const auto & audio = *request.audio_input;
         if (audio.sample_rate <= 0 || audio.channels <= 0) {
-            throw std::runtime_error("GigaAM VAD requires a positive sample rate and channel count");
+            throw engine::runtime::InvalidRequestError("GigaAM VAD requires a positive sample rate and channel count");
         }
         const auto options = parse_options(request.options);
         const bool longform = runtime::find_option(request.options, {"segmentation"}).value_or("speech") == "longform";
@@ -120,13 +120,13 @@ private:
         o.limit = runtime::parse_finite_float_option(values, {"max_segment_duration_sec"}).value_or(30.0f);
         const auto segmentation = runtime::find_option(values, {"segmentation"}).value_or("speech");
         if (segmentation != "speech" && segmentation != "longform") {
-            throw std::runtime_error("GigaAM VAD segmentation must be speech or longform");
+            throw engine::runtime::InvalidRequestError("GigaAM VAD segmentation must be speech or longform");
         }
         if (o.threshold < 0.0f || o.threshold > 1.0f || o.neg_threshold < 0.0f || o.neg_threshold > o.threshold) {
-            throw std::runtime_error("GigaAM VAD needs 0 <= neg_threshold <= threshold <= 1");
+            throw engine::runtime::InvalidRequestError("GigaAM VAD needs 0 <= neg_threshold <= threshold <= 1");
         }
         if (o.min_speech < 0.0 || o.min_silence < 0.0) {
-            throw std::runtime_error("GigaAM VAD minimum durations must be non-negative");
+            throw engine::runtime::InvalidRequestError("GigaAM VAD minimum durations must be non-negative");
         }
         if (o.limit < 1.0) {
             throw engine::runtime::InvalidRequestError("GigaAM VAD max_segment_duration_sec must be at least 1");

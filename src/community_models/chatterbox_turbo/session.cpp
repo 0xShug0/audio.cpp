@@ -81,7 +81,7 @@ void ChatterboxTurboSession::prepare(const runtime::SessionPreparationRequest & 
         throw engine::runtime::InvalidRequestError("Chatterbox Turbo prepare requires text input");
     }
     if (request.voice.has_value() && request.voice->speaker.has_value() && request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Chatterbox Turbo does not support custom voice cloning (only the built-in default voice) "
             "-- omit the speaker reference audio to use the built-in voice");
     }

@@ -35,7 +35,7 @@ runtime::RunMode ReuseSession::run_mode() const { return task_.mode; }
 
 void ReuseSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.audio || request.audio->sample_rate < 8000 || request.audio->sample_rate > 48000 || request.audio->channels < 1) {
-        throw std::runtime_error("RE-USE requires 8-48 kHz input audio");
+        throw engine::runtime::InvalidRequestError("RE-USE requires 8-48 kHz input audio");
     }
     mark_prepared();
 }
@@ -151,7 +151,7 @@ void ReuseSession::run_batch(
         const float chunk_seconds = runtime::parse_finite_float_option(
             request.options, {"audio_chunk_duration_sec"}).value_or(0);
         if (chunk_seconds != 0.0F) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "RE-USE native batching does not support audio_chunk_duration_sec");
         }
 

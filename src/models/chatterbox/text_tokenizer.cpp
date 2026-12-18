@@ -1,4 +1,5 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/language.h"
 #include "engine/framework/text/codepoints.h"
 
@@ -425,7 +426,7 @@ std::string normalize_chatterbox_language_code(const std::string & language) {
     const auto key = text::language_key(language.empty() ? "en" : language);
     const std::string normalized(text::base_language(key, "-"));
     if (text::language_index(supported, normalized) < 0) {
-        throw std::runtime_error("unsupported Chatterbox language: " + language);
+        throw engine::runtime::InvalidRequestError("unsupported Chatterbox language: " + language);
     }
     return normalized;
 }

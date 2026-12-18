@@ -49,7 +49,7 @@ std::string abc_from_options(const std::unordered_map<std::string, std::string> 
     if (const auto abc_file = runtime::find_option(options, {"abc_file"})) {
         const std::filesystem::path path(*abc_file);
         if (!engine::io::is_existing_file(path)) {
-            throw std::runtime_error("Yue2 abc_file does not exist: " + path.string());
+            throw engine::runtime::InvalidRequestError("Yue2 abc_file does not exist: " + path.string());
         }
         return engine::io::read_text_file(path);
     }
@@ -226,7 +226,7 @@ void apply_options(
     if (const auto nar_noise_file = runtime::find_option(options, {"nar_noise_file"})) {
         const std::filesystem::path path(*nar_noise_file);
         if (!engine::io::is_existing_file(path)) {
-            throw std::runtime_error("Yue2 nar_noise_file does not exist: " + path.string());
+            throw engine::runtime::InvalidRequestError("Yue2 nar_noise_file does not exist: " + path.string());
         }
         out.nar_noise = engine::io::read_f32_file(path);
         if (out.nar_noise.empty()) {
@@ -249,7 +249,7 @@ Yue2Request normalize_request(Yue2Request out) {
 
 Yue2Request parse_yue2_request(const runtime::TaskRequest & request, const Yue2GenerationConfig & defaults) {
     if (request.audio_input.has_value()) {
-        throw std::runtime_error("Yue2 does not consume audio_input");
+        throw engine::runtime::InvalidRequestError("Yue2 does not consume audio_input");
     }
     if (!request.input_artifacts.empty()) {
         throw runtime::InvalidRequestError("Yue2 does not consume input artifacts");

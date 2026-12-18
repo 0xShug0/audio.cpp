@@ -1,4 +1,5 @@
 #include "engine/models/maya1/generator.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
@@ -264,7 +265,7 @@ struct Maya1LlamaGenerator::Impl {
       throw std::runtime_error("Maya1 AR prompt is empty");
     }
     if (options.min_tokens < 0 || options.max_tokens < options.min_tokens) {
-      throw std::runtime_error("Maya1 token limits are invalid");
+      throw engine::runtime::InvalidRequestError("Maya1 token limits are invalid");
     }
     const int64_t required =
         static_cast<int64_t>(prompt_ids.size()) + options.max_tokens;

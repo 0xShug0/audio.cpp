@@ -136,7 +136,7 @@ void RvcSession::prepare(const runtime::SessionPreparationRequest & request) {
         throw engine::runtime::InvalidRequestError("RVC prepare() requires an audio contract");
     }
     if (request.audio->sample_rate <= 0 || request.audio->channels <= 0 || request.audio->max_input_samples <= 0) {
-        throw std::runtime_error("RVC prepare() received an invalid audio contract");
+        throw engine::runtime::InvalidRequestError("RVC prepare() received an invalid audio contract");
     }
     mark_prepared();
 }
@@ -154,7 +154,7 @@ runtime::TaskResult RvcSession::run(const runtime::TaskRequest & request) {
     }
     const auto & input_audio = *request.audio_input;
     if (input_audio.sample_rate <= 0 || input_audio.channels <= 0 || input_audio.samples.empty()) {
-        throw std::runtime_error("RVC run() received invalid audio_input");
+        throw engine::runtime::InvalidRequestError("RVC run() received invalid audio_input");
     }
 
     const RvcVoiceModel * voice = nullptr;

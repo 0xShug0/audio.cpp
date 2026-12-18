@@ -394,7 +394,7 @@ std::size_t resolve_reference_cache_slots(const runtime::SessionOptions &options
           {"irodori_tts.reference_cache_slots", "reference_cache_slots"})
           .value_or(kDefaultCacheSlots);
   if (slots < 0) {
-    throw std::runtime_error(
+    throw engine::runtime::InvalidRequestError(
         "irodori_tts.reference_cache_slots must be non-negative");
   }
   if (static_cast<std::uint64_t>(slots) >
@@ -535,7 +535,7 @@ resolve_speaker_embedding_path(const runtime::TaskRequest &request,
           runtime::find_option(request.options, {"speaker_embedding_file", "speaker_embedding_path"})) {
     const std::filesystem::path path(*value);
     if (!std::filesystem::is_regular_file(path)) {
-      throw std::runtime_error(
+      throw engine::runtime::InvalidRequestError(
           "Irodori-TTS speaker_embedding_file does not exist: " + *value);
     }
     return path;
@@ -1021,7 +1021,7 @@ IrodoriTTSSession::make_request(const runtime::TaskRequest &request) const {
     }
     if (runtime::find_option(request.options, {"no_ref"}).has_value() &&
         out.no_ref) {
-      throw std::runtime_error(
+      throw engine::runtime::InvalidRequestError(
           "Irodori-TTS speaker embedding cannot be combined with no_ref=true");
     }
     if (!assets_->config.use_speaker_condition) {
@@ -1036,7 +1036,7 @@ IrodoriTTSSession::make_request(const runtime::TaskRequest &request) const {
   if (const auto value = runtime::parse_finite_float_option(
           request.options, {"reference_duration_sec", "max_ref_sec"})) {
     if (*value < 0.0F) {
-      throw std::runtime_error(
+      throw engine::runtime::InvalidRequestError(
           "Irodori-TTS reference_duration_sec must be non-negative");
     }
     out.max_ref_sec = *value;

@@ -196,7 +196,7 @@ FireRedTTS3InstructRequest make_instruct_request(const runtime::TaskRequest & re
         apply_common_generation_options(request, 1234, 1.2F, out);
         return out;
     }
-    throw std::runtime_error("unknown FireRedTTS3 Instruct mode: " + mode);
+    throw engine::runtime::InvalidRequestError("unknown FireRedTTS3 Instruct mode: " + mode);
 }
 
 std::vector<runtime::TaskRequest> split_request(const runtime::TaskRequest & request) {

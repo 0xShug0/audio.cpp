@@ -112,7 +112,7 @@ std::shared_ptr<const AukAssets> select_component_assets(
     auto selected = std::make_shared<AukAssets>(*base);
     const auto variant = runtime::find_option(options.options, {"auk.variant"}).value_or("base");
     if (variant != "base" && variant != "flash") {
-        throw std::runtime_error("auk.variant must be base or flash");
+        throw engine::runtime::InvalidRequestError("auk.variant must be base or flash");
     }
     selected->flash = variant == "flash";
     const auto config = selected->model_root / ("config/auk-" + variant + ".yaml");
@@ -191,26 +191,26 @@ runtime::TaskResult AukSession::run(const runtime::TaskRequest & request) {
         (style->language || style->emotion || style->pitch_shift || style->energy_scale || !style->tags.empty());
     if (request.voice && (request.voice->speaker || unsupported_style)) {
         if (task_.task == runtime::VoiceTaskKind::AudioGeneration) {
-            throw std::runtime_error("AuK audio editing takes its source in audio_input, not a voice reference");
+            throw engine::runtime::InvalidRequestError("AuK audio editing takes its source in audio_input, not a voice reference");
         }
         if (unsupported_style || !request.voice->speaker || request.voice->speaker->cached_voice_id ||
             !request.voice->speaker->audio) {
             throw engine::runtime::InvalidRequestError("AuK voice conditioning requires speaker audio; cached voices and style fields are unsupported");
         }
-        if (reference_input) throw std::runtime_error("AuK accepts only one reference: audio_input or speaker audio");
+        if (reference_input) throw engine::runtime::InvalidRequestError("AuK accepts only one reference: audio_input or speaker audio");
         reference_input = &*request.voice->speaker->audio;
     }
     const auto duration = runtime::find_option(request.options, {"duration_sec"});
-    if (!duration && !reference_input) throw std::runtime_error("AuK no-reference synthesis requires an explicit duration");
+    if (!duration && !reference_input) throw engine::runtime::InvalidRequestError("AuK no-reference synthesis requires an explicit duration");
     // Float option parsing can turn 0.1 seconds into six frames instead of five.
     size_t consumed = 0;
     const double seconds = duration ? std::stod(*duration, &consumed) : 0.0;
     if (duration && (consumed != duration->size() || !std::isfinite(seconds) || seconds <= 0.0)) {
-        throw std::runtime_error("AuK duration must be a positive finite number");
+        throw engine::runtime::InvalidRequestError("AuK duration must be a positive finite number");
     }
     const double frame_count = std::ceil(seconds * 24000.0 / 480.0);
     if (frame_count >= double(std::numeric_limits<int64_t>::max() / 480)) {
-        throw std::runtime_error("AuK requested duration exceeds supported sample count");
+        throw engine::runtime::InvalidRequestError("AuK requested duration exceeds supported sample count");
     }
     auto frames = static_cast<int64_t>(frame_count);
     const int steps = assets_->flash ? 4 :
@@ -226,7 +226,7 @@ runtime::TaskResult AukSession::run(const runtime::TaskRequest & request) {
     // Without a voice description, text carries the complete upstream instruction.
     if (const auto description = runtime::find_option(request.options, {"instruct"})) {
         if (task_.task == runtime::VoiceTaskKind::AudioGeneration) {
-            throw std::runtime_error("AuK editing takes its instruction in text; instruct is for TTS");
+            throw engine::runtime::InvalidRequestError("AuK editing takes its instruction in text; instruct is for TTS");
         }
         instruction = "Generate speech based on the following description: \"" + *description +
             "\". The content to speak is: \"" + request.text_input->text + "\".";

@@ -89,7 +89,7 @@ MossTTSNanoGenerationOptions generation_options_from_request(
     if (const auto value = runtime::parse_int_option(request.options, {"active_codebooks"})) {
         options.active_codebooks = *value;
         if (options.active_codebooks <= 0 || options.active_codebooks > config.n_vq) {
-            throw std::runtime_error("MOSS-TTS-Nano active_codebooks is out of range");
+            throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano active_codebooks is out of range");
         }
     }
     options.seed = runtime::parse_u32_option(request.options, {"seed"})
@@ -293,7 +293,7 @@ bool reference_codes_reusable(
 
 void MossTTSNanoSession::prepare(const runtime::SessionPreparationRequest & request) {
     if (!request.text.has_value()) {
-        throw std::runtime_error("MOSS-TTS-Nano prepare() requires text");
+        throw engine::runtime::InvalidRequestError("MOSS-TTS-Nano prepare() requires text");
     }
     if (request.voice.has_value() && request.voice->speaker.has_value() &&
         request.voice->speaker->audio.has_value()) {

@@ -387,7 +387,7 @@ runtime::TaskResult BreezeTTSSession::generate_stream(const runtime::TaskRequest
     }
     const auto lookahead = runtime::parse_i64_option(request.options, {"stream_lookahead_margin"}).value_or(0);
     if (lookahead < 0) {
-        throw std::runtime_error("BreezeTTS stream_lookahead_margin must be non-negative");
+        throw engine::runtime::InvalidRequestError("BreezeTTS stream_lookahead_margin must be non-negative");
     }
     runtime::StreamingAudioConfig config;
     config.frames_per_chunk = static_cast<size_t>(frames_per_event);

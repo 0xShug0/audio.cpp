@@ -296,12 +296,12 @@ private:
         }
         const runtime::AudioBuffer * ref = reference_audio(request);
         if (ref == nullptr || ref->samples.empty()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "zipvoice requires reference voice audio (voice preset or voice_ref)");
         }
         const auto ref_text_it = request.options.find("reference_text");
         if (ref_text_it == request.options.end() || ref_text_it->second.empty()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "zipvoice requires reference_text (transcript of the reference audio)");
         }
     }

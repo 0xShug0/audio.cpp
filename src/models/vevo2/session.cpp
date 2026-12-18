@@ -1017,7 +1017,7 @@ Vevo2Request Vevo2Session::make_request(const runtime::TaskRequest & request) co
     const std::string route_name = runtime::find_option(request.options, {"route"}).value_or(default_route_for_task(task_.task));
     const auto parsed = parse_route(route_name);
     if (!route_matches_task(parsed.route, task_.task)) {
-        throw std::runtime_error("Vevo2 route " + route_name + " is not valid for task " +
+        throw engine::runtime::InvalidRequestError("Vevo2 route " + route_name + " is not valid for task " +
             std::string(runtime::to_string(task_.task)));
     }
     out.path = parsed.path;
@@ -1144,7 +1144,7 @@ Vevo2Request Vevo2Session::make_request(const runtime::TaskRequest & request) co
         request.voice->speaker->audio.has_value()) {
         out.refs.timbre_ref_audio = normalize_audio_to_24k_mono(*request.voice->speaker->audio);
     } else {
-        throw std::runtime_error("Vevo2 requires target_voice or voice speaker audio");
+        throw engine::runtime::InvalidRequestError("Vevo2 requires target_voice or voice speaker audio");
     }
 
     if (out.generation.reference_duration_seconds.has_value()) {

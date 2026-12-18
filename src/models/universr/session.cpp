@@ -55,7 +55,7 @@ runtime::TaskResult UniverSRSession::run(const runtime::TaskRequest & request) {
     const auto seed = runtime::parse_u64_option(request.options, {"seed"}).value_or(42);
     const float chunk_seconds = runtime::parse_finite_float_option(request.options, {"audio_chunk_duration_sec"}).value_or(0.0f);
     if (steps < 1 || guidance < 0 || (method != "euler" && method != "midpoint" && method != "rk4")) {
-        throw std::runtime_error("UniverSR requires positive steps, nonnegative guidance, and euler/midpoint/rk4");
+        throw engine::runtime::InvalidRequestError("UniverSR requires positive steps, nonnegative guidance, and euler/midpoint/rk4");
     }
     for (float sample : input.samples) {
         if (!std::isfinite(sample)) {

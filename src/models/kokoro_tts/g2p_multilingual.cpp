@@ -1,4 +1,5 @@
 #include "engine/models/kokoro_tts/g2p_multilingual.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
 #include "engine/framework/text/espeak_phonemizer.h"
@@ -305,7 +306,7 @@ std::string MultilingualG2P::phonemize(const std::string & text, const std::stri
     static const std::map<std::string, std::string> langs = {{"a", "en-us"}, {"b", "en"},
         {"e", "es"}, {"f", "fr-fr"}, {"h", "hi"}, {"i", "it"}, {"p", "pt-br"}};
     auto it = langs.find(language);
-    if (it == langs.end()) throw std::runtime_error("Unsupported Kokoro language: " + language);
+    if (it == langs.end()) throw engine::runtime::InvalidRequestError("Unsupported Kokoro language: " + language);
     // English has its own mapping upstream, and gets it here too.
     if (language == "a" || language == "b") {
         return english_kokoro_mapping(espeak_raw(text, it->second, impl_->root), language == "b");

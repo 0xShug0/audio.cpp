@@ -174,7 +174,7 @@ PiperTtsGenerationOptions PiperTtsSession::generation_options(
         out.speaking_rate = *request.voice->style->speaking_rate;
     }
     if (!std::isfinite(out.speaking_rate) || out.speaking_rate < 0.5F || out.speaking_rate > 2.0F) {
-        throw std::runtime_error("Piper TTS speaking_rate must be between 0.5 and 2.0");
+        throw engine::runtime::InvalidRequestError("Piper TTS speaking_rate must be between 0.5 and 2.0");
     }
     if (const auto value = runtime::parse_finite_float_option(
             request.options,
@@ -182,7 +182,7 @@ PiperTtsGenerationOptions PiperTtsSession::generation_options(
         out.variation = *value;
     }
     if (out.variation < 0.0F || out.variation > 1.0F) {
-        throw std::runtime_error("Piper TTS variation must be between 0.0 and 1.0");
+        throw engine::runtime::InvalidRequestError("Piper TTS variation must be between 0.0 and 1.0");
     }
     if (const auto value = runtime::parse_finite_float_option(
             request.options,
@@ -204,10 +204,10 @@ runtime::TaskResult PiperTtsSession::run(const runtime::TaskRequest & request) {
         throw engine::runtime::InvalidRequestError("Piper TTS requires --text input");
     }
     if (request.audio_input.has_value()) {
-        throw std::runtime_error("Piper TTS does not accept audio input");
+        throw engine::runtime::InvalidRequestError("Piper TTS does not accept audio input");
     }
     if (!piper_tts::accepts_language("en", request.text_input->language)) {
-        throw std::runtime_error("Piper TTS supports English only");
+        throw engine::runtime::InvalidRequestError("Piper TTS supports English only");
     }
     const int64_t chunk_size = chunk_size_from_request(request);
     const auto chunk_mode = engine::text::parse_text_chunk_mode_override(request.options)
@@ -217,7 +217,7 @@ runtime::TaskResult PiperTtsSession::run(const runtime::TaskRequest & request) {
         chunk_size,
         chunk_mode);
     if (chunks.empty()) {
-        throw std::runtime_error("Piper TTS text must not be empty");
+        throw engine::runtime::InvalidRequestError("Piper TTS text must not be empty");
     }
 
     const auto base_options = generation_options(request);

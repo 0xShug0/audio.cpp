@@ -40,7 +40,7 @@ runtime::SessionOptions validate_session_setup(
     }
     for (const char * key : {"weight_type", "graph_arena_mb", "weight_context_mb"}) {
         if (options.options.find(key) != options.options.end()) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "Niagara ASR session option " + std::string(key) +
                 " must use the normalized key niagara_asr." + key);
         }
@@ -55,7 +55,7 @@ std::unordered_map<std::string, std::string> validate_request_options(
     runtime::validate_spec_backed_request_options(options, contract, "Niagara ASR");
     const auto it = options.find("audio_chunk_mode");
     if (it != options.end() && it->second != "none") {
-        throw std::runtime_error("Niagara ASR supports only audio_chunk_mode=none");
+        throw engine::runtime::InvalidRequestError("Niagara ASR supports only audio_chunk_mode=none");
     }
     return options;
 }

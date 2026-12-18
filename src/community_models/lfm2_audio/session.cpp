@@ -372,7 +372,7 @@ Lfm2AudioSession::RequestOptions Lfm2AudioSession::parse_request_options(const r
 
     if (const auto language = runtime::find_option(request.options, {"language"});
         language.has_value() && *language != "auto" && *language != language_) {
-        throw std::runtime_error("this LFM2-Audio checkpoint transcribes " + language_ + ", not " + *language);
+        throw engine::runtime::InvalidRequestError("this LFM2-Audio checkpoint transcribes " + language_ + ", not " + *language);
     }
 
     return out;
@@ -583,13 +583,13 @@ Lfm2AudioTtsSession::RequestOptions Lfm2AudioTtsSession::parse_request(const run
     }
 
     if (!language.empty() && language != "auto" && language != language_) {
-        throw std::runtime_error("this LFM2-Audio checkpoint speaks " + language_ + ", not " + language);
+        throw engine::runtime::InvalidRequestError("this LFM2-Audio checkpoint speaks " + language_ + ", not " + language);
     }
 
     std::string voice;
     if (request.voice.has_value() && request.voice->speaker.has_value()) {
         if (request.voice->speaker->audio.has_value()) {
-            throw std::runtime_error("LFM2-Audio speaks with its built-in voices and does not clone reference audio");
+            throw engine::runtime::InvalidRequestError("LFM2-Audio speaks with its built-in voices and does not clone reference audio");
         }
 
         voice = request.voice->speaker->cached_voice_id.value_or("");
@@ -879,11 +879,11 @@ Lfm2AudioChatSession::RequestOptions Lfm2AudioChatSession::parse_request(const r
 
     if (const auto language = runtime::find_option(request.options, {"language"});
         language.has_value() && *language != "auto" && *language != language_) {
-        throw std::runtime_error("this LFM2-Audio checkpoint speaks " + language_ + ", not " + *language);
+        throw engine::runtime::InvalidRequestError("this LFM2-Audio checkpoint speaks " + language_ + ", not " + *language);
     }
 
     if (request.voice.has_value() && request.voice->speaker.has_value()) {
-        throw std::runtime_error("LFM2-Audio s2s replies in the checkpoint's voice and takes no voice");
+        throw engine::runtime::InvalidRequestError("LFM2-Audio s2s replies in the checkpoint's voice and takes no voice");
     }
 
     RequestOptions out;

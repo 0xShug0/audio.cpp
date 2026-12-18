@@ -104,7 +104,7 @@ TinyVocaGenerationOptions TinyVocaSession::generation_options(const runtime::Tas
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"semitone_shift"})) {
         if (*value < -24 || *value > 24) {
-            throw std::runtime_error("tiny-voca semitone_shift must be between -24 and 24");
+            throw engine::runtime::InvalidRequestError("tiny-voca semitone_shift must be between -24 and 24");
         }
         out.pitch_shift = static_cast<float>(*value) * kSemitone;
     }
@@ -119,7 +119,7 @@ TinyVocaGenerationOptions TinyVocaSession::generation_options(const runtime::Tas
         out.pitch_range = *value;
     }
     if (out.pitch_range < 0.0F || out.pitch_range > 3.0F) {
-        throw std::runtime_error("tiny-voca pitch_range must be between 0 and 3");
+        throw engine::runtime::InvalidRequestError("tiny-voca pitch_range must be between 0 and 3");
     }
     if (const auto value = runtime::parse_u64_option(request.options, {"seed"})) {
         out.seed = static_cast<uint32_t>(*value);
@@ -165,7 +165,7 @@ runtime::TaskResult TinyVocaSession::run(const runtime::TaskRequest & request) {
         throw engine::runtime::InvalidRequestError("tiny-voca requires text input");
     }
     if (request.audio_input.has_value()) {
-        throw std::runtime_error("tiny-voca does not accept audio input");
+        throw engine::runtime::InvalidRequestError("tiny-voca does not accept audio input");
     }
     require_english(request);
     runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, kModelName);

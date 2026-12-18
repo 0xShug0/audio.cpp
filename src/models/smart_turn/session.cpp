@@ -31,7 +31,7 @@ public:
 
     void prepare(const runtime::SessionPreparationRequest & request) override {
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Smart Turn");
-        if (!request.audio) throw std::runtime_error("Smart Turn preparation requires audio");
+        if (!request.audio) throw engine::runtime::InvalidRequestError("Smart Turn preparation requires audio");
         mark_prepared();
     }
 
@@ -41,7 +41,7 @@ public:
         if (!request.audio_input) throw engine::runtime::InvalidRequestError("Smart Turn requires audio_input");
         const auto & audio = *request.audio_input;
         if (audio.sample_rate != 16000 || audio.channels != 1) {
-            throw std::runtime_error("Smart Turn requires 16000 Hz mono audio");
+            throw engine::runtime::InvalidRequestError("Smart Turn requires 16000 Hz mono audio");
         }
         const float threshold = runtime::parse_finite_float_option(request.options, {"threshold"}).value_or(0.5f);
         if (threshold < 0.0f || threshold > 1.0f) {

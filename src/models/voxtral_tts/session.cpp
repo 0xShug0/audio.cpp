@@ -109,7 +109,7 @@ private:
         const auto steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(7);
         const auto guidance = runtime::parse_finite_float_option(request.options, {"guidance_scale"}).value_or(1.2F);
         if (max_frames <= 0 || steps <= 0 || guidance < 0) {
-            throw std::runtime_error("Voxtral TTS token limit, inference steps, or guidance is invalid");
+            throw engine::runtime::InvalidRequestError("Voxtral TTS token limit, inference steps, or guidance is invalid");
         }
         auto seed = runtime::parse_u64_option(request.options, {"seed"}).value_or(runtime::random_u64_seed());
         const auto chunk_size = text::parse_text_chunk_size_override(request.options).value_or(300);

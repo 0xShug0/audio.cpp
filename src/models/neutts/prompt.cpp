@@ -1,4 +1,5 @@
 #include "engine/models/neutts/prompt.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/preparation.h"
 
 #include "engine/framework/tokenizers/llama_bpe.h"
@@ -38,7 +39,7 @@ std::string checked_emotion(const NeuTTSAssets & assets, std::string emotion) {
         emotion = "neutral";
     }
     if (!contains(assets.backbone.supported_emotions, emotion)) {
-        throw std::runtime_error("unsupported NeuTTS emotion: " + emotion);
+        throw engine::runtime::InvalidRequestError("unsupported NeuTTS emotion: " + emotion);
     }
     return emotion;
 }
@@ -87,7 +88,7 @@ NeuTTSPrompt NeuTTSPromptBuilder::build(
     const std::string & emotion) const {
     const auto speaker_it = impl_->assets->speakers.find(speaker.empty() ? "emily" : speaker);
     if (speaker_it == impl_->assets->speakers.end()) {
-        throw std::runtime_error("unsupported NeuTTS speaker: " + speaker);
+        throw engine::runtime::InvalidRequestError("unsupported NeuTTS speaker: " + speaker);
     }
     const auto resolved_emotion = checked_emotion(*impl_->assets, emotion);
     const bool has_emotion_token = resolved_emotion != "neutral";

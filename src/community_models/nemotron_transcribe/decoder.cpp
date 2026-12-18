@@ -4,6 +4,7 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/moe_engine/moe_prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/kv_cache.h"
 #include "engine/framework/modules/feed_forward_modules.h"
 #include "engine/framework/sampling/hf_sampler.h"
@@ -531,7 +532,7 @@ void validate_generation_options(const GenerationOptions & options, int64_t max_
         !std::isfinite(options.temperature) || (options.do_sample && options.temperature <= 0.0F) ||
         options.top_k < 0 || !std::isfinite(options.top_p) || options.top_p < 0.0F || options.top_p > 1.0F ||
         !std::isfinite(options.repetition_penalty) || options.repetition_penalty <= 0.0F) {
-        throw std::runtime_error("Nemotron-H invalid generation options");
+        throw engine::runtime::InvalidRequestError("Nemotron-H invalid generation options");
     }
 }
 
@@ -630,7 +631,7 @@ struct NemotronHDecoderRuntime::Impl {
         }
         const int64_t steps = static_cast<int64_t>(before.size()) + frames + static_cast<int64_t>(after.size());
         if (steps == 0 || steps > c.max_context - options.max_new_tokens) {
-            throw std::runtime_error("Nemotron-H prompt plus max_new_tokens exceeds context or prompt is empty");
+            throw engine::runtime::InvalidRequestError("Nemotron-H prompt plus max_new_tokens exceeds context or prompt is empty");
         }
         auto validate_ids = [&](const std::vector<int32_t> & ids) {
             for (int32_t token : ids) {

@@ -508,7 +508,7 @@ runtime::TaskResult ChatterboxSession::run_voice_conversion(const runtime::TaskR
     } else if (request.audio_input.has_value()) {
         source_audio = *request.audio_input;
     } else {
-        throw std::runtime_error("Chatterbox VC requires --source-audio or audio_input");
+        throw engine::runtime::InvalidRequestError("Chatterbox VC requires --source-audio or audio_input");
     }
 
     runtime::AudioBuffer target_voice;
@@ -518,7 +518,7 @@ runtime::TaskResult ChatterboxSession::run_voice_conversion(const runtime::TaskR
         request.voice->speaker->audio.has_value()) {
         target_voice = *request.voice->speaker->audio;
     } else {
-        throw std::runtime_error("Chatterbox VC requires --target-voice or target speaker audio");
+        throw engine::runtime::InvalidRequestError("Chatterbox VC requires --target-voice or target speaker audio");
     }
 
     const auto config = make_voice_conversion_config(request.options);

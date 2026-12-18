@@ -46,7 +46,7 @@ public:
 
     void prepare(const runtime::SessionPreparationRequest & request) override {
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "CED");
-        if (!request.audio) throw std::runtime_error("CED preparation requires audio");
+        if (!request.audio) throw engine::runtime::InvalidRequestError("CED preparation requires audio");
         mark_prepared();
     }
 
@@ -56,7 +56,7 @@ public:
         if (!request.audio_input) throw engine::runtime::InvalidRequestError("CED requires audio_input");
         const int top_k = runtime::parse_int_option(request.options, {"top_k"}).value_or(10);
         if (top_k < 1 || static_cast<size_t>(top_k) > assets_->config.labels.size()) {
-            throw std::runtime_error("CED top_k is outside the label count");
+            throw engine::runtime::InvalidRequestError("CED top_k is outside the label count");
         }
         const auto started = std::chrono::steady_clock::now();
         const auto & audio = *request.audio_input;

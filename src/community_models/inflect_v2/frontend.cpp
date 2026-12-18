@@ -1,4 +1,5 @@
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/community_models/inflect_v2/frontend.h"
 
 #include "engine/framework/io/text.h"
@@ -452,7 +453,7 @@ InflectV2FrontendOutput InflectV2Frontend::encode(const std::string & text) cons
     InflectV2FrontendOutput out;
     out.normalized_text = normalize(text);
     if (out.normalized_text.empty()) {
-        throw std::runtime_error("Inflect v2 text must not be empty");
+        throw engine::runtime::InvalidRequestError("Inflect v2 text must not be empty");
     }
     out.phoneme_text = prep::prepare_text(state_->espeak.phonemize(out.normalized_text, kEspeakOptions), kCollapse);
     out.phoneme_text = engine::text::replace_all(std::move(out.phoneme_text), "sˈæskɐtʃˌuːən", "sɐskˈætʃəwən");

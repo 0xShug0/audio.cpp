@@ -165,7 +165,7 @@ float duration_option(
     float minimum) {
     const float value = runtime::parse_finite_float_option(options.options, {key}).value_or(fallback);
     if (value < minimum) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             std::string(key) + " must be at least " + std::to_string(minimum));
     }
     return value;
@@ -199,7 +199,7 @@ std::string offline_mode_option(const runtime::SessionOptions& options, const st
         runtime::find_option(options.options, {prefix + "offline_mode"})
             .value_or("full_context");
     if (value != "full_context" && value != "long_form" && value != "auto") {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             prefix + "offline_mode must be 'full_context', 'long_form', or 'auto'");
     }
     return value;
@@ -210,7 +210,7 @@ std::string streaming_attention_mode_option(const runtime::SessionOptions& optio
         runtime::find_option(options.options, {prefix + "streaming_attention_mode"})
             .value_or("full_context");
     if (value != "full_context") {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             prefix + "streaming_attention_mode currently supports only 'full_context'");
     }
     return value;
@@ -309,9 +309,9 @@ ParakeetDecodeOptions ParakeetTDTSessionBase::decode_options_for_request(const r
         hotwords = request.text_input->text;
     const auto strength = runtime::parse_float_option(request.options, {"hotwords_score"}).value_or(2.f);
     if (!std::isfinite(strength) || strength < 0 || strength > 100)
-        throw std::runtime_error(std::string(implementation.hotword_name) + " hotwords_score must be between 0 and 100");
+        throw engine::runtime::InvalidRequestError(std::string(implementation.hotword_name) + " hotwords_score must be between 0 and 100");
     if (hotwords || array != request.option_arrays.end()) {
-        if (!native_hotwords) throw std::runtime_error("hotwords currently require a Phonon-2 package");
+        if (!native_hotwords) throw engine::runtime::InvalidRequestError("hotwords currently require a Phonon-2 package");
         std::vector<PhononHotword> terms;
         if (hotwords) terms = parse_phonon_hotwords(*hotwords);
         else {
@@ -348,7 +348,7 @@ ParakeetTDTOfflineSession::ParakeetTDTOfflineSession(
     if (strategy == "stateless") {
         long_form_strategy_ = LongFormStrategy::Stateless;
     } else if (strategy != "stateful") {
-        throw std::runtime_error(option_prefix_ + "long_form_strategy must be 'stateful' or 'stateless'");
+        throw engine::runtime::InvalidRequestError(option_prefix_ + "long_form_strategy must be 'stateful' or 'stateless'");
     }
     const int sample_rate = assets_->config.frontend.sample_rate;
     center_samples_ = seconds_to_samples(
@@ -495,7 +495,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run(const runtime::TaskRequest & 
         normalized_request.audio_input->samples.size() %
                 static_cast<size_t>(normalized_request.audio_input->channels) !=
             0) {
-        throw std::runtime_error("Parakeet TDT run() received an invalid audio layout");
+        throw engine::runtime::InvalidRequestError("Parakeet TDT run() received an invalid audio layout");
     }
     const auto wall_start = Clock::now();
     auto decode_options = decode_options_for_request(normalized_request);
@@ -509,7 +509,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run(const runtime::TaskRequest & 
     decode_options.audio_end_sample = target_samples;
     const auto chunk_mode = engine::audio::parse_audio_chunk_mode(normalized_request.options);
     if (chunk_mode == engine::audio::AudioChunkMode::QuietEnergy) {
-        throw std::runtime_error("Parakeet TDT supports audio_chunk_mode=auto, fixed, vad, or none");
+        throw engine::runtime::InvalidRequestError("Parakeet TDT supports audio_chunk_mode=auto, fixed, vad, or none");
     }
     runtime::TaskResult result;
     const bool use_long_form =

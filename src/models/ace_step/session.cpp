@@ -297,7 +297,7 @@ runtime::TaskResult AceStepSession::run(const runtime::TaskRequest &request) {
     const bool flow_edit_morph = ace_step_request_uses_flow_edit_morph(ace_request);
     if (ace_request.rewrite_caption) {
         if (flow_edit_morph || !route.uses_planner) {
-            throw std::runtime_error("ACE-Step rewrite_caption requires a planner route");
+            throw engine::runtime::InvalidRequestError("ACE-Step rewrite_caption requires a planner route");
         }
         const auto planner_ensure_start = Clock::now();
         ensure_planner();

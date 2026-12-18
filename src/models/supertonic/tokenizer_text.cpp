@@ -1,4 +1,5 @@
 #include "engine/models/supertonic/tokenizer_text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/text/preparation.h"
@@ -55,7 +56,7 @@ SupertonicTextInputs SupertonicTextTokenizer::encode(const std::string & text, c
 
 std::string SupertonicTextTokenizer::preprocess(const std::string & text, const std::string & language) const {
     if (kLanguages.find(language) == kLanguages.end()) {
-        throw std::runtime_error("invalid Supertonic language: " + language);
+        throw engine::runtime::InvalidRequestError("invalid Supertonic language: " + language);
     }
     // Like the reference, normalize first: full-width punctuation and spaces are plain ASCII
     // by the time the replacements and the final period check run. Emoji are dropped next.

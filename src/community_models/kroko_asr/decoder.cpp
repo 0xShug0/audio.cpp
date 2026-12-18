@@ -1,4 +1,5 @@
 #include "engine/community_models/kroko_asr/decoder.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -291,7 +292,7 @@ void KrokoTransducerDecoder::configure(
     }
     if (!std::isfinite(options.hotwords_score) ||
         options.hotwords_score < 0.0F) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Kroko hotwords_score must be a finite non-negative number");
     }
     if (!options.hotwords.empty() &&

@@ -774,7 +774,7 @@ runtime::TaskResult EchoTtsSession::run(const runtime::TaskRequest & request) {
     }
     if (!request.voice.has_value() || !request.voice->speaker.has_value() ||
         !request.voice->speaker->audio.has_value()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Echo-TTS requires speaker reference audio; pass --voice-ref <wav> "
             "(--target-voice is for path-based voice conversion, not cloning)");
     }

@@ -1,4 +1,5 @@
 #include "engine/community_models/haru/conversation.h"
+#include "engine/framework/runtime/errors.h"
 
 #include "engine/framework/text/codepoints.h"
 
@@ -84,7 +85,7 @@ Conversation::Conversation(ConversationRuntime & model, ConversationOptions opti
         options_.temperature < 0 || !std::isfinite(options_.top_p) || options_.top_p <= 0 || options_.top_p > 1 ||
         options_.top_k < 0 || !std::isfinite(options_.eop_bias) || options_.max_frames <= 0 ||
         options_.max_frames > model_.backbone_config_.decoder.decode_cache_steps) {
-        throw std::invalid_argument("invalid Haru conversation sampling or frame options");
+        throw engine::runtime::InvalidRequestError("invalid Haru conversation sampling or frame options");
     }
     prepare_reference(options_.reference_mono_24k);
 }

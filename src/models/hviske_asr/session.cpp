@@ -257,7 +257,7 @@ HviskeDecodingOptions HviskeASRSession::decoding_options_for_request(
     }
     if (const auto value = runtime::parse_finite_float_option(request_options, {"length_penalty"})) {
         if (*value <= 0.0f) {
-            throw std::runtime_error("Hviske ASR length_penalty must be positive");
+            throw engine::runtime::InvalidRequestError("Hviske ASR length_penalty must be positive");
         }
         options.length_penalty = *value;
     }

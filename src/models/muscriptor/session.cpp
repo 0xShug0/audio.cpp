@@ -270,7 +270,7 @@ runtime::TaskResult MuScriptorSession::transcribe(
     }
     generation.seed = static_cast<uint64_t>(runtime::parse_i64_option(request.options, {"seed"}).value_or(0));
     if (generation.prelude_forcing && generation.batch_size > 1) {
-        throw std::runtime_error("MuScriptor batch_size > 1 requires prelude_forcing=false");
+        throw engine::runtime::InvalidRequestError("MuScriptor batch_size > 1 requires prelude_forcing=false");
     }
     if (generation.temperature < 0.0F) {
         throw engine::runtime::InvalidRequestError("MuScriptor temperature must be non-negative");

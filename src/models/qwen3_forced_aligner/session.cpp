@@ -169,7 +169,7 @@ runtime::TaskResult Qwen3ForcedAlignerSession::run(const runtime::TaskRequest & 
     if (mode == engine::audio::AudioChunkMode::Fixed ||
         mode == engine::audio::AudioChunkMode::QuietEnergy ||
         mode == engine::audio::AudioChunkMode::Vad) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "Qwen3 forced aligner does not support standalone audio chunking; "
             "chunk audio before ASR so each aligner request receives matching audio and transcript");
     }
@@ -185,10 +185,10 @@ runtime::TaskResult Qwen3ForcedAlignerSession::run_single(const runtime::TaskReq
     }
     const int64_t run_index = run_index_++;
     if (request.audio_input->channels <= 0) {
-        throw std::runtime_error("Qwen3 forced aligner audio requires positive channels");
+        throw engine::runtime::InvalidRequestError("Qwen3 forced aligner audio requires positive channels");
     }
     if (request.audio_input->samples.size() % static_cast<size_t>(request.audio_input->channels) != 0) {
-        throw std::runtime_error("Qwen3 forced aligner audio samples must be divisible by channel count");
+        throw engine::runtime::InvalidRequestError("Qwen3 forced aligner audio samples must be divisible by channel count");
     }
     const int64_t audio_frames =
         static_cast<int64_t>(request.audio_input->samples.size() / static_cast<size_t>(request.audio_input->channels));

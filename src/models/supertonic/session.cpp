@@ -223,7 +223,7 @@ SupertonicGenerationOptions SupertonicSession::generation_options_from_request(c
         request.voice->style->speaking_rate.has_value()) {
         const float rate = *request.voice->style->speaking_rate;
         if (!std::isfinite(rate) || rate <= 0.0f) {
-            throw std::runtime_error("Supertonic speaking_rate must be positive and finite");
+            throw engine::runtime::InvalidRequestError("Supertonic speaking_rate must be positive and finite");
         }
         options.speaking_rate = rate;
     }
@@ -238,7 +238,7 @@ void SupertonicSession::validate_request(const runtime::TaskRequest & request) c
         throw engine::runtime::InvalidRequestError("Supertonic requires --text input");
     }
     if (request.audio_input.has_value()) {
-        throw std::runtime_error("Supertonic does not accept audio input");
+        throw engine::runtime::InvalidRequestError("Supertonic does not accept audio input");
     }
 }
 

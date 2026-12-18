@@ -134,7 +134,7 @@ F5TTSSession::F5TTSSession(
     if (const auto fb = runtime::find_option(options.options, {"f5_tts.frame_budget", "frame_budget"})) {
         frame_budget_ = std::stoi(*fb);
         if (frame_budget_ < 256 || frame_budget_ > 8192) {
-            throw std::runtime_error(
+            throw engine::runtime::InvalidRequestError(
                 "f5_tts.frame_budget must be within [256, 8192] mel frames");
         }
     }
@@ -175,12 +175,12 @@ runtime::TaskResult F5TTSSession::run(const runtime::TaskRequest & request) {
     }
     const runtime::AudioBuffer * ref = reference_audio(request);
     if (ref == nullptr || ref->samples.empty()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "F5-TTS requires reference voice audio (voice preset or voice_ref)");
     }
     const auto ref_text_it = request.options.find("reference_text");
     if (ref_text_it == request.options.end() || ref_text_it->second.empty()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "F5-TTS requires reference_text (transcript of the reference audio)");
     }
 

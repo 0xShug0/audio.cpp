@@ -106,7 +106,7 @@ void reject_enabled_denoise(
   const auto match = runtime::find_option_match(options, keys);
   if (match.has_value() &&
       runtime::parse_bool_option(match->value, match->key)) {
-    throw std::runtime_error(
+    throw engine::runtime::InvalidRequestError(
         "VoxCPM1 denoise is disabled in this implementation");
   }
 }
@@ -716,7 +716,7 @@ VoxCPM1GenerationOptions VoxCPM1SessionBase::generation_options_from_request(
                             "cfm_noise_file"})
           .value_or("");
   if (options.min_tokens < 0) {
-    throw std::runtime_error("VoxCPM1 min_tokens must be non-negative");
+    throw engine::runtime::InvalidRequestError("VoxCPM1 min_tokens must be non-negative");
   }
   if (options.max_tokens < 0) {
     throw engine::runtime::InvalidRequestError("VoxCPM1 max_tokens must be non-negative");
@@ -762,7 +762,7 @@ void VoxCPM1SessionBase::validate_request(
     throw engine::runtime::InvalidRequestError("VoxCPM1 requires text input");
   }
   if (request.text_input->text.empty()) {
-    throw std::runtime_error("VoxCPM1 text input must not be empty");
+    throw engine::runtime::InvalidRequestError("VoxCPM1 text input must not be empty");
   }
   if (request.voice.has_value()) {
     if (request.voice->style.has_value()) {
@@ -770,14 +770,14 @@ void VoxCPM1SessionBase::validate_request(
       if (style.language.has_value() || style.emotion.has_value() ||
           style.pitch_shift.has_value() || style.energy_scale.has_value() ||
           !style.tags.empty()) {
-        throw std::runtime_error(
+        throw engine::runtime::InvalidRequestError(
             "VoxCPM1 C++ session does not consume style conditions");
       }
     }
     if (request.voice->speaker.has_value()) {
       const auto &speaker = *request.voice->speaker;
       if (speaker.cached_voice_id.has_value()) {
-        throw std::runtime_error("VoxCPM1 C++ session requires speaker "
+        throw engine::runtime::InvalidRequestError("VoxCPM1 C++ session requires speaker "
                                  "reference audio, not a cached voice id");
       }
       if (!speaker.audio.has_value()) {

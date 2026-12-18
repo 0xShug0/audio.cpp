@@ -154,7 +154,7 @@ std::size_t resolve_cache_slots(
     const int64_t slots = runtime::parse_i64_option(options.options, keys)
         .value_or(kDefaultCacheSlots);
     if (slots < 0) {
-        throw std::runtime_error(std::string(option_name) + " must be non-negative");
+        throw engine::runtime::InvalidRequestError(std::string(option_name) + " must be non-negative");
     }
     if (static_cast<std::uint64_t>(slots) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error(std::string(option_name) + " is too large");

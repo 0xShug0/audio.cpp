@@ -60,7 +60,7 @@ class Session final : public runtime::RuntimeSessionBase,
         GenerateOptions options;
         const auto image = runtime::find_option(request.options, {"reference_image_file"});
         if (!image || image->empty())
-            throw std::runtime_error("FlashHead requires reference_image_file");
+            throw engine::runtime::InvalidRequestError("FlashHead requires reference_image_file");
         options.reference_image = *image;
         options.height = runtime::parse_int_option(request.options, {"height"}).value_or(512);
         options.width = runtime::parse_int_option(request.options, {"width"}).value_or(512);

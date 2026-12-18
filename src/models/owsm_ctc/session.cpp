@@ -101,7 +101,7 @@ private:
         const auto mode = audio::parse_audio_chunk_mode(request.options);
         if (mode != audio::AudioChunkMode::Auto && mode != audio::AudioChunkMode::Fixed &&
             mode != audio::AudioChunkMode::None) {
-            throw std::runtime_error("OWSM-CTC v4 supports auto, fixed, and none audio chunking");
+            throw engine::runtime::InvalidRequestError("OWSM-CTC v4 supports auto, fixed, and none audio chunking");
         }
         if (mode == audio::AudioChunkMode::None &&
             mono.size() > static_cast<size_t>(assets_->config.max_audio_samples)) {

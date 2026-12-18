@@ -968,7 +968,7 @@ std::vector<VibeVoiceASRSession::AudioChunkPlan> VibeVoiceASRSession::audio_chun
         return {};
     }
     if (mode == engine::audio::AudioChunkMode::QuietEnergy) {
-        throw std::runtime_error("VibeVoice-ASR does not support audio_chunk_mode=quiet_energy");
+        throw engine::runtime::InvalidRequestError("VibeVoice-ASR does not support audio_chunk_mode=quiet_energy");
     }
 
     const auto & audio = *request.audio_input;

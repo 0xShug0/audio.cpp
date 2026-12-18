@@ -58,7 +58,7 @@ public:
         static const std::vector<std::string> languages = {"en", "de", "es", "fr"};
         for (const auto & code : {language, target}) {
             if (text::language_index(languages, code) < 0) {
-                throw std::runtime_error("Canary supports en, de, es and fr");
+                throw engine::runtime::InvalidRequestError("Canary supports en, de, es and fr");
             }
         }
         const bool pnc = runtime::parse_bool_option(runtime::find_option(request.options, {"punc", "pnc"}).value_or("true"), "punc");
@@ -71,7 +71,7 @@ public:
         const auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(audio.samples, audio.sample_rate, audio.channels, 16000);
         const auto mode = audio::parse_audio_chunk_mode(request.options);
         if (mode != audio::AudioChunkMode::Auto && mode != audio::AudioChunkMode::Fixed && mode != audio::AudioChunkMode::None) {
-            throw std::runtime_error("Canary supports auto, fixed and none audio chunking");
+            throw engine::runtime::InvalidRequestError("Canary supports auto, fixed and none audio chunking");
         }
         const float seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(40.0f);
         if (!std::isfinite(seconds) || seconds <= 0.0f || seconds > 40.0f) {

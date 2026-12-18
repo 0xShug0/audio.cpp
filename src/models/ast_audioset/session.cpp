@@ -64,7 +64,7 @@ public:
         runtime::validate_spec_backed_request_options(
             request.options, request.option_arrays, *contract_, "AST AudioSet");
         if (!request.audio.has_value()) {
-            throw std::runtime_error("AST AudioSet preparation requires audio");
+            throw engine::runtime::InvalidRequestError("AST AudioSet preparation requires audio");
         }
         mark_prepared();
     }

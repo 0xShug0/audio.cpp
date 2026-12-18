@@ -469,7 +469,7 @@ SenseAsrSession::audio_chunk_plan(const runtime::TaskRequest &request) {
     return {};
   }
   if (mode == engine::audio::AudioChunkMode::QuietEnergy) {
-    throw std::runtime_error(
+    throw engine::runtime::InvalidRequestError(
         "SenseVoice supports audio_chunk_mode=auto, fixed, or none");
   }
   const auto &audio = *request.audio_input;
@@ -480,7 +480,7 @@ SenseAsrSession::audio_chunk_plan(const runtime::TaskRequest &request) {
         engine::audio::parse_audio_chunk_seconds_override(request.options)
             .value_or(kDefaultChunkSeconds);
     if (!(seconds > 0.0F)) {
-      throw std::runtime_error(
+      throw engine::runtime::InvalidRequestError(
           "SenseVoice audio_chunk_duration_sec must be positive");
     }
     const auto vad_options = engine::audio::VadAudioChunkOptions{
@@ -509,7 +509,7 @@ SenseAsrSession::audio_chunk_plan(const runtime::TaskRequest &request) {
       engine::audio::parse_audio_chunk_seconds_override(request.options)
           .value_or(kDefaultChunkSeconds);
   if (!(seconds > 0.0F)) {
-    throw std::runtime_error(
+    throw engine::runtime::InvalidRequestError(
         "SenseVoice audio_chunk_duration_sec must be positive");
   }
   const double sample_count =

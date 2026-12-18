@@ -120,7 +120,7 @@ private:
         options_.num_beams = runtime::parse_positive_i64_option(request.options, {"num_beams"}, 1);
         options_.length_penalty = runtime::parse_finite_float_option(request.options, {"length_penalty"}).value_or(1.0f);
         if (assets_->drafter && (options_.block < 2 || options_.block > assets_->drafter->block)) {
-            throw std::runtime_error("Edda draft_block must be between 2 and " + std::to_string(assets_->drafter->block));
+            throw engine::runtime::InvalidRequestError("Edda draft_block must be between 2 and " + std::to_string(assets_->drafter->block));
         }
         const auto & audio = *request.audio_input;
         audio_ = audio::mixdown_interleaved_to_mono_average(audio.samples, audio.channels);
