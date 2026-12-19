@@ -25,6 +25,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <string_view>
 
@@ -201,11 +202,34 @@ constexpr Mapping romaji_map[] = {
     {U"？", U"?"}, {U"［", U"["}, {U"］", U"]"}, {U"｛", U"{"}, {U"｝", U"}"},
 };
 
-// Longest matching mora. The tables are sorted by Unicode scalar value.
-template<size_t N>
-Mapping lookup(const Mapping (&table)[N], View input) {
-    const auto * end = std::end(table);
+// Index common initials at compile time. Punctuation outside these blocks
+// still uses the sorted table.
+template<char32_t Start, size_t N>
+constexpr auto initial_index(const Mapping (&table)[N]) {
+    std::array<size_t, 257> offsets{};
+    size_t i = 0;
+    for (size_t c = 0; c < offsets.size(); ++c) {
+        while (i < N && table[i].key.front() < Start + c) ++i;
+        offsets[c] = i;
+    }
+    return offsets;
+}
+
+template<const auto & table, char32_t Start>
+Mapping lookup(View input) {
+    auto * end = std::end(table);
     auto * first = std::begin(table);
+    const auto c = input.front();
+    static constexpr auto index = initial_index<Start>(table);
+    const auto initial = c - Start;
+    if (initial < 256) {
+        end = first + index[initial + 1];
+        first += index[initial];
+        if (first == end) return {input.substr(0, 1), input.substr(0, 1)};
+        if (end == first + 1 && first->key.size() == 1) return *first;
+    } else if (c < table[0].key.front() || c > table[std::size(table) - 1].key.front()) {
+        return {input.substr(0, 1), input.substr(0, 1)};
+    }
     Mapping best{input.substr(0, 1), input.substr(0, 1)};
     for (size_t length = 1; length <= input.size(); ++length) {
         const auto prefix = input.substr(0, length);
@@ -224,7 +248,7 @@ void hiragana(std::u32string & text, bool long_vowels, bool romanize) {
     char32_t previous = 0;
     for (auto & c : text) {
         if (c == U'ー' && long_vowels && previous) {
-            const auto syllable = lookup(romaji_map, View(&previous, 1)).value;
+            const auto syllable = lookup<romaji_map, 0x3000>(View(&previous, 1)).value;
             const auto i = syllable.empty() ? View::npos : View(U"aiueo").find(syllable.back());
             if (i != View::npos) c = (romanize ? U"あいうえお" : U"あいうえう")[i];
         } else if (katakana_with_hiragana_offset.contains(c) && c != U'ヵ' && c != U'ヶ') {
@@ -268,7 +292,7 @@ std::string convert(std::string_view input, Target target, KanaOptions options) 
     output.reserve(text.size());
     for (size_t i = 0; i < text.size();) {
         const View rest = View(lower).substr(i);
-        auto [key, value] = lookup(kana_map, rest);
+        auto [key, value] = lookup<kana_map, 0>(rest);
         if (options.use_obsolete_kana && (key == U"wi" || key == U"we")) value = key == U"wi" ? U"ゐ" : U"ゑ";
         if (options.ime_mode && key == U"n") {
             if (rest.size() == 1) value = View(text).substr(i);
@@ -302,7 +326,7 @@ std::string kana_to_romaji(std::string_view input, bool uppercase_katakana) {
     std::u32string output;
     output.reserve(text.size() * 2);
     for (size_t i = 0; i < text.size();) {
-        const auto [key, value] = lookup(romaji_map, View(text).substr(i));
+        const auto [key, value] = lookup<romaji_map, 0x3000>(View(text).substr(i));
         const bool upper = uppercase_katakana && std::all_of(original.begin() + i, original.begin() + i + key.size(),
             [](char32_t c) { return katakana_block.contains(c); });
         for (auto c : value) output += upper && c >= U'a' && c <= U'z' ? c - 32 : c;

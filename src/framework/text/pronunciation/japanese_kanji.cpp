@@ -22,6 +22,11 @@ constexpr uint32_t kSpaceCategory = 1;
 constexpr size_t kMaxGrouping = 24;
 constexpr char kMagic[8] = {'C', 'B', 'J', 'A', 'D', 'I', 'C', '1'};
 
+// Big-endian byte pairs preserve the dictionary's UTF-8 sort order.
+uint32_t prefix_key(const char * s, size_t len) {
+    return (static_cast<uint8_t>(s[0]) << 8) | (len > 1 ? static_cast<uint8_t>(s[1]) : 0);
+}
+
 // Decodes one UTF-8 character; a malformed byte counts as one character, so text
 // the tokenizer would refuse later still gets through the reader unchanged.
 size_t utf8_next(const std::string & s, size_t pos, uint32_t & cp) {
@@ -174,6 +179,16 @@ IpadicKanjiReader::IpadicKanjiReader(const std::filesystem::path & path) {
     if (surface_offset_[n_surfaces] != surface_bytes || first_entry_[n_surfaces] != n_entries) {
         throw bad("bad index");
     }
+    // Index sorted runs once, without building a trie or copying the surfaces.
+    prefix_start_.resize(65537);
+    size_t next = 0;
+    for (uint32_t i = 0; i < n_surfaces; ++i) {
+        const size_t len = surface_offset_[i + 1] - surface_offset_[i];
+        if (!len) throw bad("empty dictionary surface");
+        const auto key = prefix_key(surfaces_.data() + surface_offset_[i], len);
+        while (next <= key) prefix_start_[next++] = i;
+    }
+    std::fill(prefix_start_.begin() + next, prefix_start_.end(), n_surfaces);
     if (!readings_.empty() && readings_.back() != '\0') {
         throw bad("bad readings");
     }
@@ -218,9 +233,10 @@ void IpadicKanjiReader::char_info(uint32_t cp, uint32_t & mask, uint32_t & def) 
 }
 
 int64_t IpadicKanjiReader::find_surface(const char * s, size_t len, bool & has_longer) const {
-    const size_t n = surface_offset_.size() - 1;
+    const auto key = prefix_key(s, len);
+    const size_t n = prefix_start_[key + (len == 1 ? 256 : 1)];
     // First surface that is not below [s, s + len) in byte order.
-    size_t lo = 0;
+    size_t lo = prefix_start_[key];
     size_t hi = n;
     while (lo < hi) {
         const size_t mid = lo + (hi - lo) / 2;
@@ -313,35 +329,42 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve(
         uint32_t from;   // where the whitespace before the word starts
         uint32_t begin;  // first character of the word
         uint32_t end;
-        uint16_t left_id;
         uint16_t right_id;
         uint32_t reading;
         uint32_t unknown_index;
         int64_t best;
         int32_t prev;
+        int32_t next;
     };
     std::vector<Node> nodes;
-    std::vector<std::vector<int32_t>> ends_at(n + 1);
-    nodes.push_back({0, 0, 0, 0, 0, kNoReading, 0, 0, -1});  // beginning of sentence
-    ends_at[0].push_back(0);
+    nodes.reserve(n * 3);
+    // Link candidates by ending position, preserving insertion order for cost ties.
+    struct Candidates { int32_t first = -1, last = -1; };
+    std::vector<Candidates> ends_at(n + 1);
+    nodes.push_back({0, 0, 0, 0, kNoReading, 0, 0, -1, -1});
+    ends_at[0] = {0, 0};
 
     const auto connect = [&](uint32_t from, uint32_t begin, uint32_t end, uint16_t left_id,
                              uint16_t right_id, int32_t cost, uint32_t reading, uint32_t unknown_index = 0) {
         int64_t best = std::numeric_limits<int64_t>::max();
         int32_t prev = -1;
-        for (const int32_t p : ends_at[from]) {
+        for (int32_t p = ends_at[from].first; p >= 0; p = nodes[p].next) {
             const int64_t c = nodes[p].best + matrix_[static_cast<size_t>(nodes[p].right_id) * n_ids_ + left_id];
             if (c < best) {
                 best = c;
                 prev = p;
             }
         }
-        nodes.push_back({from, begin, end, left_id, right_id, reading, unknown_index, best + cost, prev});
-        ends_at[end].push_back(static_cast<int32_t>(nodes.size()) - 1);
+        auto & list = ends_at[end];
+        const auto index = static_cast<int32_t>(nodes.size());
+        if (list.last < 0) list.first = index;
+        else nodes[list.last].next = index;
+        list.last = index;
+        nodes.push_back({from, begin, end, right_id, reading, unknown_index, best + cost, prev, -1});
     };
 
     for (uint32_t from = 0; from < n; ++from) {
-        if (ends_at[from].empty()) {
+        if (ends_at[from].first < 0) {
             continue;
         }
         uint32_t begin = from;
@@ -423,7 +446,7 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve(
     int32_t last = -1;
     {
         int64_t best = std::numeric_limits<int64_t>::max();
-        for (const int32_t p : ends_at[n]) {
+        for (int32_t p = ends_at[n].first; p >= 0; p = nodes[p].next) {
             const int64_t c = nodes[p].best + matrix_[static_cast<size_t>(nodes[p].right_id) * n_ids_];
             if (c < best) {
                 best = c;

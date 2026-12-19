@@ -76,6 +76,7 @@ private:
     uint32_t n_ids_ = 0;
     std::vector<int16_t> matrix_;
     std::vector<uint32_t> surface_offset_;
+    std::vector<uint32_t> prefix_start_;
     std::vector<uint32_t> first_entry_;
     std::vector<uint16_t> left_id_;
     std::vector<uint16_t> right_id_;

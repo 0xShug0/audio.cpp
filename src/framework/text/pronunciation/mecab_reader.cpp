@@ -106,7 +106,7 @@ void MecabReader::Impl::parse_nodes(std::string_view input, Emit emit) {
     size_t pos = 0;
     for (; node; node = node->next) {
         if (node->stat >= 2) continue;
-        const std::string surface(node->surface, node->length);
+        const std::string_view surface(node->surface, node->length);
         const auto offset = input.find(surface, pos);
         if (offset == std::string_view::npos) throw std::runtime_error("MeCab returned a word outside its input");
         pos = offset + surface.size();
@@ -117,7 +117,7 @@ void MecabReader::Impl::parse_nodes(std::string_view input, Emit emit) {
 std::vector<JapaneseToken> MecabReader::analyze(std::string_view input, bool unknown_base_form) const {
     if (impl_->dictionary != Dictionary::Ipadic) throw std::logic_error("Japanese analysis requires IPADIC");
     std::vector<JapaneseToken> tokens;
-    impl_->parse_nodes(input, [&](const Node * node, const std::string & surface, size_t offset) {
+    impl_->parse_nodes(input, [&](const Node * node, std::string_view surface, size_t offset) {
         std::string_view fields(node->feature);
         if (node->stat == 1) {
             size_t pos = 0;
@@ -135,7 +135,7 @@ std::vector<JapaneseToken> MecabReader::analyze(std::string_view input, bool unk
 
 std::vector<MecabReader::Token> MecabReader::read(std::string_view input) const {
     std::vector<Token> tokens;
-    impl_->parse_nodes(input, [&](const Node * node, const std::string & surface, size_t offset) {
+    impl_->parse_nodes(input, [&](const Node * node, std::string_view surface, size_t offset) {
         std::string_view pronunciation;
         if (impl_->dictionary == Dictionary::Unidic) {
             pronunciation = field(node->feature, 9);
@@ -147,7 +147,7 @@ std::vector<MecabReader::Token> MecabReader::read(std::string_view input) const 
         if (pronunciation == "*") pronunciation = {};
         auto reading = utf8_to_utf32(pronunciation);
         for (auto & cp : reading) if (katakana_with_hiragana_offset.contains(cp)) cp -= 0x60;
-        tokens.push_back({surface, std::move(reading), offset, node->char_type, node->stat == 1});
+        tokens.push_back({std::string(surface), std::move(reading), offset, node->char_type, node->stat == 1});
     });
     return tokens;
 }
