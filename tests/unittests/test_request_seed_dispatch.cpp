@@ -351,6 +351,74 @@ void workflow_custom_handlers(const std::filesystem::path & root) {
     require(ambiguous, "typed links require a unique producer");
 }
 
+void workflow_bounded_batches(const std::filesystem::path & root) {
+    using namespace minitts::app;
+    WorkflowRunOptions options;
+    options.workflow_path = root / "bounded.json";
+    options.output_dir = root / "bounded";
+    options.backend.type = engine::core::BackendType::Cpu;
+    auto record = std::make_shared<Record>();
+    rt::ModelRegistry registry;
+    registry.register_loader(std::make_shared<Loader>(record));
+    WorkflowHandlers handlers;
+    std::vector<size_t> observed;
+    int finished = 0;
+    handlers["source"].run = [](const auto &, WorkflowContext & ctx) {
+        for (int i = 0; i < 5; ++i) ctx.batches["input"].push_back({{"id", std::to_string(i)}});
+    };
+    handlers["observe"].run = [&](const auto &, WorkflowContext & ctx) {
+        require_eq(ctx.values.at("item.id"), std::to_string(observed.size()), "preserve order");
+        observed.push_back(record->executed.size());
+    };
+    handlers["observe"].finish = [&](const auto &, auto &) { ++finished; };
+    handlers["collect"].handles_foreach = true;
+    handlers["collect"].run = [&](const auto &, WorkflowContext & ctx) {
+        require_eq(ctx.batches.at("generated").size(), size_t{5}, "branch retains complete batch");
+        require_eq(ctx.values.at("observed.count"), std::string("5"), "aggregate item count");
+        require_eq(record->live, size_t{0}, "release model before full batch handler");
+        ++finished;
+    };
+    for (const auto size : {0, 1, 2, 5, 8}) {
+        *record = {};
+        observed.clear();
+        finished = 0;
+        std::ofstream(options.workflow_path) << R"({"batch_size":)" << size << R"(,"steps":[
+            {"id":"input","type":"source"},
+            {"id":"generated","type":"model","model":".","family":"seed_fixture","task":"tts",
+             "foreach":"input.items","request":{"text":"${item.id}","seed":42}},
+            {"id":"observed","type":"observe","foreach":"${generated.items}"},
+            {"id":"all","type":"collect","foreach":"generated.items"}]})";
+        run_json_workflow(registry, options, handlers);
+        const std::vector<size_t> expected = size == 1 ? std::vector<size_t>{1,2,3,4,5} :
+            size == 2 ? std::vector<size_t>{2,2,4,4,5} : std::vector<size_t>{5,5,5,5,5};
+        require(observed == expected && finished == 2, "bounded order and single finish");
+        require(record->created == 1 && record->prepared.size() == 1, "reuse across slices");
+    }
+    *record = {};
+    std::ofstream(options.workflow_path) << R"({"batch_size":2,"steps":[
+        {"id":"input","type":"source"},
+        {"id":"first","type":"model","session_id":"shared","model":".","family":"seed_fixture",
+         "task":"tts","foreach":"input.items","request":{"text":"first","seed":12}},
+        {"id":"second","type":"model","session_id":"shared","foreach":"first.items",
+         "request":{"text":"second","seed":24}}]})";
+    run_json_workflow(registry, options, handlers);
+    require(record->created == 1 && record->prepared.size() == 2 && record->executed.size() == 10,
+            "reuse one session with separate preparations");
+    for (size_t i = 0; i < 10; ++i) {
+        require(record->executed[i] == record->prepared[i / 5], "shared session steps must not interleave");
+    }
+    for (const auto * value : {"-1", "1.5", "true"}) {
+        std::ofstream(options.workflow_path) << R"({"batch_size":)" << value << R"(,"steps":[]})";
+        bool rejected = false;
+        try {
+            run_json_workflow(registry, options);
+        } catch (const std::runtime_error &) {
+            rejected = true;
+        }
+        require(rejected, "invalid workflow batch size");
+    }
+}
+
 void workflow_session_reuse(const std::filesystem::path & root) {
     auto record = std::make_shared<Record>();
     rt::ModelRegistry registry;
@@ -482,6 +550,7 @@ int main(int argc, char ** argv) {
             workflow_loops_and_recipe_stream(root);
             workflow_session_reuse(root);
             workflow_custom_handlers(root);
+            workflow_bounded_batches(root);
         }
         mixed_batch_seed_restoration(root);
         std::filesystem::remove_all(root);

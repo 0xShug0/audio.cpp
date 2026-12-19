@@ -14,10 +14,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -374,16 +377,20 @@ void handle_batch_inputs(
         }
         items.reserve(paths.size());
         for (const auto & path : paths) {
-            const auto text = read_batch_text_payload(path);
-            if (text.empty()) {
-                throw std::runtime_error("batch_inputs text file contains no non-whitespace text: " + path.string());
-            }
-            items.push_back({
-                {"id", safe_workflow_id(path.stem().string())},
-                {"text_path", path.string()},
-                {"text", text},
-            });
+            items.push_back({{"id", safe_workflow_id(path.stem().string())}, {"text_path", path.string()}});
         }
+        const auto load_text = [](WorkflowBatch & batch) {
+            for (auto & item : batch) {
+                const auto & path = item.at("text_path");
+                auto text = read_batch_text_payload(path);
+                if (text.empty()) {
+                    throw std::runtime_error("batch_inputs text file contains no non-whitespace text: " + path);
+                }
+                item.emplace("text", std::move(text));
+            }
+        };
+        if (context.batch_size && items.size() > context.batch_size) context.materialize[id] = load_text;
+        else load_text(items);
     }
 
     validate_unique_batch_ids(items, id);
@@ -663,6 +670,7 @@ void plan_model_session(const engine::io::json::Value & step, WorkflowContext & 
         throw std::runtime_error("session_id requires a literal nonempty name on a model step");
     }
     auto & slot = context.sessions[*name];
+    context.step_sessions.emplace(&step, &slot);
     if (slot.remaining_steps++ == 0) {
         if (!workflow_has_field(step, "model") || !workflow_has_field(step, "task")) {
             throw std::runtime_error("first use of session_id requires model and task: " + *name);
@@ -1136,15 +1144,19 @@ void handle_model(
         throw std::runtime_error("model step requires request object: " + id);
     }
 
-    WorkflowSession local;
-    auto & offline = acquire_session(step, context, local, false);
-    bool prepared = false;
-    bool prepare_per_item = false;
+    struct State {
+        WorkflowSession local;
+        bool prepared = false;
+        bool prepare_per_item = false;
+    };
+    State local;
+    auto & state = context.slice_state(local);
+    auto & offline = acquire_session(step, context, state.local, false);
     const bool batch = workflow_has_field(step, "foreach");
     const auto run = [&](const auto &, WorkflowContext & current) {
         auto dir = current.output_dir / id;
         if (batch) dir /= current.values.at("item.id");
-        run_model_request(step, *request_value, current, offline, dir, prepared, prepare_per_item);
+        run_model_request(step, *request_value, current, offline, dir, state.prepared, state.prepare_per_item);
         std::cout << "workflow_step=" << id << "\n";
     };
     if (batch) run_foreach(step, context, run);
@@ -1157,16 +1169,119 @@ void finish_model_session(const engine::io::json::Value & step, WorkflowContext 
     }
 }
 
+void handle_speaker_verification(const engine::io::json::Value & step, WorkflowContext & context) {
+    const auto source = parse_foreach_source(step);
+    const auto batch = context.batches.find(source);
+    if (source == workflow_string(step, "id") || batch == context.batches.end()) {
+        throw std::runtime_error("speaker_verification requires a previous audio batch: " + source);
+    }
+    namespace json = engine::io::json;
+    using Value = json::Value;
+    const auto id = workflow_string(step, "id");
+    const auto reference = resolve_workflow_path(workflow_string(step, "reference"), context);
+    const auto & cutoff = step.require("threshold");
+    double threshold;
+    if (cutoff.is_string()) {
+        const auto value = expand_value(cutoff.as_string(), context);
+        if (value.empty()) throw std::runtime_error("speaker_verification requires a threshold");
+        threshold = json::parse(value).as_number();
+    } else {
+        threshold = cutoff.as_number();
+    }
+    if (!std::isfinite(threshold) || threshold < -1 || threshold > 1) {
+        throw std::runtime_error("speaker_verification threshold must be between -1 and 1");
+    }
+
+    struct State {
+        WorkflowSession local;
+        std::vector<float> enrolled;
+        Value::Array scores;
+    };
+    State local;
+    auto & state = context.slice_state(local);
+    auto & session = acquire_session(step, context, state.local, false);
+    const auto embed = [&](const std::filesystem::path & path) {
+        engine::runtime::TaskRequest request;
+        auto wav = engine::audio::read_wav_f32(path);
+        // Score only the first 30 seconds. Keep the original file for downstream steps.
+        const uint64_t limit = uint64_t{30} * wav.sample_rate * wav.channels;
+        if (wav.samples.size() > limit) wav.samples.resize(static_cast<size_t>(limit));
+        request.audio_input = engine::runtime::AudioBuffer{wav.sample_rate, wav.channels, std::move(wav.samples)};
+        session.prepare(engine::runtime::build_preparation_request(request));
+        const auto result = session.run(request);
+        const auto & artifacts = result.output_artifacts;
+        if (artifacts.size() != 1 || artifacts.front().kind != engine::runtime::ArtifactKind::SpeakerEmbedding ||
+            artifacts.front().meta.at("normalization") != "l2") {
+            throw std::runtime_error("speaker_verification requires one L2-normalized speaker embedding");
+        }
+        const auto & bytes = artifacts.front().payload;
+        if (bytes.empty() || bytes.size() % sizeof(float) != 0) {
+            throw std::runtime_error("invalid speaker embedding for " + path.string());
+        }
+        std::vector<float> embedding(bytes.size() / sizeof(float));
+        std::memcpy(embedding.data(), bytes.data(), bytes.size());
+        return embedding;
+    };
+
+    auto & enrolled = state.enrolled;
+    if (enrolled.empty()) enrolled = embed(reference);
+    // Account for float32 rounding even when comparing a clip with itself at threshold 1.
+    double reference_norm2 = 0;
+    for (float v : enrolled) reference_norm2 += double(v) * v;
+    auto & scores = state.scores;
+    WorkflowBatch accepted;
+    for (const auto & item : batch->second) {
+        if (!item.count("audio_path")) throw std::runtime_error("missing audio_path for " + item.at("id"));
+        const std::filesystem::path path = item.at("audio_path");
+        const auto candidate = embed(path);
+        if (candidate.size() != enrolled.size()) throw std::runtime_error("speaker embedding dimension mismatch");
+        double dot = 0, norm2 = 0;
+        for (size_t i = 0; i < enrolled.size(); ++i) {
+            dot += double(enrolled[i]) * candidate[i];
+            norm2 += double(candidate[i]) * candidate[i];
+        }
+        double score = dot / std::sqrt(reference_norm2 * norm2);
+        if (!std::isfinite(score)) throw std::runtime_error("non-finite speaker similarity for " + path.string());
+        score = std::clamp(score, -1.0, 1.0);
+        scores.push_back(Value::make_object({
+            {"id", Value::make_string(item.at("id"))},
+            {"audio_path", Value::make_string(path.string())},
+            {"similarity", Value::make_number(score)},
+            {"accepted", Value::make_bool(score >= threshold)},
+        }));
+        if (score >= threshold) {
+            accepted.push_back(item);
+            accepted.back()["similarity"] = json::stringify_number(score);
+        }
+    }
+    context.values[id + ".count"] = std::to_string(accepted.size());
+    std::cout << "workflow_step=" << id << "\nbatch_items=" << accepted.size() << "\n";
+    context.batches[id] = std::move(accepted);
+    if (!context.last_slice) return;
+    const auto report = context.output_dir / (safe_workflow_id(id) + "_scores.json");
+    std::ofstream out(report);
+    out << json::stringify(Value::make_object({
+        {"family", Value::make_string(session.family())},
+        {"reference", Value::make_string(reference.string())},
+        {"threshold", Value::make_number(threshold)},
+        {"items", Value::make_array(std::move(scores))},
+    })) << '\n';
+    out.close();
+    if (!out) throw std::runtime_error("failed to write speaker scores: " + report.string());
+    context.values[id + ".report_path"] = report.string();
+}
+
 // Register a new step with {"name", {handle_name}}. Only run is required.
 // Field order matches WorkflowHandler in workflow.h.
-// {type, {run, plan, produces_result, handles_foreach, finish}}
+// {type, {run, plan, produces_result, handles_foreach, finish, supports_slices}}
 const std::pair<const char *, WorkflowHandler> builtin_step_handlers[] = {
     {"batch_inputs",     {handle_batch_inputs, {}, false, true}},
     {"convert_audio",    {handle_convert_audio}},
-    {"model",            {handle_model, plan_model, true, true, finish_model_session}},
+    {"model",            {handle_model, plan_model, true, true, finish_model_session, true}},
     {"format_subtitles", {handle_format_subtitles, plan_format_subtitles}},
     {"chunked_model",    {handle_chunked_model, plan_chunked_model, false, false, finish_model_session}},
     {"mix_audio",        {handle_mix_audio}},
+    {"speaker_verification", {handle_speaker_verification, plan_model_session, false, true, finish_model_session, true}},
 };
 
 }  // namespace handlers
@@ -1217,6 +1332,131 @@ std::vector<PlannedStep> plan_workflow(const engine::io::json::Value & steps,
         }
     }
     return plan;
+}
+
+bool references_step(const engine::io::json::Value & value, const std::vector<std::string> & ids) {
+    if (value.is_string()) {
+        const auto & text = value.as_string();
+        for (const auto & id : ids) {
+            if (text.find("${" + id + ".") != std::string::npos) return true;
+        }
+    } else if (value.is_array()) {
+        for (const auto & child : value.as_array()) if (references_step(child, ids)) return true;
+    } else if (value.is_object()) {
+        for (const auto & entry : value.as_object()) if (references_step(entry.second, ids)) return true;
+    }
+    return false;
+}
+
+void run_plan(const std::vector<PlannedStep> & plan, WorkflowContext & context) {
+    const auto batch_size = context.batch_size;
+    const auto execute = [&](const PlannedStep & entry) {
+        const auto & handler = entry.handler;
+        if (!handler.handles_foreach && workflow_has_field(entry.step, "foreach")) {
+            run_foreach(entry.step, context, handler.run);
+        } else {
+            handler.run(entry.step, context);
+        }
+    };
+    // Only fuse adjacent foreach steps linked by their immediate predecessor.
+    // Retain complete batches only for consumers outside the current chain.
+    std::unordered_map<std::string, size_t> last_use;
+    if (batch_size) {
+        for (size_t i = 0; i < plan.size(); ++i) {
+            if (workflow_has_field(plan[i].step, "foreach")) last_use[parse_foreach_source(plan[i].step)] = i;
+        }
+    }
+    for (size_t begin = 0; begin < plan.size();) {
+        size_t end = begin;
+        std::string source;
+        std::vector<std::string> ids;
+        std::unordered_set<const WorkflowSession *> sessions;
+        while (batch_size && end < plan.size()) {
+            const auto & entry = plan[end];
+            if (!workflow_has_field(entry.step, "foreach") ||
+                (entry.handler.handles_foreach && !entry.handler.supports_slices)) break;
+            // Do not interleave steps that prepare the same session with different requests.
+            const auto slot = context.step_sessions.find(&entry.step);
+            if (slot != context.step_sessions.end() && !sessions.insert(slot->second).second) break;
+            const auto input = parse_foreach_source(entry.step);
+            if (end == begin) source = input;
+            else {
+                if (input != ids.back()) break;
+                // A scalar reference (count, report path, etc.) needs the completed producer.
+                bool needs_complete = false;
+                for (const auto & [key, value] : entry.step.as_object()) {
+                    if (key != "foreach" && references_step(value, ids)) {
+                        needs_complete = true;
+                        break;
+                    }
+                }
+                if (needs_complete) break;
+            }
+            const auto id = workflow_string(entry.step, "id");
+            if (id == source || std::find(ids.begin(), ids.end(), id) != ids.end()) break;
+            ids.push_back(id);
+            ++end;
+        }
+        if (ids.empty() || !context.batches.count(source) || context.batches.at(source).size() <= batch_size) {
+            end = begin + 1;
+            if (batch_size && workflow_has_field(plan[begin].step, "foreach")) {
+                const auto key = parse_foreach_source(plan[begin].step);
+                if (auto load = context.materialize.find(key); load != context.materialize.end()) {
+                    load->second(context.batches.at(key));
+                    context.materialize.erase(load);
+                }
+            }
+            execute(plan[begin]);
+        } else {
+            auto input = std::move(context.batches.at(source));
+            const bool keep_input = last_use.at(source) >= end;
+            const auto load = context.materialize.find(source);
+            std::vector<std::shared_ptr<void>> states(ids.size());
+            std::vector<WorkflowBatch> retained(ids.size());
+            std::vector<size_t> counts(ids.size());
+            for (size_t offset = 0; offset < input.size(); offset += batch_size) {
+                const auto stop = std::min(input.size(), offset + batch_size);
+                context.last_slice = stop == input.size();
+                auto & slice = context.batches[source];
+                if (keep_input) slice.assign(input.begin() + offset, input.begin() + stop);
+                else slice.assign(std::make_move_iterator(input.begin() + offset), std::make_move_iterator(input.begin() + stop));
+                if (load != context.materialize.end()) load->second(slice);
+                for (size_t j = 0; j < ids.size(); ++j) {
+                    context.batch_state = std::move(states[j]);
+                    execute(plan[begin + j]);
+                    states[j] = std::move(context.batch_state);
+                    if (j) context.batches.erase(ids[j - 1]);
+                    else slice.clear();
+                    auto & batch = context.batches.at(ids[j]);
+                    counts[j] += batch.size();
+                    if (last_use[ids[j]] >= end) {
+                        retained[j].insert(retained[j].end(), batch.begin(), batch.end());
+                    }
+                }
+                context.batches.erase(ids.back());
+                // A slice count is a step result, never metadata for the next slice.
+                if (!context.last_slice) {
+                    for (const auto & id : ids) context.values.erase(id + ".count");
+                }
+            }
+            if (keep_input) context.batches[source] = std::move(input);
+            else {
+                context.batches.erase(source);
+                context.materialize.erase(source);
+            }
+            for (size_t j = 0; j < ids.size(); ++j) {
+                context.values[ids[j] + ".count"] = std::to_string(counts[j]);
+                if (last_use[ids[j]] >= end) context.batches[ids[j]] = std::move(retained[j]);
+            }
+        }
+        for (; begin < end; ++begin) {
+            const auto & entry = plan[begin];
+            for (const auto & source_id : entry.sources) {
+                if (--context.outputs.at(source_id).remaining_inputs == 0) context.outputs.erase(source_id);
+            }
+            if (entry.handler.finish) entry.handler.finish(entry.step, context);
+        }
+    }
 }
 
 void write_workflow_manifest(const WorkflowContext & context) {
@@ -1277,20 +1517,15 @@ void run_json_workflow(
             throw std::runtime_error("invalid workflow handler: " + name);
         }
     }
+    const double size = workflow_optional_number(root, "batch_size").value_or(0);
+    if (!(size >= 0 && size <= std::numeric_limits<int>::max()) || std::floor(size) != size) {
+        throw std::runtime_error("workflow batch_size must be a nonnegative integer");
+    }
+    context.batch_size = static_cast<size_t>(size);
     const auto plan = plan_workflow(*steps, step_handlers, context);
     load_workflow_inputs(root, options, context);
     std::filesystem::create_directories(context.output_dir);
-    for (const auto & [step, handler, sources] : plan) {
-        if (!handler.handles_foreach && workflow_has_field(step, "foreach")) {
-            run_foreach(step, context, handler.run);
-        } else {
-            handler.run(step, context);
-        }
-        for (const auto & source : sources) {
-            if (--context.outputs.at(source).remaining_inputs == 0) context.outputs.erase(source);
-        }
-        if (handler.finish) handler.finish(step, context);
-    }
+    run_plan(plan, context);
     if (options.final_audio_out.has_value()) {
         const auto * final_key = root.find("final_audio");
         if (final_key == nullptr || final_key->is_null()) {
