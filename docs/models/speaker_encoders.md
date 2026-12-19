@@ -27,6 +27,8 @@ segmentation, clustering and naming are caller responsibilities.
 
 The [example pipeline](../../assets/pipeline/verified_voice_cloning.json) clones one clip per text file with MOSS-TTS Nano and scores each WAV with WeSpeaker on CPU. Build with both `moss_tts_nano` and `speaker_encoders` enabled. Use absolute paths for workflow inputs and a fresh output directory for each run. The publish step uses FFmpeg.
 
+For large directories, add `"batch_size": 4` alongside `"steps"` in the pipeline JSON. Each group of up to four prompts is cloned, scored and filtered before the next group starts. The reference is embedded once. Accepted WAVs retain their full duration and the final report includes every candidate.
+
 ```sh
 audiocpp_cli --pipeline assets/pipeline/verified_voice_cloning.json --log \
   --backend cuda --out-dir build/verified \

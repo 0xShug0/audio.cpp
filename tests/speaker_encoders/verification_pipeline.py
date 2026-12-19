@@ -34,10 +34,10 @@ def main():
         verify, publish = example["steps"][-2:]
         verify["family"] = "redimnet" if vectors.shape[1] == 192 else "wespeaker"
         workflow = folder / "verify.json"
-        workflow.write_text(json.dumps({"steps": [
+        definition = {"steps": [
             {"id": "clone", "type": "batch_inputs", "audio_dir": "inputs"},
             verify, publish,
-        ]}))
+        ]}
 
         # Same 30-second prefix, different tails. The output must retain the full candidate.
         with wave.open(str(root / "assets/resources/speech.wav"), "rb") as speech:
@@ -62,6 +62,7 @@ def main():
                 (inputs / "long.wav").unlink()
             if case == "none":
                 (inputs / "reference.wav").unlink()
+            workflow.write_text(json.dumps({**definition, "batch_size": 3 if case == "long" else 0}))
             out = folder / case
             result = subprocess.run([
                 args.cli, "--log", "--pipeline", workflow, "--out-dir", out, "--backend", "cpu",

@@ -992,6 +992,12 @@ Use a step's `inputs` map to pass results directly from an earlier single `model
 
 A referenced producer skips automatic file output unless you specify `audio_out` or `out_dir`. Explicit `text_out` and `words_out` still work. Results remain in memory until the last consuming step finishes. Use `${step.text}` for text and the existing path references for file-based steps.
 
+**Bounded batches**
+
+Set `"batch_size": 4` at the top level of a pipeline JSON file to process up to four inputs through consecutive linked `foreach` steps before starting the next group. Omit the field or set it to zero to finish each step across all inputs before moving on.
+
+Items run sequentially in input order. Steps sharing a named model session run in separate groups. A step that needs a completed count, report or whole batch waits for its producer to finish. The manifest reports totals across all groups. The cap limits work in progress. Input discovery, reports, batches needed by later branches and files on disk can still scale with the full input set. Model sessions stay loaded across groups, which can increase peak VRAM when several models share a GPU.
+
 **Adding a pipeline or step type**
 
 Compose existing steps in a JSON file and pass it to `--pipeline`. New pipelines require no C++ registration.
@@ -1008,8 +1014,9 @@ For a new built-in step type, make two changes in [workflow.cpp](app/workflow/wo
 | `run` | Execute the step. The runner calls it once per item for `foreach` by default. |
 | `plan` | Validate raw parameters or plan shared resources before any step runs. |
 | `produces_result` | Allow later steps to reference a single result. If `context.outputs` contains the step ID, store the result in that entry. |
-| `handles_foreach` | Take control of iteration or reject it. The runner calls `run` once for the whole step. |
+| `handles_foreach` | Take control of iteration or reject it. By default the runner calls `run` once for the whole step. |
 | `finish` | Run once after the step succeeds and last-use inputs are released. Use RAII for resources that must also be released on failure. |
+| `supports_slices` | For handlers that own iteration, allow one `run` per group. Use `context.slice_state(local)` for per-step state and `context.last_slice` to finalize reports. |
 
 **When to use `plan`**
 
