@@ -36,6 +36,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [confucius4_tts_convert.py](confucius4_tts_convert.py) | Model weights to GGUF |
 | [controlfoley_convert.py](controlfoley_convert.py) | Model weights to GGUF |
 | [deepfilternet2_weights_prepare.py](deepfilternet2_weights_prepare.py) | Prepare source weights or package assets |
+| [deformer_convert.py](deformer_convert.py) | DeFormer-M and DeFormer-S release checkpoints to F32 GGUF |
 | [demucs_weights_prepare.py](demucs_weights_prepare.py) | Prepare source weights or package assets |
 | [dettato_convert.py](dettato_convert.py) | Model weights to GGUF |
 | [dramabox_silence_latent_prepare.py](dramabox_silence_latent_prepare.py) | Prepare source weights or package assets |

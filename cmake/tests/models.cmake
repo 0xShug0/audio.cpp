@@ -1754,6 +1754,34 @@ if (vieneu_v3_turbo IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(vieneu_v3_turbo_streaming_test PRIVATE engine_model_vieneu_v3_turbo)
 endif()
 
+# deformer
+# PyTorch parity of the whole separation path. Needs a facebook/DeFormer release checkpoint, the
+# GGUF converted from it, a facebookresearch/DeFormer checkout and a Python with torch,
+# torchaudio, soundfile and numpy. The test is skipped (77) until those paths are configured.
+if (deformer IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
+    set(AUDIOCPP_DEFORMER_TEST_CHECKPOINT "" CACHE FILEPATH "facebook/DeFormer release checkpoint for the parity test")
+    set(AUDIOCPP_DEFORMER_TEST_MODEL "" CACHE FILEPATH "DeFormer GGUF converted from AUDIOCPP_DEFORMER_TEST_CHECKPOINT")
+    set(AUDIOCPP_DEFORMER_TEST_SOURCE "" CACHE PATH "facebookresearch/DeFormer checkout for the parity test")
+    set(AUDIOCPP_DEFORMER_TEST_BACKENDS "cpu" CACHE STRING "Comma-separated backends compared with PyTorch, e.g. cpu,metal")
+    set(AUDIOCPP_DEFORMER_TEST_PYTHON "" CACHE FILEPATH "Python with torch and torchaudio for the parity test")
+    set(deformer_test_python "${AUDIOCPP_DEFORMER_TEST_PYTHON}")
+    if (NOT deformer_test_python)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        set(deformer_test_python "${Python3_EXECUTABLE}")
+    endif()
+    if (deformer_test_python)
+        add_test(NAME deformer_pytorch_parity
+            COMMAND "${deformer_test_python}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/deformer/parity.py"
+            --cli "$<TARGET_FILE:audiocpp_cli>"
+            --checkpoint "${AUDIOCPP_DEFORMER_TEST_CHECKPOINT}"
+            --model "${AUDIOCPP_DEFORMER_TEST_MODEL}"
+            --deformer-src "${AUDIOCPP_DEFORMER_TEST_SOURCE}"
+            --backends "${AUDIOCPP_DEFORMER_TEST_BACKENDS}"
+            --work-dir "${CMAKE_BINARY_DIR}/deformer_parity")
+        set_tests_properties(deformer_pytorch_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 7200)
+    endif()
+endif()
+
 # voice_isolator
 if (voice_isolator IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(test_voice_isolator_reference tests/voice_isolator/test_reference.cpp app/cli/args.cpp)
