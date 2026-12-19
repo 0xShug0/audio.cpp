@@ -1185,7 +1185,11 @@ void handle_speaker_verification(const engine::io::json::Value & step, WorkflowC
     auto & session = acquire_session(step, context, local, false);
     const auto embed = [&](const std::filesystem::path & path) {
         engine::runtime::TaskRequest request;
-        request.audio_input = minitts::cli::read_audio_buffer(path);
+        auto wav = engine::audio::read_wav_f32(path);
+        // Score only the first 30 seconds. Keep the original file for downstream steps.
+        const uint64_t limit = uint64_t{30} * wav.sample_rate * wav.channels;
+        if (wav.samples.size() > limit) wav.samples.resize(static_cast<size_t>(limit));
+        request.audio_input = engine::runtime::AudioBuffer{wav.sample_rate, wav.channels, std::move(wav.samples)};
         session.prepare(engine::runtime::build_preparation_request(request));
         const auto result = session.run(request);
         const auto & artifacts = result.output_artifacts;

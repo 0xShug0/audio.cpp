@@ -44,7 +44,7 @@ The `speaker_verification` step embeds the reference once and reuses the same en
 - A later step with `"foreach": "${verify.items}"` receives only clips scoring at least the threshold. Each item retains its original fields and exposes `${item.audio_path}` and `${item.similarity}`. All candidate WAVs remain in `candidates/`.
 - To score existing WAVs, replace the first two steps with `{"id":"clone","type":"batch_inputs","audio_dir":"/absolute/path/to/wavs"}`.
 
-The same single-speaker and duration limits apply to both the reference and candidates. An invalid clip fails the workflow.
+The verification step scores the first 30 seconds of each reference and candidate WAV, or the entire clip if shorter. Later speech does not affect the score. Accepted clips keep their full duration. Use single-speaker clips with speech near the beginning. Clips shorter than 125 ms fail verification.
 
 ## Build and convert
 
