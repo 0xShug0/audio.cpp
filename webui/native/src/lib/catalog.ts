@@ -1,5 +1,6 @@
 import rawCatalog from '../../../configs/models_catalog.json';
 import rawParams from '../../../configs/model_params.json';
+import { modelHistory } from 'virtual:model-history';
 import type { CatalogEntry, InstallPackageChoice, ParamSpec } from './types';
 import type { ModelPackageSize } from './api';
 
@@ -69,6 +70,14 @@ export const streamingFamilies = new Set(Object.values(specModules)
   .filter(spec => spec.modes?.includes("streaming")).map(spec => spec.family));
 
 const specsByFamily = new Map(Object.values(specModules).map((spec) => [spec.family, spec]));
+const historyByFamily = new Map(
+  Object.entries(specModules).flatMap(([filePath, spec]) => {
+    const fileName = filePath.split('/').pop() || '';
+    const stem = fileName.endsWith('.json') ? fileName.slice(0, -'.json'.length) : fileName;
+    const history = modelHistory[stem] || modelHistory[spec.family];
+    return history ? [[spec.family, history] as const] : [];
+  })
+);
 export const modelCapabilities = Object.fromEntries(Object.values(specModules).map(spec =>
   [spec.family, [...new Set(Object.values(spec.capabilities || {}).flat())]])) as Record<string, string[]>;
 const exposeAllGgufPackageFamilies = new Set([
@@ -378,6 +387,7 @@ export const catalog = (rawCatalog.models as CatalogEntry[]).flatMap((entry) => 
   if (entry.download_id && choices.length === 0) return [];
   const installPackage = choices[0];
   const spec = specsByFamily.get(entry.family);
+  const history = historyByFamily.get(entry.family) || modelHistory[entry.family];
   return [{
     ...entry,
     display_name: englishUiText(entry.display_name_en, entry.display_name) || entry.id,
@@ -392,7 +402,11 @@ export const catalog = (rawCatalog.models as CatalogEntry[]).flatMap((entry) => 
     // A catalog entry may narrow the family's voices, e.g. one checkpoint of
     // a family that speaks with a single voice.
     builtin_voices: entry.builtin_voices ?? spec?.ui?.builtin_voices,
-    default_voice: entry.default_voice ?? spec?.ui?.default_voice
+    default_voice: entry.default_voice ?? spec?.ui?.default_voice,
+    added_timestamp: history?.added_timestamp,
+    added_date: history?.added_date,
+    first_tag: history?.first_tag,
+    tag_order: history?.tag_order
   }];
 });
 
