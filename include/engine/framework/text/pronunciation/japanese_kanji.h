@@ -4,9 +4,22 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace engine::text {
+
+// IPADIC lexical fields retain the dictionary's katakana and "*" markers.
+// Offsets are bytes into the original UTF-8 text.
+struct JapaneseToken {
+    std::string surface, part_of_speech, inflection_type, inflection_form, base_form;
+    std::string reading, pronunciation;
+    size_t offset = 0;
+    bool unknown = false, user_dictionary = false;
+
+    static JapaneseToken from_ipadic(std::string_view surface, size_t offset, std::string_view features,
+                                     bool unknown, bool user_dictionary, bool unknown_base_form, char separator = ',');
+};
 
 // Resolve Japanese kanji readings using IPAdic word and connection costs.
 // Dictionary contents are immutable after loading; each lookup owns its lattice.
@@ -18,7 +31,7 @@ public:
         std::string reading;
     };
 
-    // Loads a prepared IPAdic dictionary in the existing CBJADIC1 format.
+    // Loads a prepared IPAdic dictionary in compact CBJADIC1 or full IPADIC02 format.
     // Throws std::runtime_error when the file is missing or malformed.
     explicit IpadicKanjiReader(const std::filesystem::path & path);
 
@@ -27,7 +40,14 @@ public:
     // reading lookup, with unreadable characters left unchanged.
     std::vector<Segment> resolve_readings(const std::string & text) const;
 
+    // Requires a dictionary prepared with --analysis.
+    std::vector<JapaneseToken> analyze(const std::string & text, bool unknown_base_form = true) const;
+
 private:
+    std::vector<Segment> resolve(const std::string & text, std::vector<JapaneseToken> * tokens,
+                                 bool unknown_base_form) const;
+    bool full_ = false;
+    std::vector<std::string> unknown_pos_;
     struct Category {
         uint8_t invoke;
         uint8_t group;
@@ -56,10 +76,12 @@ private:
     uint32_t n_ids_ = 0;
     std::vector<int16_t> matrix_;
     std::vector<uint32_t> surface_offset_;
+    std::vector<uint32_t> prefix_start_;
     std::vector<uint32_t> first_entry_;
     std::vector<uint16_t> left_id_;
     std::vector<uint16_t> right_id_;
     std::vector<int16_t> cost_;
+    std::vector<int32_t> analysis_cost_;
     std::vector<uint32_t> reading_offset_;
     std::string surfaces_;
     std::string readings_;

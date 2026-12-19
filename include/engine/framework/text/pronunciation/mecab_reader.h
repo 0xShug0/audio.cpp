@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/text/pronunciation/japanese_kanji.h"
+
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -26,6 +28,9 @@ public:
         WindowsLibrarySearch search = WindowsLibrarySearch::ExecutableDirectory);
     ~MecabReader();
     std::vector<Token> read(std::string_view text) const;
+
+    // Full lexical analysis for IPADIC dictionaries.
+    std::vector<JapaneseToken> analyze(std::string_view text, bool unknown_base_form = true) const;
 
 private:
     struct Impl;

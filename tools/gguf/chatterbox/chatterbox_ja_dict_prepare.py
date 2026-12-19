@@ -45,8 +45,14 @@ Layout (little-endian), read by engine::text::IpadicKanjiReader:
     u32[4]   per range: first codepoint, last, category bit mask, default
              category; sorted, not overlapping (elsewhere: category 0)
     u16[3], i16   per unknown template: category, left id, right id, cost
+
+--analysis uses magic IPADIC02. Reading offsets instead address NUL-terminated
+IPADIC features (S for system or U for user, POS and five fields separated
+by ASCII unit separators). Word costs are signed 32-bit for user dictionaries.
+The unknown templates are followed by their NUL-terminated POS strings in order.
 """
 import argparse
+import hashlib
 import csv
 import struct
 import sys
@@ -81,6 +87,11 @@ def fetch(cache: Path) -> Path:
         part = target.with_name(name + ".part")
         part.write_bytes(data)
         part.replace(target)
+    digest = hashlib.sha256()
+    for name in SOURCE_FILES:
+        digest.update((cache / name).read_bytes())
+    if digest.hexdigest() != "6f5b78de94f436ab78e2a85331b50674f6f5209dca4325dd29ec57cd9edfdd88":
+        sys.exit(f"Unexpected IPADIC sources in {cache}")
     return cache
 
 
@@ -103,7 +114,12 @@ def main():
     source.add_argument("--fetch", type=Path, metavar="CACHE",
                         help="download the pinned IPAdic sources into CACHE and check the result")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--analysis", action="store_true",
+                        help="Write IPADIC02 with full lexical features for native morphological analysis")
+    parser.add_argument("--user-dictionary", type=Path, help="Additional UTF-8 IPADIC or simple CSV for --analysis")
     args = parser.parse_args()
+    if args.user_dictionary and not args.analysis:
+        parser.error("--user-dictionary requires --analysis")
     fetched = args.fetch is not None
     src = fetch(args.fetch) if fetched else args.ipadic
     out = args.output
@@ -156,27 +172,46 @@ def main():
             ranges.append([cp, cp, mask, default])
 
     unknown = []
+    unknown_pos = []
     for row in csv.reader(read_lines(src / "unk.def")):
+        unknown_pos.append(",".join(row[4:8]))
         unknown.append((index[row[0]], int(row[1]), int(row[2]), int(row[3])))
 
     # Words: surface, left id, right id, cost, ..., reading at field 11.
     words = {}  # surface -> {(lid, rid, reading): cost}
-    for path in sorted(src.glob("*.csv")):
+    def add(row, user=False):
+        if user and len(row) == 3:
+            surface, pos, reading = row
+            row = [surface, "0", "0", "-100000", pos, "*", "*", "*", "*", "*", surface, reading, reading]
+        surface, lid, rid, cost = row[0], int(row[1]), int(row[2]), int(row[3])
+        reading = None
+        if args.analysis:
+            if len(row) != 13:
+                raise ValueError(f"Expected 13 IPADIC columns for {surface}")
+            if any("\0" in field or "\x1f" in field for field in row):
+                raise ValueError("Invalid delimiter in IPADIC entry")
+            reading = ("U" if user else "S") + "\x1f".join([",".join(row[4:8]), *row[8:]])
+        elif any(is_kanji(c) for c in surface) and len(row) > 11 and row[11] != "*":
+            reading = to_hiragana(row[11])
+        key = (lid, rid, reading)
+        entries = words.setdefault(surface, {})
+        if key not in entries or cost < entries[key]:
+            entries[key] = cost
+
+    files = (src / f for f in SOURCE_FILES if f.endswith(".csv")) if fetched else src.glob("*.csv")
+    for path in sorted(files):
         for row in csv.reader(read_lines(path)):
-            surface, lid, rid, cost = row[0], int(row[1]), int(row[2]), int(row[3])
-            reading = None
-            if any(is_kanji(c) for c in surface) and len(row) > 11 and row[11] != "*":
-                reading = to_hiragana(row[11])
-            key = (lid, rid, reading)
-            entries = words.setdefault(surface, {})
-            if key not in entries or cost < entries[key]:
-                entries[key] = cost
+            add(row)
+    if args.user_dictionary:
+        with args.user_dictionary.open(encoding="utf-8", newline="") as stream:
+            for row in csv.reader(stream):
+                add(row, user=True)
 
     surfaces = sorted(words, key=lambda s: s.encode("utf-8"))
     surface_blob = bytearray()
     surface_offset = array("I")
     first_entry = array("I")
-    left_id, right_id, costs, reading_offset = array("H"), array("H"), array("h"), array("I")
+    left_id, right_id, costs, reading_offset = array("H"), array("H"), array("i" if args.analysis else "h"), array("I")
     reading_blob = bytearray()
     reading_at = {}
     for surface in surfaces:
@@ -201,7 +236,7 @@ def main():
         for a in (matrix, surface_offset, first_entry, left_id, right_id, costs, reading_offset):
             a.byteswap()
     with out.open("wb") as f:
-        f.write(b"CBJADIC1")
+        f.write(b"IPADIC02" if args.analysis else b"CBJADIC1")
         f.write(struct.pack("<8I", n_ids, len(surfaces), len(left_id), len(surface_blob),
                             len(reading_blob), len(categories), len(ranges), len(unknown)))
         for a in (matrix, surface_offset, first_entry, left_id, right_id, costs, reading_offset):
@@ -214,11 +249,13 @@ def main():
             f.write(struct.pack("<4I", lo, hi, mask, default))
         for cat, lid, rid, cost in unknown:
             f.write(struct.pack("<3Hh", cat, lid, rid, cost))
-    import hashlib
+        if args.analysis:
+            for pos in unknown_pos:
+                f.write(pos.encode("utf-8") + b"\0")
     digest = hashlib.sha256(out.read_bytes()).hexdigest()
     print(f"Wrote {out}: {out.stat().st_size} bytes, {len(surfaces)} surfaces, "
           f"{len(left_id)} entries, {len(reading_at)} readings, {len(ranges)} ranges, sha256 {digest}")
-    if fetched and digest != EXPECTED_SHA256:
+    if fetched and not args.analysis and digest != EXPECTED_SHA256:
         out.unlink()
         sys.exit(f"the dictionary is not the expected one ({EXPECTED_SHA256}): a download is damaged; "
                  f"empty {src} and run again")
