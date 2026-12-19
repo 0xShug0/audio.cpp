@@ -19,6 +19,9 @@ using Options = std::unordered_map<std::string, std::string>;
 
 struct Record {
     std::vector<Options> prepared, executed;
+    bool forward = false;
+    size_t loads = 0, created = 0, live = 0;
+    std::vector<size_t> live_at_load;
     bool fail_prepare = false, fail_run = false;
 };
 
@@ -26,7 +29,11 @@ class RecordingSession final : public rt::IOfflineVoiceTaskSession,
                                public rt::IStreamingVoiceTaskSession {
 public:
     RecordingSession(std::shared_ptr<Record> record, rt::RunMode mode)
-        : record_(std::move(record)), mode_(mode) {}
+        : record_(std::move(record)), mode_(mode) {
+        ++record_->created;
+        ++record_->live;
+    }
+    ~RecordingSession() override { --record_->live; }
     std::string family() const override { return "seed_fixture"; }
     rt::VoiceTaskKind task_kind() const override { return rt::VoiceTaskKind::Tts; }
     rt::RunMode run_mode() const override { return mode_; }
@@ -39,6 +46,20 @@ public:
         record_->executed.push_back(request.options);
         if (record_->fail_run) throw std::runtime_error("controlled execution failure");
         rt::TaskResult out;
+        if (record_->forward) {
+            const rt::AudioBuffer audio{24000, 1, {0.1234567f, -0.7654321f}};
+            if (record_->executed.size() == 1) {
+                out.audio_output = audio;
+                out.named_audio_outputs.push_back({"voice", {16000, 1, {0.333333f}}, {}});
+                out.artifact_output = rt::make_text_artifact(rt::ArtifactKind::Custom, "test", "payload");
+            } else {
+                require(request.audio_input && request.audio_input->samples == audio.samples, "exact float audio");
+                require(request.voice && request.voice->speaker && request.voice->speaker->audio &&
+                    request.voice->speaker->audio->samples == std::vector<float>{0.333333f}, "named reference");
+                require(request.input_artifacts.size() == 1 &&
+                    request.input_artifacts.front().payload == rt::bytes_from_string("payload"), "artifact payload");
+            }
+        }
         const auto seed = prepared_options_.find("seed");
         out.text_output = rt::Transcript{seed == prepared_options_.end() ? "omitted" : seed->second, "en"};
         return out;
@@ -75,6 +96,8 @@ public:
     bool can_load(const rt::ModelLoadRequest &) const override { return true; }
     rt::ModelInspection inspect(const rt::ModelLoadRequest &) const override { return {}; }
     std::unique_ptr<rt::ILoadedVoiceModel> load(const rt::ModelLoadRequest &) const override {
+        ++record_->loads;
+        record_->live_at_load.push_back(record_->live);
         return std::make_unique<Model>(record_);
     }
 private:
@@ -277,6 +300,72 @@ void mixed_batch_seed_restoration(const std::filesystem::path & root) {
     require(record->prepared == record->executed, "workflow cannot retain middle item's prepared seed");
 }
 
+void workflow_session_reuse(const std::filesystem::path & root) {
+    auto record = std::make_shared<Record>();
+    rt::ModelRegistry registry;
+    registry.register_loader(std::make_shared<Loader>(record));
+    minitts::app::WorkflowRunOptions options;
+    options.workflow_path = root / "reuse.json";
+    options.output_dir = root / "reuse";
+    options.backend.type = engine::core::BackendType::Cpu;
+    std::filesystem::create_directories(root / "prompts");
+    std::ofstream(root / "prompts/a.txt") << "first";
+    std::ofstream(root / "prompts/b.txt") << "second";
+    engine::audio::write_pcm16_wav(root / "two.wav", 16000, 1, std::vector<float>(32000, 0.1f));
+    std::ofstream(options.workflow_path) << R"({"steps":[
+        {"id":"start","type":"model","session_id":"shared","model":".","family":"seed_fixture","task":"tts",
+         "request":{"text":"start","seed":12}},
+        {"id":"inputs","type":"batch_inputs","text_dir":"prompts"},
+        {"id":"each","type":"model","session_id":"shared","foreach":"${inputs.items}",
+         "request":{"text":"${item.text}","seed":-1}},
+        {"id":"other","type":"model","model":".","family":"seed_fixture","task":"tts","request":{"text":"other"}},
+        {"id":"chunks","type":"chunked_model","session_id":"shared","chunk_seconds":1,
+         "request":{"text":"test","audio":"two.wav","seed":-1}},
+        {"id":"last","type":"model","model":".","family":"seed_fixture","task":"tts","request":{"text":"last"}}
+    ]})";
+    minitts::app::run_json_workflow(registry, options);
+    require_eq(record->loads, size_t{3}, "one shared and two independent loads");
+    require_eq(record->created, size_t{3}, "reuse session across single, foreach and chunked requests");
+    require(record->live_at_load == std::vector<size_t>{0, 1, 0}, "release immediately after last use");
+    require_eq(record->executed.size(), size_t{7}, "all requests executed");
+    require(record->prepared == record->executed, "fresh preparation for reused requests");
+    record->fail_run = true;
+    bool failed = false;
+    try {
+        minitts::app::run_json_workflow(registry, options);
+    } catch (const std::runtime_error & e) {
+        failed = std::string(e.what()) == "controlled execution failure";
+    }
+    require(failed && record->live == 0 && record->loads == 4, "fresh workflow releases session on error");
+
+    for (const auto * field : {"task", "model", "session_options", "backend"}) {
+        std::ofstream(options.workflow_path) << R"({"steps":[
+            {"id":"one","type":"model","session_id":"shared","model":".","task":"tts","request":{}},
+            {"id":"two","type":"model","session_id":"shared",")" << field << R"(":"changed","request":{}}]})";
+        bool rejected = false;
+        try {
+            minitts::app::run_json_workflow(registry, options);
+        } catch (const std::runtime_error & e) {
+            rejected = std::string(e.what()).find("cannot override") != std::string::npos;
+        }
+        require(rejected && record->loads == 4, "reject session overrides before loading");
+    }
+    record = std::make_shared<Record>();
+    record->forward = true;
+    rt::ModelRegistry forwarding;
+    forwarding.register_loader(std::make_shared<Loader>(record));
+    std::ofstream(options.workflow_path) << R"({"steps":[
+        {"id":"source","type":"model","session_id":"one","model":".","family":"seed_fixture","task":"tts",
+         "request":{"text":"test"}},
+        {"id":"inputs","type":"batch_inputs","text_dir":"prompts"},
+        {"id":"consume","type":"model","session_id":"one","foreach":"${inputs.items}",
+         "inputs":{"audio":"source.audio","voice_ref":"source.outputs.voice","artifacts":"source.artifacts"},
+         "request":{"text":"${item.text}"}}]})";
+    minitts::app::run_json_workflow(forwarding, options);
+    require(record->loads == 1 && record->executed.size() == 3, "forward to both consumers");
+    require(!std::filesystem::exists(options.output_dir / "source"), "no intermediate files");
+}
+
 void workflow_loops_and_recipe_stream(const std::filesystem::path & root) {
     auto record = std::make_shared<Record>();
     rt::ModelRegistry registry;
@@ -338,7 +427,10 @@ int main(int argc, char ** argv) {
             capi_identity_stream_and_sessions();
             application_dispatch(root);
         }
-        if (!batch_only) workflow_loops_and_recipe_stream(root);
+        if (!batch_only) {
+            workflow_loops_and_recipe_stream(root);
+            workflow_session_reuse(root);
+        }
         mixed_batch_seed_restoration(root);
         std::filesystem::remove_all(root);
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
