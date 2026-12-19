@@ -1,5 +1,8 @@
 #include "engine/framework/text/pronunciation/japanese_kanji.h"
 
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/transliteration/japanese_kana.h"
+
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -18,11 +21,6 @@ constexpr uint32_t kSpaceCategory = 1;
 // MeCab's default for the longest run taken as one unknown word.
 constexpr size_t kMaxGrouping = 24;
 constexpr char kMagic[8] = {'C', 'B', 'J', 'A', 'D', 'I', 'C', '1'};
-
-bool is_kanji(uint32_t cp) {
-    // The CJK Unified Ideographs block supported by this reading lookup.
-    return cp >= 0x4E00U && cp <= 0x9FFFU;
-}
 
 // Decodes one UTF-8 character; a malformed byte counts as one character, so text
 // the tokenizer would refuse later still gets through the reader unchanged.
@@ -77,6 +75,31 @@ bool take(const std::string & blob, size_t & pos, size_t count, std::vector<T> &
 
 }  // namespace
 
+JapaneseToken JapaneseToken::from_ipadic(std::string_view surface, size_t offset, std::string_view features,
+                                          bool unknown, bool user_dictionary, bool unknown_base_form, char separator) {
+    JapaneseToken token{};
+    token.surface = surface;
+    token.offset = offset;
+    token.unknown = unknown;
+    token.user_dictionary = user_dictionary;
+    if (unknown) {
+        token.part_of_speech = features;
+        token.inflection_type = token.inflection_form = token.reading = token.pronunciation = "*";
+        token.base_form = unknown_base_form ? token.surface : "*";
+    } else {
+        // Parse from the right because the POS itself has four comma-separated fields.
+        for (auto * field : {&token.pronunciation, &token.reading, &token.base_form,
+                            &token.inflection_form, &token.inflection_type}) {
+            const auto comma = features.rfind(separator);
+            if (comma == features.npos) throw std::runtime_error("Missing IPADIC lexical fields");
+            *field = features.substr(comma + 1);
+            features = features.substr(0, comma);
+        }
+        token.part_of_speech = features;
+    }
+    return token;
+}
+
 // The file is little-endian and read as is: every platform audio.cpp builds for is
 // little-endian.
 IpadicKanjiReader::IpadicKanjiReader(const std::filesystem::path & path) {
@@ -88,9 +111,10 @@ IpadicKanjiReader::IpadicKanjiReader(const std::filesystem::path & path) {
     const auto bad = [&](const char * why) {
         return std::runtime_error("invalid IPAdic Japanese dictionary " + path.string() + ": " + why);
     };
+    full_ = blob.compare(0, sizeof(kMagic), "IPADIC02") == 0;
     if (blob.size() < sizeof(kMagic) + 8 * sizeof(uint32_t) ||
-        std::memcmp(blob.data(), kMagic, sizeof(kMagic)) != 0) {
-        throw bad("not an IPAdic reading dictionary (CBJADIC1)");
+        (!full_ && std::memcmp(blob.data(), kMagic, sizeof(kMagic)) != 0)) {
+        throw bad("not an IPAdic reading dictionary (CBJADIC1 or IPADIC02)");
     }
     size_t pos = sizeof(kMagic);
     std::vector<uint32_t> header;
@@ -113,7 +137,7 @@ IpadicKanjiReader::IpadicKanjiReader(const std::filesystem::path & path) {
         take(blob, pos, static_cast<size_t>(n_surfaces) + 1, first_entry_) &&
         take(blob, pos, n_entries, left_id_) &&
         take(blob, pos, n_entries, right_id_) &&
-        take(blob, pos, n_entries, cost_) &&
+        (full_ ? take(blob, pos, n_entries, analysis_cost_) : take(blob, pos, n_entries, cost_)) &&
         take(blob, pos, n_entries, reading_offset_);
     if (!ok || pos > blob.size() || static_cast<size_t>(surface_bytes) + reading_bytes > blob.size() - pos) {
         throw bad("truncated");
@@ -127,6 +151,14 @@ IpadicKanjiReader::IpadicKanjiReader(const std::filesystem::path & path) {
     ok = take(blob, pos, n_categories, categories_) &&
         take(blob, pos, n_ranges, ranges_) &&
         take(blob, pos, n_unknown, unknown_);
+    if (ok && full_) {
+        for (uint32_t i = 0; i < n_unknown; ++i) {
+            const auto end = blob.find('\0', pos);
+            if (end == std::string::npos) throw bad("missing unknown POS");
+            unknown_pos_.emplace_back(blob, pos, end - pos);
+            pos = end + 1;
+        }
+    }
     if (!ok || pos != blob.size()) {
         throw bad("truncated");
     }
@@ -233,6 +265,18 @@ const char * IpadicKanjiReader::single_kanji_reading(const char * s, size_t len)
 }
 
 std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(const std::string & text) const {
+    return resolve(text, nullptr, true);
+}
+
+std::vector<JapaneseToken> IpadicKanjiReader::analyze(const std::string & text, bool unknown_base_form) const {
+    if (!full_) throw std::logic_error("IPADIC analysis requires a dictionary prepared with --analysis");
+    std::vector<JapaneseToken> tokens;
+    resolve(text, &tokens, unknown_base_form);
+    return tokens;
+}
+
+std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve(
+    const std::string & text, std::vector<JapaneseToken> * tokens, bool unknown_base_form) const {
     if (n_ids_ == 0 || text.empty()) {
         return {{text, text}};
     }
@@ -272,16 +316,17 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
         uint16_t left_id;
         uint16_t right_id;
         uint32_t reading;
+        uint32_t unknown_index;
         int64_t best;
         int32_t prev;
     };
     std::vector<Node> nodes;
     std::vector<std::vector<int32_t>> ends_at(n + 1);
-    nodes.push_back({0, 0, 0, 0, 0, kNoReading, 0, -1});  // beginning of sentence
+    nodes.push_back({0, 0, 0, 0, 0, kNoReading, 0, 0, -1});  // beginning of sentence
     ends_at[0].push_back(0);
 
     const auto connect = [&](uint32_t from, uint32_t begin, uint32_t end, uint16_t left_id,
-                             uint16_t right_id, int16_t cost, uint32_t reading) {
+                             uint16_t right_id, int32_t cost, uint32_t reading, uint32_t unknown_index = 0) {
         int64_t best = std::numeric_limits<int64_t>::max();
         int32_t prev = -1;
         for (const int32_t p : ends_at[from]) {
@@ -291,7 +336,7 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
                 prev = p;
             }
         }
-        nodes.push_back({from, begin, end, left_id, right_id, reading, best + cost, prev});
+        nodes.push_back({from, begin, end, left_id, right_id, reading, unknown_index, best + cost, prev});
         ends_at[end].push_back(static_cast<int32_t>(nodes.size()) - 1);
     };
 
@@ -315,7 +360,8 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
             const int64_t s = find_surface(text.data() + off[begin], len, has_longer);
             if (s >= 0) {
                 for (uint32_t e = first_entry_[s]; e < first_entry_[s + 1]; ++e) {
-                    connect(from, begin, end, left_id_[e], right_id_[e], cost_[e], reading_offset_[e]);
+                    connect(from, begin, end, left_id_[e], right_id_[e],
+                            full_ ? analysis_cost_[e] : cost_[e], reading_offset_[e]);
                 }
                 found = true;
             }
@@ -335,13 +381,19 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
                     if (u.cat != def[begin]) {
                         continue;
                     }
-                    connect(from, begin, end, u.left_id, u.right_id, u.cost, kNoReading);
+                    connect(from, begin, end, u.left_id, u.right_id, u.cost, kNoReading, static_cast<uint32_t>(&u - unknown_.data()));
                     added = true;
                 }
             };
             uint32_t run = begin + 1;
-            while (run < n && (mask[run] & mask[begin]) != 0) {
+            const auto limit = cat.group ? 1024U : static_cast<unsigned>(cat.length);
+            while (run < n && (!full_ || run - begin <= limit) && (mask[run] & mask[begin]) != 0) {
                 ++run;
+            }
+            if (full_) {
+                // Janome emits one longest compatible unknown per category.
+                add_unknown(run);
+                continue;
             }
             uint32_t grouped = 0;
             if (cat.group != 0) {
@@ -360,7 +412,7 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
                 // default category, so that the sentence stays connected.
                 for (const auto & u : unknown_) {
                     if (u.cat == 0) {
-                        connect(from, begin, begin + 1, u.left_id, u.right_id, u.cost, kNoReading);
+                        connect(from, begin, begin + 1, u.left_id, u.right_id, u.cost, kNoReading, static_cast<uint32_t>(&u - unknown_.data()));
                     }
                 }
             }
@@ -380,6 +432,7 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
         }
     }
     if (last < 0) {
+        if (full_) throw std::runtime_error("No connected IPADIC path");
         return {{text, text}};  // a dictionary without a template for the default category
     }
     std::vector<int32_t> path;
@@ -389,17 +442,36 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
     std::reverse(path.begin(), path.end());
 
     std::vector<Segment> out;
-    out.reserve(path.size());
+    if (tokens) tokens->reserve(path.size());
+    else out.reserve(path.size());
     for (const int32_t i : path) {
         const Node & w = nodes[i];
-        if (w.from != w.begin) {
+        if (!tokens && w.from != w.begin) {
             auto gap = text.substr(off[w.from], off[w.begin] - off[w.from]);
             out.push_back({gap, gap});
+        }
+        if (full_) {
+            const auto surface = std::string_view(text).substr(off[w.begin], off[w.end] - off[w.begin]);
+            const bool unknown = w.reading == kNoReading;
+            const std::string_view entry = unknown ? std::string_view(unknown_pos_.at(w.unknown_index))
+                                                   : std::string_view(readings_.data() + w.reading);
+            if (!unknown && (entry.empty() || (entry.front() != 'S' && entry.front() != 'U')))
+                throw std::runtime_error("Invalid IPADIC entry");
+            auto token = JapaneseToken::from_ipadic(surface, off[w.begin], unknown ? entry : entry.substr(1),
+                                                     unknown, !unknown && entry.front() == 'U', unknown_base_form, '\x1f');
+            if (tokens) {
+                tokens->push_back(std::move(token));
+                continue;
+            }
+            const bool kanji = std::any_of(cps.begin() + w.begin, cps.begin() + w.end, is_cjk_unified_ideograph);
+            auto reading = kanji && token.reading != "*" ? to_hiragana(token.reading, {true, false, false}) : token.surface;
+            out.push_back({std::move(token.surface), std::move(reading)});
+            continue;
         }
         auto surface = text.substr(off[w.begin], off[w.end] - off[w.begin]);
         bool kanji = false;
         for (uint32_t c = w.begin; c < w.end; ++c) {
-            kanji = kanji || is_kanji(cps[c]);
+            kanji = kanji || is_cjk_unified_ideograph(cps[c]);
         }
         if (!kanji) {
             out.push_back({surface, surface});
@@ -414,7 +486,7 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
             for (uint32_t c = w.begin; c < w.end; ++c) {
                 const char * s = text.data() + off[c];
                 const size_t len = off[c + 1] - off[c];
-                const char * r = is_kanji(cps[c]) ? single_kanji_reading(s, len) : nullptr;
+                const char * r = is_cjk_unified_ideograph(cps[c]) ? single_kanji_reading(s, len) : nullptr;
                 if (r != nullptr) {
                     reading += r;
                 } else {
@@ -424,7 +496,7 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
         }
         out.push_back({std::move(surface), std::move(reading)});
     }
-    if (off[n] != text.size()) {
+    if (!tokens && off[n] != text.size()) {
         auto trailing = text.substr(off[n]);
         out.push_back({trailing, trailing});
     }

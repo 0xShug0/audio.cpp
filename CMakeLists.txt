@@ -621,6 +621,7 @@ add_library(engine_core OBJECT
     src/framework/text/pronunciation/mandarin_pinyin.cpp
     src/framework/text/pronunciation/mecab_reader.cpp
     src/framework/text/transliteration/ascii.cpp
+    src/framework/text/transliteration/japanese_kana.cpp
     src/framework/text/transliteration/korean_hangul.cpp
     src/framework/text/chunking.cpp
     src/framework/text/codepoints.cpp

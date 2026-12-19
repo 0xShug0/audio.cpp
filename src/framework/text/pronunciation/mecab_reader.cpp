@@ -38,6 +38,7 @@ std::string_view field(std::string_view features, size_t index) {
 }  // namespace
 
 struct MecabReader::Impl {
+    template<class Emit> void parse_nodes(std::string_view input, Emit emit);
     using Library = std::unique_ptr<std::remove_pointer_t<io::DynamicLibraryHandle>, decltype(&io::close_dynamic_library)>;
     using Destroy = void (*)(void *);
     using Parse = const Node * (*)(void *, const char *, size_t);
@@ -96,11 +97,11 @@ std::unique_ptr<MecabReader> MecabReader::try_load(const std::filesystem::path &
     return reader;
 }
 
-std::vector<MecabReader::Token> MecabReader::read(std::string_view input) const {
-    std::vector<Token> tokens;
-    if (input.empty()) return tokens;
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    auto * node = impl_->parse(impl_->tagger.get(), input.data(), input.size());
+template<class Emit>
+void MecabReader::Impl::parse_nodes(std::string_view input, Emit emit) {
+    if (input.empty()) return;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto * node = parse(tagger.get(), input.data(), input.size());
     if (!node) throw std::runtime_error("MeCab tokenization failed");
     size_t pos = 0;
     for (; node; node = node->next) {
@@ -109,6 +110,32 @@ std::vector<MecabReader::Token> MecabReader::read(std::string_view input) const 
         const auto offset = input.find(surface, pos);
         if (offset == std::string_view::npos) throw std::runtime_error("MeCab returned a word outside its input");
         pos = offset + surface.size();
+        emit(node, surface, offset);
+    }
+}
+
+std::vector<JapaneseToken> MecabReader::analyze(std::string_view input, bool unknown_base_form) const {
+    if (impl_->dictionary != Dictionary::Ipadic) throw std::logic_error("Japanese analysis requires IPADIC");
+    std::vector<JapaneseToken> tokens;
+    impl_->parse_nodes(input, [&](const Node * node, const std::string & surface, size_t offset) {
+        std::string_view fields(node->feature);
+        if (node->stat == 1) {
+            size_t pos = 0;
+            for (int i = 0; i < 4; ++i) {
+                pos = fields.find(',', pos);
+                if (pos == fields.npos) break;
+                ++pos;
+            }
+            if (pos != fields.npos) fields = fields.substr(0, pos - 1);
+        }
+        tokens.push_back(JapaneseToken::from_ipadic(surface, offset, fields, node->stat == 1, false, unknown_base_form));
+    });
+    return tokens;
+}
+
+std::vector<MecabReader::Token> MecabReader::read(std::string_view input) const {
+    std::vector<Token> tokens;
+    impl_->parse_nodes(input, [&](const Node * node, const std::string & surface, size_t offset) {
         std::string_view pronunciation;
         if (impl_->dictionary == Dictionary::Unidic) {
             pronunciation = field(node->feature, 9);
@@ -121,7 +148,7 @@ std::vector<MecabReader::Token> MecabReader::read(std::string_view input) const 
         auto reading = utf8_to_utf32(pronunciation);
         for (auto & cp : reading) if (katakana_with_hiragana_offset.contains(cp)) cp -= 0x60;
         tokens.push_back({surface, std::move(reading), offset, node->char_type, node->stat == 1});
-    }
+    });
     return tokens;
 }
 
