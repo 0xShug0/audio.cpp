@@ -33,6 +33,9 @@ if (beat_this IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(beat_this_processing_test tests/beat_this/processing.cpp)
 endif()
 
+# cancellation state
+add_engine_test(cancel_state_test tests/unittests/test_cancel_state.cpp)
+
 # Bundled asset paths beside the module (default VAD model)
 add_engine_test(bundled_assets_test tests/unittests/test_bundled_assets.cpp $<TARGET_FILE_DIR:bundled_assets_test>)
 
