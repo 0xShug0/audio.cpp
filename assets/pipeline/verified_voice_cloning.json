@@ -1,0 +1,53 @@
+{
+  "id": "verified_voice_cloning",
+  "description": "Clone a reference voice for each text file and filter the batch by speaker similarity.",
+  "inputs": {
+    "text_dir": "",
+    "voice_ref": "",
+    "clone_model": "",
+    "speaker_model": "",
+    "threshold": ""
+  },
+  "steps": [
+    {
+      "id": "prompts",
+      "type": "batch_inputs",
+      "text_dir": "${text_dir}"
+    },
+    {
+      "id": "clone",
+      "type": "model",
+      "foreach": "${prompts.items}",
+      "family": "moss_tts_nano",
+      "model": "${clone_model}",
+      "task": "clon",
+      "audio_out": "${out_dir}/candidates/${item.id}.wav",
+      "request": {
+        "id": "${item.id}",
+        "text": "${item.text}",
+        "voice_ref": "${voice_ref}",
+        "seed": 42
+      }
+    },
+    {
+      "id": "verify",
+      "type": "speaker_verification",
+      "foreach": "${clone.items}",
+      "family": "wespeaker",
+      "task": "spk",
+      "model": "${speaker_model}",
+      "backend": "cpu",
+      "reference": "${voice_ref}",
+      "threshold": "${threshold}"
+    },
+    {
+      "id": "publish",
+      "type": "convert_audio",
+      "foreach": "${verify.items}",
+      "input": "${item.audio_path}",
+      "output": "${out_dir}/accepted/${item.id}.wav",
+      "sample_rate": 48000,
+      "channels": 2
+    }
+  ]
+}

@@ -23,6 +23,29 @@ Compare vectors from the same checkpoint by dot product. Re-embed enrollment
 audio and recalibrate thresholds when changing encoders. Speaker enrollment,
 segmentation, clustering and naming are caller responsibilities.
 
+## Batch voice cloning
+
+The [example pipeline](../../assets/pipeline/verified_voice_cloning.json) clones one clip per text file with MOSS-TTS Nano and scores each WAV with WeSpeaker on CPU. Build with both `moss_tts_nano` and `speaker_encoders` enabled. Use absolute paths for workflow inputs and a fresh output directory for each run. The publish step uses FFmpeg.
+
+```sh
+audiocpp_cli --pipeline assets/pipeline/verified_voice_cloning.json --log \
+  --backend cuda --out-dir build/verified \
+  --workflow-input text_dir=/path/to/prompts \
+  --workflow-input voice_ref=/path/to/reference.wav \
+  --workflow-input clone_model=/path/to/moss-tts-nano-100m-q8_0.gguf \
+  --workflow-input speaker_model=/path/to/w.gguf \
+  --workflow-input threshold=0.55
+```
+
+The `speaker_verification` step embeds the reference once and reuses the same encoder session for every candidate. Set `threshold` to a cosine similarity in [−1, 1]. The example value is illustrative. Calibrate it on matching and mismatched speakers for your checkpoint. To use ReDimNet, change the verification family to `redimnet` and supply its GGUF.
+
+- `verify_scores.json` records the score and decision for every candidate. The workflow manifest exposes `verify.report_path` and `verify.count`.
+- The example publishes accepted WAVs under `accepted/` at 48 kHz stereo. Adjust the publish step for other output formats.
+- A later step with `"foreach": "${verify.items}"` receives only clips scoring at least the threshold. Each item retains its original fields and exposes `${item.audio_path}` and `${item.similarity}`. All candidate WAVs remain in `candidates/`.
+- To score existing WAVs, replace the first two steps with `{"id":"clone","type":"batch_inputs","audio_dir":"/absolute/path/to/wavs"}`.
+
+The same single-speaker and duration limits apply to both the reference and candidates. An invalid clip fails the workflow.
+
 ## Build and convert
 
 From the repository root, on macOS arm64 with Python 3.12:

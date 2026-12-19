@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
@@ -1157,6 +1158,96 @@ void finish_model_session(const engine::io::json::Value & step, WorkflowContext 
     }
 }
 
+void handle_speaker_verification(const engine::io::json::Value & step, WorkflowContext & context) {
+    const auto source = parse_foreach_source(step);
+    const auto batch = context.batches.find(source);
+    if (source == workflow_string(step, "id") || batch == context.batches.end()) {
+        throw std::runtime_error("speaker_verification requires a previous audio batch: " + source);
+    }
+    namespace json = engine::io::json;
+    using Value = json::Value;
+    const auto id = workflow_string(step, "id");
+    const auto reference = resolve_workflow_path(workflow_string(step, "reference"), context);
+    const auto & cutoff = step.require("threshold");
+    double threshold;
+    if (cutoff.is_string()) {
+        const auto value = expand_value(cutoff.as_string(), context);
+        if (value.empty()) throw std::runtime_error("speaker_verification requires a threshold");
+        threshold = json::parse(value).as_number();
+    } else {
+        threshold = cutoff.as_number();
+    }
+    if (!std::isfinite(threshold) || threshold < -1 || threshold > 1) {
+        throw std::runtime_error("speaker_verification threshold must be between -1 and 1");
+    }
+
+    WorkflowSession local;
+    auto & session = acquire_session(step, context, local, false);
+    const auto embed = [&](const std::filesystem::path & path) {
+        engine::runtime::TaskRequest request;
+        request.audio_input = minitts::cli::read_audio_buffer(path);
+        session.prepare(engine::runtime::build_preparation_request(request));
+        const auto result = session.run(request);
+        const auto & artifacts = result.output_artifacts;
+        if (artifacts.size() != 1 || artifacts.front().kind != engine::runtime::ArtifactKind::SpeakerEmbedding ||
+            artifacts.front().meta.at("normalization") != "l2") {
+            throw std::runtime_error("speaker_verification requires one L2-normalized speaker embedding");
+        }
+        const auto & bytes = artifacts.front().payload;
+        if (bytes.empty() || bytes.size() % sizeof(float) != 0) {
+            throw std::runtime_error("invalid speaker embedding for " + path.string());
+        }
+        std::vector<float> embedding(bytes.size() / sizeof(float));
+        std::memcpy(embedding.data(), bytes.data(), bytes.size());
+        return embedding;
+    };
+
+    const auto enrolled = embed(reference);
+    // Account for float32 rounding even when comparing a clip with itself at threshold 1.
+    double reference_norm2 = 0;
+    for (float v : enrolled) reference_norm2 += double(v) * v;
+    Value::Array scores;
+    std::vector<std::unordered_map<std::string, std::string>> accepted;
+    for (const auto & item : batch->second) {
+        if (!item.count("audio_path")) throw std::runtime_error("missing audio_path for " + item.at("id"));
+        const std::filesystem::path path = item.at("audio_path");
+        const auto candidate = embed(path);
+        if (candidate.size() != enrolled.size()) throw std::runtime_error("speaker embedding dimension mismatch");
+        double dot = 0, norm2 = 0;
+        for (size_t i = 0; i < enrolled.size(); ++i) {
+            dot += double(enrolled[i]) * candidate[i];
+            norm2 += double(candidate[i]) * candidate[i];
+        }
+        double score = dot / std::sqrt(reference_norm2 * norm2);
+        if (!std::isfinite(score)) throw std::runtime_error("non-finite speaker similarity for " + path.string());
+        score = std::clamp(score, -1.0, 1.0);
+        scores.push_back(Value::make_object({
+            {"id", Value::make_string(item.at("id"))},
+            {"audio_path", Value::make_string(path.string())},
+            {"similarity", Value::make_number(score)},
+            {"accepted", Value::make_bool(score >= threshold)},
+        }));
+        if (score >= threshold) {
+            accepted.push_back(item);
+            accepted.back()["similarity"] = json::stringify_number(score);
+        }
+    }
+    const auto report = context.output_dir / (safe_workflow_id(id) + "_scores.json");
+    std::ofstream out(report);
+    out << json::stringify(Value::make_object({
+        {"family", Value::make_string(session.family())},
+        {"reference", Value::make_string(reference.string())},
+        {"threshold", Value::make_number(threshold)},
+        {"items", Value::make_array(std::move(scores))},
+    })) << '\n';
+    out.close();
+    if (!out) throw std::runtime_error("failed to write speaker scores: " + report.string());
+    context.values[id + ".report_path"] = report.string();
+    context.values[id + ".count"] = std::to_string(accepted.size());
+    std::cout << "workflow_step=" << id << "\nbatch_items=" << accepted.size() << "\n";
+    context.batches[id] = std::move(accepted);
+}
+
 // Register a new step with {"name", {handle_name}}. Only run is required.
 // Field order matches WorkflowHandler in workflow.h.
 // {type, {run, plan, produces_result, handles_foreach, finish}}
@@ -1167,6 +1258,7 @@ const std::pair<const char *, WorkflowHandler> builtin_step_handlers[] = {
     {"format_subtitles", {handle_format_subtitles, plan_format_subtitles}},
     {"chunked_model",    {handle_chunked_model, plan_chunked_model, false, false, finish_model_session}},
     {"mix_audio",        {handle_mix_audio}},
+    {"speaker_verification", {handle_speaker_verification, plan_model_session, false, true, finish_model_session}},
 };
 
 }  // namespace handlers
