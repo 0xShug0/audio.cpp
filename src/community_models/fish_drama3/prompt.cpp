@@ -43,6 +43,16 @@ std::string tagged(const std::string & text, bool reference) {
 
 }  // namespace
 
+std::string drama3_chunk_text(const std::string & text, std::string & active_speaker) {
+    const auto leading = leading_space_bytes(text);
+    if (leading == text.size()) return text;
+    std::sregex_iterator tag(text.begin(), text.end(), speaker_pattern), end;
+    const bool explicit_speaker = tag != end && static_cast<size_t>(tag->position()) == leading;
+    auto result = explicit_speaker || active_speaker.empty() ? text : active_speaker + " " + text;
+    for (; tag != end; ++tag) active_speaker = tag->str();
+    return result;
+}
+
 void validate_drama3_text(const std::string & text, const char * location) {
     if (leading_space_bytes(text) == text.size()) throw runtime::InvalidRequestError(std::string(location) + ": text is empty");
     for (const auto * token : {"<|im_start|>", "<|im_end|>", "<|voice|>", "<|text|>", "<|interleave|>", "<|semantic:"}) {

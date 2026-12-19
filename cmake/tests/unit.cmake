@@ -166,8 +166,9 @@ add_library(espeak_test_missing_symbol SHARED tests/unittests/espeak_test_librar
 target_link_libraries(espeak_test_missing_symbol PRIVATE Threads::Threads)
 target_compile_definitions(espeak_test_missing_symbol PRIVATE ESPEAK_TEST_MISSING_SYMBOL=1)
 
-# Expert quantization and LoRA switching (Drama3)
+# Prompt chunking, expert quantization and LoRA switching (Drama3)
 if (fish_drama3 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(fish_drama3_chunk_speaker_test tests/fish_drama3/chunk_speaker_test.cpp)
     add_engine_test(fish_drama3_expert_quantization_test
         tests/fish_drama3/expert_quantization_test.cpp)
     add_engine_test(fish_drama3_lora_test tests/fish_drama3/lora_test.cpp)

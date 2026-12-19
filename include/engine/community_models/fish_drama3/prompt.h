@@ -12,6 +12,7 @@ struct Drama3Take {
     codecs::FishDacCodes codes;
 };
 
+std::string drama3_chunk_text(const std::string & text, std::string & active_speaker);
 void validate_drama3_text(const std::string & text, const char * location);
 void validate_drama3_codes(const codecs::FishDacCodes & codes, int64_t codebook_size);
 // Explicit references/history are required. Automatic history keeps the first and

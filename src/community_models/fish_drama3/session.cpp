@@ -230,6 +230,7 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
     runtime::TaskResult result;
     runtime::AudioBuffer merged;
     std::vector<Drama3Take> generated_takes;
+    std::string active_speaker;
     const auto started = std::chrono::steady_clock::now();
     bool limited = false;
     for (size_t index = 0; index < chunks.size(); ++index) {
@@ -243,12 +244,12 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
                 stream_event_sink()(event);
             };
         }
-        const auto & text = chunks[index].text_input->text;
+        auto text = drama3_chunk_text(chunks[index].text_input->text, active_speaker);
         auto generated = generator_->generate(text, references, history, chunk_sampling, streaming, callback, index > 0, generated_takes, skip_empty_chunks);
         if (generated.codes.frames == 0) continue;
         runtime::append_audio_buffer(merged, generated.audio);
         limited = limited || generated.reached_limit;
-        generated_takes.push_back({text, std::move(generated.codes)});
+        generated_takes.push_back({std::move(text), std::move(generated.codes)});
     }
     if (generated_takes.empty()) {
         throw std::runtime_error("Drama 3 produced no audio: all text chunks were empty");
