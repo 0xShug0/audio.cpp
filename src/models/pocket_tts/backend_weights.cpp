@@ -13,33 +13,51 @@ namespace {
 
 namespace binding = engine::modules::binding;
 
-PocketTTSBackendPackedAttentionWeights load_backend_packed_attention(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type) {
-    const std::string in_name = prefix + "self_attn.in_proj.weight";
-    const std::string out_name = prefix + "self_attn.out_proj.weight";
-    return {
-        binding::tensor_from_named_source(store, source, in_name, storage_type),
-        binding::tensor_from_named_source(store, source, out_name, storage_type),
-    };
+struct RepackedTransformerWeights {
+    ggml_backend_t backend;
+    ggml_backend_buffer_type_t type;
+    core::BackendWeightStore & store;
+};
+
+ggml_backend_buffer_type_t cpu_repack_type(ggml_backend_t backend) {
+#if defined(__ANDROID__) && defined(__aarch64__)
+    for (auto * type : core::cpu_extra_buffer_types(backend)) {
+        if (std::string_view(ggml_backend_buft_name(type)) == "CPU_REPACK") {
+            return type;
+        }
+    }
+#else
+    (void) backend;
+#endif
+    return nullptr;
 }
 
 PocketTTSBackendTransformerLayerWeights load_backend_transformer_layer(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
     const std::string & prefix,
-    assets::TensorStorageType storage_type) {
+    assets::TensorStorageType storage_type,
+    const RepackedTransformerWeights * repack = nullptr) {
+    const auto load_linear = [&](const std::string & name) {
+        const auto & shape = source.require_metadata(name).shape;
+        if (repack && shape.size() == 2 &&
+            assets::resolve_tensor_storage_type(source, name, storage_type) == assets::TensorStorageType::Q8_0 &&
+            core::buffer_type_supports_matmul_weight(repack->backend, repack->type, GGML_TYPE_Q8_0, shape[1], shape[0])) {
+            return repack->store.load_tensor(source, name, storage_type, shape);
+        }
+        return store.load_tensor(source, name, storage_type, shape);
+    };
     PocketTTSBackendTransformerLayerWeights layer;
     layer.norm1 = binding::norm_from_named_source(store, source, prefix + "norm1.weight", prefix + "norm1.bias");
-    layer.self_attn = load_backend_packed_attention(store, source, prefix, storage_type);
+    // Repacked attention uses a single projection for the complete QKV matrix.
+    layer.self_attn = {load_linear(prefix + "self_attn.in_proj.weight"),
+                       load_linear(prefix + "self_attn.out_proj.weight")};
     layer.layer_scale_1 = binding::optional_layer_scale_from_named_source(store, source, prefix + "layer_scale_1.scale");
     layer.norm2 = binding::norm_from_named_source(store, source, prefix + "norm2.weight", prefix + "norm2.bias");
     layer.feed_forward = modules::FeedForwardWeights{
-        binding::tensor_from_named_source(store, source, prefix + "linear1.weight", storage_type),
+        load_linear(prefix + "linear1.weight"),
         std::nullopt,
-        binding::tensor_from_named_source(store, source, prefix + "linear2.weight", storage_type),
+        load_linear(prefix + "linear2.weight"),
         std::nullopt,
     };
     layer.layer_scale_2 = binding::optional_layer_scale_from_named_source(store, source, prefix + "layer_scale_2.scale");
@@ -127,7 +145,8 @@ PocketTTSBackendFlowWeights load_backend_flow_weights(
     const PocketTTSModelConfig & config,
     const PocketTTSHostWeights & host,
     bool has_mimi_encoder,
-    assets::TensorStorageType storage_type) {
+    assets::TensorStorageType storage_type,
+    const RepackedTransformerWeights * repack) {
     PocketTTSBackendFlowWeights weights;
     weights.input_linear = modules::LinearWeights{
         binding::tensor_from_named_source(store, source, "flow_lm.input_linear.weight", storage_type),
@@ -142,7 +161,7 @@ PocketTTSBackendFlowWeights load_backend_flow_weights(
     weights.transformer_layers.reserve(static_cast<size_t>(config.flow_layers));
     for (int64_t layer = 0; layer < config.flow_layers; ++layer) {
         const std::string prefix = "flow_lm.transformer.layers." + std::to_string(layer) + ".";
-        weights.transformer_layers.push_back(load_backend_transformer_layer(store, source, prefix, storage_type));
+        weights.transformer_layers.push_back(load_backend_transformer_layer(store, source, prefix, storage_type, repack));
     }
     weights.flow_net = load_backend_flow_net_weights(store, source, config.flow_depth, storage_type);
     weights.out_norm = binding::norm_from_named_source(store, source, "flow_lm.out_norm.weight", "flow_lm.out_norm.bias");
@@ -194,12 +213,21 @@ codecs::MimiLatentDecoderWeights load_backend_mimi_decoder_weights(
     const PocketTTSModelConfig & config,
     assets::TensorStorageType matmul_storage_type,
     assets::TensorStorageType conv_storage_type,
-    core::BackendType backend_type) {
+    core::BackendType backend_type,
+    ggml_backend_t backend,
+    size_t context_bytes) {
     codecs::MimiLatentDecoderWeights weights;
+    std::optional<RepackedTransformerWeights> repack;
+    if (auto * type = cpu_repack_type(backend)) {
+        weights.repacked_store = std::make_shared<core::BackendWeightStore>(
+            backend, backend_type, "PocketTTS.mimi_decoder.repacked", context_bytes, type);
+        repack.emplace(RepackedTransformerWeights{backend, type, *weights.repacked_store});
+    }
     weights.transformer_layers.reserve(static_cast<size_t>(config.mimi_layers));
     for (int64_t layer = 0; layer < config.mimi_layers; ++layer) {
         const std::string prefix = "mimi.decoder_transformer.transformer.layers." + std::to_string(layer) + ".";
-        const auto layer_weights = load_backend_transformer_layer(store, source, prefix, matmul_storage_type);
+        const auto layer_weights = load_backend_transformer_layer(store, source, prefix, matmul_storage_type,
+            repack ? &*repack : nullptr);
         modules::TransformerEncoderBlockWeights block;
         block.norm1 = layer_weights.norm1;
         block.self_attention.qkv_weight = layer_weights.self_attn.in_proj_weight;
@@ -251,6 +279,9 @@ codecs::MimiLatentDecoderWeights load_backend_mimi_decoder_weights(
     const auto block2 = load_backend_residual_block(store, source, "mimi.decoder.model.9.block", conv_storage_type);
     weights.seanet.stages[2].residual_blocks.push_back({block2.conv1, block2.conv2});
     weights.seanet.output_projection = binding::conv1d_from_named_source(store, source, "mimi.decoder.model.11.conv.weight", "mimi.decoder.model.11.conv.bias", conv_storage_type);
+    if (weights.repacked_store) {
+        weights.repacked_store->upload();
+    }
     return weights;
 }
 
@@ -260,6 +291,7 @@ std::shared_ptr<const PocketTTSBackendWeights> load_pocket_tts_backend_weights(
     const PocketTTSAssets & manifest,
     ggml_backend_t backend,
     core::BackendType backend_type,
+    int threads,
     assets::TensorStorageType matmul_storage_type,
     assets::TensorStorageType conv_storage_type,
     size_t flow_context_bytes,
@@ -277,14 +309,26 @@ std::shared_ptr<const PocketTTSBackendWeights> load_pocket_tts_backend_weights(
         "PocketTTS.flow_lm.weights",
         flow_context_bytes);
     weights->has_mimi_encoder = manifest.model_weights->has_tensor("mimi.encoder.model.0.conv.weight");
+    std::optional<RepackedTransformerWeights> flow_repack;
+    if (threads == 1 && core::cpu_backend_has_feature(backend, "MATMUL_INT8")) {
+        if (auto * type = cpu_repack_type(backend)) {
+            weights->flow_repacked_store = std::make_shared<core::BackendWeightStore>(
+                backend, backend_type, "PocketTTS.flow_lm.repacked", flow_context_bytes, type);
+            flow_repack.emplace(RepackedTransformerWeights{backend, type, *weights->flow_repacked_store});
+        }
+    }
     weights->flow = load_backend_flow_weights(
         *weights->flow_store,
         *manifest.model_weights,
         manifest.model_config,
         manifest.host_weights,
         weights->has_mimi_encoder,
-        matmul_storage_type);
+        matmul_storage_type,
+        flow_repack ? &*flow_repack : nullptr);
     weights->flow_store->upload();
+    if (weights->flow_repacked_store) {
+        weights->flow_repacked_store->upload();
+    }
 
     if (weights->has_mimi_encoder) {
         weights->mimi_encoder_store = std::make_shared<core::BackendWeightStore>(
@@ -314,7 +358,7 @@ std::shared_ptr<const PocketTTSBackendWeights> load_pocket_tts_backend_weights(
             manifest.model_config,
             matmul_storage_type,
             conv_storage_type,
-            backend_type);
+            backend_type, backend, mimi_decoder_context_bytes);
     decoder_store->upload();
     weights->mimi_decoder.store = std::move(decoder_store);
 

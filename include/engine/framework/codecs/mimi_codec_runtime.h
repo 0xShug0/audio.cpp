@@ -44,6 +44,7 @@ struct MimiLatentDecoderWeights {
     core::TensorValue quantizer_output_proj_weight;
     core::TensorValue encoder_upsample_weight;
     SEANetDecoderWeights seanet;
+    std::shared_ptr<core::BackendWeightStore> repacked_store;
 };
 
 struct MimiLatentDecoderExecutionConfig {
