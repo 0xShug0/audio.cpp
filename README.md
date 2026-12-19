@@ -965,6 +965,56 @@ Pipelines are an experimental JSON workflow feature for chaining multiple model 
 
 This is the higher-level layer for production-style audio jobs: redubbing, batch cleanup, long-form narration, voice conversion, source-separation workflows, transcription-plus-alignment, and future workflows that combine translation, diarization, denoise, enhancement, or review steps as those model surfaces are wired into the framework.
 
+To reuse one offline session across steps, give the first step a literal `session_id` and set its model, task and session settings there. Later steps with that ID supply their own requests and outputs. For example, these two steps load the ASR model once.
+
+```json
+{
+  "steps": [
+    {"id":"first", "type":"model", "session_id":"asr", "family":"qwen3_asr", "model":"asr.gguf", "task":"asr",
+     "request":{"audio":"first.wav"}, "text_out":"${out_dir}/first.txt"},
+    {"id":"second", "type":"model", "session_id":"asr",
+     "request":{"audio":"second.wav"}, "text_out":"${out_dir}/second.txt"}
+  ]
+}
+```
+
+A session stays resident through intervening steps and is released after its last use in that run. Both `model` and `chunked_model` can reuse it, including with `foreach`. Declare the session before a `chunked_model` loop. Omit `session_id` when steps need independent model state.
+
+Use a step's `inputs` map to pass results directly from an earlier single `model` step. For example, an ASR step can use `"inputs":{"audio":"clone.audio"}` alongside `"request":{"language":"en"}`. Supply each input only once.
+
+| Destination | Source |
+| --- | --- |
+| `model` audio or voice_ref | `clone.audio` or a named output such as `separate.outputs.vocals` |
+| `model` artifacts | `encode.artifacts` (all artifacts) |
+| `format_subtitles` words | `transcribe.words` (requests timestamps automatically) |
+
+A referenced producer skips automatic file output unless you specify `audio_out` or `out_dir`. Explicit `text_out` and `words_out` still work. Results remain in memory until the last consuming step finishes. Use `${step.text}` for text and the existing path references for file-based steps.
+
+**Adding a pipeline or step type**
+
+Compose existing steps in a JSON file and pass it to `--pipeline`. New pipelines require no C++ registration.
+
+For a new built-in step type, make two changes in [workflow.cpp](app/workflow/workflow.cpp).
+
+1. Implement `void handle_example(const engine::io::json::Value & step, WorkflowContext & context)` inside `namespace handlers`. Read the step's parameters there.
+2. Add `{"example", {handle_example}}` to `builtin_step_handlers` and rebuild. JSON steps can now use `"type": "example"`.
+
+[WorkflowHandler](app/workflow/workflow.h) accepts these fields in order. Only `run` is required.
+
+| Field | When to use it |
+| --- | --- |
+| `run` | Execute the step. The runner calls it once per item for `foreach` by default. |
+| `plan` | Validate raw parameters or plan shared resources before any step runs. |
+| `produces_result` | Allow later steps to reference a single result. If `context.outputs` contains the step ID, store the result in that entry. |
+| `handles_foreach` | Take control of iteration or reject it. The runner calls `run` once for the whole step. |
+| `finish` | Run once after the step succeeds and last-use inputs are released. Use RAII for resources that must also be released on failure. |
+
+**When to use `plan`**
+
+The runner calls each step's optional `plan` callback once in JSON order, before it expands workflow inputs or executes any step. Use it to check the raw configuration or count shared resources. Leave checks that need expanded values or earlier results to `run`.
+
+For example, if three steps share a `session_id`, their `plan` callbacks count three uses and reject conflicting session settings. The first `run` loads the model and creates the session. Each successful step's `finish` subtracts one use. The third releases the session. A `foreach` step counts as one use regardless of its item count.
+
 The included same-language speech redub pipeline transcribes long speech in chunks with Qwen3 ASR, merges the transcript, then regenerates the speech in a target reference voice with Qwen3 TTS. The default test input `assets/resources/speech.wav` is about 418 seconds long and was generated from an 8,091-character speech text, so it exercises long-audio split and merge behavior rather than a short one-shot request:
 
 ```bash

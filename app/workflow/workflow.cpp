@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -40,13 +41,6 @@ extern char ** environ;
 
 namespace minitts::app {
 namespace {
-
-struct WorkflowContext {
-    std::filesystem::path workflow_dir;
-    std::filesystem::path output_dir;
-    std::unordered_map<std::string, std::string> values;
-    std::unordered_map<std::string, std::vector<std::unordered_map<std::string, std::string>>> batches;
-};
 
 std::string workflow_string(const engine::io::json::Value & object, const std::string & key) {
     const auto * value = object.find(key);
@@ -138,19 +132,6 @@ std::string expand_value(std::string value, const WorkflowContext & context) {
     return value;
 }
 
-std::string safe_workflow_id(std::string value) {
-    if (value.empty()) {
-        throw std::runtime_error("workflow batch item id must not be empty");
-    }
-    for (char & ch : value) {
-        const unsigned char uch = static_cast<unsigned char>(ch);
-        if (std::isalnum(uch) == 0 && ch != '-' && ch != '_') {
-            ch = '_';
-        }
-    }
-    return value;
-}
-
 std::filesystem::path resolve_workflow_path(const std::string & value, const WorkflowContext & context) {
     std::filesystem::path path(expand_value(value, context));
     if (path.is_absolute()) {
@@ -164,6 +145,99 @@ std::filesystem::path resolve_workflow_path(const std::string & value, const Wor
             " -> " + path.string());
     }
     return context.workflow_dir / path;
+}
+
+void load_workflow_inputs(
+    const engine::io::json::Value & root,
+    const WorkflowRunOptions & options,
+    WorkflowContext & context) {
+    const auto * inputs = root.find("inputs");
+    if (inputs != nullptr && !inputs->is_null()) {
+        if (!inputs->is_object()) {
+            throw std::runtime_error("workflow inputs must be an object");
+        }
+        for (const auto & [key, value] : inputs->as_object()) {
+            if (!value.is_string()) {
+                throw std::runtime_error("workflow input default must be a string: " + key);
+            }
+            context.values[key] = value.as_string();
+        }
+    }
+    for (const auto & [key, value] : options.workflow_inputs) {
+        context.values[key] = value;
+    }
+    for (auto & [_, value] : context.values) {
+        value = expand_value(value, context);
+    }
+}
+
+std::string parse_foreach_source(const engine::io::json::Value & step) {
+    std::string value = workflow_string(step, "foreach");
+    if (value.size() >= 3 && value.front() == '$' && value[1] == '{' && value.back() == '}') {
+        value = value.substr(2, value.size() - 3);
+    }
+    const std::string suffix = ".items";
+    if (value.size() <= suffix.size() ||
+        value.compare(value.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        throw std::runtime_error("workflow foreach must reference ${step_id.items}: " + value);
+    }
+    return value.substr(0, value.size() - suffix.size());
+}
+
+void run_foreach(const engine::io::json::Value & step, WorkflowContext & context,
+                 const WorkflowHandler::Callback & run) {
+    const auto id = workflow_string(step, "id");
+    const std::string source_id = parse_foreach_source(step);
+    if (source_id == id) {
+        throw std::runtime_error("workflow foreach cannot reference the current step: " + id);
+    }
+    const auto source_it = context.batches.find(source_id);
+    if (source_it == context.batches.end()) {
+        throw std::runtime_error("workflow foreach source is not a batch: " + source_id);
+    }
+    const auto source_items = source_it->second;
+    const auto base_values = context.values;
+    std::vector<std::unordered_map<std::string, std::string>> output_items;
+    output_items.reserve(source_items.size());
+    for (const auto & item : source_items) {
+        context.values = base_values;
+        for (const auto & [key, value] : item) {
+            context.values["item." + key] = value;
+        }
+
+        run(step, context);
+
+        auto output_item = item;
+        const std::string prefix = id + ".";
+        for (const auto & [key, value] : context.values) {
+            if (key.rfind(prefix, 0) == 0) {
+                output_item[key.substr(prefix.size())] = value;
+            }
+        }
+        output_items.push_back(std::move(output_item));
+    }
+
+    context.values = base_values;
+    context.values[id + ".count"] = std::to_string(output_items.size());
+    context.batches[id] = std::move(output_items);
+    std::cout << "workflow_step=" << id << "\n";
+    std::cout << "batch_items=" << context.values[id + ".count"] << "\n";
+}
+
+// Built-in step handlers. Register new step types in builtin_step_handlers below.
+namespace handlers {
+
+std::string safe_workflow_id(std::string value) {
+    if (value.empty()) {
+        throw std::runtime_error("workflow batch item id must not be empty");
+    }
+    for (char & ch : value) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (std::isalnum(uch) == 0 && ch != '-' && ch != '_') {
+            ch = '_';
+        }
+    }
+    return value;
 }
 
 std::string lowercase_extension(const std::filesystem::path & path) {
@@ -248,31 +322,7 @@ void validate_unique_batch_ids(
     }
 }
 
-void load_workflow_inputs(
-    const engine::io::json::Value & root,
-    const WorkflowRunOptions & options,
-    WorkflowContext & context) {
-    const auto * inputs = root.find("inputs");
-    if (inputs != nullptr && !inputs->is_null()) {
-        if (!inputs->is_object()) {
-            throw std::runtime_error("workflow inputs must be an object");
-        }
-        for (const auto & [key, value] : inputs->as_object()) {
-            if (!value.is_string()) {
-                throw std::runtime_error("workflow input default must be a string: " + key);
-            }
-            context.values[key] = value.as_string();
-        }
-    }
-    for (const auto & [key, value] : options.workflow_inputs) {
-        context.values[key] = value;
-    }
-    for (auto & [_, value] : context.values) {
-        value = expand_value(value, context);
-    }
-}
-
-void run_batch_inputs_step(
+void handle_batch_inputs(
     const engine::io::json::Value & step,
     WorkflowContext & context) {
     const std::string id = workflow_string(step, "id");
@@ -412,9 +462,8 @@ int run_process(const std::string & program, const std::vector<std::string> & ar
 #endif
 }
 
-void run_convert_audio_step(
+void handle_convert_audio(
     const engine::io::json::Value & step,
-    const WorkflowRunOptions & options,
     WorkflowContext & context) {
     const std::string id = workflow_string(step, "id");
     const auto input = resolve_workflow_path(workflow_string(step, "input"), context);
@@ -453,7 +502,7 @@ void run_convert_audio_step(
     args.push_back(std::to_string(sample_rate));
     args.push_back(path_arg(output));
 
-    const int rc = run_process(options.audio_converter, args);
+    const int rc = run_process(context.options.audio_converter, args);
     if (rc != 0) {
         throw std::runtime_error("convert_audio step failed: " + id);
     }
@@ -517,13 +566,16 @@ void record_result_paths(
     const std::optional<std::filesystem::path> & text_out,
     const std::optional<std::filesystem::path> & words_out,
     const std::filesystem::path & step_dir,
-    WorkflowContext & context) {
+    WorkflowContext & context,
+    bool write_files) {
     if (result.audio_output.has_value() && audio_out.has_value()) {
         context.values[id + ".audio_path"] = audio_out->string();
     }
-    for (const auto & output : result.named_audio_outputs) {
-        const auto path = step_dir / (output.id + ".wav");
-        context.values[id + "." + output.id + "_path"] = path.string();
+    if (write_files) {
+        for (const auto & output : result.named_audio_outputs) {
+            const auto path = step_dir / (output.id + ".wav");
+            context.values[id + "." + output.id + "_path"] = path.string();
+        }
     }
     if (result.text_output.has_value()) {
         context.values[id + ".text"] = result.text_output->text;
@@ -604,28 +656,81 @@ engine::core::BackendConfig parse_step_backend(
     return fallback;
 }
 
-void run_model_step_impl(
-    const engine::runtime::ModelRegistry & registry,
-    const engine::io::json::Value & step,
-    const WorkflowRunOptions & options,
-    WorkflowContext & context) {
-    const std::string id = workflow_string(step, "id");
-    const auto request_value = step.find("request");
-    if (request_value == nullptr || request_value->is_null()) {
-        throw std::runtime_error("model step requires request object: " + id);
+void plan_model_session(const engine::io::json::Value & step, WorkflowContext & context) {
+    const auto name = workflow_optional_string(step, "session_id");
+    if (!name) return;
+    if (name->empty() || name->find("${") != std::string::npos) {
+        throw std::runtime_error("session_id requires a literal nonempty name on a model step");
     }
+    auto & slot = context.sessions[*name];
+    if (slot.remaining_steps++ == 0) {
+        if (!workflow_has_field(step, "model") || !workflow_has_field(step, "task")) {
+            throw std::runtime_error("first use of session_id requires model and task: " + *name);
+        }
+        return;
+    }
+    for (const char * key : {"model", "family", "config", "weight", "task", "mode", "backend",
+                             "backend_impl", "device", "device_name", "threads", "load_options", "session_options"}) {
+        if (step.find(key)) {
+            throw std::runtime_error("cannot override " + std::string(key) + " for session_id: " + *name);
+        }
+    }
+}
 
+void plan_model(const engine::io::json::Value & step, WorkflowContext & context) {
+    plan_model_session(step, context);
+    const auto * inputs = step.find("inputs");
+    if (!inputs) return;
+    for (const auto & [key, value] : inputs->as_object()) {
+        const auto & ref = value.as_string();
+        const auto field = ref.substr(ref.find('.') + 1);
+        const bool audio = field == "audio" || (field.rfind("outputs.", 0) == 0 && field.size() > 8);
+        if (!((key == "audio" || key == "voice_ref") && audio) &&
+            !(key == "artifacts" && field == "artifacts")) {
+            throw std::runtime_error("incompatible workflow input " + key + ": " + ref);
+        }
+        if (workflow_has_field(step.require("request"), key)) {
+            throw std::runtime_error("duplicate workflow input: " + key);
+        }
+    }
+}
+
+void plan_format_subtitles(const engine::io::json::Value & step, WorkflowContext &) {
+    const auto * inputs = step.find("inputs");
+    if (!inputs) return;
+    for (const auto & [key, value] : inputs->as_object()) {
+        const auto & ref = value.as_string();
+        if (key != "words" || ref.substr(ref.find('.') + 1) != "words" || workflow_has_field(step, key)) {
+            throw std::runtime_error("invalid subtitle input: " + key);
+        }
+    }
+}
+
+engine::runtime::IOfflineVoiceTaskSession & acquire_session(
+    const engine::io::json::Value & step,
+    WorkflowContext & context,
+    WorkflowSession & local,
+    bool chunked) {
+    const auto & options = context.options;
+    const auto name = workflow_optional_string(step, "session_id");
+    auto & slot = name ? context.sessions.at(*name) : local;
+    if (slot.session) {
+        return dynamic_cast<engine::runtime::IOfflineVoiceTaskSession &>(*slot.session);
+    }
+    const auto id = workflow_string(step, "id");
     engine::runtime::ModelLoadRequest load_request;
     load_request.model_path = resolve_workflow_path(workflow_string(step, "model"), context);
     load_request.model_spec_override = options.model_spec_override;
     if (const auto family = workflow_optional_string(step, "family")) {
         load_request.family_hint = *family;
     }
-    if (const auto config = workflow_optional_string(step, "config")) {
-        load_request.config_id = *config;
-    }
-    if (const auto weight = workflow_optional_string(step, "weight")) {
-        load_request.weight_id = *weight;
+    if (!chunked) {
+        if (const auto config = workflow_optional_string(step, "config")) {
+            load_request.config_id = *config;
+        }
+        if (const auto weight = workflow_optional_string(step, "weight")) {
+            load_request.weight_id = *weight;
+        }
     }
     load_request.options = merged_options(options.load_options, step.find("load_options"), context);
 
@@ -638,18 +743,61 @@ void run_model_step_impl(
         engine::runtime::parse_run_mode(workflow_string_or(step, "mode", "offline")),
     };
     if (task_spec.mode != engine::runtime::RunMode::Offline) {
-        throw std::runtime_error("workflow model steps currently require offline mode: " + id);
+        throw std::runtime_error((chunked ? "chunked_model steps require offline mode: " :
+                                           "workflow model steps currently require offline mode: ") + id);
     }
 
-    auto model = registry.load(load_request);
-    auto session = model->create_task_session(task_spec, session_options);
-    auto * offline = dynamic_cast<engine::runtime::IOfflineVoiceTaskSession *>(session.get());
-    if (offline == nullptr) {
-        throw std::runtime_error("workflow model step does not support offline execution: " + id);
+    slot.model = context.registry.load(load_request);
+    slot.session = slot.model->create_task_session(task_spec, session_options);
+    auto * offline = dynamic_cast<engine::runtime::IOfflineVoiceTaskSession *>(slot.session.get());
+    if (!offline) {
+        throw std::runtime_error((chunked ? "chunked_model step does not support offline execution: " :
+                                           "workflow model step does not support offline execution: ") + id);
     }
+    return *offline;
+}
 
-    const auto expanded_request = expanded_json(*request_value, context);
-    auto request = minitts::cli::build_request_from_json(expanded_request, context.workflow_dir);
+void run_model_request(
+    const engine::io::json::Value & step,
+    const engine::io::json::Value & request_value,
+    WorkflowContext & context,
+    engine::runtime::IOfflineVoiceTaskSession & offline,
+    std::filesystem::path step_dir,
+    bool & prepared,
+    bool & prepare_per_item) {
+    const auto id = workflow_string(step, "id");
+    auto request = minitts::cli::build_request_from_json(expanded_json(request_value, context), context.workflow_dir);
+    if (const auto * inputs = step.find("inputs")) {
+        for (const auto & [key, value] : inputs->as_object()) {
+            const auto & ref = value.as_string();
+            const auto dot = ref.find('.');
+            const auto & result = context.outputs.at(ref.substr(0, dot)).result;
+            const auto field = ref.substr(dot + 1);
+            if (key == "artifacts") {
+                if (result.artifact_output) request.input_artifacts.push_back(*result.artifact_output);
+                request.input_artifacts.insert(request.input_artifacts.end(),
+                    result.output_artifacts.begin(), result.output_artifacts.end());
+                if (request.input_artifacts.empty()) throw std::runtime_error("missing workflow artifacts: " + ref);
+                continue;
+            }
+            const engine::runtime::AudioBuffer * audio = nullptr;
+            if (field == "audio") {
+                if (result.audio_output) audio = &*result.audio_output;
+            } else {
+                for (const auto & output : result.named_audio_outputs) {
+                    if (output.id == field.substr(8)) audio = &output.audio;
+                }
+            }
+            if (!audio) throw std::runtime_error("missing workflow audio: " + ref);
+            if (key == "audio") {
+                request.audio_input = *audio;
+            } else {
+                if (!request.voice) request.voice.emplace();
+                if (!request.voice->speaker) request.voice->speaker.emplace();
+                request.voice->speaker->audio = *audio;
+            }
+        }
+    }
     const auto text_out_value = workflow_optional_string(step, "text_out");
     const auto words_out_value = workflow_optional_string(step, "words_out");
     std::optional<std::filesystem::path> text_out;
@@ -659,32 +807,43 @@ void run_model_step_impl(
     }
     if (words_out_value.has_value()) {
         words_out = resolve_workflow_path(*words_out_value, context);
+    }
+    const auto retained = context.outputs.find(id);
+    if (words_out || (retained != context.outputs.end() && retained->second.fields.count("words"))) {
         request.options["return_timestamps"] = "true";
     }
-    engine::runtime::resolve_random_seed(request.options);
-    session->prepare(engine::runtime::build_preparation_request(request));
-    const auto result = offline->run(request);
-
-    std::filesystem::path step_dir = context.output_dir / id;
+    prepare_per_item = engine::runtime::resolve_random_seed(request.options) || prepare_per_item;
+    if (!prepared || prepare_per_item) {
+        offline.prepare(engine::runtime::build_preparation_request(request));
+        prepared = true;
+    }
+    auto result = offline.run(request);
+    if (retained != context.outputs.end() && retained->second.fields.count("words") && result.word_timestamps.empty()) {
+        throw std::runtime_error("workflow model step produced no requested word timestamps: " + id);
+    }
+    const bool write_files = retained == context.outputs.end() || workflow_has_field(step, "out_dir") ||
+        workflow_has_field(step, "audio_out");
     if (const auto out_dir = workflow_optional_string(step, "out_dir")) {
         step_dir = resolve_workflow_path(*out_dir, context);
     }
     std::optional<std::filesystem::path> audio_out;
-    if (const auto audio = workflow_optional_string(step, "audio_out")) {
-        audio_out = resolve_workflow_path(*audio, context);
-    } else if (result.audio_output.has_value() || result.named_audio_outputs.size() == 1) {
-        audio_out = step_dir / (id + ".wav");
+    if (write_files) {
+        if (const auto audio = workflow_optional_string(step, "audio_out")) {
+            audio_out = resolve_workflow_path(*audio, context);
+        } else if (result.audio_output || result.named_audio_outputs.size() == 1) {
+            audio_out = step_dir / (id + ".wav");
+        }
+        emit_task_result(result, audio_out, step_dir, step_dir, std::nullopt, std::nullopt, std::nullopt);
     }
-    emit_task_result(result, audio_out, step_dir, step_dir, std::nullopt, std::nullopt, std::nullopt);
     if (text_out.has_value()) {
         write_text_result(result, *text_out, id);
     }
     if (words_out.has_value()) {
         write_words_result(result, *words_out, id);
     }
-    record_result_paths(id, result, audio_out, text_out, words_out, step_dir, context);
+    record_result_paths(id, result, audio_out, text_out, words_out, step_dir, context, write_files);
 
-    std::cout << "workflow_step=" << id << "\n";
+    if (retained != context.outputs.end()) retained->second.result = std::move(result);
 }
 
 std::vector<engine::runtime::WordTimestamp> read_word_timestamps_json(const std::filesystem::path & path) {
@@ -707,7 +866,7 @@ std::vector<engine::runtime::WordTimestamp> read_word_timestamps_json(const std:
     return words;
 }
 
-void run_format_subtitles_step(
+void handle_format_subtitles(
     const engine::io::json::Value & step,
     WorkflowContext & context) {
     const std::string id = workflow_string(step, "id");
@@ -715,7 +874,8 @@ void run_format_subtitles_step(
     if (format != "srt") {
         throw std::runtime_error("format_subtitles currently supports only format=srt: " + id);
     }
-    const auto words_path = resolve_workflow_path(workflow_string(step, "words"), context);
+    const auto * inputs = step.find("inputs");
+    const auto * words_ref = inputs ? inputs->find("words") : nullptr;
     const auto output = resolve_workflow_path(workflow_string(step, "output"), context);
     const auto sample_rate_value = workflow_optional_number(step, "sample_rate");
     if (!sample_rate_value.has_value()) {
@@ -731,8 +891,15 @@ void run_format_subtitles_step(
     format_options.max_block_seconds = workflow_optional_number(step, "max_block_seconds").value_or(6.0);
     format_options.max_gap_seconds = workflow_optional_number(step, "max_gap_seconds").value_or(1.0);
 
-    const auto words = read_word_timestamps_json(words_path);
-    const auto srt = engine::text::format_srt(words, format_options);
+    std::string srt;
+    if (words_ref) {
+        const auto & ref = words_ref->as_string();
+        const auto & result = context.outputs.at(ref.substr(0, ref.find('.'))).result;
+        srt = engine::text::format_srt(result.word_timestamps, format_options);
+    } else {
+        const auto path = resolve_workflow_path(workflow_string(step, "words"), context);
+        srt = engine::text::format_srt(read_word_timestamps_json(path), format_options);
+    }
     if (!output.parent_path().empty()) {
         std::filesystem::create_directories(output.parent_path());
     }
@@ -743,10 +910,16 @@ void run_format_subtitles_step(
     std::cout << "srt_out=" << output.string() << "\n";
 }
 
-void run_chunked_model_step(
-    const engine::runtime::ModelRegistry & registry,
+void plan_chunked_model(const engine::io::json::Value & step, WorkflowContext & context) {
+    plan_model_session(step, context);
+    const auto name = workflow_optional_string(step, "session_id");
+    if (name && context.sessions.at(*name).remaining_steps == 1 && workflow_has_field(step, "foreach")) {
+        throw std::runtime_error("declare session_id before a chunked_model foreach: " + *name);
+    }
+}
+
+void handle_chunked_model(
     const engine::io::json::Value & step,
-    const WorkflowRunOptions & options,
     WorkflowContext & context) {
     const std::string id = workflow_string(step, "id");
     const auto request_value = step.find("request");
@@ -797,31 +970,8 @@ void run_chunked_model_step(
     const double timing_window_seconds = workflow_optional_number(step, "timing_window_seconds").value_or(0.1);
     const double timing_margin_seconds = workflow_optional_number(step, "timing_margin_seconds").value_or(0.25);
 
-    engine::runtime::ModelLoadRequest load_request;
-    load_request.model_path = resolve_workflow_path(workflow_string(step, "model"), context);
-    load_request.model_spec_override = options.model_spec_override;
-    if (const auto family = workflow_optional_string(step, "family")) {
-        load_request.family_hint = *family;
-    }
-    load_request.options = merged_options(options.load_options, step.find("load_options"), context);
-
-    engine::runtime::SessionOptions session_options;
-    session_options.backend = parse_step_backend(step, options.backend);
-    session_options.options = merged_options(options.session_options, step.find("session_options"), context);
-    const engine::runtime::TaskSpec task_spec{
-        engine::runtime::parse_voice_task_kind(workflow_string(step, "task")),
-        engine::runtime::parse_run_mode(workflow_string_or(step, "mode", "offline")),
-    };
-    if (task_spec.mode != engine::runtime::RunMode::Offline) {
-        throw std::runtime_error("chunked_model steps require offline mode: " + id);
-    }
-    auto model = registry.load(load_request);
-    auto session = model->create_task_session(task_spec, session_options);
-    auto * offline = dynamic_cast<engine::runtime::IOfflineVoiceTaskSession *>(session.get());
-    if (offline == nullptr) {
-        throw std::runtime_error("chunked_model step does not support offline execution: " + id);
-    }
-
+    WorkflowSession local;
+    auto & offline = acquire_session(step, context, local, true);
     const auto step_dir = context.output_dir / id;
     const auto chunk_dir = step_dir / "chunks";
     std::filesystem::create_directories(chunk_dir);
@@ -875,9 +1025,9 @@ void run_chunked_model_step(
             context.workflow_dir);
         const bool random_seed = engine::runtime::resolve_random_seed(request.options);
         if (chunk_index == 0 || random_seed) {
-            session->prepare(engine::runtime::build_preparation_request(request));
+            offline.prepare(engine::runtime::build_preparation_request(request));
         }
-        auto result = offline->run(request);
+        auto result = offline.run(request);
         if (result.text_output.has_value()) {
             text_chunks.push_back(result.text_output->text);
             if (text_language.empty()) {
@@ -938,7 +1088,7 @@ void run_chunked_model_step(
     std::cout << "workflow_step=" << id << "\n";
 }
 
-void run_mix_audio_step(
+void handle_mix_audio(
     const engine::io::json::Value & step,
     WorkflowContext & context) {
     const std::string id = workflow_string(step, "id");
@@ -977,216 +1127,96 @@ void run_mix_audio_step(
     std::cout << "audio_path=" << output.string() << "\n";
 }
 
-std::string parse_foreach_source(const engine::io::json::Value & step) {
-    std::string value = workflow_string(step, "foreach");
-    if (value.size() >= 3 && value.front() == '$' && value[1] == '{' && value.back() == '}') {
-        value = value.substr(2, value.size() - 3);
-    }
-    const std::string suffix = ".items";
-    if (value.size() <= suffix.size() ||
-        value.compare(value.size() - suffix.size(), suffix.size(), suffix) != 0) {
-        throw std::runtime_error("workflow foreach must reference ${step_id.items}: " + value);
-    }
-    return value.substr(0, value.size() - suffix.size());
-}
-
-void run_model_step_foreach(
-    const engine::runtime::ModelRegistry & registry,
+void handle_model(
     const engine::io::json::Value & step,
-    const WorkflowRunOptions & options,
     WorkflowContext & context) {
     const std::string id = workflow_string(step, "id");
-    const std::string source_id = parse_foreach_source(step);
-    if (source_id == id) {
-        throw std::runtime_error("workflow foreach cannot reference the current step: " + id);
-    }
-    const auto source_it = context.batches.find(source_id);
-    if (source_it == context.batches.end()) {
-        throw std::runtime_error("workflow foreach source is not a batch: " + source_id);
-    }
-    const auto source_items = source_it->second;
-    const auto * request_value = step.find("request");
+    const auto request_value = step.find("request");
     if (request_value == nullptr || request_value->is_null()) {
         throw std::runtime_error("model step requires request object: " + id);
     }
 
-    engine::runtime::ModelLoadRequest load_request;
-    load_request.model_path = resolve_workflow_path(workflow_string(step, "model"), context);
-    load_request.model_spec_override = options.model_spec_override;
-    if (const auto family = workflow_optional_string(step, "family")) {
-        load_request.family_hint = *family;
-    }
-    if (const auto config = workflow_optional_string(step, "config")) {
-        load_request.config_id = *config;
-    }
-    if (const auto weight = workflow_optional_string(step, "weight")) {
-        load_request.weight_id = *weight;
-    }
-    load_request.options = merged_options(options.load_options, step.find("load_options"), context);
-
-    engine::runtime::SessionOptions session_options;
-    session_options.backend = parse_step_backend(step, options.backend);
-    session_options.options = merged_options(options.session_options, step.find("session_options"), context);
-
-    const engine::runtime::TaskSpec task_spec{
-        engine::runtime::parse_voice_task_kind(workflow_string(step, "task")),
-        engine::runtime::parse_run_mode(workflow_string_or(step, "mode", "offline")),
-    };
-    if (task_spec.mode != engine::runtime::RunMode::Offline) {
-        throw std::runtime_error("workflow model steps currently require offline mode: " + id);
-    }
-
-    auto model = registry.load(load_request);
-    auto session = model->create_task_session(task_spec, session_options);
-    auto * offline = dynamic_cast<engine::runtime::IOfflineVoiceTaskSession *>(session.get());
-    if (offline == nullptr) {
-        throw std::runtime_error("workflow model step does not support offline execution: " + id);
-    }
-
-    const auto base_values = context.values;
-    std::vector<std::unordered_map<std::string, std::string>> output_items;
-    output_items.reserve(source_items.size());
+    WorkflowSession local;
+    auto & offline = acquire_session(step, context, local, false);
     bool prepared = false;
     bool prepare_per_item = false;
-    for (const auto & item : source_items) {
-        context.values = base_values;
-        for (const auto & [key, value] : item) {
-            context.values["item." + key] = value;
-        }
-
-        const auto expanded_request = expanded_json(*request_value, context);
-        auto request = minitts::cli::build_request_from_json(expanded_request, context.workflow_dir);
-        const auto text_out_value = workflow_optional_string(step, "text_out");
-        const auto words_out_value = workflow_optional_string(step, "words_out");
-        std::optional<std::filesystem::path> text_out;
-        std::optional<std::filesystem::path> words_out;
-        if (text_out_value.has_value()) {
-            text_out = resolve_workflow_path(*text_out_value, context);
-        }
-        if (words_out_value.has_value()) {
-            words_out = resolve_workflow_path(*words_out_value, context);
-            request.options["return_timestamps"] = "true";
-        }
-        prepare_per_item = engine::runtime::resolve_random_seed(request.options) || prepare_per_item;
-        if (!prepared || prepare_per_item) {
-            session->prepare(engine::runtime::build_preparation_request(request));
-            prepared = true;
-        }
-        const auto result = offline->run(request);
-
-        std::filesystem::path step_dir = context.output_dir / id / item.at("id");
-        if (const auto out_dir = workflow_optional_string(step, "out_dir")) {
-            step_dir = resolve_workflow_path(*out_dir, context);
-        }
-        std::optional<std::filesystem::path> audio_out;
-        if (const auto audio = workflow_optional_string(step, "audio_out")) {
-            audio_out = resolve_workflow_path(*audio, context);
-        } else if (result.audio_output.has_value() || result.named_audio_outputs.size() == 1) {
-            audio_out = step_dir / (id + ".wav");
-        }
-        emit_task_result(result, audio_out, step_dir, step_dir, std::nullopt, std::nullopt, std::nullopt);
-        if (text_out.has_value()) {
-            write_text_result(result, *text_out, id);
-        }
-        if (words_out.has_value()) {
-            write_words_result(result, *words_out, id);
-        }
-        record_result_paths(id, result, audio_out, text_out, words_out, step_dir, context);
-
-        auto output_item = item;
-        const std::string prefix = id + ".";
-        for (const auto & [key, value] : context.values) {
-            if (key.rfind(prefix, 0) == 0) {
-                output_item[key.substr(prefix.size())] = value;
-            }
-        }
-        output_items.push_back(std::move(output_item));
+    const bool batch = workflow_has_field(step, "foreach");
+    const auto run = [&](const auto &, WorkflowContext & current) {
+        auto dir = current.output_dir / id;
+        if (batch) dir /= current.values.at("item.id");
+        run_model_request(step, *request_value, current, offline, dir, prepared, prepare_per_item);
         std::cout << "workflow_step=" << id << "\n";
-    }
-
-    context.values = base_values;
-    context.values[id + ".count"] = std::to_string(output_items.size());
-    context.batches[id] = std::move(output_items);
-    std::cout << "workflow_step=" << id << "\n";
-    std::cout << "batch_items=" << context.values[id + ".count"] << "\n";
+    };
+    if (batch) run_foreach(step, context, run);
+    else run(step, context);
 }
 
-void run_workflow_step_once(
-    const engine::runtime::ModelRegistry & registry,
-    const engine::io::json::Value & step,
-    const WorkflowRunOptions & options,
-    WorkflowContext & context) {
-    const std::string type = workflow_string(step, "type");
-    if (type == "batch_inputs") {
-        run_batch_inputs_step(step, context);
-    } else if (type == "convert_audio") {
-        run_convert_audio_step(step, options, context);
-    } else if (type == "model") {
-        run_model_step_impl(registry, step, options, context);
-    } else if (type == "format_subtitles") {
-        run_format_subtitles_step(step, context);
-    } else if (type == "chunked_model") {
-        run_chunked_model_step(registry, step, options, context);
-    } else if (type == "mix_audio") {
-        run_mix_audio_step(step, context);
-    } else {
-        throw std::runtime_error("unsupported workflow step type: " + type);
+void finish_model_session(const engine::io::json::Value & step, WorkflowContext & context) {
+    if (const auto name = workflow_optional_string(step, "session_id")) {
+        if (--context.sessions.at(*name).remaining_steps == 0) context.sessions.erase(*name);
     }
 }
 
-void run_workflow_step(
-    const engine::runtime::ModelRegistry & registry,
-    const engine::io::json::Value & step,
-    const WorkflowRunOptions & options,
-    WorkflowContext & context) {
-    if (!workflow_has_field(step, "foreach")) {
-        run_workflow_step_once(registry, step, options, context);
-        return;
-    }
+// Register a new step with {"name", {handle_name}}. Only run is required.
+// Field order matches WorkflowHandler in workflow.h.
+// {type, {run, plan, produces_result, handles_foreach, finish}}
+const std::pair<const char *, WorkflowHandler> builtin_step_handlers[] = {
+    {"batch_inputs",     {handle_batch_inputs, {}, false, true}},
+    {"convert_audio",    {handle_convert_audio}},
+    {"model",            {handle_model, plan_model, true, true, finish_model_session}},
+    {"format_subtitles", {handle_format_subtitles, plan_format_subtitles}},
+    {"chunked_model",    {handle_chunked_model, plan_chunked_model, false, false, finish_model_session}},
+    {"mix_audio",        {handle_mix_audio}},
+};
 
-    const std::string id = workflow_string(step, "id");
-    const std::string type = workflow_string(step, "type");
-    if (type == "batch_inputs") {
-        throw std::runtime_error("batch_inputs cannot use foreach: " + id);
-    }
-    if (type == "model") {
-        run_model_step_foreach(registry, step, options, context);
-        return;
-    }
-    const std::string source_id = parse_foreach_source(step);
-    if (source_id == id) {
-        throw std::runtime_error("workflow foreach cannot reference the current step: " + id);
-    }
-    const auto source_it = context.batches.find(source_id);
-    if (source_it == context.batches.end()) {
-        throw std::runtime_error("workflow foreach source is not a batch: " + source_id);
-    }
+}  // namespace handlers
 
-    const auto base_values = context.values;
-    std::vector<std::unordered_map<std::string, std::string>> output_items;
-    output_items.reserve(source_it->second.size());
-    for (const auto & item : source_it->second) {
-        context.values = base_values;
-        for (const auto & [key, value] : item) {
-            context.values["item." + key] = value;
-        }
-        run_workflow_step_once(registry, step, options, context);
+// Workflow core. Plan dependencies and dispatch steps without interpreting handler parameters.
+struct PlannedStep {
+    const engine::io::json::Value & step;
+    const WorkflowHandler & handler;
+    std::vector<std::string> sources;
+};
 
-        auto output_item = item;
-        const std::string prefix = id + ".";
-        for (const auto & [key, value] : context.values) {
-            if (key.rfind(prefix, 0) == 0) {
-                output_item[key.substr(prefix.size())] = value;
+std::vector<PlannedStep> plan_workflow(const engine::io::json::Value & steps,
+                                       const WorkflowHandlers & handlers, WorkflowContext & context) {
+    std::vector<PlannedStep> plan;
+    std::unordered_set<std::string> producers;
+    std::unordered_map<std::string, size_t> id_counts;
+    for (const auto & step : steps.as_array()) {
+        const auto type = workflow_string(step, "type");
+        const auto id = workflow_string(step, "id");
+        ++id_counts[id];
+        const auto it = handlers.find(type);
+        if (it == handlers.end()) throw std::runtime_error("unsupported workflow step type: " + type);
+        const auto & handler = it->second;
+        plan.push_back({step, handler, {}});
+        // Object inputs are typed links. Other forms belong to the handler.
+        const auto * inputs = step.find("inputs");
+        if (inputs && inputs->is_object()) {
+            for (const auto & entry : inputs->as_object()) {
+                const auto & ref = entry.second.as_string();
+                const auto dot = ref.find('.');
+                const auto source = ref.substr(0, dot);
+                if (dot == std::string::npos || dot + 1 == ref.size() || !producers.count(source)) {
+                    throw std::runtime_error("workflow input requires a previous single result: " + ref);
+                }
+                auto & output = context.outputs[source];
+                ++output.remaining_inputs;
+                output.fields.insert(ref.substr(dot + 1));
+                plan.back().sources.push_back(source);
             }
         }
-        output_items.push_back(std::move(output_item));
+        if (handler.plan) handler.plan(step, context);
+        if (handler.produces_result && !workflow_has_field(step, "foreach")) producers.insert(id);
     }
-
-    context.values = base_values;
-    context.values[id + ".count"] = std::to_string(output_items.size());
-    context.batches[id] = std::move(output_items);
-    std::cout << "workflow_step=" << id << "\n";
-    std::cout << "batch_items=" << context.values[id + ".count"] << "\n";
+    // Legacy file-based steps can reuse IDs. Only typed links require a unique producer.
+    for (const auto & entry : context.outputs) {
+        if (id_counts.at(entry.first) != 1) {
+            throw std::runtime_error("ambiguous workflow input source: " + entry.first);
+        }
+    }
+    return plan;
 }
 
 void write_workflow_manifest(const WorkflowContext & context) {
@@ -1211,7 +1241,8 @@ void write_workflow_manifest(const WorkflowContext & context) {
 
 void run_json_workflow(
     const engine::runtime::ModelRegistry & registry,
-    const WorkflowRunOptions & options) {
+    const WorkflowRunOptions & options,
+    const WorkflowHandlers & extra_handlers) {
     if (options.workflow_path.empty()) {
         throw std::runtime_error("workflow path is required");
     }
@@ -1224,17 +1255,41 @@ void run_json_workflow(
         throw std::runtime_error("workflow JSON requires a steps array");
     }
     WorkflowContext context{
+        registry,
+        options,
+        {},
         options.workflow_path.parent_path().empty()
             ? std::filesystem::current_path()
             : std::filesystem::absolute(options.workflow_path.parent_path()),
         std::filesystem::absolute(options.output_dir),
         {},
         {},
+        {},
     };
+    auto step_handlers = extra_handlers;
+    for (const auto & [name, handler] : handlers::builtin_step_handlers) {
+        if (!step_handlers.emplace(name, handler).second) {
+            throw std::runtime_error(std::string("duplicate workflow handler: ") + name);
+        }
+    }
+    for (const auto & [name, handler] : extra_handlers) {
+        if (!handler.run) {
+            throw std::runtime_error("invalid workflow handler: " + name);
+        }
+    }
+    const auto plan = plan_workflow(*steps, step_handlers, context);
     load_workflow_inputs(root, options, context);
     std::filesystem::create_directories(context.output_dir);
-    for (const auto & step : steps->as_array()) {
-        run_workflow_step(registry, step, options, context);
+    for (const auto & [step, handler, sources] : plan) {
+        if (!handler.handles_foreach && workflow_has_field(step, "foreach")) {
+            run_foreach(step, context, handler.run);
+        } else {
+            handler.run(step, context);
+        }
+        for (const auto & source : sources) {
+            if (--context.outputs.at(source).remaining_inputs == 0) context.outputs.erase(source);
+        }
+        if (handler.finish) handler.finish(step, context);
     }
     if (options.final_audio_out.has_value()) {
         const auto * final_key = root.find("final_audio");
