@@ -104,7 +104,8 @@ std::string prepare_text(std::string_view text) {
     unbracketed.erase(std::remove_if(unbracketed.begin(), unbracketed.end(), [](char ch) {
         return ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}';
     }), unbracketed.end());
-    return prep::prepare_text(unbracketed, {prep::UnicodeForm::Preserve});
+    return prep::prepare_text(unbracketed, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse,
+                                           prep::LetterCase::Preserve, prep::Quotes::Ascii});
 }
 
 int64_t round_half_even(double value) {

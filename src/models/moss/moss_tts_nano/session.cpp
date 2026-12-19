@@ -5,6 +5,7 @@
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/codecs/moss_audio_tokenizer_codec_runtime.h"
 #include "text_chunking.h"
 
@@ -500,7 +501,9 @@ MossTTSNanoRequest MossTTSNanoSession::make_request(const runtime::TaskRequest &
         throw std::runtime_error("MOSS-TTS-Nano run() requires --text");
     }
     MossTTSNanoRequest out;
-    out.text = request.text_input->text;
+    namespace prep = engine::text::normalization;
+    out.text = prep::prepare_text(request.text_input->text, {prep::UnicodeForm::Preserve, prep::Whitespace::Preserve,
+                                                            prep::LetterCase::Preserve, prep::Quotes::Ascii});
     if (const auto it = request.options.find("reference_text"); it != request.options.end()) {
         out.prompt_text = it->second;
     }
