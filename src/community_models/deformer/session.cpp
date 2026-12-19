@@ -20,6 +20,7 @@ namespace engine::models::deformer {
 namespace {
 
 using Storage = assets::TensorStorageType;
+constexpr double kPi = 3.14159265358979323846;
 
 // Window starts of deformer.inference.Separator: regular hops, the last window flush with the end.
 std::vector<int64_t> window_starts(int64_t samples, int64_t segment, int64_t hop) {
@@ -85,7 +86,7 @@ public:
         std::vector<float> weight(static_cast<size_t>(segment));
         for (int64_t i = 0; i < segment; ++i)
             weight[static_cast<size_t>(i)] = std::max(1e-2F, static_cast<float>(
-                0.5 - 0.5 * std::cos(2.0 * M_PI * static_cast<double>(i) / static_cast<double>(segment))));
+                0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i) / static_cast<double>(segment))));
         const int64_t lanes = c.slots() * c.channels;
         std::vector<float> accum(static_cast<size_t>(lanes * padded), 0.0F), norm(static_cast<size_t>(padded), 0.0F);
         std::vector<float> chunk(static_cast<size_t>(c.channels * segment));
