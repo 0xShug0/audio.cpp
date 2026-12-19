@@ -990,6 +990,31 @@ Use a step's `inputs` map to pass results directly from an earlier single `model
 
 A referenced producer skips automatic file output unless you specify `audio_out` or `out_dir`. Explicit `text_out` and `words_out` still work. Results remain in memory until the last consuming step finishes. Use `${step.text}` for text and the existing path references for file-based steps.
 
+**Adding a pipeline or step type**
+
+Compose existing steps in a JSON file and pass it to `--pipeline`. New pipelines require no C++ registration.
+
+For a new built-in step type, make two changes in [workflow.cpp](app/workflow/workflow.cpp).
+
+1. Implement `void handle_example(const engine::io::json::Value & step, WorkflowContext & context)` inside `namespace handlers`. Read the step's parameters there.
+2. Add `{"example", {handle_example}}` to `builtin_step_handlers` and rebuild. JSON steps can now use `"type": "example"`.
+
+[WorkflowHandler](app/workflow/workflow.h) accepts these fields in order. Only `run` is required.
+
+| Field | When to use it |
+| --- | --- |
+| `run` | Execute the step. The runner calls it once per item for `foreach` by default. |
+| `plan` | Validate raw parameters or plan shared resources before any step runs. |
+| `produces_result` | Allow later steps to reference a single result. If `context.outputs` contains the step ID, store the result in that entry. |
+| `handles_foreach` | Take control of iteration or reject it. The runner calls `run` once for the whole step. |
+| `finish` | Run once after the step succeeds and last-use inputs are released. Use RAII for resources that must also be released on failure. |
+
+**When to use `plan`**
+
+The runner calls each step's optional `plan` callback once in JSON order, before it expands workflow inputs or executes any step. Use it to check the raw configuration or count shared resources. Leave checks that need expanded values or earlier results to `run`.
+
+For example, if three steps share a `session_id`, their `plan` callbacks count three uses and reject conflicting session settings. The first `run` loads the model and creates the session. Each successful step's `finish` subtracts one use. The third releases the session. A `foreach` step counts as one use regardless of its item count.
+
 The included same-language speech redub pipeline transcribes long speech in chunks with Qwen3 ASR, merges the transcript, then regenerates the speech in a target reference voice with Qwen3 TTS. The default test input `assets/resources/speech.wav` is about 418 seconds long and was generated from an 8,091-character speech text, so it exercises long-audio split and merge behavior rather than a short one-shot request:
 
 ```bash

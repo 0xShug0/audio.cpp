@@ -300,6 +300,57 @@ void mixed_batch_seed_restoration(const std::filesystem::path & root) {
     require(record->prepared == record->executed, "workflow cannot retain middle item's prepared seed");
 }
 
+void workflow_custom_handlers(const std::filesystem::path & root) {
+    using namespace minitts::app;
+    WorkflowRunOptions options;
+    options.workflow_path = root / "custom.json";
+    options.output_dir = root / "custom";
+    std::ofstream(options.workflow_path) << R"({"steps":[
+        {"id":"first","type":"message","greeting":"hello"},
+        {"id":"second","type":"inspect","inputs":{"caption":"first.message"}},
+        {"id":"third","type":"inspect","inputs":{"caption":"first.message"}},
+        {"id":"last","type":"verify_release"}]})";
+    int seen = 0;
+    WorkflowHandlers handlers;
+    handlers["message"].produces_result = true;
+    handlers["message"].run = [](const auto & step, WorkflowContext & context) {
+        auto & output = context.outputs.at(step.require("id").as_string());
+        require(output.fields.count("message") == 1, "custom requested field");
+        output.result.text_output = rt::Transcript{step.require("greeting").as_string(), "en"};
+    };
+    handlers["inspect"].run = [&](const auto & step, WorkflowContext & context) {
+        const auto & ref = step.require("inputs").require("caption").as_string();
+        const auto & result = context.outputs.at(ref.substr(0, ref.find('.'))).result;
+        require(result.text_output && result.text_output->text == "hello", "custom handler input");
+        ++seen;
+    };
+    handlers["verify_release"].run = [&](const auto &, WorkflowContext & context) {
+        require(context.outputs.empty(), "release after last custom consumer");
+        ++seen;
+    };
+    rt::ModelRegistry registry;
+    run_json_workflow(registry, options, handlers);
+    require_eq(seen, 3, "all custom consumers ran");
+
+    std::ofstream(options.workflow_path) << R"({"steps":[
+        {"id":"repeat","type":"verify_release"},
+        {"id":"repeat","type":"verify_release"}]})";
+    run_json_workflow(registry, options, handlers);
+    require_eq(seen, 5, "legacy steps may reuse an ID without typed links");
+
+    std::ofstream(options.workflow_path) << R"({"steps":[
+        {"id":"repeat","type":"message","greeting":"hello"},
+        {"id":"repeat","type":"message","greeting":"again"},
+        {"id":"read","type":"inspect","inputs":{"caption":"repeat.message"}}]})";
+    bool ambiguous = false;
+    try {
+        run_json_workflow(registry, options, handlers);
+    } catch (const std::runtime_error & error) {
+        ambiguous = std::string(error.what()).find("ambiguous workflow input source") != std::string::npos;
+    }
+    require(ambiguous, "typed links require a unique producer");
+}
+
 void workflow_session_reuse(const std::filesystem::path & root) {
     auto record = std::make_shared<Record>();
     rt::ModelRegistry registry;
@@ -430,6 +481,7 @@ int main(int argc, char ** argv) {
         if (!batch_only) {
             workflow_loops_and_recipe_stream(root);
             workflow_session_reuse(root);
+            workflow_custom_handlers(root);
         }
         mixed_batch_seed_restoration(root);
         std::filesystem::remove_all(root);
