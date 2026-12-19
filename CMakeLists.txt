@@ -1035,6 +1035,17 @@ audiocpp_add_model(ast_audioset
         engine::models::ast_audioset::make_ast_audioset_loader
 )
 
+audiocpp_add_model(deformer
+    SOURCES
+        src/community_models/deformer/assets.cpp
+        src/community_models/deformer/runtime.cpp
+        src/community_models/deformer/session.cpp
+    INCLUDES
+        engine/community_models/deformer/session.h
+    LOADERS
+        engine::models::deformer::make_deformer_loader
+)
+
 audiocpp_add_model(dbs
     SOURCES
         src/models/dbs/assets.cpp
