@@ -46,6 +46,8 @@ public:
         constexpr size_t chunk_samples = 96 * 16000;
         for (size_t offset = 0; offset < samples.size(); offset += chunk_samples) {
             const size_t count = std::min(chunk_samples, samples.size() - offset);
+            // A remainder too short for two mel frames is entirely prepare_audio's tail padding.
+            if (count < 240) break;
             std::vector<float> padded(count + 320, 0.0f);
             std::copy_n(samples.begin() + offset, count, padded.begin() + 160);
             modules::Wav2Vec2BertEncoderInput features;
