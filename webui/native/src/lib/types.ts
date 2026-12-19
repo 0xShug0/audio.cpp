@@ -43,6 +43,10 @@ export interface CatalogEntry {
   required_request_options?: string[];
   builtin_voices?: string[];
   default_voice?: string;
+  added_timestamp?: number;
+  added_date?: string;
+  first_tag?: string | null;
+  tag_order?: number | null;
   // A model the server config defines under an id the catalog does not have.
   configured?: boolean;
 }

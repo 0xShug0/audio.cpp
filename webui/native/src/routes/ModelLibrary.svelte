@@ -1,7 +1,16 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { CatalogEntry, InstallPackageChoice } from '$lib/types';
   import { History, ChevronDown } from '@lucide/svelte';
   import type { ModelInstallJob, ModelPackageSize } from '$lib/api';
+  import {
+    MODEL_LIBRARY_SORT_OPTIONS,
+    formatModelAddedBadge,
+    parseModelLibrarySort,
+    sortModeLabel,
+    sortModelGroups,
+    type ModelLibrarySort
+  } from '$lib/model_library_sort';
 
   export let groups: { family: string; label: string; entries: CatalogEntry[] }[];
   export let packageSizes: Record<string, ModelPackageSize>;
@@ -30,7 +39,27 @@
   export let search = '';
   export let task = '';
   let installation = 'all';
+  const SORT_STORAGE_KEY = 'audiocpp.ui.modelLibrarySort';
+  let sort: ModelLibrarySort = 'alpha';
+  let sortInitialized = false;
   let choices: Record<string, string> = {};
+
+  onMount(() => {
+    try {
+      sort = parseModelLibrarySort(localStorage.getItem(SORT_STORAGE_KEY));
+    } catch {
+      sort = 'alpha';
+    }
+    sortInitialized = true;
+  });
+
+  $: if (sortInitialized) {
+    try {
+      localStorage.setItem(SORT_STORAGE_KEY, sort);
+    } catch {
+      // Ignore storage failures in restricted browser modes.
+    }
+  }
   const active = (job?: ModelInstallJob) => !!job && ['queued', 'running', 'cancelling'].includes(job.state);
   function packageStatus(choice: InstallPackageChoice, sizes: Record<string, ModelPackageSize>, jobs: Record<string, ModelInstallJob>, sizeState: string) {
     if (sizes[choice.id]?.installed) return 'Installed';
@@ -47,12 +76,14 @@
   function installedCount(entries: CatalogEntry[], sizes: Record<string, ModelPackageSize>) {
     return new Set(entries.flatMap((e) => (e.install_packages || []).filter((p) => sizes[p.id]?.installed).map((p) => p.id))).size;
   }
-  $: visibleGroups = groups.map((group) => ({ ...group, entries: group.entries.filter((entry) => {
-    const matches = `${group.label} ${entry.display_name} ${entry.family}`.toLowerCase().includes(search.trim().toLowerCase());
+  $: filteredGroups = groups.map((group) => ({ ...group, entries: group.entries.filter((entry) => {
+    const tagText = entry.added_date ? `${entry.added_date} ${entry.first_tag || 'unreleased'}` : '';
+    const matches = `${group.label} ${entry.display_name} ${entry.family} ${tagText}`.toLowerCase().includes(search.trim().toLowerCase());
     const installed = installedCount([entry], packageSizes) > 0;
     const known = !!entry.install_packages?.length && entry.install_packages.every((p) => !!packageSizes[p.id]);
     return matches && (!task || workflowForEntry(entry) === task) && (installation === 'all' || (installation === 'installed' ? installed : known && !installed));
   }) })).filter((g) => g.entries.length);
+  $: visibleGroups = sortModelGroups(filteredGroups, sort);
   function packageSizeNote(size: ModelPackageSize | undefined) {
     if (size?.size_bytes) return `${formatBytes(size.size_bytes)} download`;
     if (size?.state === 'gated') return size.message?.trim() || 'Hugging Face access required';
@@ -106,11 +137,12 @@
     </div>
   </details>
   <div class="filters">
-    <input type="search" aria-label="Search models" placeholder="Search models or families" bind:value={search} />
+    <input type="search" aria-label="Search models" placeholder="Search models, families, or release tags" bind:value={search} />
     <select aria-label="Task" bind:value={task}><option value="">All tasks</option>{#each workflows as w}<option value={w.id}>{w.label}</option>{/each}</select>
     <select aria-label="Installation status" bind:value={installation}><option value="all">All models</option><option value="installed">Installed</option><option value="missing">Not installed</option></select>
+    <select aria-label="Sort models" bind:value={sort}>{#each MODEL_LIBRARY_SORT_OPTIONS as option}<option value={option.id}>{option.label}</option>{/each}</select>
   </div>
-  <div class="result-count">{visibleGroups.reduce((n, g) => n + g.entries.length, 0)} models · A–Z</div>
+  <div class="result-count">{visibleGroups.reduce((n, g) => n + g.entries.length, 0)} models · {sortModeLabel(sort)}</div>
   {#if activeDownloads.length || failedDownloads.length}
     <details class="downloads" open><summary>Downloads</summary>{#each activeDownloads as job (job.id)}
       {@const owner = findJobOwner(job.id)}
@@ -138,8 +170,9 @@
         {@const job = choice ? installJobs[choice.id] : undefined}
         {@const installed = choice && packageSizes[choice.id]?.installed}
         {@const busy = group.entries.some((e) => e.install_packages?.some((p) => active(installJobs[p.id])))}
+        {@const addedBadge = formatModelAddedBadge(entry)}
         <div class="model-row">
-          <div class="identity"><strong>{entry.display_name}</strong><span>{taskLabel(entry)}</span>{#if packageCount && entry.install_packages?.every((p) => !!packageSizes[p.id])}<span>{installedCount([entry], packageSizes)} of {packageCount} packages installed</span>{/if}</div>
+          <div class="identity"><strong>{entry.display_name}</strong><span>{taskLabel(entry)}</span>{#if addedBadge}<span class="added-meta">{addedBadge}</span>{/if}{#if packageCount && entry.install_packages?.every((p) => !!packageSizes[p.id])}<span>{installedCount([entry], packageSizes)} of {packageCount} packages installed</span>{/if}</div>
           {#if choice}
             <div class="package"><label for={`package-${entry.id}`}>Package ({packageCount})</label><select id={`package-${entry.id}`} value={choice.id} on:change={(event) => choices = { ...choices, [entry.id]: event.currentTarget.value }}>
               {#each entry.install_packages || [] as p}<option value={p.id}>{p.label} · {packageStatus(p, packageSizes, installJobs, packageSizeState)}</option>{/each}
@@ -190,12 +223,12 @@
   .history-picker select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
   .history-picker select:disabled { cursor: default; color: var(--muted); }
   .folder-history p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
-  .filters { display: grid; grid-template-columns: minmax(180px, 1fr) 220px 180px; gap: 12px; padding: 24px 0 12px; }
+  .filters { display: grid; grid-template-columns: minmax(180px, 1fr) 200px 160px 185px; gap: 12px; padding: 24px 0 12px; }
   input, select, button { font-size: 13px; min-height: 38px; border-radius: 6px; letter-spacing: 0; }
   .result-count { padding-bottom: 16px; } .family { margin: 0; }
   .family > header { margin-top: 12px; padding: 14px 12px; background: var(--panel); } .family > header > span { font-size: 12px; color: var(--muted); }
   .model-row { display: grid; grid-template-columns: minmax(170px, 1fr) minmax(160px, 240px) 150px 180px; align-items: center; gap: 20px; padding: 18px 12px; border-bottom: 1px solid var(--line); }
-  .identity, .package, .state { display: grid; gap: 6px; min-width: 0; } .identity strong { font-size: 14px; overflow-wrap: anywhere; } .package select { width: 100%; }
+  .identity, .package, .state { display: grid; gap: 6px; min-width: 0; } .identity strong { font-size: 14px; overflow-wrap: anywhere; } .identity .added-meta { font-size: 12px; font-variant-numeric: tabular-nums; } .package select { width: 100%; }
   .state { font-size: 13px; } .installed, .family > header > .installed { color: var(--green, #a6e3a1); }
   .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .primary { width: 100%; }
   .manage > div { display: flex; gap: 8px; padding-top: 8px; } .job { grid-column: 1/-1; font-size: 13px; overflow-wrap: anywhere; }
