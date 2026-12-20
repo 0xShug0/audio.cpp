@@ -11,6 +11,14 @@ enum class EspeakIpa { Plain, Tied };
 
 enum class EspeakSpacing { Preserve, SeparateFollowing };
 
+enum class EspeakPunctuation {
+    // Keep marks listed in EspeakOptions::punctuation and, by default, their surrounding spaces.
+    PreserveInput,
+    // Restore punctuation only at clause boundaries. Leave decimal points and other internal marks to eSpeak.
+    // Add a space after commas, colons and semicolons. Join sentences without an extra space.
+    RestoreClauseTerminators,
+};
+
 struct EspeakOptions {
     std::string_view punctuation;  // UTF-8 marks to preserve with their surrounding whitespace.
     EspeakIpa ipa = EspeakIpa::Plain;
@@ -22,6 +30,7 @@ struct EspeakOptions {
     std::string_view phone_separator{};
     std::string_view word_separator = " ";
     bool keep_stress = true;
+    EspeakPunctuation punctuation_mode = EspeakPunctuation::PreserveInput;
 };
 
 // Convert IPA syllabic consonants to the Misaki alphabet after model-specific substitutions.

@@ -74,6 +74,13 @@ public:
     static std::vector<std::string> read_word(const io::json::Value::Object & dictionary,
         std::u32string_view word, const std::function<std::string(size_t)> & resolve);
 
+    // Take ownership of already decoded dictionaries without a JSON round trip.
+    struct Dictionary {
+        std::unordered_map<uint32_t, std::string> characters;
+        std::unordered_map<std::string, std::vector<std::string>> phrases;
+    };
+    explicit MandarinPinyinReader(Dictionary dictionary);
+
     // Copy parsed UTF-8 dictionaries once. Single-character keys in a combined
     // dictionary also supply the fallback readings for unmatched words.
     explicit MandarinPinyinReader(const io::json::Value::Object & words);
@@ -105,6 +112,7 @@ public:
     std::vector<std::string> segment(std::string_view text) const;
 
 private:
+    void index_phrase(const std::string & phrase, size_t count);
     void add_phrase(const std::string & phrase, std::vector<std::string> syllables);
     void convert(std::string_view text, bool word, const PinyinOptions * options,
         std::vector<std::string> & output) const;

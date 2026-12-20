@@ -11,6 +11,7 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/text/espeak_phonemizer.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/audio/conversion.h"
 
 #include "ggml-alloc.h"
@@ -901,12 +902,11 @@ ZipVoiceSynthesisResult zipvoice_synthesize(
             EmiliaTokenizer::TablePaths tables;
             tables.chars = sidecars.path("zh_chars", dir, "zh_chars.tsv");
             tables.phrases = sidecars.path("zh_phrases", dir, "zh_phrases.tsv");
-            tables.syllables = sidecars.path("zh_syllables", dir, "zh_syllables.tsv");
             tables.jieba_dict = sidecars.path("zh_jieba_dict", dir, "zh_jieba_dict.txt");
             tables.hmm_model = sidecars.path("zh_hmm_model", dir, "zh_hmm_model.txt");
             const std::vector<std::string> key{
                 sidecars.path("tokens", dir, "tokens.txt").string(),
-                tables.chars.string(), tables.phrases.string(), tables.syllables.string(),
+                tables.chars.string(), tables.phrases.string(),
                 tables.jieba_dict.string(), tables.hmm_model.string(),
                 request.espeak_library_path, request.espeak_data_path, request.lang};
             if (!model.tokenizers.find(key)) {
@@ -923,7 +923,10 @@ ZipVoiceSynthesisResult zipvoice_synthesize(
             if (emilia) {
                 return emilia->encode(text);
             }
-            const auto phones = phonemizer ? phonemize_clauses(*phonemizer, text) : text;
+            audio::EspeakOptions options;
+            options.punctuation_mode = audio::EspeakPunctuation::RestoreClauseTerminators;
+            const auto phones = phonemizer ? text::normalization::normalize_unicode(
+                phonemizer->phonemize(text, options), text::normalization::UnicodeForm::NFD) : text;
             std::vector<int32_t> ids;
             for (const auto & ch : text::split_codepoints(phones)) {
                 if (const auto it = vocab.find(ch); it != vocab.end()) {
