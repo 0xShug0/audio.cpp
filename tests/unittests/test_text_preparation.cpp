@@ -34,6 +34,7 @@ int main() try {
     require_eq(prepare_text("ａ！", options), std::string("A!"), "accepted ending");
 
     options = {};
+    options.whitespace = Whitespace::Preserve;
     options.letter_case = LetterCase::UppercaseFirstChar;
     options.quotes = Quotes::Ascii;
     options.terminal = TerminalPunctuation{".", {"!", "?"}};
