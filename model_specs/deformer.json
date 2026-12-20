@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "family": "deformer",
+  "display_name": "DeFormer",
+  "description": "Meta FAIR DeFormer latent-based music source separation. Separates a 44.1 kHz stereo mixture into twelve instrument-family stems: drums, bass, vocals, piano, acoustic guitar, electric guitar, wind, pitched percussion, keys, sitar, sound effects and strings.",
+  "category": "audio_tools",
+  "status": "community",
+  "tasks": [
+    "sep"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "sep": [
+      "stems"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "audio_chunk_overlap_sec",
+        "type": "float",
+        "description": "Overlap between consecutive 4-second model windows, merged with a floored Hann window. The upstream default of 2.0 is half a window; 0 runs adjacent windows without overlap. Must be below 4.",
+        "min": 0,
+        "max": 3.9,
+        "default": 2.0,
+        "required": false
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Storage type of the projection and convolution matrices. Normalization, embedding and bias tensors stay F32.",
+        "required": false,
+        "default": "f32",
+        "values": [
+          "f32",
+          "f16"
+        ]
+      }
+    ],
+    "load": []
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "weights"
+        }
+      }
+    }
+  ],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "deformer_m_f32",
+      "display_name": "DeFormer-M F32 GGUF",
+      "description": "facebook/DeFormer deformer_m.pt (152.5M parameters) converted to audio.cpp GGUF; CC-BY-NC-4.0, non-commercial use only.",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "DeFormer-GGUF",
+      "files": [
+        "DeFormer-GGUF/deformer-m-f32.gguf"
+      ],
+      "strip_prefix": "DeFormer-GGUF",
+      "default": true
+    },
+    {
+      "id": "deformer_s_f32",
+      "display_name": "DeFormer-S F32 GGUF",
+      "description": "facebook/DeFormer deformer_s.pt (46.0M parameters) converted to audio.cpp GGUF; CC-BY-NC-4.0, non-commercial use only.",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "DeFormer-GGUF",
+      "files": [
+        "DeFormer-GGUF/deformer-s-f32.gguf"
+      ],
+      "strip_prefix": "DeFormer-GGUF"
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "deformer_m_f32",
+    "tags": [
+      "Sep",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/deformer.md"
+    ]
+  }
+}
