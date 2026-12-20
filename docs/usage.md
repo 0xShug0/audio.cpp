@@ -12,7 +12,7 @@ audiocpp_cli --task <task> --family <family> --model <model-dir> --backend <back
 
 | Option | Values | Default | Meaning |
 |---|---|---:|---|
-| `--task` | `gen`, `tts`, `clon`, `vc`, `svc`, `s2s`, `asr`, `align`, `vad`, `diar`, `sep`, `vdes`, `midi`, `wake`, `cls` | required | User task. |
+| `--task` | `gen`, `tts`, `clon`, `vc`, `svc`, `s2s`, `asr`, `align`, `vad`, `diar`, `sep`, `vdes`, `midi`, `wake`, `cls`, `spk`, `turn` | required | User task. |
 | `--family` | model family name | required | Selects the model implementation. Must match a registered loader (`audiocpp_cli --list-loaders`). |
 | `--model` | local model directory | required | Path to local model assets. |
 | `--backend` | `cpu`, `cuda`, `vulkan`, `metal`, `best` | `cpu` | Inference backend. |
@@ -228,7 +228,7 @@ If a CUDA or HIP device cannot give the process a context, for example a GPU in 
 | Streaming portrait video | [SoulX-FlashHead](models/soulx_flashhead.md) |
 | OmniVoice TTS, voice cloning, voice design, and streaming | [models/omnivoice.md](models/omnivoice.md) |
 | ASR models | [asr.md](asr.md) |
-| Classification, wake word, VAD, and diarization | [speech_analysis.md](speech_analysis.md) |
+| Classification, wake-word and turn detection, VAD, diarization, speaker embeddings, and forced alignment | [speech_analysis.md](speech_analysis.md) |
 | Audio tools, voice conversion, codec, and source separation | [audio_tools.md](audio_tools.md) |
 
 ### Backend implementation

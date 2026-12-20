@@ -8,20 +8,21 @@ automatically compatible.
 
 | Model | Family | Session options | Adapter format and target |
 |---|---|---|---|
+| ACE Music V1 Flash | `ace_music` | `ace_music.lora`, `ace_music.lora_scale` | [HoppouAI LM adapters](models/ace_music.md#lm-lora) for music token generation. |
+| ACE-Step | `ace_step` | `ace_step.lora`, `ace_step.lora_scale` | DiT matrix LoRA/LoKr in PEFT or ComfyUI/LyCORIS format. |
 | Audio Flamingo | `audio_flamingo` | `audio_flamingo.lora`, `audio_flamingo.lora_scale` | Matching PEFT encoder/projector/decoder adapters. SpotSound uses the Audio Flamingo 3 base with `template_name=temporal_grounding`; see the [model guide](models/audio_flamingo.md#spotsound-temporal-grounding). |
-| Qwen3-TTS | `qwen3_tts` | `qwen3_tts.lora`, `qwen3_tts.lora_scale` | PEFT Talker/Subtalker adapters. Custom-voice packages can also include `speaker_embedding.safetensors` and `tts_config.json`. |
-| Qwen3-ASR | `qwen3_asr` | `qwen3_asr.lora`, `qwen3_asr.lora_scale` | PEFT encoder/decoder adapters; both original and Transformers weight layouts are supported. |
-| VoxCPM2 | `voxcpm2` | `voxcpm2.lora`, `voxcpm2.lora_scale` | Native `lora_weights.safetensors` with adjacent `lora_config.json`; generator only, not AudioVAE. |
-| VoxCPM-0.5B | `voxcpm1` | `voxcpm1.lora`, `voxcpm1.lora_scale` | Native VoxCPM adapter and `lora_config.json`; upstream tensor names are mapped to the GGUF layout. |
-| Fish Audio Drama 3 | `fish_drama3` | `fish_drama3.lora` or `fish_drama3.lora_root`, `fish_drama3.lora_scale`, `fish_drama3.lora_max_rank` | [Tower adapters](models/fish_drama3.md#switch-tower-adapters) fixed per session or selected per streaming request. |
-| Fish Audio S2 Pro | `fish_audio` | `fish_audio.lora`, `fish_audio.lora_scale` | Prepared Fish Speech adapters for slow/fast decoder projections and embeddings; codec weights are unchanged. |
 | CosyVoice3 | `cosyvoice3` | `cosyvoice3.lora`, `cosyvoice3.lora_scale` | PEFT LLM adapters, or a native checkpoint with `lora_weights.pt`, `config.json`, `speech_embedding.pt`, and `llm_decoder.pt`. |
 | F5-TTS | `f5_tts` | `f5_tts.lora`, `f5_tts.lora_scale` | PEFT DiT adapters. Reconvert the matching original checkpoint with the current converter; do not use the currently published GGUF packages as the base. Vocos is unchanged. |
+| Fish Audio Drama 3 | `fish_drama3` | `fish_drama3.lora` or `fish_drama3.lora_root`, `fish_drama3.lora_scale`, `fish_drama3.lora_max_rank` | [Tower adapters](models/fish_drama3.md#switch-tower-adapters) fixed per session or selected per streaming request. |
+| Fish Audio S2 Pro | `fish_audio` | `fish_audio.lora`, `fish_audio.lora_scale` | Prepared Fish Speech adapters for slow/fast decoder projections and embeddings; codec weights are unchanged. |
 | Irodori-TTS v5 | `irodori_tts_v5` | `irodori_tts_v5.lora`, `irodori_tts_v5.lora_scale` | PEFT adapters from the Irodori-TTS trainer: DiT and backbone LoRA with saved modules such as the Duration Predictor, for the matching v5 checkpoint (v5 Small and v5 Small MF). DACVAE is unchanged. |
 | OuteTTS | `outetts` | `outetts.lora`, `outetts.lora_scale` | PEFT Llama adapters for the matching OuteTTS checkpoint. DAC is unchanged. |
-| YuE2 | `yue2` | `yue2.ar_lora`, `yue2.ar_lora_scale`, `yue2.nar_lora`, `yue2.nar_lora_scale` | Separate AR/NAR adapters, including NAR projection replacements. |
-| ACE-Step | `ace_step` | `ace_step.lora`, `ace_step.lora_scale` | DiT matrix LoRA/LoKr in PEFT or ComfyUI/LyCORIS format. |
+| Qwen3-ASR | `qwen3_asr` | `qwen3_asr.lora`, `qwen3_asr.lora_scale` | PEFT encoder/decoder adapters; both original and Transformers weight layouts are supported. |
+| Qwen3-TTS | `qwen3_tts` | `qwen3_tts.lora`, `qwen3_tts.lora_scale` | PEFT Talker/Subtalker adapters. Custom-voice packages can also include `speaker_embedding.safetensors` and `tts_config.json`. |
 | VibeVoice | `vibevoice` | `vibevoice.lora`, `vibevoice.lora_scale` | PEFT language-model adapters with optional diffusion-head and connector replacements. Also accepted as load options. |
+| VoxCPM-0.5B | `voxcpm1` | `voxcpm1.lora`, `voxcpm1.lora_scale` | Native VoxCPM adapter and `lora_config.json`; upstream tensor names are mapped to the GGUF layout. |
+| VoxCPM2 | `voxcpm2` | `voxcpm2.lora`, `voxcpm2.lora_scale` | Native `lora_weights.safetensors` with adjacent `lora_config.json`; generator only, not AudioVAE. |
+| YuE2 | `yue2` | `yue2.ar_lora`, `yue2.ar_lora_scale`, `yue2.nar_lora`, `yue2.nar_lora_scale` | Separate AR/NAR adapters, including NAR projection replacements. |
 
 ## Session Loading
 
@@ -105,7 +106,7 @@ requires unit strength.
 
 ## Merged GGUF
 
-The shared model-aware merge tool supports the families above except Drama 3.
+The shared model-aware merge tool supports the families above except ACE Music, Drama 3, and Irodori-TTS v5.
 
 The tool requires PyTorch, `safetensors`, `gguf`, and a built `audiocpp_gguf`.
 Fish Lightning preparation also requires `omegaconf`.
@@ -133,12 +134,12 @@ base tensor layout.
 
 | Model | Additional merge arguments |
 |---|---|
-| YuE2 | `--adapter <AR>` and/or `--nar-adapter <NAR>`; strengths are `--scale` and `--nar-scale`. |
 | ACE-Step | Select `--component dit_turbo_weights` (or the matching DiT component) when the base bundles multiple variants. LoRA/LoKr parsing and merging use the shared framework. |
+| CosyVoice3 | Native speech-embedding and output-head sidecars are merged automatically. |
 | Fish Audio S2 Pro | A prepared adapter, or a Lightning `.ckpt` plus its training `--alpha`. |
 | Qwen3-TTS | Speaker embedding/config sidecars are applied and embedded automatically. |
-| CosyVoice3 | Native speech-embedding and output-head sidecars are merged automatically. |
 | VibeVoice | Diffusion-head and connector sidecars are merged when included. |
+| YuE2 | `--adapter <AR>` and/or `--nar-adapter <NAR>`; strengths are `--scale` and `--nar-scale`. |
 | Other listed models | Use `--adapter` and optional `--scale`; default strength is `1`. |
 
 `--scale` is an adapter-strength multiplier, including for VibeVoice; it is not

@@ -9,17 +9,17 @@ For Qwen3-ASR adapter loading and merged GGUF export, see the [LoRA guide](lora.
 | Canary 180M Flash | `canary_asr` | offline | [Canary 180M Flash](models/canary_asr.md) |
 | Citrinet ASR | `citrinet_asr` | offline | [Citrinet ASR](#citrinet-asr) |
 | Cohere Transcribe | `cohere_asr` | offline | [Cohere Transcribe](models/cohere_asr.md) |
-| Cohere Transcribe 2.0 / Nano | `cohere_asr2` | offline | [Cohere Transcribe 2.0](models/cohere_asr2.md) |
+| Cohere Transcribe 2.0 / Nano | `cohere_asr2` | offline, streaming | [Cohere Transcribe 2.0](models/cohere_asr2.md) |
 | Confucius4-R2T2 | `confucius4_r2t2` | offline, streaming | [Confucius4-R2T2](models/r2t2.md) |
 | CrisperWhisper 2.0 Large | `crisperwhisper` | offline, streaming | [CrisperWhisper 2.0](models/crisperwhisper.md) |
-| Whisper large-v3-turbo, TheWhisper large-v3-turbo | `crisperwhisper` | offline, streaming | [Plain Whisper checkpoints](models/crisperwhisper.md#plain-whisper-checkpoints) |
 | Edda v0.2 Large (experimental) | `edda_asr` | offline, streaming | [Edda ASR](models/edda_asr.md) |
-| Fluid Speech Pro | `fluid_speech` | offline, streaming | [Fluid Speech Pro](models/fluid_speech.md) |
 | FireRedAudio | `firered_audio` | offline | [FireRedAudio](models/firered_audio.md) |
+| Fish Realtime1-Mini Thinker | `fish_realtime` | offline, streaming input with reply at finalization | [Thinker](community_models/fish_realtime.md#thinker) |
+| Fluid Speech Pro | `fluid_speech` | offline, streaming | [Fluid Speech Pro](models/fluid_speech.md) |
 | Fun-ASR-Nano | `fun_asr_nano` | offline | [Fun-ASR-Nano](#fun-asr-nano) |
 | GigaAM v3 / v4 / Multilingual / Multilingual-v2 | `gigaam_asr` | offline; streaming for v4 / Multilingual-v2 | [GigaAM ASR](models/gigaam_asr.md) |
-| Granite Speech 5.0 TurboCTC | `granite5asr` | offline, streaming | [Granite Speech 5.0 TurboCTC](models/granite5asr.md) |
 | Granite Speech 5.0 2B | `granite_speech5` | offline | [Granite Speech 5.0 2B](models/granite_speech5.md) |
+| Granite Speech 5.0 TurboCTC | `granite5asr` | offline, streaming | [Granite Speech 5.0 TurboCTC](models/granite5asr.md) |
 | Haas Japanese ASR | `haas_asr` | offline, streaming | [Haas-ja-v1.0](models/haas.md) |
 | Higgs Audio STT | `higgs_audio_stt` | offline, streaming | [Higgs Audio STT](models/higgs_audio_stt.md) |
 | Hviske ASR | `hviske_asr` | offline | [Hviske ASR](#hviske-asr) |
@@ -32,21 +32,22 @@ For Qwen3-ASR adapter loading and merged GGUF export, see the [LoRA guide](lora.
 | Moonshine Streaming ASR | `moonshine_asr` | offline, streaming | [Moonshine Streaming ASR](models/moonshine_asr.md) |
 | MOSS-Transcribe-Diarize | `moss_transcribe_diarize` | offline, text-output streaming | [MOSS-Transcribe-Diarize](models/moss_transcribe_diarize.md) |
 | NeMo Conformer-CTC Small English | `nemo_conformer_ctc` | offline | [NeMo Conformer-CTC](models/nemo_conformer_ctc.md) |
-| Nemotron ASR | `nemotron_asr` | offline, streaming | [Nemotron ASR](#nemotron-asr) |
 | Nemotron 3.5 Transcribe 30B-A4B | `nemotron_transcribe` | offline | [Nemotron Transcribe](models/nemotron_transcribe.md) |
+| Nemotron ASR | `nemotron_asr` | offline, streaming | [Nemotron ASR](#nemotron-asr) |
 | Niagara ASR | `niagara_asr` | offline | [Niagara ASR](#niagara-asr) |
-| OWSM v4 Base / Small / Medium | `owsm` | offline, streaming text output | [OWSM](models/owsm.md) |
 | OWSM-CTC v4 1B | `owsm_ctc` | offline, streaming text output | [OWSM-CTC](models/owsm_ctc.md) |
+| OWSM v4 Base / Small / Medium | `owsm` | offline, streaming text output | [OWSM](models/owsm.md) |
 | Parakeet-TDT | `parakeet_tdt` | offline, streaming | [Parakeet-TDT](#parakeet-tdt) |
 | Phonon-2 ASR | `phonon2_asr` | offline, streaming | [Phonon-2](models/phonon2_asr.md) |
-| Underdog Bark 3 | `underdog_bark3` | offline, streaming | [Underdog Bark 3](models/underdog_bark3.md) |
 | Qwen3 ASR | `qwen3_asr` | offline, streaming | [Qwen3 ASR](#qwen3-asr) |
 | SAMSONE | `samsone` | offline | [SAMSONE](models/samsone.md) |
 | SenseVoice-Small | `sense_asr` | offline, streaming | [SenseVoice-Small](#sensevoice-small) |
+| Underdog Bark 3 | `underdog_bark3` | offline, streaming | [Underdog Bark 3](models/underdog_bark3.md) |
 | VibeASR | `vibeasr` | offline | [VibeASR](models/vibeasr.md) |
 | VibeVoice ASR | `vibevoice_asr` | offline | [VibeVoice ASR](models/vibevoice_asr.md#vibevoice-asr) |
 | VibeVoice ASR Streaming 7B/1.5B | `vibevoice_asr_streaming` | offline, streaming | [VibeVoice ASR Streaming](models/vibevoice_asr.md#vibevoice-asr-streaming-7b) |
 | Voxtral Realtime | `voxtral_realtime` | offline, streaming | [Voxtral Realtime](models/voxtral_realtime.md) |
+| Whisper large-v3-turbo, TheWhisper large-v3-turbo | `crisperwhisper` | offline, streaming | [Plain Whisper checkpoints](models/crisperwhisper.md#plain-whisper-checkpoints) |
 | Whistle (experimental) | `whistle_asr` | offline | [Whistle ASR](models/whistle_asr.md) |
 
 This page covers ASR models. Detailed Qwen3 transcription notes live in the [Qwen3 ASR guide](models/qwen3_asr.md); forced alignment has a [separate guide](models/qwen3_forced_aligner.md).
