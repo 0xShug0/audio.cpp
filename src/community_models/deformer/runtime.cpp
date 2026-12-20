@@ -457,13 +457,15 @@ public:
     }
     ggml_tensor * mlp(ggml_tensor * x, const MlpWeights & w) const {
         // The hidden activation is the widest tensor of the graph (3.2 GB for DeFormer-S, 4.8 GB for M).
-        // On Vulkan run the whole MLP per row block to stay below the storage-buffer limit.
+        // Limit the BF16 copy of the hidden activation that CUDA stages for the second projection.
         auto * normed = layer_norm(x, w.norm);
         if (batched_demix())
             return ggml_add(g_, x, project(gelu(project(normed, w.fc1)), w.fc2));
         const int64_t width = normed->ne[0], rows = ggml_nelements(normed) / width;
         auto * matrix = ggml_reshape_2d(g_, normed, width, rows);
-        const int64_t limit = rows_per_chunk(w.fc1.weight.shape.dims[0]);
+        const bool block_cuda = demix_ && ctx_.backend_type == core::BackendType::Cuda &&
+                                w.fc2.weight.type == GGML_TYPE_BF16;
+        const int64_t limit = block_cuda ? 98304 : rows_per_chunk(w.fc1.weight.shape.dims[0]);
         ggml_tensor * out = nullptr;
         for (int64_t start = 0; start < rows; start += limit) {
             auto * block = limit >= rows ? matrix : row_slice(matrix, start, std::min(limit, rows - start));
