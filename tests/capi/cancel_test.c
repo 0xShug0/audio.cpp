@@ -282,6 +282,10 @@ int main(int argc, char ** argv) {
         const char * error = audiocpp_last_error();
         CHECK(error != NULL && strncmp(error, "cancelled:", 10) == 0,
               "cancelled error must name the stage");
+    } else if (status == AUDIOCPP_OK && cancel_started &&
+               pa.cancel_call_elapsed_ms + 10.0 < elapsed) {
+        CHECK(0, "run reported ok after %.0f ms but cancel completed at %.0f ms",
+              elapsed, pa.cancel_call_elapsed_ms);
     } else if (status == AUDIOCPP_OK) {
         printf("run finished before the cancel landed; mid-run check is inconclusive\n");
     } else {

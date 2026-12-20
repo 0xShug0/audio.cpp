@@ -805,7 +805,7 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
         return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session was created in streaming mode");
     }
     auto scope = engine::core::enter_cancellable_run_scope(session->run_cancellation_state);
-    return guard([&] {
+    audiocpp_status status = guard([&] {
         RequestSeedScope seed(*session, request);
         const rt::TaskRequest empty;
         const auto & task_request = request != nullptr ? request->request : empty;
@@ -820,6 +820,16 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
         *out_result = handle.release();
         return AUDIOCPP_OK;
     });
+    if (status == AUDIOCPP_OK &&
+        session->run_cancellation_state->run_stopped.load(std::memory_order_acquire)) {
+        if (*out_result != nullptr) {
+            audiocpp_result_free(*out_result);
+            *out_result = nullptr;
+        }
+        g_last_error = "cancelled: run stopped by request";
+        return AUDIOCPP_ERR_CANCELLED;
+    }
+    return status;
 }
 
 namespace {

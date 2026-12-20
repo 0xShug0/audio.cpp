@@ -368,6 +368,7 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run_batch_callback(
  * is active.
  * Returns AUDIOCPP_ERR_INVALID_ARGUMENT for NULL; otherwise AUDIOCPP_OK.
  * Cancellation is per session and is a no-op before or after a run.
+ * A stopped run returns AUDIOCPP_ERR_CANCELLED and no result.
  * Streaming and native batch runs are not covered.
  * After a stop, the caller must discard the session; the model may be
  * retained. */

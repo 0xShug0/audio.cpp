@@ -353,7 +353,8 @@ that session: other sessions' runs continue.
 
 A cancelled run returns `AUDIOCPP_ERR_CANCELLED` (appended to the status enum
 in 0.8, never reordered), and `audiocpp_last_error()` names the stage that
-stopped. Cancellation is owned per run: a cancel stops only the session it
+stopped; a family that ignores compute status reports a generic message
+instead. Cancellation is owned per run: a cancel stops only the session it
 names, and only while that session's run is active, and a failure outside a
 run never consumes a cancel.
 A run reports `cancelled` when the cancel stopped it, whatever error

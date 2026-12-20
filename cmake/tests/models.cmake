@@ -244,6 +244,11 @@ if (AUDIOCPP_BUILD_C_API)
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/framework/models/marblenet_vad"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/sample_16k.wav"
         "cpu" "1" "150" "100")
+    add_test(NAME audiocpp_c_api_cancel_silero
+        COMMAND audiocpp_c_api_cancel_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/framework/models/silero_vad"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/sample_16k.wav"
+        "cpu" "1" "150" "100")
 endif()
 
 # causal_decoder_chunked_prefill
