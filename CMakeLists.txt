@@ -1369,6 +1369,7 @@ audiocpp_add_model(parakeet_tdt
         underdog_bark3
         haas_asr
         fluid_speech
+    OBJECT_LIBRARIES utf8proc_vendor
 )
 
 audiocpp_add_model(personaplex
