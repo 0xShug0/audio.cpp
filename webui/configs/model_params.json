@@ -1,4 +1,23 @@
 {
+  "deformer": [
+    {"name":"audio_chunk_overlap_sec","type":"number","label":"Window overlap (seconds)","minimum":0,"maximum":3.9,"step":0.1,"default":2}
+  ],
+  "overtone": [
+    {"name":"audio_chunk_duration_sec","type":"number","label":"Window duration (seconds)","minimum":0.5,"maximum":30,"step":0.01,"default":2.72},
+    {"name":"audio_chunk_overlap_sec","type":"number","label":"Window overlap (seconds)","minimum":0,"step":0.01,"placeholder":"25% of window duration","info":"Must be shorter than the window."},
+    {"name":"steps","type":"number","label":"Steps","minimum":1,"maximum":16,"step":1,"default":2},
+    {"name":"solver","type":"choice","label":"Solver","choices":["euler","midpoint"],"default":"euler"}
+  ],
+  "irodori_tts_v5": [
+    {"name":"num_inference_steps","type":"number","label":"Sampling steps","minimum":1,"step":1,"placeholder":"RF 40 or MeanFlow 4"},
+    {"name":"duration_sec","type":"number","label":"Target duration (seconds)","minimum":0,"step":0.1,"placeholder":"Predicted from text"},
+    {"name":"duration_scale","type":"number","label":"Predicted duration multiplier","minimum":0.01,"step":0.01,"default":1},
+    {"name":"guidance_scale","type":"number","label":"Guidance scale","minimum":0,"step":0.1,"placeholder":"Use individual scales","info":"Overrides all guidance scales. Set to zero to disable guidance."},
+    {"name":"trim_tail","type":"bool","label":"Trim trailing silence","default":true},
+    {"name":"stream_frames_per_event","type":"number","label":"Frames per streaming event","minimum":1,"step":1,"default":12,"info":"Streaming only. Each frame is 40 ms."},
+    {"name":"mem_saver","type":"bool","label":"Memory saver","default":true,"scope":"session","session_option":"irodori_tts_v5.mem_saver","info":"Release graphs between stages. Reload after changing."},
+    {"name":"style_instruct","type":"text","label":"Style caption"}
+  ],
   "fish_realtime": [
     {"name":"moe_cpu_expert_layers","type":"number","scope":"session","session_option":"moe_cpu_expert_layers","label":"CPU expert layers","minimum":0,"step":1,"info":"Move routed experts for the first N layers to RAM."},
     {"name": "system_prompt", "type": "text", "label": "System prompt", "info": "Optional system message."},
@@ -61,7 +80,8 @@
     {"name": "crop_mode", "type": "choice", "label": "Crop mode", "info": "Detect and align a face, or use an aligned 512-pixel portrait.", "default": "auto", "choices": ["auto", "aligned"]},
     {"name": "fade_in_duration_sec", "type": "number", "label": "Fade in duration sec", "info": "Expression fade-in duration.", "default": 0, "minimum": 0},
     {"name": "fade_out_duration_sec", "type": "number", "label": "Fade out duration sec", "info": "Expression fade-out duration.", "default": 0, "minimum": 0},
-    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "ditto.exec_plan", "default": "{}", "info": "JSON execution plan. renderer.impl is ggml (default) or cudnn (CUDA only). cudnn uses F16 renderer weights/activations, matching official CUDA autocast. HuBERT and LMDM remain F32. No artifacts or params are used."}
+    {"name": "renderer_implicit_gemm", "type": "bool", "label": "Renderer implicit GEMM", "scope": "session", "session_option": "ditto.renderer_implicit_gemm", "default": true, "info": "Applies only to eligible CUDA GGML convolutions with F16 weights. Reload after changing."},
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "ditto.exec_plan", "default": "{}", "info": "Choose ggml or cudnn (CUDA) for the renderer. Reload after changing."}
   ],
   "talkinghead": [
     {"name": "emotion", "type": "choice", "label": "Emotion (blank = checkpoint)", "info": "Optional emotion override; otherwise retain checkpoint conditioning.", "choices": ["", "angry", "disgust", "fear", "happy", "neutral", "sad", "surprise", "contempt"]},
@@ -73,7 +93,8 @@
     {"name": "fade_in_duration_sec", "type": "number", "label": "Fade in duration sec", "info": "Expression fade-in duration.", "default": 0, "minimum": 0},
     {"name": "fade_out_duration_sec", "type": "number", "label": "Fade out duration sec", "info": "Expression fade-out duration.", "default": 0, "minimum": 0},
     {"name": "head_motion", "type": "number", "label": "Head motion", "info": "Head movement strength around the source pose; defaults to one for photos and zero for videos.", "minimum": 0},
-    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "talkinghead.exec_plan", "default": "{}", "info": "JSON execution plan. renderer.impl is ggml, cudnn (CUDA only), or ane (Metal only, built with ENGINE_ENABLE_ANE and ENGINE_ENABLE_METAL). Metal defaults to ane when this renderer is built; select ggml to use the original renderer directly. ANE initialization or execution failures switch the session to GGML with a warning and retry the operation. An unavailable ANE renderer also uses GGML. ANE compiles fixed-shape F16 motion-hourglass and decoder graphs at session creation; model-local Metal shaders handle occlusion prediction, sampling and warping, and stitching uses CPU BLAS. CUDA defaults to cudnn when both cuDNN Conv2D and Conv3D are compiled in; otherwise ggml. cudnn uses F16 renderer weights/activations, matching official CUDA autocast. Audio and motion students remain F32. No artifacts or params are used."}
+    {"name": "renderer_implicit_gemm", "type": "bool", "label": "Renderer implicit GEMM", "scope": "session", "session_option": "talkinghead.renderer_implicit_gemm", "default": true, "info": "Applies only to eligible CUDA GGML convolutions with F16 weights. Reload after changing."},
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "talkinghead.exec_plan", "default": "{}", "info": "Choose ggml, cudnn (CUDA), or ane (Metal) for the renderer. Reload after changing."}
   ],
   "kale_tts": [
     {"name": "speed", "type": "number", "label": "Speed", "info": "Speech speed multiplier; 1.0 is each voice's own pace.", "default": 1.0, "minimum": 0.25, "maximum": 4.0}
@@ -343,6 +364,8 @@
     {"name":"speech_pad_ms","type":"number","label":"Speech padding (ms)","default":0,"minimum":0,"step":10}
   ],
   "gigaam_vad": [
+    {"name":"min_speech_duration_ms","type":"number","label":"Minimum speech (ms)","default":100,"minimum":0,"step":1},
+    {"name":"max_segment_duration_sec","type":"number","label":"Maximum segment duration (seconds)","default":30,"minimum":1,"step":0.1,"info":"Applies to longform segmentation."},
     {"name":"segmentation","type":"choice","label":"Segmentation","default":"speech","choices":["speech","longform"]},
     {"name":"threshold","type":"number","label":"Speech threshold","default":0.5,"minimum":0,"maximum":1,"step":0.05},
     {"name":"neg_threshold","type":"number","label":"Speech end threshold","default":0.35,"minimum":0,"maximum":1,"step":0.05},
@@ -823,10 +846,12 @@
   ],
 
   "ace_music": [
+    {"name": "perf_mode", "type": "choice", "label": "Performance mode", "choices": ["off", "cuda_perf"], "default": "off", "scope": "session", "session_option": "ace_music.perf_mode", "info": "cuda_perf can also benefit other backends. Reload after changing."},
+    {"name": "stream_chunk_policy", "type": "choice", "label": "Streaming chunk policy", "choices": ["fixed", "grow"], "default": "fixed", "info": "Streaming only. Grow starts at 32 frames and doubles up to the window size."},
+    {"name": "stream_frames_per_event", "type": "number", "label": "Streaming window (frames)", "minimum": 32, "maximum": 768, "step": 1, "default": 768, "info": "Streaming only. Includes overlap. Each frame is 40 ms."},
     {"name": "num_inference_steps", "type": "number", "label": "Sampling steps", "default": 15, "minimum": 1, "step": 1, "precision": 0},
     {"name": "sampler_mode", "type": "choice", "label": "Sampler", "default": "ab3", "choices": ["ab3", "euler"]},
     {"name": "loop_depth", "type": "choice", "label": "Language-model loop depth", "default": "2", "choices": ["1", "2", "3"]},
-    {"name": "generate_score", "type": "bool", "label": "Generate ABC score", "default": false, "info": "Generate a musical score before the music tokens."},
     {"name": "mem_saver", "type": "choice", "label": "Memory saver", "choices": ["off", "balanced", "aggressive"], "default": "off", "info": "Balanced uses CPU text encoding and smaller VAE tiles. Aggressive also releases the language model before offline rendering, delaying first audio.", "scope": "session", "session_option": "ace_music.mem_saver"},
     {"name": "vae_tile_frames", "type": "number", "label": "VAE tile frames", "default": 128, "minimum": 33, "maximum": 128, "step": 1, "precision": 0, "info": "Includes 32 frames of context. Smaller tiles reduce VRAM; memory saver caps this at 64.", "scope": "session", "session_option": "ace_music.vae_tile_frames"},
     {"name": "vae_direct_output_conv", "type": "bool", "label": "Direct VAE output convolution", "default": false, "info": "Requires CUDA and vae.impl=ggml in the execution plan. Uses slightly more VRAM for faster decoding.", "scope": "session", "session_option": "ace_music.vae_direct_output_conv"},
@@ -834,7 +859,7 @@
     {"name": "dit_weight_type", "type": "choice", "label": "DiT weights", "default": "native", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Native preserves the selected package precision. Reload after changing.", "scope": "session", "session_option": "ace_music.dit_weight_type"},
     {"name": "text_encoder_weight_type", "type": "choice", "label": "Text-encoder weights", "default": "native", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Native preserves the selected package precision. Reload after changing.", "scope": "session", "session_option": "ace_music.text_encoder_weight_type"},
     {"name": "vae_weight_type", "type": "choice", "label": "Waveform decoder weights", "default": "native", "choices": ["native", "f16", "f32"], "info": "F32 requires vae.impl=ggml. cuDNN and ANE require F16. Reload after changing.", "scope": "session", "session_option": "ace_music.vae_weight_type"},
-    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "default": "{}", "info": "text_encoder.backend may be cpu or the model backend. vae.impl is ggml, cudnn (CUDA with compiled cuDNN support), or ane (Metal with compiled ANE support). CUDA automatically uses cuDNN when available. Reload after changing.", "scope": "session", "session_option": "ace_music.exec_plan"}
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "default": "{}", "info": "Configure the text encoder and VAE backends. Reload after changing.", "scope": "session", "session_option": "ace_music.exec_plan"}
   ],
 
   "ace_step": [

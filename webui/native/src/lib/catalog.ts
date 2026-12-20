@@ -102,7 +102,7 @@ const exposeAllGgufPackageFamilies = new Set([
   'firered_audio',
   'fireredtts3',
   'irodori_tts',
-  'irodori_tts_v5',
+  'irodori_tts_v5', 'overtone', 'deformer',
   'kitten_tts2',
   'kokoro_tts',
   'libra_tts',
@@ -200,7 +200,7 @@ function exposedPackageRank(entry: PackageEntry, selectedId?: string): number {
 }
 
 function packageLabel(entry: PackageEntry): string {
-  if (entry.family === 'fish_realtime') return entry.display_name || entry.id;
+  if (['fish_realtime', 'irodori_tts_v5', 'overtone', 'deformer'].includes(entry.family)) return entry.display_name || entry.id;
   if (entry.family === 'zonos3' || entry.family === 'cohere_asr2') return entry.display_name || entry.id;
   if (entry.family === 'pocket_tts_small') {
     return (entry.display_name || entry.id).replace('PocketTTS Small English ', '').replace(' GGUF', '');
