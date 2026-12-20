@@ -709,6 +709,7 @@ struct vk_device_struct {
 
     vk_matmul_pipeline pipeline_matmul_f32 {};
     vk_matmul_pipeline pipeline_matmul_f32_inputs {};
+    vk_matmul_pipeline pipeline_matmul_q4_0_f32_inputs {};
     vk_matmul_pipeline pipeline_matmul_f32_f16 {};
     vk_matmul_pipeline pipeline_matmul_bf16 {};
     vk_matmul_pipeline2 pipeline_matmul_f16;
@@ -3632,6 +3633,9 @@ static void ggml_vk_load_shaders(vk_device& device) {
     if (!device->pipeline_matmul_f32) {
         device->pipeline_matmul_f32 = std::make_shared<vk_matmul_pipeline_struct>();
     }
+    if (!device->pipeline_matmul_q4_0_f32_inputs) {
+        device->pipeline_matmul_q4_0_f32_inputs = std::make_shared<vk_matmul_pipeline_struct>();
+    }
     if (!device->pipeline_matmul_f32_inputs) {
         device->pipeline_matmul_f32_inputs = std::make_shared<vk_matmul_pipeline_struct>();
     }
@@ -4341,6 +4345,37 @@ static void ggml_vk_load_shaders(vk_device& device) {
     m_wg_denoms = { 64,  64, 1};
     s_wg_denoms = { 32,  32, 1};
     CREATE_MM(GGML_TYPE_F32, pipeline_matmul_f32_inputs, matmul_f32_f32, , wg_denoms, warptile,
+        vk_mat_mat_push_constants, 3, , 0);
+
+    // The scalar Q4_0 shader consumes a full 32-element quantization block per K tile.
+    // Clamp the logical warp size so every tile satisfies BLOCK_SIZE / WARP == (BM / WM) * (BN / WN)
+    // across all power-of-two subgroup sizes (including 16 and 128).
+    const uint32_t q4_warp = std::clamp(subgroup_size_8, 8u, 64u);
+    const uint32_t q4_s_block = std::max(q4_warp, 32u);
+    const uint32_t q4_s_wm = std::min(q4_warp, 32u);
+    l_warptile = {128,        128, 128, 32, q4_warp * 2, 64, 2, 4, 4, 1, q4_warp};
+    m_warptile = {128,         64,  64, 32, q4_warp,     32, 2, 4, 2, 1, q4_warp};
+    s_warptile = {q4_s_block,  32,  32, 32, q4_s_wm,     32, 2, 2, 2, 1, q4_warp};
+    // FP32 shared tiles need (BM + BN) * (BK + 2) floats, including bank padding.
+    const auto fits_f32_tile = [&](const std::vector<uint32_t> & tile) {
+        return (tile[1] + tile[2]) * (tile[3] + 2) * sizeof(float) <= device->properties.limits.maxComputeSharedMemorySize;
+    };
+    if (!fits_f32_tile(m_warptile)) {
+        m_warptile = s_warptile;
+        m_wg_denoms = s_wg_denoms;
+        m_align = s_align;
+    }
+    if (!fits_f32_tile(l_warptile)) {
+        l_warptile = m_warptile;
+        l_wg_denoms = m_wg_denoms;
+        l_align = m_align;
+    }
+    for (const auto & tile : {l_warptile, m_warptile, s_warptile}) {
+        GGML_ASSERT(tile[0] % tile[10] == 0);
+        GGML_ASSERT(tile[1] % tile[4] == 0 && tile[2] % tile[5] == 0);
+        GGML_ASSERT(tile[0] / tile[10] == (tile[1] / tile[4]) * (tile[2] / tile[5]));
+    }
+    CREATE_MM(GGML_TYPE_Q4_0, pipeline_matmul_q4_0_f32_inputs, matmul_q4_0_f32, , wg_denoms, warptile,
         vk_mat_mat_push_constants, 3, , 0);
 #undef CREATE_MM
 
@@ -6431,6 +6466,11 @@ static vk_pipeline ggml_vk_get_to_fp16(ggml_backend_vk_context * ctx, ggml_type 
 static vk_matmul_pipeline ggml_vk_get_mul_mat_mat_pipeline(ggml_backend_vk_context * ctx, ggml_type src0_type,
         ggml_type src1_type, ggml_prec prec, ggml_mul_mat_lowering lowering) {
     VK_LOG_DEBUG("ggml_vk_get_mul_mat_mat_pipeline(" << ggml_type_name(src0_type) << ", " << ggml_type_name(src1_type) << ", " << prec << ")");
+    if (src0_type == GGML_TYPE_Q4_0 && src1_type == GGML_TYPE_F32 &&
+            lowering == GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS) {
+        // FP32 accumulation alone does not prevent staging activations in FP16.
+        return ctx->device->pipeline_matmul_q4_0_f32_inputs;
+    }
     if (src0_type == GGML_TYPE_F32 && src1_type == GGML_TYPE_F32) {
         if (lowering == GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS) {
             return ctx->device->pipeline_matmul_f32_inputs;
@@ -7919,20 +7959,25 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
 
     const auto lowering = (ggml_mul_mat_lowering)ggml_get_op_params_i32(dst, 1);
     const bool f32_inputs = lowering == GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS;
+    const bool keep_q4_input = lowering == GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS &&
+                               src0->type == GGML_TYPE_Q4_0 && src1->type == GGML_TYPE_F32;
 
     // Reformat and convert to fp16 if non-contiguous, or for coopmat2 for better perf.
     const bool x_non_contig = (!f32_inputs && ctx->device->coopmat2 && src0->type == GGML_TYPE_F32) ||
                               !ggml_vk_dim01_contiguous(src0);
-    const bool y_non_contig = (!f32_inputs && ctx->device->coopmat2 && src1->type == GGML_TYPE_F32) ||
+    const bool y_non_contig = (!(f32_inputs || keep_q4_input) && ctx->device->coopmat2 && src1->type == GGML_TYPE_F32) ||
                               (src0->type == GGML_TYPE_BF16 && src1->type != GGML_TYPE_BF16) ||
-                              !ggml_vk_dim01_contiguous(src1);
+                              (keep_q4_input ? !ggml_is_contiguous(src1) : !ggml_vk_dim01_contiguous(src1));
 
     // If src0 is BF16, try to use a BF16 x BF16 multiply
     ggml_type f16_type = src0->type == GGML_TYPE_BF16 ? GGML_TYPE_BF16 : GGML_TYPE_F16;
 
-    const bool y_f32_kernel = src1->type == GGML_TYPE_F32 && !y_non_contig;
+    // A strided F32 activation still needs a contiguous copy, but not a cast.
+    const ggml_type y_type = y_non_contig && !keep_q4_input ? f16_type : src1->type;
+    const bool y_f32_kernel = y_type == GGML_TYPE_F32;
 
-    bool quantize_y = ctx->device->integer_dot_product && src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0;
+    bool quantize_y = !keep_q4_input && ctx->device->integer_dot_product && src1->type == GGML_TYPE_F32 &&
+                      ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0;
 
     // Check for mmq first
     vk_matmul_pipeline mmp = quantize_y ? ggml_vk_get_mul_mat_mat_pipeline(
@@ -7941,7 +7986,7 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
     if (mmp == nullptr) {
         // Fall back to f16 dequant mul mat
         mmp = ggml_vk_get_mul_mat_mat_pipeline(
-            ctx, src0->type, y_non_contig ? f16_type : src1->type, (ggml_prec)dst->op_params[0], lowering);
+            ctx, src0->type, y_type, (ggml_prec)dst->op_params[0], lowering);
         quantize_y = false;
     }
 
@@ -7993,7 +8038,7 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
         to_fp16_vk_0 = ggml_vk_get_to_fp16(ctx, src0->type);
     }
     if (y_non_contig) {
-        to_fp16_vk_1 = ggml_vk_get_cpy_pipeline(ctx, src1, nullptr, f16_type);
+        to_fp16_vk_1 = ggml_vk_get_cpy_pipeline(ctx, src1, nullptr, y_type);
     } else {
         to_fp16_vk_1 = ggml_vk_get_to_fp16(ctx, src1->type);
     }
@@ -8121,7 +8166,7 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
         stride_batch_x = src0->nb[0] / ggml_type_size(src0->type);
     }
 
-    if (!ggml_vk_dim01_contiguous(src1) && !qy_needs_dequant && !quantize_y) {
+    if (!keep_q4_input && !ggml_vk_dim01_contiguous(src1) && !qy_needs_dequant && !quantize_y) {
         stride_batch_y = src1->nb[0] / ggml_type_size(src1->type);
     }
 
@@ -8251,11 +8296,15 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
     GGML_ASSERT(ne11 == 1 || ne12 * ne13 == 1);
     bool batch_n = ne11 > 1;
 
+    const bool keep_q4_input = src0->type == GGML_TYPE_Q4_0 && src1->type == GGML_TYPE_F32 &&
+                               ggml_get_op_params_i32(dst, 1) == GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS;
     const bool x_non_contig = !ggml_vk_dim01_contiguous(src0);
-    const bool y_non_contig = !ggml_vk_dim01_contiguous(src1);
+    const bool y_non_contig = keep_q4_input ? !ggml_is_contiguous(src1) : !ggml_vk_dim01_contiguous(src1);
 
     const bool f16_f32_kernel = src1->type == GGML_TYPE_F32;
-    bool quantize_y = ctx->device->integer_dot_product && src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0 && ggml_vk_should_use_mmvq(ctx->device, ne01, ne11, ne10, src0->type);
+    bool quantize_y = !keep_q4_input && ctx->device->integer_dot_product && src1->type == GGML_TYPE_F32 &&
+                      ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0 &&
+                      ggml_vk_should_use_mmvq(ctx->device, ne01, ne11, ne10, src0->type);
 
     vk_pipeline to_fp16_vk_0 = nullptr;
     vk_pipeline to_fp16_vk_1 = nullptr;
@@ -8389,7 +8438,7 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
         stride_batch_x = src0->nb[0] / ggml_type_size(src0->type);
     }
 
-    if (!ggml_vk_dim01_contiguous(src1) && !qy_needs_dequant) {
+    if (!keep_q4_input && !ggml_vk_dim01_contiguous(src1) && !qy_needs_dequant) {
         stride_batch_y = src1->nb[0] / ggml_type_size(src1->type);
     }
 

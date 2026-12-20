@@ -211,6 +211,77 @@ void test_factorized_linear_cuda_f16_graph() {
     require(output.tensor->type == GGML_TYPE_F16, "factorized CUDA projection must preserve FP16 output");
 }
 
+void test_linear_vulkan_q4_0_f32_lowering_opt_in() {
+    using namespace engine;
+    using core::TensorShape;
+    require(!modules::LinearConfig{}.vulkan_q4_0_f32_activation_lowering,
+            "Vulkan Q4_0 F32 activation lowering must be opt-in");
+
+    const auto find_mul_mat = [](ggml_tensor * node) -> ggml_tensor * {
+        while (node != nullptr && node->op != GGML_OP_MUL_MAT) {
+            node = node->src[0];
+        }
+        return node;
+    };
+
+    CpuModuleRunner runner;
+    auto ctx = runner.ctx;
+    ctx.backend_type = core::BackendType::Vulkan;
+    const auto input = core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({4, 32}));
+    const auto weight = core::make_tensor(ctx, GGML_TYPE_Q4_0, TensorShape::from_dims({10, 32}));
+
+    {
+        modules::LinearConfig config{32, 10, false};
+        const auto out = modules::LinearModule(config).build(ctx, input, {weight, std::nullopt});
+        ggml_tensor * mm = find_mul_mat(out.tensor);
+        require(mm != nullptr && mm->op_params[1] == GGML_MUL_MAT_LOWERING_DEFAULT,
+                "default LinearConfig must keep default matmul lowering");
+    }
+    {
+        modules::LinearConfig config{32, 10, false};
+        config.vulkan_f32_activation_lowering = true;
+        const auto out = modules::LinearModule(config).build(ctx, input, {weight, std::nullopt});
+        ggml_tensor * mm = find_mul_mat(out.tensor);
+        require(mm != nullptr && mm->op_params[1] == GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS,
+                "vulkan_f32_activation_lowering must keep VULKAN_F32_INPUTS lowering");
+    }
+    {
+        modules::LinearConfig config{32, 10, false};
+        config.vulkan_q4_0_f32_activation_lowering = true;
+        const auto out = modules::LinearModule(config).build(ctx, input, {weight, std::nullopt});
+        ggml_tensor * mm = find_mul_mat(out.tensor);
+        require(mm != nullptr && mm->op_params[1] == GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS,
+                "vulkan_q4_0_f32_activation_lowering must set VULKAN_Q4_0_F32_INPUTS lowering");
+    }
+    const auto expect_throws = [&](modules::LinearConfig config, const char * label) {
+        bool threw = false;
+        try {
+            (void) modules::LinearModule(config).build(ctx, input, {weight, std::nullopt});
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        require(threw, label);
+    };
+    {
+        modules::LinearConfig config{32, 10, false};
+        config.vulkan_f32_activation_lowering = true;
+        config.vulkan_q4_0_f32_activation_lowering = true;
+        expect_throws(config, "combining Vulkan F32 and Q4_0 F32 activation lowerings must throw");
+    }
+    {
+        modules::LinearConfig config{32, 10, false};
+        config.vulkan_q4_0_f32_activation_lowering = true;
+        config.metal_f32_activation_lowering = true;
+        expect_throws(config, "combining Vulkan Q4_0 F32 and Metal F32 activation lowerings must throw");
+    }
+    {
+        modules::LinearConfig config{32, 10, false};
+        config.vulkan_q4_0_f32_activation_lowering = true;
+        config.cuda_nvfp4_f16_activation_lowering = true;
+        expect_throws(config, "combining Vulkan Q4_0 F32 and CUDA NVFP4 activation lowerings must throw");
+    }
+}
+
 std::vector<float> make_patterned_f32(size_t count, float phase, float scale) {
     std::vector<float> values(count, 0.0f);
     for (size_t i = 0; i < count; ++i) {
@@ -1735,6 +1806,7 @@ int main(int argc, char ** argv) {
         }
         test_factorized_linear_projection();
         test_factorized_linear_cuda_f16_graph();
+        test_linear_vulkan_q4_0_f32_lowering_opt_in();
         test_batched_rope_matches_independent_rows();
         test_cuda_f16_lowerings_default_off();
         test_mul_optional_broadcasting();
