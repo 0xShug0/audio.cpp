@@ -135,18 +135,7 @@ std::u32string prepare_unpadded_prompt(
         throw std::runtime_error("PocketTTS text prompt cannot be empty");
     }
     if (config.capitalize_first_letter) {
-        if (punctuation == PromptPunctuation::PocketTTS) {
-            prompt_text::capitalize(prepared);
-        } else {
-            // Preserve Phonon's existing Latin and monotonic Greek initials. Expanding
-            // the repertoire changes the checkpoint's input tokens, including Japanese.
-            const auto c = prepared.front();
-            if (engine::text::ascii_lower.contains(c) || (c >= 0xE0 && c <= 0x137) ||
-                (c >= 0x139 && c <= 0x148) || (c >= 0x14A && c <= 0x17E) ||
-                c == 0x390 || (c >= 0x3AC && c <= 0x3CE)) {
-                prepared.replace(0, 1, prep::uppercase_initial(c));
-            }
-        }
+        prompt_text::capitalize(prepared, punctuation == PromptPunctuation::PocketTTS);
     }
     if (config.append_terminal_punctuation) {
         if (punctuation == PromptPunctuation::PocketTTS) {

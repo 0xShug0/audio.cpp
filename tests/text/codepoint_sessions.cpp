@@ -144,6 +144,10 @@ int main(int argc, char ** argv) {
                     replace ? replacements : std::vector<engine::text::CodepointReplacement>{});
             }, 20);
         }
+        engine::test::require(small::prepare_pocket_tts_small_text("«привет», she said.", false, false, {}) ==
+            "«привет», she said.", "Small preserves a lowercase Cyrillic initial after a quote");
+        engine::test::require(small::prepare_pocket_tts_small_text("ß ist ein Buchstabe.", false, false, {}) ==
+            "ß ist ein Buchstabe.", "Small keeps sharp s as one letter");
         pocket::PocketTTSModelConfig chain_config;
         chain_config.replace_characters = {replacement("x", "é"), replacement("é", "e")};
         engine::test::require(pocket::prepare_prompt_text(chain_config, "x", pocket::PromptPunctuation::PocketTTS) == "É.",

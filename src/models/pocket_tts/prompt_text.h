@@ -80,10 +80,16 @@ inline std::string finish_prompt(std::u32string_view text, bool pad, bool * shor
     return result;
 }
 
-inline void capitalize(std::u32string & text) {
-    const auto start = text.find_first_not_of(U"\"'“‘([«");
+inline void capitalize(std::u32string & text, bool skip_openers) {
+    const auto start = skip_openers ? text.find_first_not_of(U"\"'“‘([«") : 0;
     if (start == std::u32string::npos) return;
-    const auto upper = engine::text::normalization::uppercase_initial(text[start]);
+    // Keep the checkpoint's Latin and monotonic Greek repertoire. Wider casing
+    // can turn a dedicated token into byte fallback or expand ß into two letters.
+    const auto c = text[start];
+    if (!(engine::text::ascii_lower.contains(c) || (c >= 0xE0 && c <= 0x137) ||
+          (c >= 0x139 && c <= 0x148) || (c >= 0x14A && c <= 0x17E) ||
+          c == 0x390 || (c >= 0x3AC && c <= 0x3CE))) return;
+    const auto upper = engine::text::normalization::uppercase_initial(c);
     if (upper.size() == 1) text[start] = upper.front();
     else text.replace(start, 1, upper);
 }
