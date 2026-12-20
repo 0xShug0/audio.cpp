@@ -1,4 +1,14 @@
 {
+  "deformer": [
+    {"name":"audio_chunk_overlap_sec","type":"number","label":"Window overlap (seconds)","minimum":0,"maximum":3.9,"step":0.1,"default":2}
+  ],
+  "overtone": [
+    {"name":"steps","type":"number","label":"Steps","minimum":1,"maximum":16,"step":1,"default":2},
+    {"name":"solver","type":"choice","label":"Solver","choices":["euler","midpoint"],"default":"euler"}
+  ],
+  "irodori_tts_v5": [
+    {"name":"style_instruct","type":"text","label":"Style caption"}
+  ],
   "fish_realtime": [
     {"name":"moe_cpu_expert_layers","type":"number","scope":"session","session_option":"moe_cpu_expert_layers","label":"CPU expert layers","minimum":0,"step":1,"info":"Move routed experts for the first N layers to RAM."},
     {"name": "system_prompt", "type": "text", "label": "System prompt", "info": "Optional system message."},
