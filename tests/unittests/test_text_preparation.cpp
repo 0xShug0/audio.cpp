@@ -18,6 +18,13 @@ int main() try {
     require_eq(normalize_unicode("ᵊé", UnicodeForm::NFD), std::string("ᵊe\u0301"), "NFD retains IPA modifiers");
     require_eq(normalize_unicode("ᵊé", UnicodeForm::NFKD), std::string("əe\u0301"), "NFKD folds modifiers");
 
+    const PreparationOptions initial{UnicodeForm::Preserve, Whitespace::Collapse, LetterCase::UppercaseFirstChar};
+    require_eq(prepare_text(" ß ist", initial), std::string("ß ist"), "capitalize before trimming");
+    require_eq(prepare_text("ß ist", initial), std::string("SS ist"), "sharp s expansion");
+    require_eq(prepare_text("\ufb03 ligature", initial), std::string("FFI ligature"), "three-letter expansion");
+    require_eq(prepare_text("\u01c5ungla", initial), std::string("\u01c5ungla"), "titlecase stays unchanged");
+    require_eq(prepare_text("\u0142ódź", initial), std::string("\u0141ódź"), "Polish initial");
+
     PreparationOptions options;
     options.unicode = UnicodeForm::NFKC;
     options.letter_case = LetterCase::Upper;
@@ -27,18 +34,22 @@ int main() try {
     require_eq(prepare_text("ａ！", options), std::string("A!"), "accepted ending");
 
     options = {};
-    options.whitespace = Whitespace::Trim;
-    options.letter_case = LetterCase::UpperFirst;
+    options.whitespace = Whitespace::Preserve;
+    options.letter_case = LetterCase::UppercaseFirstChar;
     options.quotes = Quotes::Ascii;
     options.terminal = TerminalPunctuation{".", {"!", "?"}};
-    require_eq(prepare_text("　école  iPhone\n中文\t", options), std::string("École  iPhone\n中文."), "trim edges only");
-    require_eq(prepare_text("  ‘A’ “B”  ", options), std::string("'A' \"B\"."), "both quote pairs");
-    require_eq(prepare_text("  hello世界!", options), std::string("Hello世界!"), "uppercase first after trim");
-    require_eq(prepare_text("Hello.", options), std::string("Hello."), "append is implicitly accepted");
-    require_eq(prepare_text(" \t　\n", options), std::string(), "no punctuation for blank input");
-    require_eq(prepare_text("", options), std::string(), "empty input");
-    options.whitespace = Whitespace::Preserve;
-    require_eq(prepare_text("  hello  ", options), std::string("  Hello.  "), "punctuation before trailing spaces");
+    const auto trim_then_capitalize = [&](std::string_view input) {
+        return prepare_text(prepare_text(input, {UnicodeForm::Preserve, Whitespace::Trim}), options);
+    };
+    require_eq(trim_then_capitalize("　école  iPhone\n中文\t"), std::string("École  iPhone\n中文."), "trim edges only");
+    require_eq(trim_then_capitalize("  ‘A’ “B”  "), std::string("'A' \"B\"."), "both quote pairs");
+    require_eq(trim_then_capitalize("  hello世界!"), std::string("Hello世界!"), "uppercase first after trim");
+    require_eq(trim_then_capitalize("Hello."), std::string("Hello."), "append is implicitly accepted");
+    require_eq(trim_then_capitalize(" \t　\n"), std::string(), "no punctuation for blank input");
+    require_eq(trim_then_capitalize(""), std::string(), "empty input");
+    const std::string padded = "  hello  ";
+    const auto first_letter = padded.find_first_not_of(' ');
+    require_eq(padded.substr(0, first_letter) + prepare_text(padded.substr(first_letter), options), std::string("  Hello.  "), "punctuation before trailing spaces");
     require_eq(prepare_text("  Hello.  ", options), std::string("  Hello.  "), "repeat preparation");
     require_eq(prepare_text("  ", options), std::string("  "), "preserve blank input");
     require_eq(prepare_text("“Hello”"), std::string("“Hello”"), "preserve quotes by default");
@@ -50,8 +61,8 @@ int main() try {
     require_eq(prepare_text("Tie\u0302\u0301ng Vie\u0323\u0302t"), std::string("Tiếng Việt"), "Vietnamese stacked accents");
     require_eq(prepare_text("한글"), std::string("한글"), "Korean Jamo composition");
     require_eq(prepare_text("می\u200cروم\u00a0  घर"), std::string("می\u200cروم घर"), "Persian join control and Hindi");
-    require_eq(prepare_text("straße für öl", LetterCase::UpperFirst), std::string("Straße für öl"), "German first only");
-    require_eq(prepare_text("  ε\u0301να Όνομα", LetterCase::UpperFirst), std::string("Ένα Όνομα"), "Greek tonos");
+    require_eq(prepare_text("straße für öl", LetterCase::UppercaseFirstChar), std::string("Straße für öl"), "German first only");
+    require_eq(prepare_text(prepare_text("  ε\u0301να Όνομα"), initial), std::string("Ένα Όνομα"), "Greek tonos");
     require_eq(prepare_text("ЁЖИК І ЇЖАК", LetterCase::Lower), std::string("ёжик і їжак"), "Russian and Ukrainian");
     require_eq(prepare_text("mañana ¿qué?", LetterCase::Upper), std::string("MAÑANA ¿QUÉ?"), "Spanish uppercase");
 

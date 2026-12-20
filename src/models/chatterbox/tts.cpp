@@ -135,9 +135,10 @@ ChatterboxVoiceCloneOutputs ChatterboxTTSComponent::synthesize_voice_clone_impl(
     const ChatterboxConditionalsOutputs & conds,
     const ChatterboxVoiceCloneConfig & config) const {
     ChatterboxVoiceCloneOutputs outputs;
-    outputs.normalized_text = normalize_chatterbox_tts_text(text);
     const std::string language = normalize_chatterbox_language_code(config.language);
-    outputs.text_tokens = chatterbox_language_uses_multilingual_t3(language)
+    const bool multilingual = chatterbox_language_uses_multilingual_t3(language);
+    outputs.normalized_text = normalize_chatterbox_tts_text(text, multilingual);
+    outputs.text_tokens = multilingual
         ? encode_chatterbox_multilingual_text(*tokenizer_, outputs.normalized_text, language)
         : encode_chatterbox_english_text(*tokenizer_, outputs.normalized_text);
     outputs.text_tokens.insert(outputs.text_tokens.begin(), chatterbox_english_start_token_id(*tokenizer_));
@@ -251,7 +252,7 @@ ChatterboxVoiceCloneOutputs ChatterboxTTSComponent::synthesize_voice_clone_impl(
     outputs.mel_channels = mel.channels;
     outputs.mel_frames = mel.frames;
     apply_s3_trim_fade(outputs.waveform, 24000);
-    if (chatterbox_language_uses_multilingual_t3(language)) {
+    if (multilingual) {
         const int64_t speech_token_audio_samples = 24000 / 25;
         const int64_t effective_speech_tokens =
             std::max<int64_t>(1, static_cast<int64_t>(outputs.cleaned_speech_tokens.size()) - 1);

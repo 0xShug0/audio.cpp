@@ -124,6 +124,9 @@ int main(int argc, char ** argv) {
         const auto inputs = corpus();
 #if defined(TEXT_CODEPOINT_MODEL_SOPRO_TTS)
         namespace model = engine::community_models::sopro_tts;
+        engine::test::require(model::normalize_text("  <|lang_de|>\u00a0<|voice|>ß ist…") ==
+            "<|lang_de|> <|voice|> SS ist...", "Sopro preserves tags and capitalizes the spoken body");
+        engine::test::require(model::normalize_text("  élève\u202f!  ") == "Élève!", "Sopro French spacing");
         check("sopro_normalize", inputs, model::normalize_text, repeats);
         check("sopro_chunks", inputs, [](const auto & text) { return model::split_text(text, 160); }, repeats);
 #elif defined(TEXT_CODEPOINT_MODEL_INFLECT_V2)

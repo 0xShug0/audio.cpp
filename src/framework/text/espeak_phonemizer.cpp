@@ -212,12 +212,21 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
     // Byte scanning must never classify a UTF-8 continuation byte as whitespace.
     constexpr auto ascii_space = [](unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
     std::array<bool, 256> marks{};
-    const auto punctuation = engine::text::codepoint_spans(options.punctuation);
-    for (const auto & mark : punctuation) marks[static_cast<unsigned char>(mark.text.front())] = true;
+    const bool restore_clause_terminators = options.punctuation_mode == EspeakPunctuation::RestoreClauseTerminators;
+    constexpr std::string_view ellipsis = u8"\u2026";
+    std::vector<engine::text::CodepointSpan> punctuation;
+    if (restore_clause_terminators) {
+        for (unsigned char c : std::string_view(".,!?;:")) marks[c] = true;
+        marks[static_cast<unsigned char>(ellipsis.front())] = true;
+    } else {
+        punctuation = engine::text::codepoint_spans(options.punctuation);
+        for (const auto & mark : punctuation) marks[static_cast<unsigned char>(mark.text.front())] = true;
+    }
     const auto mark_width = [&](size_t i) -> size_t {
         const auto c = static_cast<unsigned char>(text[i]);
         if (!marks[c]) return 0;
         if (c < 128) return 1;
+        if (restore_clause_terminators) return text.compare(i, ellipsis.size(), ellipsis) == 0 ? ellipsis.size() : 0;
         for (const auto & mark : punctuation)
             if (text.compare(i, mark.text.size(), mark.text) == 0) return mark.text.size();
         return 0;
@@ -268,11 +277,35 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
 
     // Emit marked runs in place. Keep ordinary inter-word spaces inside the
     // same eSpeak call so pronunciation retains its sentence context.
+    std::string clause;
     size_t begin = 0;
     for (size_t i = 0; i < text.size();) {
         const auto width = mark_width(i);
         if (!width) {
             ++i;
+            continue;
+        }
+        if (restore_clause_terminators) {
+            // Treat a mark run as a boundary only before whitespace or at the end of the input.
+            size_t end = i + width;
+            while (end < text.size()) {
+                const auto next = mark_width(end);
+                if (!next) break;
+                end += next;
+            }
+            if (end < text.size()) {
+                const auto byte = static_cast<unsigned char>(text[end]);
+                const auto cp = byte < 128 ? byte : engine::text::first_codepoint(std::string_view(text).substr(end));
+                if (!engine::text::is_unicode_whitespace(cp) || cp == 0xa0 || cp == 0x202f) {
+                    i = end;
+                    continue;
+                }
+            }
+            if (i > begin) append_ipa(clause.assign(text, begin, i - begin));
+            const char mark = text[i];
+            if (width == 1 && (mark != '.' || end == i + 1)) out += mark;
+            if (mark == ',' || mark == ':' || mark == ';') out += ' ';
+            begin = i = end;
             continue;
         }
         size_t first = i;
@@ -302,7 +335,9 @@ std::string EspeakPhonemizer::phonemize(const std::string & text, const EspeakOp
     }
     if (begin == 0) append_ipa(text);
     else if (begin < text.size()) append_ipa(text.substr(begin));
-    while (!out.empty() && ascii_space(out.back())) out.pop_back();
+    if (!restore_clause_terminators) {
+        while (!out.empty() && ascii_space(out.back())) out.pop_back();
+    }
     return out;
 }
 

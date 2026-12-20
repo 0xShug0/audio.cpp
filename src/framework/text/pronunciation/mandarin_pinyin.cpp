@@ -106,12 +106,23 @@ std::vector<std::string> MandarinPinyinReader::read_word(const io::json::Value::
 }
 
 void MandarinPinyinReader::add_phrase(const std::string & phrase, std::vector<std::string> syllables) {
+    index_phrase(phrase, syllables.size());
+    phrases_[phrase] = std::move(syllables);
+}
+
+void MandarinPinyinReader::index_phrase(const std::string & phrase, size_t count) {
     const auto length = count_codepoints(phrase);
-    if (length == 0 || length != syllables.size())
+    if (length == 0 || length != count)
         throw std::runtime_error("Mandarin pinyin: one pronunciation per character required for " + phrase);
     auto & maximum = max_length_by_first_[first_codepoint(phrase)];
     maximum = (std::max)(maximum, length);
-    phrases_[phrase] = std::move(syllables);
+}
+
+MandarinPinyinReader::MandarinPinyinReader(Dictionary dictionary)
+    : characters_(std::move(dictionary.characters)), phrases_(std::move(dictionary.phrases)) {
+    for (const auto & [phrase, readings] : phrases_) {
+        index_phrase(phrase, readings.size());
+    }
 }
 
 MandarinPinyinReader::MandarinPinyinReader(const io::json::Value::Object & words) {

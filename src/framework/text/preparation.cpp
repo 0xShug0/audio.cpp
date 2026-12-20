@@ -101,12 +101,27 @@ std::string format_text(std::string_view input, const PreparationOptions & optio
             out += ' ';
             pending = false;
         }
-        if (casing == LetterCase::UpperFirst) {
-            cp = utf8proc_toupper(cp);
+        if (casing == LetterCase::UppercaseFirstChar) {
             casing = LetterCase::Preserve;
-        } else if (casing == LetterCase::UpperFirstAscii) {
-            if (start == 0 && cp >= 'a' && cp <= 'z') cp -= 'a' - 'A';
-            casing = LetterCase::Preserve;
+            if (start == 0 && cp < 128) {
+                if (cp >= 'a' && cp <= 'z') cp -= 'a' - 'A';
+            } else if (start == 0 && (utf8proc_category(cp) == UTF8PROC_CATEGORY_LL || utf8proc_islower(cp))) {
+                // Simple uppercase misses expansions such as ß -> SS and ﬃ -> FFI.
+                // For lowercase initials, uppercase each part of a multi-scalar case fold.
+                utf8proc_int32_t folded[3];
+                const auto count = utf8proc_decompose_char(cp, folded, 3, UTF8PROC_CASEFOLD, nullptr);
+                if (count > 1) {
+                    if (count > 3) throw std::runtime_error("unexpected Unicode case expansion");
+                    for (int j = 0; j < count; ++j) {
+                        utf8proc_uint8_t bytes[4];
+                        const auto n = utf8proc_encode_char(utf8proc_toupper(folded[j]), bytes);
+                        out.append(reinterpret_cast<const char *>(bytes), static_cast<size_t>(n));
+                    }
+                    content = out.size();
+                    continue;
+                }
+                cp = utf8proc_toupper(cp);
+            }
         } else if (casing == LetterCase::Lower) {
             cp = cp < 128 ? (cp >= 'A' && cp <= 'Z' ? cp + 32 : cp) : utf8proc_tolower(cp);
         } else if (casing == LetterCase::Upper) {

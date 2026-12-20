@@ -1,12 +1,12 @@
 #include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
+#include "engine/framework/text/language.h"
 #include "engine/framework/text/text_normalization.h"
 #include "engine/community_models/sopro_tts/text_tokenizer.h"
 
 #include "sentencepiece_processor.h"
 
-#include <algorithm>
-#include <array>
-#include <cctype>
+#include <string_view>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -15,104 +15,7 @@
 namespace engine::community_models::sopro_tts {
 namespace {
 
-bool is_ascii_space(char c) noexcept {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-}
-
-// Python str.split() on whitespace followed by " ".join(...).
-std::string collapse_whitespace(const std::string & text) {
-    std::string out;
-    out.reserve(text.size());
-    size_t index = 0;
-    bool first = true;
-    while (index < text.size()) {
-        while (index < text.size() && is_ascii_space(text[index])) {
-            ++index;
-        }
-        const size_t start = index;
-        while (index < text.size() && !is_ascii_space(text[index])) {
-            ++index;
-        }
-        if (index > start) {
-            if (!first) {
-                out.push_back(' ');
-            }
-            out.append(text, start, index - start);
-            first = false;
-        }
-    }
-    return out;
-}
-
-std::string trim(const std::string & text) {
-    size_t begin = 0;
-    size_t end = text.size();
-    while (begin < end && is_ascii_space(text[begin])) {
-        ++begin;
-    }
-    while (end > begin && is_ascii_space(text[end - 1])) {
-        --end;
-    }
-    return text.substr(begin, end - begin);
-}
-
-// str.islower()/str.upper() for the Latin ranges the four supported languages
-// use (ASCII, Latin-1 supplement, Latin Extended-A). Anything else is left as
-// it is, which matches Python for scripts without case.
-bool codepoint_is_lower(uint32_t cp) noexcept {
-    if (text::ascii_lower.contains(cp)) {
-        return true;
-    }
-    if (cp == 0xDFU) {  // sharp s has no single-codepoint uppercase
-        return false;
-    }
-    if (cp >= 0xE0U && cp <= 0xFEU && cp != 0xF7U) {
-        return true;
-    }
-    if (text::latin_extended_a_block.contains(cp)) {
-        return (cp % 2U) == 1U;  // Latin Extended-A alternates upper/lower
-    }
-    return false;
-}
-
-uint32_t codepoint_to_upper(uint32_t cp) noexcept {
-    if (text::ascii_lower.contains(cp)) {
-        return cp - 32U;
-    }
-    if (cp >= 0xE0U && cp <= 0xFEU && cp != 0xF7U) {
-        return cp - 32U;
-    }
-    if (text::latin_extended_a_block.contains(cp) && (cp % 2U) == 1U) {
-        return cp - 1U;
-    }
-    return cp;
-}
-
-std::string capitalize_first(const std::string & text) {
-    if (text.empty()) {
-        return text;
-    }
-    const auto first = static_cast<unsigned char>(text.front());
-    if (first < 128) {
-        auto result = text;
-        result.front() = static_cast<char>(codepoint_to_upper(first));
-        return result;
-    }
-    auto points = text::utf8_to_utf32(text);
-    if (!codepoint_is_lower(points.front())) return text;
-    points.front() = codepoint_to_upper(points.front());
-    return text::utf32_to_utf8(points);
-}
-
-// sopro.text._TERMINALS
-bool ends_with_terminal(const std::string & text) noexcept {
-    if (text.empty()) {
-        return false;
-    }
-    const char last = text.back();
-    return last == '.' || last == '!' || last == '?' || last == '-' ||
-           last == ',' || last == ';' || last == ':';
-}
+namespace prep = engine::text::normalization;
 
 // sopro.text._pack: greedily join parts while they fit the codepoint budget.
 std::vector<std::string> pack(const std::vector<std::string> & parts, int64_t max_chars) {
@@ -139,29 +42,16 @@ std::vector<std::string> split_after(
     const std::vector<std::string> & delimiters) {
     std::vector<std::string> out;
     size_t start = 0;
-    size_t index = 0;
-    while (index < text.size()) {
-        if (!is_ascii_space(text[index])) {
-            ++index;
-            continue;
-        }
-        bool preceded = false;
+    // split_text has already collapsed whitespace to single ASCII spaces.
+    for (size_t index = text.find(' '); index != text.npos; index = text.find(' ', index + 1)) {
         for (const auto & delimiter : delimiters) {
             if (index >= delimiter.size() &&
                 text.compare(index - delimiter.size(), delimiter.size(), delimiter) == 0) {
-                preceded = true;
+                out.push_back(text.substr(start, index - start));
+                start = index + 1;
                 break;
             }
         }
-        size_t run_end = index;
-        while (run_end < text.size() && is_ascii_space(text[run_end])) {
-            ++run_end;
-        }
-        if (preceded) {
-            out.push_back(text.substr(start, index - start));
-            start = run_end;
-        }
-        index = run_end;
     }
     out.push_back(text.substr(start));
     return out;
@@ -182,7 +72,6 @@ std::vector<std::string> split_on_spaces(const std::string & text) {
 // Matches ^((?:<\|[^|\s]+?\|>\s*)+)(.*)$ — a run of leading <|...|> markers.
 size_t special_prefix_end(const std::string & text) noexcept {
     size_t index = 0;
-    size_t last_match_end = 0;
     while (index + 2 <= text.size() && text.compare(index, 2, "<|") == 0) {
         const size_t close = text.find("|>", index + 2);
         if (close == std::string::npos) {
@@ -190,7 +79,7 @@ size_t special_prefix_end(const std::string & text) noexcept {
         }
         bool valid = close > index + 2;
         for (size_t i = index + 2; i < close && valid; ++i) {
-            if (text[i] == '|' || is_ascii_space(text[i])) {
+            if (text[i] == '|' || text[i] == ' ') {
                 valid = false;
             }
         }
@@ -198,12 +87,11 @@ size_t special_prefix_end(const std::string & text) noexcept {
             break;
         }
         index = close + 2;
-        last_match_end = index;
-        while (index < text.size() && is_ascii_space(text[index])) {
+        while (index < text.size() && text[index] == ' ') {
             ++index;
         }
     }
-    return last_match_end == 0 ? 0 : index;
+    return index;
 }
 
 }  // namespace
@@ -212,10 +100,7 @@ std::string language_tag(const std::string & language) {
     if (language.empty()) {
         return {};
     }
-    std::string key = trim(language);
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
+    const auto key = text::language_key(language);
     if (key.empty()) {
         return {};
     }
@@ -227,38 +112,30 @@ std::string language_tag(const std::string & language) {
 }
 
 std::string normalize_text(const std::string & text) {
-    std::string body = trim(text);
-    if (body.empty()) {
-        return "You need to add some text for me to talk.";
-    }
-    const size_t prefix_end = special_prefix_end(body);
-    if (prefix_end > 0) {
-        const std::string prefix = collapse_whitespace(body.substr(0, prefix_end));
-        const std::string rest = trim(body.substr(prefix_end));
-        return rest.empty() ? prefix : prefix + " " + normalize_text(rest);
-    }
-    body = capitalize_first(body);
-    body = collapse_whitespace(body);
-    body = text::replace_all(std::move(body), "\xE2\x80\xA6", "...");  // U+2026 HORIZONTAL ELLIPSIS
-    static const std::pair<const char *, const char *> kReplacements[] = {
-        {" ,", ","}, {" .", "."}, {" !", "!"}, {" ?", "?"}, {" ;", ";"}, {" :", ":"},
-        {"\xE2\x80\x9C", "\""},   // U+201C
-        {"\xE2\x80\x9D", "\""},   // U+201D
-        {"\xE2\x80\x98", "'"},    // U+2018
-        {"\xE2\x80\x99", "'"},    // U+2019
+    auto flat = prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse});
+    if (flat.empty()) return "You need to add some text for me to talk.";
+
+    // Only the spoken body receives casing, quote conversion and sentence punctuation.
+    const size_t start = special_prefix_end(flat);
+    if (start == flat.size()) return flat;
+    auto body = prep::prepare_text(std::string_view(flat).substr(start),
+        {prep::UnicodeForm::Preserve, prep::Whitespace::Preserve, prep::LetterCase::UppercaseFirstChar, prep::Quotes::Ascii});
+    static constexpr std::pair<std::string_view, std::string_view> replacements[] = {
+        {"…", "..."}, {" ,", ","}, {" .", "."}, {" !", "!"}, {" ?", "?"}, {" ;", ";"}, {" :", ":"},
     };
-    for (const auto & [from, to] : kReplacements) {
+    for (const auto & [from, to] : replacements)
         body = text::replace_all(std::move(body), from, to);
-    }
-    body = trim(collapse_whitespace(body));
-    if (!ends_with_terminal(body)) {
-        body += ".";
-    }
-    return body;
+    static const prep::TerminalPunctuation terminal{".", {"!", "?", "-", ",", ";", ":"}};
+    terminal.apply(body);
+    if (!start) return body;
+    flat.resize(start);
+    if (flat.back() != ' ') flat += ' ';
+    flat += body;
+    return flat;
 }
 
 std::vector<std::string> split_text(const std::string & text, int64_t max_chars) {
-    const std::string flat = collapse_whitespace(text);
+    const auto flat = prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse});
     if (max_chars < 1) {
         throw std::runtime_error("Sopro max_segment_chars must be positive");
     }

@@ -81,8 +81,7 @@ int main(int argc, char ** argv) {
     const auto vocab = load_vocab(model_dir);
     EmiliaTokenizer tokenizer(
         EmiliaTokenizer::TablePaths::from_model_dir(model_dir), vocab,
-        EmiliaTokenizer::EspeakConfig{
-            "/opt/homebrew/lib/libespeak-ng.dylib", "", "en-us"});
+        EmiliaTokenizer::EspeakConfig{});
 
     const auto cases = parse_cases(slurp(argv[1]));
     int failures = 0;
