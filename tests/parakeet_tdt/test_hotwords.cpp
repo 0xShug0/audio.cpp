@@ -30,6 +30,10 @@ int main() {
             catch (const engine::runtime::InvalidRequestError &) { invalid = true; }
             check(invalid, "Malformed UTF-8 in hotwords is a client error");
         }
+        const auto terms = parse_phonon_hotwords("école\x1fМосква, ÉCOLE Москва");
+        check(terms.size() == 1 && terms.front().word == "école Москва", "Unicode deduplication and separators");
+        PhononHotwordAutomaton mixed(terms, {"▁École", "▁Москва", "<blank>"}, 2, 2);
+        check(mixed.bonus(0, 0) == 2 && mixed.bonus(mixed.step(0, 0), 1) == 2, "vocabulary case variants");
         bool rejected = false;
         try { PhononHotwordAutomaton bad(words, vocab, 4, NAN); } catch (const std::exception &) { rejected = true; }
         check(rejected, "nonfinite strength rejected");

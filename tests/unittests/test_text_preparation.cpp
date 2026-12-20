@@ -21,6 +21,13 @@ int main() try {
     require_eq(trimmed_end(" \t\u00a0\u3000"), size_t{0}, "blank multilingual lyrics");
     require_eq(trimmed_end(" é\n\u3000"), size_t{3}, "byte offset preserves leading space");
 
+    for (const auto * tail : {" \x80", "\xc2\xa0\x80", "A\x80", "A\x80\x80\x80\x80 "}) {
+        bool invalid = false;
+        try { (void)trimmed_end(tail); }
+        catch (const std::invalid_argument &) { invalid = true; }
+        require_eq(invalid, true, "reject stray UTF-8 continuation bytes at trim boundary");
+    }
+
     const PreparationOptions initial{UnicodeForm::Preserve, Whitespace::Collapse, LetterCase::UppercaseFirstChar};
     require_eq(prepare_text(" ß ist", initial), std::string("ß ist"), "capitalize before trimming");
     require_eq(prepare_text("ß ist", initial), std::string("SS ist"), "sharp s expansion");

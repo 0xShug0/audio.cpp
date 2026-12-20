@@ -3,7 +3,7 @@
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
-#include "unicode.h"
+#include <utf8proc.h>
 
 #include <algorithm>
 #include <cmath>
@@ -92,7 +92,7 @@ PhononHotwordAutomaton::PhononHotwordAutomaton(
         max_length = std::max(max_length, vocabulary[i].size());
         // Only characters spellable by this vocabulary can match a hotword.
         for (auto c : text::utf8_to_utf32(vocabulary[i])) {
-            if (unicode_cpt_flags_from_cpt(c).is_uppercase) upper.emplace(unicode_tolower(c), c);
+            if (utf8proc_isupper(c)) upper.emplace(utf8proc_tolower(c), c);
         }
     }
     std::set<std::vector<int32_t>> phrases;

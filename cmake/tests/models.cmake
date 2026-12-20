@@ -1414,7 +1414,8 @@ endif()
 # parakeet_tdt
 add_engine_test(phonon_hotwords_test tests/parakeet_tdt/test_hotwords.cpp)
 target_sources(phonon_hotwords_test PRIVATE src/community_models/parakeet_tdt/hotwords.cpp)
-target_include_directories(phonon_hotwords_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/llama_tokenizer)
+target_link_libraries(phonon_hotwords_test PRIVATE utf8proc_vendor)
+audiocpp_use_utf8_codepage(phonon_hotwords_test)
 
 add_engine_test(parakeet_golden_transcription_test tests/parakeet_tdt/test_golden_transcription.cpp)
 target_compile_definitions(parakeet_golden_transcription_test PRIVATE

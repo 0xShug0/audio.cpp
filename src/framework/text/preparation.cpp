@@ -32,10 +32,10 @@ size_t trimmed_end(std::string_view text) {
     size_t end = text.size();
     while (end > 0) {
         size_t start = end - 1;
-        while (start && (static_cast<unsigned char>(text[start]) & 0xc0) == 0x80) --start;
+        while (start && end - start < 4 && (static_cast<unsigned char>(text[start]) & 0xc0) == 0x80) --start;
         utf8proc_int32_t cp = 0;
-        if (utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + start),
-                             static_cast<utf8proc_ssize_t>(end - start), &cp) < 0)
+        const auto width = static_cast<utf8proc_ssize_t>(end - start);
+        if (utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data() + start), width, &cp) != width)
             throw std::invalid_argument("text preparation: invalid UTF-8 ending");
         if (!is_extended_whitespace(cp)) break;
         end = start;
