@@ -91,54 +91,34 @@
   "package_defaults": {
     "download": {
       "kind": "huggingface_snapshot",
-      "repo": "mrfakename/overtone",
+      "repo": "audio-cpp/audio.cpp-gguf",
       "revision": "main",
       "gated": false
     }
   },
   "packages": [
     {
-      "id": "overtone_base_f32",
-      "display_name": "Overtone base F32 GGUF",
-      "description": "base variant (30.8M parameters, dual-scale 0-9 / 9-24 kHz bottleneck, gated residual). Convert locally with tools/gguf/overtone_convert.py.",
+      "id": "overtone_base_f16",
+      "display_name": "Overtone Base F16 GGUF",
       "default": true,
       "format": "gguf",
-      "precision": "f32",
-      "target_directory": "overtone-GGUF",
-      "files": [
-        "overtone-base-f32.gguf"
-      ]
-    },
-    {
-      "id": "overtone_base_f16",
-      "display_name": "Overtone base F16 GGUF",
-      "format": "gguf",
       "precision": "f16",
-      "target_directory": "overtone-GGUF",
+      "target_directory": "Overtone-GGUF",
       "files": [
-        "overtone-base-f16.gguf"
-      ]
-    },
-    {
-      "id": "overtone_small_f32",
-      "display_name": "Overtone small F32 GGUF",
-      "description": "small variant (18.7M parameters, uniform 32-band bottleneck, no gate). Convert locally with tools/gguf/overtone_convert.py.",
-      "format": "gguf",
-      "precision": "f32",
-      "target_directory": "overtone-GGUF",
-      "files": [
-        "overtone-small-f32.gguf"
-      ]
+        "Overtone-GGUF/overtone-base-f16.gguf"
+      ],
+      "strip_prefix": "Overtone-GGUF"
     },
     {
       "id": "overtone_small_f16",
-      "display_name": "Overtone small F16 GGUF",
+      "display_name": "Overtone Small F16 GGUF",
       "format": "gguf",
       "precision": "f16",
-      "target_directory": "overtone-GGUF",
+      "target_directory": "Overtone-GGUF",
       "files": [
-        "overtone-small-f16.gguf"
-      ]
+        "Overtone-GGUF/overtone-small-f16.gguf"
+      ],
+      "strip_prefix": "Overtone-GGUF"
     },
     {
       "id": "overtone_safetensors",
@@ -151,9 +131,14 @@
         "overtone-base.safetensors",
         "overtone-base.json",
         "overtone-small.safetensors",
-        "overtone-small.json",
-        "LICENSE"
-      ]
+        "overtone-small.json"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "mrfakename/overtone",
+        "revision": "main",
+        "gated": false
+      }
     }
   ],
   "sources": [
@@ -190,7 +175,7 @@
   ],
   "dependencies": [],
   "ui": {
-    "recommended_package": "overtone_base_f32",
+    "recommended_package": "overtone_base_f16",
     "tags": [
       "GGUF"
     ],
