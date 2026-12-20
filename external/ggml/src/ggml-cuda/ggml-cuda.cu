@@ -4418,6 +4418,31 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     if (cuda_ctx->active_graph_fusions) {
+        if ((cuda_ctx->active_graph_fusions & GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE) &&
+            node->op == GGML_OP_RMS_NORM &&
+            ggml_can_fuse_subgraph(cgraph, i, {GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE}, {i + 2})) {
+            auto * mul = cgraph->nodes[i + 1];
+            auto * rope = cgraph->nodes[i + 2];
+            if (!ggml_cuda_ranges_overlap(rope, node->src[0]) && !ggml_cuda_ranges_overlap(rope, mul->src[1]) &&
+                !ggml_cuda_ranges_overlap(rope, rope->src[1]) &&
+                ggml_cuda_try_rms_norm_vision_rope(*cuda_ctx, node, mul, rope)) return 2;
+        }
+        if ((cuda_ctx->active_graph_fusions & GGML_BACKEND_GRAPH_FUSION_BIAS_GELU_ERF) &&
+            node->op == GGML_OP_ADD && node->type == GGML_TYPE_F32 &&
+            ggml_can_fuse_subgraph(cgraph, i, {GGML_OP_ADD, GGML_OP_UNARY}, {i + 1})) {
+            auto * dst = cgraph->nodes[i + 1];
+            const auto * x = node->src[0];
+            const auto * bias = node->src[1];
+            if (dst->src[0] == node && ggml_get_unary_op(dst) == GGML_UNARY_OP_GELU_ERF &&
+                x->type == GGML_TYPE_F32 && bias->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
+                ggml_is_contiguous(x) && ggml_is_contiguous(bias) && ggml_is_contiguous(dst) &&
+                ggml_are_same_shape(x, dst) && bias->ne[0] == x->ne[0] && ggml_nelements(bias) == x->ne[0] &&
+                dst->ne[0] <= INT_MAX && ggml_nrows(dst) <= INT_MAX &&
+                !ggml_cuda_ranges_overlap(bias, dst) && (x->data == dst->data || !ggml_cuda_ranges_overlap(x, dst))) {
+                ggml_cuda_op_bias_gelu_erf(*cuda_ctx, node, dst);
+                return 1;
+            }
+        }
         const int skipped = ggml_cuda_fuse_pointwise(cuda_ctx, cgraph, i);
         if (skipped) return skipped;
     }
@@ -6440,7 +6465,8 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
 static uint32_t ggml_backend_cuda_set_graph_fusions(ggml_backend_t backend, ggml_cgraph * graph, uint32_t mask) {
     auto * ctx = static_cast<ggml_backend_cuda_context *>(backend->context);
     mask &= GGML_BACKEND_GRAPH_FUSION_NORM_AFFINE | GGML_BACKEND_GRAPH_FUSION_BIAS_ACTIVATION |
-        GGML_BACKEND_GRAPH_FUSION_GATED_RESIDUAL;
+        GGML_BACKEND_GRAPH_FUSION_GATED_RESIDUAL | GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE |
+        GGML_BACKEND_GRAPH_FUSION_BIAS_GELU_ERF;
     const auto previous = ctx->graph_fusions.find(graph);
     if ((previous == ctx->graph_fusions.end() ? 0u : previous->second) == mask) return mask;
     ggml_backend_cuda_clear_graph(backend, graph);

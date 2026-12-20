@@ -127,6 +127,14 @@ static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, gg
     switch (Q->ne[0]) {
         case 64:
             GGML_ASSERT(V->ne[0] == 64);
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+            if (dst->op_params[4] == GGML_FLASH_ATTN_EXT_LOWERING_CUDA_TILE_128 && ampere_mma_available(cc) &&
+                Q->ne[1] == K->ne[1] && Q->ne[2] == K->ne[2] &&
+                K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16) {
+                ggml_cuda_flash_attn_ext_mma_f16_case<64, 64, 128, 1>(ctx, dst);
+                break;
+            }
+#endif
             ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 64,  64>(ctx, dst);
             break;
         case 80:

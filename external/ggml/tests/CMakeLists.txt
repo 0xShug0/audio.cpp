@@ -159,6 +159,13 @@ endif()
 # undefine NDEBUG so asserts don't get disabled in tests
 add_definitions(-UNDEBUG)
 
+if (GGML_CUDA)
+    add_executable(test-cuda-graph-optimizations test-cuda-graph-optimizations.cpp)
+    target_link_libraries(test-cuda-graph-optimizations PRIVATE ggml)
+    add_test(NAME test-cuda-graph-optimizations COMMAND test-cuda-graph-optimizations)
+    set_tests_properties(test-cuda-graph-optimizations PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 if (GGML_METAL AND TARGET ggml-metal AND NOT GGML_BACKEND_DL)
     foreach(TEST_TARGET test-metal-conv-pack-input-f16 test-metal-conv-implicit-f16 test-metal-conv3d-implicit-f16)
         add_executable(${TEST_TARGET} ${TEST_TARGET}.cpp)
