@@ -112,6 +112,7 @@ public:
         ctc_options_.head_right_context = encoder_config.chunk_right_context;
         ctc_options_.special_tokens = tokenizer_.alignment_special_tokens();
         auto decoder_config = assets_->decoder;
+        decoder_config.use_flash_attention = encoder_config.use_flash_attention;
         decoder_config.max_context = runtime::parse_positive_i64_option(options.options,
             {"nemotron_transcribe.max_context"}, decoder_config.max_context);
         if (decoder_config.max_context > assets_->maximum_context)

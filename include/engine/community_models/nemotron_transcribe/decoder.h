@@ -36,6 +36,7 @@ struct DecoderConfig {
     int64_t prefill_batch_size = 64;
     // Opt-in physical input-row padding for routed expert banks only.
     int64_t expert_row_alignment = 1;
+    bool use_flash_attention = true;
 };
 
 struct GenerationOptions {

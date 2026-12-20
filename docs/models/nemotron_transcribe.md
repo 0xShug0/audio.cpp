@@ -201,7 +201,7 @@ staged mode. Pinning is accepted but inactive without staging.
 | `nemotron_transcribe.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Native preserves mixed packaged tensor types. Changing this may greatly increase model memory. |
 | `nemotron_transcribe.max_context` | `int` | `73728` | Combined text, audio and output context, bounded by backbone positions. Matches native SALM serving default. Declared range: minimum 1. |
 | `nemotron_transcribe.prefill_batch_size` | `int` | `64` | Text/audio rows per decoder prefill graph. Declared range: minimum 1, maximum 2048. |
-| `nemotron_transcribe.flash_attention` | `bool` | `true` | Use flash attention in the speech and speaker encoders. |
+| `nemotron_transcribe.flash_attention` | `bool` | `true` | Use flash attention in the speech and speaker encoders and the decoder. |
 | `nemotron_transcribe.encoder_window_size` | `int` | `500` | Core encoder window in 80 ms output frames; the native default is 40 seconds. Declared range: minimum 1, maximum 5000. |
 | `nemotron_transcribe.encoder_left_context` | `int` | `50` | Encoder window left context in 80 ms frames. Declared range: minimum 0, maximum 5000. |
 | `nemotron_transcribe.encoder_right_context` | `int` | `50` | Encoder window right context in 80 ms frames. Declared range: minimum 0, maximum 5000. |

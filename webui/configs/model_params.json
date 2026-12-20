@@ -236,7 +236,7 @@
     {"name":"pin_experts","type":"bool","label":"Keep experts in pinned RAM","info":"With disk_experts, retain complete native expert banks in pinned host RAM for direct uploads. Requires pinned host-buffer support.","scope":"session","session_option":"nemotron_transcribe.pin_experts","default":false},
     {"name":"expert_cache_size","type":"number","label":"GPU expert slots per layer","info":"Resident expert slots per routed layer with disk_experts. Must cover the model's experts per token and cannot exceed its expert count.","scope":"session","session_option":"nemotron_transcribe.expert_cache_size","default":8,"minimum":1,"step":1},
     {"name":"disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers for staging GGUF expert ranges when disk_experts is true and pin_experts is false. Parallel reads require OpenMP or Apple dispatch.","scope":"session","session_option":"nemotron_transcribe.disk_expert_read_threads","default":4,"minimum":1,"maximum":64,"step":1},
-    {"name":"flash_attention","type":"bool","label":"Flash attention","info":"Use flash attention in the speech and speaker encoders.","scope":"session","session_option":"nemotron_transcribe.flash_attention","default":true}
+    {"name":"flash_attention","type":"bool","label":"Flash attention","info":"Use flash attention in the speech and speaker encoders and the decoder.","scope":"session","session_option":"nemotron_transcribe.flash_attention","default":true}
   ],
   "qwen_audio_jev": [
     {"name":"question","type":"text","label":"Question","lines":2,"default":"Is anyone speaking in this audio?"},
