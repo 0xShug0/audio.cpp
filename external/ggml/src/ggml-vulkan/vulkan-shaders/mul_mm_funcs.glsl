@@ -144,6 +144,23 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
             buf_a[buf_idx + 1] = FLOAT_TYPEV2((bits & 0x04u) != 0u ? d : -d, (bits & 0x08u) != 0u ? d : -d);
             buf_a[buf_idx + 2] = FLOAT_TYPEV2((bits & 0x10u) != 0u ? d : -d, (bits & 0x20u) != 0u ? d : -d);
             buf_a[buf_idx + 3] = FLOAT_TYPEV2((bits & 0x40u) != 0u ? d : -d, (bits & 0x80u) != 0u ? d : -d);
+#elif defined(DATA_A_TQ2_1)
+            const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
+            const uint buf_idx = col * SHMEM_STRIDE + row * LOAD_VEC_A / 2;
+
+            vec4 v = vec4(0.0);
+            if (idx_m < p.M) {
+                // Each word holds four contiguous weights from each of four 32-weight slices.
+                const uint ib = idx / 64;
+                const uint g = (idx % 64) / 32;
+                const uint qsi = 8 * g + idx % 8;
+                const uint shift = 2 * ((idx / 8) % 4);
+                const uint q = data_a_packed32[ib].qs[qsi];
+                const vec2 d = vec2(data_a_packed32[ib].d);
+                v = (vec4(unpack8((q >> shift) & 0x03030303u)) - 1.0) * d[g];
+            }
+            buf_a[buf_idx    ] = v.xy;
+            buf_a[buf_idx + 1] = v.zw;
 #elif defined(DATA_A_Q2_K)
             const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
             const uint buf_idx = col * SHMEM_STRIDE + row * LOAD_VEC_A / 2;
@@ -539,6 +556,8 @@ void load_b_to_shmem(const uint pos_b, const uint row, const uint col, const uin
             const uint buf_idx = col * SHMEM_STRIDE + row * LOAD_VEC_B / 2;
 #if defined(DATA_B_BF16)
             FLOAT_TYPEV4 bb = FLOAT_TYPEV4(TO_FLOAT_TYPE(data_b[idx]));
+#elif defined(DATA_A_TQ2_1)
+            vec4 bb = idx_n < p.N ? data_b[idx] : vec4(0.0);
 #else
             FLOAT_TYPEV4 bb = FLOAT_TYPEV4(data_b[idx]);
 #endif
