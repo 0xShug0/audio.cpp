@@ -290,6 +290,14 @@ if (GGML_CPU OR ENGINE_ENABLE_WEBGPU OR ENGINE_ENABLE_CUDA)
     endif()
 endif()
 
+if (ENGINE_ENABLE_VULKAN AND NOT GGML_BACKEND_DL)
+    add_executable(vulkan_q4_f32_test tests/unittests/test_vulkan_q4_f32.cpp)
+    target_include_directories(vulkan_q4_f32_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/ggml/src/ggml-vulkan)
+    target_link_libraries(vulkan_q4_f32_test PRIVATE ggml ggml-vulkan)
+    add_test(NAME vulkan_q4_f32_test COMMAND vulkan_q4_f32_test)
+    set_tests_properties(vulkan_q4_f32_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)
+endif()
+
 # vulkan_ssm_mamba1
 if (ENGINE_ENABLE_VULKAN)
     add_executable(vulkan_ssm_mamba1_test tests/unittests/test_ssm_mamba1.cpp app/cli/args.cpp)

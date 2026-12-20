@@ -151,6 +151,7 @@ add_engine_test(dit_runtime_test
 # encoder_module
 
 add_engine_test(encoder_module_test tests/unittests/test_encoder_modules.cpp)
+target_include_directories(encoder_module_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/ggml/src/ggml-vulkan)
 
 # espeak
 add_engine_test(espeak_data_test tests/unittests/test_espeak_data.cpp)

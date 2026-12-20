@@ -94,9 +94,17 @@ core::TensorValue LinearModule::build(
         return LinearModule(output_config).build(ctx, intermediate, {weights.weight, weights.bias});
     }
     validate_weight_shape(config_, weights);
+    const int lowering_count =
+        static_cast<int>(config_.cuda_nvfp4_f16_activation_lowering) +
+        static_cast<int>(config_.vulkan_f32_activation_lowering) +
+        static_cast<int>(config_.vulkan_q4_0_f32_activation_lowering) +
+        static_cast<int>(config_.metal_f32_activation_lowering);
+    if (lowering_count > 1) {
+        throw std::runtime_error("LinearConfig cannot combine multiple matmul activation lowerings");
+    }
     if (config_.cuda_f16_output && (ctx.backend_type != core::BackendType::Cuda ||
             input.type != GGML_TYPE_F16 || weights.weight.type != GGML_TYPE_F16 ||
-            config_.precision != GGML_PREC_DEFAULT || config_.cuda_nvfp4_f16_activation_lowering)) {
+            config_.precision != GGML_PREC_DEFAULT || lowering_count > 0)) {
         throw std::runtime_error("FP16 linear output requires CUDA, FP16 operands, and default precision");
     }
     const core::TensorValue contiguous_input = core::ensure_backend_addressable_layout(ctx, input);
@@ -115,6 +123,9 @@ core::TensorValue LinearModule::build(
     }
     if (config_.vulkan_f32_activation_lowering) {
         ggml_mul_mat_set_lowering(projected_raw, GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS);
+    }
+    if (config_.vulkan_q4_0_f32_activation_lowering) {
+        ggml_mul_mat_set_lowering(projected_raw, GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS);
     }
     if (config_.metal_f32_activation_lowering) {
         ggml_mul_mat_set_lowering(projected_raw, GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS);
