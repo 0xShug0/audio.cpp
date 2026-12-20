@@ -38,8 +38,8 @@ public:
         runtime::validate_spec_backed_session_options(options, *contract_, "deformer", "DeFormer");
         if (task.task != runtime::VoiceTaskKind::SourceSeparation || task.mode != runtime::RunMode::Offline)
             throw std::runtime_error("DeFormer supports offline source separation");
-        const auto storage = runtime::parse_tensor_storage_option(options.options, "deformer.weight_type", Storage::F32,
-                                                                  {Storage::F32, Storage::F16});
+        const auto storage = runtime::parse_tensor_storage_option(
+            options.options, "deformer.weight_type", Storage::Native, {Storage::Native, Storage::F32, Storage::F16, Storage::BF16});
         const auto start = std::chrono::steady_clock::now();
         runtime_ = std::make_unique<Runtime>(assets_, execution_context(), storage);
         debug::timing_log_scalar("deformer.session_init_ms", debug::elapsed_ms(start));
