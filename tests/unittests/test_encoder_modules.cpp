@@ -173,6 +173,49 @@ struct CpuModuleRunner {
 
 using ModuleRunner = CpuModuleRunner;
 
+void test_batched_linear_projection() {
+    using namespace engine;
+    using core::TensorShape;
+    const std::vector<float> weights{2, -1, 1, 1, 0, 2};
+    const std::vector<float> bias{0.5f, -1};
+    std::vector<float> values(12 * 3);
+    for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i) - 17;
+
+    for (const auto shape : {TensorShape::from_dims({3, 4, 3}), TensorShape::from_dims({2, 3, 2, 3})}) {
+        CpuModuleRunner runner;
+        const auto input = runner.make_f32(shape);
+        const auto weight = runner.make_f32(TensorShape::from_dims({2, 3}));
+        const auto offset = runner.make_f32(TensorShape::from_dims({2}));
+        modules::LinearConfig config{3, 2, shape.rank == 4};
+        const modules::LinearWeights params{weight, offset};
+        const auto flat = modules::LinearModule(config).build(runner.ctx, input, params);
+        config.preserve_batch_dims = true;
+        const auto batched = modules::LinearModule(config).build(runner.ctx, input, params);
+        core::validate_shape(batched, shape.with_last_dim(2), "batched projection");
+        // Output shape alone cannot distinguish a batched matmul from a reshaped flat one.
+        for (const auto & output : {flat, batched}) {
+            const auto * op = output.tensor;
+            while (op->op == GGML_OP_RESHAPE || op->op == GGML_OP_ADD) op = op->src[0];
+            require(op->op == GGML_OP_MUL_MAT, "expected a projection");
+            if (output.tensor == flat.tensor) {
+                require(op->ne[1] == 12, "default projection flattens rows");
+            } else {
+                require(op->ne[1] == input.tensor->ne[1] && op->ne[2] == input.tensor->ne[2] &&
+                    op->ne[3] == input.tensor->ne[3], "batched projection preserves leading dimensions");
+            }
+        }
+        runner.allocate_tensors();
+        core::write_tensor_f32(input, values);
+        core::write_tensor_f32(weight, weights);
+        core::write_tensor_f32(offset, bias);
+        auto expected = project_sequence(values, 12, 3, weights, 2);
+        if (config.use_bias)
+            for (size_t i = 0; i < expected.size(); ++i) expected[i] += bias[i % 2];
+        require_allclose(runner.run_f32(flat), expected, 0, "flat projection");
+        require_allclose(runner.run_f32(batched), expected, 0, "batched projection");
+    }
+}
+
 void test_factorized_linear_projection() {
     using engine::core::TensorShape;
     using engine::core::write_tensor_f32;
@@ -1810,6 +1853,7 @@ int main(int argc, char ** argv) {
             std::cout << "SELU reference and backend lowering: passed\n";
             return 0;
         }
+        test_batched_linear_projection();
         test_factorized_linear_projection();
         test_factorized_linear_cuda_f16_graph();
         test_linear_vulkan_q4_0_f32_lowering_opt_in();
