@@ -1,5 +1,6 @@
 #include <ggml-cpp.h>
 #include <ggml-vulkan.h>
+#include "vulkan_q4_f32_tiles_test_util.h"
 
 #include <algorithm>
 #include <cmath>
@@ -219,9 +220,19 @@ bool check_f32_inputs_matches_default(ggml_backend_t backend, int k, int n, int 
     return true;
 }
 
+bool check_tile_configurations() {
+    std::string error;
+    if (!check_vulkan_q4_0_f32_tile_configurations(error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
+    if (!check_tile_configurations()) return 1;
     if (!ggml_backend_vk_get_device_count()) return 77;
     ggml_backend_ptr backend(ggml_backend_vk_init(0));
     if (!backend) return 1;

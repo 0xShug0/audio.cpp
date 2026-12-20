@@ -1,4 +1,5 @@
 #include "ggml-vulkan.h"
+#include "ggml-vulkan-q4-f32-tiles.h"
 #include <vulkan/vulkan_core.h>
 #if defined(GGML_VULKAN_RUN_TESTS) || defined(GGML_VULKAN_CHECK_RESULTS)
 #include <chrono>
@@ -4348,32 +4349,21 @@ static void ggml_vk_load_shaders(vk_device& device) {
         vk_mat_mat_push_constants, 3, , 0);
 
     // The scalar Q4_0 shader consumes a full 32-element quantization block per K tile.
-    // Clamp the logical warp size so every tile satisfies BLOCK_SIZE / WARP == (BM / WM) * (BN / WN)
-    // across all power-of-two subgroup sizes (including 16 and 128).
-    const uint32_t q4_warp = std::clamp(subgroup_size_8, 8u, 64u);
-    const uint32_t q4_s_block = std::max(q4_warp, 32u);
-    const uint32_t q4_s_wm = std::min(q4_warp, 32u);
-    l_warptile = {128,        128, 128, 32, q4_warp * 2, 64, 2, 4, 4, 1, q4_warp};
-    m_warptile = {128,         64,  64, 32, q4_warp,     32, 2, 4, 2, 1, q4_warp};
-    s_warptile = {q4_s_block,  32,  32, 32, q4_s_wm,     32, 2, 2, 2, 1, q4_warp};
-    // FP32 shared tiles need (BM + BN) * (BK + 2) floats, including bank padding.
-    const auto fits_f32_tile = [&](const std::vector<uint32_t> & tile) {
-        return (tile[1] + tile[2]) * (tile[3] + 2) * sizeof(float) <= device->properties.limits.maxComputeSharedMemorySize;
-    };
-    if (!fits_f32_tile(m_warptile)) {
-        m_warptile = s_warptile;
-        m_wg_denoms = s_wg_denoms;
-        m_align = s_align;
-    }
-    if (!fits_f32_tile(l_warptile)) {
-        l_warptile = m_warptile;
-        l_wg_denoms = m_wg_denoms;
-        l_align = m_align;
-    }
+    const auto q4_f32_tiles = ggml_vk_select_q4_0_f32_tiles(
+        device->subgroup_size,
+        device->properties.limits.maxComputeSharedMemorySize,
+        l_align, m_align, s_align);
+    l_warptile = q4_f32_tiles.l_warptile;
+    m_warptile = q4_f32_tiles.m_warptile;
+    s_warptile = q4_f32_tiles.s_warptile;
+    l_wg_denoms = q4_f32_tiles.l_wg_denoms;
+    m_wg_denoms = q4_f32_tiles.m_wg_denoms;
+    s_wg_denoms = q4_f32_tiles.s_wg_denoms;
+    l_align = q4_f32_tiles.l_align;
+    m_align = q4_f32_tiles.m_align;
+    s_align = q4_f32_tiles.s_align;
     for (const auto & tile : {l_warptile, m_warptile, s_warptile}) {
-        GGML_ASSERT(tile[0] % tile[10] == 0);
-        GGML_ASSERT(tile[1] % tile[4] == 0 && tile[2] % tile[5] == 0);
-        GGML_ASSERT(tile[0] / tile[10] == (tile[1] / tile[4]) * (tile[2] / tile[5]));
+        GGML_ASSERT(ggml_vk_q4_0_f32_tile_geometry_valid(tile));
     }
     CREATE_MM(GGML_TYPE_Q4_0, pipeline_matmul_q4_0_f32_inputs, matmul_q4_0_f32, , wg_denoms, warptile,
         vk_mat_mat_push_constants, 3, , 0);

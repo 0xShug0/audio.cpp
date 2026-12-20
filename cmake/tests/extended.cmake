@@ -292,6 +292,7 @@ endif()
 
 if (ENGINE_ENABLE_VULKAN AND NOT GGML_BACKEND_DL)
     add_executable(vulkan_q4_f32_test tests/unittests/test_vulkan_q4_f32.cpp)
+    target_include_directories(vulkan_q4_f32_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/ggml/src/ggml-vulkan)
     target_link_libraries(vulkan_q4_f32_test PRIVATE ggml ggml-vulkan)
     add_test(NAME vulkan_q4_f32_test COMMAND vulkan_q4_f32_test)
     set_tests_properties(vulkan_q4_f32_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)

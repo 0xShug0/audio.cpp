@@ -15,6 +15,7 @@
 #include "engine/framework/runtime/graph_optimizer.h"
 
 #include <ggml-alloc.h>
+#include "vulkan_q4_f32_tiles_test_util.h"
 
 #include <cmath>
 #include <cstring>
@@ -280,6 +281,11 @@ void test_linear_vulkan_q4_0_f32_lowering_opt_in() {
         config.cuda_nvfp4_f16_activation_lowering = true;
         expect_throws(config, "combining Vulkan Q4_0 F32 and CUDA NVFP4 activation lowerings must throw");
     }
+}
+
+void test_vulkan_q4_0_f32_tile_configurations() {
+    std::string error;
+    require(check_vulkan_q4_0_f32_tile_configurations(error), error);
 }
 
 std::vector<float> make_patterned_f32(size_t count, float phase, float scale) {
@@ -1807,6 +1813,7 @@ int main(int argc, char ** argv) {
         test_factorized_linear_projection();
         test_factorized_linear_cuda_f16_graph();
         test_linear_vulkan_q4_0_f32_lowering_opt_in();
+        test_vulkan_q4_0_f32_tile_configurations();
         test_batched_rope_matches_independent_rows();
         test_cuda_f16_lowerings_default_off();
         test_mul_optional_broadcasting();
