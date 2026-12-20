@@ -13,6 +13,12 @@
 #include <stdexcept>
 #include <vector>
 
+#ifdef _WIN32
+#include <cstdio>
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 namespace minitts::app {
 namespace {
 
@@ -161,27 +167,14 @@ std::optional<std::filesystem::path> suffixed_json_path(
     return base->parent_path() / (base->stem().string() + "_" + request_id + base->extension().string());
 }
 
-// FIFOs, /dev/stdout and other char/socket special files can't go through
-// the temp-file + rename dance below: rename() would unlink the special
-// file and replace it with a plain regular file, so nothing ever reaches
-// whatever has the other end open (e.g. `aplay` reading from a pipe).
-// WavSink::write() itself is a single sequential pass with no seeking
-// (the RIFF/data sizes are computed up front from the in-memory buffer),
-// so it's safe to write straight to a special file.
-bool is_special_output_target(const std::filesystem::path & path) {
-    std::error_code ec;
-    const auto status = std::filesystem::status(path, ec);
-    if (ec) {
-        return false;
+// Required on Windows, where stdout defaults to text mode and translates
+// 0x0A bytes into 0x0D 0x0A, corrupting piped binary WAV/artifact output.
+void set_stdout_binary_mode() {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) {
+        throw std::runtime_error("failed to switch stdout to binary mode");
     }
-    switch (status.type()) {
-        case std::filesystem::file_type::fifo:
-        case std::filesystem::file_type::character:
-        case std::filesystem::file_type::socket:
-            return true;
-        default:
-            return false;
-    }
+#endif
 }
 
 void write_wav_output(
@@ -189,7 +182,20 @@ void write_wav_output(
     int sample_rate,
     int channels,
     const std::vector<float> & samples,
-    const engine::audio::WavWriteOptions & wav_options) {
+    const engine::audio::WavWriteOptions & wav_options,
+    std::ostream * binary_out) {
+    if (is_stdout_output_target(path)) {
+        std::ostream & out = binary_out != nullptr ? *binary_out : std::cout;
+        if (&out == &std::cout) {
+            set_stdout_binary_mode();
+        }
+        engine::audio::write_wav(out, sample_rate, channels, samples, wav_options);
+        out.flush();
+        if (!out) {
+            throw std::runtime_error("failed to write WAV output: -");
+        }
+        return;
+    }
     if (is_special_output_target(path)) {
         engine::audio::write_wav(path, sample_rate, channels, samples, wav_options);
         return;
@@ -231,7 +237,36 @@ bool artifact_is_json_payload(const engine::runtime::VoiceArtifact & artifact) {
 
 void write_artifact_output(
     const std::filesystem::path & path,
-    const engine::runtime::VoiceArtifact & artifact) {
+    const engine::runtime::VoiceArtifact & artifact,
+    std::ostream * binary_out) {
+    if (is_stdout_output_target(path)) {
+        std::ostream & out = binary_out != nullptr ? *binary_out : std::cout;
+        if (&out == &std::cout) {
+            set_stdout_binary_mode();
+        }
+        out.write(
+            reinterpret_cast<const char *>(artifact.payload.data()),
+            static_cast<std::streamsize>(artifact.payload.size()));
+        out.flush();
+        if (!out) {
+            throw std::runtime_error("failed to write artifact output: -");
+        }
+        return;
+    }
+    if (is_special_output_target(path)) {
+        std::ofstream output(path, std::ios::binary);
+        if (!output) {
+            throw std::runtime_error("failed to open artifact output: " + path.string());
+        }
+        output.write(
+            reinterpret_cast<const char *>(artifact.payload.data()),
+            static_cast<std::streamsize>(artifact.payload.size()));
+        output.flush();
+        if (!output) {
+            throw std::runtime_error("failed to write artifact output: " + path.string());
+        }
+        return;
+    }
     if (!path.parent_path().empty()) {
         std::filesystem::create_directories(path.parent_path());
     }
@@ -290,6 +325,101 @@ std::string batch_manifest_to_json(const AppBatchResult & batch) {
 
 }  // namespace
 
+bool is_stdout_output_target(const std::filesystem::path & path) {
+    return path == std::filesystem::path("-");
+}
+
+bool is_windows_device_path(std::string_view path) {
+    return path.rfind("\\\\.\\", 0) == 0 || path.rfind("//./", 0) == 0;
+}
+
+// FIFOs, /dev/stdout and other char/socket special files (plus Win32 device
+// namespace paths like \\.\pipe\name on Windows) can't go through the
+// temp-file + rename dance: rename() would unlink a special file or fail on
+// a device namespace path instead of writing into it.
+bool is_special_output_target(const std::filesystem::path & path) {
+#ifdef _WIN32
+    if (is_windows_device_path(path.string())) {
+        return true;
+    }
+#endif
+    std::error_code ec;
+    const auto status = std::filesystem::status(path, ec);
+    if (ec) {
+        return false;
+    }
+    switch (status.type()) {
+        case std::filesystem::file_type::fifo:
+        case std::filesystem::file_type::character:
+        case std::filesystem::file_type::socket:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void copy_file_to_stdout(
+    const std::filesystem::path & src,
+    std::ostream * binary_out) {
+    std::ifstream input(src, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("failed to open output source file: " + src.string());
+    }
+    std::ostream & out = binary_out != nullptr ? *binary_out : std::cout;
+    if (&out == &std::cout) {
+        set_stdout_binary_mode();
+    }
+    std::vector<char> buffer(64U * 1024U);
+    while (input) {
+        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const auto count = input.gcount();
+        if (count > 0) {
+            out.write(buffer.data(), count);
+            if (!out) {
+                throw std::runtime_error("failed to write output to stdout");
+            }
+        }
+    }
+    if (!input.eof()) {
+        throw std::runtime_error("failed to read output source file: " + src.string());
+    }
+    out.flush();
+    if (!out) {
+        throw std::runtime_error("failed to write output to stdout");
+    }
+}
+
+void copy_file_to_special_target(
+    const std::filesystem::path & src,
+    const std::filesystem::path & dst) {
+    std::ifstream input(src, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("failed to open output source file: " + src.string());
+    }
+    std::ofstream out(dst, std::ios::binary);
+    if (!out) {
+        throw std::runtime_error("failed to open special output target: " + dst.string());
+    }
+    std::vector<char> buffer(64U * 1024U);
+    while (input) {
+        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const auto count = input.gcount();
+        if (count > 0) {
+            out.write(buffer.data(), count);
+            if (!out) {
+                throw std::runtime_error("failed to write special output target: " + dst.string());
+            }
+        }
+    }
+    if (!input.eof()) {
+        throw std::runtime_error("failed to read output source file: " + src.string());
+    }
+    out.flush();
+    if (!out) {
+        throw std::runtime_error("failed to write special output target: " + dst.string());
+    }
+}
+
 std::string word_timestamps_to_json(const std::vector<engine::runtime::WordTimestamp> & words) {
     std::ostringstream out;
     out << "[";
@@ -321,34 +451,36 @@ void emit_task_metrics(
     const engine::runtime::TaskResult & result,
     const std::optional<AudioMetricsInfo> & input_audio,
     double wall_ms,
-    const std::string & prefix) {
-    std::cout << prefix << ".wall_ms=" << wall_ms << "\n";
+    const std::string & prefix,
+    std::ostream * status_out) {
+    std::ostream & out = status_out != nullptr ? *status_out : std::cout;
+    out << prefix << ".wall_ms=" << wall_ms << "\n";
     // Process-wide high-water marks, so in a batch every item reports the
     // peak reached so far, not its own.
     const auto peak = engine::core::process_memory_peak();
     if (peak.rss_bytes > 0) {
-        std::cout << prefix << ".memory.peak_rss_mb=" << (peak.rss_bytes >> 20) << "\n";
+        out << prefix << ".memory.peak_rss_mb=" << (peak.rss_bytes >> 20) << "\n";
     }
     if (peak.footprint_bytes > 0) {
-        std::cout << prefix << ".memory.peak_footprint_mb=" << (peak.footprint_bytes >> 20) << "\n";
-        std::cout << prefix << ".memory.peak_footprint_source=" << peak.footprint_source << "\n";
+        out << prefix << ".memory.peak_footprint_mb=" << (peak.footprint_bytes >> 20) << "\n";
+        out << prefix << ".memory.peak_footprint_source=" << peak.footprint_source << "\n";
     }
     const auto audio = select_metrics_audio(result, input_audio);
     if (!audio.has_value()) {
         return;
     }
     const double duration_ms = audio_duration_ms(*audio);
-    std::cout << prefix << ".audio_duration_ms=" << duration_ms << "\n";
+    out << prefix << ".audio_duration_ms=" << duration_ms << "\n";
     if (duration_ms > 0.0) {
         const double rtf = wall_ms / duration_ms;
-        std::cout << prefix << ".rtf=" << rtf << "\n";
+        out << prefix << ".rtf=" << rtf << "\n";
         if (rtf > 0.0) {
-            std::cout << prefix << ".x_realtime=" << (1.0 / rtf) << "\n";
+            out << prefix << ".x_realtime=" << (1.0 / rtf) << "\n";
         }
     }
-    std::cout << prefix << ".audio_duration_source=" << audio->source << "\n";
-    std::cout << prefix << ".sample_rate=" << audio->sample_rate << "\n";
-    std::cout << prefix << ".channels=" << audio->channels << "\n";
+    out << prefix << ".audio_duration_source=" << audio->source << "\n";
+    out << prefix << ".sample_rate=" << audio->sample_rate << "\n";
+    out << prefix << ".channels=" << audio->channels << "\n";
 }
 
 void emit_task_result(
@@ -359,22 +491,27 @@ void emit_task_result(
     const std::optional<std::filesystem::path> & segments_out,
     const std::optional<std::filesystem::path> & turns_out,
     const std::optional<std::filesystem::path> & words_out,
-    const engine::audio::WavWriteOptions & wav_options) {
+    const engine::audio::WavWriteOptions & wav_options,
+    std::ostream * status_out,
+    std::ostream * binary_out) {
+    const bool to_stdout = audio_out.has_value() && is_stdout_output_target(*audio_out);
+    std::ostream & status = status_out != nullptr ? *status_out : (to_stdout ? std::cerr : std::cout);
+
     if (result.audio_output.has_value() && audio_out.has_value()) {
         write_wav_output(*audio_out, result.audio_output->sample_rate, result.audio_output->channels,
-            result.audio_output->samples, wav_options);
-        std::cout << "audio_out=" << audio_out->string() << "\n";
+            result.audio_output->samples, wav_options, binary_out);
+        status << "audio_out=" << audio_out->string() << "\n";
     } else if (!result.named_audio_outputs.empty() && audio_out.has_value()) {
         if (result.named_audio_outputs.size() != 1) {
             throw std::runtime_error("--out requires exactly one audio output");
         }
         const auto & audio = result.named_audio_outputs.front().audio;
         write_wav_output(*audio_out, audio.sample_rate, audio.channels,
-            audio.samples, wav_options);
-        std::cout << "audio_out=" << audio_out->string() << "\n";
+            audio.samples, wav_options, binary_out);
+        status << "audio_out=" << audio_out->string() << "\n";
     } else if (result.artifact_output.has_value() && audio_out.has_value()) {
-        write_artifact_output(*audio_out, *result.artifact_output);
-        std::cout << "artifact_out=" << audio_out->string() << "\n";
+        write_artifact_output(*audio_out, *result.artifact_output, binary_out);
+        status << "artifact_out=" << audio_out->string() << "\n";
     }
 
     if (!result.named_audio_outputs.empty()) {
@@ -383,17 +520,17 @@ void emit_task_result(
             for (const auto & output : result.named_audio_outputs) {
                 const auto path = *audio_out_dir / (output.id + ".wav");
                 write_wav_output(path, output.audio.sample_rate, output.audio.channels,
-                    output.audio.samples, wav_options);
-                std::cout << "audio_out[" << output.id << "]=" << path.string() << "\n";
+                    output.audio.samples, wav_options, binary_out);
+                status << "audio_out[" << output.id << "]=" << path.string() << "\n";
             }
         } else {
-            std::cout << "audio_outputs=" << result.named_audio_outputs.size() << "\n";
+            status << "audio_outputs=" << result.named_audio_outputs.size() << "\n";
             for (const auto & output : result.named_audio_outputs) {
-                std::cout << "audio_output_id=" << output.id
-                          << " sample_rate=" << output.audio.sample_rate
-                          << " channels=" << output.audio.channels
-                          << " samples=" << output.audio.samples.size()
-                          << "\n";
+                status << "audio_output_id=" << output.id
+                       << " sample_rate=" << output.audio.sample_rate
+                       << " channels=" << output.audio.channels
+                       << " samples=" << output.audio.samples.size()
+                       << "\n";
             }
         }
     }
@@ -405,9 +542,9 @@ void emit_task_result(
                 std::filesystem::create_directories(segments_out->parent_path());
             }
             std::ofstream(*segments_out) << json;
-            std::cout << "segments_out=" << segments_out->string() << "\n";
+            status << "segments_out=" << segments_out->string() << "\n";
         } else {
-            std::cout << "speech_segments=" << json << "\n";
+            status << "speech_segments=" << json << "\n";
         }
     }
 
@@ -418,9 +555,9 @@ void emit_task_result(
                 std::filesystem::create_directories(turns_out->parent_path());
             }
             std::ofstream(*turns_out) << json;
-            std::cout << "turns_out=" << turns_out->string() << "\n";
+            status << "turns_out=" << turns_out->string() << "\n";
         } else {
-            std::cout << "speaker_turns=" << json << "\n";
+            status << "speaker_turns=" << json << "\n";
         }
     }
 
@@ -431,48 +568,48 @@ void emit_task_result(
                 std::filesystem::create_directories(words_out->parent_path());
             }
             std::ofstream(*words_out) << json;
-            std::cout << "words_out=" << words_out->string() << "\n";
+            status << "words_out=" << words_out->string() << "\n";
         } else {
-            std::cout << "word_timestamps=" << json << "\n";
+            status << "word_timestamps=" << json << "\n";
         }
     }
 
     if (result.text_output.has_value()) {
-        std::cout << "text_output=" << result.text_output->text << "\n";
+        status << "text_output=" << result.text_output->text << "\n";
     }
     if (result.custom_schema_output.has_value()) {
-        std::cout << "custom_schema_output={\"schema\":" << quote_json(result.custom_schema_output->schema)
-                  << ",\"data\":" << engine::io::json::stringify(result.custom_schema_output->data)
-                  << "}\n";
+        status << "custom_schema_output={\"schema\":" << quote_json(result.custom_schema_output->schema)
+               << ",\"data\":" << engine::io::json::stringify(result.custom_schema_output->data)
+               << "}\n";
     }
     if (result.artifact_output.has_value()) {
         const auto & artifact = *result.artifact_output;
-        std::cout << "artifact=" << artifact.id
-                  << " kind=" << artifact_kind_name(artifact.kind)
-                  << " bytes=" << artifact.payload.size() << "\n";
+        status << "artifact=" << artifact.id
+               << " kind=" << artifact_kind_name(artifact.kind)
+               << " bytes=" << artifact.payload.size() << "\n";
         if (artifact_out_dir.has_value()) {
             std::filesystem::create_directories(*artifact_out_dir);
             const auto path = *artifact_out_dir / (safe_output_name(artifact.id) + artifact_extension(artifact));
-            write_artifact_output(path, artifact);
-            std::cout << "artifact_out[" << artifact.id << "]=" << path.string() << "\n";
+            write_artifact_output(path, artifact, binary_out);
+            status << "artifact_out[" << artifact.id << "]=" << path.string() << "\n";
         }
     }
     if (!result.output_artifacts.empty()) {
-        std::cout << "artifacts=" << result.output_artifacts.size() << "\n";
+        status << "artifacts=" << result.output_artifacts.size() << "\n";
         for (const auto & artifact : result.output_artifacts) {
-            std::cout << "artifact=" << artifact.id
-                      << " kind=" << artifact_kind_name(artifact.kind)
-                      << " bytes=" << artifact.payload.size() << "\n";
+            status << "artifact=" << artifact.id
+                   << " kind=" << artifact_kind_name(artifact.kind)
+                   << " bytes=" << artifact.payload.size() << "\n";
             if (artifact_out_dir.has_value()) {
                 std::filesystem::create_directories(*artifact_out_dir);
                 const auto path = *artifact_out_dir / (safe_output_name(artifact.id) + artifact_extension(artifact));
                 if (artifact.kind == engine::runtime::ArtifactKind::Midi ||
                     !artifact_is_json_payload(artifact)) {
-                    write_artifact_output(path, artifact);
+                    write_artifact_output(path, artifact, binary_out);
                 } else {
                     std::ofstream(path) << artifact_to_json(artifact) << "\n";
                 }
-                std::cout << "artifact_out[" << artifact.id << "]=" << path.string() << "\n";
+                status << "artifact_out[" << artifact.id << "]=" << path.string() << "\n";
             }
         }
     }
@@ -480,26 +617,34 @@ void emit_task_result(
 
 void emit_batch_result(
     const AppBatchResult & batch,
-    const FileOutputPolicy & policy) {
-    emit_batch_summary(batch, policy);
+    const FileOutputPolicy & policy,
+    std::ostream * status_out,
+    std::ostream * binary_out) {
+    const bool to_stdout = policy.audio_out.has_value() && is_stdout_output_target(*policy.audio_out);
+    std::ostream & status = status_out != nullptr ? *status_out : (to_stdout ? std::cerr : std::cout);
+    emit_batch_summary(batch, policy, &status, binary_out);
     for (size_t i = 0; i < batch.results.size(); ++i) {
-        emit_batch_item_result(i, batch.results[i], policy);
+        emit_batch_item_result(i, batch.results[i], policy, &status, binary_out);
     }
 
-    std::cout << "[TIMING] session.prepare_ms " << batch.prepare_ms << "\n";
-    std::cout << "[TIMING] session.wall_ms " << batch.session_wall_ms << "\n";
+    status << "[TIMING] session.prepare_ms " << batch.prepare_ms << "\n";
+    status << "[TIMING] session.wall_ms " << batch.session_wall_ms << "\n";
 }
 
 void emit_batch_summary(
     const AppBatchResult & batch,
-    const FileOutputPolicy & policy) {
+    const FileOutputPolicy & policy,
+    std::ostream * status_out,
+    std::ostream * binary_out) {
+    const bool to_stdout = policy.audio_out.has_value() && is_stdout_output_target(*policy.audio_out);
+    std::ostream & status = status_out != nullptr ? *status_out : (to_stdout ? std::cerr : std::cout);
     if (batch.merged_audio.has_value()) {
         if (!policy.audio_out.has_value()) {
             throw std::runtime_error("merged batch audio requires --out");
         }
         write_wav_output(*policy.audio_out, batch.merged_audio->sample_rate, batch.merged_audio->channels,
-            batch.merged_audio->samples, policy.wav_options);
-        std::cout << "merged_audio_out=" << policy.audio_out->string() << "\n";
+            batch.merged_audio->samples, policy.wav_options, binary_out);
+        status << "merged_audio_out=" << policy.audio_out->string() << "\n";
     }
 
     if (policy.batch_manifest_out.has_value()) {
@@ -507,18 +652,22 @@ void emit_batch_summary(
             std::filesystem::create_directories(policy.batch_manifest_out->parent_path());
         }
         std::ofstream(*policy.batch_manifest_out) << batch_manifest_to_json(batch) << "\n";
-        std::cout << "batch_manifest_out=" << policy.batch_manifest_out->string() << "\n";
+        status << "batch_manifest_out=" << policy.batch_manifest_out->string() << "\n";
     }
 }
 
 void emit_batch_item_result(
     size_t index,
     const AppRequestResult & item,
-    const FileOutputPolicy & policy) {
+    const FileOutputPolicy & policy,
+    std::ostream * status_out,
+    std::ostream * binary_out) {
+    const bool to_stdout = policy.audio_out.has_value() && is_stdout_output_target(*policy.audio_out);
+    std::ostream & status = status_out != nullptr ? *status_out : (to_stdout ? std::cerr : std::cout);
     const std::string request_id = safe_output_name(item.id);
-    std::cout << "request_index=" << index << "\n";
-    std::cout << "request_id=" << request_id << "\n";
-    std::cout << "[TIMING] request." << request_id << ".wall_ms " << item.wall_ms << "\n";
+    status << "request_index=" << index << "\n";
+    status << "request_id=" << request_id << "\n";
+    status << "[TIMING] request." << request_id << ".wall_ms " << item.wall_ms << "\n";
 
     std::optional<std::filesystem::path> audio_out;
     std::optional<std::filesystem::path> named_out_dir;
@@ -545,7 +694,9 @@ void emit_batch_item_result(
         suffixed_json_path(policy.segments_base, request_id),
         suffixed_json_path(policy.turns_base, request_id),
         suffixed_json_path(policy.words_base, request_id),
-        policy.wav_options);
+        policy.wav_options,
+        &status,
+        binary_out);
 }
 
 }  // namespace minitts::app

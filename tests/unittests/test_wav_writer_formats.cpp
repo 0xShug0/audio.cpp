@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -442,6 +443,34 @@ void test_format_metadata_helpers() {
         "pcm24 name");
 }
 
+void test_stream_overload_matches_file_bytes() {
+    const auto audio = make_test_signal(256, 1);
+    const engine::audio::WavSampleFormat formats[] = {
+        engine::audio::WavSampleFormat::Pcm16,
+        engine::audio::WavSampleFormat::Pcm24,
+        engine::audio::WavSampleFormat::Float32,
+    };
+    for (const auto format : formats) {
+        engine::audio::WavWriteOptions options;
+        options.format = format;
+        const auto path = scratch_dir() / (std::string("stream_") + engine::audio::wav_sample_format_name(format) + ".wav");
+        engine::audio::write_wav(path, 24000, 1, audio, options);
+        const auto file_bytes = read_file_bytes(path);
+        std::filesystem::remove(path);
+
+        std::ostringstream stream(std::ios::binary);
+        engine::audio::write_wav(stream, 24000, 1, audio, options);
+        const std::string stream_str = stream.str();
+        engine::test::require_eq(
+            stream_str.size(),
+            file_bytes.size(),
+            std::string("stream WAV size matches file for ") + engine::audio::wav_sample_format_name(format));
+        engine::test::require(
+            std::equal(stream_str.begin(), stream_str.end(), file_bytes.begin()),
+            std::string("stream WAV bytes match file for ") + engine::audio::wav_sample_format_name(format));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -453,6 +482,7 @@ int main() {
         test_peak_policy();
         test_format_metadata_helpers();
         test_block_boundaries();
+        test_stream_overload_matches_file_bytes();
         std::cout << "wav_writer_formats_test passed\n";
     } catch (const std::exception & ex) {
         std::cerr << "wav_writer_formats_test failed: " << ex.what() << "\n";

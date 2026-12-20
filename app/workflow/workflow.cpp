@@ -45,6 +45,13 @@ extern char ** environ;
 namespace minitts::app {
 namespace {
 
+std::ostream & workflow_status_out(const WorkflowContext & context) {
+    return (context.options.final_audio_out.has_value() &&
+            is_stdout_output_target(*context.options.final_audio_out))
+        ? std::cerr
+        : std::cout;
+}
+
 std::string workflow_string(const engine::io::json::Value & object, const std::string & key) {
     const auto * value = object.find(key);
     if (value == nullptr || value->is_null()) {
@@ -223,8 +230,8 @@ void run_foreach(const engine::io::json::Value & step, WorkflowContext & context
     context.values = base_values;
     context.values[id + ".count"] = std::to_string(output_items.size());
     context.batches[id] = std::move(output_items);
-    std::cout << "workflow_step=" << id << "\n";
-    std::cout << "batch_items=" << context.values[id + ".count"] << "\n";
+    workflow_status_out(context) << "workflow_step=" << id << "\n";
+    workflow_status_out(context) << "batch_items=" << context.values[id + ".count"] << "\n";
 }
 
 // Built-in step handlers. Register new step types in builtin_step_handlers below.
@@ -396,8 +403,8 @@ void handle_batch_inputs(
     validate_unique_batch_ids(items, id);
     context.values[id + ".count"] = std::to_string(items.size());
     context.batches[id] = std::move(items);
-    std::cout << "workflow_step=" << id << "\n";
-    std::cout << "batch_items=" << context.values[id + ".count"] << "\n";
+    workflow_status_out(context) << "workflow_step=" << id << "\n";
+    workflow_status_out(context) << "batch_items=" << context.values[id + ".count"] << "\n";
 }
 
 std::string path_arg(const std::filesystem::path & path) {
@@ -514,8 +521,8 @@ void handle_convert_audio(
         throw std::runtime_error("convert_audio step failed: " + id);
     }
     context.values[id + ".audio_path"] = output.string();
-    std::cout << "workflow_step=" << id << "\n";
-    std::cout << "audio_path=" << output.string() << "\n";
+    workflow_status_out(context) << "workflow_step=" << id << "\n";
+    workflow_status_out(context) << "audio_path=" << output.string() << "\n";
 }
 
 void write_runtime_audio(
@@ -598,7 +605,8 @@ void record_result_paths(
 void write_text_result(
     const engine::runtime::TaskResult & result,
     const std::filesystem::path & path,
-    const std::string & id) {
+    const std::string & id,
+    std::ostream & status_out) {
     if (!result.text_output.has_value()) {
         throw std::runtime_error("workflow model step requested text_out but produced no text: " + id);
     }
@@ -607,13 +615,14 @@ void write_text_result(
     }
     std::ofstream out(path);
     out << result.text_output->text << "\n";
-    std::cout << "text_out=" << path.string() << "\n";
+    status_out << "text_out=" << path.string() << "\n";
 }
 
 void write_words_result(
     const engine::runtime::TaskResult & result,
     const std::filesystem::path & path,
-    const std::string & id) {
+    const std::string & id,
+    std::ostream & status_out) {
     if (result.word_timestamps.empty()) {
         throw std::runtime_error("workflow model step requested words_out but produced no word timestamps: " + id);
     }
@@ -622,7 +631,7 @@ void write_words_result(
     }
     std::ofstream out(path);
     out << word_timestamps_to_json(result.word_timestamps) << "\n";
-    std::cout << "words_out=" << path.string() << "\n";
+    status_out << "words_out=" << path.string() << "\n";
 }
 
 engine::core::BackendConfig parse_step_backend(
@@ -841,13 +850,14 @@ void run_model_request(
         } else if (result.audio_output || result.named_audio_outputs.size() == 1) {
             audio_out = step_dir / (id + ".wav");
         }
-        emit_task_result(result, audio_out, step_dir, step_dir, std::nullopt, std::nullopt, std::nullopt);
+        auto & status = workflow_status_out(context);
+        emit_task_result(result, audio_out, step_dir, step_dir, std::nullopt, std::nullopt, std::nullopt, {}, &status);
     }
     if (text_out.has_value()) {
-        write_text_result(result, *text_out, id);
+        write_text_result(result, *text_out, id, workflow_status_out(context));
     }
     if (words_out.has_value()) {
-        write_words_result(result, *words_out, id);
+        write_words_result(result, *words_out, id, workflow_status_out(context));
     }
     record_result_paths(id, result, audio_out, text_out, words_out, step_dir, context, write_files);
 
@@ -914,8 +924,8 @@ void handle_format_subtitles(
     std::ofstream out(output);
     out << srt;
     context.values[id + ".srt_path"] = output.string();
-    std::cout << "workflow_step=" << id << "\n";
-    std::cout << "srt_out=" << output.string() << "\n";
+    workflow_status_out(context) << "workflow_step=" << id << "\n";
+    workflow_status_out(context) << "srt_out=" << output.string() << "\n";
 }
 
 void plan_chunked_model(const engine::io::json::Value & step, WorkflowContext & context) {
@@ -1066,7 +1076,7 @@ void handle_chunked_model(
         const auto audio_out = resolve_workflow_path(audio_out_value->as_string(), context);
         write_runtime_audio(audio_out, merged);
         context.values[id + ".audio_path"] = audio_out.string();
-        std::cout << "audio_out=" << audio_out.string() << "\n";
+        workflow_status_out(context) << "audio_out=" << audio_out.string() << "\n";
     }
     if (!text_chunks.empty()) {
         std::ostringstream joined;
@@ -1091,9 +1101,9 @@ void handle_chunked_model(
         std::ofstream out(text_out);
         out << text << "\n";
         context.values[id + ".text_path"] = text_out.string();
-        std::cout << "text_out=" << text_out.string() << "\n";
+        workflow_status_out(context) << "text_out=" << text_out.string() << "\n";
     }
-    std::cout << "workflow_step=" << id << "\n";
+    workflow_status_out(context) << "workflow_step=" << id << "\n";
 }
 
 void handle_mix_audio(
@@ -1131,8 +1141,8 @@ void handle_mix_audio(
         mixed.samples,
     });
     context.values[id + ".audio_path"] = output.string();
-    std::cout << "workflow_step=" << id << "\n";
-    std::cout << "audio_path=" << output.string() << "\n";
+    workflow_status_out(context) << "workflow_step=" << id << "\n";
+    workflow_status_out(context) << "audio_path=" << output.string() << "\n";
 }
 
 void handle_model(
@@ -1157,7 +1167,7 @@ void handle_model(
         auto dir = current.output_dir / id;
         if (batch) dir /= current.values.at("item.id");
         run_model_request(step, *request_value, current, offline, dir, state.prepared, state.prepare_per_item);
-        std::cout << "workflow_step=" << id << "\n";
+        workflow_status_out(current) << "workflow_step=" << id << "\n";
     };
     if (batch) run_foreach(step, context, run);
     else run(step, context);
@@ -1255,7 +1265,7 @@ void handle_speaker_verification(const engine::io::json::Value & step, WorkflowC
         }
     }
     context.values[id + ".count"] = std::to_string(accepted.size());
-    std::cout << "workflow_step=" << id << "\nbatch_items=" << accepted.size() << "\n";
+    workflow_status_out(context) << "workflow_step=" << id << "\nbatch_items=" << accepted.size() << "\n";
     context.batches[id] = std::move(accepted);
     if (!context.last_slice) return;
     const auto report = context.output_dir / (safe_workflow_id(id) + "_scores.json");
@@ -1474,7 +1484,7 @@ void write_workflow_manifest(const WorkflowContext & context) {
             << ": " << engine::io::json::stringify_string(value);
     }
     out << "\n}\n";
-    std::cout << "workflow_manifest_out=" << path.string() << "\n";
+    workflow_status_out(context) << "workflow_manifest_out=" << path.string() << "\n";
 }
 
 }  // namespace
@@ -1532,11 +1542,19 @@ void run_json_workflow(
             throw std::runtime_error("--out with workflow requires final_audio in workflow JSON");
         }
         const auto src = resolve_workflow_path(final_key->as_string(), context);
-        if (!options.final_audio_out->parent_path().empty()) {
-            std::filesystem::create_directories(options.final_audio_out->parent_path());
+        if (is_stdout_output_target(*options.final_audio_out)) {
+            copy_file_to_stdout(src);
+            workflow_status_out(context) << "audio_out=" << options.final_audio_out->string() << "\n";
+        } else if (is_special_output_target(*options.final_audio_out)) {
+            copy_file_to_special_target(src, *options.final_audio_out);
+            workflow_status_out(context) << "audio_out=" << options.final_audio_out->string() << "\n";
+        } else {
+            if (!options.final_audio_out->parent_path().empty()) {
+                std::filesystem::create_directories(options.final_audio_out->parent_path());
+            }
+            std::filesystem::copy_file(src, *options.final_audio_out, std::filesystem::copy_options::overwrite_existing);
+            workflow_status_out(context) << "audio_out=" << options.final_audio_out->string() << "\n";
         }
-        std::filesystem::copy_file(src, *options.final_audio_out, std::filesystem::copy_options::overwrite_existing);
-        std::cout << "audio_out=" << options.final_audio_out->string() << "\n";
     }
     write_workflow_manifest(context);
 }

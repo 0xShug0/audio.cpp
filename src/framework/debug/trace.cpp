@@ -23,6 +23,7 @@ namespace {
 struct LoggerState {
     bool config_enabled = false;
     std::optional<std::string> file_path;
+    bool use_stderr = false;
     std::unique_ptr<std::ofstream> file_stream;
     LogCallback callback = nullptr;
     void * user_data = nullptr;
@@ -45,7 +46,7 @@ std::atomic_bool & logger_enabled_flag() {
 
 std::ostream & logger_output_locked(LoggerState & state) {
     if (!state.file_path.has_value() || state.file_path->empty()) {
-        return std::cout;
+        return state.use_stderr ? std::cerr : std::cout;
     }
     if (!state.file_stream || !state.file_stream->is_open()) {
         state.file_stream = std::make_unique<std::ofstream>(*state.file_path, std::ios::app);
@@ -103,6 +104,7 @@ void configure_logging(const LoggingConfig & config) {
     auto & state = logger_state();
     logger_enabled_flag().store(false, std::memory_order_release);
     state.config_enabled = config.enabled;
+    state.use_stderr = config.use_stderr;
     if (state.file_path != config.file_path) {
         state.file_stream.reset();
     }
@@ -119,6 +121,7 @@ void reset_logging() {
     auto & state = logger_state();
     state.config_enabled = false;
     state.file_path.reset();
+    state.use_stderr = false;
     state.file_stream.reset();
     state.callback = nullptr;
     state.user_data = nullptr;
