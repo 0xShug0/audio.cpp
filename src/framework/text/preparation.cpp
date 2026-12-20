@@ -28,9 +28,7 @@ std::string normalize_unicode(std::string_view text, UnicodeForm form) {
     return std::string(reinterpret_cast<const char *>(raw), static_cast<size_t>(count));
 }
 
-namespace {
-
-size_t content_end(std::string_view text) {
+size_t trimmed_end(std::string_view text) {
     size_t end = text.size();
     while (end > 0) {
         size_t start = end - 1;
@@ -44,6 +42,22 @@ size_t content_end(std::string_view text) {
     }
     return end;
 }
+
+std::u32string uppercase_initial(char32_t cp) {
+    if (cp < 128) return {static_cast<char32_t>(cp >= U'a' && cp <= U'z' ? cp - 32 : cp)};
+    if (!utf8proc_codepoint_valid(cp)) throw std::invalid_argument("Invalid initial Unicode scalar");
+    if (utf8proc_category(cp) != UTF8PROC_CATEGORY_LL && !utf8proc_islower(cp)) return {cp};
+    // Simple uppercase misses expansions such as ß -> SS and ﬃ -> FFI.
+    utf8proc_int32_t folded[3];
+    const auto count = utf8proc_decompose_char(cp, folded, 3, UTF8PROC_CASEFOLD, nullptr);
+    if (count <= 1) return {static_cast<char32_t>(utf8proc_toupper(cp))};
+    if (count > 3) throw std::runtime_error("unexpected Unicode case expansion");
+    std::u32string upper;
+    for (int j = 0; j < count; ++j) upper.push_back(utf8proc_toupper(folded[j]));
+    return upper;
+}
+
+namespace {
 
 std::string format_text(std::string_view input, const PreparationOptions & options) {
     const auto whitespace = options.whitespace;
@@ -103,24 +117,14 @@ std::string format_text(std::string_view input, const PreparationOptions & optio
         }
         if (casing == LetterCase::UppercaseFirstChar) {
             casing = LetterCase::Preserve;
-            if (start == 0 && cp < 128) {
-                if (cp >= 'a' && cp <= 'z') cp -= 'a' - 'A';
-            } else if (start == 0 && (utf8proc_category(cp) == UTF8PROC_CATEGORY_LL || utf8proc_islower(cp))) {
-                // Simple uppercase misses expansions such as ß -> SS and ﬃ -> FFI.
-                // For lowercase initials, uppercase each part of a multi-scalar case fold.
-                utf8proc_int32_t folded[3];
-                const auto count = utf8proc_decompose_char(cp, folded, 3, UTF8PROC_CASEFOLD, nullptr);
-                if (count > 1) {
-                    if (count > 3) throw std::runtime_error("unexpected Unicode case expansion");
-                    for (int j = 0; j < count; ++j) {
-                        utf8proc_uint8_t bytes[4];
-                        const auto n = utf8proc_encode_char(utf8proc_toupper(folded[j]), bytes);
-                        out.append(reinterpret_cast<const char *>(bytes), static_cast<size_t>(n));
-                    }
-                    content = out.size();
-                    continue;
+            if (start == 0) {
+                for (const auto upper : uppercase_initial(cp)) {
+                    utf8proc_uint8_t bytes[4];
+                    const auto n = utf8proc_encode_char(upper, bytes);
+                    out.append(reinterpret_cast<const char *>(bytes), static_cast<size_t>(n));
                 }
-                cp = utf8proc_toupper(cp);
+                content = out.size();
+                continue;
             }
         } else if (casing == LetterCase::Lower) {
             cp = cp < 128 ? (cp >= 'A' && cp <= 'Z' ? cp + 32 : cp) : utf8proc_tolower(cp);
@@ -151,7 +155,7 @@ void TerminalPunctuation::validate() const {
 }
 
 void TerminalPunctuation::apply(std::string & text) const {
-    const size_t end = content_end(text);
+    const size_t end = trimmed_end(text);
     if (!end) return;
     const auto ends_with = [&](const std::string & mark) {
         return end >= mark.size() && text.compare(end - mark.size(), mark.size(), mark) == 0;

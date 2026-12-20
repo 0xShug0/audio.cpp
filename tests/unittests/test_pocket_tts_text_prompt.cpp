@@ -57,6 +57,9 @@ void test_default_prompt_unchanged() {
     const pocket_tts::PocketTTSModelConfig config;
     const Case cases[] = {
         {"hello there", "Hello there."},
+        {"ßeta", "SSeta."},
+        {"ﬃrst", "FFIrst."},
+        {"привет", "Привет."},
         {"hello    there", "Hello  there."},
         {"\u3000hello\tthere\u00a0", "Hello\tthere."},
         {"état", "État."},
@@ -74,6 +77,12 @@ void test_default_prompt_unchanged() {
 void test_phonon_prompt_matches_reference() {
     const pocket_tts::PocketTTSModelConfig config;
     const Case cases[] = {
+        // Keep the Phonon checkpoint input stable when PocketTTS expands initials.
+        {"ß ist ein Buchstabe", "ß ist ein Buchstabe."},
+        {"ﬃrst", "ﬃrst."},
+        {"привет мир", "привет мир."},
+        {"«éclair»", "«éclair»"},
+        {"ΐσως αύριο", "Ϊ́σως αύριο."},
         {"is it?", "Is it?"},
         {"hello world!", "Hello world!"},
         {"call me at 5", "Call me at 5."},

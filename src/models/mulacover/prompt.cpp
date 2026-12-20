@@ -8,7 +8,8 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
-#include "unicode.h"
+#include "engine/framework/runtime/errors.h"
+#include "engine/framework/text/preparation.h"
 
 #include <chrono>
 #include <cmath>
@@ -16,6 +17,7 @@
 #include <utility>
 
 namespace engine::models::mulacover {
+namespace prep = engine::text::normalization;
 
 class PromptEncoder::Impl {
     using Shape = core::TensorShape;
@@ -142,20 +144,15 @@ public:
         const auto started = std::chrono::steady_clock::now();
         if (!std::isfinite(cfg) || cfg <= 0) throw std::invalid_argument("cfg_scale must be finite and positive");
         if (style.size() != static_cast<size_t>(qwen_dim_)) throw std::invalid_argument("MuLaCover Qwen style dimension mismatch");
-        // Use the tokenizer framework's Unicode tables, including Unicode space.
-        auto normalize = [](const std::string & input, bool trim) {
-            auto points = unicode_cpts_from_utf8(input);
-            size_t begin = 0, end = points.size();
-            if (trim) {
-                while (begin < end && unicode_cpt_flags_from_cpt(points[begin]).is_whitespace) ++begin;
-                while (end > begin && unicode_cpt_flags_from_cpt(points[end - 1]).is_whitespace) --end;
-            }
-            std::string out;
-            for (size_t i = begin; i < end; ++i) out += unicode_cpt_to_utf8(unicode_tolower(points[i]));
-            return out;
-        };
-        const auto lyric_text = normalize(lyrics, false);
-        if (normalize(lyrics, true).empty()) throw std::invalid_argument("lyrics must not be empty");
+        std::string lyric_text;
+        try {
+            lyric_text = prep::prepare_text(lyrics,
+                {prep::UnicodeForm::Preserve, prep::Whitespace::Preserve, prep::LetterCase::Lower});
+        } catch (const std::invalid_argument & error) {
+            throw runtime::InvalidRequestError(std::string("MuLaCover lyrics: ") + error.what());
+        }
+        if (prep::trimmed_end(lyric_text) == 0)
+            throw runtime::InvalidRequestError("lyrics must not be empty");
         auto tag_text = PromptEncoder::normalize_tags(tags);
         std::vector<int32_t> ids{static_cast<int32_t>(config_.tag_start_id)};
         auto tag_ids = tokenizer_.encode(tag_text);
@@ -215,24 +212,17 @@ PromptEncoder::PromptEncoder(core::ExecutionContext & execution, const PromptWei
     MuLaCoverGenerationConfig config)
     : impl_(std::make_unique<Impl>(execution, std::move(source), tokenizer, std::move(config), weights)) {}
 
-std::string PromptEncoder::normalize_tags(const std::string & tags) {
-    auto points = unicode_cpts_from_utf8(tags);
-    size_t begin = 0, end = points.size();
-    while (begin < end && unicode_cpt_flags_from_cpt(points[begin]).is_whitespace) ++begin;
-    while (end > begin && unicode_cpt_flags_from_cpt(points[end - 1]).is_whitespace) --end;
-    std::string result;
-    for (size_t i = begin; i < end; ++i) result += unicode_cpt_to_utf8(unicode_tolower(points[i]));
+std::string PromptEncoder::normalize_tags(const std::string & tags) try {
+    auto result = prep::prepare_text(tags,
+        {prep::UnicodeForm::Preserve, prep::Whitespace::Trim, prep::LetterCase::Lower});
     if (result.size() >= 11 && result.compare(0, 5, "<tag>") == 0 &&
         result.compare(result.size() - 6, 6, "</tag>") == 0) {
-        result = result.substr(5, result.size() - 11);
-        points = unicode_cpts_from_utf8(result);
-        begin = 0; end = points.size();
-        while (begin < end && unicode_cpt_flags_from_cpt(points[begin]).is_whitespace) ++begin;
-        while (end > begin && unicode_cpt_flags_from_cpt(points[end - 1]).is_whitespace) --end;
-        result.clear();
-        for (size_t i = begin; i < end; ++i) result += unicode_cpt_to_utf8(points[i]);
+        return prep::prepare_text(std::string_view(result).substr(5, result.size() - 11),
+            {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
     }
     return result;
+} catch (const std::invalid_argument & error) {
+    throw runtime::InvalidRequestError(std::string("MuLaCover tags: ") + error.what());
 }
 
 PromptEncoder::~PromptEncoder() = default;

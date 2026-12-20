@@ -35,6 +35,11 @@ struct PreparationOptions {
     std::optional<TerminalPunctuation> terminal = std::nullopt;
 };
 
+// Byte offset after the last non-space character in valid UTF-8, or zero for blank text.
+size_t trimmed_end(std::string_view text);
+// Same initial casing as UppercaseFirstChar for an already decoded scalar.
+std::u32string uppercase_initial(char32_t cp);
+
 // Apply Unicode form, quote separation, whitespace, simple casing and sentence ending in order.
 // No language rules, tokenization or persistent resources.
 std::string prepare_text(std::string_view text, const PreparationOptions & options);

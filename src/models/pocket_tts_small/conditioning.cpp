@@ -72,10 +72,10 @@ std::string prepare_pocket_tts_small_text(
     const std::string & text,
     bool pad_with_spaces_for_short_inputs,
     bool remove_semicolons,
-    const std::vector<std::pair<std::string, std::string>> & replacements,
+    const std::vector<engine::text::CodepointReplacement> & replacements,
     bool * short_prompt = nullptr) {
     auto prepared = pocket_tts::prompt_text::prepare_prompt(text, replacements, remove_semicolons);
-    pocket_tts::prompt_text::capitalize(prepared, true);
+    pocket_tts::prompt_text::capitalize(prepared);
     pocket_tts::prompt_text::ensure_terminal_punctuation(prepared);
     return pocket_tts::prompt_text::finish_prompt(prepared, pad_with_spaces_for_short_inputs, short_prompt);
 }

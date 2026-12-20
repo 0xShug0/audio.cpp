@@ -4,7 +4,7 @@
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/io/yaml.h"
-#include "engine/framework/text/codepoints.h"
+#include "prompt_text.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,9 +63,6 @@ PocketTTSDescriptor descriptor_from_yaml(const io::yaml::FlattenedDocument & par
             continue;
         }
         const std::string character = key.substr(replace_prefix.size());
-        if (engine::text::count_codepoints(character) != 1) {
-            throw std::runtime_error("PocketTTS replace_characters keys must be single characters: " + character);
-        }
         descriptor.replace_characters.emplace_back(character, value);
     }
     std::sort(descriptor.replace_characters.begin(), descriptor.replace_characters.end());
@@ -193,7 +190,8 @@ PocketTTSModelConfig make_model_config(const PocketTTSDescriptor & descriptor) {
     config.remove_semicolons = descriptor.remove_semicolons;
     config.capitalize_first_letter = descriptor.capitalize_first_letter;
     config.append_terminal_punctuation = descriptor.append_terminal_punctuation;
-    config.replace_characters = descriptor.replace_characters;
+    for (const auto & [key, value] : descriptor.replace_characters)
+        config.replace_characters.push_back(prompt_text::replacement(key, value));
     config.insert_bos_before_voice = descriptor.insert_bos_before_voice;
     config.model_recommended_frames_after_eos = descriptor.model_recommended_frames_after_eos;
     return config;

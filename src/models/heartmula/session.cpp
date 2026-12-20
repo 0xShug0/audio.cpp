@@ -295,9 +295,13 @@ runtime::TaskResult HeartMuLaSession::run(const runtime::TaskRequest & request) 
     const auto heartmula_request = make_request(normalized_request);
     const uint32_t seed = request_seed(normalized_request);
     if (heartmula_request.options.infinite_mode) {
-        const auto chunks = engine::text::split_text_chunks(
-            heartmula_request.lyrics,
-            heartmula_request.options.text_chunk_size);
+        std::vector<std::string> chunks;
+        try {
+            chunks = engine::text::split_text_chunks(
+                heartmula_request.lyrics, heartmula_request.options.text_chunk_size);
+        } catch (const std::invalid_argument & error) {
+            throw runtime::InvalidRequestError(std::string("HeartMuLa lyrics: ") + error.what());
+        }
         if (chunks.empty()) {
             throw std::runtime_error("HeartMuLa infinite mode produced no text chunks");
         }
