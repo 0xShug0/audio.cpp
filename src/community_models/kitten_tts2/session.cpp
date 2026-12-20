@@ -378,6 +378,8 @@ private:
         stack.num_attention_heads=heads; stack.num_key_value_heads=kv_heads; stack.head_dim=dim;
         stack.rms_norm_eps=json::require_f32(c,"rms_norm_eps"); stack.rope_theta=json::require_f32(c,"rope_theta");
         stack.use_qk_norm=true;
+        // F32 accumulation alone does not prevent narrowing the down projection input.
+        stack.runtime.mlp.vulkan_q4_0_down_f32_input = true;
         stack.runtime.attention.prefill_mode=modules::DecoderAttentionMode::FlashGrouped;
         stack.runtime.attention.static_mode=modules::DecoderAttentionMode::FlashGrouped;
         stack.runtime.static_cache.update_mode=modules::DecoderStaticCacheUpdateMode::DirectSetRows;

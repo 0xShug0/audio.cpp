@@ -619,6 +619,126 @@ void test_higgs_decode_graph_exposes_cuda_fast_paths() {
     }
 }
 
+void test_vulkan_q4_0_down_proj_lowering_opt_in() {
+    if (engine::modules::DecoderMLPPolicy{}.vulkan_q4_0_down_f32_input) {
+        throw std::runtime_error("DecoderMLPPolicy::vulkan_q4_0_down_f32_input must default to false");
+    }
+
+    const auto check_case = [](engine::core::BackendType backend_type,
+                               engine::modules::DecoderMLPMode mlp_mode,
+                               bool enable_flag,
+                               ggml_type down_weight_type = GGML_TYPE_Q4_0) {
+        constexpr int64_t hidden = 32;
+        constexpr int64_t heads = 2;
+        constexpr int64_t kv_heads = 1;
+        constexpr int64_t head_dim = 16;
+        constexpr int64_t intermediate = 32;
+        constexpr int64_t cache_steps = 8;
+
+        ggml_init_params params{kGraphBytes, nullptr, true};
+        ggml_context * ggml = ggml_init(params);
+        if (ggml == nullptr) {
+            throw std::runtime_error("failed to initialize GGML context");
+        }
+        try {
+            engine::core::ModuleBuildContext ctx{ggml, "vulkan_q4_0_down_proj_opt_in_test", backend_type};
+            auto make_f32 = [&](std::initializer_list<int64_t> dims) {
+                return engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims(dims));
+            };
+            auto make_q4_0 = [&](std::initializer_list<int64_t> dims) {
+                return engine::core::make_tensor(ctx, GGML_TYPE_Q4_0, engine::core::TensorShape::from_dims(dims));
+            };
+
+            const auto input = make_f32({1, 2, hidden});
+            const auto positions = engine::core::make_tensor(ctx, GGML_TYPE_I32, engine::core::TensorShape::from_dims({2}));
+            const auto cache_key = make_f32({1, cache_steps, kv_heads, head_dim});
+            const auto cache_value = make_f32({1, cache_steps, kv_heads, head_dim});
+
+            engine::modules::DecoderLayerWeights weights;
+            weights.input_norm = {make_f32({hidden}), std::nullopt};
+            weights.post_norm = {make_f32({hidden}), std::nullopt};
+            weights.self_attention.q_weight = make_q4_0({heads * head_dim, hidden});
+            weights.self_attention.k_weight = make_q4_0({kv_heads * head_dim, hidden});
+            weights.self_attention.v_weight = make_q4_0({kv_heads * head_dim, hidden});
+            weights.self_attention.out_weight = make_q4_0({hidden, hidden});
+            if (mlp_mode == engine::modules::DecoderMLPMode::PackedGateUp) {
+                weights.mlp.gate_up_proj = engine::modules::LinearWeights{make_q4_0({intermediate * 2, hidden}), std::nullopt};
+            } else {
+                weights.mlp.gate_proj = {make_q4_0({intermediate, hidden}), std::nullopt};
+                weights.mlp.up_proj = {make_q4_0({intermediate, hidden}), std::nullopt};
+            }
+            weights.mlp.down_proj = {
+                down_weight_type == GGML_TYPE_Q4_0 ? make_q4_0({hidden, intermediate})
+                                                   : make_f32({hidden, intermediate}),
+                std::nullopt,
+            };
+
+            engine::modules::DecoderLayerConfig config;
+            config.hidden_size = hidden;
+            config.num_attention_heads = heads;
+            config.num_key_value_heads = kv_heads;
+            config.head_dim = head_dim;
+            config.intermediate_size = intermediate;
+            config.rms_norm_eps = 1e-5f;
+            config.qkv_layout = engine::modules::DecoderQKVLayout::Separate;
+            config.use_qk_norm = false;
+            config.runtime.mlp.mode = mlp_mode;
+            config.runtime.mlp.vulkan_q4_0_down_f32_input = enable_flag;
+            config.runtime.attention.prefill_mode = engine::modules::DecoderAttentionMode::ManualRepeat;
+
+            ggml_cgraph * graph = ggml_new_graph_custom(ggml, kGraphNodes, false);
+            const auto outputs = engine::modules::DecoderLayerModule(config).build(
+                ctx, input, positions, weights, cache_key, cache_value);
+            ggml_build_forward_expand(graph, outputs.output.tensor);
+
+            const bool expect_opt_in = enable_flag &&
+                                       backend_type == engine::core::BackendType::Vulkan &&
+                                       down_weight_type == GGML_TYPE_Q4_0;
+            int down_proj_nodes = 0;
+            for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+                ggml_tensor * node = ggml_graph_node(graph, i);
+                if (node->op != GGML_OP_MUL_MAT) {
+                    continue;
+                }
+                const int32_t prec = node->op_params[0];
+                const int32_t lowering = node->op_params[1];
+                const bool is_down_proj = node->src[0] == weights.mlp.down_proj.weight.tensor;
+                if (is_down_proj) {
+                    ++down_proj_nodes;
+                    const int32_t expected_lowering = expect_opt_in
+                        ? GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS
+                        : GGML_MUL_MAT_LOWERING_DEFAULT;
+                    if (lowering != expected_lowering) {
+                        throw std::runtime_error("unexpected down_proj matmul lowering");
+                    }
+                    if (expect_opt_in && prec != GGML_PREC_F32) {
+                        throw std::runtime_error("down_proj opt-in must request GGML_PREC_F32");
+                    }
+                } else if (lowering != GGML_MUL_MAT_LOWERING_DEFAULT) {
+                    throw std::runtime_error("non-down_proj matmul must keep default lowering");
+                }
+            }
+            if (down_proj_nodes != 1) {
+                throw std::runtime_error("expected exactly one down_proj matmul node");
+            }
+
+            ggml_free(ggml);
+        } catch (...) {
+            ggml_free(ggml);
+            throw;
+        }
+    };
+
+    for (const auto mode : {engine::modules::DecoderMLPMode::Exact,
+                            engine::modules::DecoderMLPMode::PackedGateUp,
+                            engine::modules::DecoderMLPMode::FusedSwiGLU}) {
+        check_case(engine::core::BackendType::Vulkan, mode, false);
+        check_case(engine::core::BackendType::Vulkan, mode, true);
+        check_case(engine::core::BackendType::Vulkan, mode, true, GGML_TYPE_F32);
+        check_case(engine::core::BackendType::Cpu, mode, true);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -670,6 +790,7 @@ int main(int argc, char ** argv) {
         }
         test_fast_projection_accepts_cuda_or_hip_backends();
         test_higgs_decode_graph_exposes_cuda_fast_paths();
+        test_vulkan_q4_0_down_proj_lowering_opt_in();
         std::cout << "decoder_packed_projection_test: ok\n";
         engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(started));
         return 0;
