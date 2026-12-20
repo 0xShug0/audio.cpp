@@ -8,6 +8,7 @@ automatically compatible.
 
 | Model | Family | Session options | Adapter format and target |
 |---|---|---|---|
+| ACE Music V1 Flash | `ace_music` | `ace_music.lora`, `ace_music.lora_scale` | [HoppouAI LM adapters](models/ace_music.md#lm-lora) for music token generation. |
 | ACE-Step | `ace_step` | `ace_step.lora`, `ace_step.lora_scale` | DiT matrix LoRA/LoKr in PEFT or ComfyUI/LyCORIS format. |
 | Audio Flamingo | `audio_flamingo` | `audio_flamingo.lora`, `audio_flamingo.lora_scale` | Matching PEFT encoder/projector/decoder adapters. SpotSound uses the Audio Flamingo 3 base with `template_name=temporal_grounding`; see the [model guide](models/audio_flamingo.md#spotsound-temporal-grounding). |
 | CosyVoice3 | `cosyvoice3` | `cosyvoice3.lora`, `cosyvoice3.lora_scale` | PEFT LLM adapters, or a native checkpoint with `lora_weights.pt`, `config.json`, `speech_embedding.pt`, and `llm_decoder.pt`. |
@@ -105,7 +106,7 @@ requires unit strength.
 
 ## Merged GGUF
 
-The shared model-aware merge tool supports the families above except Drama 3.
+The shared model-aware merge tool supports the families above except ACE Music, Drama 3, and Irodori-TTS v5.
 
 The tool requires PyTorch, `safetensors`, `gguf`, and a built `audiocpp_gguf`.
 Fish Lightning preparation also requires `omegaconf`.

@@ -9,11 +9,12 @@ For Qwen3-ASR adapter loading and merged GGUF export, see the [LoRA guide](lora.
 | Canary 180M Flash | `canary_asr` | offline | [Canary 180M Flash](models/canary_asr.md) |
 | Citrinet ASR | `citrinet_asr` | offline | [Citrinet ASR](#citrinet-asr) |
 | Cohere Transcribe | `cohere_asr` | offline | [Cohere Transcribe](models/cohere_asr.md) |
-| Cohere Transcribe 2.0 / Nano | `cohere_asr2` | offline | [Cohere Transcribe 2.0](models/cohere_asr2.md) |
+| Cohere Transcribe 2.0 / Nano | `cohere_asr2` | offline, streaming | [Cohere Transcribe 2.0](models/cohere_asr2.md) |
 | Confucius4-R2T2 | `confucius4_r2t2` | offline, streaming | [Confucius4-R2T2](models/r2t2.md) |
 | CrisperWhisper 2.0 Large | `crisperwhisper` | offline, streaming | [CrisperWhisper 2.0](models/crisperwhisper.md) |
 | Edda v0.2 Large (experimental) | `edda_asr` | offline, streaming | [Edda ASR](models/edda_asr.md) |
 | FireRedAudio | `firered_audio` | offline | [FireRedAudio](models/firered_audio.md) |
+| Fish Realtime1-Mini Thinker | `fish_realtime` | offline, streaming input with reply at finalization | [Thinker](community_models/fish_realtime.md#thinker) |
 | Fluid Speech Pro | `fluid_speech` | offline, streaming | [Fluid Speech Pro](models/fluid_speech.md) |
 | Fun-ASR-Nano | `fun_asr_nano` | offline | [Fun-ASR-Nano](#fun-asr-nano) |
 | GigaAM v3 / v4 / Multilingual / Multilingual-v2 | `gigaam_asr` | offline; streaming for v4 / Multilingual-v2 | [GigaAM ASR](models/gigaam_asr.md) |

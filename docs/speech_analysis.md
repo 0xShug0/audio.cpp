@@ -10,6 +10,7 @@
 | Earshot 2 VAD | `earshot2_vad` | `vad` | [Model guide](models/earshot2_vad.md) |
 | Earshot VAD | `earshot_vad` | `vad` | [Model guide](models/earshot_vad.md) |
 | FireRed VAD / Stream-VAD | `firered_vad` | `vad` | [Model guide](models/firered_vad.md) |
+| Fish Realtime1-Mini ATD | `fish_atd` | `turn` | [Turn detection](community_models/fish_realtime.md#turn-detection) |
 | GigaAM VAD | `gigaam_vad` | `vad` | [Model guide](models/gigaam_vad.md) |
 | MarbleNet VAD | `marblenet_vad` | `vad` | [MarbleNet VAD](#marblenet-vad) |
 | microWakeWord | `micro_wake_word` | `wake` | [Model guide](models/micro_wake_word.md) |
@@ -19,13 +20,15 @@
 | PulseVAD | `pulsevad` | `vad` | [PulseVAD](models/pulsevad.md) |
 | Qwen3 Forced Aligner | `qwen3_forced_aligner` | `align` | [Qwen3 Forced Aligner](models/qwen3_forced_aligner.md) |
 | Qwen-Audio-Jev Tiny | `qwen_audio_jev` | `cls` | [Model guide](models/qwen_audio_jev.md) |
+| ReDimNet2+ LMFT | `redimnet` | `spk` | [Speaker embeddings](models/speaker_encoders.md) |
 | sherpa-onnx Zipformer KWS | `sherpa_kws` | `wake` | [Model guide](models/sherpa_kws.md) |
 | Silero VAD | `silero_vad` | `vad` | [Silero VAD](#silero-vad) |
 | Smart Turn v3.2 | `smart_turn` | `turn` | [Smart Turn](models/smart_turn.md) |
 | Sortformer Diarization | `sortformer_diar` | `diar` | [Sortformer Diarization](#sortformer-diarization) |
 | Sortformer Diarization v2.1 | `sortformer_diar_v2` | `diar` | [Sortformer Diarization v2.1](#sortformer-diarization-v21) |
+| WeSpeaker ResNet34-LM | `wespeaker` | `spk` | [Speaker embeddings](models/speaker_encoders.md) |
 
-This page covers audio classification, wake-word detection, VAD, diarization, and forced-aligner models. ASR models are documented in [ASR models](asr.md).
+This page covers audio classification, wake-word and turn detection, VAD, diarization, speaker embeddings, and forced alignment. ASR models are documented in [ASR models](asr.md).
 
 Common CLI shape:
 

@@ -8,6 +8,8 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | AuK (experimental) | `auk` | `tts`, `clon`, `gen` editing | [AuK](models/auk.md) |
 | BreezeTTS 2 | `breeze_tts` | `tts`, `clon` | [BreezeTTS 2](models/breeze_tts.md) |
 | Chatterbox | `chatterbox` | `tts`, `clon`, `vc` | [Chatterbox](#chatterbox) |
+| Chatterbox Turbo | `chatterbox_turbo` | `tts` | [Chatterbox Turbo](#chatterbox-turbo) |
+| Chotu-TTS v0.3 | `chotu_tts` | `tts` | [Chotu-TTS](models/chotu_tts.md) |
 | Confucius4-TTS | `confucius4_tts` | `tts`, `clon` | [Confucius4-TTS](#confucius4-tts) |
 | CosyVoice3 | `cosyvoice3` | `tts`, `clon` | [CosyVoice3](models/cosyvoice3.md) |
 | DotTTS | `dots_tts` | `tts`, `clon` | [DotTTS](#dottts) |
