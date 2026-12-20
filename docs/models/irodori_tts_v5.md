@@ -13,9 +13,19 @@ follow Python Irodori-TTS `InferenceRuntime` with one candidate.
 | v5 Small | `tts`, `clon`, `vdes` | Rectified flow, 40 steps, classifier-free guidance |
 | v5 Small MF | `tts`, `clon` | MeanFlow, 4 steps, no runtime guidance |
 
+## GGUF packages
+
+Choose one file from [Irodori-TTS-v5-Small-GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Irodori-TTS-v5-Small-GGUF).
+Each package includes the tokenizer, text encoder and codec.
+
+| Checkpoint | Q8_0 | F16 |
+|---|---|---|
+| RF | `irodori-tts-v5-small-q8_0.gguf` (default) | `irodori-tts-v5-small-f16.gguf` |
+| MeanFlow | `irodori-tts-v5-small-mf-q8_0.gguf` | `irodori-tts-v5-small-mf-f16.gguf` |
+
 ## Convert
 
-There is no published package. Convert the downloaded checkpoint together with
+To build a package locally, convert the downloaded checkpoint together with
 the Semantic-DACVAE codec; the converter embeds the model and text encoder
 configurations stored in the checkpoint's metadata and the
 `tokenizer/tokenizer.json` next to `model.safetensors`:
