@@ -204,6 +204,22 @@ public:
         return value;
     }
 
+    // Repacked weights can use the same native storage policy as direct loads.
+    assets::TensorStorageType backend_safe_loaded_storage_type(
+        const assets::TensorSource & source,
+        std::string_view tensor_name,
+        assets::TensorStorageType storage_type) const {
+        if (storage_type != assets::TensorStorageType::Native) {
+            return storage_type;
+        }
+        const auto native_type = assets::tensor_storage_type_for_dtype(source.require_metadata(tensor_name).dtype);
+        if ((backend_type_ == BackendType::Vulkan || backend_type_ == BackendType::Metal) &&
+            native_type == assets::TensorStorageType::BF16) {
+            return assets::TensorStorageType::F16;
+        }
+        return native_type;
+    }
+
     TensorValue make_from_f32(
         const TensorShape & shape,
         assets::TensorStorageType storage_type,
@@ -364,21 +380,6 @@ private:
             return assets::TensorStorageType::F32;
         }
         return resolved_type;
-    }
-
-    assets::TensorStorageType backend_safe_loaded_storage_type(
-        const assets::TensorSource & source,
-        std::string_view tensor_name,
-        assets::TensorStorageType storage_type) const {
-        if (storage_type != assets::TensorStorageType::Native) {
-            return storage_type;
-        }
-        const auto native_type = assets::tensor_storage_type_for_dtype(source.require_metadata(tensor_name).dtype);
-        if ((backend_type_ == BackendType::Vulkan || backend_type_ == BackendType::Metal) &&
-            native_type == assets::TensorStorageType::BF16) {
-            return assets::TensorStorageType::F16;
-        }
-        return native_type;
     }
 
     ggml_type type_for_storable_derived_tensor(

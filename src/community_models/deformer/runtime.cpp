@@ -121,8 +121,8 @@ struct Weights {
 
 class WeightLoader {
 public:
-    WeightLoader(core::BackendWeightStore & store, const assets::TensorSource & source, Storage matrix_storage)
-        : store_(store), source_(source), matrix_(matrix_storage) {}
+    WeightLoader(core::BackendWeightStore & store, const assets::TensorSource & source, Storage matrix_storage, core::BackendType backend)
+        : store_(store), source_(source), matrix_(matrix_storage), backend_(backend) {}
 
     Weights load(const Config & c) {
         Weights w;
@@ -156,8 +156,9 @@ private:
     TensorValue vector(const std::string & name) {
         return modules::binding::f32_tensor_from_named_source(store_, source_, name);
     }
-    TensorValue matrix(int64_t rows, int64_t cols, std::vector<float> values) {
-        return store_.make_from_f32(TensorShape::from_dims({rows, cols}), matrix_, std::move(values));
+    TensorValue matrix(const std::string & source_name, int64_t rows, int64_t cols, std::vector<float> values) {
+        const auto storage = store_.backend_safe_loaded_storage_type(source_, source_name, matrix_);
+        return store_.make_from_f32(TensorShape::from_dims({rows, cols}), storage, std::move(values));
     }
     LinearWeights linear(const std::string & prefix) {
         const auto s = shape(prefix + ".weight");
@@ -169,8 +170,37 @@ private:
     NormWeights norm(const std::string & prefix) {
         return modules::binding::norm_from_source(store_, source_, prefix, shape(prefix + ".weight")[0]);
     }
+    bool fold_norm(const std::string & weight) const {
+        if (backend_ != core::BackendType::Cuda && backend_ != core::BackendType::Vulkan) return false;
+        const auto type = assets::resolve_tensor_storage_type(source_, weight, matrix_);
+        return type == Storage::BF16 || type == Storage::F32;
+    }
+    // LayerNorm's sole consumer is a projection. Fold its affine into W and b before upload.
+    void fold_affine(const std::string & prefix, int64_t width, std::vector<float> & weights,
+                     std::vector<float> & bias) const {
+        const auto scale = source_.require_f32(prefix + ".weight", {width});
+        const auto shift = source_.require_f32(prefix + ".bias", {width});
+        for (size_t r = 0; r < bias.size(); ++r) {
+            auto * row = weights.data() + r * width;
+            double offset = bias[r];
+            for (int64_t i = 0; i < width; ++i) {
+                offset += row[i] * shift[i];
+                row[i] *= scale[i];
+            }
+            bias[r] = static_cast<float>(offset);
+        }
+    }
     MlpWeights mlp(const std::string & prefix) {
-        return {norm(prefix + ".norm"), linear(prefix + ".mlp.0"), linear(prefix + ".mlp.2")};
+        const auto first = prefix + ".mlp.0";
+        if (!fold_norm(first + ".weight"))
+            return {norm(prefix + ".norm"), linear(first), linear(prefix + ".mlp.2")};
+
+        const auto width = shape(prefix + ".norm.weight").at(0);
+        auto weights = source_.require_f32(first + ".weight", {4 * width, width});
+        auto bias = source_.require_f32(first + ".bias", {4 * width});
+        fold_affine(prefix + ".norm", width, weights, bias);
+        return {{}, {matrix(first + ".weight", 4 * width, width, std::move(weights)),
+                     store_.make_f32(TensorShape::from_dims({4 * width}), std::move(bias))}, linear(prefix + ".mlp.2")};
     }
 
     AttentionWeights attention(const std::string & prefix) {
@@ -178,8 +208,8 @@ private:
         const int64_t width = shape(base + ".qkv.weight")[1];
         const int64_t heads = pick_num_heads(width), head_dim = width / heads;
         const auto order = vision_rope_order(head_dim);
-        const auto weight = f32(base + ".qkv.weight");
-        const auto bias = f32(base + ".qkv.bias");
+        const auto weight = source_.require_f32(base + ".qkv.weight", {3 * width, width});
+        const auto bias = source_.require_f32(base + ".qkv.bias", {3 * width});
         std::vector<float> packed_weight(weight.size()), packed_bias(bias.size());
         for (int64_t row = 0; row < 3 * width; ++row) {
             const int64_t part = row / width, head = (row % width) / head_dim, channel = row % head_dim;
@@ -194,8 +224,9 @@ private:
             return NormWeights{store_.make_f32(TensorShape::from_dims({head_dim}), std::move(permuted)), std::nullopt};
         };
         AttentionWeights w;
-        w.norm = norm(prefix + ".norm");
-        w.qkv = {matrix(3 * width, width, std::move(packed_weight)),
+        if (fold_norm(base + ".qkv.weight")) fold_affine(prefix + ".norm", width, packed_weight, packed_bias);
+        else w.norm = norm(prefix + ".norm");
+        w.qkv = {matrix(base + ".qkv.weight", 3 * width, width, std::move(packed_weight)),
                  store_.make_f32(TensorShape::from_dims({3 * width}), std::move(packed_bias))};
         w.q_norm = scale(base + ".q_norm.scale");
         w.k_norm = scale(base + ".k_norm.scale");
@@ -218,7 +249,7 @@ private:
                 for (int64_t i = 0; i < c; ++i)
                     for (int64_t t = 0; t < k; ++t)
                         packed[static_cast<size_t>((o * k + t) * c + i)] = values[static_cast<size_t>(((part * hidden + o) * c + i) * k + t)];
-            LinearWeights half{matrix(hidden, k * c, std::move(packed)),
+            LinearWeights half{matrix(prefix + ".expand.weight", hidden, k * c, std::move(packed)),
                                store_.make_f32(TensorShape::from_dims({hidden}),
                                                std::vector<float>(bias.begin() + part * hidden, bias.begin() + (part + 1) * hidden))};
             (part == 0 ? w.value : w.gate) = std::move(half);
@@ -249,7 +280,7 @@ private:
                     std::vector<float> tap(static_cast<size_t>(cout * cin));
                     for (int64_t o = 0; o < cout; ++o)
                         for (int64_t c = 0; c < cin; ++c) tap[static_cast<size_t>(o * cin + c)] = values[static_cast<size_t>((o * cin + c) * k + t)];
-                    out.taps.push_back({matrix(cout, cin, std::move(tap)), std::nullopt});
+                    out.taps.push_back({matrix(name + ".weight", cout, cin, std::move(tap)), std::nullopt});
                 }
             } else {
                 std::vector<float> patch(values.size());
@@ -257,14 +288,15 @@ private:
                     for (int64_t c = 0; c < cin; ++c)
                         for (int64_t t = 0; t < k; ++t)
                             patch[static_cast<size_t>((o * k + t) * cin + c)] = values[static_cast<size_t>((o * cin + c) * k + t)];
-                out.taps.push_back({matrix(cout, k * cin, std::move(patch)), std::nullopt});
+                out.taps.push_back({matrix(name + ".weight", cout, k * cin, std::move(patch)), std::nullopt});
             }
             out.taps.front().bias = vector(name + ".bias");
             for (int64_t d = 0; d < band.depth; ++d)
                 out.layers.push_back(gated_layer(prefix + ".band_mixers." + std::to_string(b) + ".layers." + std::to_string(d)));
         }
         const auto merge = shape(prefix + ".merge.weight");
-        w.merge = modules::binding::conv2d_from_source(store_, source_, prefix + ".merge", matrix_, merge[0], merge[1], merge[2], merge[3], true);
+        w.merge = modules::binding::conv2d_from_source(store_, source_, prefix + ".merge", matrix_,
+                                                        merge[0], merge[1], merge[2], merge[3], true);
         return w;
     }
 
@@ -283,10 +315,12 @@ private:
             auto & out = w[b];
             if (level.bands[b].stride == 1) {
                 for (int64_t t = 0; t < k; ++t)
-                    out.taps.push_back({matrix(cout, cin, std::vector<float>(packed.begin() + t * cout * cin, packed.begin() + (t + 1) * cout * cin)),
+                    out.taps.push_back({matrix(name + ".weight", cout, cin,
+                                               std::vector<float>(packed.begin() + t * cout * cin,
+                                                                  packed.begin() + (t + 1) * cout * cin)),
                                         std::nullopt});
             } else {
-                out.taps.push_back({matrix(k * cout, cin, std::move(packed)), std::nullopt});
+                out.taps.push_back({matrix(name + ".weight", k * cout, cin, std::move(packed)), std::nullopt});
             }
             out.bias = vector(name + ".bias");
         }
@@ -296,6 +330,7 @@ private:
     core::BackendWeightStore & store_;
     const assets::TensorSource & source_;
     Storage matrix_;
+    core::BackendType backend_;
 };
 
 // Builds the network graph. Activations use channel-last layouts: encoder/decoder features are
@@ -304,25 +339,26 @@ class GraphBuilder {
 public:
     GraphBuilder(core::ModuleBuildContext & ctx, const Config & config) : ctx_(ctx), g_(ctx.ggml), config_(config) {}
 
-    // Metal narrows F32 matmul inputs to F16 by default; exact mode keeps them in F32.
-    void set_exact_matmul(bool exact) { exact_matmul_ = exact; }
+    void set_demix(bool enabled) { demix_ = enabled; }
+
+    bool batched_demix() const { return demix_ && ctx_.backend_type == core::BackendType::Metal; }
 
     static TensorValue value(ggml_tensor * x) {
         return core::wrap_tensor(x, TensorShape::from_dims({x->ne[3], x->ne[2], x->ne[1], x->ne[0]}), x->type);
     }
-    // LinearModule over the rows of x, returned as a 2D [out, rows] tensor. The input is handed over
-    // as a 2D matrix so the module's flatten and reshape are identities (elided); its output keeps a
-    // single view, which lets the allocator reuse it in place.
+    // Keep Metal De-Mix batches intact. Elsewhere a 2D projection lets GELU reuse the output in place.
     ggml_tensor * project(ggml_tensor * x, const LinearWeights & w) const {
         modules::LinearConfig config;
         config.out_features = w.weight.shape.dims[0];
         config.in_features = w.weight.shape.dims[1];
         config.use_bias = w.bias.has_value();
         // Metal and Vulkan narrow F32 matmul inputs to F16 by default; exact mode keeps them in F32.
-        const bool f32_inputs = exact_matmul_ && w.weight.type == GGML_TYPE_F32;
+        const bool f32_inputs = !demix_ && w.weight.type == GGML_TYPE_F32;
         config.metal_f32_activation_lowering = f32_inputs && ctx_.backend_type == core::BackendType::Metal;
         config.vulkan_f32_activation_lowering = f32_inputs && ctx_.backend_type == core::BackendType::Vulkan;
+        config.preserve_batch_dims = batched_demix();
         const modules::LinearModule module(config);
+        if (config.preserve_batch_dims) return module.build(ctx_, value(x), w).tensor;
         const int64_t in = x->ne[0], rows = ggml_nelements(x) / in;
         auto * matrix = ggml_n_dims(x) <= 2 ? x : ggml_reshape_2d(g_, x, in, rows);
         const auto run = [&](ggml_tensor * m) {
@@ -353,13 +389,15 @@ public:
     // project() reshaped back to the layout of x with the last dimension replaced.
     ggml_tensor * linear(ggml_tensor * x, const LinearWeights & w) const {
         auto * y = project(x, w);
-        if (ggml_n_dims(x) <= 2) return y;
+        if (ggml_n_dims(x) <= 2 || batched_demix()) return y;
         return ggml_reshape_4d(g_, y, y->ne[0], x->ne[1], x->ne[2], x->ne[3]);
     }
     ggml_tensor * layer_norm(ggml_tensor * x, const NormWeights & w) const {
         modules::NormConfig config;
         config.hidden_size = x->ne[0];
         config.eps = kLayerNormEps;
+        config.use_weight = w.weight.has_value();
+        config.use_bias = w.bias.has_value();
         return modules::LayerNormModule(config).build(ctx_, value(x), w).tensor;
     }
     ggml_tensor * gelu(ggml_tensor * x) const { return modules::GeluModule().build(ctx_, value(x)).tensor; }
@@ -412,14 +450,17 @@ public:
         // Flash attention reads the permuted Q/K/V views directly; no head-major copies.
         sdpa.lowering = modules::ScaledDotProductAttentionLowering::FlashPreserveViews;
         const auto context = modules::ScaledDotProductAttentionModule(sdpa).build(ctx_, q, k, v);
+        if (ctx_.backend_type == core::BackendType::Cuda && demix_ && head_dim == 64)
+            ggml_flash_attn_ext_set_lowering(context.tensor, GGML_FLASH_ATTN_EXT_LOWERING_CUDA_TILE_128);
         auto * merged = ggml_reshape_3d(g_, context.tensor, width, length, batch);
         return ggml_add(g_, x, linear(merged, w.out));
     }
     ggml_tensor * mlp(ggml_tensor * x, const MlpWeights & w) const {
         // The hidden activation is the widest tensor of the graph (3.2 GB for DeFormer-S, 4.8 GB for M).
-        // It stays a plain 2D matrix, so GELU runs in place on it; where projections are split by rows,
-        // the whole MLP runs per row block and the full hidden matrix never exists.
+        // On Vulkan run the whole MLP per row block to stay below the storage-buffer limit.
         auto * normed = layer_norm(x, w.norm);
+        if (batched_demix())
+            return ggml_add(g_, x, project(gelu(project(normed, w.fc1)), w.fc2));
         const int64_t width = normed->ne[0], rows = ggml_nelements(normed) / width;
         auto * matrix = ggml_reshape_2d(g_, normed, width, rows);
         const int64_t limit = rows_per_chunk(w.fc1.weight.shape.dims[0]);
@@ -506,7 +547,7 @@ public:
         merge.kernel_height = merge.kernel_width = 3;
         merge.padding_height = merge.padding_width = 1;
         // Metal's native channel-last lowering narrows the im2col GEMM to F16; per-tap GEMMs keep F32.
-        merge.metal_per_tap = exact_matmul_ && w.merge.weight.type == GGML_TYPE_F32;
+        merge.metal_per_tap = !demix_ && w.merge.weight.type == GGML_TYPE_F32;
         const auto bhwc = core::wrap_tensor(skip, TensorShape::from_dims({1, skip->ne[2], skip->ne[1], skip->ne[0]}));
         auto * merged = ggml_reshape(g_, modules::Conv2dModule(merge).build(ctx_, bhwc, w.merge, modules::Conv2dLayout::ChannelsLast).tensor, skip);
         return {merged, skip};
@@ -570,7 +611,7 @@ private:
     core::ModuleBuildContext & ctx_;
     ggml_context * g_;
     const Config & config_;
-    bool exact_matmul_ = false;
+    bool demix_ = false;
 };
 
 }  // namespace
@@ -584,14 +625,27 @@ struct Runtime::Impl {
     ggml_tensor * input = nullptr;
     std::vector<ggml_tensor *> outputs;
     std::vector<Positions> positions;
+    ggml_backend_set_graph_fusions_t set_fusions = nullptr;
+
+    ~Impl() {
+        if (set_fusions) {
+            ggml_backend_synchronize(execution.backend());
+            set_fusions(execution.backend(), graph.graph(), 0);
+        }
+    }
 
     Impl(std::shared_ptr<const Assets> a, core::ExecutionContext & e, Storage matrix_storage)
         : assets(std::move(a)), execution(e),
           store(e.backend(), e.backend_type(), "deformer.weights", 16 * 1024 * 1024),
           graph(e, {"deformer.window", 256 * 1024 * 1024, 65536, 1024 * 1024}) {
-        weights = WeightLoader(store, *assets->tensors, matrix_storage).load(assets->config);
+        weights = WeightLoader(store, *assets->tensors, matrix_storage, e.backend_type()).load(assets->config);
         store.upload();
-        build();
+        try {
+            build();
+        } catch (...) {
+            if (set_fusions) set_fusions(execution.backend(), graph.graph(), 0);
+            throw;
+        }
     }
 
     ggml_tensor * make_positions(int64_t streams, int64_t tokens) {
@@ -620,12 +674,11 @@ struct Runtime::Impl {
         // is where F16 narrowing costs the most accuracy (about 25 dB worst-stem SNR against PyTorch
         // instead of 47 dB, measured on DeFormer-S). The De-Mix bottleneck holds most of the FLOPs and
         // contributes little error, so it keeps the faster default path.
-        builder.set_exact_matmul(true);
         auto [x1, skip1] = builder.encode_level(input, c.levels[0], weights.encoder[0]);
         auto [latent, skip2] = builder.encode_level(x1, c.levels[1], weights.encoder[1]);
-        builder.set_exact_matmul(false);
+        builder.set_demix(true);
         auto * slots = builder.demix(latent, weights, time_positions, freq_positions);
-        builder.set_exact_matmul(true);
+        builder.set_demix(false);
         for (int64_t k = 0; k < c.slots(); ++k) {
             auto * x = ggml_cont(ctx.ggml, ggml_view_3d(ctx.ggml, slots, slots->ne[0], slots->ne[1], slots->ne[3],
                                                         slots->nb[1], slots->nb[3], static_cast<size_t>(k) * slots->nb[2]));
@@ -636,6 +689,17 @@ struct Runtime::Impl {
             ggml_set_output(x);
             ggml_build_forward_expand(graph.graph(), x);
             outputs.push_back(x);
+        }
+        // Fusion registration can reorder nodes. Allocate buffers only after their lifetimes are final.
+        if (execution.backend_type() == core::BackendType::Cuda) {
+            const auto device = ggml_backend_get_device(execution.backend());
+            set_fusions = reinterpret_cast<ggml_backend_set_graph_fusions_t>(
+                ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_graph_fusions"));
+            if (set_fusions) {
+                const auto enabled = set_fusions(execution.backend(), graph.graph(),
+                    GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE | GGML_BACKEND_GRAPH_FUSION_BIAS_GELU_ERF);
+                debug::trace_log_scalar("deformer.graph_fusions", enabled);
+            }
         }
         graph.allocate();
         debug::timing_log_scalar("deformer.graph_nodes", ggml_graph_n_nodes(graph.graph()));
