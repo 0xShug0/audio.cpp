@@ -25,6 +25,8 @@ struct AttentionConfig {
     int64_t attention_size = 0;
     int64_t head_dim = 0;
     bool use_flash_attention = false;
+    // Single-token CPU step with a packed valid prefix, a masked suffix, and the current token last.
+    bool use_cpu_decode_attention = false;
 };
 
 struct RelativeAttentionConfig {

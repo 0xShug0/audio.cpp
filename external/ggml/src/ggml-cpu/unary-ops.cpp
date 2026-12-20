@@ -1,4 +1,5 @@
 #include "unary-ops.h"
+#include "vec.h"
 
 static inline float op_abs(float x) {
     return fabsf(x);
@@ -114,6 +115,22 @@ static inline void vec_unary_op(int64_t n, dst_t * y, const src0_t * x) {
         y[i] = f32_to_dst(op(src0_to_f32(x[i])));
     }
 }
+
+#if defined(__ARM_NEON) && defined(__aarch64__) && !defined(__ARM_FEATURE_SVE)
+template <>
+inline void vec_unary_op<op_elu, float, float>(int64_t n, float * y, const float * x) {
+    int64_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const float32x4_t value = vld1q_f32(x + i);
+        const uint32x4_t negative = vcltzq_f32(value);
+        const float32x4_t exponent = vbslq_f32(negative, value, vdupq_n_f32(0.0f));
+        vst1q_f32(y + i, vbslq_f32(negative, ggml_v_expf_impl(exponent, true), value));
+    }
+    for (; i < n; ++i) {
+        y[i] = op_elu(x[i]);
+    }
+}
+#endif
 
 template <float (*op)(float), typename src0_t, typename dst_t>
 static void apply_unary_op(const ggml_compute_params * params, ggml_tensor * dst) {

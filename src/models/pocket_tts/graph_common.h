@@ -50,10 +50,18 @@ inline modules::AttentionWeights make_packed_attention_weights(
 inline modules::TransformerEncoderBlockWeights make_transformer_block_weights(
     core::ModuleBuildContext & ctx,
     const PocketTTSBackendTransformerLayerWeights & weights,
-    int64_t hidden_size) {
+    int64_t hidden_size,
+    bool packed_projection = false) {
+    modules::AttentionWeights attention{};
+    if (packed_projection) {
+        attention.qkv_weight = weights.self_attn.in_proj_weight;
+        attention.out_weight = weights.self_attn.out_proj_weight;
+    } else {
+        attention = make_packed_attention_weights(ctx, weights.self_attn, hidden_size);
+    }
     return modules::TransformerEncoderBlockWeights{
         weights.norm1,
-        make_packed_attention_weights(ctx, weights.self_attn, hidden_size),
+        attention,
         weights.layer_scale_1,
         weights.norm2,
         weights.feed_forward,

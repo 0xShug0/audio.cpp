@@ -66,6 +66,7 @@ struct PocketTTSBackendWeights {
     core::BackendType backend_type = core::BackendType::Cpu;
     bool has_mimi_encoder = true;
     std::shared_ptr<core::BackendWeightStore> flow_store;
+    std::shared_ptr<core::BackendWeightStore> flow_repacked_store;
     std::shared_ptr<core::BackendWeightStore> mimi_encoder_store;
     PocketTTSHostWeights host;
     PocketTTSBackendFlowWeights flow;
@@ -77,6 +78,7 @@ std::shared_ptr<const PocketTTSBackendWeights> load_pocket_tts_backend_weights(
     const PocketTTSAssets & manifest,
     ggml_backend_t backend,
     core::BackendType backend_type,
+    int threads,
     assets::TensorStorageType matmul_storage_type,
     assets::TensorStorageType conv_storage_type,
     size_t flow_context_bytes,

@@ -73,6 +73,12 @@ extern "C" {
     // note: the drawback of this API is that you must have ensured that the context has enough memory for the work data
     GGML_BACKEND_API enum ggml_status  ggml_graph_compute_with_ctx(struct ggml_context * ctx, struct ggml_cgraph * cgraph, int n_threads);
 
+    // Single-threaded valid convolution of F32 input and F32 or BF16 weights.
+    // Uses BF16 products and F32 accumulation.
+    // Returns NULL when the CPU kernels or tensor geometry are unsuitable.
+    GGML_BACKEND_API struct ggml_tensor * ggml_cpu_conv_1d_bf16(
+            struct ggml_context * ctx, struct ggml_tensor * weights, struct ggml_tensor * input);
+
     //
     // system info
     //
