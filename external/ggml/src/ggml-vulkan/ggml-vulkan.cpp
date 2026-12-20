@@ -3634,9 +3634,6 @@ static void ggml_vk_load_shaders(vk_device& device) {
     if (!device->pipeline_matmul_f32) {
         device->pipeline_matmul_f32 = std::make_shared<vk_matmul_pipeline_struct>();
     }
-    if (!device->pipeline_matmul_q4_0_f32_inputs) {
-        device->pipeline_matmul_q4_0_f32_inputs = std::make_shared<vk_matmul_pipeline_struct>();
-    }
     if (!device->pipeline_matmul_f32_inputs) {
         device->pipeline_matmul_f32_inputs = std::make_shared<vk_matmul_pipeline_struct>();
     }
@@ -4362,11 +4359,15 @@ static void ggml_vk_load_shaders(vk_device& device) {
     l_align = q4_f32_tiles.l_align;
     m_align = q4_f32_tiles.m_align;
     s_align = q4_f32_tiles.s_align;
-    for (const auto & tile : {l_warptile, m_warptile, s_warptile}) {
-        GGML_ASSERT(ggml_vk_q4_0_f32_tile_geometry_valid(tile));
+    if (ggml_vk_q4_0_f32_tile_geometry_valid(l_warptile) &&
+        ggml_vk_q4_0_f32_tile_geometry_valid(m_warptile) &&
+        ggml_vk_q4_0_f32_tile_geometry_valid(s_warptile)) {
+        if (!device->pipeline_matmul_q4_0_f32_inputs) {
+            device->pipeline_matmul_q4_0_f32_inputs = std::make_shared<vk_matmul_pipeline_struct>();
+        }
+        CREATE_MM(GGML_TYPE_Q4_0, pipeline_matmul_q4_0_f32_inputs, matmul_q4_0_f32, , wg_denoms, warptile,
+            vk_mat_mat_push_constants, 3, , 0);
     }
-    CREATE_MM(GGML_TYPE_Q4_0, pipeline_matmul_q4_0_f32_inputs, matmul_q4_0_f32, , wg_denoms, warptile,
-        vk_mat_mat_push_constants, 3, , 0);
 #undef CREATE_MM
 
     // mul mat vec
@@ -6459,6 +6460,7 @@ static vk_matmul_pipeline ggml_vk_get_mul_mat_mat_pipeline(ggml_backend_vk_conte
     if (src0_type == GGML_TYPE_Q4_0 && src1_type == GGML_TYPE_F32 &&
             lowering == GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS) {
         // FP32 accumulation alone does not prevent staging activations in FP16.
+        GGML_ASSERT(ctx->device->pipeline_matmul_q4_0_f32_inputs);
         return ctx->device->pipeline_matmul_q4_0_f32_inputs;
     }
     if (src0_type == GGML_TYPE_F32 && src1_type == GGML_TYPE_F32) {
