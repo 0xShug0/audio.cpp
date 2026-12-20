@@ -109,8 +109,9 @@ core::TensorValue LinearModule::build(
     }
     const core::TensorValue contiguous_input = core::ensure_backend_addressable_layout(ctx, input);
 
-    const core::TensorShape matrix_input_shape = flatten_to_matrix_shape(contiguous_input.shape);
-    core::TensorValue matrix_input = core::reshape_tensor(ctx, contiguous_input, matrix_input_shape);
+    const bool batched = config_.preserve_batch_dims && input.shape.rank > 2;
+    const auto matrix_input = batched ? contiguous_input
+        : core::reshape_tensor(ctx, contiguous_input, flatten_to_matrix_shape(contiguous_input.shape));
 
     ggml_tensor * projected_raw = config_.cuda_f16_output
         ? ggml_mul_mat_f16(ctx.ggml, weights.weight.tensor, matrix_input.tensor)
@@ -132,7 +133,7 @@ core::TensorValue LinearModule::build(
     }
     core::TensorValue projected = core::wrap_tensor(
         projected_raw,
-        core::TensorShape::from_dims({matrix_input_shape.at(0), config_.out_features}),
+        matrix_input.shape.with_last_dim(config_.out_features),
         config_.cuda_f16_output ? GGML_TYPE_F16 : GGML_TYPE_F32);
     if (config_.use_bias) {
         ggml_tensor * bias = config_.cuda_f16_output
@@ -143,7 +144,7 @@ core::TensorValue LinearModule::build(
             config_.cuda_f16_output ? GGML_TYPE_F16 : GGML_TYPE_F32);
     }
 
-    return core::reshape_tensor(ctx, projected, input.shape.with_last_dim(config_.out_features));
+    return batched ? projected : core::reshape_tensor(ctx, projected, input.shape.with_last_dim(config_.out_features));
 }
 
 const core::ModuleSchema & LinearModule::static_schema() noexcept {
