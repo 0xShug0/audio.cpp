@@ -21,8 +21,8 @@ same values at different storage widths.
 
 ## Convert
 
-There is no published GGUF for this family yet, so convert the release
-checkpoints locally:
+Download the [Base or Small F16 GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Overtone-GGUF)
+or convert the release checkpoints locally:
 
 ```bash
 hf download mrfakename/overtone overtone-base.safetensors overtone-base.json \
@@ -31,7 +31,7 @@ hf download mrfakename/overtone overtone-base.safetensors overtone-base.json \
 python tools/gguf/overtone_convert.py \
   --source models/overtone/overtone-base.safetensors \
   --config models/overtone/overtone-base.json \
-  --output models/overtone-GGUF/overtone-base-f16.gguf --type f16
+  --output models/Overtone-GGUF/overtone-base-f16.gguf --type f16
 ```
 
 The converter embeds the model spec and the release config JSON, so the GGUF
@@ -48,7 +48,7 @@ stereo before inference.
 
 ```bash
 build/vulkan/bin/audiocpp_cli --task s2s --family overtone \
-  --model models/overtone-GGUF/overtone-base-f16.gguf \
+  --model models/Overtone-GGUF/overtone-base-f16.gguf \
   --backend vulkan --audio compressed.wav --out restored.wav --metrics
 ```
 

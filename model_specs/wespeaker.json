@@ -29,7 +29,28 @@
     "session": [],
     "load": []
   },
-  "packages": [],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "wespeaker_f32",
+      "display_name": "WeSpeaker ResNet34-LM F32 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "WeSpeaker-ResNet34-LM-GGUF",
+      "files": [
+        "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f32.gguf"
+      ],
+      "strip_prefix": "WeSpeaker-ResNet34-LM-GGUF"
+    }
+  ],
   "dependencies": [],
   "ui": {
     "tags": [
@@ -37,7 +58,8 @@
     ],
     "docs": [
       "docs/models/speaker_encoders.md"
-    ]
+    ],
+    "recommended_package": "wespeaker_f32"
   },
   "sources": [
     {

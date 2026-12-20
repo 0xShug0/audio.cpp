@@ -398,6 +398,7 @@
     ]
   },
   "ui": {
+    "recommended_package": "irodori_tts_v5_small_q8_0",
     "tags": [
       "TTS",
       "Clone",
@@ -410,7 +411,61 @@
       "docs/gguf.md"
     ]
   },
-  "packages": [],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "irodori_tts_v5_small_q8_0",
+      "display_name": "Irodori-TTS v5 Small RF Q8_0 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Irodori-TTS-v5-Small-GGUF",
+      "files": [
+        "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-q8_0.gguf"
+      ],
+      "strip_prefix": "Irodori-TTS-v5-Small-GGUF"
+    },
+    {
+      "id": "irodori_tts_v5_small_f16",
+      "display_name": "Irodori-TTS v5 Small RF F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Irodori-TTS-v5-Small-GGUF",
+      "files": [
+        "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-f16.gguf"
+      ],
+      "strip_prefix": "Irodori-TTS-v5-Small-GGUF"
+    },
+    {
+      "id": "irodori_tts_v5_small_mf_q8_0",
+      "display_name": "Irodori-TTS v5 Small MeanFlow Q8_0 GGUF",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Irodori-TTS-v5-Small-GGUF",
+      "files": [
+        "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-mf-q8_0.gguf"
+      ],
+      "strip_prefix": "Irodori-TTS-v5-Small-GGUF"
+    },
+    {
+      "id": "irodori_tts_v5_small_mf_f16",
+      "display_name": "Irodori-TTS v5 Small MeanFlow F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Irodori-TTS-v5-Small-GGUF",
+      "files": [
+        "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-mf-f16.gguf"
+      ],
+      "strip_prefix": "Irodori-TTS-v5-Small-GGUF"
+    }
+  ],
   "sources": [
     {
       "format": "gguf",
