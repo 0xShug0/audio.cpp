@@ -171,7 +171,7 @@ load_weight_norm_conv1d(engine::core::BackendWeightStore &store, const engine::a
         store.make_from_f32(engine::core::TensorShape::from_dims({out_channels, grouped_in_channels, kernel}),
                             storage_type, apply_weight_norm(g, v, out_channels, grouped_in_channels * kernel));
     if (use_bias) {
-        conv.bias = store.load_tensor(source, prefix + ".bias", vector_storage_type(storage_type), {out_channels});
+        conv.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
     }
     return conv;
 }
@@ -193,7 +193,7 @@ KittenWeights::Conv1dWeights load_conv1d(engine::core::BackendWeightStore &store
     conv.weight =
         store.load_tensor(source, prefix + ".weight", storage_type, {out_channels, in_channels / groups, kernel});
     if (use_bias) {
-        conv.bias = store.load_tensor(source, prefix + ".bias", vector_storage_type(storage_type), {out_channels});
+        conv.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
     }
     return conv;
 }
@@ -221,8 +221,8 @@ load_weight_norm_conv_transpose1d(engine::core::BackendWeightStore &store, const
     std::vector<float> bias_values;
     if (use_bias) {
         bias_values = source.require_f32(prefix + ".bias", {groups == in_channels ? in_channels : out_channels});
-        conv.bias = store.load_tensor(source, prefix + ".bias", vector_storage_type(storage_type),
-                                      {groups == in_channels ? in_channels : out_channels});
+        conv.bias = store.load_f32_tensor(
+            source, prefix + ".bias", {groups == in_channels ? in_channels : out_channels});
     }
     if (groups == in_channels && in_channels == out_channels && grouped_out_channels == 1) {
         // Depthwise convolution reads taps in the opposite order to transposed convolution.
@@ -292,7 +292,7 @@ load_weight_norm_conv_transpose1d(engine::core::BackendWeightStore &store, const
         if (use_bias) {
             phase_conv->bias = store.make_from_f32(
                 engine::core::TensorShape::from_dims({phase_conv->out_channels}),
-                vector_storage_type(storage_type),
+                engine::assets::TensorStorageType::F32,
                 std::move(phase_bias));
         }
         conv.phase_shuffle_conv = std::move(phase_conv);

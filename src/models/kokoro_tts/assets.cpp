@@ -177,7 +177,7 @@ KokoroWeights::WeightNormConv1dWeights load_weight_norm_conv1d(
         storage_type,
         apply_weight_norm(g, v, out_channels, grouped_in_channels * kernel));
     if (use_bias) {
-        conv.bias = store.load_tensor(source, prefix + ".bias", vector_storage_type(storage_type), {out_channels});
+        conv.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
     }
     return conv;
 }
@@ -206,7 +206,7 @@ KokoroWeights::Conv1dWeights load_conv1d(
     conv.use_bias = use_bias;
     conv.weight = store.load_tensor(source, prefix + ".weight", storage_type, {out_channels, in_channels / groups, kernel});
     if (use_bias) {
-        conv.bias = store.load_tensor(source, prefix + ".bias", vector_storage_type(storage_type), {out_channels});
+        conv.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
     }
     return conv;
 }
@@ -244,11 +244,8 @@ KokoroWeights::WeightNormConvTranspose1dWeights load_weight_norm_conv_transpose1
     std::vector<float> bias_values;
     if (use_bias) {
         bias_values = source.require_f32(prefix + ".bias", {groups == in_channels ? in_channels : out_channels});
-        conv.bias = store.load_tensor(
-            source,
-            prefix + ".bias",
-            vector_storage_type(storage_type),
-            {groups == in_channels ? in_channels : out_channels});
+        conv.bias = store.load_f32_tensor(
+            source, prefix + ".bias", {groups == in_channels ? in_channels : out_channels});
     }
     if (groups == in_channels && in_channels == out_channels && grouped_out_channels == 1) {
         // Depthwise convolution reads taps in the opposite order to transposed convolution.
@@ -318,7 +315,7 @@ KokoroWeights::WeightNormConvTranspose1dWeights load_weight_norm_conv_transpose1
         if (use_bias) {
             phase_conv->bias = store.make_from_f32(
                 engine::core::TensorShape::from_dims({phase_conv->out_channels}),
-                vector_storage_type(storage_type),
+                engine::assets::TensorStorageType::F32,
                 std::move(phase_bias));
         }
         conv.phase_shuffle_conv = std::move(phase_conv);
