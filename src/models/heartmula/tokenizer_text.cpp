@@ -1,30 +1,24 @@
 #include "engine/models/heartmula/tokenizer_text.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
-
-#include "unicode.h"
+#include "engine/framework/text/preparation.h"
 
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace engine::models::heartmula {
+namespace prep = engine::text::normalization;
 namespace {
+
+const prep::PreparationOptions kLowercase{prep::UnicodeForm::Preserve, prep::Whitespace::Preserve, prep::LetterCase::Lower};
 
 std::shared_ptr<const HeartMuLaAssets> require_assets(std::shared_ptr<const HeartMuLaAssets> assets) {
     if (assets == nullptr) {
         throw std::runtime_error("HeartMuLa text tokenizer requires assets");
     }
     return assets;
-}
-
-std::string unicode_lowercase(const std::string & text) {
-    std::string out;
-    for (auto codepoint : unicode_cpts_from_utf8(text)) {
-        codepoint = unicode_tolower(codepoint);
-        out += unicode_cpt_to_utf8(codepoint);
-    }
-    return out;
 }
 
 void add_bos_eos(
@@ -43,8 +37,8 @@ void add_bos_eos(
     }
 }
 
-std::string normalize_tags(std::string tags) {
-    tags = unicode_lowercase(tags);
+std::string normalize_tags(const std::string & input) {
+    auto tags = prep::prepare_text(input, kLowercase);
     if (tags.size() < 5 || tags.compare(0, 5, "<tag>") != 0) {
         tags = "<tag>" + tags;
     }
@@ -81,8 +75,15 @@ std::vector<int32_t> HeartMuLaTextTokenizer::encode(const std::string & text) co
 HeartMuLaPromptEncoding HeartMuLaTextTokenizer::encode_prompt(const HeartMuLaPromptRequest & request) const {
     const auto & config = impl_->assets->generation_config;
     const auto & model_config = impl_->assets->mula_config;
-    auto tags_ids = encode(normalize_tags(request.tags));
-    auto lyrics_ids = encode(unicode_lowercase(request.lyrics));
+    std::string tags, lyrics;
+    try {
+        tags = normalize_tags(request.tags);
+        lyrics = prep::prepare_text(request.lyrics, kLowercase);
+    } catch (const std::invalid_argument & error) {
+        throw runtime::InvalidRequestError(std::string("HeartMuLa prompt: ") + error.what());
+    }
+    auto tags_ids = encode(tags);
+    auto lyrics_ids = encode(lyrics);
     add_bos_eos(
         tags_ids,
         static_cast<int32_t>(config.text_bos_id),

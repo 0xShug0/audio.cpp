@@ -188,9 +188,15 @@ std::vector<size_t> count_codepoints(std::u32string_view input,
 // Empty pattern lists count zero; empty patterns and invalid scalars are errors.
 size_t count_codepoint_sequences(std::u32string_view input,
     const std::vector<std::u32string_view> & sequences);
-struct CodepointReplacement {
+// Validate the replacement once, when a rule is constructed.
+class CodepointReplacement {
+public:
+    CodepointReplacement(CodepointRange range, std::string replacement);
+
+private:
     CodepointRange range;
     std::string replacement;
+    friend std::string replace_codepoints(std::string_view, const std::vector<CodepointReplacement> &);
 };
 
 // First matching range wins. Empty replacements delete. Inserted text is never rescanned.

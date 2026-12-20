@@ -18,6 +18,9 @@ int main() try {
     require_eq(normalize_unicode("ᵊé", UnicodeForm::NFD), std::string("ᵊe\u0301"), "NFD retains IPA modifiers");
     require_eq(normalize_unicode("ᵊé", UnicodeForm::NFKD), std::string("əe\u0301"), "NFKD folds modifiers");
 
+    require_eq(trimmed_end(" \t\u00a0\u3000"), size_t{0}, "blank multilingual lyrics");
+    require_eq(trimmed_end(" é\n\u3000"), size_t{3}, "byte offset preserves leading space");
+
     const PreparationOptions initial{UnicodeForm::Preserve, Whitespace::Collapse, LetterCase::UppercaseFirstChar};
     require_eq(prepare_text(" ß ist", initial), std::string("ß ist"), "capitalize before trimming");
     require_eq(prepare_text("ß ist", initial), std::string("SS ist"), "sharp s expansion");

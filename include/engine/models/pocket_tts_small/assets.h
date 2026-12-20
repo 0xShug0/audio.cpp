@@ -13,6 +13,7 @@
 #include "engine/framework/modules/transformers/transformer_blocks.h"
 #include "engine/framework/runtime/kv_cache.h"
 #include "engine/framework/runtime/session.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/tokenizers/sentencepiece.h"
 #include "ggml-backend.h"
 
@@ -110,7 +111,7 @@ struct ModelConfig {
     int64_t flow_condition_dim = 0;
     int min_eos_steps = 0;
     int fade_in_samples = 0;
-    std::vector<std::pair<std::string, std::string>> replace_characters;
+    std::vector<text::CodepointReplacement> replace_characters;
     codecs::MimiLatentDecoderConfig decoder;
 
 };

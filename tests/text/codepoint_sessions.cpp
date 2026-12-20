@@ -118,11 +118,12 @@ int main(int argc, char ** argv) {
 #elif defined(TEXT_CODEPOINT_SESSION_POCKET)
         namespace pocket = engine::models::pocket_tts;
         namespace small = engine::models::pocket_tts_small;
+        using pocket::prompt_text::replacement;
         auto prompts = cases;
         prompts.erase(prompts.begin() + 5);
         prompts.insert(prompts.end() - 1, {"état réglé", "«hello," " she said»", "ΐσως αύριο", "ΰστερα", "hello -- )", R"(hello,")", "hello...", "\t  hello !\n", "Dr. Miller paid $822.95, then left. Visit www.kyutai.org.", "Hello. 42 people came.", "Καλημέρα;"});
-        const std::vector<std::pair<std::string, std::string>> replacements{
-            {"«", ""}, {"»", ""}, {"\"", ""}, {"é", "ee"}, {"x", "é"}};
+        const std::vector<engine::text::CodepointReplacement> replacements{
+            replacement("«", ""), replacement("»", ""), replacement("\"", ""), replacement("é", "ee"), replacement("x", "é")};
         for (int mode = 0; mode < 5; ++mode) {
             pocket::PocketTTSModelConfig config;
             config.capitalize_first_letter = mode != 2;
@@ -140,17 +141,21 @@ int main(int argc, char ** argv) {
         for (bool replace : {false, true}) {
             check(replace ? "small_prepare_replace" : "small_prepare", prompts, [&](const auto & text) {
                 return small::prepare_pocket_tts_small_text(text, replace, replace,
-                    replace ? replacements : std::vector<std::pair<std::string, std::string>>{});
+                    replace ? replacements : std::vector<engine::text::CodepointReplacement>{});
             }, 20);
         }
+        engine::test::require(small::prepare_pocket_tts_small_text("«привет», she said.", false, false, {}) ==
+            "«привет», she said.", "Small preserves a lowercase Cyrillic initial after a quote");
+        engine::test::require(small::prepare_pocket_tts_small_text("ß ist ein Buchstabe.", false, false, {}) ==
+            "ß ist ein Buchstabe.", "Small keeps sharp s as one letter");
         pocket::PocketTTSModelConfig chain_config;
-        chain_config.replace_characters = {{"x", "é"}, {"é", "e"}};
+        chain_config.replace_characters = {replacement("x", "é"), replacement("é", "e")};
         engine::test::require(pocket::prepare_prompt_text(chain_config, "x", pocket::PromptPunctuation::PocketTTS) == "É.",
             "PocketTTS translates each original character only once");
         engine::test::require(small::prepare_pocket_tts_small_text("x", false, false, chain_config.replace_characters) == "É.",
             "PocketTTS Small translates each original character only once");
-        const std::vector<std::pair<std::string, std::string>> english_small{
-            {"–", ","}, {"—", ","}, {"’", "'"}, {"‘", "'"}};
+        const std::vector<engine::text::CodepointReplacement> english_small{
+            replacement("–", ","), replacement("—", ","), replacement("’", "'"), replacement("‘", "'")};
         engine::test::require(small::prepare_pocket_tts_small_text(
             "“it’s ready” — go!", false, false, english_small) == "“It's ready” , go!",
             "Small capitalizes past opening quotes and applies its own English dash mappings");
@@ -166,7 +171,7 @@ int main(int argc, char ** argv) {
             }
         }
         bool empty_key_rejected = false;
-        try { (void)small::prepare_pocket_tts_small_text("x", false, false, {{"", "y"}}); }
+        try { (void)small::prepare_pocket_tts_small_text("x", false, false, {replacement("", "y")}); }
         catch (const std::invalid_argument &) { empty_key_rejected = true; }
         engine::test::require(empty_key_rejected, "Empty replacement keys fail explicitly instead of looping forever");
         pocket::PocketTTSAssets assets;

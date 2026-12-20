@@ -3,6 +3,7 @@
 #include "engine/models/pocket_tts/routing.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/text/codepoints.h"
 #include "engine/framework/tokenizers/sentencepiece.h"
 
 #include <cstdint>
@@ -50,7 +51,7 @@ struct PocketTTSModelConfig {
     bool space_characters = false;
     // upstream `replace_characters`: characters absent from the training data, each mapped to its
     // replacement (often empty), as UTF-8 strings of one code point.
-    std::vector<std::pair<std::string, std::string>> replace_characters;
+    std::vector<text::CodepointReplacement> replace_characters;
     bool insert_bos_before_voice = false;
     std::optional<int> model_recommended_frames_after_eos = std::nullopt;
     // Added to the word-count guess (3 or 1) for the default frames_after_eos, which counts

@@ -244,37 +244,6 @@ generation_options_from_request(const runtime::TaskRequest &request,
   return options;
 }
 
-// Single-character substitutions and REGEX_REPLACE_MAP from text_normalization.py:
-// symbols that are dropped (the class also holds U+E63E, a private-use
-// character between the double angle brackets and the circled digits),
-// dash-like characters that are dropped, and wave dashes that become the
-// long-vowel mark.
-std::optional<char32_t> normalized_character(char32_t c) {
-  switch (c) {
-    case U'\uFF1F': return U'?';
-    case U'\uFF01': return U'!';
-    case U'\u2665': return U'\u2661';
-    case U'\u25CF': case U'\u25EF': case U'\u3007': return U'\u25CB';
-    case U'\u3000':
-    case U';': case U'\u25BC': case U'\u2640': case U'\u2642':
-    case U'\u300A': case U'\u300B': case U'\u226A': case U'\u226B':
-    case U'\uE63E':
-    case U'\u2460': case U'\u2461': case U'\u2462': case U'\u2463':
-    case U'\u2464': case U'\u2465':
-    case U'\u02D7': case U'\u2043': case U'\u2212': case U'\u23AF':
-    case U'\u23E4': case U'\u2500': case U'\u2501': case U'\u2E3A':
-    case U'\u2E3B':
-      return std::nullopt;
-    case U'\uFF5E': case U'\u301C':
-      return U'\u30FC';
-    default:
-      if (c >= U'\u2010' && c <= U'\u2015') {
-        return std::nullopt;
-      }
-      return c;
-  }
-}
-
 char32_t closing_bracket(char32_t c) {
   switch (c) {
     case U'\u300C': return U'\u300D';  // corner brackets
@@ -327,41 +296,37 @@ std::string normalize_text(std::string text) {
     text = engine::text::replace_all(std::move(text), from, to);
   }
 
-  std::u32string codepoints;
+  static const std::vector<engine::text::CodepointReplacement> rules{
+      {{0xFF1F, 0xFF1F}, "?"}, {{0xFF01, 0xFF01}, "!"}, {{0x2665, 0x2665}, u8"\u2661"},
+      {{0x25CF, 0x25CF}, u8"\u25CB"}, {{0x25EF, 0x25EF}, u8"\u25CB"}, {{0x3007, 0x3007}, u8"\u25CB"},
+      {{0xFF5E, 0xFF5E}, u8"\u30FC"}, {{0x301C, 0x301C}, u8"\u30FC"},
+      {{0x3000, 0x3000}, ""}, {{';', ';'}, ""}, {{0x25BC, 0x25BC}, ""},
+      {{0x2640, 0x2640}, ""}, {{0x2642, 0x2642}, ""}, {{0x300A, 0x300B}, ""},
+      {{0x226A, 0x226B}, ""}, {{0xE63E, 0xE63E}, ""}, {{0x2460, 0x2465}, ""},
+      {{0x02D7, 0x02D7}, ""}, {{0x2010, 0x2015}, ""}, {{0x2043, 0x2043}, ""},
+      {{0x2212, 0x2212}, ""}, {{0x23AF, 0x23AF}, ""}, {{0x23E4, 0x23E4}, ""},
+      {{0x2500, 0x2501}, ""}, {{0x2E3A, 0x2E3B}, ""},
+  };
   try {
-    codepoints = engine::text::utf8_to_utf32(text);
+    text = engine::text::replace_codepoints(text, rules);
   } catch (const std::invalid_argument & error) {
     throw runtime::InvalidRequestError(std::string("Irodori-TTS text is not valid UTF-8: ") + error.what());
   }
-  size_t retained = 0;
-  for (const auto c : codepoints) {
-    if (const auto replacement = normalized_character(c)) {
-      codepoints[retained++] = *replacement;
+  if (!text.empty() && (closing_bracket(engine::text::first_codepoint(text)) ||
+                        text.find(u8"\u2026\u2026\u2026") != text.npos)) {
+    auto collapsed = engine::text::utf8_to_utf32(text);
+    // Limit ellipsis runs after deletions have joined adjacent marks.
+    size_t written = 0;
+    for (const auto c : collapsed) {
+      if (c == U'\u2026' && written >= 2 && collapsed[written - 1] == c && collapsed[written - 2] == c) continue;
+      collapsed[written++] = c;
     }
+    collapsed.resize(written);
+    strip_outer_brackets(collapsed);
+    text = engine::text::utf32_to_utf8(collapsed);
   }
-  codepoints.resize(retained);
-  // Runs of three or more U+2026 become two (Python's REGEX_REPLACE_MAP).
-  std::u32string collapsed;
-  collapsed.reserve(codepoints.size());
-  for (size_t i = 0; i < codepoints.size();) {
-    size_t run = 0;
-    while (i + run < codepoints.size() && codepoints[i + run] == U'\u2026') {
-      ++run;
-    }
-    if (run >= 3) {
-      collapsed.insert(collapsed.end(), 2, U'\u2026');
-      i += run;
-    } else if (run > 0) {
-      collapsed.insert(collapsed.end(), run, U'\u2026');
-      i += run;
-    } else {
-      collapsed.push_back(codepoints[i++]);
-    }
-  }
-  strip_outer_brackets(collapsed);
   // Folding dot runs does not change the whitespace at either edge.
-  text = prep::prepare_text(engine::text::utf32_to_utf8(collapsed),
-                            {prep::UnicodeForm::NFKC, prep::Whitespace::Trim});
+  text = prep::prepare_text(text, {prep::UnicodeForm::NFKC, prep::Whitespace::Trim});
   text = engine::text::replace_all(std::move(text), "...", "…");
   return engine::text::replace_all(std::move(text), "..", "…");
 }

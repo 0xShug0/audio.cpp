@@ -1,4 +1,5 @@
 #include "engine/models/pocket_tts_small/assets.h"
+#include "../pocket_tts/prompt_text.h"
 
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
@@ -200,7 +201,8 @@ std::shared_ptr<const pocket_tts_small::Assets> load_assets(const std::filesyste
     config.default_eos_threshold = io::yaml::require_float(parsed, "default_eos_threshold");
     for (const auto & [key, value] : parsed.scalars) {
         const std::string prefix = "replace_characters.";
-        if (key.rfind(prefix, 0) == 0) config.replace_characters.emplace_back(key.substr(prefix.size()), value);
+        if (key.rfind(prefix, 0) == 0)
+            config.replace_characters.push_back(pocket_tts::prompt_text::replacement(key.substr(prefix.size()), value));
     }
     codecs::MimiLatentDecoderConfig decoder;
     decoder.latent_size = config.latent_dim;

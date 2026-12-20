@@ -1,5 +1,8 @@
 #include "engine/community_models/parakeet_tdt/hotwords.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/runtime/errors.h"
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 #include "unicode.h"
 
 #include <algorithm>
@@ -15,27 +18,9 @@ namespace {
 constexpr const char * boundary = "\xE2\x96\x81";
 constexpr size_t max_words = 25, max_segmentations = 6, max_states = 8192;
 
-bool whitespace(uint32_t c) {
-    return unicode_cpt_flags_from_cpt(c).is_whitespace;
-}
-
-std::string clean(const std::string & text) {
-    std::string result;
-    bool space = false;
-    for (auto c : unicode_cpts_from_utf8(text)) {
-        if (whitespace(c)) { space = !result.empty(); continue; }
-        if (space) result += ' ';
-        space = false;
-        result += unicode_cpt_to_utf8(c);
-    }
-    return result;
-}
-
-std::string lower(const std::string & text) {
-    std::string out;
-    for (auto c : unicode_cpts_from_utf8(text)) out += unicode_cpt_to_utf8(unicode_tolower(c));
-    return out;
-}
+namespace prep = engine::text::normalization;
+const prep::PreparationOptions kClean{prep::UnicodeForm::Preserve, prep::Whitespace::Collapse};
+const prep::PreparationOptions kLower{prep::UnicodeForm::Preserve, prep::Whitespace::Preserve, prep::LetterCase::Lower};
 
 bool special(const std::string & piece) {
     return piece == "<unk>" || piece == "<pad>" ||
@@ -43,11 +28,13 @@ bool special(const std::string & piece) {
 }
 } // namespace
 
-std::vector<PhononHotword> parse_phonon_hotwords(const std::string & value) {
+std::vector<PhononHotword> parse_phonon_hotwords(const std::string & value) try {
     if (value.size() > 16384) throw std::runtime_error("Phonon hotwords exceed 16 KiB");
-    const auto text = clean(value);
+    const bool separated = value.find_first_of(",\n;") != value.npos;
+    const auto prepared = prep::prepare_text(value, {prep::UnicodeForm::Preserve,
+        separated ? prep::Whitespace::Trim : prep::Whitespace::Collapse});
     std::vector<PhononHotword> out;
-    if (!text.empty() && text.front() == '[') {
+    if (!prepared.empty() && prepared.front() == '[') {
         const auto json = engine::io::json::parse(value);
         for (const auto & entry : json.as_array()) {
             PhononHotword item;
@@ -55,28 +42,29 @@ std::vector<PhononHotword> parse_phonon_hotwords(const std::string & value) {
             else if (entry.is_object()) {
                 item.word = entry.require("word").as_string();
                 if (const auto * spoken = entry.find("spoken")) {
-                    for (const auto & v : spoken->as_array()) item.spoken.push_back(clean(v.as_string()));
+                    for (const auto & v : spoken->as_array()) item.spoken.push_back(prep::prepare_text(v.as_string(), kClean));
                 }
             } else throw std::runtime_error("Phonon hotwords must be strings or word/spoken objects");
-            item.word = clean(item.word);
+            item.word = prep::prepare_text(item.word, kClean);
             out.push_back(std::move(item));
         }
     } else {
         // An explicit comma/newline/semicolon preserves multi-word terms.
-        const bool separated = value.find_first_of(",\n;") != std::string::npos;
-        std::string term;
-        for (auto c : unicode_cpts_from_utf8(value)) {
-            if (c == ',' || c == '\n' || c == ';' || (!separated && whitespace(c))) {
-                if (!clean(term).empty()) out.push_back({clean(term), {}});
-                term.clear();
-            } else term += unicode_cpt_to_utf8(c);
+        const std::string_view terms = prepared;
+        const auto delimiters = separated ? ",\n;" : " ";
+        for (size_t start = 0; start < terms.size();) {
+            const auto end = terms.find_first_of(delimiters, start);
+            const auto part = terms.substr(start, end - start);
+            auto term = separated ? prep::prepare_text(part, kClean) : std::string(part);
+            if (!term.empty()) out.push_back({std::move(term), {}});
+            if (end == terms.npos) break;
+            start = end + 1;
         }
-        if (!clean(term).empty()) out.push_back({clean(term), {}});
     }
     std::vector<PhononHotword> distinct;
     std::unordered_set<std::string> seen;
     for (auto & entry : out) {
-        if (!entry.word.empty() && seen.insert(lower(entry.word)).second && distinct.size() < max_words) {
+        if (!entry.word.empty() && seen.insert(prep::prepare_text(entry.word, kLower)).second && distinct.size() < max_words) {
             if (entry.word.size() > 256 || entry.spoken.size() > 8)
                 throw std::runtime_error("Phonon hotword term or pronunciation list is too long");
             for (const auto & v : entry.spoken) if (v.size() > 256)
@@ -85,6 +73,8 @@ std::vector<PhononHotword> parse_phonon_hotwords(const std::string & value) {
         }
     }
     return distinct;
+} catch (const std::invalid_argument & error) {
+    throw runtime::InvalidRequestError(std::string("Invalid hotwords input: ") + error.what());
 }
 
 PhononHotwordAutomaton::PhononHotwordAutomaton(
@@ -101,7 +91,7 @@ PhononHotwordAutomaton::PhononHotwordAutomaton(
         pieces.emplace(vocabulary[i], static_cast<int32_t>(i));
         max_length = std::max(max_length, vocabulary[i].size());
         // Only characters spellable by this vocabulary can match a hotword.
-        for (auto c : unicode_cpts_from_utf8(vocabulary[i])) {
+        for (auto c : text::utf8_to_utf32(vocabulary[i])) {
             if (unicode_cpt_flags_from_cpt(c).is_uppercase) upper.emplace(unicode_tolower(c), c);
         }
     }
@@ -110,18 +100,17 @@ PhononHotwordAutomaton::PhononHotwordAutomaton(
         auto surfaces = words[wi].spoken;
         surfaces.insert(surfaces.begin(), words[wi].word);
         for (const auto & surface : surfaces) {
-            const auto normalized = clean(surface);
-            std::string capitalized;
+            const auto normalized = prep::prepare_text(surface, kClean);
+            auto capitalized = text::utf8_to_utf32(normalized);
             bool first = true;
-            for (auto c : unicode_cpts_from_utf8(normalized)) {
+            for (auto & c : capitalized) {
                 if (first) {
                     const auto found = upper.find(c);
                     if (found != upper.end()) c = found->second;
                 }
-                capitalized += unicode_cpt_to_utf8(c);
                 first = c == ' ';
             }
-            for (const auto & variant : std::set<std::string>{normalized, lower(normalized), capitalized}) {
+            for (const auto & variant : std::set<std::string>{normalized, prep::prepare_text(normalized, kLower), text::utf32_to_utf8(capitalized)}) {
                 if (variant.empty()) continue;
                 std::string text = boundary;
                 for (char c : variant) text += c == ' ' ? std::string(boundary) : std::string(1, c);

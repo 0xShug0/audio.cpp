@@ -7,6 +7,7 @@
 #include <cctype>
 #include <iterator>
 #include <stdexcept>
+#include <utility>
 
 namespace engine::text {
 
@@ -302,8 +303,12 @@ std::vector<size_t> count_codepoints(std::string_view input,
     return counts;
 }
 
+CodepointReplacement::CodepointReplacement(CodepointRange match, std::string value)
+    : range(match), replacement(std::move(value)) {
+    count_codepoints(replacement);
+}
+
 std::string replace_codepoints(std::string_view input, const std::vector<CodepointReplacement> & rules) {
-    for (const auto & rule : rules) count_codepoints(rule.replacement);
     std::string out;
     out.reserve(input.size());
     size_t start = 0;

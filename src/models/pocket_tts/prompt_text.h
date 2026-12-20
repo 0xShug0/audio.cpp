@@ -16,39 +16,17 @@
 // not generic Unicode casing or text normalization.
 namespace engine::models::pocket_tts::prompt_text {
 
-inline std::string translate_characters(
-    std::string_view value,
-    const std::vector<std::pair<std::string, std::string>> & replacements) {
-    // Single-scalar UTF-8 keys cannot match inside another valid character.
-    std::string starts;
-    for (const auto & [from, to] : replacements) {
-        if (text::count_codepoints(from) != 1) throw std::invalid_argument("PocketTTS replacement key must be one character");
-        starts += from.front();
-    }
-    std::string translated;
-    translated.reserve(value.size());
-    size_t start = 0;
-    for (size_t i = value.find_first_of(starts); i != value.npos; i = value.find_first_of(starts, i)) {
-        const auto match = std::find_if(replacements.begin(), replacements.end(), [&](const auto & entry) {
-            return value.compare(i, entry.first.size(), entry.first) == 0;
-        });
-        if (match == replacements.end()) {
-            ++i;
-            continue;
-        }
-        translated.append(value.substr(start, i - start));
-        translated += match->second;
-        i += match->first.size();
-        start = i;
-    }
-    translated.append(value.substr(start));
-    return translated;
+inline text::CodepointReplacement replacement(std::string_view key, const std::string & value) {
+    if (text::count_codepoints(key) != 1)
+        throw std::invalid_argument("PocketTTS replacement key must be one character");
+    const auto cp = text::first_codepoint(key);
+    return {{cp, cp}, value};
 }
 
 // Both families use Python str.translate: never translate a replacement again.
 inline std::u32string prepare_prompt(
     std::string_view input,
-    const std::vector<std::pair<std::string, std::string>> & replacements,
+    const std::vector<text::CodepointReplacement> & replacements,
     bool remove_semicolons) {
     namespace prep = engine::text::normalization;
     auto value = prep::prepare_text(input, {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
@@ -64,7 +42,7 @@ inline std::u32string prepare_prompt(
         }
         value.resize(written);
     } else {
-        value = translate_characters(value, replacements);
+        value = text::replace_codepoints(value, replacements);
         value = prep::prepare_text(value, {prep::UnicodeForm::Preserve});
     }
     if (value.empty()) throw std::runtime_error("PocketTTS text prompt cannot be empty");
@@ -102,69 +80,18 @@ inline std::string finish_prompt(std::u32string_view text, bool pad, bool * shor
     return result;
 }
 
-inline uint32_t latin_uppercase(uint32_t value) {
-    if (value >= 'a' && value <= 'z') {
-        return value - 0x20;
-    }
-    if (value >= 0x00E0 && value <= 0x00FE && value != 0x00F7) {
-        return value - 0x20;
-    }
-    if (value == 0x00FF) {
-        return 0x0178;
-    }
-    if (value == 0x0131) {
-        return 'I';
-    }
-    const bool even_upper = (value >= 0x0100 && value <= 0x012F) || (value >= 0x0132 && value <= 0x0137) ||
-        (value >= 0x014A && value <= 0x0177);
-    if (even_upper && (value & 1U) == 1U) {
-        return value - 1;
-    }
-    const bool odd_upper = (value >= 0x0139 && value <= 0x0148) || (value >= 0x0179 && value <= 0x017E);
-    if (odd_upper && (value & 1U) == 0U) {
-        return value - 1;
-    }
-    return 0;
-}
-
-// str.upper() of a lowercase modern (monotonic) Greek letter, or an empty sequence when it has none.
-// ΐ and ΰ have no precomposed capital: Python spells them as three code points.
-inline std::u32string greek_uppercase(uint32_t value) {
-    if (value == 0x0390) {
-        return {0x0399, 0x0308, 0x0301};
-    }
-    if (value == 0x03B0) {
-        return {0x03A5, 0x0308, 0x0301};
-    }
-    if (value == 0x03C2) {
-        return std::u32string(1, static_cast<char32_t>(0x03A3));
-    }
-    if ((value >= 0x03B1 && value <= 0x03C1) || (value >= 0x03C3 && value <= 0x03CB)) {
-        return std::u32string(1, static_cast<char32_t>(value - 0x20));
-    }
-    if (value == 0x03AC) {
-        return std::u32string(1, static_cast<char32_t>(0x0386));
-    }
-    if (value >= 0x03AD && value <= 0x03AF) {
-        return std::u32string(1, static_cast<char32_t>(value - 0x25));
-    }
-    if (value == 0x03CC) {
-        return std::u32string(1, static_cast<char32_t>(0x038C));
-    }
-    if (value == 0x03CD || value == 0x03CE) {
-        return std::u32string(1, static_cast<char32_t>(value - 0x3F));
-    }
-    return {};
-}
-
 inline void capitalize(std::u32string & text, bool skip_openers) {
     const auto start = skip_openers ? text.find_first_not_of(U"\"'“‘([«") : 0;
     if (start == std::u32string::npos) return;
-    if (const auto upper = latin_uppercase(text[start]); upper != 0) {
-        text[start] = upper;
-    } else if (const auto greek = greek_uppercase(text[start]); !greek.empty()) {
-        text.replace(start, 1, greek);
-    }
+    // Keep the checkpoint's Latin and monotonic Greek repertoire. Wider casing
+    // can turn a dedicated token into byte fallback or expand ß into two letters.
+    const auto c = text[start];
+    if (!(engine::text::ascii_lower.contains(c) || (c >= 0xE0 && c <= 0x137) ||
+          (c >= 0x139 && c <= 0x148) || (c >= 0x14A && c <= 0x17E) ||
+          c == 0x390 || (c >= 0x3AC && c <= 0x3CE))) return;
+    const auto upper = engine::text::normalization::uppercase_initial(c);
+    if (upper.size() == 1) text[start] = upper.front();
+    else text.replace(start, 1, upper);
 }
 
 inline void ensure_terminal_punctuation(std::u32string & text) {
