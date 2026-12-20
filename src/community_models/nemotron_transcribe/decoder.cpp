@@ -291,9 +291,20 @@ ggml_tensor * build_attention(ggml_context * g, ggml_tensor * input, const Layer
         c.attention_head_dim, c.attention_kv_heads, state.capacity()), 0, 2, 1, 3);
     v = ggml_permute(g, ggml_reshape_3d(g, v,
         c.attention_head_dim, c.attention_kv_heads, state.capacity()), 0, 2, 1, 3);
-    auto * attended = ggml_flash_attn_ext(g, q, k, v, mask,
-        1.0F / std::sqrt(static_cast<float>(c.attention_head_dim)), 0.0F, 0.0F);
-    ggml_flash_attn_ext_set_prec(attended, GGML_PREC_F32);
+    const float scale = 1.0F / std::sqrt(static_cast<float>(c.attention_head_dim));
+    ggml_tensor * attended;
+    if (c.use_flash_attention) {
+        attended = ggml_flash_attn_ext(g, q, k, v, mask, scale, 0.0F, 0.0F);
+        ggml_flash_attn_ext_set_prec(attended, GGML_PREC_F32);
+    } else {
+        auto * scores = ggml_mul_mat(g, k, q);
+        ggml_mul_mat_set_prec(scores, GGML_PREC_F32);
+        auto * probs = ggml_soft_max_ext(g, scores, mask, scale, 0.0F);
+        auto * values = ggml_cont(g, ggml_transpose(g, v));
+        auto * weighted = ggml_mul_mat(g, values, probs);
+        // Match flash attention's [head_dim, heads, steps] layout before flattening.
+        attended = ggml_cont(g, ggml_permute(g, weighted, 0, 2, 1, 3));
+    }
     attended = ggml_reshape_2d(g, attended, c.attention_head_dim * c.attention_heads, steps);
     return ggml_mul_mat(g, w.attention_out, attended);
 }

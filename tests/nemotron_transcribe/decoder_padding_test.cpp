@@ -173,13 +173,22 @@ int main() {
             const auto path = files.add();
             write_fixture(path, attention, GGML_TYPE_F32);
             auto source = assets::open_tensor_source(path);
+            require(attention.use_flash_attention, "flash attention should be enabled by default");
             NemotronHDecoderRuntime batched(source, execution, attention);
+            auto plain = attention;
+            plain.use_flash_attention = false;
+            NemotronHDecoderRuntime unfused(source, execution, plain);
             attention.prefill_batch_size = 1;
             NemotronHDecoderRuntime sequential(source, execution, attention);
             const auto batch = batched.generate({1, 2}, audio, 1, {3, 2, 1}, options);
             const auto sequential_result = sequential.generate({1, 2}, audio, 1, {3, 2, 1}, options);
             require(batch.token_ids == sequential_result.token_ids && error(batch.last_logits, sequential_result.last_logits) < 2e-6F,
                 "headless prefill omitted attention KV updates");
+            const auto fallback = unfused.generate({1, 2}, audio, 1, {3, 2, 1}, options);
+            require(!fallback.last_logits.empty() && std::all_of(fallback.last_logits.begin(), fallback.last_logits.end(),
+                [](float value) { return std::isfinite(value); }), "invalid unfused attention logits");
+            require(batch.token_ids == fallback.token_ids && error(batch.last_logits, fallback.last_logits) < 1e-4F,
+                "unfused grouped-query attention changed decoder output");
         }
         for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q3_K, GGML_TYPE_Q2_K}) {
             const auto path = files.add();
