@@ -297,6 +297,11 @@ ggml_tensor * build_attention(ggml_context * g, ggml_tensor * input, const Layer
         attended = ggml_flash_attn_ext(g, q, k, v, mask, scale, 0.0F, 0.0F);
         ggml_flash_attn_ext_set_prec(attended, GGML_PREC_F32);
     } else {
+        // Preserve the complete prefix and skip the masked tail of the allocation.
+        if (mask->ne[0] < state.capacity()) {
+            k = ggml_view_3d(g, k, k->ne[0], mask->ne[0], k->ne[2], k->nb[1], k->nb[2], 0);
+            v = ggml_view_3d(g, v, v->ne[0], mask->ne[0], v->ne[2], v->nb[1], v->nb[2], 0);
+        }
         auto * scores = ggml_mul_mat(g, k, q);
         ggml_mul_mat_set_prec(scores, GGML_PREC_F32);
         auto * probs = ggml_soft_max_ext(g, scores, mask, scale, 0.0F);
@@ -309,6 +314,15 @@ ggml_tensor * build_attention(ggml_context * g, ggml_tensor * input, const Layer
     return ggml_mul_mat(g, w.attention_out, attended);
 }
 
+
+// Grow unfused attention in blocks so most steps can reuse the same graph.
+// The backing cache and absolute write positions stay fixed throughout generation.
+int64_t attention_width(const DecoderConfig & c, const DecoderState & state, int64_t steps) {
+    if (c.use_flash_attention) return state.capacity();
+    constexpr int64_t block = 4096;
+    const auto needed = state.processed() + steps;
+    return std::min(state.capacity(), ((needed + block - 1) / block) * block);
+}
 
 class DecoderGraph {
 public:
@@ -333,7 +347,7 @@ public:
         }
         if (c.block_pattern.find('A') != std::string::npos) {
             slots_ = ggml_new_tensor_1d(inputs, GGML_TYPE_I64, steps);
-            mask_ = ggml_new_tensor_2d(inputs, GGML_TYPE_F16, state.capacity(), steps);
+            mask_ = ggml_new_tensor_2d(inputs, GGML_TYPE_F16, attention_width(c, state, steps), steps);
             ggml_set_input(slots_);
             ggml_set_input(mask_);
         }
@@ -346,7 +360,7 @@ public:
             cur = ggml_add(g, ggml_mul(g, cur, text_mask_), audio_);
         }
         if (mask_) {
-            mask_scratch_.resize(static_cast<size_t>(state.capacity() * steps));
+            mask_scratch_.resize(static_cast<size_t>(mask_->ne[0] * steps));
             slots_scratch_.resize(static_cast<size_t>(steps));
         }
         if (prompt) {
@@ -398,7 +412,9 @@ public:
         prepared_.allocate();
     }
 
-    int64_t steps() const { return steps_; }
+    bool fits(const DecoderConfig & c, int64_t steps) const {
+        return steps == steps_ && (!mask_ || mask_->ne[0] == attention_width(c, state_, steps));
+    }
 
     void run_prompt(const std::vector<int32_t> & ids, const std::vector<float> & audio,
         int64_t first_audio, int64_t audio_frames, int64_t offset, bool output_logits) {
@@ -490,9 +506,9 @@ private:
             const auto negative_infinity = ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity());
             for (int64_t row = 0; row < steps_; ++row) {
                 slots_scratch_[static_cast<size_t>(row)] = offset + row;
-                auto * mask_row = mask_scratch_.data() + row * state_.capacity();
+                auto * mask_row = mask_scratch_.data() + row * mask_->ne[0];
                 std::fill_n(mask_row, offset + row + 1, ggml_fp32_to_fp16(0.0F));
-                std::fill(mask_row + offset + row + 1, mask_row + state_.capacity(), negative_infinity);
+                std::fill(mask_row + offset + row + 1, mask_row + mask_->ne[0], negative_infinity);
             }
             ggml_backend_tensor_set(slots_, slots_scratch_.data(), 0, slots_scratch_.size() * sizeof(int64_t));
             ggml_backend_tensor_set(mask_, mask_scratch_.data(), 0, mask_scratch_.size() * sizeof(ggml_fp16_t));
@@ -724,8 +740,9 @@ struct NemotronHDecoderRuntime::Impl {
                     out.termination = TerminationReason::Cancelled;
                     break;
                 }
-                decode_->run_token(token);
-                logits = decode_->logits();
+                auto & graph = graph_for(decode_, 1, false);
+                graph.run_token(token);
+                logits = graph.logits();
             }
         }
         out.decode_ms = elapsed_ms(decode_start);
@@ -744,23 +761,21 @@ private:
         decode_.reset();
         state_.reset();
         const int64_t capacity = std::min(config_.max_context, ((required + 127) / 128) * 128);
-        auto state = std::make_unique<DecoderState>(config_, execution_, capacity);
-        auto decode = std::make_unique<DecoderGraph>(config_, weights_, *state, execution_, 1, false);
-        state_ = std::move(state);
-        decode_ = std::move(decode);
+        state_ = std::make_unique<DecoderState>(config_, execution_, capacity);
+    }
+
+    DecoderGraph & graph_for(std::unique_ptr<DecoderGraph> & slot, int64_t count, bool prompt, bool needs_logits = true) {
+        if (!slot || !slot->fits(config_, count)) {
+            slot.reset();
+            slot = std::make_unique<DecoderGraph>(config_, weights_, *state_, execution_, count, prompt, needs_logits);
+        }
+        return *slot;
     }
 
     DecoderGraph & prompt_graph(int64_t count, bool needs_logits) {
-        if (!resources_->config().cpu_layers.empty() && !resources_->staged() && !needs_logits) {
-            if (!cpu_body_prefill_ || cpu_body_prefill_->steps() != count)
-                cpu_body_prefill_ = std::make_unique<DecoderGraph>(config_, weights_, *state_, execution_, count, true, false);
-            return *cpu_body_prefill_;
-        }
-        auto & slot = count == config_.prefill_batch_size ? prefill_ : tail_;
-        if (!slot || slot->steps() != count) {
-            slot = std::make_unique<DecoderGraph>(config_, weights_, *state_, execution_, count, true);
-        }
-        return *slot;
+        if (!resources_->config().cpu_layers.empty() && !resources_->staged() && !needs_logits)
+            return graph_for(cpu_body_prefill_, count, true, false);
+        return graph_for(count == config_.prefill_batch_size ? prefill_ : tail_, count, true);
     }
 
     std::shared_ptr<const assets::TensorSource> source_;

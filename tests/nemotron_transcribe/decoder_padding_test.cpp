@@ -189,6 +189,30 @@ int main() {
                 [](float value) { return std::isfinite(value); }), "invalid unfused attention logits");
             require(batch.token_ids == fallback.token_ids && error(batch.last_logits, fallback.last_logits) < 1e-4F,
                 "unfused grouped-query attention changed decoder output");
+
+            // Cross the first block in decode, then prefill, then shrink the view
+            // on a reused state. Compare with full-width flash attention.
+            plain.max_context = 4224;
+            plain.prefill_batch_size = 64;
+            auto full = plain;
+            full.use_flash_attention = true;
+            NemotronHDecoderRuntime growing(source, execution, plain);
+            NemotronHDecoderRuntime reference(source, execution, full);
+            std::vector<float> first_logits;
+            for (int length : {4095, 4161, 4095}) {
+                std::vector<int32_t> prompt(length);
+                for (int i = 0; i < length; ++i) prompt[i] = i % plain.vocab_size;
+                const auto expected = reference.generate(prompt, {}, 0, {}, options);
+                const auto actual = growing.generate(prompt, {}, 0, {}, options);
+                require(actual.cache_capacity == 4224 && actual.token_ids == expected.token_ids &&
+                    std::all_of(actual.last_logits.begin(), actual.last_logits.end(), [](float v) { return std::isfinite(v); }) &&
+                    error(actual.last_logits, expected.last_logits) < 1e-3F,
+                    "attention prefix changed across a graph resize");
+                if (length == 4095) {
+                    if (first_logits.empty()) first_logits = actual.last_logits;
+                    else require(actual.last_logits == first_logits, "stale attention state on prefix reuse");
+                }
+            }
         }
         for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q3_K, GGML_TYPE_Q2_K}) {
             const auto path = files.add();
