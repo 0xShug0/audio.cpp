@@ -423,6 +423,17 @@ core::TensorValue build_mlp(
     const core::TensorValue & input,
     const DecoderLayerConfig & config,
     const DecoderMLPWeights & weights) {
+    const auto project_down = [&](const core::TensorValue & gated) {
+        LinearConfig down_config{config.intermediate_size, config.hidden_size,
+                                 weights.down_proj.bias.has_value(), config.projection_precision};
+        if (config.runtime.mlp.vulkan_q4_0_down_f32_input && ctx.backend_type == core::BackendType::Vulkan &&
+            weights.down_proj.weight.type == GGML_TYPE_Q4_0 && gated.type == GGML_TYPE_F32) {
+            down_config.precision = GGML_PREC_F32;
+            down_config.vulkan_q4_0_f32_activation_lowering = true;
+        }
+        return LinearModule(down_config).build(
+            ctx, gated, require_linear(weights.down_proj, false, "QwenMLPWeights.down_proj"));
+    };
     if (config.runtime.mlp.mode == DecoderMLPMode::Exact) {
         auto gate = LinearModule(
                         {
@@ -454,14 +465,7 @@ core::TensorValue build_mlp(
         if (config.activation_cast.enabled && config.activation_cast.after_mlp_mul) {
             gated = activation_cast(ctx, gated, config.activation_cast);
         }
-        auto down = LinearModule(
-                        {
-                            config.intermediate_size,
-                            config.hidden_size,
-                            weights.down_proj.bias.has_value(),
-                            config.projection_precision,
-                        })
-                        .build(ctx, gated, require_linear(weights.down_proj, false, "QwenMLPWeights.down_proj"));
+        auto down = project_down(gated);
         if (config.activation_cast.enabled && config.activation_cast.after_mlp_projection) {
             down = activation_cast(ctx, down, config.activation_cast);
         }
@@ -542,14 +546,7 @@ core::TensorValue build_mlp(
             gated = activation_cast(ctx, gated, config.activation_cast);
         }
     }
-    auto down = LinearModule(
-                    {
-                        config.intermediate_size,
-                        config.hidden_size,
-                        weights.down_proj.bias.has_value(),
-                        config.projection_precision,
-                    })
-                    .build(ctx, gated, require_linear(weights.down_proj, false, "QwenMLPWeights.down_proj"));
+    auto down = project_down(gated);
     if (config.activation_cast.enabled && config.activation_cast.after_mlp_projection) {
         down = activation_cast(ctx, down, config.activation_cast);
     }

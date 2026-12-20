@@ -97,6 +97,8 @@ struct DecoderStaticCachePolicy {
 
 struct DecoderMLPPolicy {
     DecoderMLPMode mode = DecoderMLPMode::Exact;
+    // Preserve large SwiGLU activations when projecting from F32 into Q4_0 weights.
+    bool vulkan_q4_0_down_f32_input = false;
 };
 
 struct DecoderRuntimePolicy {
