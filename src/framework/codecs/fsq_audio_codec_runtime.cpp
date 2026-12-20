@@ -40,20 +40,6 @@ struct GgmlContextDeleter {
     }
 };
 
-void validate_matmul_storage_type(assets::TensorStorageType storage_type) {
-    switch (storage_type) {
-        case assets::TensorStorageType::Native:
-        case assets::TensorStorageType::F32:
-        case assets::TensorStorageType::F16:
-        case assets::TensorStorageType::BF16:
-        case assets::TensorStorageType::Q8_0:
-            return;
-        default:
-            throw std::runtime_error(
-                "FSQ audio codec weight_type supports only native, f32, f16, bf16, and q8_0");
-    }
-}
-
 void validate_conv_storage_type(assets::TensorStorageType storage_type) {
     switch (storage_type) {
         case assets::TensorStorageType::Native:
@@ -536,7 +522,6 @@ FsqAudioCodecDecoderWeights load_fsq_audio_codec_decoder_weights(
     size_t weight_context_bytes,
     assets::TensorStorageType matmul_storage_type,
     assets::TensorStorageType conv_storage_type) {
-    validate_matmul_storage_type(matmul_storage_type);
     validate_conv_storage_type(conv_storage_type);
     validate_config(config);
     FsqAudioCodecDecoderWeights weights;

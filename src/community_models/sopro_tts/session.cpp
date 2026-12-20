@@ -136,16 +136,9 @@ SoproTTSSession::SoproTTSSession(
     if (const auto value = runtime::find_option(options.options, {"sopro_tts.language", "language"})) {
         default_language_ = *value;
     }
-    const auto matmul_storage = runtime::parse_tensor_storage_option(
-        options.options,
-        "sopro_tts.matmul_weight_type",
-        "matmul_weight_type",
-        assets::TensorStorageType::F32,
-        {assets::TensorStorageType::Native,
-         assets::TensorStorageType::F32,
-         assets::TensorStorageType::F16,
-         assets::TensorStorageType::BF16,
-         assets::TensorStorageType::Q8_0});
+    const auto matmul_storage = engine::assets::parse_tensor_storage_type(
+          runtime::find_option(options.options, {"sopro_tts.matmul_weight_type"})
+              .value_or(runtime::find_option(options.options, {"matmul_weight_type"}).value_or("f32")));
     const auto conv_storage = runtime::parse_tensor_storage_option(
         options.options,
         "sopro_tts.conv_weight_type",

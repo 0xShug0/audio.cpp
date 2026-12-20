@@ -215,17 +215,6 @@ GenerationRequest build_preparation_generation_request(
     return generation_request;
 }
 
-void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
-    if (storage_type == engine::assets::TensorStorageType::Native ||
-        storage_type == engine::assets::TensorStorageType::F32 ||
-        storage_type == engine::assets::TensorStorageType::F16 ||
-        storage_type == engine::assets::TensorStorageType::BF16 ||
-        storage_type == engine::assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error(std::string(option_name) + " currently supports only native, f32, f16, bf16, and q8_0");
-}
-
 void validate_conv_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
     if (storage_type == engine::assets::TensorStorageType::Native ||
         storage_type == engine::assets::TensorStorageType::F32 ||
@@ -649,11 +638,9 @@ PocketTTSGraphCapacityConfig PocketTTSSession::resolve_graph_capacity_config() c
 
     if (const auto weight_type = runtime::find_option(options().options, {"pocket_tts.weight_type"})) {
         config.matmul_weight_storage_type = assets::parse_tensor_storage_type(*weight_type);
-        validate_matmul_weight_storage(config.matmul_weight_storage_type, "pocket_tts.weight_type");
     }
     if (const auto weight_type = runtime::find_option(options().options, {"pocket_tts.matmul_weight_type"})) {
         config.matmul_weight_storage_type = assets::parse_tensor_storage_type(*weight_type);
-        validate_matmul_weight_storage(config.matmul_weight_storage_type, "pocket_tts.matmul_weight_type");
     }
     if (const auto weight_type = runtime::find_option(options().options, {"pocket_tts.conv_weight_type"})) {
         config.conv_weight_storage_type = assets::parse_tensor_storage_type(*weight_type);

@@ -142,17 +142,8 @@ HviskeASRSession::HviskeASRSession(
       encoder_graph_arena_bytes_(runtime::parse_size_mb_option(RuntimeSessionBase::options().options, {"hviske_asr.encoder_graph_arena_mb"}, kDefaultEncoderGraphArenaBytes)),
       decoder_prefill_graph_arena_bytes_(runtime::parse_size_mb_option(RuntimeSessionBase::options().options, {"hviske_asr.decoder_prefill_graph_arena_mb"}, kDefaultDecoderPrefillGraphArenaBytes)),
       decoder_decode_graph_arena_bytes_(runtime::parse_size_mb_option(RuntimeSessionBase::options().options, {"hviske_asr.decoder_decode_graph_arena_mb"}, kDefaultDecoderDecodeGraphArenaBytes)),
-      matmul_weight_storage_type_(runtime::parse_tensor_storage_option(
-          RuntimeSessionBase::options().options,
-          "hviske_asr.weight_type",
-          engine::assets::TensorStorageType::Native,
-          {
-              engine::assets::TensorStorageType::Native,
-              engine::assets::TensorStorageType::F32,
-              engine::assets::TensorStorageType::F16,
-              engine::assets::TensorStorageType::BF16,
-              engine::assets::TensorStorageType::Q8_0,
-          })),
+      matmul_weight_storage_type_(engine::assets::parse_tensor_storage_type(
+          runtime::find_option(RuntimeSessionBase::options().options, {"hviske_asr.weight_type"}).value_or("native"))),
       conv_weight_storage_type_(runtime::parse_tensor_storage_option(
           RuntimeSessionBase::options().options,
           "hviske_asr.conv_weight_type",

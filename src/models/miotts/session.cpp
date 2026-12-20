@@ -85,17 +85,6 @@ engine::assets::TensorStorageType option_weight_type(
     return engine::assets::parse_tensor_storage_type(it->second);
 }
 
-void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
-    if (storage_type == engine::assets::TensorStorageType::Native ||
-        storage_type == engine::assets::TensorStorageType::F32 ||
-        storage_type == engine::assets::TensorStorageType::F16 ||
-        storage_type == engine::assets::TensorStorageType::BF16 ||
-        storage_type == engine::assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error(std::string(option_name) + " supports only native, f32, f16, bf16, and q8_0");
-}
-
 std::filesystem::path default_codec_model_path(const std::filesystem::path & miotts_root) {
     const auto sibling = miotts_root.parent_path() / "MioCodec-25Hz-44.1kHz-v2";
     return sibling;
@@ -525,7 +514,6 @@ MioTTSSession::MioTTSSession(
         throw std::runtime_error("MioTTS currently supports offline sessions");
     }
     const auto lm_weight_type = option_weight_type(options, "miotts.weight_type", engine::assets::TensorStorageType::Native);
-    validate_matmul_weight_storage(lm_weight_type, "miotts.weight_type");
     const auto chunk_options = runtime::apply_option_v1_compatibility(
         options.options, {{"text_chunk_size", "miotts.text_chunk_size"}}, "MioTTS", "session");
     const auto chunk_size = runtime::find_option(chunk_options, {"miotts.text_chunk_size", "chunk_size"});

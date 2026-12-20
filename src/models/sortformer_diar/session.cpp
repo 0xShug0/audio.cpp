@@ -105,18 +105,9 @@ SortformerDiarSession::SortformerDiarSession(
           runtime::parse_size_mb_option(RuntimeSessionBase::options().options, {"sortformer_diar.graph_arena_mb"}, kDefaultGraphArenaBytes)),
       weight_context_bytes_(
           runtime::parse_size_mb_option(RuntimeSessionBase::options().options, {"sortformer_diar.weight_context_mb"}, kDefaultWeightContextBytes)),
-      matmul_weight_storage_type_(runtime::parse_tensor_storage_option(
-          RuntimeSessionBase::options().options,
-          "sortformer_diar.matmul_weight_type",
-          "sortformer_diar.weight_type",
-          engine::assets::TensorStorageType::F32,
-          {
-              engine::assets::TensorStorageType::Native,
-              engine::assets::TensorStorageType::F32,
-              engine::assets::TensorStorageType::F16,
-              engine::assets::TensorStorageType::BF16,
-              engine::assets::TensorStorageType::Q8_0,
-          })),
+      matmul_weight_storage_type_(engine::assets::parse_tensor_storage_type(
+          runtime::find_option(RuntimeSessionBase::options().options, {"sortformer_diar.matmul_weight_type"})
+              .value_or(runtime::find_option(RuntimeSessionBase::options().options, {"sortformer_diar.weight_type"}).value_or("f32")))),
       conv_weight_storage_type_(runtime::parse_tensor_storage_option(
           RuntimeSessionBase::options().options,
           "sortformer_diar.conv_weight_type",

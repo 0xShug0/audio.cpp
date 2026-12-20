@@ -45,17 +45,6 @@ void validate_audio_encoder_weight_storage(assets::TensorStorageType storage_typ
     throw std::runtime_error("audio8_asr.audio_encoder_weight_type currently supports only native, f32, and f16");
 }
 
-void validate_matmul_weight_storage(assets::TensorStorageType storage_type) {
-    if (storage_type == assets::TensorStorageType::Native ||
-        storage_type == assets::TensorStorageType::F32 ||
-        storage_type == assets::TensorStorageType::F16 ||
-        storage_type == assets::TensorStorageType::BF16 ||
-        storage_type == assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error("audio8_asr.weight_type supports only native, f32, f16, bf16, and q8_0");
-}
-
 assets::TensorStorageType parse_encoder_weight_storage(const runtime::SessionOptions & session_options) {
     const auto & options = session_options.options;
     // The encoder rejects on-the-fly quantized weights; already-quantized
@@ -71,15 +60,8 @@ assets::TensorStorageType parse_encoder_weight_storage(const runtime::SessionOpt
 
 assets::TensorStorageType parse_matmul_weight_storage(const runtime::SessionOptions & session_options) {
     const auto & options = session_options.options;
-    const auto type = runtime::parse_tensor_storage_option(
-        options,
-        "audio8_asr.weight_type",
-        assets::TensorStorageType::Native,
-        {assets::TensorStorageType::Native, assets::TensorStorageType::F32,
-         assets::TensorStorageType::F16, assets::TensorStorageType::BF16,
-         assets::TensorStorageType::Q8_0});
-    validate_matmul_weight_storage(type);
-    return type;
+    return engine::assets::parse_tensor_storage_type(
+        runtime::find_option(options, {"audio8_asr.weight_type"}).value_or("native"));
 }
 
 size_t encoder_graph_arena_bytes(const runtime::SessionOptions & session_options) {

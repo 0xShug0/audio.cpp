@@ -114,17 +114,6 @@ std::shared_ptr<const Qwen3ASRAssets> require_assets(
     return adapted;
 }
 
-void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
-    if (storage_type == engine::assets::TensorStorageType::Native ||
-        storage_type == engine::assets::TensorStorageType::F32 ||
-        storage_type == engine::assets::TensorStorageType::F16 ||
-        storage_type == engine::assets::TensorStorageType::BF16 ||
-        storage_type == engine::assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error(std::string(option_name) + " currently supports only native, f32, f16, bf16, and q8_0");
-}
-
 void validate_audio_encoder_weight_storage(engine::assets::TensorStorageType storage_type) {
     if (storage_type == engine::assets::TensorStorageType::Native ||
         storage_type == engine::assets::TensorStorageType::F32 ||
@@ -304,7 +293,6 @@ Qwen3ASRSession::Qwen3ASRSession(
         throw std::runtime_error("Qwen3 ASR supports offline and streaming sessions");
     }
     validate_audio_encoder_weight_storage(audio_encoder_weight_storage_type_);
-    validate_matmul_weight_storage(thinker_weight_storage_type_, "qwen3_asr.thinker_weight_type");
     for (const auto & [key, value] : options.options) {
         (void) value;
         if (key.rfind("qwen3_asr.", 0) == 0 &&

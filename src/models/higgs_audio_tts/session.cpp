@@ -24,17 +24,6 @@ using Clock = std::chrono::steady_clock;
 constexpr int64_t kDefaultTextChunkSize = 1024;
 constexpr int64_t kDefaultReferenceCacheSlots = 1;
 
-void validate_matmul_weight_storage(assets::TensorStorageType storage_type, const char * option_name) {
-    if (storage_type == assets::TensorStorageType::Native ||
-        storage_type == assets::TensorStorageType::F32 ||
-        storage_type == assets::TensorStorageType::F16 ||
-        storage_type == assets::TensorStorageType::BF16 ||
-        storage_type == assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error(std::string(option_name) + " currently supports only native, f32, f16, bf16, and q8_0");
-}
-
 uint64_t fnv1a_mix(uint64_t hash, const void * data, size_t size) {
     const auto * bytes = static_cast<const uint8_t *>(data);
     for (size_t i = 0; i < size; ++i) {
@@ -180,17 +169,14 @@ HiggsTTSSession::HiggsTTSSession(
 
     if (const auto it = options.options.find("higgs_audio_tts.weight_type"); it != options.options.end()) {
         const auto storage_type = assets::parse_tensor_storage_type(it->second);
-        validate_matmul_weight_storage(storage_type, "higgs_audio_tts.weight_type");
         ar_weight_storage_type_ = storage_type;
         codec_weight_storage_type_ = storage_type;
     }
     if (const auto it = options.options.find("higgs_audio_tts.ar_weight_type"); it != options.options.end()) {
         ar_weight_storage_type_ = assets::parse_tensor_storage_type(it->second);
-        validate_matmul_weight_storage(ar_weight_storage_type_, "higgs_audio_tts.ar_weight_type");
     }
     if (const auto it = options.options.find("higgs_audio_tts.codec_weight_type"); it != options.options.end()) {
         codec_weight_storage_type_ = assets::parse_tensor_storage_type(it->second);
-        validate_matmul_weight_storage(codec_weight_storage_type_, "higgs_audio_tts.codec_weight_type");
     }
     for (const auto & [key, _] : options.options) {
         if (key.rfind("higgs_audio_tts.", 0) == 0 &&

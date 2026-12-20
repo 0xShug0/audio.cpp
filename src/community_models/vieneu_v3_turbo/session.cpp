@@ -369,17 +369,6 @@ void validate_talker_weight_storage(engine::assets::TensorStorageType storage_ty
     throw std::runtime_error("VieNeu-TTS TTS talker_weight_type currently supports only native, f32, f16, bf16, and q8_0");
 }
 
-void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
-    if (storage_type == engine::assets::TensorStorageType::Native ||
-        storage_type == engine::assets::TensorStorageType::F32 ||
-        storage_type == engine::assets::TensorStorageType::F16 ||
-        storage_type == engine::assets::TensorStorageType::BF16 ||
-        storage_type == engine::assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error(std::string(option_name) + " currently supports only native, f32, f16, bf16, and q8_0");
-}
-
 void validate_conv_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
     if (storage_type == engine::assets::TensorStorageType::Native ||
         storage_type == engine::assets::TensorStorageType::F32 ||
@@ -434,7 +423,6 @@ VieNeuTTSSession::VieNeuTTSSession(
         options.options, {"vieneu_v3_turbo.speech_decoder_constant_context_mb"}, speech_decoder_constant_context_bytes_);
     if (const auto it = options.options.find("vieneu_v3_turbo.weight_type"); it != options.options.end()) {
         const auto storage_type = engine::assets::parse_tensor_storage_type(it->second);
-        validate_matmul_weight_storage(storage_type, "vieneu_v3_turbo.weight_type");
         validate_talker_weight_storage(storage_type);
         talker_weight_storage_type_ = storage_type;
     }
@@ -448,11 +436,9 @@ VieNeuTTSSession::VieNeuTTSSession(
     }
     if (const auto it = options.options.find("vieneu_v3_turbo.speech_encoder_weight_type"); it != options.options.end()) {
         speech_encoder_weight_storage_type_ = engine::assets::parse_tensor_storage_type(it->second);
-        validate_matmul_weight_storage(speech_encoder_weight_storage_type_, "vieneu_v3_turbo.speech_encoder_weight_type");
     }
     if (const auto it = options.options.find("vieneu_v3_turbo.speech_decoder_weight_type"); it != options.options.end()) {
         speech_decoder_weight_storage_type_ = engine::assets::parse_tensor_storage_type(it->second);
-        validate_matmul_weight_storage(speech_decoder_weight_storage_type_, "vieneu_v3_turbo.speech_decoder_weight_type");
     }
     if (const auto it = options.options.find("vieneu_v3_turbo.code_predictor_backend"); it != options.options.end()) {
         code_predictor_backend_ = parse_code_predictor_backend(it->second);

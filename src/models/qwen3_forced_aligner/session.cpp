@@ -53,17 +53,6 @@ engine::assets::TensorStorageType option_weight_type(
     return engine::assets::parse_tensor_storage_type(it->second);
 }
 
-void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
-    if (storage_type == engine::assets::TensorStorageType::Native ||
-        storage_type == engine::assets::TensorStorageType::F32 ||
-        storage_type == engine::assets::TensorStorageType::F16 ||
-        storage_type == engine::assets::TensorStorageType::BF16 ||
-        storage_type == engine::assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error(std::string(option_name) + " currently supports only native, f32, f16, bf16, and q8_0");
-}
-
 void validate_audio_encoder_weight_storage(engine::assets::TensorStorageType storage_type) {
     if (storage_type == engine::assets::TensorStorageType::Native ||
         storage_type == engine::assets::TensorStorageType::F32 ||
@@ -126,7 +115,6 @@ Qwen3ForcedAlignerSession::Qwen3ForcedAlignerSession(
         throw std::runtime_error("Qwen3 forced aligner currently supports offline sessions");
     }
     validate_audio_encoder_weight_storage(audio_encoder_weight_storage_type_);
-    validate_matmul_weight_storage(thinker_weight_storage_type_, "qwen3_forced_aligner.thinker_weight_type");
     for (const auto & [key, value] : options.options) {
         (void) value;
         if (key.rfind("qwen3_forced_aligner.", 0) == 0 &&

@@ -91,17 +91,6 @@ bool is_v2_5_variant(const IndexTTS2Assets & assets) {
     return index_tts2_variant_from_version(assets.config.version) == IndexTTS2Variant::kV2_5;
 }
 
-void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
-    if (storage_type == engine::assets::TensorStorageType::Native ||
-        storage_type == engine::assets::TensorStorageType::F32 ||
-        storage_type == engine::assets::TensorStorageType::F16 ||
-        storage_type == engine::assets::TensorStorageType::BF16 ||
-        storage_type == engine::assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error(std::string(option_name) + " supports only native, f32, f16, bf16, and q8_0");
-}
-
 void validate_conv_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
     if (storage_type == engine::assets::TensorStorageType::Native ||
         storage_type == engine::assets::TensorStorageType::F32 ||
@@ -280,7 +269,6 @@ IndexTTS2Session::IndexTTS2Session(
     }
     if (const auto it = options.options.find("index_tts2.weight_type"); it != options.options.end()) {
         matmul_weight_storage_type_ = engine::assets::parse_tensor_storage_type(it->second);
-        validate_matmul_weight_storage(matmul_weight_storage_type_, "index_tts2.weight_type");
     }
     if (const auto it = options.options.find("index_tts2.conv_weight_type"); it != options.options.end()) {
         conv_weight_storage_type_ = engine::assets::parse_tensor_storage_type(it->second);

@@ -129,15 +129,6 @@ engine::assets::TensorStorageType option_weight_type(
     return engine::assets::parse_tensor_storage_type(it->second);
 }
 
-void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, std::string_view option_name) {
-    if (storage_type == engine::assets::TensorStorageType::Native ||
-        storage_type == engine::assets::TensorStorageType::F32 ||
-        storage_type == engine::assets::TensorStorageType::F16 ||
-        storage_type == engine::assets::TensorStorageType::BF16 ||
-        storage_type == engine::assets::TensorStorageType::Q8_0) { return; }
-    throw std::runtime_error(std::string(option_name) + " supports only native, f32, f16, bf16, and q8_0");
-}
-
 void validate_conv_weight_storage(engine::assets::TensorStorageType storage_type, std::string_view option_name) {
     if (storage_type == engine::assets::TensorStorageType::Native ||
         storage_type == engine::assets::TensorStorageType::F32 ||
@@ -259,7 +250,6 @@ ParakeetTDTSessionBase::ParakeetTDTSessionBase(
         task_.mode != runtime::RunMode::Streaming) {
         throw std::runtime_error("Parakeet TDT supports offline and buffered-streaming sessions");
     }
-    validate_matmul_weight_storage(matmul_weight_storage_type_, option_prefix_ + "weight_type");
     validate_conv_weight_storage(conv_weight_storage_type_, option_prefix_ + "conv_weight_type");
     validate_session_option_keys(options, *contract_);
     validate_duration_contract_options(options, option_prefix_);

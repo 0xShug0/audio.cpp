@@ -30,17 +30,6 @@ std::shared_ptr<const R2T2ASRAssets> require_assets(std::shared_ptr<const R2T2AS
     return assets;
 }
 
-void validate_matmul_weight_storage(engine::assets::TensorStorageType storage_type, const char * option_name) {
-    if (storage_type == engine::assets::TensorStorageType::Native ||
-        storage_type == engine::assets::TensorStorageType::F32 ||
-        storage_type == engine::assets::TensorStorageType::F16 ||
-        storage_type == engine::assets::TensorStorageType::BF16 ||
-        storage_type == engine::assets::TensorStorageType::Q8_0) {
-        return;
-    }
-    throw std::runtime_error(std::string(option_name) + " currently supports only native, f32, f16, bf16, and q8_0");
-}
-
 void validate_audio_encoder_weight_storage(engine::assets::TensorStorageType storage_type) {
     if (storage_type == engine::assets::TensorStorageType::Native ||
         storage_type == engine::assets::TensorStorageType::F32 ||
@@ -150,7 +139,6 @@ R2T2ASRSession::R2T2ASRSession(
         throw std::runtime_error("R2T2 ASR supports offline and streaming sessions");
     }
     validate_audio_encoder_weight_storage(audio_encoder_weight_storage_type_);
-    validate_matmul_weight_storage(thinker_weight_storage_type_, "confucius4_r2t2.thinker_weight_type");
 
     if (const auto value = runtime::parse_float_option(options.options, {"confucius4_r2t2.chunk_size_ms"})) {
         stream_config_.chunk_seconds = static_cast<double>(*value) / 1000.0;

@@ -108,11 +108,9 @@ KokoroTTSSession::KokoroTTSSession(
     }
     const auto & session_options = RuntimeSessionBase::options().options;
     using T = engine::assets::TensorStorageType;
-    matmul_weight_storage_type_ = runtime::parse_tensor_storage_option(
-        session_options,
-        "kokoro_tts.weight_type",
-        matmul_weight_storage_type_,
-        {T::Native, T::F32, T::F16, T::BF16, T::Q8_0});
+    if (const auto value = runtime::find_option(session_options, {"kokoro_tts.weight_type"})) {
+        matmul_weight_storage_type_ = engine::assets::parse_tensor_storage_type(*value);
+    }
     conv_weight_storage_type_ = runtime::parse_tensor_storage_option(
         session_options,
         "kokoro_tts.conv_weight_type",

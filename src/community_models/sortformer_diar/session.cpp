@@ -70,14 +70,9 @@ SortformerV2Session::SortformerV2Session(
           options.options, {"sortformer_diar_v2.graph_arena_mb"}, kDefaultGraphArenaBytes)),
       weight_context_bytes_(runtime::parse_size_mb_option(
           options.options, {"sortformer_diar_v2.weight_context_mb"}, kDefaultWeightContextBytes)),
-      matmul_weight_storage_type_(runtime::parse_tensor_storage_option(
-          options.options,
-          "sortformer_diar_v2.matmul_weight_type",
-          "sortformer_diar_v2.weight_type",
-          assets::TensorStorageType::F32,
-          {assets::TensorStorageType::Native, assets::TensorStorageType::F32,
-           assets::TensorStorageType::F16, assets::TensorStorageType::BF16,
-           assets::TensorStorageType::Q8_0})),
+      matmul_weight_storage_type_(engine::assets::parse_tensor_storage_type(
+          runtime::find_option(options.options, {"sortformer_diar_v2.matmul_weight_type"})
+              .value_or(runtime::find_option(options.options, {"sortformer_diar_v2.weight_type"}).value_or("f32")))),
       conv_weight_storage_type_(runtime::parse_tensor_storage_option(
           options.options,
           "sortformer_diar_v2.conv_weight_type",
