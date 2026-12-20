@@ -13,6 +13,7 @@
 | DBS | `dbs` | `sep` dialogue/music/SFX | [DBS](models/dbs.md) |
 | DeFormer | `deformer` | `sep` 12 instrument-family stems | [DeFormer](models/deformer.md) |
 | Dettato (experimental) | `dettato` | `midi` multi-instrument audio transcription | [Dettato](models/dettato.md) |
+| DialogueSidon2 | `dialogue_sidon2` | `sep` two-speaker dialogue separation and restoration | [DialogueSidon2](models/dialogue_sidon2.md) |
 | GTCRN | `gtcrn`, `gtcrn_dns3`, `gtcrn_vctk`, `gtcrn_streaming` | framework denoise utility API | [GTCRN](#gtcrn) |
 | HTDemucs | `htdemucs` | `sep` | [HTDemucs](#htdemucs) |
 | LFM2.5-Audio | `lfm2_audio` | `s2s` spoken chat (also `asr`, `tts`) | [LFM2.5-Audio](models/lfm2_audio.md) |
@@ -33,7 +34,6 @@
 | SheetSage2 | `sheetsage2` | `midi` audio to ABC score | [SheetSage2](#sheetsage2) |
 | Sidon | `sidon` | `s2s` single-speaker speech restoration | [Sidon](models/sidon.md) |
 | SoulX-Singer SVC | `soulx_singer` | `svc` singing voice conversion | [SoulX-Singer](models/soulx_singer.md) |
-| DialogueSidon2 | `dialogue_sidon2` | `sep` two-speaker dialogue separation and restoration | [DialogueSidon2](models/dialogue_sidon2.md) |
 | TF-GridNet | `tf_gridnet` | `sep` | [TF-GridNet](models/tf_gridnet.md) |
 | Tone Color VC | `tone_color_vc` | `vc` | [Tone Color VC](models/tone_color_vc.md) |
 | UniverSR | `universr` | `s2s` audio/speech super-resolution | [UniverSR](models/universr.md) |

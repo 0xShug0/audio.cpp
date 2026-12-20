@@ -17,8 +17,8 @@
 | Nemotron 3 Diarization | `nemotron_3_diar` | `diar` | [Model guide](models/nemotron_3_diar.md) |
 | OpenWakeWord Alexa | `open_wake_word` | `wake` | [Model guide](models/open_wake_word.md) |
 | PulseVAD | `pulsevad` | `vad` | [PulseVAD](models/pulsevad.md) |
-| Qwen-Audio-Jev Tiny | `qwen_audio_jev` | `cls` | [Model guide](models/qwen_audio_jev.md) |
 | Qwen3 Forced Aligner | `qwen3_forced_aligner` | `align` | [Qwen3 Forced Aligner](models/qwen3_forced_aligner.md) |
+| Qwen-Audio-Jev Tiny | `qwen_audio_jev` | `cls` | [Model guide](models/qwen_audio_jev.md) |
 | sherpa-onnx Zipformer KWS | `sherpa_kws` | `wake` | [Model guide](models/sherpa_kws.md) |
 | Silero VAD | `silero_vad` | `vad` | [Silero VAD](#silero-vad) |
 | Smart Turn v3.2 | `smart_turn` | `turn` | [Smart Turn](models/smart_turn.md) |
