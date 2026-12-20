@@ -30,7 +30,7 @@ std::shared_ptr<const ChatterboxEnglishTokenizerModel> load_chatterbox_multiling
     const std::filesystem::path & tokenizer_path,
     const ChatterboxMultilingualTextResources & resources);
 
-std::string normalize_chatterbox_tts_text(const std::string & text);
+std::string normalize_chatterbox_tts_text(const std::string & text, bool multilingual);
 std::vector<std::string> supported_chatterbox_language_codes();
 std::string normalize_chatterbox_language_code(const std::string & language);
 bool chatterbox_language_uses_multilingual_t3(const std::string & language);
