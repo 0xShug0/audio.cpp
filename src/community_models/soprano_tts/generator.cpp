@@ -108,7 +108,8 @@ modules::DecoderActivationCastPolicy soprano_activation_cast_policy(
 
 modules::CausalDecoderConfig make_soprano_qwen3_config(
     const SopranoTTSConfig & config,
-    core::BackendType backend_type) {
+    core::BackendType backend_type,
+    ggml_type lm_head_weight_type) {
     modules::CausalDecoderConfig out;
     out.stack.hidden_size = config.hidden_size;
     out.stack.num_attention_heads = config.attention_heads;
@@ -134,7 +135,10 @@ modules::CausalDecoderConfig make_soprano_qwen3_config(
     out.logits_mode = modules::CausalDecoderLogitsMode::LastStep;
     out.use_lm_head_bias = false;
     out.lm_head_precision = GGML_PREC_DEFAULT;
-    if (backend_type == core::BackendType::Vulkan || backend_type == core::BackendType::Metal) {
+    if (backend_type == core::BackendType::Metal) {
+        // Metal's F32 and Q8_0 matrix-vector kernels require F32 activations.
+        out.lm_head_input_type = lm_head_weight_type == GGML_TYPE_F16 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+    } else if (backend_type == core::BackendType::Vulkan) {
         out.lm_head_input_type = GGML_TYPE_F16;
     } else if (backend_type != core::BackendType::Cpu) {
         out.lm_head_input_type = GGML_TYPE_BF16;
@@ -173,11 +177,12 @@ weights->final_norm = binding::norm_weight_from_source(
 modules::CausalDecoderRuntimeConfig make_soprano_decode_runtime_config(
     const SopranoTTSConfig & config,
     core::BackendType backend_type,
+    ggml_type lm_head_weight_type,
     size_t prefill_graph_arena_bytes,
     size_t decode_graph_arena_bytes) {
     modules::CausalDecoderRuntimeConfig out;
     out.trace_name = "soprano_tts.lm";
-    out.decoder = make_soprano_qwen3_config(config, backend_type);
+    out.decoder = make_soprano_qwen3_config(config, backend_type, lm_head_weight_type);
     out.prefill_graph_arena_bytes = prefill_graph_arena_bytes;
     out.decode_graph_arena_bytes = decode_graph_arena_bytes;
     // Both logits (sampling + EOS) and the 512-d hidden frame (audio) are needed.
@@ -223,7 +228,7 @@ public:
         qwen3_runtime = std::make_unique<modules::CausalDecoderRuntime>(
             execution,
             make_soprano_decode_runtime_config(
-                assets_->config, backend_type_,
+                assets_->config, backend_type_, weights_->lm_head.weight.type,
                 prefill_graph_arena_bytes, decode_graph_arena_bytes),
             make_soprano_decode_weights(*weights_));
     }
