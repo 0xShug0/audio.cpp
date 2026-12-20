@@ -6392,6 +6392,12 @@ struct ggml_tensor * ggml_flash_attn_ext_with_bias_mask(
         logit_softcap);
 }
 
+void ggml_flash_attn_ext_set_lowering(struct ggml_tensor * a, enum ggml_flash_attn_ext_lowering lowering) {
+    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
+    GGML_ASSERT(lowering == GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT || lowering == GGML_FLASH_ATTN_EXT_LOWERING_CUDA_TILE_128);
+    ggml_set_op_params_i32(a, 4, lowering);
+}
+
 void ggml_flash_attn_ext_set_prec(
         struct ggml_tensor * a,
         enum ggml_prec       prec) {

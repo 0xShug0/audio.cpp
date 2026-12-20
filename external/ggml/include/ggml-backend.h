@@ -221,7 +221,7 @@ extern "C" {
 
     // Split buffer type for tensor parallelism (old)
     typedef ggml_backend_buffer_type_t   (*ggml_backend_split_buffer_type_t)(int main_device, const float * tensor_split);
-    // Optional per-graph pointwise lowering. A zero mask unregisters the graph.
+    // Optional per-graph fusion of eligible operation sequences. A zero mask unregisters the graph.
     // First registration must precede allocation; it may reorder pure nodes.
     // Registration must not change while the graph is executing. The backend
     // returns the supported subset; unsupported patterns retain ordinary ops.
@@ -229,6 +229,10 @@ extern "C" {
         GGML_BACKEND_GRAPH_FUSION_NORM_AFFINE = 1u << 0,
         GGML_BACKEND_GRAPH_FUSION_BIAS_ACTIVATION = 1u << 1,
         GGML_BACKEND_GRAPH_FUSION_GATED_RESIDUAL = 1u << 2,
+        // CUDA F32 RMS_NORM -> MUL -> Vision RoPE with 64 channels per head and two 16-dimension sections.
+        GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE = 1u << 3,
+        // CUDA F32 bias ADD directly followed by GELU_ERF.
+        GGML_BACKEND_GRAPH_FUSION_BIAS_GELU_ERF = 1u << 4,
     };
     typedef uint32_t (*ggml_backend_set_graph_fusions_t)(
         ggml_backend_t backend, struct ggml_cgraph * graph, uint32_t mask);

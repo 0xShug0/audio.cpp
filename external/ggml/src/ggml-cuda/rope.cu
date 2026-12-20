@@ -677,3 +677,53 @@ void ggml_cuda_op_rope_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst) 
 void ggml_cuda_op_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rope, ggml_tensor * set_rows) {
     ggml_cuda_op_rope_impl<true>(ctx, rope, set_rows);
 }
+
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+// One warp owns a 64-channel head. Keep the two halves in registers through
+// normalization and rotation, with the same two partial sums as RMSNorm.
+static __global__ void rms_norm_vision_rope_64(const float * x, const float * weight, const int32_t * pos,
+        float * dst, int heads, int length, int64_t token_stride, int64_t batch_stride, float eps, float theta_scale) {
+    const int lane = threadIdx.x;
+    const int row = blockIdx.x * blockDim.y + threadIdx.y;
+    if (row >= length * heads) return;
+    const int token = row / heads;
+    x += blockIdx.y * batch_stride + token * token_stride + (row % heads) * 64 + lane;
+    dst += (int64_t(blockIdx.y) * length * heads + row) * 64 + lane;
+    const float a = x[0], b = x[32];
+    const float left = warp_reduce_sum(a * a), right = warp_reduce_sum(b * b);
+    const float sum = __shfl_sync(0xffffffff, left + right, 0);
+    const float inv = rsqrtf(__fadd_rn(sum / 64.0f, eps));
+    const float u = __fmul_rn(__fmul_rn(inv, a), weight[lane]);
+    const float v = __fmul_rn(__fmul_rn(inv, b), weight[lane + 32]);
+    const float angle = pos[token + (lane / 16) * length] * powf(theta_scale, lane % 16);
+    float c, s;
+    rope_yarn<true>(angle, 1.0f, {}, 2*lane, 0.0f, 1.0f, c, s);
+    dst[0] = __fmaf_rn(u, c, -__fmul_rn(v, s));
+    dst[32] = __fmaf_rn(u, s, __fmul_rn(v, c));
+}
+
+bool ggml_cuda_try_rms_norm_vision_rope(ggml_backend_cuda_context & ctx, const ggml_tensor * norm,
+                                        const ggml_tensor * mul, ggml_tensor * rope) {
+    const auto * x = norm->src[0];
+    const auto * w = mul->src[1];
+    const auto * pos = rope->src[1];
+    const auto * p = rope->op_params;
+    if (mul->src[0] != norm || rope->src[0] != mul || rope->src[2] || p[1] != 32 ||
+        p[2] != GGML_ROPE_TYPE_VISION || p[11] != 16 || p[12] != 16 ||
+        x->type != GGML_TYPE_F32 || w->type != GGML_TYPE_F32 || rope->type != GGML_TYPE_F32 ||
+        x->ne[0] != 64 || x->nb[0] != sizeof(float) || x->nb[1] != 64*sizeof(float) ||
+        !ggml_is_contiguous(w) || ggml_nelements(w) != 64 || w->ne[0] != 64 ||
+        !ggml_is_contiguous(rope) || !ggml_are_same_shape(x, rope) || x->ne[3] > 65535 ||
+        x->ne[1]*x->ne[2] > INT_MAX - 8 || !ggml_is_contiguous(pos) ||
+        pos->type != GGML_TYPE_I32 || ggml_nelements(pos) < 2*x->ne[2]) return false;
+    float eps, params[4];
+    memcpy(&eps, norm->op_params, sizeof(eps));
+    memcpy(params, p + 5, sizeof(params));
+    if (params[1] != 1 || params[2] != 0 || params[3] != 1) return false;
+    const dim3 grid((x->ne[1]*x->ne[2]+7)/8, x->ne[3]);
+    rms_norm_vision_rope_64<<<grid, dim3(32, 8), 0, ctx.stream()>>>(
+        (const float *)x->data, (const float *)w->data, (const int32_t *)pos->data, (float *)rope->data,
+        x->ne[1], x->ne[2], x->nb[2]/sizeof(float), x->nb[3]/sizeof(float), eps, powf(params[0], -2.0f/32));
+    return true;
+}
+#endif
