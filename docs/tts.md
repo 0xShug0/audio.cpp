@@ -905,6 +905,11 @@ audiocpp_cli --task tts --family supertonic --model /path/to/supertonic-3 --back
 The legacy request name `speaking_rate` remains accepted for `speed`. Use only
 one name for each request control.
 
+On the CPU backend the ConvNeXt GELUs use the vectorized erf
+(`ggml_gelu_erf_approx`) instead of the scalar `erff` loop; other backends keep
+exact erf. Both are within about one ulp of the true erf, but the last bits
+differ, so CPU output is not byte-identical to the scalar path.
+
 ### Q8_0 Package
 
 A Q8_0 package can be made from the F16 package. Every tensor keeps its F16

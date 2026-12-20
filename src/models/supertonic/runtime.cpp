@@ -476,6 +476,13 @@ core::TensorValue contiguous_rows(core::ModuleBuildContext & ctx, const core::Te
     return core::wrap_tensor(ggml_cont(ctx.ggml, input.tensor), input.shape, input.type);
 }
 
+// GELU of the ConvNeXt blocks: the vectorized erf (ggml_gelu_erf_approx, as Voice Isolator and CrisperWhisper use) on
+// the CPU backend, the only backend with that kernel, instead of the scalar erff loop; exact erf everywhere else.
+modules::GeluApproximation convnext_gelu(core::BackendType backend) {
+    return backend == core::BackendType::Cpu ? modules::GeluApproximation::ApproxErf
+                                             : modules::GeluApproximation::ExactErf;
+}
+
 // Depthwise conv whose bias is added by broadcasting it over time: the module's own bias path repeats the bias to the
 // full output first. Same additions, so the output is unchanged.
 core::TensorValue depthwise_conv1d(
@@ -637,7 +644,7 @@ core::TensorValue vocoder_block(
         // [B, T, C] layout the norm already produced (same math as the k=1 convs below).
         x = modules::LinearModule({x.shape.last_dim(), weights.pw1_weight.shape.dims[0], true}).build(
             ctx, core::ensure_backend_addressable_layout(ctx, x), {weights.pw1_weight, weights.pw1_bias});
-        x = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, x);
+        x = modules::GeluModule({convnext_gelu(ctx.backend_type)}).build(ctx, x);
         x = modules::LinearModule({x.shape.last_dim(), weights.pw2_weight.shape.dims[0], true}).build(
             ctx, core::ensure_backend_addressable_layout(ctx, x), {weights.pw2_weight, weights.pw2_bias});
         // gamma scales channels, the innermost axis here: ggml broadcasts it along the rows without a copy
@@ -652,7 +659,7 @@ core::TensorValue vocoder_block(
         weights.pw1_weight.shape.dims[0],
         true,
     }).build(ctx, x, {weights.pw1_weight, weights.pw1_bias});
-    x = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, x);
+    x = modules::GeluModule({convnext_gelu(ctx.backend_type)}).build(ctx, x);
     x = modules::PointwiseConv1dModule({
         x.shape.dims[1],
         weights.pw2_weight.shape.dims[0],
@@ -1146,7 +1153,7 @@ private:
     }
 
     core::TensorValue gelu(const core::TensorValue & value) {
-        return modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx_, value);
+        return modules::GeluModule({convnext_gelu(ctx_.backend_type)}).build(ctx_, value);
     }
 
     core::TensorValue text_cross_attention(
