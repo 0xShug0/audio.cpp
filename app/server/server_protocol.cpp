@@ -86,9 +86,12 @@ engine::runtime::TaskRequest apply_default_request_options(
 static engine::runtime::TaskRequest
 read_speech_request(const Value &body, const SpeechRequestContext &context) {
   engine::runtime::TaskRequest request;
+  // Some OpenAI-compatible clients send lang_code instead of language.
+  const char *language_key =
+      body.find("language") != nullptr ? "language" : "lang_code";
   request.text_input = engine::runtime::Transcript{
       engine::io::json::require_string(body, "input"),
-      engine::io::json::optional_string(body, "language", ""),
+      engine::io::json::optional_string(body, language_key, ""),
   };
 
   request.options = options_from_object(body.find("options"));
