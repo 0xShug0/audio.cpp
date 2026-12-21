@@ -26,8 +26,8 @@
       {
         "name": "stop_after",
         "type": "enum",
-        "values": ["semantic", "audio"],
-        "description": "Stop after semantic codes (offline only) or render audio.",
+        "values": ["abc", "semantic", "audio"],
+        "description": "Stop after generating an ABC score or semantic codes (offline only), or render audio.",
         "required": false,
         "default": "audio"
       },
@@ -52,6 +52,18 @@
         "type": "string",
         "description": "Lyric language code; auto uses the model's plan, with zxx for instrumental music.",
         "default": "auto",
+        "required": false
+      },
+      {
+        "name": "abc",
+        "type": "string",
+        "description": "External ABC score text in place of score generation.",
+        "required": false
+      },
+      {
+        "name": "abc_file",
+        "type": "string",
+        "description": "Server-local path to an external ABC score.",
         "required": false
       },
       {

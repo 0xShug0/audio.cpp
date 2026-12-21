@@ -38,6 +38,7 @@
   import { base64Bytes } from '$lib/media/pcm_wav';
   import { sessionOptionsMatch } from '$lib/session_drift';
   import MediaPreview from '$lib/MediaPreview.svelte';
+  import MusicArtifacts from '$lib/models/MusicArtifacts.svelte';
   import LoraControls from '$lib/LoraControls.svelte';
   import VoicePicker from '$lib/VoicePicker.svelte';
   import { defaultChunkBudget, splitTtsChunks } from '$lib/text';
@@ -1681,6 +1682,8 @@
       .filter(([name, value]) => {
         const spec = paramSpecs.find((candidate) => candidate.name === name);
         if (spec?.scope === 'session') return false;
+        if ((selected.family === 'ace_music' || usesYue2Request) && name === 'stop_after' && useStreamOutput) return false;
+        if (selected.family === 'ace_music' && name === 'abc' && !String(value).trim()) return false;
         if (value === '' && spec && spec.default === undefined) return false;
         if (selected?.family === 'canary_asr' && name === 'target_language' && value === '') return false;
         if (selected?.family === 'universr' && name === 'input_sample_rate' && value === '') return false;
@@ -3545,6 +3548,13 @@
                 placeholder={tr('voice.dialoguePlaceholder')}></textarea>
             {/if}
           </div>
+        {/if}
+
+        {#if selected.family === 'ace_music' || usesYue2Request}
+          {#key selected.id}
+            <MusicArtifacts ace={selected.family === 'ace_music'} streaming={useStreamOutput}
+              busy={running || loadingModel} bind:values={advancedValues} />
+          {/key}
         {/if}
 
         {#if loraParamSpecs.length}
