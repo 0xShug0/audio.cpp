@@ -296,6 +296,26 @@ static bool ggml_metal_is_round_bf16_node(const ggml_tensor * node) {
            node->type == GGML_TYPE_F32;
 }
 
+static bool ggml_metal_is_f4_aligned(const ggml_tensor * t) {
+    return (ggml_metal_get_buffer_id(t).offs % 16) == 0 && (t->nb[1] % 16) == 0;
+}
+
+static bool ggml_metal_is_same_layout_alias(const ggml_tensor * a, const ggml_tensor * b) {
+    const ggml_metal_buffer_id ba = ggml_metal_get_buffer_id(a);
+    const ggml_metal_buffer_id bb = ggml_metal_get_buffer_id(b);
+    return ba.metal == bb.metal && ba.offs == bb.offs && a->nb[1] == b->nb[1];
+}
+
+static ggml_metal_pipeline_with_params ggml_metal_get_or_compile_pipeline(
+        ggml_metal_library_t lib,
+        const char * name) {
+    auto res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+    return res;
+}
+
 // round(gate) -> silu -> round, round(up) -> mul -> round in one kernel (same values as the unfused chain).
 static int ggml_metal_try_fuse_round_swiglu(ggml_metal_op_t ctx, int idx) {
     if (!ctx->use_fusion || idx + 5 >= ctx->n_nodes()) {
@@ -394,9 +414,6 @@ static int ggml_metal_try_fuse_round_swiglu(ggml_metal_op_t ctx, int idx) {
         }
         seen[used[i]] = true;
     }
-    if (!ggml_metal_is_round_bf16_node(nodes[out_idx])) {
-        return 0;
-    }
 
     const ggml_tensor * g = nodes[rg_idx]->src[0];
     const ggml_tensor * u = nodes[ru_idx]->src[0];
@@ -415,19 +432,11 @@ static int ggml_metal_try_fuse_round_swiglu(ggml_metal_op_t ctx, int idx) {
     if (n5->ne[2] != 1 || n5->ne[3] != 1 || n5->ne[0] % 4 != 0) {
         return 0;
     }
-    const auto is_f4_aligned = [](const ggml_tensor * t) {
-        return (ggml_metal_get_buffer_id(t).offs % 16) == 0 && (t->nb[1] % 16) == 0;
-    };
-    const auto is_same_layout_alias = [](const ggml_tensor * a, const ggml_tensor * b) {
-        const ggml_metal_buffer_id ba = ggml_metal_get_buffer_id(a);
-        const ggml_metal_buffer_id bb = ggml_metal_get_buffer_id(b);
-        return ba.metal == bb.metal && ba.offs == bb.offs && a->nb[1] == b->nb[1];
-    };
-    if (!is_f4_aligned(g) || !is_f4_aligned(u) || !is_f4_aligned(n5)) {
+    if (!ggml_metal_is_f4_aligned(g) || !ggml_metal_is_f4_aligned(u) || !ggml_metal_is_f4_aligned(n5)) {
         return 0;
     }
-    if ((ggml_metal_tensors_overlap(n5, g) && !is_same_layout_alias(n5, g)) ||
-        (ggml_metal_tensors_overlap(n5, u) && !is_same_layout_alias(n5, u))) {
+    if ((ggml_metal_tensors_overlap(n5, g) && !ggml_metal_is_same_layout_alias(n5, g)) ||
+        (ggml_metal_tensors_overlap(n5, u) && !ggml_metal_is_same_layout_alias(n5, u))) {
         return 0;
     }
 
@@ -449,11 +458,7 @@ static int ggml_metal_try_fuse_round_swiglu(ggml_metal_op_t ctx, int idx) {
         /*.nbd  =*/ uint64_t(n5->nb[1]),
     };
 
-    const char * swiglu_name = "kernel_round_swiglu_f32_4";
-    auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, swiglu_name);
-    if (!pipeline.pipeline) {
-        pipeline = ggml_metal_library_compile_pipeline(ctx->lib, swiglu_name, swiglu_name, nullptr);
-    }
+    auto pipeline = ggml_metal_get_or_compile_pipeline(ctx->lib, "kernel_round_swiglu_f32_4");
     if (!pipeline.pipeline) {
         return 0;
     }
@@ -3883,27 +3888,20 @@ static bool ggml_metal_try_fuse_add_rms_norm(ggml_metal_op_t ctx, int idx, ggml_
 
     // The rounded residual is consumed by the skip connection and by the norm, so it
     // must be written without cross-row aliasing against inputs, weights, or dst_norm.
-    const auto is_same_layout_alias = [](const ggml_tensor * a, const ggml_tensor * b) {
-        const ggml_metal_buffer_id ba = ggml_metal_get_buffer_id(a);
-        const ggml_metal_buffer_id bb = ggml_metal_get_buffer_id(b);
-        return ba.metal == bb.metal && ba.offs == bb.offs && a->nb[1] == b->nb[1];
-    };
     if (ggml_metal_tensors_overlap(f1, f4) ||
         ggml_metal_tensors_overlap(f1, f3->src[1]) ||
         ggml_metal_tensors_overlap(f4, op->src[0]) ||
         ggml_metal_tensors_overlap(f4, op->src[1]) ||
         ggml_metal_tensors_overlap(f4, f3->src[1]) ||
-        (ggml_metal_tensors_overlap(f1, op->src[0]) && !is_same_layout_alias(f1, op->src[0])) ||
-        (ggml_metal_tensors_overlap(f1, op->src[1]) && !is_same_layout_alias(f1, op->src[1]))) {
+        (ggml_metal_tensors_overlap(f1, op->src[0]) && !ggml_metal_is_same_layout_alias(f1, op->src[0])) ||
+        (ggml_metal_tensors_overlap(f1, op->src[1]) && !ggml_metal_is_same_layout_alias(f1, op->src[1]))) {
         return false;
     }
 
     // kernel_add_rms_norm_mul_round_f32_4 accesses all five buffers as device float4 *.
-    const auto is_f4_aligned = [](const ggml_tensor * t) {
-        return (ggml_metal_get_buffer_id(t).offs % 16) == 0 && (t->nb[1] % 16) == 0;
-    };
-    if (!is_f4_aligned(op->src[0]) || !is_f4_aligned(op->src[1]) || !is_f4_aligned(f3->src[1]) ||
-        !is_f4_aligned(f1) || !is_f4_aligned(f4)) {
+    if (!ggml_metal_is_f4_aligned(op->src[0]) || !ggml_metal_is_f4_aligned(op->src[1]) ||
+        !ggml_metal_is_f4_aligned(f3->src[1]) || !ggml_metal_is_f4_aligned(f1) ||
+        !ggml_metal_is_f4_aligned(f4)) {
         return false;
     }
 
@@ -3927,11 +3925,7 @@ static bool ggml_metal_try_fuse_add_rms_norm(ggml_metal_op_t ctx, int idx, ggml_
         return false;
     }
 
-    const char * name = "kernel_add_rms_norm_mul_round_f32_4";
-    auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, name);
-    if (!pipeline.pipeline) {
-        pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
-    }
+    auto pipeline = ggml_metal_get_or_compile_pipeline(ctx->lib, "kernel_add_rms_norm_mul_round_f32_4");
     if (!pipeline.pipeline) {
         return false;
     }
@@ -4004,17 +3998,10 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
                 return 5;
             }
 
-            const auto is_f4_aligned = [](const ggml_tensor * t) {
-                return (ggml_metal_get_buffer_id(t).offs % 16) == 0 && (t->nb[1] % 16) == 0;
-            };
-            const auto is_same_layout_alias = [](const ggml_tensor * a, const ggml_tensor * b) {
-                const ggml_metal_buffer_id ba = ggml_metal_get_buffer_id(a);
-                const ggml_metal_buffer_id bb = ggml_metal_get_buffer_id(b);
-                return ba.metal == bb.metal && ba.offs == bb.offs && a->nb[1] == b->nb[1];
-            };
-            if (is_f4_aligned(op->src[0]) && is_f4_aligned(op->src[1]) && is_f4_aligned(f1) &&
-                (!ggml_metal_tensors_overlap(f1, op->src[0]) || is_same_layout_alias(f1, op->src[0])) &&
-                (!ggml_metal_tensors_overlap(f1, op->src[1]) || is_same_layout_alias(f1, op->src[1]))) {
+            if (ggml_metal_is_f4_aligned(op->src[0]) && ggml_metal_is_f4_aligned(op->src[1]) &&
+                ggml_metal_is_f4_aligned(f1) &&
+                (!ggml_metal_tensors_overlap(f1, op->src[0]) || ggml_metal_is_same_layout_alias(f1, op->src[0])) &&
+                (!ggml_metal_tensors_overlap(f1, op->src[1]) || ggml_metal_is_same_layout_alias(f1, op->src[1]))) {
                 ggml_metal_kargs_add_round args_round = {
                     /*.ne00 =*/ int32_t(op->ne[0] / 4),
                     /*.ne01 =*/ int32_t(op->ne[1]),
@@ -4022,11 +4009,7 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
                     /*.nbb  =*/ uint64_t(op->src[1]->nb[1]),
                     /*.nbd  =*/ uint64_t(f1->nb[1]),
                 };
-                const char * round_name = "kernel_add_round_bf16_f32_4";
-                auto pipeline_round = ggml_metal_library_get_pipeline(ctx->lib, round_name);
-                if (!pipeline_round.pipeline) {
-                    pipeline_round = ggml_metal_library_compile_pipeline(ctx->lib, round_name, round_name, nullptr);
-                }
+                auto pipeline_round = ggml_metal_get_or_compile_pipeline(ctx->lib, "kernel_add_round_bf16_f32_4");
                 if (pipeline_round.pipeline) {
                     if (!ggml_metal_op_concurrency_check(ctx, f1)) {
                         ggml_metal_op_concurrency_reset(ctx);
@@ -4559,6 +4542,7 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
     bool transpose_dst = false;
     bool fuse_set_rows = false;
     ggml_tensor * set_rows_tensor = nullptr;
+    ggml_metal_pipeline_with_params pipeline_sr = {};
     ggml_tensor * dst_tensor = op;
     if (ctx->use_fusion && idx + 1 < ctx->n_nodes()) {
         const int mode = ((const int32_t *) op->op_params)[2];
@@ -4673,16 +4657,13 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
                         n_views++;
                     }
                     if (cur == f1 && r == raw_f1) {
-                        const char * sr_name = "kernel_rope_norm_f32_set_rows_f16";
-                        auto pipeline_sr = ggml_metal_library_get_pipeline(lib, sr_name);
-                        if (!pipeline_sr.pipeline) {
-                            pipeline_sr = ggml_metal_library_compile_pipeline(lib, sr_name, sr_name, nullptr);
-                        }
-                        if (pipeline_sr.pipeline &&
-                            nth <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_sr)) {
+                        auto cand_sr = ggml_metal_get_or_compile_pipeline(lib, "kernel_rope_norm_f32_set_rows_f16");
+                        if (cand_sr.pipeline &&
+                            nth <= ggml_metal_pipeline_max_theads_per_threadgroup(cand_sr)) {
                             if (!ggml_metal_op_concurrency_check(ctx, sr)) {
                                 ggml_metal_op_concurrency_reset(ctx);
                             }
+                            pipeline_sr = cand_sr;
                             fuse_set_rows = true;
                             set_rows_tensor = sr;
                             n_fuse = 3;
@@ -4732,8 +4713,6 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
     };
 
     if (fuse_set_rows) {
-        const char * sr_name = "kernel_rope_norm_f32_set_rows_f16";
-        auto pipeline_sr = ggml_metal_library_get_pipeline(lib, sr_name);
         ggml_metal_kargs_rope_set_rows args_sr = {
             /*.nb_dst =*/ uint64_t(set_rows_tensor->nb[1]),
             /*.nb_idx =*/ uint64_t(set_rows_tensor->src[1]->nb[0]),
@@ -5489,11 +5468,7 @@ static int ggml_metal_op_pad_left(ggml_metal_op_t ctx, int idx) {
         const int64_t n_total4  = (int64_t(ne0) * ne1) / 4;
         if (bid_src.offs % 16 == 0 && bid_dst.offs % 16 == 0 &&
             n_total4 > 0 && n_total4 <= INT32_MAX) {
-            const char * name4 = "kernel_pad_left_f32_4";
-            auto pipeline4 = ggml_metal_library_get_pipeline(lib, name4);
-            if (!pipeline4.pipeline) {
-                pipeline4 = ggml_metal_library_compile_pipeline(lib, name4, name4, nullptr);
-            }
+            auto pipeline4 = ggml_metal_get_or_compile_pipeline(lib, "kernel_pad_left_f32_4");
             if (pipeline4.pipeline) {
                 ggml_metal_kargs_pad_left_f32_4 args4 = {
                     /*.n_prefix4 =*/ int32_t(n_prefix4),
