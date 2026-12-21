@@ -553,11 +553,11 @@ ggml_tensor * causal_conv1d_channel_fast(
     const int64_t left_pad = (kernel - 1) * dilation;  // stride == 1
     auto * padded = stream ? stream->prepend_channels(ctx, x_cf, left_pad)
                            : channel_fast_causal_pad(ctx, x_cf, channels, left_pad);
-    return modules::conv1d_pertap_channel_fast(
-        ctx,
-        weights,
-        padded,
-        modules::Conv1dConfig{channels, channels, kernel, 1, 0, dilation, true});
+    const auto input = core::wrap_tensor(padded,
+        core::TensorShape::from_dims({1, padded->ne[1], channels}), GGML_TYPE_F32);
+    modules::Conv1dConfig config{channels, channels, kernel, 1, 0, dilation, true};
+    config.per_tap = true;
+    return modules::Conv1dModule(config).build(ctx, input, weights, modules::Conv1dLayout::ChannelsLast).tensor;
 }
 
 ggml_tensor * residual_unit_channel_fast(
@@ -579,8 +579,6 @@ ggml_tensor * residual_unit_channel_fast(
     return ggml_add(ctx.ggml, residual, y);
 }
 
-// Transposed-conv upsample on channel-fast input; the col2im output is time-fast, so
-// the causal trim and the transpose back happen here.
 ggml_tensor * causal_conv_transpose1d_channel_fast(
     core::ModuleBuildContext & ctx,
     ggml_tensor * x_cf,
@@ -590,14 +588,14 @@ ggml_tensor * causal_conv_transpose1d_channel_fast(
     int stride,
     CodecStream * stream) {
     const int64_t kernel = 2 * stride; // One previous input covers the entire overlap.
-    auto * out_tf = modules::conv_transpose1d_col2im_channel_fast(
-        ctx,
-        weights,
-        stream ? stream->prepend_channels(ctx, x_cf, 1) : x_cf,
-        modules::ConvTranspose1dConfig{in_channels, out_channels, kernel, stride, 0, 1, true});
-    const size_t offset = stream ? stride * out_tf->nb[0] : 0;
-    auto * trimmed = ggml_view_2d(ctx.ggml, out_tf, x_cf->ne[1] * stride, out_channels, out_tf->nb[1], offset);
-    return ggml_cont(ctx.ggml, ggml_transpose(ctx.ggml, trimmed));
+    auto * padded = stream ? stream->prepend_channels(ctx, x_cf, 1) : x_cf;
+    const auto input = core::wrap_tensor(padded,
+        core::TensorShape::from_dims({1, padded->ne[1], in_channels}), GGML_TYPE_F32);
+    const modules::ConvTranspose1dModule conv({in_channels, out_channels, kernel, stride, 0, 1, true});
+    const auto output = conv.build(ctx, input, weights, modules::Conv1dLayout::ChannelsLast);
+    const int64_t start = stream ? stride : 0;
+    const auto trimmed = modules::SliceModule({1, start, x_cf->ne[1] * stride}).build(ctx, output);
+    return trimmed.tensor;
 }
 
 core::TensorValue build_residual_unit(

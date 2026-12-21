@@ -259,7 +259,8 @@ engine::core::TensorValue build_conv_transpose1d_col2im_test_path(
 RunResult run_conv_transpose_case(
     const ConvTransposeCase & test_case,
     engine::core::BackendType backend_type,
-    bool prepack = false) {
+    bool prepack = false,
+    engine::modules::Conv1dLayout layout = engine::modules::Conv1dLayout::ChannelsFirst) {
     BackendModuleRunner runner(
         backend_type == engine::core::BackendType::Cuda ? "conv_transpose_fast_path_test.cuda" : "conv_transpose_fast_path_test.reference",
         backend_type);
@@ -293,8 +294,17 @@ RunResult run_conv_transpose_case(
             }
         }
     }
-    const auto output = engine::modules::ConvTranspose1dModule(make_config(test_case))
-        .build(runner.ctx, input, engine::modules::ConvTranspose1dWeights{weight, bias, matrix});
+    const engine::modules::TransposeModule swap_axes({{0, 2, 1, 3}, 3});
+    const bool channels_last = layout == engine::modules::Conv1dLayout::ChannelsLast;
+    const auto activation = channels_last
+        ? engine::core::ensure_backend_addressable_layout(runner.ctx, swap_axes.build(runner.ctx, input))
+        : input;
+    auto output = engine::modules::ConvTranspose1dModule(make_config(test_case))
+        .build(runner.ctx, activation, {weight, bias, matrix}, layout);
+    if (channels_last) {
+        engine::core::validate_last_dim(output, test_case.out_channels, "channels-last output");
+        output = engine::core::ensure_backend_addressable_layout(runner.ctx, swap_axes.build(runner.ctx, output));
+    }
 
     runner.allocate_tensors();
     write_tensor_f32(input, make_patterned_f32(static_cast<size_t>(input_shape.num_elements()), 0.19f, 0.031f), "input");
@@ -501,6 +511,16 @@ int main(int argc, char ** argv) {
         const ConvTransposeCase qwen3_case{"qwen3_decoder_mid_block_biased", 1, 256, 128, 96, 10, 5, true};
         const ConvTransposeCase batched_case{"batched_decoder_block_no_bias", 2, 192, 192, 48, 2, 2, false};
         require_cuda_or_hip_backend_classification();
+
+        for (const auto backend : {engine::core::BackendType::Cpu, engine::core::BackendType::Metal}) {
+            if (!backend_is_available(backend)) continue;
+            for (const auto & shape : {qwen3_case, batched_case}) {
+                const auto reference = run_conv_transpose_case(shape, backend);
+                const auto channels_last = run_conv_transpose_case(shape, backend, false,
+                    engine::modules::Conv1dLayout::ChannelsLast);
+                require_close(reference, channels_last, shape);
+            }
+        }
 
         const auto kBackend = backend_is_available(engine::core::BackendType::Hip)
             ? engine::core::BackendType::Hip
