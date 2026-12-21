@@ -11111,6 +11111,8 @@ constant short FC_mul_mm_ne12  [[function_constant(FC_MUL_MM + 2)]];
 constant short FC_mul_mm_ne13  [[function_constant(FC_MUL_MM + 3)]];
 constant short FC_mul_mm_r2    [[function_constant(FC_MUL_MM + 4)]];
 constant short FC_mul_mm_r3    [[function_constant(FC_MUL_MM + 5)]];
+// fused epilogue of the tensor kernel: 0 none, 1 + bias, 2 gelu_erf(+ bias), 3 residual + (+ bias)
+constant short FC_mul_mm_epi   [[function_constant(FC_MUL_MM + 6)]];
 
 // each block_q contains 16*nl weights
 #ifdef GGML_METAL_HAS_TENSOR
@@ -11124,6 +11126,8 @@ kernel void kernel_mul_mm(
         device const char * srcA,
         device const char * srcB,
         device       char * dst,
+        device const char * epi_bias,
+        device const char * epi_res,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig [[threadgroup_position_in_grid]],
         ushort tiitg [[thread_index_in_threadgroup]],
@@ -11235,6 +11239,26 @@ kernel void kernel_mul_mm(
     // Store result tile to output matrix (with batch offset)
     // a slice is not used because its byte offset is int32 and wraps at 2 GiB
     device float * dstTile = (device float *)dst + (uint64_t) im*N*M + (uint64_t) rb*M + ra;
+
+    if (FC_mul_mm_epi != 0) {
+        // index 0 runs along M (output features), index 1 along N (rows), as in tD
+        device const float * bias = (device const float *) epi_bias;
+        device const float * res  = (device const float *) epi_res + (uint64_t) im*N*M + (uint64_t) rb*M + ra;
+        for (short i = 0; i < cT.get_capacity(); ++i) {
+            if (cT.is_valid_element(i)) {
+                const auto idx = cT.get_multidimensional_index(i);
+                if (ra + idx[0] < M && rb + idx[1] < N) {
+                    float v = cT[i] + bias[ra + idx[0]];
+                    if (FC_mul_mm_epi == 2) {
+                        v = 0.5f*v*(1.0f + erf_approx<float>(v*SQRT_2_INV));
+                    } else if (FC_mul_mm_epi == 3) {
+                        v += res[(uint64_t) idx[1]*M + idx[0]];
+                    }
+                    cT[i] = v;
+                }
+            }
+        }
+    }
 
     auto tD = tensor(dstTile, dextents<int32_t, 2>(min((int) NRA, M - ra), min((int) NRB, N - rb)), array<int, 2>({1, M}));
     cT.store(tD);

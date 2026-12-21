@@ -2492,7 +2492,47 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         //    default: break;
         //}
 
-        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
+        // On the tensor path, fold a following bias add, and then a GELU (erf) or a residual add,
+        // into the store of the result tile: each saves a full pass over the output.
+        int16_t epi    = 0;
+        int     n_fuse = 1;
+        const ggml_tensor * epi_bias = nullptr;
+        const ggml_tensor * epi_res  = nullptr;
+        if (ctx->use_fusion && props_dev->has_tensor && op->type == GGML_TYPE_F32 && ggml_is_contiguous(op)) {
+            const ggml_op ops_bias[2] = { GGML_OP_MUL_MAT, GGML_OP_ADD };
+            if (ctx->can_fuse(idx, ops_bias, 2)) {
+                const ggml_tensor * add = ctx->node(idx + 1);
+                const ggml_tensor * b   = add->src[0] == op ? add->src[1] : add->src[0];
+                if (b != op && b->type == GGML_TYPE_F32 && add->type == GGML_TYPE_F32 && ggml_is_contiguous(b) &&
+                    b->ne[0] == op->ne[0] && ggml_nelements(b) == b->ne[0] && ggml_are_same_shape(add, op)) {
+                    epi      = 1;
+                    n_fuse   = 2;
+                    epi_bias = b;
+
+                    const ggml_op ops_gelu[2] = { GGML_OP_ADD, GGML_OP_UNARY };
+                    const ggml_op ops_res [2] = { GGML_OP_ADD, GGML_OP_ADD };
+                    if (ctx->can_fuse(idx + 1, ops_gelu, 2)) {
+                        const ggml_tensor * g = ctx->node(idx + 2);
+                        if (ggml_get_unary_op(g) == GGML_UNARY_OP_GELU_ERF && g->src[0] == add &&
+                            g->type == GGML_TYPE_F32 && ggml_is_contiguous(g)) {
+                            epi    = 2;
+                            n_fuse = 3;
+                        }
+                    } else if (ctx->can_fuse(idx + 1, ops_res, 2)) {
+                        const ggml_tensor * r = ctx->node(idx + 2);
+                        const ggml_tensor * x = r->src[0] == add ? r->src[1] : r->src[0];
+                        if (x != add && x->type == GGML_TYPE_F32 && r->type == GGML_TYPE_F32 && ggml_is_contiguous(x) &&
+                            ggml_are_same_shape(x, op) && ggml_are_same_shape(r, op)) {
+                            epi     = 3;
+                            n_fuse  = 3;
+                            epi_res = x;
+                        }
+                    }
+                }
+            }
+        }
+
+        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op, epi);
 
         ggml_metal_kargs_mul_mm args = {
             /*.ne00 =*/ ne00,
@@ -2515,7 +2555,21 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
-        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+        ggml_metal_buffer_id bid_dst = ggml_metal_get_buffer_id(op);
+        if (n_fuse > 1) {
+            bid_dst = ggml_metal_get_buffer_id(ctx->node(idx + n_fuse - 1));
+
+            for (int i = 1; i < n_fuse; ++i) {
+                if (!ggml_metal_op_concurrency_check(ctx, ctx->node(idx + i))) {
+                    ggml_metal_op_concurrency_reset(ctx);
+
+                    break;
+                }
+            }
+        }
+        ggml_metal_encoder_set_buffer  (enc, bid_dst, 3);
+        ggml_metal_encoder_set_buffer  (enc, epi_bias ? ggml_metal_get_buffer_id(epi_bias) : bid_dst, 4);
+        ggml_metal_encoder_set_buffer  (enc, epi_res  ? ggml_metal_get_buffer_id(epi_res)  : bid_dst, 5);
 
         const size_t smem = pipeline.smem;
 
@@ -2526,6 +2580,8 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         const int nsg = pipeline.nsg;
 
         ggml_metal_encoder_dispatch_threadgroups(enc, ((ne11 + nr1 - 1) / nr1), ((ne01 + nr0 - 1) / nr0), ne12 * ne13, 32, nsg, 1);
+
+        return n_fuse;
     } else {
         auto pipeline = ggml_metal_library_get_pipeline_mul_mv(lib, op);
 
