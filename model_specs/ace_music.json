@@ -148,16 +148,22 @@
       },
       {
         "name": "mem_saver",
-        "type": "enum",
-        "values": ["off", "balanced", "aggressive"],
-        "description": "Off (0) keeps defaults. Balanced (1) uses CPU text encoding and caps VAE tiles at 64 frames. Aggressive (2) also enables stage release offline. Legacy true selects balanced and false selects off.",
-        "default": "off",
+        "type": "bool",
+        "description": "Deprecated. Use mem_saver_level instead. True selects level 1 and false selects level 0. Cannot be combined with mem_saver_level.",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "mem_saver_level",
+        "type": "int",
+        "description": "Level 0 keeps defaults. Level 1 and above use CPU text encoding and cap VAE tiles at 64 frames. Level 2 and above also enable stage release offline. Cannot be combined with mem_saver.",
+        "default": 0,
         "required": false
       },
       {
         "name": "stage_release",
         "type": "bool",
-        "description": "Release LM buffers before rendering. Offline only. Defaults to true only with offline mem_saver=aggressive unless pipeline_overlap is explicitly enabled. Both cannot be explicitly enabled together.",
+        "description": "Release LM buffers before rendering. Offline only. Defaults to true only offline at memory saver level 2 or higher unless pipeline_overlap is explicitly enabled. Both cannot be explicitly enabled together.",
         "required": false
       },
       {
@@ -205,7 +211,7 @@
       {
         "name": "vae_tile_frames",
         "type": "int",
-        "description": "Waveform decoder tile length in latent frames, including its 32-frame context overlap. Smaller tiles reduce activation memory. mem_saver caps this value at 64.",
+        "description": "Waveform decoder tile length in latent frames, including its 32-frame context overlap. Smaller tiles reduce activation memory. Memory saver levels 1 and above cap this value at 64.",
         "min": 33,
         "max": 128,
         "default": 128,
