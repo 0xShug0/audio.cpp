@@ -1243,10 +1243,11 @@ kernel void kernel_unary_impl(
 #undef FC_CNT
 }
 
-// fused snake activation: y = x + sin(x * alpha[c])^2 / alpha[c], with c = i0 the
-// channel (fast axis). One elementwise pass replacing the mul -> sin -> mul -> div
-// -> add chain; the per-element op sequence matches the chain bit-for-bit (f32 ops,
-// precise sin), so outputs are identical.
+// fused snake activation: y = x + sin(x * alpha[c])^2 / alpha[c]. Alpha broadcasts
+// along either the fast axis (i0) or the channel axis (i1, time-fast codecs). One
+// elementwise pass replaces the mul -> sin -> mul -> div -> add chain; the
+// per-element op sequence matches the chain bit-for-bit under the default fast-math
+// build, so outputs are identical.
 kernel void kernel_snake_1d_f32(
         constant ggml_metal_kargs_snake_1d & args,
         device  const char * src0,
@@ -1255,28 +1256,31 @@ kernel void kernel_snake_1d_f32(
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
         ushort3   ntg[[threads_per_threadgroup]]) {
-    const int n = args.ne00*args.ne01;
+    const int i0 = int(tgpig.x*ntg.x + tpitg.x);
 
-    const int ith = tgpig.x*ntg.x + tpitg.x;
-
-    if (ith >= n) {
+    if (i0 >= args.ne00) {
         return;
     }
 
-    const int i0 = ith % args.ne00;
-    const int i1 = ith / args.ne00;
+    const int i1 = int(tgpig.y);
+    const int i2 = int(tgpig.z % args.ne02);
+    const int i3 = int(tgpig.z / args.ne02);
 
-    device const float * x = (device const float *)(src0 + i0*args.nb00 + i1*args.nb01);
-    device const float * a = (device const float *)(src1 + i0*4); // alpha [C,1] contiguous f32
-    device       float * y = (device       float *)(dst  + i0*args.nb0  + i1*args.nb1);
+    device const float * x = (device const float *)(src0 + i3*args.nb03 + i2*args.nb02 + i1*args.nb01 + i0*args.nb00);
+    const int64_t ac = args.alpha_i1 ? i1 : i0;
+    device const float * a = (device const float *)(src1 + ac*4); // alpha contiguous f32
+    device       float * y = (device       float *)(dst  + i3*args.nb3  + i2*args.nb2  + i1*args.nb1  + i0*args.nb0);
 
     const float xv = x[0];
     const float av = a[0];
     const float ax = xv * av;
     const float s  = sin(ax);
     const float s2 = s * s;
+    const float d  = s2 / av;
 
-    y[0] = xv + s2/av;
+    // precise::fma(1, d, xv) rounds d before the add exactly like the separate
+    // div and add kernels; fast-math otherwise contracts the division into the add.
+    y[0] = precise::fma(1.0f, d, xv);
 }
 
 typedef decltype(kernel_unary_impl<float, float, float>) kernel_unary_t;
@@ -5942,8 +5946,8 @@ kernel void kernel_col2im_1d(
         return;
     }
 
-    const int t_out = idx % args.T_out;
-    const int oc    = idx / args.T_out;
+    const int t_out = args.out_cf ? idx / args.OC : idx % args.T_out;
+    const int oc    = args.out_cf ? idx % args.OC : idx / args.T_out;
     const int t_abs = t_out + args.p0;
 
     int t_in_min = (t_abs - args.K + args.s0) / args.s0;
@@ -5961,7 +5965,11 @@ kernel void kernel_col2im_1d(
         sum += float(col[(oc * args.K + k) + t_in * args.K_OC]);
     }
 
-    dst[t_out + oc * args.T_out] = T(sum);
+    if (args.out_cf) {
+        dst[oc + t_out * args.OC] = T(sum);
+    } else {
+        dst[t_out + oc * args.T_out] = T(sum);
+    }
 }
 
 template [[host_name("kernel_col2im_1d_f32")]]
@@ -6609,6 +6617,22 @@ kernel void kernel_pad_f32(
     for (int i0 = tpitg.x; i0 < args.ne0; i0 += ntg.x) {
         dst_ptr[i0] = 0.0f;
     }
+}
+
+kernel void kernel_pad_left_f32_4(
+        constant ggml_metal_kargs_pad_left_f32_4 & args,
+        device  const char * src0,
+        device        char * dst,
+        uint gid [[thread_position_in_grid]]) {
+    const uint i = gid;
+    if (i >= uint(args.n_total4)) {
+        return;
+    }
+    float4 v = float4(0.0f);
+    if (i >= uint(args.n_prefix4) && i < uint(args.n_prefix4 + args.n_src4)) {
+        v = ((device const float4 *) src0)[i - uint(args.n_prefix4)];
+    }
+    ((device float4 *) dst)[i] = v;
 }
 
 kernel void kernel_pad_left_f32(

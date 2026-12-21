@@ -3634,8 +3634,13 @@ struct ggml_tensor * ggml_snake_1d(
     GGML_ASSERT(alpha->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(a));
     GGML_ASSERT(ggml_is_contiguous(alpha));
-    GGML_ASSERT(alpha->ne[0] == a->ne[0]);
-    GGML_ASSERT(alpha->ne[1] == 1 && alpha->ne[2] == 1 && alpha->ne[3] == 1);
+    // channel broadcast on either the fast axis (alpha [ne0]) or the
+    // batch/channel axis (alpha [1, ne1], e.g. time-fast [T, C] codecs)
+    const bool alpha_axis0 = alpha->ne[0] == a->ne[0] && alpha->ne[1] == 1 &&
+        alpha->ne[2] == 1 && alpha->ne[3] == 1;
+    const bool alpha_axis1 = alpha->ne[0] == 1 && alpha->ne[1] == a->ne[1] &&
+        alpha->ne[2] == 1 && alpha->ne[3] == 1;
+    GGML_ASSERT(alpha_axis0 || alpha_axis1);
 
     struct ggml_tensor * result = ggml_dup_tensor(ctx, a);
 
@@ -4972,7 +4977,37 @@ struct ggml_tensor * ggml_col2im_1d(
     GGML_ASSERT(ne[0] > 0);
     struct ggml_tensor * result = ggml_new_tensor(ctx, a->type, 2, ne);
 
-    int32_t params[] = {s0, oc, p0};
+    int32_t params[] = {s0, oc, p0, 0};
+    ggml_set_op_params(result, params, sizeof(params));
+
+    result->op     = GGML_OP_COL2IM_1D;
+    result->src[0] = a;
+
+    return result;
+}
+
+struct ggml_tensor * ggml_col2im_1d_channel_fast(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        int                   s0,
+        int                   oc,
+        int                   p0) {
+    GGML_ASSERT(ggml_is_matrix(a));
+    GGML_ASSERT(s0 > 0);
+    GGML_ASSERT(oc > 0);
+    GGML_ASSERT(a->ne[0] % oc == 0);
+
+    const int64_t k = a->ne[0] / oc;
+    const int64_t ne[4] = {
+        oc,
+        (a->ne[1] - 1) * s0 + k - 2 * p0,
+        1,
+        1,
+    };
+    GGML_ASSERT(ne[1] > 0);
+    struct ggml_tensor * result = ggml_new_tensor(ctx, a->type, 2, ne);
+
+    int32_t params[] = {s0, oc, p0, 1};
     ggml_set_op_params(result, params, sizeof(params));
 
     result->op     = GGML_OP_COL2IM_1D;

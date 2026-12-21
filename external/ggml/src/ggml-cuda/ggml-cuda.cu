@@ -6240,7 +6240,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                    ggml_is_contiguous(op->src[1]) &&
                    ggml_is_contiguous(op->src[2]);
         case GGML_OP_COL2IM_1D:
-            return ggml_is_contiguous(op->src[0]) &&
+            return ggml_get_op_params_i32(op, 3) == 0 &&
+                   ggml_is_contiguous(op->src[0]) &&
                    (op->src[0]->type == GGML_TYPE_F32 ||
                     op->src[0]->type == GGML_TYPE_F16 ||
                     op->src[0]->type == GGML_TYPE_BF16);

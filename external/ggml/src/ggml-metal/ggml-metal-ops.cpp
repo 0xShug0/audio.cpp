@@ -1175,17 +1175,24 @@ int ggml_metal_op_snake_1d(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
 
     GGML_ASSERT(ggml_is_contiguous(op->src[0]));
-    GGML_ASSERT(op->src[1]->ne[1] == 1);
+    GGML_ASSERT(ggml_is_contiguous(op->src[1]));
+    const bool alpha_i1 = op->src[1]->ne[0] == 1 && op->src[1]->ne[1] == op->src[0]->ne[1];
+    GGML_ASSERT(alpha_i1 || op->src[1]->ne[1] == 1);
 
     ggml_metal_kargs_snake_1d args = {
         /*.ne00 =*/ ne00,
         /*.ne01 =*/ ne01,
+        /*.ne02 =*/ ne02,
+        /*.ne03 =*/ ne03,
         /*.nb00 =*/ nb00,
         /*.nb01 =*/ nb01,
-        /*.ne0  =*/ ne0,
-        /*.ne1  =*/ ne1,
+        /*.nb02 =*/ nb02,
+        /*.nb03 =*/ nb03,
         /*.nb0  =*/ nb0,
         /*.nb1  =*/ nb1,
+        /*.nb2  =*/ nb2,
+        /*.nb3  =*/ nb3,
+        /*.alpha_i1 =*/ alpha_i1 ? 1 : 0,
     };
 
     auto pipeline = ggml_metal_library_get_pipeline_snake_1d(lib, op);
@@ -1196,13 +1203,12 @@ int ggml_metal_op_snake_1d(ggml_metal_op_t ctx, int idx) {
     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op), 3);
 
-    const int64_t n = int64_t(ne00)*ne01;
+    const int nth_max = MIN(256, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+    const int nth = MIN(nth_max, (int) ne00);
 
-    const int nth = MIN(1024, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+    const int nk0 = int((ne00 + nth - 1)/nth);
 
-    const int nk0 = int((n + nth - 1)/nth);
-
-    ggml_metal_encoder_dispatch_threadgroups(enc, nk0, 1, 1, nth, 1, 1);
+    ggml_metal_encoder_dispatch_threadgroups(enc, nk0, ne01, ne02*ne03, nth, 1, 1);
 
     return 1;
 }
@@ -4807,11 +4813,12 @@ int ggml_metal_op_col2im_1d(ggml_metal_op_t ctx, int idx) {
     const int32_t s0 = ((const int32_t *)(op->op_params))[0];
     const int32_t OC = ((const int32_t *)(op->op_params))[1];
     const int32_t p0 = ((const int32_t *)(op->op_params))[2];
+    const int32_t out_cf = ((const int32_t *)(op->op_params))[3];
 
     const int32_t K_OC  = (int32_t) op->src[0]->ne[0];
     const int32_t T_in  = (int32_t) op->src[0]->ne[1];
     const int32_t K     = K_OC / OC;
-    const int32_t T_out = (int32_t) op->ne[0];
+    const int32_t T_out = out_cf ? (int32_t) op->ne[1] : (int32_t) op->ne[0];
 
     ggml_metal_kargs_col2im_1d args = {
         /*.T_in  =*/ T_in,
@@ -4821,6 +4828,7 @@ int ggml_metal_op_col2im_1d(ggml_metal_op_t ctx, int idx) {
         /*.K_OC  =*/ K_OC,
         /*.s0    =*/ s0,
         /*.p0    =*/ p0,
+        /*.out_cf =*/ out_cf,
     };
 
     auto pipeline = ggml_metal_library_get_pipeline_col2im_1d(lib, op);
@@ -5101,6 +5109,47 @@ static int ggml_metal_op_pad_left(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
+
+    const int32_t lp0 = ggml_get_op_params_i32(op, 0);
+    const int32_t lp1 = ggml_get_op_params_i32(op, 2);
+    const int32_t lp2 = ggml_get_op_params_i32(op, 4);
+    const int32_t lp3 = ggml_get_op_params_i32(op, 6);
+
+    // Padding only the row axis of a contiguous [channels, frames] F32 tensor is a
+    // flat copy shifted by lp1 rows with a zero prefix (and zero suffix if rp1 > 0).
+    if (op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+        ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op) &&
+        ne00 == ne0 && ne02 == 1 && ne03 == 1 && ne2 == 1 && ne3 == 1 &&
+        lp0 == 0 && lp1 >= 0 && lp2 == 0 && lp3 == 0 &&
+        ne1 >= lp1 + ne01 && ne0 % 4 == 0) {
+        const auto bid_src = ggml_metal_get_buffer_id(op->src[0]);
+        const auto bid_dst = ggml_metal_get_buffer_id(op);
+        const int64_t n_prefix4 = (int64_t(lp1) * ne0) / 4;
+        const int64_t n_src4    = (int64_t(ne00) * ne01) / 4;
+        const int64_t n_total4  = (int64_t(ne0) * ne1) / 4;
+        if (bid_src.offs % 16 == 0 && bid_dst.offs % 16 == 0 &&
+            n_total4 > 0 && n_total4 <= INT32_MAX) {
+            const char * name4 = "kernel_pad_left_f32_4";
+            auto pipeline4 = ggml_metal_library_get_pipeline(lib, name4);
+            if (!pipeline4.pipeline) {
+                pipeline4 = ggml_metal_library_compile_pipeline(lib, name4, name4, nullptr);
+            }
+            if (pipeline4.pipeline) {
+                ggml_metal_kargs_pad_left_f32_4 args4 = {
+                    /*.n_prefix4 =*/ int32_t(n_prefix4),
+                    /*.n_src4    =*/ int32_t(n_src4),
+                    /*.n_total4  =*/ int32_t(n_total4),
+                };
+                const int nth = 256;
+                ggml_metal_encoder_set_pipeline(enc, pipeline4);
+                ggml_metal_encoder_set_bytes   (enc, &args4, sizeof(args4), 0);
+                ggml_metal_encoder_set_buffer  (enc, bid_src, 1);
+                ggml_metal_encoder_set_buffer  (enc, bid_dst, 2);
+                ggml_metal_encoder_dispatch_threadgroups(enc, int((n_total4 + nth - 1)/nth), 1, 1, nth, 1, 1);
+                return 1;
+            }
+        }
+    }
 
     ggml_metal_kargs_pad_left args = {
         /*.ne00 =*/ ne00,

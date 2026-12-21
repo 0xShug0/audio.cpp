@@ -2262,6 +2262,14 @@ extern "C" {
         int                   oc,  // output channels
         int                   p0); // crop padding
 
+    // Same col2im math, but the result is contiguous channel-fast [oc, T_out].
+    GGML_API struct ggml_tensor * ggml_col2im_1d_channel_fast(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,   // columns [K*OC, T_in]
+        int                   s0,  // stride
+        int                   oc,  // output channels
+        int                   p0); // crop padding
+
     GGML_API struct ggml_tensor * ggml_conv_1d(
             struct ggml_context * ctx,
             struct ggml_tensor  * a,   // convolution kernel
