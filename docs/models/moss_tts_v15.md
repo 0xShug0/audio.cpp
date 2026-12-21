@@ -17,7 +17,7 @@ Qwen3-1.7B and 16 codebooks. The backbone, heads, delay decoder and config parse
 are shared framework code (`engine/framework/decoders/moss_tts_delay/`); what is
 specific to this checkpoint is the prompt and the session.
 
-## Usage
+## Quick Start
 
 Cloning, which is what this checkpoint is for:
 
@@ -39,19 +39,37 @@ The reference is resampled and downmixed to the codec's 24 kHz mono and trimmed 
 whole frames, so any sample rate and channel count will do. It is encoded once per
 request, not once per text chunk.
 
-### Options
+## Common Options (use directly)
 
-| option | meaning |
+| Option | Meaning |
 |---|---|
 | `--voice-ref <wav>` | Reference recording to clone. |
-| `--request-option duration_frames=<int>` | Duration budget in codec frames at 12.5 a second — the model's own `- Tokens:` field. 40 frames is about 3.2 s. Legacy `tokens` remains accepted. |
-| `--request-option instruct=<text>` | Voice description. Legacy `instruction` remains accepted. **See the limitation below.** |
-| `--request-option text_temperature=<float>` | Text-stream sampling temperature; default 1.5. Legacy `moss_tts_v15.text_temperature` remains accepted. |
 | `--language <name>` | Full language name; the model does not understand codes like `en`. |
 | `--seed`, `--temperature`, `--top-p`, `--top-k`, `--repetition-penalty` | Sampling. |
-| `--request-option min_frames=<int>` | Minimum audio frames per text chunk; default 0 derives a text-length-based floor. Nonpositive values select this automatic behavior. Separate from `duration_frames` conditioning. |
-| `--request-option max_frames=<int>` | Audio-frame ceiling per text chunk; default 0 derives a text-length-based ceiling. Nonpositive values select this automatic behavior. Runtime raises the ceiling to at least the effective minimum plus the number of codebooks. |
-| `moss_tts_v15.weight_type` | `native` (default), `f32`, `bf16` or `q8_0`; native preserves packaged quantization. |
+
+## Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `min_frames` | `0` | Minimum frames per chunk. Nonpositive values select a text-dependent minimum. |
+| `max_frames` | `0` | Maximum frames per chunk. Nonpositive values select an automatic ceiling. At least the effective minimum plus the codebook count. |
+| `instruct` | unset | Voice description (legacy alias `instruction`). See the limitation below. |
+| `duration_frames` | unset | Duration budget at 12.5 frames per second. Legacy alias: `tokens`. |
+| `language` | unset | Full language name; the model does not understand codes like 'en'. |
+| `seed` | `0` | Sampling seed, converted from signed to unsigned 32-bit. |
+| `text_temperature` | `1.5` | Text sampling temperature. Legacy alias: `moss_tts_v15.text_temperature`. |
+| `temperature` | `1.5` | Positive audio sampling temperature. |
+| `top_p` | `0.6` | Audio nucleus sampling cutoff. |
+| `top_k` | `50` | Audio candidate count. |
+| `repetition_penalty` | `1.1` | Positive audio repetition penalty. |
+| `text_chunk_size` | `200` | Maximum Unicode codepoints per chunk. |
+| `text_chunk_mode` | `word_budget` | Text chunking policy. `default` is an alias for `word_budget`. |
+
+## Session Options (use with `--session-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `moss_tts_v15.weight_type` | `native` | Use `native` to preserve package storage, or select `f32`, `bf16` or `q8_0`. |
 
 `f16` is rejected for the backbone: its attention-sink activations run far past
 f16's range and produce NaN from the first position. This is inherited from the

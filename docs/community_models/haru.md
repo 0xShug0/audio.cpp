@@ -5,6 +5,8 @@ conversation position combines a text token, the model's audio and the
 user's audio. The acoustic codec runs at 24 kHz with 3,200 samples per
 frame, about 133 ms.
 
+## Model
+
 Build audio.cpp with `-DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=haru`.
 Install a standalone Haru GGUF through the model manager or download it
 from Hugging Face. To build a package yourself, use
@@ -29,6 +31,8 @@ By default, Haru keeps the backbone weights in their GGUF storage types.
 Use `--session-option haru.weight_type=f32` for the 4B FP32 reference mode.
 The 4B model also accepts `f16` as an explicit override.
 
+## Conversion
+
 For 4B, use checkpoint revision
 `8d6e83bcd3701a76fc27a764965665da1df7da78`. Pass the
 [Haru license](https://github.com/higurashi-ai/Haru/blob/69442f20726c72d72c43e8ed09328dfe2aec1772/LICENSE)
@@ -43,6 +47,8 @@ uv run --no-project --python 3.12 python tools/gguf/haru/haru_convert.py --sourc
 uv run --no-project --python 3.12 --with gguf==0.19.0 python tools/gguf/haru/haru_convert.py --source HARU_122B_IQ_SNAPSHOT --source-revision 97aac210069b78574ab89e7be5c2f31525f4274b --profile qat-iq --converter AUDIOCPP_GGUF --output Haru-122B-A10B-Preview-IQ.gguf
 ```
 
+## Quick Start
+
 ```text
 audiocpp_cli --task s2s --family haru --model Haru-4B-Q8_0.gguf --mode offline --audio input.wav --voice-ref reference.wav --request-option "system_prompt=You are Haru, a friendly conversational partner." --request-option speak_first=true --out answer.wav --text-out answer.txt
 ```
@@ -51,6 +57,28 @@ Omit `--voice-ref` to run without a reference voice. Haru trims leading
 and trailing quiet from a supplied reference and retains up to its last
 180 seconds. Plain `system_prompt` text becomes a ChatML system turn.
 `speak_first` asks the model to open the conversation.
+
+## Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `system_prompt` | unset | Character description used as a ChatML system turn. |
+| `speak_first` | `false` | Suppress silent tokens on the first frame. |
+| `temperature` | `0.7` | Text sampling temperature. Zero selects greedy decoding. |
+| `top_k` | `25` | Limit text sampling to this many tokens. Zero uses all tokens. |
+| `top_p` | `1` | Text sampling nucleus probability in (0, 1]. |
+| `guidance_scale` | `1.5` | MeanFlow audio guidance scale. |
+| `eop_bias` | `0` | Add to the start-of-speech logit. |
+| `max_frames` | `27000` | Maximum output frames, including the first frame from the prompt. |
+| `seed` | random | Seed for token and audio sampling. Omit to choose a fresh seed. |
+
+## Session Options (use with `--session-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `haru.weight_type` | `native` | Keep packaged weights with `native`. The 4B model also accepts `f16` and `f32`. |
+
+## Streaming
 
 For live input, choose `--mode streaming --audio - --input-format s16le
 --input-rate 24000 --input-channels 1`, or send PCM to the legacy server's
@@ -67,6 +95,8 @@ Seeded runs are repeatable with the same runtime and backend. Other builds
 and runtimes can sample different audio.
 For a warmup request, end the upload and read the terminal event before
 opening the live capture.
+
+## Limitations and License
 
 Haru is a conversational base model. Treat factual claims and instruction
 following as unverified. The model weights are Apache-2.0. The VibeVoice

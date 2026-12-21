@@ -246,7 +246,7 @@ audiocpp_cli --task tts --family chatterbox_turbo --model models/Chatterbox-Turb
 |---|---|---:|---|
 | `--temperature` | float | `0.8` | T3 sampling temperature. |
 | `--top-p` | float | `0.95` | T3 nucleus sampling limit. |
-| `top_k` (session option) | integer | `1000` | T3 top-k sampling limit. |
+| `--request-option top_k` | integer | `1000` | T3 top-k sampling limit. |
 | `--repetition-penalty` | float | `1.2` | T3 repetition penalty. |
 | `--max-tokens` | integer | `1000` | Maximum generated T3 tokens. |
 

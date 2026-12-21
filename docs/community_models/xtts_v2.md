@@ -19,7 +19,7 @@ Choose a package containing one GPT GGUF and `xtts-v2-vocoder-f16.gguf`. Q8_0 is
 metadata or a `mel_stats` tensor.
 Pass the directory containing these files, or its GPT GGUF, as `--model`.
 
-## Usage
+## Quick Start
 
 ```bash
 audiocpp_cli --task tts --family xtts_v2 --model models/XTTS-v2-Q8 \
@@ -29,20 +29,36 @@ audiocpp_cli --task tts --family xtts_v2 --model models/XTTS-v2-Q8 \
     --out out.wav --log
 ```
 
-Request options: `language`, `temperature`, `top_k`, `top_p`,
-`repetition_penalty`, `max_mel_tokens`, `seed`, `text_chunk_size`, and
-`text_chunk_mode`. Set them using
-`--request-option name=value`. Defaults and limits are in the model spec.
-The reference is mixed to mono and resampled internally. Repeated requests
-within a session reuse prepared conditioning. Set
-`--session-option xtts_v2.conditionals_cache_slots=2` to retain two voices;
-the default is 1, and 0 disables caching. The least recently used voice is evicted
-when the slots are full.
+## Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `language` | `en` | Source language for text conditioning (e.g. 'en'); also selects tokenizer normalization. |
+| `temperature` | `0.75` | Sampling temperature. |
+| `top_k` | `50` | Candidate count. |
+| `top_p` | `0.85` | Nucleus sampling threshold. |
+| `repetition_penalty` | `10.0` | Repetition penalty. |
+| `max_mel_tokens` | `605` | Maximum number of mel codes. |
+| `seed` | random | Sampling seed; omitted selects a random seed. |
+| `text_chunk_size` | `256` | Maximum Unicode codepoints per chunk. |
+| `text_chunk_mode` | `word_budget` | Framework text chunking mode. |
 
 Use `--text-chunk-size N` and `--text-chunk-mode default|tag_aware|japanese|endline`
 to control the framework text chunker. Defaults are 256 Unicode codepoints and
 word-budget splitting. Chunking modes do not add model support for emotion or
 other text tags.
+
+## Session Options (use with `--session-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `xtts_v2.conditionals_cache_slots` | `1` | Prepared voice-conditioning cache slots; 0 disables caching. |
+
+The reference is mixed to mono and resampled internally. Repeated requests
+within a session reuse prepared conditioning. Set
+`--session-option xtts_v2.conditionals_cache_slots=2` to retain two voices;
+the default is 1, and 0 disables caching. The least recently used voice is evicted
+when the slots are full.
 
 ## Validated scope
 

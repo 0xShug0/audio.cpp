@@ -15,36 +15,25 @@ Lost in a sea of audio model names, papers, and codebases? Explore **100+ audio 
 
 > [!TIP]
 >
-> **Minor release v0.9.8-mr3-acemusic**
+> **v0.9.9 highlights — since v0.9.8**
 >
-> **Music:** [Magenta RealTime 3](docs/models/magenta_realtime_3.md), [ACE Music V1 Flash](docs/models/ace_music.md), [YuE2 RS-FTW 4.6B](docs/models/yue2.md#rs-ftw-46b).
+> **Music generation** — Play along with [Magenta RealTime 3](docs/models/magenta_realtime_3.md) or generate songs from lyrics with [ACE Music V1 Flash](docs/models/ace_music.md). [Compose with ACE Music and render with YuE2](docs/models/ace_music.md#render-with-yue2) in one command, with [YuE2 RS-FTW 4.6B](docs/models/yue2.md#rs-ftw-46b) as an alternative renderer. ACE Music supports experimental native batching and a growing streaming window.
 >
-> **Speech:** [Haru](docs/community_models/haru.md), [LongCat-AudioDiT2](docs/models/longcat_audiodit2.md).
+> **[LoRA adapters](docs/lora.md)** — ACE Music V1 Flash, Fish Drama 3 and Irodori-TTS v5 now support LoRA. Fish Drama 3 can also switch adapters per request.
 >
-> **Separation:** [DBS-TIGER and DBS-BSRNN](docs/models/dbs.md).
+> **Speech and conversation** — New speech models include [LongCat-AudioDiT2](docs/models/longcat_audiodit2.md), [Irodori-TTS v5 Small and Small MF](docs/models/irodori_tts_v5.md), [Chotu-TTS](docs/models/chotu_tts.md), [Haru](docs/community_models/haru.md), [Fish Audio Realtime1-Mini Thinker and ATD](docs/community_models/fish_realtime.md), and [GigaAM VAD](docs/models/gigaam_vad.md).
 >
-> **WebUI:** New **Audio to subtitles** app for transcription, subtitle editing and SRT/VTT export.
+> **Voice cloning** — [WeSpeaker and ReDimNet2+](docs/models/speaker_encoders.md) extract speaker embeddings. The [verified voice cloning pipeline](assets/pipeline/verified_voice_cloning.json) uses WeSpeaker to score and filter generated clips by similarity to a reference voice.
 >
-> **CPU:** Opt-in `optimized_v1` accelerates CPU inference across models, with measured request-time reductions including **57% for Piper, 35–38% for Irodori-TTS, 31% for PocketTTS and 26% for CrisperWhisper**. Select with `--backend cpu --backend-impl optimized_v1`. [Measurements](https://github.com/0xShug0/audio.cpp/pull/1588).
-
-> [!TIP]
+> **Separation** — Split songs into 12 stems with [DeFormer](docs/models/deformer.md), isolate speech, music and effects with [DBS-TIGER or DBS-BSRNN](docs/models/dbs.md), or separate two speakers with [DialogueSidon2](docs/models/dialogue_sidon2.md).
 >
-> **v0.9.8 highlights**
+> **Analysis and restoration** — Track beats and downbeats with [Beat This!](docs/models/beat_this.md) or restore high frequencies in compressed stereo audio with [Overtone](docs/models/overtone.md).
 >
-> **New speech models:** Transcribe speech in 14 languages with [Cohere Transcribe 2.0 and Nano](docs/models/cohere_asr2.md), from the compact 450M Nano to the larger 2B model. Get word-level timestamps, align existing transcripts, or transcribe incoming audio in chunks, with beam search available for decoding. New ports include [GigaEdge TTS](docs/models/gigaedge_tts.md), [Libra-TTS](docs/community_models/libra_tts.md), [Reverb-TTS](docs/models/reverb.md) and [NeMo Conformer-CTC Small](docs/models/nemo_conformer_ctc.md). Existing families gain GigaAM Multilingual-v2 and plain Whisper large-v3-turbo checkpoints.
+> **WebUI** — The new **Audio to subtitles** app lets you transcribe, edit and export SRT or VTT files. ACE Music controls let you edit ABC scores and reuse saved semantic codes.
 >
-> **Music and voice conversion:** [YingMusic-Singer-Plus](docs/models/yingmusic_singer_plus.md) generates singing with new lyrics from a melody recording and reference voice. [CosyVoice3](docs/models/cosyvoice3.md#voice-conversion) gains voice conversion with long-form chunking, and [BS-RoFormer](docs/audio_tools.md#bs-roformer) adds SW six-stem separation.
+> **CPU acceleration** — Enable `--backend cpu --backend-impl optimized_v1` on supported x86 systems. [Measured reductions in request time](https://github.com/0xShug0/audio.cpp/pull/1588) include **57% for Piper, 35–38% for Irodori-TTS, 31% for PocketTTS and 26% for CrisperWhisper**.
 >
-> **Audio decision-making:** [Qwen-Audio-Jev Tiny](docs/models/qwen_audio_jev.md) answers questions about audio with probabilities, label choices or ratings, including streaming input.
->
-> **Major improvements to Fish Audio:** Fish Audio now supports **native batching** and faster inference (**up to 1.32× faster**), with optimized CUDA/HIP KV caches and windowed codec decoding to reduce memory use. Reference codes can be cached on disk and reused across restarts.
->
-> **Performance and reliability:** Faster CosyVoice3 CPU vocoding and CrisperWhisper encoding. Request-reuse fixes, ASR timestamp corrections and long-form transcription improvements address existing models.
->
-> **Server and WebUI:** Streaming transcription details expose word timestamps, while a machine-readable HTTP API contract supports integrations. Offline output gain and peak limiting, CORS origin allowlists, lower-copy HTTP handling and clearer request errors improve server use. The WebUI adds missing models and packages and improves package selection.
->
-> **Shared text frontends:** An extensible [multilingual TN frontend](docs/framework/text_normalization.md) and reusable IPAdic kanji reader support model integration. Chatterbox gains Japanese and Chinese multilingual tokenization, and d1-Omni packages become self-contained GGUFs.
->
+> **Memory controls** — ACE Music adds `ace_music.mem_saver_level=2` to release language model buffers before offline rendering. The deprecated Boolean `ace_music.mem_saver` still works. MoE models can use a bounded RAM cache for offloaded experts.
 
 audio.cpp is built for real end-to-end execution rather than one-off model demos. Its optimized, reusable building blocks support speech generation and recognition, separation, alignment, and multi-model workflows. Shared components make new models easier to integrate and let improvements benefit multiple model families while keeping inference efficient, maintainable, and portable.
 
@@ -74,11 +63,14 @@ audio.cpp would not be moving this quickly without generous contributors bringin
 ## News
 
 > [!IMPORTANT]
-> **2026-12-13 — Minor release v0.9.8-mr3-acemusic:** New Magenta RealTime 3 and ACE Music V1 Flash music models, YuE2 RS-FTW 4.6B, Haru speech conversation, LongCat speech synthesis and cloning, and DBS dialogue/music/effects separation. The opt-in `optimized_v1` CPU path adds acceleration for supported x86 systems. Thanks to everyone contributing models, optimizations and validation!
+> **2026-12-21 — Release v0.9.9** adds Magenta RealTime 3, ACE Music V1 Flash and YuE2 RS-FTW 4.6B for music generation, Haru for spoken conversation, and LongCat-AudioDiT2 for speech synthesis and voice cloning. DBS separates dialogue, music and effects, while DeFormer splits songs into 12 stems. ACE Music, Fish Drama 3 and Irodori-TTS v5 gain LoRA support. New offline pipelines pair ACE Music with YuE2 and verify cloned voices. The WebUI adds an Audio to subtitles app and editable ACE Music scores. The opt-in `optimized_v1` backend speeds up CPU inference on supported x86 systems. Thanks to everyone who contributed models, optimizations and testing!
 
 **2026-12-08 — Release v0.9.8:** Cohere Transcribe 2.0 and Nano bring multilingual ASR, word timestamps, forced alignment, beam search and chunk-based streaming. YingMusic-Singer-Plus adds melody-conditioned singing with new lyrics, and Qwen-Audio-Jev Tiny adds audio decision-making. New TTS models include GigaEdge TTS, Libra-TTS and Reverb-TTS, while NeMo Conformer-CTC Small expands ASR. CosyVoice3 gains long-form voice conversion, and BS-RoFormer adds SW six-stem separation. Fish Audio receives major improvements, bringing **native batching**, faster inference (up to 1.32× faster) and lower memory use. Faster CosyVoice3 CPU vocoding and CrisperWhisper encoding join request-reuse and timestamp fixes. Streaming transcription details, a machine-readable HTTP API contract, offline output gain, shared multilingual text normalization and WebUI model updates round out the release.
 
 **2026-11-30 — Release v0.9.7:** TalkingHead and DITTO bring speech-driven portrait animation with streaming audio input. New models and variants expand compact TTS, multilingual ASR, music transcription, and instrument generation. The WebUI adds streaming mode, independent auto play, automatic output saving, and clearer model controls. Faster inference and WAV processing, runtime lifecycle fixes, simpler server startup, and expanded framework documentation round out the release.
+
+<details>
+<summary><strong>Earlier releases (v0.1–v0.9.6)</strong></summary>
 
 **2026-11-21 — Release v0.9.6:** New SoulX-Singer, Tiny Voca, Inworld Voice Isolator, M5-TTS, VoxMel-TTS, ROSVOT, and Granite Speech 5.0 models. This release expands browser WebGPU coverage, improves CPU inference and streaming reuse, reduces metadata memory reservations, and introduces a standalone MoE engine with independent placement and cache policies. CLI YAML configuration and new conditioning and frontend controls round out the release.
 
@@ -94,6 +86,7 @@ audio.cpp would not be moving this quickly without generous contributors bringin
 
 **2026-06-25 to 2026-09-23 (releases 0.1 to 0.8):** audio.cpp grew to **80+ model families and 120+ variants** across TTS, ASR, music generation, voice conversion, separation, and speech analysis. Major additions included the **native WebUI and Arena**, GGUF packaging, LoRA adapters, streaming, and CUDA/Metal performance improvements, alongside Vulkan and experimental HIP support. The C ABI, Colab integration, MP3/HTTPS frontends, and models such as YuE2 and SheetSage2 expanded integration and audio-to-score workflows.
 
+</details>
 
 ## Supported Models
 

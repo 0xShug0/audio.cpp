@@ -9,7 +9,7 @@ This is offline source separation, not diarization or target-speaker extraction.
 Speaker track numbers do not identify people. Chunked inference matches tracks
 across overlaps, but cannot guarantee identity through long silent gaps.
 
-## Usage
+## Quick Start
 
 ```bash
 audiocpp_cli --task sep --family tf_gridnet \
@@ -22,7 +22,7 @@ the checkpoint supports more speakers. Audio is resampled to the checkpoint's
 sample rate. Single-microphone checkpoints downmix input channels; multi-microphone
 checkpoints require the configured channel count and microphone arrangement.
 
-### Common Options
+## Common Options (use directly)
 
 | Option | Description |
 | --- | --- |
@@ -32,7 +32,7 @@ checkpoints require the configured channel count and microphone arrangement.
 | `--threads` | CPU thread count. |
 | `--out-format` | `pcm16`, `pcm24`, or `float32`. |
 
-### Request Options (Use With `--request-option`)
+## Request Options (use with `--request-option`)
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ checkpoints require the configured channel count and microphone arrangement.
 | `audio_chunk_overlap_sec` | `1.6` | Nonnegative overlap for speaker matching and averaging; when chunking is enabled, its rounded sample count must be positive and smaller than the window. Ignored for whole-file inference. |
 | `normalize_output` | `true` | Normalize each final track to a peak of `0.9`. |
 
-### Session Options (Use With `--session-option`)
+## Session Options (use with `--session-option`)
 
 | Option | Default | Description |
 | --- | --- | --- |

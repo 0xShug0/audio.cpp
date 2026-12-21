@@ -22,7 +22,7 @@ sudo apt install espeak-ng libespeak-ng1
 python tools/model_manager_v2.py install kitten_tts_mini_0_8_orig --models-root models
 ```
 
-## Run
+## Quick Start
 
 ```bash
 audiocpp_cli --task tts --family kitten_tts \
@@ -55,7 +55,7 @@ Misaki. Japanese text requires external G2P: supply upstream phonemes through
 one chunk; text chunking is bypassed for supplied phonemes. Japanese text
 without supplied phonemes reports an explicit error.
 
-### Request options (use with `--request-option`)
+## Request Options (use with `--request-option`)
 
 `--voice-id` takes precedence over `--request-option voice_id=...`.
 
@@ -71,7 +71,7 @@ without supplied phonemes reports an explicit error.
 
 The common `--speaking-rate` option also sets speech speed.
 
-### Session options (use with `--session-option`)
+## Session Options (use with `--session-option`)
 
 | Option | Description |
 |---|---|

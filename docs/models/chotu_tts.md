@@ -52,6 +52,15 @@ files. Omitting `--assets` produces a component-test archive,
 which cannot be loaded as a public TTS model. The converter verifies hashes of
 the pinned source assets and preserves an existing output on conversion failure.
 
+## Quick Start
+
+```powershell
+build/windows-cpu-release/bin/audiocpp_cli.exe `
+  --model models/chotu-f32.gguf --family chotu_tts --task tts `
+  --backend cpu --threads 1 --request-option voice_id=af_heart `
+  --text 'Hello! This is Chotu speaking from audio dot C plus plus.' --out chotu.wav
+```
+
 ## Text and voices
 
 Text input uses the shared native [eSpeak-ng phonemizer](../espeak_phonemizer.md)
@@ -81,17 +90,16 @@ separately. Numerical parity does not imply identical text pronunciation.
 | `af_heart` (default), `af_bella`, `af_nicole`, `am_adam`, `am_fenrir`, `am_michael` | American English |
 | `bf_emma`, `bm_lewis` | British English |
 
-```powershell
-build/windows-cpu-release/bin/audiocpp_cli.exe `
-  --model models/chotu-f32.gguf --family chotu_tts --task tts `
-  --backend cpu --threads 1 --request-option voice_id=af_heart `
-  --text 'Hello! This is Chotu speaking from audio dot C plus plus.' --out chotu.wav
-```
+## Request Options (use with `--request-option`)
 
-Request defaults are implemented by the session: `voice_id=af_heart`,
-`language=en`, `text_chunk_size=400`,
-`text_chunk_mode=default`. Voice selection determines the pronunciation dialect.
-Text uses the framework chunker; prephonemized input bypasses text chunking.
+| Option | Default | Meaning |
+|---|---|---|
+| `voice_id` | `af_heart` | Built-in voice. The voice selects American or British pronunciation. |
+| `phonemes` | unset | JSON array of English phoneme strings, one per sentence. Overrides text and bypasses chunking. |
+| `language` | `en` | English only: en, en-us, en-gb or English. Pronunciation follows the selected voice. |
+| `text_chunk_mode` | `default` | Long-form text chunking mode; ignored for prephonemized input. |
+| `text_chunk_size` | `400` | Maximum Unicode codepoints per text chunk; ignored for prephonemized input. |
+
 Each chunk has fresh recurrent state. Within it, eight phonemes are committed
 per step with up to eight lookahead phonemes. The final overlap-add tail is not
 flushed, matching the upstream graph. Unsupported speed/style options fail

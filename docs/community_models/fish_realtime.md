@@ -43,10 +43,17 @@ interval must overlap at least half a chunk for that chunk to count as playing.
 Use `--mode streaming` for incremental decisions. Partial text contains one
 JSON record per line. The final result includes all complete chunks.
 
-The detector starts with four silent chunks. Set `preroll_chunks=0` to start
-with the caller's first sample. After 906 chunks the detector can reset at a
-quiet turn boundary. At 2,000 chunks it resets the model cache even if the
-caller is speaking. The turn state survives a forced reset during speech.
+### Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `playing` | `false` | Assistant playback state for the input audio. |
+| `reply_spans` | unset | JSON list of assistant playback intervals in seconds, e.g. `[[2.0,5.5]]`. |
+| `soft_reset_chunks` | `906` | Allow a context reset at a quiet turn boundary after this many chunks. |
+| `hard_reset_chunks` | `2000` | Reset the model context after this many chunks, including preroll. |
+| `preroll_chunks` | `4` | Leading 320 ms silence chunks used to prime the decoder. |
+
+The turn state survives a forced reset during speech.
 
 ## Thinker
 
@@ -67,6 +74,19 @@ tool execution. The token budget includes reasoning. Set
 Streaming mode accepts audio in chunks and generates the reply at finalization.
 To place the first eight layers of routed experts in host memory, add
 `--session-option moe_cpu_expert_layers=8`. ATD has a dense backbone.
+
+### Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `system_prompt` | unset | Optional system message. |
+| `instruct` | unset | Instruction before the user's audio. |
+| `enable_thinking` | `true` | Allow reasoning before the reply. |
+| `max_tokens` | `512` | Generation budget including reasoning. |
+| `temperature` | `0.6` | Sampling temperature. Zero selects greedy decoding. |
+| `top_p` | `0.9` | Cumulative probability cutoff. |
+| `top_k` | `30` | Candidate count. Zero disables the cutoff. |
+| `seed` | unset | Sampling seed. |
 
 ## Server
 

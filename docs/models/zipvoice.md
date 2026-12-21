@@ -58,7 +58,7 @@ stops at the development format (`zipvoice-orig.safetensors` + config + vocab in
 directory) — an intermediate for tooling and the direct synthesis API; the CLI loads GGUF
 packages.
 
-## CLI usage
+## Quick Start
 
 ```bash
 # English cloning (espeak frontend, the default)
@@ -94,20 +94,38 @@ GGUF packages created before streaming support may embed the older offline contr
 those packages with the current `model_specs/zipvoice.json`, or pass
 `--model-spec-override model_specs/zipvoice.json` when inspecting/loading them.
 
-The text frontend is fixed to the EmiliaTokenizer pipeline (zh/en/mixed; the upstream
-default): `tokenizer` is no longer a session option. Session options: `zipvoice.vocos_path`
-(only for safetensors checkpoints without a bundled vocoder), `zipvoice.espeak_library_path`,
-`zipvoice.espeak_data_path`, `zipvoice.num_inference_steps`, `zipvoice.guidance_scale`,
-`zipvoice.shift` (legacy `zipvoice.t_shift` remains accepted). Requests accept `reference_text` (required), `guidance_scale`,
-`num_inference_steps`, `shift` (legacy `t_shift`), `speed`, `feat_scale`, `target_rms`, `seed`, `language` (legacy `lang`; espeak
-voice for English segments), `text_chunk_size`, and `text_chunk_mode`.
+## Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `reference_text` | required | Transcript matching the reference voice audio; required for zero-shot cloning. |
+| `text_chunk_size` | `128` | Maximum characters per text chunk. |
+| `text_chunk_mode` | `word_budget` | Framework text chunking mode. |
+| `guidance_scale` | session value | Classifier-free guidance for ZipVoice or guidance embedding for Distill. |
+| `num_inference_steps` | session value | Euler integration steps. |
+| `shift` | session value | Positive timestep shift. Smaller values shift toward lower SNR. Legacy alias: `t_shift`. |
+| `speed` | `1` | Positive speech speed multiplier. |
+| `feat_scale` | `0.1` | Positive log-mel feature scale. |
+| `target_rms` | `0.1` | Target prompt loudness. Set to zero to disable normalization. |
+| `seed` | `666` | Noise seed. |
+| `language` | `en-us` | eSpeak voice for English segments. Legacy alias: `lang`. |
+
+## Session Options (use with `--session-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `zipvoice.vocos_path` | unset | Path to the Vocos checkpoint if unavailable alongside or inside the model. |
+| `zipvoice.guidance_scale` | `3.0` | Default guidance scale for requests that do not set it; must be finite and nonnegative. |
+| `zipvoice.num_inference_steps` | `8` | Default Euler steps for requests that do not set it. |
+| `zipvoice.shift` | `0.5` | Default timestep shift. Legacy alias: `zipvoice.t_shift`. |
+| `zipvoice.espeak_library_path` | unset | Path to the eSpeak NG shared library. |
+| `zipvoice.espeak_data_path` | unset | Path to the eSpeak NG data directory. |
+
+CLI and server sessions use EmiliaTokenizer for Chinese, English and mixed text.
 Only the direct synthesis API accepts `token_ids`/`prompt_token_ids` to bypass
 the frontend; these are not CLI/server request options. Direct API callers can
 also select the espeak/simple frontends through
 `ZipVoiceSynthesisRequest::tokenizer`.
-
-The audio.cpp session defaults are `guidance_scale=3` and `num_inference_steps=8`
-for both ZipVoice and ZipVoice-Distill. Request values override the session defaults.
 
 ## Frontend details (emilia mode)
 

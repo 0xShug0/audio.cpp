@@ -4,7 +4,7 @@ DialogueSidon2 separates a two-person conversation into two restored 24 kHz
 speaker tracks. It uses a w2v-BERT 2.0 encoder, a feed-forward latent predictor
 and a DAC decoder. There is no autoregressive or diffusion sampling loop.
 
-## Usage
+## Quick Start
 
 ```bash
 audiocpp_cli --task sep --family dialogue_sidon2 \
@@ -17,7 +17,7 @@ Outputs are `speaker_1.wav` and `speaker_2.wav`, each mono at 24 kHz.
 Inputs are mixed to mono, peak-normalized to 0.9 and resampled as in upstream.
 Speaker numbers are arbitrary track labels, not identities.
 
-### Common Options
+## Common Options (use directly)
 
 | Option | Description |
 | --- | --- |
@@ -27,7 +27,7 @@ Speaker numbers are arbitrary track labels, not identities.
 | `--threads` | CPU thread count. |
 | `--out-format` | `pcm16`, `pcm24` or `float32`. |
 
-### Request Options (Use With `--request-option`)
+## Request Options (use with `--request-option`)
 
 | Option | Default | Description |
 | --- | --- | --- |

@@ -13,6 +13,8 @@ Audio is mixed to mono and resampled to 16 kHz with the shared libsoxr HQ fronte
 > [!WARNING]
 > If libsoxr is unavailable, the shared sinc fallback emits a warning and may introduce numerical drift from Python.
 
+## Quick Start
+
 ```bash
 build/debug/bin/audiocpp_cli --family ditto \
   --model models/DITTO-GGUF/ditto-f16.gguf \
@@ -30,7 +32,30 @@ python tools/models/video_artifacts_render.py \
   --audio speech.wav --output outputs/ditto/video.mp4
 ```
 
-The default motion sampler uses 50 DDIM steps and guidance scale 2. `conditioning=checkpoint` retains the released reference conditioning; `conditioning=source` derives it from the supplied portrait. Images drive head and facial motion; videos preserve source head motion and drive facial expression. `paste_back=false` emits the aligned 512-pixel portrait instead of compositing it into the source image.
+## Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `reference_image_file` | unset | Source portrait for head motion and facial expressions. Provide this or `reference_video_file`. |
+| `reference_video_file` | unset | Preserve the source video’s head motion and animate facial expressions. |
+| `seed` | `0` | Motion noise seed. |
+| `num_inference_steps` | `50` | DDIM denoising steps. |
+| `guidance_scale` | `2.0` | Classifier-free motion guidance. |
+| `emotion_id` | unset | Optional emotion override; otherwise retain checkpoint conditioning. |
+| `conditioning` | `checkpoint` | Use `checkpoint` conditioning or derive it from the portrait with `source`. |
+| `relative_motion` | `true` | Apply driving motion relative to the first generated frame. |
+| `drive_eyes` | images on, videos off | Animate eye motion. |
+| `paste_back` | `true` | Composite into the source. Set to `false` to output the aligned 512×512 crop. |
+| `crop_mode` | `auto` | Use `auto` for face detection or `aligned` for a 512×512 portrait. |
+| `fade_in_duration_sec` | `0` | Expression fade-in duration. |
+| `fade_out_duration_sec` | `0` | Expression fade-out duration. |
+
+## Session Options (use with `--session-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `ditto.renderer_implicit_gemm` | `true` | Use implicit GEMM for eligible 2D and 3D convolutions in the CUDA GGML renderer. Requires F16 convolution weights. |
+| `ditto.exec_plan` | `{}` | Set `renderer.impl` to `ggml`, `cudnn` (CUDA) or `ane` (Apple Silicon). |
 
 The renderer uses GGML except for ANE-enabled Metal sessions described below. CUDA builds with cuDNN convolution support can select `--session-option 'ditto.exec_plan={"renderer":{"impl":"cudnn"}}'`. This selects F16 renderer weights/activations, corresponding to the official Python renderer's CUDA autocast; audio and motion weight precision follows the package and its component loaders. Controlled F32 checkpoint comparisons use the explicit GGML route.
 

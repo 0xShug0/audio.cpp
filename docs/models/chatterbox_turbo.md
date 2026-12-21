@@ -67,7 +67,7 @@ python3 tools/gguf/chatterbox_turbo_repack.py \
 
 Verify with `build/debug/bin/audiocpp_gguf --inspect models/Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf` (expect `embedded_sidecars=true`, `embedded_model_spec=true`, and `t3`/`conds`/`s3gen` namespaces).
 
-## Usage
+## Quick Start
 
 ```bash
 audiocpp_cli --task tts --family chatterbox_turbo \
@@ -75,8 +75,19 @@ audiocpp_cli --task tts --family chatterbox_turbo \
     --backend cuda --text "Hello from Chatterbox Turbo." --out out.wav
 ```
 
-See the [Chatterbox Turbo section in docs/tts.md](../tts.md#chatterbox-turbo) for the full option
-table.
+## Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `max_tokens` | `1000` | Maximum generated tokens; legacy max_new_tokens remains accepted. |
+| `temperature` | `0.8` | T3 sampling temperature. |
+| `top_p` | `0.95` | T3 nucleus sampling cutoff. |
+| `top_k` | `1000` | T3 top-k sampling limit. |
+| `repetition_penalty` | `1.2` | T3 token repetition penalty. |
+| `seed` | `0` | Generation seed. |
+| `text_chunk_size` | `128` | Maximum characters per text chunk; must be positive. |
+
+Use the built-in English voice. Custom voice references are unsupported.
 
 ## Checkpoints
 

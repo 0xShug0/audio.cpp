@@ -5,7 +5,7 @@ instrument samples and musical loops from structured text prompts. This is an
 experimental, independent family. It uses the framework T5 encoder, DiT and
 Oobleck VAE runtimes, with DDIM sampling. Inference needs no Python installation.
 
-## Convert
+## Conversion
 
 Download `Foundation_1.safetensors`, `model_config.json` and `LICENSE.md` from the
 original model repository into `models/Foundation-1`. Download T5-base's
@@ -23,7 +23,7 @@ Use `--type q8_0` for the smaller transformer package. VAE and numeric
 conditioning parameters retain F32 storage. The GGUF embeds the configuration,
 tokenizer and schema-v1 contract; the unused T5 decoder is excluded.
 
-## Run
+## Quick Start
 
 ```bash
 audiocpp_cli --task gen --family foundation_1 \
@@ -34,8 +34,24 @@ audiocpp_cli --task gen --family foundation_1 \
   --request-option guidance_scale=7 --seed 42 --out piano.wav --log
 ```
 
-Request options are `duration_sec` (0.1–20, default 10), `num_steps` (default 100),
-`guidance_scale` (default 7), `negative_prompt` and `seed` (default 42).
+## Request Options (use with `--request-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `duration_sec` | `10` | Output duration in seconds (0.1–20). |
+| `num_steps` | `100` | Denoising steps. |
+| `guidance_scale` | `7` | Classifier-free guidance scale. |
+| `seed` | `42` | Generation seed. |
+| `negative_prompt` | unset | Optional negative text conditioning. |
+
+## Session Options (use with `--session-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `foundation_1.weight_type` | `native` | Transformer weight storage. |
+
+## Generation Notes
+
 Guidance 1 runs a single conditional branch. The initial port provides offline
 text-to-audio generation, with stereo 44.1 kHz output. Requested duration is
 rounded up internally to a whole VAE frame and trimmed on output.

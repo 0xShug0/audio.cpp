@@ -16,7 +16,7 @@ Weights are packaged as self-contained F32 GGUFs under [audio-cpp/audio.cpp-gguf
 - `dbs-bsrnn-dnr-f32.gguf`
 - `dbs-tiger-dnr-f32.gguf`
 
-## Usage
+## Quick Start
 
 ```bash
 build/debug/bin/audiocpp_cli --task sep --family dbs \
@@ -25,6 +25,12 @@ build/debug/bin/audiocpp_cli --task sep --family dbs \
 ```
 
 The output directory contains named music, SFX and speech stems. Separation is offline; processing overlapping windows does not expose a live streaming interface.
+
+## Session Options (use with `--session-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `dbs.exec_plan` | `{}` | Set `lstm.impl` to `ggml` or `cudnn` for both backbones. |
 
 CUDA builds with `GGML_CUDA_CUDNN_CONV2D=ON` use the linked cuDNN library for
 bidirectional LSTMs. Other builds use the framework's GGML LSTM implementation.

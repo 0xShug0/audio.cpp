@@ -12,12 +12,16 @@ The port is experimental. Complete generation has been checked on CUDA, Vulkan
 and CPU. Controlled audio, motion, portrait and renderer comparisons use upstream
 Python boundary tensors; request reuse and portrait replacement are also checked.
 
+## Quick Start
+
 ```bash
 audiocpp_cli --family talkinghead --task gen --backend cuda \
   --model models/TalkingHead-GGUF/talkinghead-realtime-f32.gguf \
   --audio speech.wav --request-option reference_image_file=portrait.jpg \
   --out-dir output --log
 ```
+
+## Streaming
 
 For long driving audio, add `--mode streaming`. The framework feeds the input
 as audio chunks and receives RGB frames while input is still arriving. The model
@@ -49,6 +53,8 @@ while (auto chunk = source.read()) {
 stream->finish_stream(); // Flush resampler, final motion window and retained frames.
 ```
 
+## Video Output
+
 The result contains 25-fps RGB video artifacts. The CLI writes raw RGB24 frames
 as `talkinghead_video_000000.rgb`, etc., and logs the output dimensions. The C++
 session and HTTP response include width, height and frame-rate metadata.
@@ -70,6 +76,8 @@ ffmpeg -f image2 -c:v rawvideo -pixel_format rgb24 -video_size 962x1280 \
 Replace the dimensions with the logged size. Without paste-back, frames are
 always `512x512`. Encoding is performed by the application or this external
 command, not by launching a process from the model runtime.
+
+## Request Options (use with `--request-option`)
 
 | Request option | Default | Meaning |
 |---|---|---|
@@ -95,6 +103,13 @@ Scripted gestures use seconds and degrees, with the upstream types `nod`,
 ```bash
 --request-option 'gestures=[{"t":0.5,"type":"nod","dur":0.8,"amp":8}]'
 ```
+
+## Session Options (use with `--session-option`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `talkinghead.renderer_implicit_gemm` | `true` | Use implicit GEMM for eligible 2D and 3D convolutions in the CUDA GGML renderer. Requires F16 convolution weights. |
+| `talkinghead.exec_plan` | `{}` | Set `renderer.impl` to `ggml`, `cudnn` (CUDA) or `ane` (Apple Silicon). |
 
 The real-time package uses a reduced-resolution warp and pruned decoder. The
 full package uses the larger decoder and a full-resolution distilled warp.
@@ -150,6 +165,8 @@ renderer also uses GGML with a warning.
 The ANE path uses F16 neural computation, so pixel-level differences from GGML are
 expected. Other backends retain their existing defaults.
 
+## Conversion
+
 To convert an upstream checkout and downloaded checkpoint directory:
 
 ```bash
@@ -166,6 +183,8 @@ weight storage. The converter pins the upstream source revision and preserves
 normalization parameters in F32. The `common`, `realtime` and `full` checkpoint
 subdirectories retain their upstream structure.
 
+## Implementation Notes
+
 Portrait detection and eye landmarks run on CPU, matching upstream MediaPipe.
 The source-motion extractor preserves upstream CPU FP16 arithmetic, including
 its historical LayerNorm overflow, on the selected backend. This is separate from renderer precision;
@@ -174,6 +193,8 @@ reference. Motion sampling uses a different RNG. Matching a seed alone therefore
 does not establish frame-by-frame parity. Automatic gesture timing follows the
 upstream prosody rules; randomized gesture types and amplitudes also use the
 native deterministic RNG.
+
+## License
 
 Code and checkpoints are distributed upstream under Apache-2.0, with the
 third-party notices in the upstream [NOTICE](https://github.com/Ampixa/talkinghead/blob/main/NOTICE).

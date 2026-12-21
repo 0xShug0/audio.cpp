@@ -23,6 +23,52 @@ Compare vectors from the same checkpoint by dot product. Re-embed enrollment
 audio and recalibrate thresholds when changing encoders. Speaker enrollment,
 segmentation, clustering and naming are caller responsibilities.
 
+## Compare voices over HTTP
+
+Add the encoder to your server's `models` list. A minimal `server.json` for
+`audiocpp_server --config server.json --log` looks like this.
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 8080,
+  "backend": "cpu",
+  "threads": 4,
+  "models": [
+    {
+      "id": "speaker-encoder",
+      "family": "wespeaker",
+      "path": "/absolute/path/to/wespeaker-resnet34-lm-f32.gguf",
+      "task": "spk",
+      "mode": "offline"
+    }
+  ]
+}
+```
+
+From the client, send one WAV per [task request](../../app/server/api.md#post-v1tasksrun).
+Set `SERVER` to the server's reachable URL if it runs on another machine.
+The example binds to localhost.
+
+```sh
+SERVER=http://127.0.0.1:8080
+embed() {
+  base64 < "$1" | tr -d '\r\n' |
+    jq -Rs '{model: "speaker-encoder", request: {audio_base64: .}}' |
+    curl -fsS -H 'Content-Type: application/json' --data-binary @- "$SERVER/v1/tasks/run" |
+    jq -er '.artifacts[] | select(.kind == "speaker_embedding") | .payload'
+}
+
+embed reference.wav > reference.b64
+embed clone.wav > clone.b64
+```
+
+Cache the reference embedding and repeat only the second call for each clone.
+Base64-decode each payload as a float32 vector. Both vectors are L2-normalized,
+so their dot product gives the cosine similarity. Compute it on the client
+using the same checkpoint for both clips. For clips longer than 30 seconds,
+trim or segment them before uploading.
+
 ## Batch voice cloning
 
 The [example pipeline](../../assets/pipeline/verified_voice_cloning.json) clones one clip per text file with MOSS-TTS Nano and scores each WAV with WeSpeaker on CPU. Build with both `moss_tts_nano` and `speaker_encoders` enabled. Use absolute paths for workflow inputs and a fresh output directory for each run. The publish step uses FFmpeg.
