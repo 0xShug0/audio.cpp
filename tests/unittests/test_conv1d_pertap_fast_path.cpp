@@ -1,6 +1,5 @@
 // Numeric and gate coverage for Conv1dModule's Metal per-tap fast path
-// (conv1d_pertap_channel_fast / is_conv1d_pertap_fast_path_eligible, added for the
-// audio8_tts codec).
+// and explicit channels-last activation layout.
 //
 // The fast path is selected from the build context (backend_type == Metal), so the test
 // builds the same module twice -- once with a Metal build context and once with the
@@ -323,33 +322,45 @@ void test_ineligible_configs_stay_on_the_reference_path() {
     std::cout << "ok: ineligible configs stay on the reference path\n";
 }
 
-void test_raw_channel_fast_helper() {
-    // The helper the audio8_tts codec chains convs with takes and returns channel-fast
-    // tensors; check it against the canonical module path (transposing at the edges).
-    const Conv1dCase test_case{"raw-helper", 32, 16, 48, 3, 1, true};
-    const auto config = make_config(test_case);
-    const auto reference = run_module_case(test_case, engine::core::BackendType::Cpu);
+void test_channels_last(bool per_tap, int64_t batch) {
+    const Conv1dCase test_case{"channels-last", 32, 16, 48, 3, 2, true};
+    auto config = make_config(test_case);
+    config.per_tap = per_tap;
+    const auto reference = run_module_case(test_case, engine::core::BackendType::Cpu, 1, 0,
+        engine::core::BackendType::Cpu, false, batch);
 
-    GraphRunner runner("conv1d_pertap_fast_path_test.raw", engine::core::BackendType::Metal);
+    GraphRunner runner("conv1d_pertap_fast_path_test.channels_last", engine::core::BackendType::Metal);
     const auto weight = runner.make_f32(
         engine::core::TensorShape::from_dims({config.out_channels, config.in_channels, config.kernel_size}));
     const auto bias = runner.make_f32(engine::core::TensorShape::from_dims({config.out_channels}));
 
-    // channel-fast input [channels, frames]
-    const auto input_cf = runner.make_f32(
-        engine::core::TensorShape::from_dims({1, config.in_channels, test_case.frames}));
-    auto * input_cf_tensor = ggml_cont(runner.ggml, ggml_transpose(runner.ggml, input_cf.tensor));
-
-    auto * raw = engine::modules::conv1d_pertap_channel_fast(
-        runner.ctx, engine::modules::Conv1dWeights{weight, bias}, input_cf_tensor, config);
+    const auto input = runner.make_f32(
+        engine::core::TensorShape::from_dims({batch, test_case.frames, config.in_channels}));
+    const auto result_cf = engine::modules::Conv1dModule(config).build(
+        runner.ctx, input, {weight, bias}, engine::modules::Conv1dLayout::ChannelsLast);
+    engine::core::validate_shape(result_cf, engine::core::TensorShape::from_dims(
+        {batch, reference.result.shape.dims[2], config.out_channels}), "channels-last output");
+    // The per-tap graph should only materialize the weight permutation per batch.
+    if (per_tap && runner.count_op(result_cf, GGML_OP_CONT) > batch) {
+        throw std::runtime_error("unexpected layout conversion in channels-last per-tap convolution");
+    }
     const auto output_shape = engine::core::TensorShape::from_dims(
-        {1, config.out_channels, reference.result.shape.dims[2]});
+        {batch, config.out_channels, reference.result.shape.dims[2]});
     const auto output = engine::core::wrap_tensor(
-        ggml_cont(runner.ggml, ggml_transpose(runner.ggml, raw)), output_shape, GGML_TYPE_F32);
+        ggml_cont(runner.ggml, ggml_transpose(runner.ggml, result_cf.tensor)), output_shape, GGML_TYPE_F32);
 
     runner.allocate_tensors();
-    runner.write(
-        input_cf, make_patterned_f32(static_cast<size_t>(input_cf.shape.num_elements()), 0.71f, 1.0f), "input");
+    const auto values = make_patterned_f32(static_cast<size_t>(input.shape.num_elements()), 0.71f, 1.0f);
+    std::vector<float> channels_last(values.size());
+    for (int64_t n = 0; n < batch; ++n) {
+        const auto offset = n * test_case.frames * config.in_channels;
+        for (int64_t t = 0; t < test_case.frames; ++t) {
+            for (int64_t c = 0; c < config.in_channels; ++c) {
+                channels_last[offset + t * config.in_channels + c] = values[offset + c * test_case.frames + t];
+            }
+        }
+    }
+    runner.write(input, channels_last, "input");
     runner.write(
         weight, make_patterned_f32(static_cast<size_t>(weight.shape.num_elements()), 0.37f, 0.25f), "weight");
     runner.write(bias, make_patterned_f32(static_cast<size_t>(config.out_channels), 1.13f, 0.1f), "bias");
@@ -359,10 +370,10 @@ void test_raw_channel_fast_helper() {
     const float diff = max_abs_diff(reference.result.values, result.values);
     if (diff > 1e-4f * scale) {
         std::ostringstream oss;
-        oss << "channel-fast helper differs from the reference: max_abs_diff=" << diff;
+        oss << "channels-last Conv1d differs from the reference: max_abs_diff=" << diff;
         throw std::runtime_error(oss.str());
     }
-    std::cout << "ok: channel-fast helper matches the reference\n";
+    std::cout << "ok: channels-last Conv1d matches the reference\n";
 }
 
 }  // namespace
@@ -422,7 +433,9 @@ int main(int argc, char ** argv) {
         test_fast_path_matches_reference();
         test_explicit_per_tap_matches_reference();
         test_ineligible_configs_stay_on_the_reference_path();
-        test_raw_channel_fast_helper();
+        test_channels_last(true, 1);
+        test_channels_last(true, 2);
+        test_channels_last(false, 1);
         if (backend_available(engine::core::BackendType::Metal)) {
             report_backend_timing(engine::core::BackendType::Metal, "Metal");
         } else {

@@ -70,6 +70,8 @@ Match activation layout, masks, projection precision, activation function and ro
 
 SDPA's default `scale` is `1/sqrt(head_dim)`. For zero-padded head widths, set `head_dim` to the physical tensor width and supply the original mathematical scale explicitly. The optional tensor `score_scale` argument is supported by explicit lowering and preserves tensor arithmetic. `Flash` and `FlashPreserveViews` are separate lowerings; their name does not imply equal cost on all devices.
 
+`Conv1dModule` and `ConvTranspose1dModule` accept `Conv1dLayout::ChannelsLast` as the fourth argument to `build()` for [batch, frames, channels] input and output. The default is [batch, channels, frames]. Weight layouts stay the same. For pre-padded, stride-one convolutions, `Conv1dConfig::per_tap` lets consecutive layers keep channels contiguous. Eligible transposed convolutions consume channels-last input directly in the COL2IM path.
+
 `Conv2dLayout::ChannelsLast` means BHWC activation layout; it does not change the weight layout. `Conv2dImpl::ChannelFast` chooses an alternative implementation for that layout where supported. An activation layout and a kernel-lowering choice are separate decisions.
 
 CPU-only direct convolution: [`conv1d_direct`](../../include/engine/framework/modules/optimizations/conv1d_direct.h) is a
