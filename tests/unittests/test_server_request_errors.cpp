@@ -77,6 +77,28 @@ int main() {
         expect_invalid_request([] { speech(R"({"input":"x","voice_ref":{"type":"base64","data":""}})"); },
                                "empty voice_ref data");
         expect(speech(R"({"input":"x"})").text_input->text == "x", "a valid request must still build");
+
+        // The compatibility alias is used only when the canonical field is absent.
+        expect(speech(R"({"input":"x","lang_code":"fr"})").text_input->language == "fr",
+               "lang_code must select the requested language");
+        expect(speech(R"({"input":"x","lang_code":"ja"})").text_input->language == "ja",
+               "lang_code must pass through other language codes");
+        expect(speech(R"({"input":"x","language":"es","lang_code":"fr"})").text_input->language == "es",
+               "language must take precedence over lang_code");
+        expect(speech(R"({"input":"x","language":"pt"})").text_input->language == "pt",
+               "canonical language changed");
+        expect(speech(R"({"input":"x","language":"es","lang_code":42})").text_input->language == "es",
+               "an ignored alias must not affect the canonical language");
+        for (const std::string body : {R"({"input":"x"})",
+                                       R"({"input":"x","lang_code":""})",
+                                       R"({"input":"x","lang_code":42})",
+                                       R"({"input":"x","lang_code":null})",
+                                       R"({"input":"x","language":"","lang_code":"fr"})",
+                                       R"({"input":"x","language":null,"lang_code":"fr"})",
+                                       R"({"input":"x","language":42,"lang_code":"fr"})"}) {
+            expect(speech(body).text_input->language.empty(),
+                   "default language behavior changed for " + body);
+        }
     } catch (const std::exception & error) {
         std::cerr << "server_request_errors_test failed: " << error.what() << "\n";
         return 1;

@@ -3301,7 +3301,12 @@
             "description": "Matching transcript for reference audio, if accepted by the model."
           },
           "language": {
-            "type": "string"
+            "type": "string",
+            "description": "Language code passed to the model. Takes precedence over lang_code whenever present, even if empty or non-string. Without either field, the model's existing default behavior is preserved."
+          },
+          "lang_code": {
+            "type": "string",
+            "description": "Compatibility alias for language, used only when language is absent. Non-string values are ignored."
           },
           "options": {
             "$ref": "#/components/schemas/Options"

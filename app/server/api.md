@@ -239,7 +239,8 @@ Schema: [SpeechRequest](#schema-speechrequest). Body required: yes.
 | `voice` | string or null | No | Configured preset, shared voice library name or native voice ID. Empty/null means omitted. |
 | `voice_ref` | [SpeechVoiceReference](#schema-speechvoicereference) | No | Server-local WAV path, a typed path object, or inline Base64 WAV (including a data:audio/wav;base64 URI). The decoded inline reference limit is 5 MiB. The speech endpoint rejects explicit null; omit the field instead. |
 | `reference_text` | string | No | Matching transcript for reference audio, if accepted by the model. |
-| `language` | string | No |  |
+| `language` | string | No | Language code passed to the model. Takes precedence over lang_code whenever present, even if empty or non-string. Without either field, the model's existing default behavior is preserved. |
+| `lang_code` | string | No | Compatibility alias for language, used only when language is absent. Non-string values are ignored. |
 | `options` | [Options](#schema-options) | No | Model-specific option names and values. Acceptance, ranges and defaults belong to the selected model. Explicit request keys override configured defaults; do not send conflicting aliases. |
 | `instruct` | string | No | Forwarded as option instruct. Cannot be combined with instructions. |
 | `instructions` | string | No | Forwarded as option instruction. Cannot be combined with instruct. |
@@ -2152,7 +2153,8 @@ Type: object.
 | `voice` | string or null | No | Configured preset, shared voice library name or native voice ID. Empty/null means omitted. |
 | `voice_ref` | [SpeechVoiceReference](#schema-speechvoicereference) | No | Server-local WAV path, a typed path object, or inline Base64 WAV (including a data:audio/wav;base64 URI). The decoded inline reference limit is 5 MiB. The speech endpoint rejects explicit null; omit the field instead. |
 | `reference_text` | string | No | Matching transcript for reference audio, if accepted by the model. |
-| `language` | string | No |  |
+| `language` | string | No | Language code passed to the model. Takes precedence over lang_code whenever present, even if empty or non-string. Without either field, the model's existing default behavior is preserved. |
+| `lang_code` | string | No | Compatibility alias for language, used only when language is absent. Non-string values are ignored. |
 | `options` | [Options](#schema-options) | No | Model-specific option names and values. Acceptance, ranges and defaults belong to the selected model. Explicit request keys override configured defaults; do not send conflicting aliases. |
 | `instruct` | string | No | Forwarded as option instruct. Cannot be combined with instructions. |
 | `instructions` | string | No | Forwarded as option instruction. Cannot be combined with instruct. |
