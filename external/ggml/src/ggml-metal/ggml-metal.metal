@@ -1338,6 +1338,63 @@ kernel void kernel_add_round_bf16_f32_4(
     ((device float4 *)(dst + row*args.nbd))[col] = bf16_round_f32(a0 + b0);
 }
 
+// Fused pre-norm residual: ADD + ROUND_BF16, then RMS_NORM + MUL + ROUND_BF16.
+// Writes both the rounded residual (dst_add) and the rounded norm output (dst_norm)
+// with the same SIMD reduction order as kernel_rms_norm_mul_round_f32_4.
+kernel void kernel_add_rms_norm_mul_round_f32_4(
+        constant ggml_metal_kargs_add_rms_norm & args,
+        device const char * src0,
+        device const char * src1,
+        device const char * src2,
+        device       char * dst_add,
+        device       char * dst_norm,
+        threadgroup float * shmem_f32 [[threadgroup(0)]],
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort3 tpitg[[thread_position_in_threadgroup]],
+        ushort  sgitg[[simdgroup_index_in_threadgroup]],
+        ushort  tiisg[[thread_index_in_simdgroup]],
+        ushort3   ntg[[threads_per_threadgroup]]) {
+    if (sgitg == 0) {
+        shmem_f32[tiisg] = 0.0f;
+    }
+
+    const int i01 = tgpig.x;
+
+    device const float4 * a = (device const float4 *)(src0 + i01*args.nba);
+    device const float4 * b = (device const float4 *)(src1 + i01*args.nbb);
+    device       float4 * y = (device       float4 *)(dst_add + i01*args.nbd_add);
+    device const float4 * w = (device const float4 *)(src2 + (i01 % args.new_1)*args.nbw);
+
+    float sumf = 0.0f;
+
+    for (int i00 = tpitg.x; i00 < args.ne00_t; i00 += ntg.x) {
+        const float4 xr = bf16_round_f32(a[i00] + b[i00]);
+        y[i00] = xr;
+        sumf += dot(xr, xr);
+    }
+    sumf = simd_sum(sumf);
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tiisg == 0) {
+        shmem_f32[sgitg] = sumf;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    sumf = shmem_f32[tiisg];
+    sumf = simd_sum(sumf);
+
+    const float mean  = sumf/args.ne00;
+    const float scale = 1.0f/sqrt(mean + args.eps);
+
+    device float4 * z = (device float4 *)(dst_norm + i01*args.nbd_norm);
+
+    for (int i00 = tpitg.x; i00 < args.ne00_t; i00 += ntg.x) {
+        z[i00] = bf16_round_f32((y[i00]*scale)*w[i00]);
+    }
+}
+
 // OP: 0 - add, 1 - sub, 2 - mul, 3 - div
 constant short FC_bin_op [[function_constant(FC_BIN + 0)]];
 constant short FC_bin_f  [[function_constant(FC_BIN + 1)]];
@@ -5063,6 +5120,65 @@ kernel void kernel_rope_norm(
     }
 }
 
+// Fused non-neox RoPE (f32 -> bf16 round -> f16) writing directly into the
+// selected rows of the KV cache row set. Same per-element values as
+// kernel_rope_norm<float, true> followed by kernel_set_rows_f<half, int32_t>.
+kernel void kernel_rope_norm_f32_set_rows_f16(
+        constant ggml_metal_kargs_rope & args,
+        device const char * src0,
+        device const char * src1,
+        device const char * src2,
+        device       char * dst,
+        constant ggml_metal_kargs_rope_set_rows & args_sr,
+        device const char * idx,
+        ushort  tiitg[[thread_index_in_threadgroup]],
+        ushort3 tptg [[threads_per_threadgroup]],
+        uint3   tgpig[[threadgroup_position_in_grid]]) {
+    const int i3 = tgpig[2];
+    const int i2 = tgpig[1];
+    const int i1 = tgpig[0];
+
+    float corr_dims[2];
+    rope_yarn_corr_dims(args.n_dims, args.n_ctx_orig, args.freq_base, args.beta_fast, args.beta_slow, corr_dims);
+
+    device const int32_t * pos = (device const int32_t *) src1;
+
+    const float theta_base = (float) pos[i2];
+    const float inv_ndims = -1.f/args.n_dims;
+
+    const int32_t row = ((device const int32_t *)(idx + i2*args_sr.nb_idx))[0];
+    device half * dst_row = (device half *)(dst + row*args_sr.nb_dst);
+
+    float cos_theta;
+    float sin_theta;
+
+    for (int i0 = 2*tiitg; i0 < args.ne0; i0 += 2*tptg.x) {
+        const int i_dst = i0 + i1*args.ne00;
+        if (i0 < args.n_dims) {
+            const int ic = i0/2;
+
+            const float theta = theta_base * pow(args.freq_base, inv_ndims*i0);
+
+            const float freq_factor = args.src2 ? ((device const float *) src2)[ic] : 1.0f;
+
+            rope_yarn(theta/freq_factor, args.freq_scale, corr_dims, i0, args.ext_factor, args.attn_factor, &cos_theta, &sin_theta);
+
+            device const float * const src = (device const float *)(src0 + i3*args.nb03 + i2*args.nb02 + i1*args.nb01 + i0*args.nb00);
+
+            const float x0 = src[0];
+            const float x1 = src[1];
+
+            dst_row[i_dst + 0] = (half) bf16_round_f32(x0*cos_theta - x1*sin_theta);
+            dst_row[i_dst + 1] = (half) bf16_round_f32(x0*sin_theta + x1*cos_theta);
+        } else {
+            device const float * const src = (device const float *)(src0 + i3*args.nb03 + i2*args.nb02 + i1*args.nb01 + i0*args.nb00);
+
+            dst_row[i_dst + 0] = (half) bf16_round_f32((float) src[0]);
+            dst_row[i_dst + 1] = (half) bf16_round_f32((float) src[1]);
+        }
+    }
+}
+
 template<typename T>
 kernel void kernel_rope_neox(
         constant ggml_metal_kargs_rope & args,
@@ -8081,6 +8197,7 @@ constant bool FC_flash_attn_ext_vec_has_sinks [[function_constant(FC_FLASH_ATTN_
 constant bool FC_flash_attn_ext_vec_has_bias  [[function_constant(FC_FLASH_ATTN_EXT_VEC + 2)]];
 constant bool FC_flash_attn_ext_vec_has_scap  [[function_constant(FC_FLASH_ATTN_EXT_VEC + 3)]];
 constant bool FC_flash_attn_ext_vec_has_kvpad [[function_constant(FC_FLASH_ATTN_EXT_VEC + 4)]];
+constant bool FC_flash_attn_ext_vec_round    [[function_constant(FC_FLASH_ATTN_EXT_VEC + 5)]];
 
 //constant float FC_flash_attn_ext_vec_scale         [[function_constant(FC_FLASH_ATTN_EXT_VEC + 10)]];
 //constant float FC_flash_attn_ext_vec_max_bias      [[function_constant(FC_FLASH_ATTN_EXT_VEC + 11)]];
@@ -8524,7 +8641,8 @@ kernel void kernel_flash_attn_ext_vec(
 
         // interleave the workgroup data
         for (short i = tiisg; i < DV4; i += NW) {
-            dst4[rid*DV4*NWG + NWG*i + iwg] = (float4) so4[i]*S;
+            const float4 vout = (float4) so4[i]*S;
+            dst4[rid*DV4*NWG + NWG*i + iwg] = FC_flash_attn_ext_vec_round ? bf16_round_f32(vout) : vout;
         }
 
         // store S and M
@@ -8678,6 +8796,7 @@ template [[host_name("kernel_flash_attn_ext_vec_q8_0_dk576_dv512")]] kernel flas
 
 constant int32_t FC_flash_attn_ext_vec_reduce_DV  [[function_constant(FC_FLASH_ATTN_EXT_VEC_REDUCE + 0)]];
 constant int32_t FC_flash_attn_ext_vec_reduce_NWG [[function_constant(FC_FLASH_ATTN_EXT_VEC_REDUCE + 1)]];
+constant bool FC_flash_attn_ext_vec_reduce_round [[function_constant(FC_FLASH_ATTN_EXT_VEC_REDUCE + 2)]];
 
 kernel void kernel_flash_attn_ext_vec_reduce(
         constant ggml_metal_kargs_flash_attn_ext_vec_reduce & args,
@@ -8713,7 +8832,8 @@ kernel void kernel_flash_attn_ext_vec_reduce(
         const float4 v = simd_sum(htmp4[i*NWG + iwg]*ms);
 
         if (iwg == 0) {
-            dst4[i] = v*S;
+            const float4 vout = v*S;
+            dst4[i] = FC_flash_attn_ext_vec_reduce_round ? bf16_round_f32(vout) : vout;
         }
     }
 

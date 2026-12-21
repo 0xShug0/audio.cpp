@@ -230,6 +230,18 @@ typedef struct {
 
 typedef struct {
     int32_t  ne00;
+    int32_t  ne00_t;
+    int32_t  new_1;
+    float    eps;
+    uint64_t nba;
+    uint64_t nbb;
+    uint64_t nbd_add;
+    uint64_t nbd_norm;
+    uint64_t nbw;
+} ggml_metal_kargs_add_rms_norm;
+
+typedef struct {
+    int32_t  ne00;
     int32_t  ne01;
     int32_t  ne02;
     int32_t  ne03;
@@ -373,6 +385,11 @@ typedef struct {
     int32_t  sect_3;
     bool     src2;
 } ggml_metal_kargs_rope;
+
+typedef struct {
+    uint64_t nb_dst;
+    uint64_t nb_idx;
+} ggml_metal_kargs_rope_set_rows;
 
 typedef struct {
     int32_t  ne11;

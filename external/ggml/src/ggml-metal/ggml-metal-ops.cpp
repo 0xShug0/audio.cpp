@@ -25,6 +25,27 @@ static ggml_metal_buffer_id ggml_metal_get_buffer_id(const ggml_tensor * t) {
     return ggml_metal_buffer_get_id(ctx, t);
 }
 
+// Conservative byte-range overlap check between two tensors on the same Metal buffer.
+// Used by fusions that write to a permuted layout, where in-place aliasing of an input
+// would break the element-wise kernel contract.
+static bool ggml_metal_tensors_overlap(const ggml_tensor * a, const ggml_tensor * b) {
+    if (!a || !b) {
+        return false;
+    }
+
+    const ggml_metal_buffer_id ba = ggml_metal_get_buffer_id(a);
+    const ggml_metal_buffer_id bb = ggml_metal_get_buffer_id(b);
+
+    if (ba.metal != bb.metal) {
+        return false;
+    }
+
+    const size_t na = ggml_nbytes(a);
+    const size_t nb = ggml_nbytes(b);
+
+    return !(ba.offs + na <= bb.offs || bb.offs + nb <= ba.offs);
+}
+
 static bool ggml_metal_op_bin_default_supported(const ggml_tensor * op) {
     return ggml_is_contiguous_rows(op->src[0]) &&
         ggml_is_contiguous_rows(op->src[1]) &&
@@ -3398,15 +3419,45 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
 
     GGML_ASSERT(ne01 < 65536);
 
+    int n_fuse = 1;
+    ggml_tensor * dst_tensor = op;
+    bool round_bf16 = false;
+
+    // Fuse the single-use ROUND_BF16 that follows the attention output into the
+    // flash-attention epilogue (vector path only). The pad/blk/tmp scratch stays
+    // anchored after the FLASH_ATTN_EXT tensor allocation; final results go to dst_tensor.
+    if (ctx->use_fusion && ggml_metal_op_flash_attn_ext_use_vec(op) && idx + 1 < ctx->n_nodes()) {
+        ggml_tensor * f1 = ctx->node(idx + 1);
+        if (op->type == GGML_TYPE_F32 && ggml_metal_is_round_bf16_node(f1) && f1->src[0] == op &&
+            f1->view_src == nullptr &&
+            ggml_are_same_shape(f1, op) && ggml_is_contiguous(f1) &&
+            f1->nb[0] == ggml_type_size(f1->type) &&
+            (f1->flags & GGML_TENSOR_FLAG_COMPUTE) != 0 &&
+            ggml_node_has_n_uses(ctx->graph(), ctx->raw_index(idx), 1) &&
+            !ggml_metal_tensors_overlap(f1, op) &&
+            !ggml_metal_tensors_overlap(f1, op->src[0]) &&
+            !ggml_metal_tensors_overlap(f1, op->src[1]) &&
+            !ggml_metal_tensors_overlap(f1, op->src[2]) &&
+            !ggml_metal_tensors_overlap(f1, op->src[3]) &&
+            !ggml_metal_tensors_overlap(f1, op->src[4])) {
+            round_bf16 = true;
+            n_fuse = 2;
+            dst_tensor = f1;
+            if (!ggml_metal_op_concurrency_check(ctx, f1)) {
+                ggml_metal_op_concurrency_reset(ctx);
+            }
+        }
+    }
+
     ggml_metal_buffer_id bid_src0 = ggml_metal_get_buffer_id(op->src[0]);
     ggml_metal_buffer_id bid_src1 = ggml_metal_get_buffer_id(op->src[1]);
     ggml_metal_buffer_id bid_src2 = ggml_metal_get_buffer_id(op->src[2]);
     ggml_metal_buffer_id bid_src3 = has_mask  ? ggml_metal_get_buffer_id(op->src[3]) : bid_src0;
     ggml_metal_buffer_id bid_src4 = has_sinks ? ggml_metal_get_buffer_id(op->src[4]) : bid_src0;
 
-    ggml_metal_buffer_id bid_dst = ggml_metal_get_buffer_id(op);
+    ggml_metal_buffer_id bid_dst = ggml_metal_get_buffer_id(dst_tensor);
 
-    ggml_metal_buffer_id bid_pad = bid_dst;
+    ggml_metal_buffer_id bid_pad = ggml_metal_get_buffer_id(op);
     bid_pad.offs += ggml_nbytes(op);
 
     ggml_metal_buffer_id bid_blk = bid_pad;
@@ -3704,7 +3755,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
             /*.logit_softcap =*/ logit_softcap,
         };
 
-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_vec(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg, nwg);
+        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_vec(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg, nwg, round_bf16);
 
         GGML_ASSERT(nsg*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
 
@@ -3756,7 +3807,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
                     nrows,
                 };
 
-                auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg);
+                auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg, round_bf16);
 
                 ggml_metal_encoder_set_pipeline(enc, pipeline0);
                 ggml_metal_encoder_set_bytes   (enc, &args0, sizeof(args0), 0);
@@ -3769,7 +3820,135 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
 #undef FATTN_SMEM
     }
 
-    return 1;
+    return n_fuse;
+}
+
+// Fuse the pre-norm residual block ADD -> ROUND_BF16 -> RMS_NORM -> MUL -> ROUND_BF16.
+// The rounded residual is still consumed by the residual skip connection, so the
+// kernel materializes both the rounded residual (dst_add) and the rounded norm
+// output (dst_norm) while preserving the exact SIMD reduction order of the
+// standalone rms_norm+mul+round kernel.
+static bool ggml_metal_try_fuse_add_rms_norm(ggml_metal_op_t ctx, int idx, ggml_tensor * f1) {
+    if (!ctx->use_fusion || idx + 4 >= ctx->n_nodes()) {
+        return false;
+    }
+
+    ggml_tensor * op = ctx->node(idx);
+    ggml_tensor * f2 = ctx->node(idx + 2);
+    ggml_tensor * f3 = ctx->node(idx + 3);
+    ggml_tensor * f4 = ctx->node(idx + 4);
+    ggml_cgraph * gf = ctx->graph();
+
+    if (f2->op != GGML_OP_RMS_NORM || f2->type != GGML_TYPE_F32 || f2->src[0] != f1 ||
+        f2->src[1] != nullptr || !ggml_are_same_shape(f2, f1) || !ggml_is_contiguous_rows(f2) ||
+        (f2->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 ||
+        !ggml_node_has_n_uses(gf, ctx->raw_index(idx + 2), 1)) {
+        return false;
+    }
+
+    if (f3->op != GGML_OP_MUL || f3->type != GGML_TYPE_F32 || f3->src[0] != f2 || f3->src[1] == nullptr ||
+        !ggml_are_same_shape(f3, f2) || !ggml_is_contiguous_rows(f3) ||
+        (f3->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 ||
+        f3->src[1]->type != GGML_TYPE_F32 || f3->src[1]->ne[0] != f2->ne[0] ||
+        (f3->src[1]->ne[1] != 1 && f3->src[1]->ne[1] != f2->ne[1]) ||
+        f3->src[1]->ne[2] != 1 || f3->src[1]->ne[3] != 1 ||
+        !ggml_is_contiguous_rows(f3->src[1]) ||
+        !ggml_node_has_n_uses(gf, ctx->raw_index(idx + 3), 1)) {
+        return false;
+    }
+
+    if (!ggml_metal_is_round_bf16_node(f4) || f4->src[0] != f3 || !ggml_are_same_shape(f4, f3) ||
+        !ggml_is_contiguous_rows(f4) || (f4->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+        return false;
+    }
+
+    // The rounded residual is consumed by the skip connection and by the norm, so it
+    // must be written without cross-row aliasing against inputs, weights, or dst_norm.
+    const auto is_same_layout_alias = [](const ggml_tensor * a, const ggml_tensor * b) {
+        const ggml_metal_buffer_id ba = ggml_metal_get_buffer_id(a);
+        const ggml_metal_buffer_id bb = ggml_metal_get_buffer_id(b);
+        return ba.metal == bb.metal && ba.offs == bb.offs && a->nb[1] == b->nb[1];
+    };
+    if (ggml_metal_tensors_overlap(f1, f4) ||
+        ggml_metal_tensors_overlap(f1, f3->src[1]) ||
+        ggml_metal_tensors_overlap(f4, op->src[0]) ||
+        ggml_metal_tensors_overlap(f4, op->src[1]) ||
+        ggml_metal_tensors_overlap(f4, f3->src[1]) ||
+        (ggml_metal_tensors_overlap(f1, op->src[0]) && !is_same_layout_alias(f1, op->src[0])) ||
+        (ggml_metal_tensors_overlap(f1, op->src[1]) && !is_same_layout_alias(f1, op->src[1]))) {
+        return false;
+    }
+
+    // kernel_add_rms_norm_mul_round_f32_4 accesses all five buffers as device float4 *.
+    const auto is_f4_aligned = [](const ggml_tensor * t) {
+        return (ggml_metal_get_buffer_id(t).offs % 16) == 0 && (t->nb[1] % 16) == 0;
+    };
+    if (!is_f4_aligned(op->src[0]) || !is_f4_aligned(op->src[1]) || !is_f4_aligned(f3->src[1]) ||
+        !is_f4_aligned(f1) || !is_f4_aligned(f4)) {
+        return false;
+    }
+
+    const int ne00_t = int32_t(op->ne[0] / 4);
+
+    ggml_metal_kargs_add_rms_norm args = {
+        /*.ne00     =*/ int32_t(op->ne[0]),
+        /*.ne00_t   =*/ ne00_t,
+        /*.new_1    =*/ int32_t(f3->src[1]->ne[1]),
+        /*.eps      =*/ 0.0f,
+        /*.nba      =*/ uint64_t(op->src[0]->nb[1]),
+        /*.nbb      =*/ uint64_t(op->src[1]->nb[1]),
+        /*.nbd_add  =*/ uint64_t(f1->nb[1]),
+        /*.nbd_norm =*/ uint64_t(f4->nb[1]),
+        /*.nbw      =*/ uint64_t(f3->src[1]->nb[1]),
+    };
+    memcpy(&args.eps, f2->op_params, sizeof(float));
+
+    auto pipeline_norm = ggml_metal_library_get_pipeline_norm(ctx->lib, f2, 3, true);
+    if (!pipeline_norm.pipeline) {
+        return false;
+    }
+
+    const char * name = "kernel_add_rms_norm_mul_round_f32_4";
+    auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, name);
+    if (!pipeline.pipeline) {
+        pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
+    }
+    if (!pipeline.pipeline) {
+        return false;
+    }
+    pipeline.smem = 32*sizeof(float);
+
+    const int max_th_ref = ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_norm);
+    int nth = 32;
+    while (nth < ne00_t && nth < max_th_ref) {
+        nth *= 2;
+    }
+    nth = std::min(nth, max_th_ref);
+    nth = std::min(nth, (ne00_t + 31)/32*32);
+    if (nth > ggml_metal_pipeline_max_theads_per_threadgroup(pipeline)) {
+        return false;
+    }
+
+    ggml_tensor * fused[4] = { f1, f2, f3, f4 };
+    for (int i = 0; i < 4; ++i) {
+        if (!ggml_metal_op_concurrency_check(ctx, fused[i])) {
+            ggml_metal_op_concurrency_reset(ctx);
+            break;
+        }
+    }
+
+    ggml_metal_encoder_t enc = ctx->enc;
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(f3->src[1]), 3);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(f1),        4);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(f4),        5);
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+    ggml_metal_encoder_dispatch_threadgroups(enc, int(op->ne[1]), 1, 1, nth, 1, 1);
+
+    return true;
 }
 
 int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
@@ -3802,6 +3981,10 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
         ggml_tensor * f1 = ctx->node(idx + 1);
         if (ggml_metal_is_round_bf16_node(f1) && f1->src[0] == op && ggml_are_same_shape(f1, op) &&
             ggml_is_contiguous_rows(f1) && ggml_node_has_n_uses(ctx->graph(), ctx->raw_index(idx), 1)) {
+            if (ggml_metal_try_fuse_add_rms_norm(ctx, idx, f1)) {
+                return 5;
+            }
+
             ggml_metal_kargs_add_round args_round = {
                 /*.ne00 =*/ int32_t(op->ne[0] / 4),
                 /*.ne01 =*/ int32_t(op->ne[1]),
@@ -4342,6 +4525,9 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
 
     int n_fuse = 1;
     bool round_bf16 = false;
+    bool transpose_dst = false;
+    bool fuse_set_rows = false;
+    ggml_tensor * set_rows_tensor = nullptr;
     ggml_tensor * dst_tensor = op;
     if (ctx->use_fusion && idx + 1 < ctx->n_nodes()) {
         const int mode = ((const int32_t *) op->op_params)[2];
@@ -4360,8 +4546,124 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
             if (!ggml_metal_op_concurrency_check(ctx, f1)) {
                 ggml_metal_op_concurrency_reset(ctx);
             }
+
+            // Fuse the contiguous head-layout copy that follows the RoPE + round:
+            // ROPE -> ROUND_BF16 -> PERMUTE(0,2,1,3) -> CONT. The kernel writes the
+            // rounded values straight into the contiguous dst with swapped strides.
+            if (idx + 2 < ctx->n_nodes()) {
+                ggml_tensor * f2 = ctx->node(idx + 2);
+                ggml_tensor * perm = f2->src[0];
+                // perm is a view (view_src == f1), so ggml_node_has_n_uses() always
+                // rejects it; check its use count and output/flag invariants directly.
+                if (f2->op == GGML_OP_CONT && f2->type == GGML_TYPE_F32 && ggml_is_contiguous(f2) &&
+                    perm != nullptr && perm->op == GGML_OP_PERMUTE && perm->src[0] == f1 &&
+                    perm->view_src == f1 && perm->view_offs == 0 &&
+                    f2->ne[0] == f1->ne[0] && f2->ne[1] == f1->ne[2] && f2->ne[2] == f1->ne[1] &&
+                    f2->ne[3] == f1->ne[3] && f2->nb[0] == ggml_type_size(f2->type) &&
+                    ggml_node_has_n_uses(ctx->graph(), ctx->raw_index(idx + 1), 1)) {
+                    const int32_t * axes = (const int32_t *) perm->op_params;
+                    const int raw_f2 = ctx->raw_index(idx + 2);
+                    if (axes[0] == 0 && axes[1] == 2 && axes[2] == 1 && axes[3] == 3 &&
+                        raw_f2 > 0 && ctx->graph()->nodes[raw_f2 - 1] == perm &&
+                        (perm->flags & GGML_TENSOR_FLAG_OUTPUT) == 0 &&
+                        (perm->flags & GGML_TENSOR_FLAG_COMPUTE) != 0 &&
+                        (f1->flags & GGML_TENSOR_FLAG_COMPUTE) != 0 &&
+                        (f2->flags & GGML_TENSOR_FLAG_COMPUTE) != 0 &&
+                        ggml_node_get_use_count(ctx->graph(), raw_f2 - 1) == 1 &&
+                        !ggml_metal_tensors_overlap(f2, op->src[0]) &&
+                        !ggml_metal_tensors_overlap(f2, op->src[1]) &&
+                        !ggml_metal_tensors_overlap(f2, op->src[2])) {
+                        n_fuse = 3;
+                        transpose_dst = true;
+                        dst_tensor = f2;
+                        if (!ggml_metal_op_concurrency_check(ctx, f2)) {
+                            ggml_metal_op_concurrency_reset(ctx);
+                        }
+                    }
+                }
+            }
+            // Fuse ROPE(k) + ROUND_BF16 -> SET_ROWS(k): write the rounded RoPE
+            // values straight into the f16 cache rows, skipping the temp buffer.
+            if (!transpose_dst && idx + 2 < ctx->n_nodes()) {
+                ggml_tensor * sr = ctx->node(idx + 2);
+                ggml_cgraph * gf = ctx->graph();
+                ggml_tensor * sf = sr->src[0];
+                const int raw_f1 = ctx->raw_index(idx + 1);
+                const int raw_f2 = ctx->raw_index(idx + 2);
+                if (sr->op == GGML_OP_SET_ROWS && sr->type == GGML_TYPE_F16 &&
+                    (op->ne[0] % 2) == 0 && (n_dims % 2) == 0 && ggml_is_contiguous(f1) &&
+                    op->ne[3] == 1 && sr->ne[0] == op->ne[0]*op->ne[1] &&
+                    sr->ne[2] == 1 && sr->ne[3] == 1 &&
+                    sr->nb[0] == ggml_type_size(GGML_TYPE_F16) &&
+                    sr->nb[1] >= uint64_t(sr->ne[0])*ggml_type_size(GGML_TYPE_F16) &&
+                    sr->src[1] != nullptr && sr->src[1]->type == GGML_TYPE_I32 &&
+                    sr->src[1]->ne[0] >= op->ne[2] &&
+                    sr->src[1]->ne[1] == 1 && sr->src[1]->ne[2] == 1 && sr->src[1]->ne[3] == 1 &&
+                    sr->src[1]->nb[0] == ggml_type_size(GGML_TYPE_I32) &&
+                    sf != nullptr && sf->type == GGML_TYPE_F32 &&
+                    sf->ne[0] == op->ne[0]*op->ne[1] && sf->ne[1] == op->ne[2] &&
+                    sf->ne[2] == 1 && sf->ne[3] == 1 &&
+                    sf->nb[0] == ggml_type_size(GGML_TYPE_F32) &&
+                    sf->nb[1] == uint64_t(sf->ne[0])*ggml_type_size(GGML_TYPE_F32) &&
+                    sf->view_offs == 0 &&
+                    (f1->flags & GGML_TENSOR_FLAG_COMPUTE) != 0 &&
+                    (f1->flags & GGML_TENSOR_FLAG_OUTPUT) == 0 &&
+                    (sr->flags & GGML_TENSOR_FLAG_COMPUTE) != 0 &&
+                    ggml_node_get_use_count(gf, raw_f1) == 1 &&
+                    raw_f2 > raw_f1 &&
+                    !ggml_metal_tensors_overlap(sr, op->src[0]) &&
+                    !ggml_metal_tensors_overlap(sr, op->src[1]) &&
+                    !ggml_metal_tensors_overlap(sr, op->src[2]) &&
+                    !ggml_metal_tensors_overlap(sr, sr->src[1])) {
+                    // walk the view/reshape chain from SET_ROWS src0 back to f1
+                    ggml_tensor * cur = sf;
+                    int r = raw_f2 - 1;
+                    int n_views = 0;
+                    while (cur != f1 && n_views < 4) {
+                        if (cur == nullptr || r <= raw_f1 || gf->nodes[r] != cur) {
+                            cur = nullptr;
+                            break;
+                        }
+                        if (cur->op != GGML_OP_VIEW && cur->op != GGML_OP_RESHAPE) {
+                            cur = nullptr;
+                            break;
+                        }
+                        if (cur->view_offs != 0 ||
+                            (cur->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 ||
+                            (cur->flags & GGML_TENSOR_FLAG_OUTPUT) != 0 ||
+                            ggml_node_get_use_count(gf, r) != 1) {
+                            cur = nullptr;
+                            break;
+                        }
+                        cur = cur->src[0];
+                        r--;
+                        n_views++;
+                    }
+                    if (cur == f1 && r == raw_f1) {
+                        const char * sr_name = "kernel_rope_norm_f32_set_rows_f16";
+                        auto pipeline_sr = ggml_metal_library_get_pipeline(lib, sr_name);
+                        if (!pipeline_sr.pipeline) {
+                            pipeline_sr = ggml_metal_library_compile_pipeline(lib, sr_name, sr_name, nullptr);
+                        }
+                        if (pipeline_sr.pipeline &&
+                            nth <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_sr)) {
+                            if (!ggml_metal_op_concurrency_check(ctx, sr)) {
+                                ggml_metal_op_concurrency_reset(ctx);
+                            }
+                            fuse_set_rows = true;
+                            set_rows_tensor = sr;
+                            n_fuse = 3;
+                            dst_tensor = sr;
+                        }
+                    }
+                }
+            }
         }
     }
+
+    const size_t dst_nb1 = transpose_dst ? dst_tensor->nb[2] : nb1;
+    const size_t dst_nb2 = transpose_dst ? dst_tensor->nb[1] : nb2;
+    const size_t dst_nb3 = transpose_dst ? dst_tensor->nb[3] : nb3;
 
     ggml_metal_kargs_rope args = {
         /*.ne00        =*/ ne00,
@@ -4377,9 +4679,9 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
         /*.ne2         =*/ ne2,
         /*.ne3         =*/ ne3,
         /*.nb0         =*/ nb0,
-        /*.nb1         =*/ nb1,
-        /*.nb2         =*/ nb2,
-        /*.nb3         =*/ nb3,
+        /*.nb1         =*/ dst_nb1,
+        /*.nb2         =*/ dst_nb2,
+        /*.nb3         =*/ dst_nb3,
         /*.n_past      =*/ n_past,
         /*.n_dims      =*/ n_dims,
         /*.n_ctx_orig  =*/ n_ctx_orig,
@@ -4395,6 +4697,31 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
         /* sect_3      =*/ sect_3,
         /* src2        =*/ op->src[2] != nullptr,
     };
+
+    if (fuse_set_rows) {
+        const char * sr_name = "kernel_rope_norm_f32_set_rows_f16";
+        auto pipeline_sr = ggml_metal_library_get_pipeline(lib, sr_name);
+        ggml_metal_kargs_rope_set_rows args_sr = {
+            /*.nb_dst =*/ uint64_t(set_rows_tensor->nb[1]),
+            /*.nb_idx =*/ uint64_t(set_rows_tensor->src[1]->nb[0]),
+        };
+        ggml_metal_encoder_set_pipeline(enc, pipeline_sr);
+        ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+        if (op->src[2]) {
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[2]), 3);
+        } else {
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 3);
+        }
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(set_rows_tensor), 4);
+        ggml_metal_encoder_set_bytes   (enc, &args_sr, sizeof(args_sr), 5);
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(set_rows_tensor->src[1]), 6);
+
+        ggml_metal_encoder_dispatch_threadgroups(enc, ne01, ne02, ne03, nth, 1, 1);
+
+        return n_fuse;
+    }
 
     auto pipeline = ggml_metal_library_get_pipeline_rope(lib, op, round_bf16);
 
