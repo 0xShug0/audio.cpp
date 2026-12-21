@@ -678,7 +678,7 @@ void ggml_cuda_op_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rope
     ggml_cuda_op_rope_impl<true>(ctx, rope, set_rows);
 }
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
 // One warp owns a 64-channel head. Keep the two halves in registers through
 // normalization and rotation, with the same two partial sums as RMSNorm.
 static __global__ void rms_norm_vision_rope_64(const float * x, const float * weight, const int32_t * pos,
@@ -691,7 +691,7 @@ static __global__ void rms_norm_vision_rope_64(const float * x, const float * we
     dst += (int64_t(blockIdx.y) * length * heads + row) * 64 + lane;
     const float a = x[0], b = x[32];
     const float left = warp_reduce_sum(a * a), right = warp_reduce_sum(b * b);
-    const float sum = __shfl_sync(0xffffffff, left + right, 0);
+    const float sum = __shfl_sync(0xffffffff, left + right, 0, 32);
     const float inv = rsqrtf(__fadd_rn(sum / 64.0f, eps));
     const float u = __fmul_rn(__fmul_rn(inv, a), weight[lane]);
     const float v = __fmul_rn(__fmul_rn(inv, b), weight[lane + 32]);

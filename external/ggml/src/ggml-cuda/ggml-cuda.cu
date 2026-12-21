@@ -4317,12 +4317,16 @@ static bool ggml_cuda_is_elidable(const ggml_cgraph * cgraph, int idx) {
     return (cgraph->nodes[idx]->flags & GGML_TENSOR_FLAG_COMPUTE) && ggml_node_has_n_uses(cgraph, idx, 1);
 }
 
+#endif
+#if !defined(GGML_USE_MUSA)
 static bool ggml_cuda_ranges_overlap(const ggml_tensor * a, const ggml_tensor * b) {
     const uintptr_t a0 = reinterpret_cast<uintptr_t>(a->data);
     const uintptr_t b0 = reinterpret_cast<uintptr_t>(b->data);
     return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
 }
 
+#endif
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 // ROUND(gate) -> SILU -> ROUND, [VIEW up], ROUND(up) -> MUL -> ROUND starting at node i.
 static bool ggml_cuda_can_fuse_swiglu_round_bf16(const ggml_cgraph * cgraph, int i) {
     if (i + 6 >= cgraph->n_nodes) {
@@ -4416,7 +4420,7 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 
     ggml_tensor * node = cgraph->nodes[i];
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
     if (cuda_ctx->active_graph_fusions) {
         if ((cuda_ctx->active_graph_fusions & GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE) &&
             node->op == GGML_OP_RMS_NORM &&
@@ -4443,9 +4447,13 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                 return 1;
             }
         }
+#ifndef GGML_USE_HIP
         const int skipped = ggml_cuda_fuse_pointwise(cuda_ctx, cgraph, i);
         if (skipped) return skipped;
+#endif
     }
+#endif
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     // Linear modules bridge their bias addition and activation with a reshape.
     // Fuse the elementwise work without materializing that large intermediate.
     if (node->op == GGML_OP_ADD && i + 2 < cgraph->n_nodes) {
@@ -5172,7 +5180,7 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
 
 static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
     cuda_ctx->active_graph_fusions = 0;
     if (!cuda_ctx->graph_fusions.empty()) {
         const auto policy = cuda_ctx->graph_fusions.find(cgraph);
@@ -6461,12 +6469,20 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
     GGML_UNUSED(reg);
 }
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
 static uint32_t ggml_backend_cuda_set_graph_fusions(ggml_backend_t backend, ggml_cgraph * graph, uint32_t mask) {
     auto * ctx = static_cast<ggml_backend_cuda_context *>(backend->context);
+#ifdef GGML_USE_HIP
+    mask &= GGML_BACKEND_GRAPH_FUSION_BIAS_GELU_ERF | GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE;
+    // The fused RoPE reduction assigns one 32-lane wave to each head.
+    if (ggml_cuda_info().devices[ctx->device].warp_size != 32) {
+        mask &= ~GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE;
+    }
+#else
     mask &= GGML_BACKEND_GRAPH_FUSION_NORM_AFFINE | GGML_BACKEND_GRAPH_FUSION_BIAS_ACTIVATION |
         GGML_BACKEND_GRAPH_FUSION_GATED_RESIDUAL | GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE |
         GGML_BACKEND_GRAPH_FUSION_BIAS_GELU_ERF;
+#endif
     const auto previous = ctx->graph_fusions.find(graph);
     if ((previous == ctx->graph_fusions.end() ? 0u : previous->second) == mask) return mask;
     ggml_backend_cuda_clear_graph(backend, graph);
@@ -6479,7 +6495,7 @@ static uint32_t ggml_backend_cuda_set_graph_fusions(ggml_backend_t backend, ggml
 
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
     if (strcmp(name, "ggml_backend_set_graph_fusions") == 0)
         return reinterpret_cast<void *>(ggml_backend_cuda_set_graph_fusions);
 #endif

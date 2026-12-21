@@ -171,7 +171,8 @@ private:
         return modules::binding::norm_from_source(store_, source_, prefix, shape(prefix + ".weight")[0]);
     }
     bool fold_norm(const std::string & weight) const {
-        if (backend_ != core::BackendType::Cuda && backend_ != core::BackendType::Vulkan) return false;
+        if (backend_ != core::BackendType::Cuda && backend_ != core::BackendType::Hip &&
+            backend_ != core::BackendType::Vulkan) return false;
         const auto type = assets::resolve_tensor_storage_type(source_, weight, matrix_);
         return type == Storage::F16 || type == Storage::BF16 || type == Storage::F32;
     }
@@ -457,15 +458,16 @@ public:
     }
     ggml_tensor * mlp(ggml_tensor * x, const MlpWeights & w) const {
         // The hidden activation is the widest tensor of the graph (3.2 GB for DeFormer-S, 4.8 GB for M).
-        // Limit the 16-bit copy of the hidden activation that CUDA stages for the second projection.
+        // Limit the 16-bit copy of the hidden activation that CUDA and HIP stage for the second projection.
         auto * normed = layer_norm(x, w.norm);
         if (batched_demix())
             return ggml_add(g_, x, project(gelu(project(normed, w.fc1)), w.fc2));
         const int64_t width = normed->ne[0], rows = ggml_nelements(normed) / width;
         auto * matrix = ggml_reshape_2d(g_, normed, width, rows);
-        const bool block_cuda = demix_ && ctx_.backend_type == core::BackendType::Cuda &&
+        const bool block_demix = demix_ &&
+                                (ctx_.backend_type == core::BackendType::Cuda || ctx_.backend_type == core::BackendType::Hip) &&
                                 (w.fc2.weight.type == GGML_TYPE_F16 || w.fc2.weight.type == GGML_TYPE_BF16);
-        const int64_t limit = block_cuda ? 98304 : rows_per_chunk(w.fc1.weight.shape.dims[0]);
+        const int64_t limit = block_demix ? 98304 : rows_per_chunk(w.fc1.weight.shape.dims[0]);
         ggml_tensor * out = nullptr;
         for (int64_t start = 0; start < rows; start += limit) {
             auto * block = limit >= rows ? matrix : row_slice(matrix, start, std::min(limit, rows - start));
@@ -693,7 +695,7 @@ struct Runtime::Impl {
             outputs.push_back(x);
         }
         // Fusion registration can reorder nodes. Allocate buffers only after their lifetimes are final.
-        if (execution.backend_type() == core::BackendType::Cuda) {
+        if (execution.backend_type() == core::BackendType::Cuda || execution.backend_type() == core::BackendType::Hip) {
             const auto device = ggml_backend_get_device(execution.backend());
             set_fusions = reinterpret_cast<ggml_backend_set_graph_fusions_t>(
                 ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_graph_fusions"));
