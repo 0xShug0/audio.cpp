@@ -135,6 +135,12 @@ if (ENGINE_ENABLE_CUDA)
     set_tests_properties(torch_random_cuda_multi_device_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# Synthetic Metal operator and fusion checks
+if (ENGINE_ENABLE_METAL)
+    add_engine_test(metal_fusions_test tests/unittests/test_metal_fusions.cpp)
+    set_tests_properties(metal_fusions_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # device_denoiser_runtime
 add_engine_test(device_denoiser_runtime_test
     tests/unittests/test_device_denoiser_runtime.cpp
