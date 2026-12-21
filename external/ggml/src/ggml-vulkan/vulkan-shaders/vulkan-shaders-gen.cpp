@@ -700,6 +700,13 @@ void matmul_shaders(bool fp16, MatMulIdType matmul_id_type, bool coopmat, bool c
         {"FLOAT_TYPEV8", FLOAT_TYPE(8, "f16")},
     };
 
+    if (!fp16 && !coopmat && !coopmat2 && !f16acc && matmul_id_type == MatMulIdType::NONE) {
+        const auto tq2_1 = merge_maps(merge_maps(base_dict, float_type_dict_f16),
+            {{"DATA_A_TQ2_1", "1"}, {"LOAD_VEC_A", "4"}, {"D_TYPE", "float"}});
+        string_to_spv("matmul_tq2_1_f32", source_name, merge_maps(tq2_1, {{"B_TYPE", "float"}}), false);
+        string_to_spv("matmul_tq2_1_f32_aligned", source_name, merge_maps(tq2_1, {{"B_TYPE", "vec4"}, {"LOAD_VEC_B", "4"}, {"ALIGNED", "1"}}), false);
+    }
+
     // Shaders with f16 B_TYPE
     string_to_spv(shader_name + "_f32_f16",         source_name, merge_maps(merge_maps(base_dict, float_type_dict_f16), {{"DATA_A_F32", "1"},                                                     {"B_TYPE", "float16_t"},        {"D_TYPE", "float"}, }), fp16, coopmat, coopmat2, f16acc);
     string_to_spv(shader_name + "_f32_f16_aligned", source_name, merge_maps(merge_maps(base_dict, float_type_dict_f16), {{"DATA_A_F32", "1"}, {"LOAD_VEC_A", load_vec}, {"LOAD_VEC_B", load_vec}, {"B_TYPE", aligned_b_type_f16}, {"D_TYPE", "float"}, {"ALIGNED", "1"}}), fp16, coopmat, coopmat2, f16acc);
@@ -841,6 +848,11 @@ void process_shaders() {
     }
 
     std::map<std::string, std::string> base_dict = {{"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}};
+
+    const auto tq2_1 = merge_maps(base_dict, {{"DATA_A_TQ2_1", "1"}, {"B_TYPE", "float"}, {"B_TYPEV4", "vec4"}, {"D_TYPE", "float"}});
+    string_to_spv("mul_mat_vec_tq2_1_f32_f32", "mul_mat_vec_tq2_1.comp", tq2_1);
+    string_to_spv("mul_mat_vec_tq2_1_f32_f32_subgroup", "mul_mat_vec_tq2_1.comp", merge_maps(tq2_1, {{"USE_SUBGROUP_ADD", "1"}}));
+    string_to_spv("mul_mat_vec_tq2_1_f32_f32_subgroup_no_shmem", "mul_mat_vec_tq2_1.comp", merge_maps(tq2_1, {{"USE_SUBGROUP_ADD_NO_SHMEM", "1"}}));
 
     for (const auto& tname : type_names) {
         // mul mat vec
@@ -1314,7 +1326,11 @@ void write_output_files() {
 #endif
 
     for (const std::string& btype : btypes) {
-    for (const auto& tname : type_names) {
+    std::vector<std::string> dmmv_types(type_names.begin(), type_names.end());
+    if (btype == "f32") {
+        dmmv_types.push_back("tq2_1");
+    }
+    for (const std::string& tname : dmmv_types) {
         if (btype == "q8_1" && !is_legacy_quant(tname) && tname != "mxfp4" && !is_k_quant(tname) && tname != "iq1_s" && tname != "iq1_m") {
             continue;
         }
@@ -1325,7 +1341,7 @@ void write_output_files() {
             src << "const uint64_t arr_dmmv_" << tname << "_" << btype << "_f32_len[3] =  {mul_mat_vec_" << tname << "_" << btype << "_f32_len,  mul_mat_vec_" << tname << "_" << btype << "_f32_subgroup_len, mul_mat_vec_"  << tname << "_" << btype << "_f32_subgroup_no_shmem_len};\n";
         }
 
-        if (btype == "f16") {
+        if (btype == "f16" || tname == "tq2_1") {
             continue;
         }
         hdr << "extern const void * arr_dmmv_id_"   << tname << "_" << btype << "_f32_data[3];\n";

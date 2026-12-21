@@ -238,6 +238,21 @@ struct block_q8_1_x4_packed128
     ivec4 qs[8];
 };
 
+#if defined(DATA_A_TQ2_1)
+#define QUANT_K_TQ2_1 256
+#define QUANT_K QUANT_K_TQ2_1
+#define QUANT_R 1
+
+struct block_tq2_1_packed32
+{
+    uint32_t qs[QUANT_K_TQ2_1/16];
+    f16vec2 d;
+};
+
+#define A_TYPE block_tq2_1_packed32
+#define A_TYPE_PACKED32 block_tq2_1_packed32
+#endif
+
 // K-quants
 #define QUANT_K_Q2_K 256
 

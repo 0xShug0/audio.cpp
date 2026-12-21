@@ -298,7 +298,7 @@ if (ENGINE_ENABLE_VULKAN AND NOT GGML_BACKEND_DL)
     set_tests_properties(vulkan_q4_f32_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)
 endif()
 
-# vulkan_ssm_mamba1
+# vulkan
 if (ENGINE_ENABLE_VULKAN)
     add_executable(vulkan_ssm_mamba1_test tests/unittests/test_ssm_mamba1.cpp app/cli/args.cpp)
     target_link_libraries(vulkan_ssm_mamba1_test PRIVATE engine_runtime ggml)
@@ -306,4 +306,9 @@ if (ENGINE_ENABLE_VULKAN)
     add_test(NAME vulkan_ssm_mamba1_test COMMAND vulkan_ssm_mamba1_test --backend vulkan --log
         --log-file "${CMAKE_CURRENT_BINARY_DIR}/ssm-mamba1-vulkan.log")
     set_tests_properties(vulkan_ssm_mamba1_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)
+    add_executable(vulkan_tq2_1_test tests/unittests/test_vulkan_tq2_1.cpp)
+    target_include_directories(vulkan_tq2_1_test PRIVATE external/ggml/src)
+    target_link_libraries(vulkan_tq2_1_test PRIVATE ggml)
+    add_test(NAME vulkan_tq2_1_test COMMAND vulkan_tq2_1_test)
+    set_tests_properties(vulkan_tq2_1_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)
 endif()
