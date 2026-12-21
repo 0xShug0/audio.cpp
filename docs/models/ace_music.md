@@ -119,15 +119,16 @@ lines from Q4_0 and all eight from Q8_0.
 | `ace_music.dit_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Diffusion transformer matrix storage. |
 | `ace_music.text_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Caption and lyric encoder storage, independently of the LLM and DiT. |
 | `ace_music.vae_weight_type` | `native`, `f16`, `f32` | `native` | Waveform decoder matrix and convolution storage. F32 requires `ace_music.exec_plan.vae.impl=ggml`; cuDNN and ANE require FP16. |
-| `ace_music.mem_saver` | `off`, `balanced`, `aggressive` | `off` | Balanced uses CPU text encoding and caps VAE tiles at 64 frames. Aggressive also enables stage release offline. |
-| `ace_music.stage_release` | bool | `false` unless offline with `ace_music.mem_saver=aggressive` | Release LM weights and graph buffers before rendering. Incompatible with streaming and `ace_music.pipeline_overlap=true`. |
+| `ace_music.mem_saver` | bool | `false` | **Deprecated.** Use `ace_music.mem_saver_level` instead. `true` selects level 1 and `false` selects level 0. |
+| `ace_music.mem_saver_level` | integer | `0` | Level 1 and above use CPU text encoding and cap VAE tiles at 64 frames. Level 2 and above also enable stage release offline. |
+| `ace_music.stage_release` | bool | `false` unless offline at level 2 or higher | Release LM weights and graph buffers before rendering. Incompatible with streaming and `ace_music.pipeline_overlap=true`. |
 | `ace_music.kv_cache_alignment` | integer, 1–24576 | `256` on CUDA, HIP and Vulkan, `64` on Metal, `1` elsewhere | Aligns AR KV capacity in tokens for grouped flash attention. Set `1` to disable padding. Padding can change generated tokens and must fit the context. |
 | `ace_music.perf_mode` | `off`, `cuda_perf` | `off` | **Despite its name, `cuda_perf` can also improve performance on other backends.** It enables packed projections and, for offline generation without stage release, pipeline overlap. Explicit session options override either setting. |
 | `ace_music.packed_projections` | bool | `false` | Pack language-model feed-forward and Gated DeltaNet input projections at load time. Can change generated tokens. |
 | `ace_music.pipeline_overlap` | bool | `false` | Generate music tokens while rendering the previous window on a worker thread. Requires offline inference. |
 | `ace_music.vae_implicit_gemm` | bool | `true` | Enables implicit GEMM for the GGML decoder on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. Set `false` to use tiled im2col. `ace_music.vae_direct_output_conv` takes precedence for the final layer. |
 | `ace_music.vae_direct_output_conv` | bool | `false` | Uses direct convolution for the final 7×7 layer only. Requires CUDA and `ace_music.exec_plan.vae.impl=ggml`. |
-| `ace_music.vae_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `ace_music.mem_saver`. |
+| `ace_music.vae_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 at level 1 or higher. |
 | `ace_music.exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `text_embedding.backend` defaults to `cpu` on CUDA/HIP and follows the text encoder elsewhere. `vae.impl` is `ggml`, `cudnn`, or `ane`. |
 
 > [!NOTE]
@@ -159,12 +160,13 @@ On CUDA and HIP, the GGML decoder uses implicit GEMM for FP16 weights by default
 --session-option 'ace_music.exec_plan={"text_embedding":{"backend":"cuda"}}'
 ```
 
-Use `--session-option ace_music.mem_saver=balanced` for moderate VRAM savings.
-Numeric levels `0`, `1` and `2` select `off`, `balanced` and `aggressive`, respectively.
-Legacy `true`, `yes` and `on` select `balanced`. The values `false` and `no` select `off`.
+Use `--session-option ace_music.mem_saver_level=1` for moderate VRAM savings.
+Values below 1 leave the defaults unchanged.
+Do not set both `ace_music.mem_saver_level` and the deprecated Boolean `ace_music.mem_saver`,
+even when one is explicitly set to its default.
 
-For the lowest offline VRAM usage, use `--session-option ace_music.mem_saver=aggressive`.
-Streaming uses the same settings as `balanced` for both presets.
+For the lowest offline VRAM usage, use `--session-option ace_music.mem_saver_level=2`.
+Streaming uses the same settings for all levels above 0.
 
 With stage release, the LM generates all music tokens before rendering begins.
 This lowers peak VRAM at the cost of later first audio and weight transfers

@@ -236,9 +236,12 @@ public:
                                                }},
                  {"text_embedding", "ggml", {{"ggml", {core::BackendType::Cpu, execution.backend_type()}, {}, {}, {}}}},
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
-            const auto memory_level = runtime::parse_memory_saver_level(
-                runtime::find_option(options().options, {"ace_music.mem_saver", "mem_saver"}).value_or("off"));
-            const bool mem_saver = memory_level != runtime::MemorySaverLevel::Off;
+            const auto legacy_saver = runtime::find_option(options().options, {"ace_music.mem_saver", "mem_saver"});
+            const auto level = runtime::parse_int_option(options().options, {"ace_music.mem_saver_level", "mem_saver_level"});
+            if (legacy_saver && level)
+                throw runtime::InvalidRequestError("ace_music.mem_saver and ace_music.mem_saver_level are mutually exclusive");
+            const int memory_level = legacy_saver ? runtime::parse_bool_option(*legacy_saver, "ace_music.mem_saver")
+                                                  : level.value_or(0);
             const bool implicit_gemm = runtime::parse_bool_option(
                 runtime::find_option(options().options,
                     {"ace_music.vae_implicit_gemm", "vae_implicit_gemm", "decoder_implicit_gemm"}).value_or("true"),
@@ -253,7 +256,7 @@ public:
             if (tile_frames <= assets_->decoder_chunk_overlap || tile_frames > assets_->decoder_chunk_frames)
                 throw runtime::InvalidRequestError("ACE Music vae_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
             std::unique_ptr<core::ExecutionContext> encoder_execution;
-            const auto encoder_backend = mem_saver ? core::BackendType::Cpu :
+            const auto encoder_backend = memory_level >= 1 ? core::BackendType::Cpu :
                 plan.at("text_encoder").backend.value_or(execution.backend_type());
             const auto embedding_backend = plan.at("text_embedding").backend.value_or(
                 cuda_hip ? core::BackendType::Cpu : encoder_backend);
@@ -262,7 +265,7 @@ public:
             if (embedding_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
                 encoder_execution = std::make_unique<core::ExecutionContext>(
                     core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});
-            if (mem_saver)
+            if (memory_level >= 1)
                 tile_frames = std::min<int64_t>(tile_frames, 64);
             const auto perf_mode = runtime::find_option(options().options, {"ace_music.perf_mode", "perf_mode"}).value_or("off");
             if (perf_mode != "off" && perf_mode != "cuda_perf")
@@ -272,7 +275,7 @@ public:
             const auto overlap_option = runtime::find_option(options().options, {"ace_music.pipeline_overlap", "pipeline_overlap"});
             const bool explicit_overlap = overlap_option && runtime::parse_bool_option(*overlap_option, "ace_music.pipeline_overlap");
             const bool release_default =
-                memory_level == runtime::MemorySaverLevel::Aggressive && offline && !explicit_overlap;
+                memory_level >= 2 && offline && !explicit_overlap;
             stage_release_ = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"ace_music.stage_release", "stage_release"}).value_or(release_default ? "true" : "false"),
                 "ace_music.stage_release");

@@ -47,6 +47,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>> & shared_
         {"max_new_tokens", {"int"}},
         {"max_tokens", {"int"}},
         {"mem_saver", {"bool", "enum"}},
+        {"mem_saver_level", {"int"}},
         {"min_p", {"float"}},
         {"matmul_weight_type", {"enum"}},
         {"negative_prompt", {"string"}},

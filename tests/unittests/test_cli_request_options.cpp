@@ -41,17 +41,15 @@ uint64_t parse_seed(const std::string & value) {
 }
 
 void test_memory_saver_levels() {
-    using engine::runtime::MemorySaverLevel;
-    using engine::runtime::parse_memory_saver_level;
-    for (auto value : {"off", "0", "false", "no"})
-        engine::test::require(parse_memory_saver_level(value) == MemorySaverLevel::Off, value);
-    for (auto value : {"balanced", "1", "true", "yes", "on"})
-        engine::test::require(parse_memory_saver_level(value) == MemorySaverLevel::Balanced, value);
-    for (auto value : {"aggressive", "2"})
-        engine::test::require(parse_memory_saver_level(value) == MemorySaverLevel::Aggressive, value);
-    for (auto value : {"", "-1", "3", "2x"}) {
+    const auto parse = [](const std::string & value) {
+        return engine::runtime::parse_int_option({{"mem_saver_level", value}}, {"mem_saver_level"});
+    };
+    for (int level : {-1, 0, 1, 2, 3, 42})
+        engine::test::require(parse(std::to_string(level)) == level, "integer level must pass through unchanged");
+    engine::test::require(!parse("").has_value(), "empty session option is unset");
+    for (auto value : {"true", "balanced", "1.5", "2x"}) {
         try {
-            (void) parse_memory_saver_level(value);
+            (void) parse(value);
         } catch (const engine::runtime::InvalidRequestError &) {
             continue;
         }
