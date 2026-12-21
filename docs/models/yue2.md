@@ -339,6 +339,10 @@ the result panel, and the CLI writes `score.abc` when `--out-dir` is set:
 
 ## Semantic Token Export
 
+In the WebUI, open **Score and semantic codes** to export codes or load a
+`semantic.json` file from ACE Music or YuE2. Loading complete codes selects
+`cot=off`. Clear any ABC input before rendering.
+
 To render a complete sequence from [ACE Music](ace_music.md#render-with-yue2),
 pass `--request-option semantic_codes_file=/path/to/semantic.json` with the
 original lyrics and style. YuE2 sets `cot=off` and skips ABC and semantic

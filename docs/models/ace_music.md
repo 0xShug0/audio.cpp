@@ -37,6 +37,15 @@ We follow the river home' \
 ACE writes `song/compose/semantic.json` and skips audio rendering. YuE2
 writes `song/render/render.wav`. The JSON contains 25 codec indices per
 second in `[0, 32768)`, without vocabulary offsets or stop tokens.
+In the WebUI, open **Score and semantic codes**. Choose **ABC score only** to
+download a new score without rendering audio. Load the saved ABC, edit it, and
+switch back to **Audio** to render with the supplied score. Keep the original
+caption, lyrics, duration and seed to reuse the same plan. For the CLI, use
+`--request-option stop_after=abc --out-dir song`, then replace those options
+with `--request-option abc_file=song/score.abc`. Supply plain notation without
+`<abc>` tags. A supplied score overrides `generate_score` and cannot be used
+with `stop_after=abc`.
+
 For a standalone export, use `--request-option stop_after=semantic --out-dir song`.
 
 ## Offline batching
@@ -89,7 +98,7 @@ lines from Q4_0 and all eight from Q8_0.
 | Option | Values | Default | Meaning |
 |---|---|---|---|
 | `lyrics` | text | empty | Lyrics; empty selects instrumental generation. |
-| `stop_after` | `semantic`, `audio` | `audio` | Stop after exporting codes (offline only) or render the song. |
+| `stop_after` | `abc`, `semantic`, `audio` | `audio` | Generate a new ABC score or export codes (offline only), or render the song. |
 | `export_semantic` | bool | `false` | Include `semantic.json` alongside the audio. |
 | `duration_sec` | float, 0.08–600 | `30` | Requested duration. Generation can end earlier. |
 | `language` | language code, `auto` | `auto` | Lyric language; automatic selection uses the plan and packaged language classifier. |
@@ -98,7 +107,9 @@ lines from Q4_0 and all eight from Q8_0.
 | `loop_depth` | `1`, `2`, `3` | `2` | Visits to the shared language-model core. |
 | `stream_chunk_policy` | `fixed`, `grow` | `fixed` | Streaming only. Use `grow` to receive the first audio sooner. |
 | `stream_frames_per_event` | integer, 32–768 | `768` | Streaming render window in music frames, including overlap. One frame is 40 ms. |
-| `generate_score` | bool | `false` | Generate an ABC score before music tokens. |
+| `generate_score` | bool | `false` | Generate an ABC score before music tokens and return it as `score.abc`. |
+| `abc` | string | unset | Supply ABC notation instead of generating a score. |
+| `abc_file` | path | unset | Read ABC from a local file instead of inline `abc`. |
 
 ## Session Options (use with `--session-option`)
 
