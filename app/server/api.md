@@ -249,7 +249,7 @@ Schema: [SpeechRequest](#schema-speechrequest). Body required: yes.
 | `seed` | [Seed](#schema-seed) | No | Deterministic seed; -1 selects a fresh random seed. Use a decimal string for the full uint64 range to avoid JSON floating-point precision loss. |
 | `stream` | boolean | No | True enters streaming. Requires a streaming model. Default: `false`. |
 | `stream_format` | string | No | Presence enters streaming; supported values are sse and audio. Default inside the streaming handler is sse. Values: `["sse", "audio"]`. |
-| `response_format` | string | No | Offline default wav; json/b64_json return Base64 WAV. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend. |
+| `response_format` | string | No | Offline default wav; json/b64_json return Base64 WAV; pcm returns raw 16-bit little-endian PCM without a header, with the rate in `X-Audio-Sample-Rate`. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend. |
 | `busy_timeout_ms` | integer | No | Minimum: `0`. |
 | `temperature` | [OptionValue](#schema-optionvalue) | No | JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead. |
 | `top_k` | [OptionValue](#schema-optionvalue) | No | JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead. |
@@ -2163,7 +2163,7 @@ Type: object.
 | `seed` | [Seed](#schema-seed) | No | Deterministic seed; -1 selects a fresh random seed. Use a decimal string for the full uint64 range to avoid JSON floating-point precision loss. |
 | `stream` | boolean | No | True enters streaming. Requires a streaming model. Default: `false`. |
 | `stream_format` | string | No | Presence enters streaming; supported values are sse and audio. Default inside the streaming handler is sse. Values: `["sse", "audio"]`. |
-| `response_format` | string | No | Offline default wav; json/b64_json return Base64 WAV. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend. |
+| `response_format` | string | No | Offline default wav; json/b64_json return Base64 WAV; pcm returns raw 16-bit little-endian PCM without a header, with the rate in `X-Audio-Sample-Rate`. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend. |
 | `busy_timeout_ms` | integer | No | Minimum: `0`. |
 | `temperature` | [OptionValue](#schema-optionvalue) | No | JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead. |
 | `top_k` | [OptionValue](#schema-optionvalue) | No | JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead. |

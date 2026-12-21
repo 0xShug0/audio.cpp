@@ -968,6 +968,15 @@ HttpResponse ServerState::handle_speech(const std::string & body_text) {
             "{\"audio\":" + json_quote(base64_encode(wav)) +
             ",\"format\":\"wav\",\"timing\":" + timing_json(timed_result.wall_ms, audio) + "}");
     }
+    if (response_format == "pcm") {
+        HttpResponse response;
+        response.status = 200;
+        response.content_type = "application/octet-stream";
+        response.body = encode_pcm16_samples_string(audio);
+        response.headers = timing_headers(timed_result.wall_ms, audio);
+        response.headers.emplace("X-Audio-Sample-Rate", std::to_string(audio.sample_rate));
+        return response;
+    }
     HttpResponse response;
     response.status = 200;
     response.content_type = "audio/wav";

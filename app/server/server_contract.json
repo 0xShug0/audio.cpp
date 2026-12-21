@@ -3347,7 +3347,7 @@
           },
           "response_format": {
             "type": "string",
-            "description": "Offline default wav; json/b64_json return Base64 WAV. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend."
+            "description": "Offline default wav; json/b64_json return Base64 WAV; pcm returns raw 16-bit little-endian PCM without a header, with the rate in `X-Audio-Sample-Rate`. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend."
           },
           "busy_timeout_ms": {
             "type": "integer",
