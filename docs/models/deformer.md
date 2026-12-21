@@ -39,7 +39,7 @@ The output directory gets one WAV per stem, named as above. Add `--out-format fl
 
 | Option | Default | Effect |
 |---|---|---|
-| `--option audio_chunk_overlap_sec=<sec>` | `2.0` | Overlap between consecutive 4-second windows. The default is upstream's `overlap=0.5`. `0` runs adjacent windows and halves the work; window seams are then merged without a crossfade. |
+| `--request-option audio_chunk_overlap_sec=<sec>` | `2.0` | Overlap between consecutive 4-second windows. The default is upstream's `overlap=0.5`. `0` runs adjacent windows and halves the work; window seams are then merged without a crossfade. |
 | `--session-option deformer.weight_type` | `native` | Uses each projection and merge tensor’s stored precision, with BF16 mapped to F16 on Vulkan and Metal. Override with `f32`, `f16` or `bf16`. |
 
 The F16 and BF16 packages store linear projections and convolutions implemented as projections across the encoder, De-Mix and decoder. Merge and depthwise convolutions, normalization, embeddings and biases stay F32. Expanding a BF16 package to F32 cannot restore the original checkpoint precision.
@@ -67,6 +67,7 @@ For F16 or BF16, add `--type f16` or `--type bf16` and match the filename suffix
 - Upstream's two-axis FIS-RoPE (flat position, in-stream position) maps onto GGML's vision RoPE by permuting the Q/K channels inside each head at load time. Attention scores and the QK RMS norm are invariant to that permutation.
 - Attention uses flash attention. On GPU backends K/V are cast to F16 first, which is what the GPU kernels compute with anyway.
 - With F32 weights on Metal and Vulkan, the encoder and decoder projections keep F32 inputs (`metal_f32_activation_lowering`, `vulkan_f32_activation_lowering`) and the merge convolution uses Metal's F32 per-tap path; only the De-Mix bottleneck uses the default F16-input path. The full-resolution fusion attention is sensitive to F16 inputs (25 dB worst-stem SNR against PyTorch instead of 47 dB on Metal). F32 CUDA matmuls use TF32, which bounds CUDA parity at about 25 dB worst-stem SNR on near-silent stems (see the validation results).
+- On Apple GPUs with the Metal tensor API (M5 and later), flash attention runs a tensor-API kernel that computes Q·Kᵀ and P·V with `matmul2d`; DeFormer's KV lengths (2088 and 2232) are not multiples of its 64-value chunk, so the last chunk is read from the padded copy that the existing kernel already uses.
 - CUDA and HIP enable bias + GELU_ERF fusion and block 16-bit De-Mix MLP projections. RMSNorm + scale + vision RoPE fusion runs on CUDA and wave32 HIP devices. De-Mix attention requests 128×128 tiles on supported CUDA devices.
 - For F32, F16 and BF16 projections, CUDA, HIP and Vulkan fold the preceding LayerNorm scale and shift into the QKV and first MLP projection weights and biases at load time. For native BF16 packages on Vulkan, folding happens before conversion to F16. This adds one-time initialization work and changes floating-point rounding.
 - The De-Mix MLP hidden activation reaches 3.2 GB for S and 4.8 GB for M. Metal preserves the batch dimensions to avoid oversized 2D matrix multiplications. Vulkan splits these projections into row blocks below 2 GiB to stay within its storage-buffer range.
