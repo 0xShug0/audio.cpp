@@ -1294,6 +1294,46 @@ template [[host_name("kernel_unary_bf16_f32_4")]] kernel kernel_unary_t kernel_u
 template [[host_name("kernel_unary_f16_f16")]]   kernel kernel_unary_t kernel_unary_impl<half,   half,   float>;
 template [[host_name("kernel_unary_f16_f16_4")]] kernel kernel_unary_t kernel_unary_impl<half4,  half4,  float4>;
 
+// Fused bf16-reference SwiGLU: round(gate) -> silu -> round, round(up) -> mul -> round.
+// Same per-element op sequence as the unfused bf16 rounding chain, in one pass.
+kernel void kernel_round_swiglu_f32_4(
+        constant ggml_metal_kargs_round_swiglu & args,
+        device const char * gate,
+        device const char * up,
+        device       char * dst,
+        uint gid [[thread_position_in_grid]]) {
+    const uint total = uint(args.ne00)*uint(args.ne01);
+    if (gid >= total) {
+        return;
+    }
+    const uint row = gid / uint(args.ne00);
+    const uint col = gid - row*uint(args.ne00);
+
+    const float4 g0 = bf16_round_f32(((device const float4 *)(gate + row*args.nbg))[col]);
+    const float4 u0 = bf16_round_f32(((device const float4 *)(up   + row*args.nbu))[col]);
+    const float4 s0 = bf16_round_f32(g0 / (1 + exp(-g0)));
+    const float4 m0 = bf16_round_f32(s0 * u0);
+    ((device float4 *)(dst + row*args.nbd))[col] = m0;
+}
+
+kernel void kernel_add_round_bf16_f32_4(
+        constant ggml_metal_kargs_add_round & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        uint gid [[thread_position_in_grid]]) {
+    const uint total = uint(args.ne00)*uint(args.ne01);
+    if (gid >= total) {
+        return;
+    }
+    const uint row = gid / uint(args.ne00);
+    const uint col = gid - row*uint(args.ne00);
+
+    const float4 a0 = ((device const float4 *)(src0 + row*args.nba))[col];
+    const float4 b0 = ((device const float4 *)(src1 + row*args.nbb))[col];
+    ((device float4 *)(dst + row*args.nbd))[col] = bf16_round_f32(a0 + b0);
+}
+
 // OP: 0 - add, 1 - sub, 2 - mul, 3 - div
 constant short FC_bin_op [[function_constant(FC_BIN + 0)]];
 constant short FC_bin_f  [[function_constant(FC_BIN + 1)]];
@@ -3436,18 +3476,33 @@ kernel void kernel_norm_fuse_impl(
         if (F == 3) {
             y[i00] = (y[i00]*scale)*f0[i00] + f1[i00];
         }
+        if (F == 4) {
+            y[i00] = bf16_round_f32((y[i00]*scale)*f0[i00]);
+        }
+        if (F == 5) {
+            y[i00] = bf16_round_f32((y[i00]*scale)*f0[i00] + f1[i00]);
+        }
+        if (F == 6) {
+            y[i00] = bf16_round_f32(y[i00]*scale);
+        }
     }
 }
 
 typedef decltype(kernel_norm_fuse_impl<float4, 1>) kernel_norm_fuse_t;
 
-template [[host_name("kernel_norm_f32")]]         kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 1>;
-template [[host_name("kernel_norm_mul_f32")]]     kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 2>;
-template [[host_name("kernel_norm_mul_add_f32")]] kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 3>;
+template [[host_name("kernel_norm_f32")]]             kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 1>;
+template [[host_name("kernel_norm_mul_f32")]]         kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 2>;
+template [[host_name("kernel_norm_mul_add_f32")]]     kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 3>;
+template [[host_name("kernel_norm_mul_round_f32")]]     kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 4>;
+template [[host_name("kernel_norm_mul_add_round_f32")]] kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 5>;
+template [[host_name("kernel_norm_round_f32")]]         kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 6>;
 
-template [[host_name("kernel_norm_f32_4")]]         kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 1>;
-template [[host_name("kernel_norm_mul_f32_4")]]     kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 2>;
-template [[host_name("kernel_norm_mul_add_f32_4")]] kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 3>;
+template [[host_name("kernel_norm_f32_4")]]             kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 1>;
+template [[host_name("kernel_norm_mul_f32_4")]]         kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 2>;
+template [[host_name("kernel_norm_mul_add_f32_4")]]     kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 3>;
+template [[host_name("kernel_norm_mul_round_f32_4")]]     kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 4>;
+template [[host_name("kernel_norm_mul_add_round_f32_4")]] kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 5>;
+template [[host_name("kernel_norm_round_f32_4")]]         kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 6>;
 
 // F == 1 : rms_norm (no fuse)
 // F == 2 : rms_norm + mul
@@ -3511,18 +3566,33 @@ kernel void kernel_rms_norm_fuse_impl(
         if (F == 3) {
             y[i00] = (x[i00]*scale)*f0[i00] + f1[i00];
         }
+        if (F == 4) {
+            y[i00] = bf16_round_f32((x[i00]*scale)*f0[i00]);
+        }
+        if (F == 5) {
+            y[i00] = bf16_round_f32((x[i00]*scale)*f0[i00] + f1[i00]);
+        }
+        if (F == 6) {
+            y[i00] = bf16_round_f32(x[i00]*scale);
+        }
     }
 }
 
 typedef decltype(kernel_rms_norm_fuse_impl<float4, 1>) kernel_rms_norm_fuse_t;
 
-template [[host_name("kernel_rms_norm_f32")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 1>;
-template [[host_name("kernel_rms_norm_mul_f32")]]     kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 2>;
-template [[host_name("kernel_rms_norm_mul_add_f32")]] kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 3>;
+template [[host_name("kernel_rms_norm_f32")]]             kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 1>;
+template [[host_name("kernel_rms_norm_mul_f32")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 2>;
+template [[host_name("kernel_rms_norm_mul_add_f32")]]     kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 3>;
+template [[host_name("kernel_rms_norm_mul_round_f32")]]     kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 4>;
+template [[host_name("kernel_rms_norm_mul_add_round_f32")]] kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 5>;
+template [[host_name("kernel_rms_norm_round_f32")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float, 6>;
 
-template [[host_name("kernel_rms_norm_f32_4")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 1>;
-template [[host_name("kernel_rms_norm_mul_f32_4")]]     kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 2>;
-template [[host_name("kernel_rms_norm_mul_add_f32_4")]] kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 3>;
+template [[host_name("kernel_rms_norm_f32_4")]]             kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 1>;
+template [[host_name("kernel_rms_norm_mul_f32_4")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 2>;
+template [[host_name("kernel_rms_norm_mul_add_f32_4")]]     kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 3>;
+template [[host_name("kernel_rms_norm_mul_round_f32_4")]]     kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 4>;
+template [[host_name("kernel_rms_norm_mul_add_round_f32_4")]] kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 5>;
+template [[host_name("kernel_rms_norm_round_f32_4")]]         kernel kernel_rms_norm_fuse_t kernel_rms_norm_fuse_impl<float4, 6>;
 
 template <typename T0, typename T>
 kernel void kernel_l2_norm_impl(
@@ -3775,7 +3845,7 @@ inline float block_q_n_dot_y(device const block_q5_1 * qb_curr, float sumy, thre
     return d * (acc[0] + acc[1] + acc[2] + acc[3]) + sumy * m;
 }
 
-template<short NR0>
+template<short NR0, bool ROUND_BF16 = false>
 static inline void helper_mv_reduce_and_write(
         device float * dst_f32,
         float sumf[NR0],
@@ -3812,7 +3882,7 @@ static inline void helper_mv_reduce_and_write(
         float tot = simd_sum(shmem_f32[row][tiisg]);
 
         if (tiisg == 0 && sgitg == 0) {
-            dst_f32[r0 + row] = tot;
+            dst_f32[r0 + row] = ROUND_BF16 ? bf16_round_f32(tot) : tot;
         }
     }
 }
@@ -4038,7 +4108,7 @@ kernel void kernel_mul_mv_q5_1_f32(
     mul_vec_q_n_f32_impl<block_q5_1, N_R0_Q5_1, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
-template<short NR0, typename args_t>
+template<short NR0, typename args_t, bool ROUND_BF16 = false>
 void kernel_mul_mv_q8_0_f32_impl(
         args_t args,
         device const char * src0,
@@ -4094,7 +4164,13 @@ void kernel_mul_mv_q8_0_f32_impl(
         }
 
         for (short row = 0; row < NR0; row++) {
-            device const int8_t * qs = ax[row][ib].qs + il*NQ;
+            device const short * qsp = (device const short *) (ax[row][ib].qs + il*NQ);
+            int8_t qs[NQ];
+            FOR_UNROLL (short i = 0; i < NQ/2; ++i) {
+                const short v = qsp[i];
+                qs[2*i]     = (int8_t) v;
+                qs[2*i + 1] = (int8_t) (v >> 8);
+            }
 
             float sumq = 0.f;
             FOR_UNROLL (short i = 0; i < NQ; ++i) {
@@ -4109,7 +4185,7 @@ void kernel_mul_mv_q8_0_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    helper_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
+    helper_mv_reduce_and_write<NR0, ROUND_BF16>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
 }
 
 [[host_name("kernel_mul_mv_q8_0_f32")]]
@@ -4123,6 +4199,19 @@ kernel void kernel_mul_mv_q8_0_f32(
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+}
+
+[[host_name("kernel_mul_mv_q8_0_f32_round_bf16")]]
+kernel void kernel_mul_mv_q8_0_f32_round_bf16(
+        constant ggml_metal_kargs_mul_mv & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        threadgroup  char * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+    kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &, true>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
 template<short NR0, typename args_t>
@@ -4860,7 +4949,7 @@ static void rope_yarn_corr_dims(
     dims[1] = min(n_dims - 1.0f, ceil(rope_yarn_corr_factor(n_dims, n_ctx_orig, beta_slow, freq_base)));
 }
 
-template<typename T>
+template<typename T, bool ROUND_BF16>
 kernel void kernel_rope_norm(
         constant ggml_metal_kargs_rope & args,
         device const char * src0,
@@ -4901,14 +4990,24 @@ kernel void kernel_rope_norm(
             const float x0 = src[0];
             const float x1 = src[1];
 
-            dst_data[0] = x0*cos_theta - x1*sin_theta;
-            dst_data[1] = x0*sin_theta + x1*cos_theta;
+            if (ROUND_BF16) {
+                dst_data[0] = (T) bf16_round_f32(x0*cos_theta - x1*sin_theta);
+                dst_data[1] = (T) bf16_round_f32(x0*sin_theta + x1*cos_theta);
+            } else {
+                dst_data[0] = x0*cos_theta - x1*sin_theta;
+                dst_data[1] = x0*sin_theta + x1*cos_theta;
+            }
         } else {
             device const T * const src = (device T *)(src0 + i3*args.nb03 + i2*args.nb02 + i1*args.nb01 + i0*args.nb00);
             device       T * dst_data  = (device T *)( dst + i3*args.nb3  + i2*args.nb2  + i1*args.nb1  + i0*args.nb0);
 
-            dst_data[0] = src[0];
-            dst_data[1] = src[1];
+            if (ROUND_BF16) {
+                dst_data[0] = (T) bf16_round_f32((float) src[0]);
+                dst_data[1] = (T) bf16_round_f32((float) src[1]);
+            } else {
+                dst_data[0] = src[0];
+                dst_data[1] = src[1];
+            }
         }
     }
 }
@@ -5116,13 +5215,14 @@ kernel void kernel_rope_vision(
     }
 }
 
-typedef decltype(kernel_rope_norm<float>) kernel_rope_norm_t;
+typedef decltype(kernel_rope_norm<float, false>) kernel_rope_norm_t;
 typedef decltype(kernel_rope_neox<float>) kernel_rope_neox_t;
 typedef decltype(kernel_rope_multi<float>) kernel_rope_multi_t;
 typedef decltype(kernel_rope_vision<float>) kernel_rope_vision_t;
 
-template [[host_name("kernel_rope_norm_f32")]] kernel kernel_rope_norm_t kernel_rope_norm<float>;
-template [[host_name("kernel_rope_norm_f16")]] kernel kernel_rope_norm_t kernel_rope_norm<half>;
+template [[host_name("kernel_rope_norm_f32")]] kernel kernel_rope_norm_t kernel_rope_norm<float, false>;
+template [[host_name("kernel_rope_norm_f32_round_bf16")]] kernel kernel_rope_norm_t kernel_rope_norm<float, true>;
+template [[host_name("kernel_rope_norm_f16")]] kernel kernel_rope_norm_t kernel_rope_norm<half, false>;
 
 template [[host_name("kernel_rope_neox_f32")]] kernel kernel_rope_neox_t kernel_rope_neox<float>;
 template [[host_name("kernel_rope_neox_f16")]] kernel kernel_rope_neox_t kernel_rope_neox<half>;
@@ -6932,17 +7032,17 @@ kernel void kernel_flash_attn_ext_pad(
 
         if (i1 >= icp) {
             // here it is not important the exact value that will be used as we rely on masking out the scores in the attention
-            for (uint64_t i = tiitg; i < args.nb11; i += ntg.x) {
+            for (uint64_t i = tiitg; i < args.kb; i += ntg.x) {
                 k_dst[i] = 0;
             }
-            for (uint64_t i = tiitg; i < args.nb21; i += ntg.x) {
+            for (uint64_t i = tiitg; i < args.vb; i += ntg.x) {
                 v_dst[i] = 0;
             }
         } else {
-            for (uint64_t i = tiitg; i < args.nb11; i += ntg.x) {
+            for (uint64_t i = tiitg; i < args.kb; i += ntg.x) {
                 k_dst[i] = k_src[i];
             }
-            for (uint64_t i = tiitg; i < args.nb21; i += ntg.x) {
+            for (uint64_t i = tiitg; i < args.vb; i += ntg.x) {
                 v_dst[i] = v_src[i];
             }
         }

@@ -339,7 +339,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary(ggml_metal
     const char * t_str  = ggml_type_name(op->type);
 
     const bool is_c4 = op->src[0]->ne[0] % 4 == 0;
-    const bool is_cnt = ggml_is_contiguous(op->src[0]) && ggml_nelements(op) < 32768;
+    const bool is_cnt = ggml_is_contiguous(op->src[0]) && ggml_nelements(op) < 256;
 
     snprintf(base, 256, "kernel_unary_%s_%s%s", t0_str, t_str, is_c4 ? "_4" : "");
     snprintf(name, 256, "%s_op=%d_cnt=%d", base, op_num, is_cnt);
@@ -937,7 +937,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_acc(ggml_
     return res;
 }
 
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op, bool round_bf16) {
     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
 
@@ -1104,7 +1104,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
     const int16_t r2 = (int16_t) (ne12 / ne02);
     const int16_t r3 = (int16_t) (ne13 / ne03);
 
-    snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+    if (round_bf16) {
+        GGML_ASSERT(tsrc0 == GGML_TYPE_Q8_0 && tsrc1 == GGML_TYPE_F32 && suffix[0] == '\0');
+        snprintf(base, 256, "kernel_mul_mv_q8_0_f32_round_bf16");
+    } else {
+        snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+    }
     snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d", base, nsg, ne12, r2, r3);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
@@ -1882,7 +1887,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_group_norm(ggml_
     return res;
 }
 
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_library_t lib, const ggml_tensor * op, int n_fuse) {
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_library_t lib, const ggml_tensor * op, int n_fuse, bool round_bf16) {
     assert(op->op == GGML_OP_NORM || op->op == GGML_OP_RMS_NORM);
 
     GGML_ASSERT(ggml_is_contiguous_rows(op->src[0]));
@@ -1897,18 +1902,36 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_
 
     switch (op->op) {
         case GGML_OP_NORM:
-            switch (n_fuse) {
-                case 1: snprintf(base, 256, "kernel_norm_f32%s", suffix);         break;
-                case 2: snprintf(base, 256, "kernel_norm_mul_f32%s", suffix);     break;
-                case 3: snprintf(base, 256, "kernel_norm_mul_add_f32%s", suffix); break;
-                default: GGML_ABORT("fatal error");
+            if (round_bf16) {
+                switch (n_fuse - 1) {
+                    case 1: snprintf(base, 256, "kernel_norm_round_f32%s", suffix);         break;
+                    case 2: snprintf(base, 256, "kernel_norm_mul_round_f32%s", suffix);     break;
+                    case 3: snprintf(base, 256, "kernel_norm_mul_add_round_f32%s", suffix); break;
+                    default: GGML_ABORT("fatal error");
+                }
+            } else {
+                switch (n_fuse) {
+                    case 1: snprintf(base, 256, "kernel_norm_f32%s", suffix);         break;
+                    case 2: snprintf(base, 256, "kernel_norm_mul_f32%s", suffix);     break;
+                    case 3: snprintf(base, 256, "kernel_norm_mul_add_f32%s", suffix); break;
+                    default: GGML_ABORT("fatal error");
+                }
             } break;
         case GGML_OP_RMS_NORM:
-            switch (n_fuse) {
-                case 1: snprintf(base, 256, "kernel_rms_norm_f32%s", suffix);         break;
-                case 2: snprintf(base, 256, "kernel_rms_norm_mul_f32%s", suffix);     break;
-                case 3: snprintf(base, 256, "kernel_rms_norm_mul_add_f32%s", suffix); break;
-                default: GGML_ABORT("fatal error");
+            if (round_bf16) {
+                switch (n_fuse - 1) {
+                    case 1: snprintf(base, 256, "kernel_rms_norm_round_f32%s", suffix);         break;
+                    case 2: snprintf(base, 256, "kernel_rms_norm_mul_round_f32%s", suffix);     break;
+                    case 3: snprintf(base, 256, "kernel_rms_norm_mul_add_round_f32%s", suffix); break;
+                    default: GGML_ABORT("fatal error");
+                }
+            } else {
+                switch (n_fuse) {
+                    case 1: snprintf(base, 256, "kernel_rms_norm_f32%s", suffix);         break;
+                    case 2: snprintf(base, 256, "kernel_rms_norm_mul_f32%s", suffix);     break;
+                    case 3: snprintf(base, 256, "kernel_rms_norm_mul_add_f32%s", suffix); break;
+                    default: GGML_ABORT("fatal error");
+                }
             } break;
         default: GGML_ABORT("fatal error");
     }
@@ -1925,7 +1948,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_
     return res;
 }
 
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope(ggml_metal_library_t lib, const ggml_tensor * op) {
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope(ggml_metal_library_t lib, const ggml_tensor * op, bool round_bf16) {
     assert(op->op == GGML_OP_ROPE);
 
     char base[256];
@@ -1938,7 +1961,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope(ggml_metal_
     const bool is_imrope = mode == GGML_ROPE_TYPE_IMROPE;
     const bool is_vision = mode == GGML_ROPE_TYPE_VISION;
 
-    if (is_neox) {
+    if (round_bf16) {
+        GGML_ASSERT(!is_neox && !is_mrope && !is_imrope && !is_vision);
+        GGML_ASSERT(op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32);
+        snprintf(base, 256, "kernel_rope_norm_f32_round_bf16");
+    } else if (is_neox) {
         snprintf(base, 256, "kernel_rope_neox_%s", ggml_type_name(op->src[0]->type));
     } else if ((is_mrope || is_imrope) && !is_vision) {
         GGML_ASSERT(op->src[1]->ne[0]*4 >= op->src[0]->ne[2]); // need at least 4 pos per token

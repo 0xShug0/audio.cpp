@@ -215,6 +215,22 @@ typedef struct {
 typedef struct {
     int32_t  ne00;
     int32_t  ne01;
+    uint64_t nbg;
+    uint64_t nbu;
+    uint64_t nbd;
+} ggml_metal_kargs_round_swiglu;
+
+typedef struct {
+    int32_t  ne00;
+    int32_t  ne01;
+    uint64_t nba;
+    uint64_t nbb;
+    uint64_t nbd;
+} ggml_metal_kargs_add_round;
+
+typedef struct {
+    int32_t  ne00;
+    int32_t  ne01;
     uint64_t nb00;
     uint64_t nb01;
     int32_t  ne0;
@@ -364,6 +380,8 @@ typedef struct {
     uint64_t nb31;
     uint64_t nb32;
     uint64_t nb33;
+    uint64_t kb;
+    uint64_t vb;
 } ggml_metal_kargs_flash_attn_ext_pad;
 
 typedef struct {
