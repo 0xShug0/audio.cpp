@@ -173,7 +173,7 @@ private:
     bool fold_norm(const std::string & weight) const {
         if (backend_ != core::BackendType::Cuda && backend_ != core::BackendType::Vulkan) return false;
         const auto type = assets::resolve_tensor_storage_type(source_, weight, matrix_);
-        return type == Storage::BF16 || type == Storage::F32;
+        return type == Storage::F16 || type == Storage::BF16 || type == Storage::F32;
     }
     // LayerNorm's sole consumer is a projection. Fold its affine into W and b before upload.
     void fold_affine(const std::string & prefix, int64_t width, std::vector<float> & weights,
@@ -457,14 +457,14 @@ public:
     }
     ggml_tensor * mlp(ggml_tensor * x, const MlpWeights & w) const {
         // The hidden activation is the widest tensor of the graph (3.2 GB for DeFormer-S, 4.8 GB for M).
-        // Limit the BF16 copy of the hidden activation that CUDA stages for the second projection.
+        // Limit the 16-bit copy of the hidden activation that CUDA stages for the second projection.
         auto * normed = layer_norm(x, w.norm);
         if (batched_demix())
             return ggml_add(g_, x, project(gelu(project(normed, w.fc1)), w.fc2));
         const int64_t width = normed->ne[0], rows = ggml_nelements(normed) / width;
         auto * matrix = ggml_reshape_2d(g_, normed, width, rows);
         const bool block_cuda = demix_ && ctx_.backend_type == core::BackendType::Cuda &&
-                                w.fc2.weight.type == GGML_TYPE_BF16;
+                                (w.fc2.weight.type == GGML_TYPE_F16 || w.fc2.weight.type == GGML_TYPE_BF16);
         const int64_t limit = block_cuda ? 98304 : rows_per_chunk(w.fc1.weight.shape.dims[0]);
         ggml_tensor * out = nullptr;
         for (int64_t start = 0; start < rows; start += limit) {
