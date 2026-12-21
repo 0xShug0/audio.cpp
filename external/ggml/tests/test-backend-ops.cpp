@@ -5982,6 +5982,45 @@ struct test_topk_moe : public test_case {
     }
 };
 
+// MUL_MAT followed by a bias add, and optionally GELU (erf) or a residual add: the chain
+// the Metal tensor matmul folds into its store.
+struct test_mul_mat_bias_fusion : public test_case {
+    const ggml_type type;
+    const int64_t m, n, k, b;
+    const int epi; // 1 bias, 2 bias + gelu_erf, 3 residual + bias
+
+    std::string vars() override {
+        return VARS_TO_STR6(type, m, n, k, b, epi);
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "MUL_MAT_BIAS_FUSION";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    double max_nmse_err() override { return 5e-4; }
+
+    test_mul_mat_bias_fusion(ggml_type type = GGML_TYPE_F32, int64_t m = 128, int64_t n = 96, int64_t k = 256, int64_t b = 1, int epi = 1)
+        : type(type), m(m), n(n), k(k), b(b), epi(epi) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * w    = ggml_new_tensor_2d(ctx, type, k, m);
+        ggml_tensor * x    = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, n, b);
+        ggml_tensor * bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, m);
+        ggml_tensor * out  = ggml_add(ctx, ggml_mul_mat(ctx, w, x), bias);
+        if (epi == 2) {
+            out = ggml_gelu_erf(ctx, out);
+        } else if (epi == 3) {
+            ggml_tensor * res = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, m, n, b);
+            out = ggml_add(ctx, res, out);
+        }
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 struct test_mul_mat_vec_fusion : public test_case {
     const ggml_type type;
     const ggml_glu_op glu_op;
@@ -6781,6 +6820,22 @@ struct test_flash_attn_ext : public test_case {
 
     bool grad_precise() override {
         return true;
+    }
+};
+
+// large Q values, so the online softmax has to rescale the partial results
+struct test_flash_attn_ext_large_logits : public test_flash_attn_ext {
+    static constexpr int q_range = 20;
+
+    using test_flash_attn_ext::test_flash_attn_ext;
+
+    std::string vars() override {
+        return test_flash_attn_ext::vars() + ",q_range=" + std::to_string(q_range);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_flash_attn_ext::initialize_tensors(ctx);
+        init_tensor_uniform(ggml_get_tensor(ctx, "q"), -(float) q_range, (float) q_range);
     }
 };
 
@@ -9375,6 +9430,23 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_flash_attn_ext(64, 128, 4, {1, 1}, 128, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q1_0));
     test_cases.emplace_back(new test_flash_attn_ext(128, 64, 4, {1, 1}, 64, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q1_0, GGML_TYPE_F16));
 
+    // FLASH_ATTN_EXT: large logits
+    test_cases.emplace_back(new test_flash_attn_ext_large_logits( 64,  64, 16, {4, 1}, 1024, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_flash_attn_ext_large_logits(128, 128,  8, {4, 1}, 1024, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_flash_attn_ext_large_logits(256, 256,  4, {4, 1}, 1024, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_flash_attn_ext_large_logits(256, 256,  4, {4, 1}, 1024, 75, true, false, 0, 10.0f, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+
+    // FLASH_ATTN_EXT: enough queries and heads for the Metal tensor kernel, with KV lengths that are not a multiple of its 64-value chunk
+    for (int kv : { 113, 1000, 2088 }) {
+        for (bool mask : { false, true }) {
+            test_cases.emplace_back(new test_flash_attn_ext             ( 64,  64, 12, {4, 1}, kv, 75, mask, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+            test_cases.emplace_back(new test_flash_attn_ext_large_logits( 64,  64, 12, {4, 1}, kv, 75, mask, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+            test_cases.emplace_back(new test_flash_attn_ext             (128, 128,  8, {2, 1}, kv, 75, mask, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+        }
+        test_cases.emplace_back(new test_flash_attn_ext(64, 64, 12, {4, 1}, kv, 75, true, true, 8.0f, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_flash_attn_ext(64, 64, 12, {4, 1}, kv, 75, false, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 2, 1, 3}));
+    }
+
     test_cases.emplace_back(new test_cross_entropy_loss     (GGML_TYPE_F32, {   10, 5, 4, 3}));
     test_cases.emplace_back(new test_cross_entropy_loss     (GGML_TYPE_F32, {30000, 1, 1, 1}));
     test_cases.emplace_back(new test_cross_entropy_loss_back(GGML_TYPE_F32, {   10, 5, 4, 3}));
@@ -9401,7 +9473,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                             if (!with_gate && glu_op != GGML_GLU_OP_SWIGLU) {
                                 continue;
                             }
-                            test_cases.emplace_back(new test_mul_mat_vec_fusion(type, glu_op, 1, 32, 256,
+                            for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
+        for (int epi : {1, 2, 3}) {
+            test_cases.emplace_back(new test_mul_mat_bias_fusion(type, 128,  96,  256, 1, epi));
+            test_cases.emplace_back(new test_mul_mat_bias_fusion(type, 100, 300,   64, 3, epi));
+            test_cases.emplace_back(new test_mul_mat_bias_fusion(type, 768, 517, 3072, 2, epi));
+        }
+    }
+    test_cases.emplace_back(new test_mul_mat_vec_fusion(type, glu_op, 1, 32, 256,
                                 use_id, 16, 8, b, with_bias, with_gate));
                             test_cases.emplace_back(new test_mul_mat_vec_fusion(type, glu_op, 1, 32, 256,
                                 use_id, 16, 8, b, with_bias, with_gate, {1, 1}));
