@@ -1161,9 +1161,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "GRU_CELL",
     "AFFINE",
     "CONV_2D_DW_SPARSE",
+    "FISH_FAST_SAMPLE",
 };
 
-static_assert(GGML_OP_COUNT == 121, "GGML_OP_COUNT != 121");
+static_assert(GGML_OP_COUNT == 122, "GGML_OP_COUNT != 122");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1297,9 +1298,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "gru_cell(projected, recurrent, bias, previous)",
     "affine(x, scale, bias)",
     "conv_2d_dw_sparse(weights, x, offsets)",
+    "fish_fast_sample(logits, params)",
 };
 
-static_assert(GGML_OP_COUNT == 121, "GGML_OP_COUNT != 121");
+static_assert(GGML_OP_COUNT == 122, "GGML_OP_COUNT != 122");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -3640,6 +3642,29 @@ struct ggml_tensor * ggml_snake_1d(
     result->op     = GGML_OP_SNAKE_1D;
     result->src[0] = a;
     result->src[1] = alpha;
+
+    return result;
+}
+
+// ggml_fish_fast_sample
+
+struct ggml_tensor * ggml_fish_fast_sample(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * logits,
+        struct ggml_tensor  * params,
+        int32_t step) {
+    GGML_ASSERT(logits->type == GGML_TYPE_F32);
+    GGML_ASSERT(params->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(logits));
+    GGML_ASSERT(ggml_is_contiguous(params));
+    GGML_ASSERT(step >= 0);
+
+    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+
+    result->op     = GGML_OP_FISH_FAST_SAMPLE;
+    result->src[0] = logits;
+    result->src[1] = params;
+    ggml_set_op_params_i32(result, 0, step);
 
     return result;
 }

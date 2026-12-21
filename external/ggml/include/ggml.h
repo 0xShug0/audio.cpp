@@ -637,6 +637,8 @@ extern "C" {
         GGML_OP_GRU_CELL,
         GGML_OP_AFFINE,
         GGML_OP_CONV_2D_DW_SPARSE,
+        // Fish Audio fast-AR GPU sampling step (Metal).
+        GGML_OP_FISH_FAST_SAMPLE,
         GGML_OP_COUNT,
     };
 
@@ -1634,6 +1636,13 @@ extern "C" {
             struct ggml_context * ctx,
             struct ggml_tensor  * a,
             struct ggml_tensor  * alpha);
+
+    // Fish Audio fast-AR GPU sampler: logits [vocab] + params [F32] -> sampled code I32[1]
+    GGML_API struct ggml_tensor * ggml_fish_fast_sample(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * logits,
+            struct ggml_tensor  * params,
+            int32_t step);
 
     GGML_API struct ggml_tensor * ggml_mul_mat_pack4(
             struct ggml_context * ctx,

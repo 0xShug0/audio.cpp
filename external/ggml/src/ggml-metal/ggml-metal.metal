@@ -12632,3 +12632,291 @@ kernel void kernel_count_equal(
 typedef decltype(kernel_count_equal<int32_t>) kernel_count_equal_t;
 
 template [[host_name("kernel_count_equal_i32")]] kernel kernel_count_equal_t kernel_count_equal<int32_t>;
+
+//
+// Fish Audio fast-AR GPU sampler
+//
+// One threadgroup loads the vocabulary into registers, finds the exact top-k
+// logits (ties pick the lowest index), applies the top-p filter and temperature
+// softmax with double-float (hi/lo) arithmetic, and draws from the same
+// cumulative discrete distribution as libc++'s std::discrete_distribution (the
+// uniform value is precomputed on the host from the mt19937 stream, two 32-bit
+// draws per sample). The double-float helpers keep exact rounding under
+// fp math_mode(safe); the rest of the kernel runs in the default mode.
+//
+
+struct fish_dd {
+    float hi;
+    float lo;
+};
+
+static inline fish_dd fish_dd_two_sum(float a, float b) {
+#pragma METAL fp math_mode(safe)
+    const float s  = a + b;
+    const float bb = s - a;
+    const float e  = (a - (s - bb)) + (b - bb);
+    return {s, e};
+}
+
+static inline fish_dd fish_dd_add(fish_dd a, fish_dd b) {
+#pragma METAL fp math_mode(safe)
+    const fish_dd s = fish_dd_two_sum(a.hi, b.hi);
+    const float lo = s.lo + a.lo + b.lo;
+    return fish_dd_two_sum(s.hi, lo);
+}
+
+static inline fish_dd fish_dd_mul(fish_dd a, fish_dd b) {
+#pragma METAL fp math_mode(safe)
+    const float p = a.hi * b.hi;
+    float e = precise::fma(a.hi, b.hi, -p);
+    e += a.hi * b.lo + a.lo * b.hi;
+    const float hi = p + e;
+    const float lo = e - (hi - p);
+    return {hi, lo};
+}
+
+static inline fish_dd fish_dd_div(fish_dd a, fish_dd b) {
+#pragma METAL fp math_mode(safe)
+    const float q1 = precise::divide(a.hi, b.hi);
+    fish_dd r = fish_dd_add(a, fish_dd_mul({-q1, 0.0f}, b));
+    const float q2 = precise::divide(r.hi, b.hi);
+    r = fish_dd_add(r, fish_dd_mul({-q2, 0.0f}, b));
+    const float q3 = precise::divide(r.hi, b.hi);
+    const fish_dd q = fish_dd_two_sum(q1, q2);
+    return fish_dd_add(q, {q3, 0.0f});
+}
+
+static inline bool fish_dd_gt(fish_dd a, fish_dd b) {
+#pragma METAL fp math_mode(safe)
+    const fish_dd d = fish_dd_add(a, {-b.hi, -b.lo});
+    return d.hi > 0.0f || (d.hi == 0.0f && d.lo > 0.0f);
+}
+
+static inline bool fish_dd_lt(fish_dd a, fish_dd b) {
+#pragma METAL fp math_mode(safe)
+    const fish_dd d = fish_dd_add(b, {-a.hi, -a.lo});
+    return d.hi > 0.0f || (d.hi == 0.0f && d.lo > 0.0f);
+}
+
+kernel void kernel_fish_fast_sample(
+        constant ggml_metal_kargs_fish_fast_sample & args,
+        device const float * logits,
+        device const float * params,
+        device int32_t * dst,
+        ushort3 tpitg [[thread_position_in_threadgroup]],
+        ushort3 ntg [[threads_per_threadgroup]]) {
+    threadgroup float tg_wv[2][8];
+    threadgroup int   tg_wi[2][8];
+    threadgroup float tg_red_val[8];
+    threadgroup float tg_red_cnt[8];
+    threadgroup float tg_dd[2 * 256];
+    threadgroup int   tg_order[256];
+    threadgroup float tg_logit[256];
+    threadgroup float tg_prob[256];
+    threadgroup float tg_w[256];
+    threadgroup float tg_pn_hi[256];
+    threadgroup float tg_pn_lo[256];
+    threadgroup float tg_scalar[4];
+
+    const int n_vocab = args.n_vocab;
+    const int step = args.step;
+    const uint tid = tpitg.x;
+    const uint nt = ntg.x;
+    const uint lane = tid & 31u;
+    const uint sg = tid >> 5;
+    const uint nsg = nt >> 5;
+
+    // Load the vocabulary into registers (stride = thread count); non-finite values
+    // become -inf so they never win max/top-k or contribute to the sum.
+    float vals[16];
+    float lmax = -INFINITY;
+    float lfinite = 0.0f;
+    for (int j = 0; j < 16; ++j) {
+        const int i = (int) tid + j * 256;
+        float v = -INFINITY;
+        if (i < n_vocab) {
+            v = logits[i];
+            if (!isfinite(v)) {
+                v = -INFINITY;
+            } else {
+                lfinite += 1.0f;
+            }
+        }
+        vals[j] = v;
+        if (v > lmax) {
+            lmax = v;
+        }
+    }
+
+    const float lwmax = simd_max(lmax);
+    const float lwcnt = simd_sum(lfinite);
+    if (lane == 0) {
+        tg_red_val[sg] = lwmax;
+        tg_red_cnt[sg] = lwcnt;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float gmax = simd_max((lane < nsg) ? tg_red_val[lane] : -INFINITY);
+    const int finite_count = (int) simd_sum((lane < nsg) ? tg_red_cnt[lane] : 0.0f);
+
+    if (finite_count <= 0) {
+        if (tid == 0) {
+            dst[0] = 0;
+        }
+        return;
+    }
+
+    // Double-precision denominator sum of exp(logit - max) over the registers.
+    fish_dd acc = {0.0f, 0.0f};
+    for (int j = 0; j < 16; ++j) {
+        const float v = vals[j];
+        if (v > -INFINITY) {
+            const float e = (v - gmax < -87.0f) ? 0.0f : precise::exp(v - gmax);
+            acc = fish_dd_add(acc, {e, 0.0f});
+        }
+    }
+    tg_dd[2 * tid] = acc.hi;
+    tg_dd[2 * tid + 1] = acc.lo;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = nt >> 1; s > 0; s >>= 1) {
+        if (tid < s) {
+            const fish_dd b = {tg_dd[2 * (tid + s)], tg_dd[2 * (tid + s) + 1]};
+            acc = fish_dd_add(acc, b);
+            tg_dd[2 * tid] = acc.hi;
+            tg_dd[2 * tid + 1] = acc.lo;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) {
+        tg_scalar[0] = acc.hi;
+        tg_scalar[1] = acc.lo;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const fish_dd denom = {tg_scalar[0], tg_scalar[1]};
+
+    // Descending top-k selection over the register-resident logits (ties pick
+    // the lowest index).
+    const int top_k = as_type<int>(params[0]);
+    const int candidate_count = min(finite_count, min(max(top_k, 1), 256));
+    for (int k = 0; k < candidate_count; ++k) {
+        const int buf = k & 1;
+        float bv = vals[0];
+        int bi = (int) tid;
+        for (int j = 1; j < 16; ++j) {
+            if (vals[j] > bv) {
+                bv = vals[j];
+                bi = (int) tid + j * 256;
+            }
+        }
+        const float wmax = simd_max(bv);
+        const int wi = simd_min((bv == wmax) ? bi : 0x7fffffff);
+        if (lane == 0) {
+            tg_wv[buf][sg] = wmax;
+            tg_wi[buf][sg] = wi;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const float v = (lane < nsg) ? tg_wv[buf][lane] : -INFINITY;
+        const int ii = (lane < nsg) ? tg_wi[buf][lane] : 0x7fffffff;
+        const float gm = simd_max(v);
+        const int gi = simd_min((v == gm) ? ii : 0x7fffffff);
+        if ((gi & 255) == (int) tid) {
+            const int j = gi >> 8;
+            if (j < 16) {
+                vals[j] = -INFINITY;
+            }
+        }
+        if (tid == 0) {
+            tg_order[k] = gi;
+            tg_logit[k] = gm;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const float temperature = params[1];
+    const float top_p = params[2];
+
+    // Per-candidate marginal probabilities in parallel.
+    if ((int) tid < candidate_count) {
+        const float diff = tg_logit[tid] - gmax;
+        const float e = (diff < -87.0f) ? 0.0f : precise::exp(diff);
+        const fish_dd pdiv = fish_dd_div({e, 0.0f}, denom);
+        tg_prob[tid] = pdiv.hi + pdiv.lo;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid == 0) {
+        fish_dd cumulative = {0.0f, 0.0f};
+        const fish_dd top_p_dd = {top_p, 0.0f};
+        int kept = 0;
+        for (int i = 0; i < candidate_count; ++i) {
+            cumulative = fish_dd_add(cumulative, {tg_prob[i], 0.0f});
+            const bool remove = fish_dd_gt(cumulative, top_p_dd) && i != 0;
+            if (!remove) {
+                kept = i + 1;
+            }
+        }
+        const float temp_scale = max(temperature, 1.0e-5f);
+        tg_scalar[0] = (float) kept;
+        tg_scalar[1] = temp_scale;
+        tg_scalar[2] = precise::divide(tg_logit[0], temp_scale);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const int kept = (int) tg_scalar[0];
+    const float temp_scale = tg_scalar[1];
+    const float fmax = tg_scalar[2];
+
+    // Temperature-scaled weights in parallel.
+    if ((int) tid < kept) {
+        const float scaled = precise::divide(tg_logit[tid], temp_scale);
+        const float arg = scaled - fmax;
+        tg_w[tid] = (arg < -87.0f) ? 0.0f : precise::exp(arg);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid == 0) {
+        fish_dd fdenom = {0.0f, 0.0f};
+        for (int j = 0; j < kept; ++j) {
+            fdenom = fish_dd_add(fdenom, {tg_w[j], 0.0f});
+        }
+        tg_scalar[0] = fdenom.hi;
+        tg_scalar[1] = fdenom.lo;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const fish_dd fdenom = {tg_scalar[0], tg_scalar[1]};
+
+    if ((int) tid < kept) {
+        const fish_dd pdiv = fish_dd_div({tg_w[tid], 0.0f}, fdenom);
+        tg_w[tid] = pdiv.hi + pdiv.lo;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid == 0) {
+        fish_dd total = {0.0f, 0.0f};
+        for (int j = 0; j < kept; ++j) {
+            total = fish_dd_add(total, {tg_w[j], 0.0f});
+        }
+        tg_scalar[0] = total.hi;
+        tg_scalar[1] = total.lo;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const fish_dd total = {tg_scalar[0], tg_scalar[1]};
+    if ((int) tid + 1 < kept) {
+        const fish_dd pn = fish_dd_div({tg_w[tid], 0.0f}, total);
+        tg_pn_hi[tid] = pn.hi;
+        tg_pn_lo[tid] = pn.lo;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        const fish_dd u = {params[3 + 2 * step], params[4 + 2 * step]};
+        int slot = kept - 1;
+        fish_dd prefix = {0.0f, 0.0f};
+        for (int j = 0; j + 1 < kept; ++j) {
+            const fish_dd pn = {tg_pn_hi[j], tg_pn_lo[j]};
+            prefix = (j == 0) ? pn : fish_dd_add(prefix, pn);
+            if (fish_dd_lt(u, prefix)) {
+                slot = j;
+                break;
+            }
+        }
+        dst[0] = (kept > 0) ? tg_order[slot] : 0;
+    }
+}

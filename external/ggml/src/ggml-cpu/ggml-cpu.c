@@ -1953,6 +1953,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_snake_1d(params, tensor);
             } break;
+        case GGML_OP_FISH_FAST_SAMPLE:
+            {
+                GGML_ABORT("GGML_OP_FISH_FAST_SAMPLE is Metal-only");
+            } break;
         case GGML_OP_MUL_MAT_ID:
             {
                 ggml_compute_forward_mul_mat_id(params, tensor);
@@ -2482,6 +2486,11 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_SNAKE_1D:
             {
                 // reference implementation is single-threaded
+                n_tasks = 1;
+            } break;
+        case GGML_OP_FISH_FAST_SAMPLE:
+            {
+                // Metal-only sampler: never scheduled on the CPU
                 n_tasks = 1;
             } break;
         case GGML_OP_GET_ROWS:

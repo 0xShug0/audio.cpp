@@ -594,6 +594,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
             {
                 n_fuse = ggml_metal_op_snake_1d(ctx, idx);
             } break;
+        case GGML_OP_FISH_FAST_SAMPLE:
+            {
+                n_fuse = ggml_metal_op_fish_fast_sample(ctx, idx);
+            } break;
         case GGML_OP_GLU:
             {
                 n_fuse = ggml_metal_op_glu(ctx, idx);
@@ -1503,6 +1507,30 @@ int ggml_metal_op_cumsum(ggml_metal_op_t ctx, int idx) {
             ggml_metal_encoder_dispatch_threadgroups(enc, net0*ne01, ne02, ne03, nth, 1, 1);
         }
     }
+
+    return 1;
+}
+
+int ggml_metal_op_fish_fast_sample(ggml_metal_op_t ctx, int idx) {
+    ggml_tensor * op = ctx->node(idx);
+
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+
+    ggml_metal_kargs_fish_fast_sample args = {
+        /*.n_vocab =*/ (int32_t) op->src[0]->ne[0],
+        /*.step    =*/ ggml_get_op_params_i32(op, 0),
+    };
+
+    auto pipeline = ggml_metal_library_get_pipeline_fish_fast_sample(lib, op);
+
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+
+    ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, 256, 1, 1);
 
     return 1;
 }

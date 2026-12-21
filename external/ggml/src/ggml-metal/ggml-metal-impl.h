@@ -240,6 +240,11 @@ typedef struct {
 } ggml_metal_kargs_snake_1d;
 
 typedef struct {
+    int32_t  n_vocab;
+    int32_t  step;
+} ggml_metal_kargs_fish_fast_sample;
+
+typedef struct {
     int32_t  ne00;
     int32_t  ne01;
     int32_t  ne02;

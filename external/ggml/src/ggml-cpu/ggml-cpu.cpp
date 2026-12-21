@@ -454,6 +454,10 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
         return false; // Explicit CUDA lowering must not be scheduled on CPU.
     }
 
+    if (op->op == GGML_OP_FISH_FAST_SAMPLE) {
+        return false; // Metal-only sampler op
+    }
+
     if (op->op == GGML_OP_NONE || op->op == GGML_OP_RESHAPE || op->op == GGML_OP_VIEW || op->op == GGML_OP_PERMUTE || op->op == GGML_OP_TRANSPOSE) {
         return true;
     }
