@@ -16,6 +16,9 @@
 #else
 #include <immintrin.h>
 #include "engine/community_models/sanotts/x86_neon_shim.h"
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #define SANOTTS_CPU_RELAX() _mm_pause()
 #if defined(__clang__)
 #define SANOTTS_UNROLL_12 _Pragma("clang loop unroll(full)")
@@ -1457,7 +1460,13 @@ void SanoTtsNeonDecoder::Impl::worker(const float * context, const float * feats
 }
 
 bool SanoTtsNeonDecoder::available() {
-#if defined(SANOTTS_DEC_X86)
+#if defined(SANOTTS_DEC_X86) && defined(_MSC_VER)
+    // Windows ROCm Clang lacks the __cpu_model runtime used by __builtin_cpu_supports.
+    int regs[4];
+    __cpuid(regs, 1);
+    constexpr int required = (1 << 19) | (1 << 27) | (1 << 28);  // SSE4.1, OSXSAVE, AVX
+    return (regs[2] & required) == required && (_xgetbv(0) & 6) == 6;
+#elif defined(SANOTTS_DEC_X86)
     return __builtin_cpu_supports("avx") != 0;
 #else
     return true;

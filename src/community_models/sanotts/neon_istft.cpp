@@ -14,6 +14,9 @@
 #include <arm_neon.h>
 #else
 #include "engine/community_models/sanotts/x86_neon_shim.h"
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -285,7 +288,11 @@ struct SanoTtsNeonIstft::Impl {
 };
 
 bool SanoTtsNeonIstft::available(int64_t n_fft, int64_t hop_length) {
-#if defined(SANOTTS_ISTFT_SSE)
+#if defined(SANOTTS_ISTFT_SSE) && defined(_MSC_VER)
+    int regs[4];
+    __cpuid(regs, 1);
+    if (!(regs[2] & (1 << 19))) return false;  // SSE4.1
+#elif defined(SANOTTS_ISTFT_SSE)
     if (!__builtin_cpu_supports("sse4.1")) return false;
 #endif
     return n_fft == kFft && hop_length == kHop;
