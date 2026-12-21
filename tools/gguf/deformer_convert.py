@@ -3,7 +3,7 @@
 
 Reads a `torch.save` release file from facebook/DeFormer (`deformer_m.pt`, `deformer_s.pt`, ...),
 whose dictionary is `{"format_version": 1, "config": {...}, "model": state_dict}`. The tensors
-are stored in F32 or with BF16 projection weights under `weights/`; the architecture config is embedded as `config.json`
+are stored in F32 or with F16 or BF16 projection weights under `weights/`; the architecture config is embedded as `config.json`
 together with the model spec. Every tensor is verified byte for byte after packaging.
 
 Dependencies: torch, numpy, safetensors, gguf (the `gguf` Python package) and a built
@@ -40,7 +40,7 @@ def main():
     parser.add_argument('--checkpoint', type=Path, required=True, help='DeFormer release .pt file')
     parser.add_argument('--output', type=Path, required=True, help='GGUF file to write')
     parser.add_argument('--audiocpp-gguf', type=Path, default=ROOT / 'build/debug/bin/audiocpp_gguf')
-    parser.add_argument('--type', choices=('f32', 'bf16'), default='f32')
+    parser.add_argument('--type', choices=('f32', 'f16', 'bf16'), default='f32')
     parser.add_argument('--overwrite', action='store_true')
     parser.add_argument('--log', type=Path, help='also write the log to this file')
     args = parser.parse_args()
@@ -65,11 +65,12 @@ def main():
     if any(tensor.dtype != torch.float32 for tensor in state.values()):
         raise ValueError('expected F32 release tensors')
 
-    if args.type == 'bf16':
+    if args.type != 'f32':
+        projection_dtype = torch.float16 if args.type == 'f16' else torch.bfloat16
         for name, tensor in state.items():
             # Conv1d taps are packed into linear projections at load time.
             if tensor.ndim >= 2 and name.endswith('.weight') and not name.endswith(('.merge.weight', '.depthwise.weight')):
-                state[name] = tensor.bfloat16()
+                state[name] = tensor.to(projection_dtype)
 
     config.update(model_type='deformer',
                   variant=args.checkpoint.stem,
@@ -94,14 +95,16 @@ def main():
     names = reader.fields['audiocpp.tensor_names'].contents()
     if len(names) != len(reader.tensors) or set(names) != set(expected):
         raise ValueError('GGUF tensor inventory differs from the checkpoint')
+    types = {torch.float32: gguf.GGMLQuantizationType.F32,
+             torch.float16: gguf.GGMLQuantizationType.F16,
+             torch.bfloat16: gguf.GGMLQuantizationType.BF16}
     for name, tensor in zip(names, reader.tensors):
         original = expected[name]
-        dtype = gguf.GGMLQuantizationType.BF16 if original.dtype == torch.bfloat16 else gguf.GGMLQuantizationType.F32
+        dtype = types[original.dtype]
         if tensor.tensor_type != dtype or not np.array_equal(
                 tensor.data.reshape(-1).view(np.uint8), original.reshape(-1).view(torch.uint8).numpy()):
             raise ValueError(f'GGUF changed checkpoint values: {name}')
-    logging.info('verified %d tensors byte for byte (%d BF16)', len(expected),
-                 sum(t.dtype == torch.bfloat16 for t in state.values()))
+    logging.info('verified %d tensors byte for byte (%s package)', len(expected), args.type)
     logging.info('output=%s checkpoint_sha256=%s', args.output, config['checkpoint_sha256'])
 
 

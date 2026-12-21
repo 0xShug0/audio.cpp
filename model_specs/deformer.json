@@ -106,6 +106,30 @@
       "strip_prefix": "DeFormer-GGUF"
     },
     {
+      "id": "deformer_m_f16",
+      "display_name": "DeFormer-M F16 GGUF",
+      "description": "facebook/DeFormer deformer_m.pt (152.5M parameters) converted to audio.cpp GGUF; CC-BY-NC-4.0, non-commercial use only.",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "DeFormer-GGUF",
+      "files": [
+        "DeFormer-GGUF/deformer-m-f16.gguf"
+      ],
+      "strip_prefix": "DeFormer-GGUF"
+    },
+    {
+      "id": "deformer_s_f16",
+      "display_name": "DeFormer-S F16 GGUF",
+      "description": "facebook/DeFormer deformer_s.pt (46.0M parameters) converted to audio.cpp GGUF; CC-BY-NC-4.0, non-commercial use only.",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "DeFormer-GGUF",
+      "files": [
+        "DeFormer-GGUF/deformer-s-f16.gguf"
+      ],
+      "strip_prefix": "DeFormer-GGUF"
+    },
+    {
       "id": "deformer_m_bf16",
       "display_name": "DeFormer-M BF16 GGUF",
       "description": "facebook/DeFormer deformer_m.pt (152.5M parameters) converted to audio.cpp GGUF; CC-BY-NC-4.0, non-commercial use only.",

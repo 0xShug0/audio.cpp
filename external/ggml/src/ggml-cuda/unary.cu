@@ -253,7 +253,7 @@ void ggml_cuda_op_gelu_erf(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_cuda_op_unary<op_gelu_erf>(ctx, dst);
 }
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
 static __global__ void bias_gelu_erf_kernel(
         const float * x, const float * bias, float * dst, int64_t count, int64_t width) {
     const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -272,6 +272,8 @@ void ggml_cuda_op_bias_gelu_erf(ggml_backend_cuda_context & ctx, const ggml_tens
         static_cast<float *>(dst->data), count, add->src[0]->ne[0]);
 }
 
+#endif
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 static __global__ void bias_residual_kernel(const float * x, const float * bias,
         const float * residual, float * dst, int64_t count, int64_t width) {
     const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
