@@ -1291,6 +1291,18 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                 return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32 &&
                        op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
             }
+            if (ggml_get_op_params_i32(op, 1) == GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR) {
+                return has_simdgroup_reduction &&
+                       op->src[0]->type == GGML_TYPE_Q8_0 &&
+                       op->src[1]->type == GGML_TYPE_F32 &&
+                       op->type == GGML_TYPE_F32 &&
+                       op->src[1]->ne[1] == 2 &&
+                       op->src[0]->ne[1] % GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS == 0 &&
+                       ggml_is_contiguous(op->src[0]) &&
+                       ggml_is_contiguous(op->src[1]) &&
+                       op->src[0]->ne[2] == op->src[1]->ne[2] &&
+                       op->src[0]->ne[3] == op->src[1]->ne[3];
+            }
             return has_simdgroup_reduction && op->src[0]->type != GGML_TYPE_NVFP4;
         case GGML_OP_SNAKE_1D:
             // fused snake activation: elementwise F32, channel alpha on i0 or i1
@@ -1372,14 +1384,21 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
         case GGML_OP_GET_ROWS:
             return op->src[0]->type != GGML_TYPE_NVFP4;
         case GGML_OP_FISH_FAST_SAMPLE:
-            return has_simdgroup_reduction &&
-                   op->src[0]->type == GGML_TYPE_F32 &&
-                   op->src[1]->type == GGML_TYPE_F32 &&
-                   op->type         == GGML_TYPE_I32 &&
-                   ggml_is_contiguous(op->src[0]) &&
-                   ggml_is_contiguous(op->src[1]) &&
-                   op->src[0]->ne[0] > 0 &&
-                   op->src[0]->ne[0] <= 4096;
+            {
+                const int32_t step = ggml_get_op_params_i32(op, 0);
+                return has_simdgroup_reduction &&
+                       op->src[0]->type == GGML_TYPE_F32 &&
+                       op->src[1]->type == GGML_TYPE_F32 &&
+                       op->type         == GGML_TYPE_I32 &&
+                       ggml_is_contiguous(op->src[0]) &&
+                       ggml_is_contiguous(op->src[1]) &&
+                       op->src[0]->ne[0] > 0 &&
+                       op->src[0]->ne[0] <= 4096 &&
+                       op->src[0]->ne[1] == 1 && op->src[0]->ne[2] == 1 && op->src[0]->ne[3] == 1 &&
+                       step >= 0 &&
+                       op->src[1]->ne[0] >= 3 + 2 * (int64_t) (step + 1) &&
+                       op->src[1]->ne[1] == 1 && op->src[1]->ne[2] == 1 && op->src[1]->ne[3] == 1;
+            }
         case GGML_OP_SET_ROWS:
             {
                 if (op->src[0]->type != GGML_TYPE_F32) {

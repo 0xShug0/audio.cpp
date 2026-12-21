@@ -415,6 +415,21 @@ static int ggml_metal_try_fuse_round_swiglu(ggml_metal_op_t ctx, int idx) {
     if (n5->ne[2] != 1 || n5->ne[3] != 1 || n5->ne[0] % 4 != 0) {
         return 0;
     }
+    const auto is_f4_aligned = [](const ggml_tensor * t) {
+        return (ggml_metal_get_buffer_id(t).offs % 16) == 0 && (t->nb[1] % 16) == 0;
+    };
+    const auto is_same_layout_alias = [](const ggml_tensor * a, const ggml_tensor * b) {
+        const ggml_metal_buffer_id ba = ggml_metal_get_buffer_id(a);
+        const ggml_metal_buffer_id bb = ggml_metal_get_buffer_id(b);
+        return ba.metal == bb.metal && ba.offs == bb.offs && a->nb[1] == b->nb[1];
+    };
+    if (!is_f4_aligned(g) || !is_f4_aligned(u) || !is_f4_aligned(n5)) {
+        return 0;
+    }
+    if ((ggml_metal_tensors_overlap(n5, g) && !is_same_layout_alias(n5, g)) ||
+        (ggml_metal_tensors_overlap(n5, u) && !is_same_layout_alias(n5, u))) {
+        return 0;
+    }
 
     ggml_cgraph * gf = ctx->graph();
     for (int i = 0; i < 6; ++i) {
@@ -466,7 +481,9 @@ static int ggml_metal_try_fuse_round_swiglu(ggml_metal_op_t ctx, int idx) {
     ggml_metal_encoder_dispatch_threadgroups(enc, int((total + nth - 1) / nth), 1, 1, nth, 1, 1);
 
     for (int i = 0; i < 6; ++i) {
-        ggml_metal_op_concurrency_add(ctx, nodes[i]);
+        if (!ggml_metal_op_concurrency_add(ctx, nodes[i])) {
+            ggml_metal_op_concurrency_reset(ctx);
+        }
     }
 
     return 6;
@@ -3434,7 +3451,9 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
             f1->nb[0] == ggml_type_size(f1->type) &&
             (f1->flags & GGML_TENSOR_FLAG_COMPUTE) != 0 &&
             ggml_node_has_n_uses(ctx->graph(), ctx->raw_index(idx), 1) &&
-            !ggml_metal_tensors_overlap(f1, op) &&
+            (!ggml_metal_tensors_overlap(f1, op) ||
+             (ggml_metal_get_buffer_id(f1).metal == ggml_metal_get_buffer_id(op).metal &&
+              ggml_metal_get_buffer_id(f1).offs  == ggml_metal_get_buffer_id(op).offs)) &&
             !ggml_metal_tensors_overlap(f1, op->src[0]) &&
             !ggml_metal_tensors_overlap(f1, op->src[1]) &&
             !ggml_metal_tensors_overlap(f1, op->src[2]) &&
@@ -3985,31 +4004,43 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
                 return 5;
             }
 
-            ggml_metal_kargs_add_round args_round = {
-                /*.ne00 =*/ int32_t(op->ne[0] / 4),
-                /*.ne01 =*/ int32_t(op->ne[1]),
-                /*.nba  =*/ uint64_t(op->src[0]->nb[1]),
-                /*.nbb  =*/ uint64_t(op->src[1]->nb[1]),
-                /*.nbd  =*/ uint64_t(f1->nb[1]),
+            const auto is_f4_aligned = [](const ggml_tensor * t) {
+                return (ggml_metal_get_buffer_id(t).offs % 16) == 0 && (t->nb[1] % 16) == 0;
             };
-            const char * round_name = "kernel_add_round_bf16_f32_4";
-            auto pipeline_round = ggml_metal_library_get_pipeline(ctx->lib, round_name);
-            if (!pipeline_round.pipeline) {
-                pipeline_round = ggml_metal_library_compile_pipeline(ctx->lib, round_name, round_name, nullptr);
-            }
-            if (pipeline_round.pipeline) {
-                if (!ggml_metal_op_concurrency_check(ctx, f1)) {
-                    ggml_metal_op_concurrency_reset(ctx);
+            const auto is_same_layout_alias = [](const ggml_tensor * a, const ggml_tensor * b) {
+                const ggml_metal_buffer_id ba = ggml_metal_get_buffer_id(a);
+                const ggml_metal_buffer_id bb = ggml_metal_get_buffer_id(b);
+                return ba.metal == bb.metal && ba.offs == bb.offs && a->nb[1] == b->nb[1];
+            };
+            if (is_f4_aligned(op->src[0]) && is_f4_aligned(op->src[1]) && is_f4_aligned(f1) &&
+                (!ggml_metal_tensors_overlap(f1, op->src[0]) || is_same_layout_alias(f1, op->src[0])) &&
+                (!ggml_metal_tensors_overlap(f1, op->src[1]) || is_same_layout_alias(f1, op->src[1]))) {
+                ggml_metal_kargs_add_round args_round = {
+                    /*.ne00 =*/ int32_t(op->ne[0] / 4),
+                    /*.ne01 =*/ int32_t(op->ne[1]),
+                    /*.nba  =*/ uint64_t(op->src[0]->nb[1]),
+                    /*.nbb  =*/ uint64_t(op->src[1]->nb[1]),
+                    /*.nbd  =*/ uint64_t(f1->nb[1]),
+                };
+                const char * round_name = "kernel_add_round_bf16_f32_4";
+                auto pipeline_round = ggml_metal_library_get_pipeline(ctx->lib, round_name);
+                if (!pipeline_round.pipeline) {
+                    pipeline_round = ggml_metal_library_compile_pipeline(ctx->lib, round_name, round_name, nullptr);
                 }
-                ggml_metal_encoder_set_pipeline(enc, pipeline_round);
-                ggml_metal_encoder_set_bytes   (enc, &args_round, sizeof(args_round), 0);
-                ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
-                ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
-                ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(f1),        3);
-                const int nth = MIN(256, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_round));
-                const int64_t total = int64_t(args_round.ne00) * args_round.ne01;
-                ggml_metal_encoder_dispatch_threadgroups(enc, int((total + nth - 1) / nth), 1, 1, nth, 1, 1);
-                return 2;
+                if (pipeline_round.pipeline) {
+                    if (!ggml_metal_op_concurrency_check(ctx, f1)) {
+                        ggml_metal_op_concurrency_reset(ctx);
+                    }
+                    ggml_metal_encoder_set_pipeline(enc, pipeline_round);
+                    ggml_metal_encoder_set_bytes   (enc, &args_round, sizeof(args_round), 0);
+                    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+                    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+                    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(f1),        3);
+                    const int nth = MIN(256, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_round));
+                    const int64_t total = int64_t(args_round.ne00) * args_round.ne01;
+                    ggml_metal_encoder_dispatch_threadgroups(enc, int((total + nth - 1) / nth), 1, 1, nth, 1, 1);
+                    return 2;
+                }
             }
         }
     }
@@ -4614,7 +4645,9 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
                     !ggml_metal_tensors_overlap(sr, op->src[0]) &&
                     !ggml_metal_tensors_overlap(sr, op->src[1]) &&
                     !ggml_metal_tensors_overlap(sr, op->src[2]) &&
-                    !ggml_metal_tensors_overlap(sr, sr->src[1])) {
+                    !ggml_metal_tensors_overlap(sr, sr->src[1]) &&
+                    (ggml_metal_get_buffer_id(sr).offs % 2) == 0 && (sr->nb[1] % 2) == 0 &&
+                    (ggml_metal_get_buffer_id(sr->src[1]).offs % 4) == 0 && (sr->src[1]->nb[1] % 4) == 0) {
                     // walk the view/reshape chain from SET_ROWS src0 back to f1
                     ggml_tensor * cur = sf;
                     int r = raw_f2 - 1;

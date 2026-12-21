@@ -3662,7 +3662,11 @@ struct ggml_tensor * ggml_fish_fast_sample(
     GGML_ASSERT(params->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(logits));
     GGML_ASSERT(ggml_is_contiguous(params));
+    GGML_ASSERT(logits->ne[0] > 0 && logits->ne[0] <= 4096);
+    GGML_ASSERT(logits->ne[1] == 1 && logits->ne[2] == 1 && logits->ne[3] == 1);
     GGML_ASSERT(step >= 0);
+    GGML_ASSERT(params->ne[0] >= 3 + 2 * (int64_t) (step + 1));
+    GGML_ASSERT(params->ne[1] == 1 && params->ne[2] == 1 && params->ne[3] == 1);
 
     struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
 

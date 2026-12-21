@@ -1637,7 +1637,9 @@ extern "C" {
             struct ggml_tensor  * a,
             struct ggml_tensor  * alpha);
 
-    // Fish Audio fast-AR GPU sampler: logits [vocab] + params [F32] -> sampled code I32[1]
+    // Fish Audio fast-AR GPU sampler (Metal): 1D contiguous logits [n_vocab <= 4096]
+    // and params [bitcast<f32>(int32 top_k <= 256), temperature, top_p, u0_hi, u0_lo, ...]
+    // (length >= 3 + 2*(step+1)) -> sampled code I32[1].
     GGML_API struct ggml_tensor * ggml_fish_fast_sample(
             struct ggml_context * ctx,
             struct ggml_tensor  * logits,

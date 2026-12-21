@@ -12780,13 +12780,13 @@ template [[host_name("kernel_count_equal_i32")]] kernel kernel_count_equal_t ker
 //
 // Fish Audio fast-AR GPU sampler
 //
-// One threadgroup loads the vocabulary into registers, finds the exact top-k
-// logits (ties pick the lowest index), applies the top-p filter and temperature
-// softmax with double-float (hi/lo) arithmetic, and draws from the same
-// cumulative discrete distribution as libc++'s std::discrete_distribution (the
-// uniform value is precomputed on the host from the mt19937 stream, two 32-bit
-// draws per sample). The double-float helpers keep exact rounding under
-// fp math_mode(safe); the rest of the kernel runs in the default mode.
+// One 256-thread threadgroup loads up to 4096 logits into thread-private
+// storage, selects up to top-k (<= 256) logits (ties pick the lowest index),
+// applies top-p and temperature softmax using double-float (~48-bit) tree
+// reductions with a -87.0f exp floor (returning token 0 if all logits are
+// non-finite), and draws from the normalized prefix-CDF using host-precomputed
+// double-float uniform values in [0.0, 1.0). The double-float helpers run
+// under fp math_mode(safe); the rest of the kernel runs in the default mode.
 //
 
 struct fish_dd {
@@ -12870,7 +12870,7 @@ kernel void kernel_fish_fast_sample(
     const uint sg = tid >> 5;
     const uint nsg = nt >> 5;
 
-    // Load the vocabulary into registers (stride = thread count); non-finite values
+    // Load the vocabulary into thread-private storage (stride = 256); non-finite values
     // become -inf so they never win max/top-k or contribute to the sum.
     float vals[16];
     float lmax = -INFINITY;
@@ -12963,10 +12963,7 @@ kernel void kernel_fish_fast_sample(
         const float gm = simd_max(v);
         const int gi = simd_min((v == gm) ? ii : 0x7fffffff);
         if ((gi & 255) == (int) tid) {
-            const int j = gi >> 8;
-            if (j < 16) {
-                vals[j] = -INFINITY;
-            }
+            vals[gi >> 8] = -INFINITY;
         }
         if (tid == 0) {
             tg_order[k] = gi;
@@ -13061,6 +13058,6 @@ kernel void kernel_fish_fast_sample(
                 break;
             }
         }
-        dst[0] = (kept > 0) ? tg_order[slot] : 0;
+        dst[0] = tg_order[slot];
     }
 }

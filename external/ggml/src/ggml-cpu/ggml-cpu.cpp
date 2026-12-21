@@ -458,6 +458,10 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
         return false; // Metal-only sampler op
     }
 
+    if (op->op == GGML_OP_COL2IM_1D && ggml_get_op_params_i32(op, 3) != 0) {
+        return false; // Channel-fast col2im_1d output is Metal-only
+    }
+
     if (op->op == GGML_OP_NONE || op->op == GGML_OP_RESHAPE || op->op == GGML_OP_VIEW || op->op == GGML_OP_PERMUTE || op->op == GGML_OP_TRANSPOSE) {
         return true;
     }
