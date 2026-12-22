@@ -5795,8 +5795,8 @@ kernel void kernel_col2im_1d(
         return;
     }
 
-    const int t_out = idx % args.T_out;
-    const int oc    = idx / args.T_out;
+    const int t_out = args.out_cf ? idx / args.OC : idx % args.T_out;
+    const int oc    = args.out_cf ? idx % args.OC : idx / args.T_out;
     const int t_abs = t_out + args.p0;
 
     int t_in_min = (t_abs - args.K + args.s0) / args.s0;
@@ -5814,7 +5814,11 @@ kernel void kernel_col2im_1d(
         sum += float(col[(oc * args.K + k) + t_in * args.K_OC]);
     }
 
-    dst[t_out + oc * args.T_out] = T(sum);
+    if (args.out_cf) {
+        dst[oc + t_out * args.OC] = T(sum);
+    } else {
+        dst[t_out + oc * args.T_out] = T(sum);
+    }
 }
 
 template [[host_name("kernel_col2im_1d_f32")]]

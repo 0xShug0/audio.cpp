@@ -4417,23 +4417,25 @@ int ggml_metal_op_col2im_1d(ggml_metal_op_t ctx, int idx) {
     ggml_metal_library_t lib = ctx->lib;
     ggml_metal_encoder_t enc = ctx->enc;
 
-    const int32_t s0 = ((const int32_t *)(op->op_params))[0];
-    const int32_t OC = ((const int32_t *)(op->op_params))[1];
-    const int32_t p0 = ((const int32_t *)(op->op_params))[2];
+    const int32_t s0     = ((const int32_t *)(op->op_params))[0];
+    const int32_t OC     = ((const int32_t *)(op->op_params))[1];
+    const int32_t p0     = ((const int32_t *)(op->op_params))[2];
+    const int32_t out_cf = ((const int32_t *)(op->op_params))[3];
 
     const int32_t K_OC  = (int32_t) op->src[0]->ne[0];
     const int32_t T_in  = (int32_t) op->src[0]->ne[1];
     const int32_t K     = K_OC / OC;
-    const int32_t T_out = (int32_t) op->ne[0];
+    const int32_t T_out = out_cf ? (int32_t) op->ne[1] : (int32_t) op->ne[0];
 
     ggml_metal_kargs_col2im_1d args = {
-        /*.T_in  =*/ T_in,
-        /*.T_out =*/ T_out,
-        /*.OC    =*/ OC,
-        /*.K     =*/ K,
-        /*.K_OC  =*/ K_OC,
-        /*.s0    =*/ s0,
-        /*.p0    =*/ p0,
+        /*.T_in   =*/ T_in,
+        /*.T_out  =*/ T_out,
+        /*.OC     =*/ OC,
+        /*.K      =*/ K,
+        /*.K_OC   =*/ K_OC,
+        /*.s0     =*/ s0,
+        /*.p0     =*/ p0,
+        /*.out_cf =*/ out_cf,
     };
 
     auto pipeline = ggml_metal_library_get_pipeline_col2im_1d(lib, op);

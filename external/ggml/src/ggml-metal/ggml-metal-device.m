@@ -1134,7 +1134,9 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
         case GGML_OP_CONV_TRANSPOSE_1D:
             return true;
         case GGML_OP_COL2IM_1D:
-            return ggml_is_contiguous(op->src[0]) &&
+            return (ggml_get_op_params_i32(op, 3) == GGML_COL2IM_1D_LAYOUT_CHANNELS_FIRST ||
+                    ggml_get_op_params_i32(op, 3) == GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST) &&
+                   ggml_is_contiguous(op->src[0]) &&
                    op->type == op->src[0]->type &&
                    (op->src[0]->type == GGML_TYPE_F32 ||
                     op->src[0]->type == GGML_TYPE_F16 ||
