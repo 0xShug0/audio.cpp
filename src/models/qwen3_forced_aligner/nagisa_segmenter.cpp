@@ -9,13 +9,13 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/recurrent_modules.h"
-
 #include <utf8proc.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 
 namespace engine::models::qwen3_forced_aligner {
@@ -74,49 +74,65 @@ struct NagisaSegmenter::Impl {
         store.upload();
     }
 
-    std::vector<std::string> segment(const std::string & text) {
-        const auto start = std::chrono::steady_clock::now();
-        // Nagisa: rstrip, NFKC, Turkish capital I replacement, then ASCII-space
-        // to ideographic-space replacement. Preserve normalized case in words;
-        // only the feature lookup uses lowercase characters.
-        namespace prep = engine::text::normalization;
-        static const prep::PreparationOptions rstrip{prep::UnicodeForm::Preserve, prep::Whitespace::TrimEnd};
-        const auto stripped = prep::prepare_text(text, rstrip);
-        const auto normalized_text = prep::normalize_unicode(stripped, prep::UnicodeForm::NFKC);
-        uint8_t encoded[4];
-        std::vector<std::string> surface, lower;
+    struct Sentence {
+        std::vector<std::string_view> surface;
+        std::vector<std::string> lower;
         std::vector<int64_t> types;
-        for (size_t offset = 0; offset < normalized_text.size();) {
-            int32_t cp = 0;
-            const auto n = utf8proc_iterate(reinterpret_cast<const uint8_t *>(normalized_text.data() + offset), normalized_text.size() - offset, &cp);
-            if (n <= 0) throw std::runtime_error("Nagisa normalization produced invalid UTF-8");
-            offset += static_cast<size_t>(n);
-            if (cp == 0x130) cp = 'I';
-            if (cp == ' ') cp = 0x3000;
-            auto size = utf8proc_encode_char(cp, encoded);
-            surface.emplace_back(reinterpret_cast<char *>(encoded), size);
-            cp = utf8proc_tolower(cp);
-            size = utf8proc_encode_char(cp, encoded);
-            lower.emplace_back(reinterpret_cast<char *>(encoded), size);
-            types.push_back(text::hiragana_block.contains(cp) ? 0 : cp >= 0x30a1 && cp <= 0x30fa ? 1 : cp >= 0x4e00 && cp <= 0x9fa5 ? 2 : text::ascii_lower.contains(cp) ? 3 : text::is_ascii_digit(cp) ? 4 : 5);
+    };
+
+    // Surface views borrow the normalized string for the duration of segment().
+    static Sentence prepare_sentence(const std::string & normalized) {
+        Sentence sentence;
+        const auto chars = text::codepoint_spans(normalized);
+        sentence.surface.reserve(chars.size());
+        sentence.lower.reserve(chars.size());
+        sentence.types.reserve(chars.size());
+        for (const auto & character : chars) {
+            auto cp = character.codepoint;
+            auto symbol = character.text;
+            if (cp == 0x0130) {
+                symbol = "I";
+                cp = U'I';
+            } else if (cp == U' ') {
+                symbol = "\u3000";
+                cp = 0x3000;
+            }
+            sentence.surface.push_back(symbol);
+            const auto folded = static_cast<char32_t>(utf8proc_tolower(cp));
+            if (folded == cp) sentence.lower.emplace_back(symbol);
+            else sentence.lower.push_back(text::utf32_to_utf8({&folded, 1}));
+            // The checkpoint uses narrower Katakana and Kanji intervals than Unicode blocks.
+            sentence.types.push_back(text::hiragana_block.contains(folded) ? 0 :
+                folded >= 0x30a1 && folded <= 0x30fa ? 1 :
+                folded >= 0x4e00 && folded <= 0x9fa5 ? 2 :
+                text::ascii_lower.contains(folded) ? 3 : text::is_ascii_digit(folded) ? 4 : 5);
         }
-        const int64_t length = static_cast<int64_t>(surface.size());
-        if (length == 0) return {};
+        return sentence;
+    }
+
+    std::vector<float> build_features(const Sentence & sentence) const {
+        const auto & lower = sentence.lower;
+        const auto length = static_cast<int64_t>(lower.size());
+        // Overlapping windows reuse the same unigram and bigram IDs.
+        std::vector<std::array<int64_t, 3>> ids(length);
+        const auto lookup = [&](size_t table, const std::string & key) {
+            const auto it = vocab[table].find(key);
+            return it == vocab[table].end() ? vocab[table].at("oov") : it->second;
+        };
+        for (int64_t i = 0; i < length; ++i) {
+            ids[i] = {lookup(0, lower[i]), lookup(1, lower[i] + (i + 1 == length ? "<E>" : lower[i + 1])),
+                      sentence.types[i]};
+        }
         std::vector<float> features(static_cast<size_t>(length * input_width), 0.0F);
         for (int64_t i = 0; i < length; ++i) {
             auto dst = features.begin() + i * input_width;
-            for (const size_t table : {size_t{0}, size_t{1}, size_t{3}}) {
-                const int64_t width = embeddings[table].shape.dims[1];
+            constexpr std::array<size_t, 3> tables{0, 1, 3};
+            for (size_t column = 0; column < tables.size(); ++column) {
+                const auto table = tables[column];
+                const auto width = embeddings[table].shape.dims[1];
+                const auto pad = table == 3 ? 6 : 1;
                 for (int64_t j = i - window / 2; j <= i + window / 2; ++j) {
-                    int64_t id = table == 3 ? 6 : 1;
-                    if (j >= 0 && j < length) {
-                        if (table == 3) id = types[j];
-                        else {
-                            const auto key = table == 0 ? lower[j] : lower[j] + (j + 1 == length ? "<E>" : lower[j + 1]);
-                            const auto found = vocab[table].find(key);
-                            id = found == vocab[table].end() ? vocab[table].at("oov") : found->second;
-                        }
-                    }
+                    const auto id = j >= 0 && j < length ? ids[j][column] : pad;
                     std::copy_n(embeddings[table].values.begin() + id * width, width, dst);
                     dst += width;
                 }
@@ -128,7 +144,8 @@ struct NagisaSegmenter::Impl {
                 for (int64_t n = 0; n < 8; ++n) {
                     const auto j = ending ? i - n : i + n;
                     if (j < 0 || j >= length) break;
-                    word = ending ? lower[j] + word : word + lower[j];
+                    if (ending) word.insert(0, lower[j]);
+                    else word += lower[j];
                     const auto found = vocab[2].find(word);
                     if (found == vocab[2].end()) continue;
                     found_word = true;
@@ -138,6 +155,10 @@ struct NagisaSegmenter::Impl {
                 dst += width;
             }
         }
+        return features;
+    }
+
+    std::vector<float> infer(const std::vector<float> & features, int64_t length) {
         if (graph_length != length) {
             graph.reset();
             graph_length = 0;
@@ -162,6 +183,12 @@ struct NagisaSegmenter::Impl {
         graph->compute();
         std::vector<float> logits(static_cast<size_t>(length * 6));
         ggml_backend_tensor_get(output, logits.data(), 0, logits.size() * sizeof(float));
+        return logits;
+    }
+
+    std::vector<std::string> decode_words(const std::vector<std::string_view> & surface,
+                                          const std::vector<float> & logits) const {
+        const auto length = static_cast<int64_t>(surface.size());
         // Upstream np_viterbi uses float64 scores, next/previous transition
         // indexing, start=4, end=5, and the first index on ties.
         std::array<double, 6> scores;
@@ -192,6 +219,18 @@ struct NagisaSegmenter::Impl {
             if (tags[i] == 2 || tags[i] == 3) { words.push_back(std::move(pending)); pending.clear(); }
         }
         if (!pending.empty()) words.push_back(std::move(pending));
+        return words;
+    }
+
+    std::vector<std::string> segment(const std::string & text) {
+        const auto start = std::chrono::steady_clock::now();
+        namespace prep = engine::text::normalization;
+        const auto stripped = std::string_view(text).substr(0, prep::trimmed_end(text));
+        const auto normalized = prep::normalize_unicode(stripped, prep::UnicodeForm::NFKC);
+        const auto sentence = prepare_sentence(normalized);
+        if (sentence.surface.empty()) return {};
+        const auto logits = infer(build_features(sentence), static_cast<int64_t>(sentence.surface.size()));
+        auto words = decode_words(sentence.surface, logits);
         debug::timing_log_scalar("qwen3_forced_aligner.nagisa.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         return words;
     }

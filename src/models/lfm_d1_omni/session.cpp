@@ -65,9 +65,7 @@ public:
             if (!assets_->tokenizer->find_token_id(name)) { throw std::runtime_error(std::string("d1 tokenizer is missing ") + name); }
 
         }
-        for (int32_t id = 0; id < assets_->backbone.vocab_size; ++id) {
-            if (assets_->tokenizer->is_special_token_id(id)) { questions_.special_tokens.push_back(assets_->tokenizer->decode({id})); }
-        }
+        questions_.prepare_special_tokens(*assets_->tokenizer, assets_->backbone.vocab_size);
         assets_->model->release_storage();
         assets_->audio_weights->release_storage();
     }

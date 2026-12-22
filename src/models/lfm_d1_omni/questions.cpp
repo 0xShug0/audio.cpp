@@ -1,9 +1,9 @@
 #include "engine/models/lfm_d1_omni/questions.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/codepoints.h"
-
+#include "engine/framework/text/preparation.h"
 #include "cJSON.h"
 #include "unicode.h"
-#include "engine/framework/runtime/errors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,18 +29,8 @@ constexpr const char * kBreak = "\xE2\x80\x8B";
 // The published ChatML template's non-thinking assistant lead, verbatim.
 constexpr const char * kLead = "<think></think>";
 
-std::string stripped(const std::string & text) {
-    size_t begin = text.size(), end = 0, at = 0;
-    while (at < text.size()) {
-        const size_t start = at;
-        const auto cp = unicode_cpt_from_utf8(text, at);
-        if (!text::is_extended_whitespace(cp)) {
-            if (begin == text.size()) { begin = start; }
-            end = at;
-        }
-    }
-    return end == 0 ? std::string{} : text.substr(begin, end - begin);
-}
+namespace prep = text::normalization;
+const prep::PreparationOptions trim{prep::UnicodeForm::Preserve, prep::Whitespace::Trim};
 
 std::string general_number(double value) {
     // Python's :g default is six significant digits, independent of the process locale.
@@ -83,7 +73,7 @@ ParsedQuestion parse_fields(const Value & value, const cJSON * ordered) {
     else { throw std::invalid_argument("D1 unsupported question type: " + kind); }
 
     const auto & instructions = value.require("instructions");
-    if (!instructions.is_string() || stripped(instructions.as_string()).empty()) {
+    if (!instructions.is_string() || prep::prepare_text(instructions.as_string(), trim).empty()) {
         throw std::invalid_argument("D1 instructions must be nonempty text; media instructions must be prepared outside questions");
     }
     q.instructions = instructions.as_string();  // Preserve the original whitespace.
@@ -164,13 +154,16 @@ std::vector<int32_t> forms(const Tokenizer & tokenizer, const std::vector<std::s
     return ids;
 }
 
-std::vector<std::pair<std::string, int32_t>> aliases(const Tokenizer & tokenizer, const std::vector<std::string> & labels, int scheme) {
+std::vector<std::string> option_codes(const std::vector<std::string> & labels, int scheme) {
     bool letters = !labels.empty();
     std::vector<std::string> codes;
     for (const auto & label : labels) {
-        codes.push_back(stripped(label));
-        const auto cps = unicode_cpts_from_utf8(codes.back());
-        letters = letters && cps.size() == 1 && unicode_cpt_flags_from_cpt(cps[0]).is_letter;
+        codes.push_back(prep::prepare_text(label, trim));
+        // Match the BPE tokenizer's Unicode letter table for literal labels.
+        const auto & code = codes.back();
+        char32_t cp;
+        letters = letters && !code.empty() && text::try_decode_first(code, cp) == code.size() &&
+            unicode_cpt_flags_from_cpt(cp).is_letter;
     }
     if (!letters) {
         codes.clear();
@@ -182,53 +175,62 @@ std::vector<std::pair<std::string, int32_t>> aliases(const Tokenizer & tokenizer
             } else { codes.push_back((i < 10 ? "0" : "") + std::to_string(i)); }
         }
     }
-    std::vector<std::string> pool;
-    for (char c = 'A'; c <= 'Z'; ++c) { pool.emplace_back(1, c); }
-    for (int i = 0; i < 100; ++i) { pool.push_back((i < 10 ? "0" : "") + std::to_string(i)); }
-    for (char c = 'a'; c <= 'z'; ++c) { pool.emplace_back(1, c); }
-    for (int i = 0; i < 200; ++i) { pool.push_back("#" + std::to_string(i)); }
-    for (char a = 'A'; a <= 'Z'; ++a) {
-        for (char b = 'A'; b <= 'Z'; ++b) { pool.push_back(std::string(1, a) + b); }
-    }
+    return codes;
+}
+
+std::vector<std::pair<std::string, int32_t>> aliases(const Tokenizer & tokenizer,
+                                                     const std::vector<std::string> & labels, int scheme) {
+    // The fallback order is fixed. Token IDs and collisions depend on the tokenizer.
+    static const auto pool = [] {
+        std::vector<std::string> pool;
+        for (char c = 'A'; c <= 'Z'; ++c) { pool.emplace_back(1, c); }
+        for (int i = 0; i < 100; ++i) { pool.push_back((i < 10 ? "0" : "") + std::to_string(i)); }
+        for (char c = 'a'; c <= 'z'; ++c) { pool.emplace_back(1, c); }
+        for (int i = 0; i < 200; ++i) { pool.push_back("#" + std::to_string(i)); }
+        for (char a = 'A'; a <= 'Z'; ++a) {
+            for (char b = 'A'; b <= 'Z'; ++b) { pool.push_back(std::string(1, a) + b); }
+        }
+        return pool;
+    }();
     std::unordered_set<int32_t> used;
     std::vector<std::pair<std::string, int32_t>> out;
-    for (const auto & code : codes) {
+    auto fallback = pool.begin();
+    for (const auto & code : option_codes(labels, scheme)) {
         auto take = [&](const std::string & raw) {
             const auto ids = tokenizer.encode(raw, false);
             if (ids.size() != 1 || !used.insert(ids[0]).second) { return false; }
             out.emplace_back(raw, ids[0]);
             return true;
         };
-        if (!take(code) && std::none_of(pool.begin(), pool.end(), take)) {
+        if (take(code)) continue;
+        // Rejected aliases stay unusable as the set of occupied IDs grows.
+        fallback = std::find_if(fallback, pool.end(), take);
+        if (fallback == pool.end()) {
             throw std::runtime_error("D1 tokenizer has no distinct single-token alias left");
         }
+        ++fallback;
     }
     return out;
 }
 
-std::string plain(const QuestionConfig & config, std::string text) {
-    auto names = config.special_tokens;
-    names.erase(std::remove_if(names.begin(), names.end(), [](const std::string & name) {
-        return unicode_cpts_from_utf8(name).size() <= 1 || name.find(kBreak) != std::string::npos;
-    }), names.end());
-    std::stable_sort(names.begin(), names.end(), [](const std::string & a, const std::string & b) {
-        return unicode_cpts_from_utf8(a).size() > unicode_cpts_from_utf8(b).size();
-    });
+std::string escape_delimiters(const QuestionConfig & config, std::string text) {
+    const auto & names = config.special_tokens;
     for (;;) {
         std::string escaped;
-        bool changed = false;
-        for (size_t at = 0; at < text.size();) {
-            const auto match = std::find_if(names.begin(), names.end(), [&](const std::string & name) {
-                return text.compare(at, name.size(), name) == 0;
+        size_t start = 0;
+        // Skip ordinary text in bulk. Only materialize a copy when a delimiter matches.
+        for (size_t at = 0; (at = text.find_first_of(config.special_initial_bytes, at)) != text.npos;) {
+            const auto match = std::find_if(names.begin(), names.end(), [&](const auto & token) {
+                return text.compare(at, token.name.size(), token.name) == 0;
             });
-            if (match == names.end()) { escaped.push_back(text[at++]); continue; }
-            size_t first_end = 0;
-            (void)unicode_cpt_from_utf8(*match, first_end);
-            escaped += match->substr(0, first_end) + kBreak + match->substr(first_end);
-            at += match->size();
-            changed = true;
+            if (match == names.end()) { ++at; continue; }
+            escaped.append(text, start, at - start);
+            escaped += match->escaped;
+            at += match->name.size();
+            start = at;
         }
-        if (!changed) { return text; }
+        if (!start) return text;
+        escaped.append(text, start);
         text = std::move(escaped);
     }
 }
@@ -267,7 +269,64 @@ double through(const Value & calibration, const std::string & name, double value
     return before.second + (value - before.first) * (at->second - before.second) / (at->first - before.first);
 }
 
+// Tokenize the completed prompt once. Multi-label answers need the byte
+// positions of their markers in that exact tokenization.
+void encode_slots(QuestionSlots & out, const Tokenizer & tokenizer, const QuestionConfig & config,
+                  std::vector<std::string> markers, std::vector<std::vector<int32_t>> groups, QuestionKind read_kind) {
+    std::vector<size_t> colons;
+    colons.reserve(markers.size());
+    for (size_t i = 0; i < markers.size(); ++i) {
+        out.suffix += (i ? "\n" : "") + escape_delimiters(config, std::move(markers[i])) + ":";
+        colons.push_back(out.suffix.size() - 1);
+    }
+    out.suffix_ids = tokenizer.encode(out.suffix, true);
+    if (out.suffix_ids.empty()) { throw std::runtime_error("D1 suffix tokenization is empty"); }
+    if (markers.empty()) {
+        const auto temperature = bucket(read_kind, groups.size());
+        out.slots.push_back({0, std::move(groups), temperature});
+        return;
+    }
+    // Byte-level BPE decoding reconstructs exact byte offsets, including colon+newline tokens.
+    // Unlike separately encoding prefixes, this locates markers in the final complete suffix.
+    std::string decoded;
+    decoded.reserve(out.suffix.size());
+    size_t next = 0;
+    for (size_t i = 0; i < out.suffix_ids.size(); ++i) {
+        const size_t begin = decoded.size();
+        const auto piece = tokenizer.decode({out.suffix_ids[i]}, false);
+        decoded += piece;
+        if (next < colons.size() && begin <= colons[next] && colons[next] < decoded.size()) {
+            if (!prep::prepare_text(decoded.substr(colons[next] + 1), trim).empty()) {
+                throw std::runtime_error("D1 slot token must end in its colon and optional whitespace");
+            }
+            out.slots.push_back({static_cast<int64_t>(i) - static_cast<int64_t>(out.suffix_ids.size()) + 1, groups, "noul"});
+            ++next;
+        }
+    }
+    if (decoded != out.suffix || next != colons.size()) { throw std::runtime_error("D1 slot offsets require lossless byte-level token decoding"); }
+}
+
 }  // namespace
+
+void QuestionConfig::prepare_special_tokens(const Tokenizer & tokenizer, int64_t vocab_size) {
+    special_tokens.clear();
+    special_initial_bytes.clear();
+    for (int32_t id = 0; id < vocab_size; ++id) {
+        if (!tokenizer.is_special_token_id(id)) continue;
+        auto name = tokenizer.decode({id});
+        const auto spans = text::codepoint_spans(name);
+        if (spans.size() <= 1 || name.find(kBreak) != std::string::npos) continue;
+        if (special_initial_bytes.find(name.front()) == std::string::npos)
+            special_initial_bytes.push_back(name.front());
+        auto escaped = name;
+        escaped.insert(spans.front().end, kBreak);
+        special_tokens.push_back({std::move(name), std::move(escaped), spans.size()});
+    }
+    // Longest first, preserving tokenizer order for ties.
+    std::stable_sort(special_tokens.begin(), special_tokens.end(), [](const auto & a, const auto & b) {
+        return a.length > b.length;
+    });
+}
 
 std::vector<NamedQuestion> parse_questions(std::string_view text) {
     try {
@@ -290,22 +349,20 @@ QuestionSlots render_question(const ParsedQuestion & q, const Tokenizer & tokeni
     if ((config.codes != 1 && config.codes != 2) || (config.prompt != 1 && config.prompt != 2)) {
         throw std::invalid_argument("D1 unsupported code scheme or prompt version");
     }
-    QuestionSlots out;
-    out.question = q;
     std::string body = q.instructions;
     std::vector<std::vector<int32_t>> groups;
     std::vector<std::string> markers;
     QuestionKind read_kind = q.kind;
-    auto yes_no = [&] {
+    if (q.kind == QuestionKind::Noul || q.kind == QuestionKind::MultipleChoice) {
         auto yes = forms(tokenizer, {"yes", "Yes", "YES"});
         auto no = forms(tokenizer, {"no", "No", "NO"});
         if (yes.empty() || no.empty()) { throw std::runtime_error("D1 tokenizer needs single-token yes and no"); }
-        return std::vector<std::vector<int32_t>>{std::move(yes), std::move(no)};
-    };
+        groups.push_back(std::move(yes));
+        groups.push_back(std::move(no));
+    }
     if (q.kind == QuestionKind::Noul) {
         if (q.yes_description) { body += "\nYes: " + *q.yes_description + "\nNo: " + *q.no_description; }
         body += "\n\nReply with yes or no only.";
-        groups = yes_no();
     } else if (q.kind == QuestionKind::MultipleChoice) {
         body += "\n\nOptions:";
         for (size_t i = 0; i < q.labels.size(); ++i) {
@@ -315,7 +372,6 @@ QuestionSlots render_question(const ParsedQuestion & q, const Tokenizer & tokeni
             markers.push_back(name);
         }
         body += "\n\nReply with yes or no for each option.";
-        groups = yes_no();
     } else if (q.kind == QuestionKind::Score) {
         body += "\n";
         for (size_t i = 0; i < q.labels.size(); ++i) {
@@ -378,34 +434,10 @@ QuestionSlots render_question(const ParsedQuestion & q, const Tokenizer & tokeni
     if (groups.empty() || std::any_of(groups.begin(), groups.end(), [](const auto & group) { return group.empty(); })) {
         throw std::runtime_error("D1 question has no single-token candidate for an option");
     }
-    out.suffix = plain(config, body) + "<|im_end|>\n<|im_start|>assistant\n" + kLead;
-    std::vector<size_t> colons;
-    for (size_t i = 0; i < markers.size(); ++i) {
-        out.suffix += (i ? "\n" : "") + plain(config, markers[i]) + ":";
-        colons.push_back(out.suffix.size() - 1);
-    }
-    out.suffix_ids = tokenizer.encode(out.suffix, true);
-    if (out.suffix_ids.empty()) { throw std::runtime_error("D1 suffix tokenization is empty"); }
-    if (markers.empty()) { out.slots.push_back({0, groups, bucket(read_kind, groups.size())}); }
-    else {
-        // Byte-level BPE decoding reconstructs exact byte offsets, including colon+newline tokens.
-        // Unlike separately encoding prefixes, this locates markers in the final complete suffix.
-        std::string decoded;
-        size_t next = 0;
-        for (size_t i = 0; i < out.suffix_ids.size(); ++i) {
-            const size_t begin = decoded.size();
-            const auto piece = tokenizer.decode({out.suffix_ids[i]}, false);
-            decoded += piece;
-            if (next < colons.size() && begin <= colons[next] && colons[next] < decoded.size()) {
-                if (!stripped(decoded.substr(colons[next] + 1)).empty()) {
-                    throw std::runtime_error("D1 slot token must end in its colon and optional whitespace");
-                }
-                out.slots.push_back({static_cast<int64_t>(i) - static_cast<int64_t>(out.suffix_ids.size()) + 1, groups, "noul"});
-                ++next;
-            }
-        }
-        if (decoded != out.suffix || next != colons.size()) { throw std::runtime_error("D1 slot offsets require lossless byte-level token decoding"); }
-    }
+    QuestionSlots out;
+    out.question = q;
+    out.suffix = escape_delimiters(config, std::move(body)) + "<|im_end|>\n<|im_start|>assistant\n" + kLead;
+    encode_slots(out, tokenizer, config, std::move(markers), std::move(groups), read_kind);
     return out;
 }
 

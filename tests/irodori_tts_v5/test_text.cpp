@@ -1,5 +1,6 @@
 #include "engine/models/irodori_tts_v5/text.h"
 
+#include "engine/framework/runtime/errors.h"
 #include "test_assert.h"
 
 #include <cstdint>
@@ -69,6 +70,17 @@ void test_normalization() {
                 std::string("v5 normalization of ") + item.input);
     }
     require(strip_python_whitespace("\xE3\x80\x80 a b\t\n") == "a b", "Python strip");
+    require(strip_python_whitespace("\x1C\u00A0a\u3000b\u2029") == "a\u3000b", "trim edges only");
+    require(normalize_v5_text("[\u2460\t]\u2460\u2465\u2466") == "[\u2460\t]7", "protected tags and range endpoints");
+    require(normalize_v5_text("\uE000[one]<two>…①……[three]") == "\uE000[one]<two>……[three]",
+            "adjacent annotations, marker collision and deleted symbol in ellipsis run");
+    bool rejected = false;
+    try {
+        (void)strip_python_whitespace("a\xED\xA0\x80");
+    } catch (const engine::runtime::InvalidRequestError &) {
+        rejected = true;
+    }
+    require(rejected, "malformed input must remain a request error");
 }
 
 void test_tag_dropout() {

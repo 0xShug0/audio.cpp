@@ -3,6 +3,7 @@
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
+#include "engine/framework/text/text_normalization.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -19,67 +20,6 @@ Codepoints decode(std::string_view text) {
         return engine::text::decode_codepoints(text);
     } catch (const std::invalid_argument & error) {
         throw runtime::InvalidRequestError(std::string("Irodori-TTS text is not valid UTF-8: ") + error.what());
-    }
-}
-
-void replace_all(std::string & text, std::string_view from, std::string_view to) {
-    size_t pos = 0;
-    while ((pos = text.find(from, pos)) != std::string::npos) {
-        text.replace(pos, from.size(), to);
-        pos += to.size();
-    }
-}
-
-// One match of Python's ANNOTATION_TAG_PATTERN, r"\[[^\[\]]*\]|<[^<>]*>",
-// starting at `pos`: a complete [..] or <..> with no bracket of its own kind
-// inside. Returns its length, or 0. The brackets are ASCII, so bytes will do.
-size_t annotation_at(std::string_view text, size_t pos) {
-    char open = 0;
-    char close = 0;
-    if (text[pos] == '[') {
-        open = '[';
-        close = ']';
-    } else if (text[pos] == '<') {
-        open = '<';
-        close = '>';
-    } else {
-        return 0;
-    }
-    for (size_t i = pos + 1; i < text.size(); ++i) {
-        if (text[i] == close) {
-            return i - pos + 1;
-        }
-        if (text[i] == open) {
-            return 0;
-        }
-    }
-    return 0;
-}
-
-// The characters of REGEX_REPLACE_MAP, per character: symbols that are
-// dropped (the class also holds U+E63E, a private-use character), hyphens and
-// minus signs that become '-', bars that become U+2014, box-drawing lines that
-// are dropped, and wave dashes that become the long-vowel mark.
-void apply_character_rules(uint32_t c, Codepoints & out) {
-    switch (c) {
-    case 0x25BC: case 0x2640: case 0x2642: case 0x300A: case 0x300B:
-    case 0x226A: case 0x226B: case 0xE63E: case 0x2460: case 0x2461:
-    case 0x2462: case 0x2463: case 0x2464: case 0x2465:
-    case 0x23AF: case 0x23E4: case 0x2500: case 0x2501:
-        return;
-    case 0x02D7: case 0x2010: case 0x2011: case 0x2012: case 0x2043:
-    case 0x2212:
-        out.push_back(U'-');
-        return;
-    case 0x2015: case 0x2E3A: case 0x2E3B:
-        out.push_back(0x2014);
-        return;
-    case 0xFF5E: case 0x301C:
-        out.push_back(0x30FC);
-        return;
-    default:
-        out.push_back(c);
-        return;
     }
 }
 
@@ -122,102 +62,111 @@ void strip_outer_brackets(Codepoints & text) {
     }
 }
 
-}  // namespace
-
-std::string normalize_v5_text(const std::string & input) {
-    // Protect the annotations, so that bracket stripping sees the whole text.
-    const auto input_codepoints = decode(input);
-    uint32_t marker_codepoint = 0xE000;
-    while (std::find(input_codepoints.begin(), input_codepoints.end(), marker_codepoint) != input_codepoints.end()) {
-        ++marker_codepoint;
-    }
-    const std::string marker = engine::text::encode_codepoints({marker_codepoint});
-    std::vector<std::string> tags;
+// Both normalization and tag dropout use the same annotation grammar.
+// A nonempty marker preserves each tag's position across bracket stripping.
+std::string extract_annotations(std::string_view input, std::string_view marker,
+                                std::vector<std::string_view> * tags) {
     std::string text;
     text.reserve(input.size());
-    for (size_t pos = 0; pos < input.size();) {
-        const size_t length = annotation_at(input, pos);
-        if (length == 0) {
-            text.push_back(input[pos++]);
+    size_t start = 0;
+    for (auto pos = input.find_first_of("[<"); pos != input.npos; pos = input.find_first_of("[<", pos)) {
+        // A nested opener invalidates the outer tag. Resume at the next
+        // opener of either kind, matching the original annotation grammar.
+        const auto end = input.find_first_of(input[pos] == '[' ? "[]" : "<>", pos + 1);
+        if (end == input.npos || input[end] == input[pos]) {
+            ++pos;
             continue;
         }
-        tags.push_back(input.substr(pos, length));
-        text += marker + std::to_string(tags.size() - 1) + marker;
+        const size_t length = end + 1 - pos;
+        text.append(input.substr(start, pos - start));
+        if (tags) tags->push_back(input.substr(pos, length));
+        text += marker;
         pos += length;
+        start = pos;
     }
-
-    replace_all(text, "\t", " ");
-    replace_all(text, "\\[n\\]", "");
-    replace_all(text, "[n]", "");
-    replace_all(text, "\xE3\x80\x80", " ");
-    replace_all(text, "\xEF\xBC\x9F", "?");
-    replace_all(text, "\xEF\xBC\x81", "!");
-    replace_all(text, "\xE2\x99\xA5", "\xE2\x99\xA1");
-    replace_all(text, "\xE2\x97\x8F", "\xE2\x97\x8B");
-    replace_all(text, "\xE2\x97\xAF", "\xE2\x97\x8B");
-    replace_all(text, "\xE3\x80\x87", "\xE2\x97\x8B");
-
-    Codepoints codepoints;
-    for (const auto c : decode(text)) {
-        apply_character_rules(c, codepoints);
-    }
-    // Runs of three or more U+2026 become two.
-    constexpr uint32_t kEllipsis = 0x2026;
-    Codepoints collapsed;
-    collapsed.reserve(codepoints.size());
-    for (size_t i = 0; i < codepoints.size();) {
-        size_t run = 0;
-        while (i + run < codepoints.size() && codepoints[i + run] == kEllipsis) {
-            ++run;
-        }
-        if (run >= 3) {
-            collapsed.insert(collapsed.end(), 2, kEllipsis);
-            i += run;
-        } else if (run > 0) {
-            collapsed.insert(collapsed.end(), run, kEllipsis);
-            i += run;
-        } else {
-            collapsed.push_back(codepoints[i++]);
-        }
-    }
-    strip_outer_brackets(collapsed);
-    text = engine::text::normalization::normalize_unicode(engine::text::encode_codepoints(collapsed),
-                                                          engine::text::normalization::UnicodeForm::NFKC);
-    replace_all(text, "...", "\xE2\x80\xA6");
-    replace_all(text, "..", "\xE2\x80\xA6");
-
-    for (size_t index = 0; index < tags.size(); ++index) {
-        replace_all(text, marker + std::to_string(index) + marker, tags[index]);
-    }
+    text.append(input.substr(start));
     return text;
 }
 
+std::string normalize_body(std::string text) {
+    // Both [n] and escaped [n] are already protected as annotations.
+    // Apply the fixed character map and cap ellipsis runs in the same pass.
+    // A deleted symbol does not interrupt a run.
+    auto codepoints = decode(text);
+    size_t kept = 0;
+    for (auto cp : codepoints) {
+        switch (cp) {
+        case U'\t': case 0x3000: cp = U' '; break;
+        case 0xFF1F: cp = U'?'; break;
+        case 0xFF01: cp = U'!'; break;
+        case 0x2665: cp = 0x2661; break;
+        case 0x25CF: case 0x25EF: case 0x3007: cp = 0x25CB; break;
+        case 0x25BC: case 0x2640: case 0x2642: case 0x300A: case 0x300B:
+        case 0x226A: case 0x226B: case 0xE63E: case 0x2460: case 0x2461:
+        case 0x2462: case 0x2463: case 0x2464: case 0x2465:
+        case 0x23AF: case 0x23E4: case 0x2500: case 0x2501:
+            continue;
+        case 0x02D7: case 0x2010: case 0x2011: case 0x2012: case 0x2043: case 0x2212:
+            cp = U'-';
+            break;
+        case 0x2015: case 0x2E3A: case 0x2E3B: cp = 0x2014; break;
+        case 0xFF5E: case 0x301C: cp = 0x30FC; break;
+        case 0x2026:
+            if (kept >= 2 && codepoints[kept - 1] == cp && codepoints[kept - 2] == cp) continue;
+            break;
+        }
+        codepoints[kept++] = cp;
+    }
+    codepoints.resize(kept);
+    strip_outer_brackets(codepoints);
+    text = engine::text::normalization::normalize_unicode(engine::text::encode_codepoints(codepoints),
+                                                          engine::text::normalization::UnicodeForm::NFKC);
+    text = engine::text::replace_all(std::move(text), "...", "\xE2\x80\xA6");
+    text = engine::text::replace_all(std::move(text), "..", "\xE2\x80\xA6");
+
+    return text;
+}
+
+}  // namespace
+
+std::string normalize_v5_text(const std::string & input) {
+    if (input.find_first_of("[<") == input.npos) return normalize_body(input);
+    // Validate protected text too and choose a private-use marker absent from the input.
+    const auto input_codepoints = decode(input);
+    uint32_t marker_codepoint = 0xE000;
+    while (marker_codepoint == 0xE63E ||
+           std::find(input_codepoints.begin(), input_codepoints.end(), marker_codepoint) != input_codepoints.end()) {
+        ++marker_codepoint;
+    }
+    const auto marker = engine::text::encode_codepoints({marker_codepoint});
+    std::vector<std::string_view> tags;
+    const auto text = normalize_body(extract_annotations(input, marker, &tags));
+    if (tags.empty()) return text;
+    std::string restored;
+    restored.reserve(input.size());
+    size_t start = 0;
+    for (const auto tag : tags) {
+        const auto pos = text.find(marker, start);
+        if (pos == text.npos) throw std::logic_error("Irodori-TTS: missing annotation placeholder");
+        restored.append(text, start, pos - start);
+        restored += tag;
+        start = pos + marker.size();
+    }
+    restored.append(text, start);
+    return restored;
+}
+
 std::string strip_python_whitespace(const std::string & text) {
-    const auto codepoints = decode(text);
-    size_t begin = 0;
-    size_t end = codepoints.size();
-    while (begin < end && engine::text::is_extended_whitespace(codepoints[begin])) {
-        ++begin;
+    namespace prep = engine::text::normalization;
+    try {
+        return prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
+    } catch (const std::invalid_argument & error) {
+        throw runtime::InvalidRequestError(std::string("Irodori-TTS text is not valid UTF-8: ") + error.what());
     }
-    while (end > begin && engine::text::is_extended_whitespace(codepoints[end - 1])) {
-        --end;
-    }
-    return engine::text::encode_codepoints(Codepoints(codepoints.begin() + static_cast<std::ptrdiff_t>(begin),
-                                                      codepoints.begin() + static_cast<std::ptrdiff_t>(end)));
 }
 
 std::string strip_v5_annotation_tags(const std::string & text) {
-    std::string out;
-    out.reserve(text.size());
-    for (size_t pos = 0; pos < text.size();) {
-        const size_t length = annotation_at(text, pos);
-        if (length == 0) {
-            out.push_back(text[pos++]);
-        } else {
-            pos += length;
-        }
-    }
-    return out;
+    return extract_annotations(text, {}, nullptr);
 }
 
 std::optional<std::string> v5_tag_dropout_text(const std::string & text) {
