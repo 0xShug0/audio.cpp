@@ -11,6 +11,15 @@ if (NOT mesm_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_sources(mesm_tts_vocoder_parity PRIVATE src/community_models/mesm_tts/vocoder.cpp)
 endif()
 
+# mesm-tts frontend semantics (tts.py sentence splitting, espeak fold, chunking);
+# pure functions, no checkpoint or espeak-ng needed, so it registers with ctest.
+add_engine_test(mesm_tts_frontend_parity tests/mesm_tts/frontend_parity.cpp)
+if (NOT mesm_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    target_sources(mesm_tts_frontend_parity PRIVATE
+        src/community_models/mesm_tts/frontend.cpp
+        src/community_models/mesm_tts/assets.cpp)
+endif()
+
 # Experimental native encoder/duration parity; no ONNX Runtime linkage.
 add_engine_test_target(chotu_encoder_parity tests/chotu_tts/encoder_parity.cpp)
 add_engine_test_target(chotu_decoder_parity tests/chotu_tts/encoder_parity.cpp)

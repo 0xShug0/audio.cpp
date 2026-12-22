@@ -1447,6 +1447,7 @@ endif()
 audiocpp_add_model(mesm_tts
     SOURCES
         src/community_models/mesm_tts/assets.cpp
+        src/community_models/mesm_tts/frontend.cpp
         src/community_models/mesm_tts/text_side.cpp
         src/community_models/mesm_tts/decoder.cpp
         src/community_models/mesm_tts/vocoder.cpp

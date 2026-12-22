@@ -9,9 +9,9 @@ architecture of the exported ONNX graphs and the planned audio.cpp integration.
 the converter (`tools/gguf/mesm_tts/mesm_tts_convert.py`), the text side, the decoder and
 the vocoder are landed; each stage matches onnxruntime on the pinned v2f export (text-side
 and decoder stage traces, exact waveform with matched noise). The session synthesizes
-end-to-end from prephonemized input. Still missing: the espeak-ng/misaki frontend (raw
-text), the other variants (v2f_lite, v2g, Phonon voices) and statistical parity
-(WER/UTMOS) with free noise.
+end-to-end from prephonemized input or raw text (espeak-ng frontend). Still missing: full
+misaki G2P parity, the other variants (v2f_lite, v2g, Phonon voices) and statistical
+parity (WER/UTMOS) with free noise.
 
 ## Provenance
 
@@ -113,8 +113,19 @@ reproduce the table bit-for-bit or regenerate it from the same integer ladder.
 
 Phonemization target is misaki 0.9.4 English G2P (espeak-ng based, US lexicon, with the
 repo's usual caveat that plain espeak-ng costs ~1 pp WER; full misaki parity deferred).
-Tokenization is the 178-symbol char map in `tokenizer.json` with 0 at both ends and a
-512-id cap; sentence splitting and the >512 window split follow `tts.py`.
+Tokenization is the 178-position char map in `tokenizer.json` (115 used symbols, ids
+sparse in 0..177) with 0 at both ends; the reference caps the filtered symbol list at
+510 so both pads fit the 512-position window.
+
+The session's raw-text path (`src/community_models/mesm_tts/frontend.cpp`) follows the
+reference `tts.py`: sentences split after `.!?…` + whitespace (or the Hindi danda, or
+newlines), each sentence phonemized with the framework `EspeakPhonemizer` (en-us,
+tied IPA, vocabulary punctuation kept inline) and folded into the misaki alphabet with
+the espeak-fallback E2M map (diphthong ties `a^ɪ`→`I` etc., affricates, palatal glides,
+syllabic marks, American adjustments), then chunked at ≤510 code points on the last
+fitting space. espeak-ng is located via `AUDIOCPP_ESPEAK_LIBRARY`/`AUDIOCPP_ESPEAK_DATA`
+or the system defaults. Pure pieces are unit-tested in `mesm_tts_frontend_parity`.
+The prephonemized `phonemes` option bypasses G2P and chunking, like `generate_from_phonemes`.
 
 ## Planned integration
 

@@ -2,9 +2,11 @@
 
 #include "engine/community_models/mesm_tts/assets.h"
 #include "engine/community_models/mesm_tts/decoder.h"
+#include "engine/community_models/mesm_tts/frontend.h"
 #include "engine/community_models/mesm_tts/text_side.h"
 #include "engine/community_models/mesm_tts/vocoder.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/text/language.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -12,6 +14,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -23,6 +26,16 @@ bool english(const std::string & value) {
     static const text::LanguageMap languages = {"en", "en-US", "en-GB"};
     return value.empty() || languages.find(value).has_value();
 }
+
+std::filesystem::path environment_path(const char * name) {
+    const auto * value = std::getenv(name);
+    return value && *value ? std::filesystem::u8path(value) : std::filesystem::path{};
+}
+
+// The vocabulary's punctuation marks; espeak-ng keeps them inline so the model
+// sees the same clause punctuation it was trained with.
+constexpr audio::EspeakOptions kMesmEspeakOptions{
+    u8";:,.!?\"()—…“”", audio::EspeakIpa::Tied, true, U'^', audio::EspeakSpacing::Preserve, u8""};
 
 // Offline TTS session: prephonemized sentences through the text side, decoder
 // trunk and the harmonic/noise vocoder. One waveform per sentence, concatenated
@@ -39,6 +52,9 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         text_side_ = std::make_unique<TextSide>(*assets_->weights, execution_context(), false);
         decoder_ = std::make_unique<Decoder>(*assets_->weights, execution_context(), false);
         vocoder_ = std::make_unique<Vocoder>(*assets_->weights);
+        phonemizer_ = std::make_unique<audio::EspeakPhonemizer>(
+            environment_path("AUDIOCPP_ESPEAK_LIBRARY"), environment_path("AUDIOCPP_ESPEAK_DATA"),
+            std::vector<std::string>{"en-us"});
     }
     std::string family() const override { return "mesm_tts"; }
     runtime::VoiceTaskKind task_kind() const override { return task_.task; }
@@ -69,13 +85,23 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
                 throw runtime::InvalidRequestError("mesm_tts phonemes must be a JSON string_list");
             }
         }
-        if (sentences.empty())
-            throw runtime::InvalidRequestError(
-                "mesm_tts requires prephonemized 'phonemes'; the espeak-ng frontend lands separately");
         if (request.audio_input)
             throw runtime::InvalidRequestError("mesm_tts does not accept audio input");
         if (!english(runtime::find_option(request.options, {"language"}).value_or("en")))
             throw runtime::InvalidRequestError("mesm_tts currently supports English only");
+        // Raw text goes through the reference frontend: sentence splitting,
+        // espeak-ng IPA folded into the misaki alphabet, and 510-codepoint
+        // chunks that fit the 512-position text side (two pads reserved).
+        if (sentences.empty()) {
+            if (!request.text_input || request.text_input->text.empty())
+                throw runtime::InvalidRequestError("mesm_tts requires text or prephonemized 'phonemes'");
+            for (const auto & sentence : split_sentences(request.text_input->text)) {
+                const auto folded = fold_espeak_to_mesm(phonemizer_->phonemize(sentence, kMesmEspeakOptions));
+                for (auto & chunk : chunk_phonemes(folded, 510)) sentences.push_back(std::move(chunk));
+            }
+        }
+        if (sentences.empty())
+            throw runtime::InvalidRequestError("mesm_tts input produced no synthesizable phonemes");
         const float speed = runtime::parse_float_option(request.options, {"speed"}).value_or(1.0F);
         if (!std::isfinite(speed) || speed <= 0.0F)
             throw runtime::InvalidRequestError("mesm_tts speed must be finite and positive");
@@ -85,9 +111,12 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         std::uniform_real_distribution<float> noise_dist(0.0F, 1.0F);
         std::vector<float> waveform;
         for (const auto & sentence : sentences) {
-            const auto ids = phoneme_ids(sentence, *assets_);
-            if (ids.empty())
-                throw runtime::InvalidRequestError("mesm_tts phonemes produced no vocabulary symbols");
+            std::vector<int32_t> ids;
+            try {
+                ids = phoneme_ids(sentence, *assets_);
+            } catch (const std::invalid_argument &) {
+                continue;  // A chunk with no vocabulary symbols adds nothing.
+            }
             const TextSideResult text = text_side_->run(TextSideInput{ids, speed});
             const DecoderResult decoded = decoder_->run(DecoderInput{text.features, text.hidden});
             const int64_t frames = decoded.frames;
@@ -97,6 +126,8 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
                 vocoder_->run(VocoderInput{std::move(decoded.head), std::move(decoded.f0), std::move(noise)});
             waveform.insert(waveform.end(), vocoded.waveform.begin(), vocoded.waveform.end());
         }
+        if (waveform.empty())
+            throw runtime::InvalidRequestError("mesm_tts input produced no synthesizable phonemes");
         runtime::TaskResult result;
         result.audio_output =
             runtime::AudioBuffer{static_cast<int>(assets_->sample_rate), 1, std::move(waveform)};
@@ -111,6 +142,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
     std::unique_ptr<TextSide> text_side_;
     std::unique_ptr<Decoder> decoder_;
     std::unique_ptr<Vocoder> vocoder_;
+    std::unique_ptr<audio::EspeakPhonemizer> phonemizer_;
 };
 
 }  // namespace

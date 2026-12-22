@@ -51,18 +51,19 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
 }
 
 std::vector<int32_t> phoneme_ids(const std::string & phonemes, const ModelAssets & assets) {
+    // Reference tts.py _run: [0] + [vocab[c] for c in phonemes if c in vocab][:MAX_PHONEMES] + [0]
+    // with MAX_PHONEMES = max_ids - 2 (the two pad positions).
     std::vector<int32_t> ids{0};
+    const int64_t cap = assets.max_ids - 2;
     for (const auto symbol : text::utf8_to_utf32(phonemes)) {
+        if (static_cast<int64_t>(ids.size()) - 1 >= cap) break;
         const auto found = assets.vocabulary.find(symbol);
         // The reference tokenizer silently drops characters outside its map.
         if (found == assets.vocabulary.end()) continue;
         ids.push_back(found->second);
     }
     ids.push_back(0);
-    // The reference truncates the whole sequence (trailing 0 included) to max_ids.
-    if (static_cast<int64_t>(ids.size()) > assets.max_ids)
-        ids.resize(static_cast<size_t>(assets.max_ids));
-    if (ids.size() <= 1) throw std::invalid_argument("mesm-tts input produced no known phonemes");
+    if (ids.size() <= 2) throw std::invalid_argument("mesm-tts input produced no known phonemes");
     return ids;
 }
 
