@@ -82,14 +82,19 @@ struct CodecStreamingState {
     ggml_tensor * mask = nullptr;
     int64_t frames = 0;
 
-    core::TensorValue with_history(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t count) {
+    core::TensorValue with_history(
+        core::ModuleBuildContext & ctx,
+        const core::TensorValue & input,
+        int64_t count,
+        int frame_axis = 2) {
         if (count == 0) return input;
-        auto history = core::make_tensor(ctx, GGML_TYPE_F32,
-            core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], count}));
+        auto history_shape = input.shape;
+        history_shape.dims[frame_axis] = count;
+        auto history = core::make_tensor(ctx, GGML_TYPE_F32, history_shape);
         ggml_set_input(history.tensor);
         ggml_set_output(history.tensor);
-        auto full = modules::ConcatModule({2}).build(ctx, history, input);
-        auto next = modules::SliceModule({2, full.shape.dims[2] - count, count}).build(ctx, full);
+        auto full = modules::ConcatModule({frame_axis}).build(ctx, history, input);
+        auto next = modules::SliceModule({frame_axis, full.shape.dims[frame_axis] - count, count}).build(ctx, full);
         next = core::ensure_backend_addressable_layout(ctx, next);
         ggml_set_output(next.tensor);
         histories.emplace_back(history.tensor, next.tensor);
@@ -276,37 +281,58 @@ std::vector<float> normalized_rows(const std::vector<float> & values, int64_t ro
     return out;
 }
 
-core::TensorValue slice_frames(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t start, int64_t frames) {
+core::TensorValue slice_frames(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    int64_t start,
+    int64_t frames,
+    int frame_axis = 2) {
     if (frames <= 0) {
         throw std::runtime_error("Fish DAC codec slice_frames requires positive frames");
     }
-    return modules::SliceModule({2, start, frames}).build(ctx, input);
+    return modules::SliceModule({frame_axis, start, frames}).build(ctx, input);
 }
 
-core::TensorValue zero_prefix_like(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t frames) {
+core::TensorValue zero_prefix_like(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    int64_t frames,
+    int frame_axis = 2) {
     if (frames <= 0) {
         throw std::runtime_error("Fish Audio zero_prefix_like requires positive frames");
     }
-    auto first = modules::SliceModule({2, 0, 1}).build(ctx, input);
-    if (ctx.backend_type == core::BackendType::Cpu) {
+    auto first = modules::SliceModule({frame_axis, 0, 1}).build(ctx, input);
+    if (frame_axis != 2) {
+        // A single-frame slice on the frame axis keeps the full tensor's row stride,
+        // which ggml_scale rejects; materialize the slice before scaling it.
+        first = core::wrap_tensor(ggml_cont(ctx.ggml, first.tensor), first.shape, first.type);
+    } else if (ctx.backend_type == core::BackendType::Cpu) {
         first = core::ensure_backend_addressable_layout(ctx, first);
     }
     first = core::wrap_tensor(ggml_scale(ctx.ggml, first.tensor, 0.0F), first.shape, GGML_TYPE_F32);
-    return modules::RepeatModule({core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], frames})})
-        .build(ctx, first);
+    auto shape = input.shape;
+    shape.dims[frame_axis] = frames;
+    return modules::RepeatModule({shape}).build(ctx, first);
 }
 
-core::TensorValue zero_suffix_like(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t frames) {
+core::TensorValue zero_suffix_like(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    int64_t frames,
+    int frame_axis = 2) {
     if (frames <= 0) {
         throw std::runtime_error("Fish Audio zero_suffix_like requires positive frames");
     }
-    auto last = modules::SliceModule({2, input.shape.dims[2] - 1, 1}).build(ctx, input);
-    if (ctx.backend_type == core::BackendType::Cpu) {
+    auto last = modules::SliceModule({frame_axis, input.shape.dims[frame_axis] - 1, 1}).build(ctx, input);
+    if (frame_axis != 2) {
+        last = core::wrap_tensor(ggml_cont(ctx.ggml, last.tensor), last.shape, last.type);
+    } else if (ctx.backend_type == core::BackendType::Cpu) {
         last = core::ensure_backend_addressable_layout(ctx, last);
     }
     last = core::wrap_tensor(ggml_scale(ctx.ggml, last.tensor, 0.0F), last.shape, GGML_TYPE_F32);
-    return modules::RepeatModule({core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], frames})})
-        .build(ctx, last);
+    auto shape = input.shape;
+    shape.dims[frame_axis] = frames;
+    return modules::RepeatModule({shape}).build(ctx, last);
 }
 
 int64_t extra_padding_for_conv1d(int64_t frames, int64_t effective_kernel, int64_t stride, int64_t left_pad) {
@@ -316,7 +342,12 @@ int64_t extra_padding_for_conv1d(int64_t frames, int64_t effective_kernel, int64
     return ideal_length - frames;
 }
 
-core::TensorValue causal_pad(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t left_pad, int64_t right_pad) {
+core::TensorValue causal_pad(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    int64_t left_pad,
+    int64_t right_pad,
+    int frame_axis = 2) {
     if (left_pad < 0) {
         throw std::runtime_error("Fish Audio causal conv requires non-negative left padding");
     }
@@ -328,10 +359,10 @@ core::TensorValue causal_pad(core::ModuleBuildContext & ctx, const core::TensorV
     }
     auto out = input;
     if (left_pad > 0) {
-        out = modules::ConcatModule({2}).build(ctx, zero_prefix_like(ctx, input, left_pad), out);
+        out = modules::ConcatModule({frame_axis}).build(ctx, zero_prefix_like(ctx, input, left_pad, frame_axis), out);
     }
     if (right_pad > 0) {
-        out = modules::ConcatModule({2}).build(ctx, out, zero_suffix_like(ctx, input, right_pad));
+        out = modules::ConcatModule({frame_axis}).build(ctx, out, zero_suffix_like(ctx, input, right_pad, frame_axis));
     }
     return out;
 }
@@ -347,13 +378,15 @@ core::TensorValue causal_conv1d(
     int dilation,
     bool use_bias,
     CodecStreamingState * stream = nullptr,
-    bool bf16_compute = false) {
+    bool bf16_compute = false,
+    modules::Conv1dLayout layout = modules::Conv1dLayout::ChannelsFirst) {
+    const int frame_axis = layout == modules::Conv1dLayout::ChannelsLast ? 1 : 2;
     const int64_t effective_kernel = (kernel - 1) * dilation + 1;
     const int64_t left_pad = effective_kernel - stride;
-    const int64_t right_pad = extra_padding_for_conv1d(input.shape.dims[2], effective_kernel, stride, left_pad);
-    auto padded = stream == nullptr ? causal_pad(ctx, input, left_pad, right_pad)
-                                    : stream->with_history(ctx, input, left_pad);
-    return modules::Conv1dModule({
+    const int64_t right_pad = extra_padding_for_conv1d(input.shape.dims[frame_axis], effective_kernel, stride, left_pad);
+    auto padded = stream == nullptr ? causal_pad(ctx, input, left_pad, right_pad, frame_axis)
+                                    : stream->with_history(ctx, input, left_pad, frame_axis);
+    modules::Conv1dConfig config{
         in_channels,
         out_channels,
         kernel,
@@ -362,7 +395,9 @@ core::TensorValue causal_conv1d(
         dilation,
         use_bias,
         bf16_compute,
-    }).build(ctx, padded, weights);
+    };
+    config.per_tap = layout == modules::Conv1dLayout::ChannelsLast && stride == 1 && !bf16_compute;
+    return modules::Conv1dModule(config).build(ctx, padded, weights, layout);
 }
 
 core::TensorValue causal_depthwise_conv1d(
@@ -399,9 +434,11 @@ core::TensorValue causal_conv_transpose1d(
     int64_t kernel,
     int stride,
     bool use_bias,
-    CodecStreamingState * stream = nullptr) {
+    CodecStreamingState * stream = nullptr,
+    modules::Conv1dLayout layout = modules::Conv1dLayout::ChannelsFirst) {
+    const int frame_axis = layout == modules::Conv1dLayout::ChannelsLast ? 1 : 2;
     const int64_t history = stream == nullptr ? 0 : (kernel - 1) / stride;
-    auto full_input = stream == nullptr ? input : stream->with_history(ctx, input, history);
+    auto full_input = stream == nullptr ? input : stream->with_history(ctx, input, history, frame_axis);
     auto out = modules::ConvTranspose1dModule({
         in_channels,
         out_channels,
@@ -410,12 +447,12 @@ core::TensorValue causal_conv_transpose1d(
         0,
         1,
         use_bias,
-    }).build(ctx, full_input, weights);
+    }).build(ctx, full_input, weights, layout);
     const int64_t pad = kernel - stride;
     const int64_t padding_right = static_cast<int64_t>(std::ceil(static_cast<double>(pad)));
     const int64_t padding_left = pad - padding_right;
     const int64_t start = padding_left + history * stride;
-    return slice_frames(ctx, out, start, out.shape.dims[2] - start - padding_right);
+    return slice_frames(ctx, out, start, out.shape.dims[frame_axis] - start - padding_right, frame_axis);
 }
 
 core::TensorValue l2_normalize_last(core::ModuleBuildContext & ctx, const core::TensorValue & input, bool bf16 = false) {
@@ -663,6 +700,50 @@ core::TensorValue build_window_transformer(
     return modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
 }
 
+// Snake activation with alpha broadcast along frames. ChannelsFirst runs through
+// Snake1dModule; ChannelsLast applies the identical operation with the [channels]
+// broadcast on the innermost axis, matching the audio8 codec.
+core::TensorValue apply_snake1d(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    const modules::Snake1dWeights & weights,
+    int64_t channels,
+    modules::Conv1dLayout layout) {
+    if (layout == modules::Conv1dLayout::ChannelsFirst) {
+        return modules::Snake1dModule({channels}).build(ctx, input, weights);
+    }
+    const auto contiguous = core::ensure_backend_addressable_layout(ctx, input);
+    const auto x = contiguous.type == GGML_TYPE_F32 ? contiguous
+        : core::wrap_tensor(ggml_cast(ctx.ggml, contiguous.tensor, GGML_TYPE_F32), contiguous.shape, GGML_TYPE_F32);
+    const auto alpha_tensor = [&](const core::TensorValue & value) -> ggml_tensor * {
+        if (value.shape.num_elements() != channels) {
+            throw std::runtime_error("Fish DAC Snake1d alpha must contain one value per channel");
+        }
+        auto * tensor = value.type == GGML_TYPE_F32 ? value.tensor
+            : ggml_cast(ctx.ggml, value.tensor, GGML_TYPE_F32);
+        if (!ggml_is_contiguous(tensor)) {
+            tensor = ggml_cont(ctx.ggml, tensor);
+        }
+        return ggml_reshape_3d(ctx.ggml, tensor, channels, 1, 1);
+    };
+    auto * alpha_broadcast = alpha_tensor(weights.alpha);
+    if (ctx.backend_type == core::BackendType::Metal &&
+        !weights.inverse_alpha &&
+        x.tensor->ne[2] == 1 && x.tensor->ne[3] == 1) {
+        return core::wrap_tensor(ggml_snake_1d(ctx.ggml, x.tensor, alpha_broadcast), input.shape, GGML_TYPE_F32);
+    }
+    auto * ax = ggml_mul(ctx.ggml, x.tensor, alpha_broadcast);
+    auto * s = ggml_sin(ctx.ggml, ax);
+    if (weights.inverse_alpha) {
+        auto * squared = ggml_sqr(ctx.ggml, s);
+        auto * fraction = ggml_mul(ctx.ggml, squared, alpha_tensor(*weights.inverse_alpha));
+        return core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, fraction), input.shape, GGML_TYPE_F32);
+    }
+    auto * squared = ggml_mul(ctx.ggml, s, s);
+    auto * fraction = ggml_div(ctx.ggml, squared, alpha_broadcast);
+    return core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, fraction), input.shape, GGML_TYPE_F32);
+}
+
 core::TensorValue build_residual_unit(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -670,16 +751,18 @@ core::TensorValue build_residual_unit(
     int64_t channels,
     int dilation,
     CodecStreamingState * stream = nullptr,
-    bool bf16_compute = false) {
-    auto y = modules::Snake1dModule({channels}).build(ctx, input, weights.snake1);
+    bool bf16_compute = false,
+    modules::Conv1dLayout layout = modules::Conv1dLayout::ChannelsFirst) {
+    const int frame_axis = layout == modules::Conv1dLayout::ChannelsLast ? 1 : 2;
+    auto y = apply_snake1d(ctx, input, weights.snake1, channels, layout);
     if (bf16_compute) y = core::wrap_tensor(ggml_round_bf16(ctx.ggml, y.tensor), y.shape, GGML_TYPE_F32);
-    y = causal_conv1d(ctx, y, weights.conv1, channels, channels, 7, 1, dilation, true, stream, bf16_compute);
-    y = modules::Snake1dModule({channels}).build(ctx, y, weights.snake2);
+    y = causal_conv1d(ctx, y, weights.conv1, channels, channels, 7, 1, dilation, true, stream, bf16_compute, layout);
+    y = apply_snake1d(ctx, y, weights.snake2, channels, layout);
     if (bf16_compute) y = core::wrap_tensor(ggml_round_bf16(ctx.ggml, y.tensor), y.shape, GGML_TYPE_F32);
-    y = causal_conv1d(ctx, y, weights.conv2, channels, channels, 1, 1, 1, true, nullptr, bf16_compute);
+    y = causal_conv1d(ctx, y, weights.conv2, channels, channels, 1, 1, 1, true, nullptr, bf16_compute, layout);
     core::TensorValue x = input;
-    if (x.shape.dims[2] != y.shape.dims[2]) {
-        x = slice_frames(ctx, x, 0, y.shape.dims[2]);
+    if (x.shape.dims[frame_axis] != y.shape.dims[frame_axis]) {
+        x = slice_frames(ctx, x, 0, y.shape.dims[frame_axis], frame_axis);
     }
     auto out = modules::AddModule{}.build(ctx, x, y);
     if (bf16_compute) out = core::wrap_tensor(ggml_round_bf16(ctx.ggml, out.tensor), out.shape, GGML_TYPE_F32);
@@ -832,20 +915,32 @@ core::TensorValue build_decoder(
     const core::TensorValue & input,
     const FishCodecWeights & weights,
     CodecStreamingState * stream = nullptr) {
-    auto x = causal_conv1d(ctx, input, weights.decoder_first, kCodecDim, 1536, 7, 1, 1, true, stream);
+    const auto layout = ctx.backend_type == core::BackendType::Metal
+        ? modules::Conv1dLayout::ChannelsLast
+        : modules::Conv1dLayout::ChannelsFirst;
+    const bool channels_last = layout == modules::Conv1dLayout::ChannelsLast;
+    auto x = channels_last
+        ? core::ensure_backend_addressable_layout(ctx,
+            modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, input))
+        : input;
+    x = causal_conv1d(ctx, x, weights.decoder_first, kCodecDim, 1536, 7, 1, 1, true, stream, false, layout);
     int64_t channels = 1536;
     const int strides[] = {8, 8, 4, 2};
     for (size_t index = 0; index < weights.decoder_blocks.size(); ++index) {
         const auto & block = weights.decoder_blocks[index];
-        x = modules::Snake1dModule({channels}).build(ctx, x, block.snake);
-        x = causal_conv_transpose1d(ctx, x, block.conv, channels, channels / 2, 2 * strides[index], strides[index], true, stream);
+        x = apply_snake1d(ctx, x, block.snake, channels, layout);
+        x = causal_conv_transpose1d(ctx, x, block.conv, channels, channels / 2, 2 * strides[index], strides[index], true, stream, layout);
         channels /= 2;
-        x = build_residual_unit(ctx, x, block.residual1, channels, 1, stream);
-        x = build_residual_unit(ctx, x, block.residual3, channels, 3, stream);
-        x = build_residual_unit(ctx, x, block.residual9, channels, 9, stream);
+        x = build_residual_unit(ctx, x, block.residual1, channels, 1, stream, false, layout);
+        x = build_residual_unit(ctx, x, block.residual3, channels, 3, stream, false, layout);
+        x = build_residual_unit(ctx, x, block.residual9, channels, 9, stream, false, layout);
     }
-    x = modules::Snake1dModule({channels}).build(ctx, x, weights.decoder_final_snake);
-    x = causal_conv1d(ctx, x, weights.decoder_final, channels, 1, 7, 1, 1, true, stream);
+    x = apply_snake1d(ctx, x, weights.decoder_final_snake, channels, layout);
+    x = causal_conv1d(ctx, x, weights.decoder_final, channels, 1, 7, 1, 1, true, stream, false, layout);
+    if (channels_last) {
+        x = core::ensure_backend_addressable_layout(ctx,
+            modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x));
+    }
     return modules::TanhModule{}.build(ctx, x);
 }
 
@@ -854,21 +949,20 @@ core::TensorValue build_quantizer_out(
     const core::TensorValue & ids_bt,
     const QuantizerUnitWeights & weights,
     int64_t codebook_size,
-    bool streaming = false,
     const core::TensorValue * projected_bf16 = nullptr) {
     auto emb_btd = modules::CodebookLookupModule({codebook_size, 8}).build(ctx, ids_bt, weights.codebook);
     auto emb_bdt = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, emb_btd);
+    // A singleton time axis can report contiguous while retaining a non-unit nb[0],
+    // which im2col rejects.
+    if (emb_bdt.tensor->nb[0] != ggml_type_size(emb_bdt.type)) {
+        emb_bdt = core::wrap_tensor(ggml_cont(ctx.ggml, emb_bdt.tensor), emb_bdt.shape, emb_bdt.type);
+    }
     if (projected_bf16 != nullptr) {
-        auto * embedding = ggml_cast(ctx.ggml,
-            core::ensure_backend_addressable_layout(ctx, emb_bdt).tensor, GGML_TYPE_F32);
+        auto * embedding = ggml_cast(ctx.ggml, emb_bdt.tensor, GGML_TYPE_F32);
         embedding = ggml_round_bf16(ctx.ggml, embedding);
         auto * delta = ggml_round_bf16(ctx.ggml, ggml_sub(ctx.ggml, embedding, projected_bf16->tensor));
         emb_bdt = core::wrap_tensor(ggml_round_bf16(ctx.ggml,
             ggml_add(ctx.ggml, projected_bf16->tensor, delta)), emb_bdt.shape, GGML_TYPE_F32);
-    }
-    if (streaming) {
-        // Singleton time axes can be contiguous while retaining a non-unit stride.
-        emb_bdt = core::wrap_tensor(ggml_cont(ctx.ggml, emb_bdt.tensor), emb_bdt.shape, emb_bdt.type);
     }
     return modules::Conv1dModule({8, kCodecDim, 1, 1, 0, 1, true, projected_bf16 != nullptr})
         .build(ctx, emb_bdt, weights.out_proj);
@@ -878,11 +972,10 @@ core::TensorValue build_zq_from_codes(
     core::ModuleBuildContext & ctx,
     const std::vector<core::TensorValue> & code_inputs,
     const FishDacCodecConfig & config,
-    const FishCodecWeights & weights,
-    bool streaming = false) {
-    auto latent = build_quantizer_out(ctx, code_inputs[0], weights.semantic_quantizer, config.semantic_codebook_size, streaming);
+    const FishCodecWeights & weights) {
+    auto latent = build_quantizer_out(ctx, code_inputs[0], weights.semantic_quantizer, config.semantic_codebook_size);
     for (size_t index = 0; index < weights.residual_quantizers.size(); ++index) {
-        auto residual = build_quantizer_out(ctx, code_inputs[index + 1], weights.residual_quantizers[index], config.residual_codebook_size, streaming);
+        auto residual = build_quantizer_out(ctx, code_inputs[index + 1], weights.residual_quantizers[index], config.residual_codebook_size);
         latent = modules::AddModule{}.build(ctx, latent, residual);
     }
     if (static_cast<int64_t>(code_inputs.size()) != config.total_codebooks) {
@@ -915,7 +1008,7 @@ core::TensorValue build_decode_quantizer(
     return build_decode_from_zq(
         ctx,
         constants,
-        build_zq_from_codes(ctx, code_inputs, config, weights, stream != nullptr),
+        build_zq_from_codes(ctx, code_inputs, config, weights),
         weights, stream);
 }
 
@@ -985,7 +1078,7 @@ core::TensorValue build_encode_quantizer(
             ctx,
             core::wrap_tensor(ids_raw, core::TensorShape::from_dims({logits.shape.dims[1]}), GGML_TYPE_I32),
             core::TensorShape::from_dims({1, logits.shape.dims[1]}));
-        auto quantized = build_quantizer_out(ctx, ids, quantizer, codebook_size, false, bf16 ? &projected : nullptr);
+        auto quantized = build_quantizer_out(ctx, ids, quantizer, codebook_size, bf16 ? &projected : nullptr);
         residual = core::wrap_tensor(ggml_sub(ctx.ggml, residual.tensor, quantized.tensor), residual.shape, GGML_TYPE_F32);
         if (bf16) residual = core::wrap_tensor(ggml_round_bf16(ctx.ggml, residual.tensor), residual.shape, GGML_TYPE_F32);
     };
