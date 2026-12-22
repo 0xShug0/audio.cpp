@@ -109,6 +109,13 @@ int main(int argc, char ** argv) {
             const auto & traces = item.require("traces").as_object();
             for (const auto & entry : traces) {
                 const auto & trace = entry.first;
+                // The shared manifest also carries decoder traces this port does not produce.
+                static const std::set<std::string> kTextSideTraces{
+                    "emb_ln", "in_proj", "layer1_attn", "layer1_out", "layer2_attn", "layer2_out",
+                    "layer3_attn", "layer3_out", "mlp_ln", "mlp_out", "proj_out", "wnet1_out",
+                    "wnet2_out", "wnet3_out", "wnet4_out", "lstm_norm", "dur_sums", "features",
+                    "hidden"};
+                if (kTextSideTraces.find(trace) == kTextSideTraces.end()) continue;
                 const auto & meta = entry.second;
                 const auto expected = read(fixtures / meta.require("file").as_string());
                 require(expected.size() == static_cast<size_t>(meta.require("count").as_number()), "bad fixture count");

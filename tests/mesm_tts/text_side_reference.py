@@ -38,6 +38,22 @@ TRACES = {
     "oT": "dur_sums",      # [T]
     "pa": "features",      # [1,512,F] -> transposed to [F,512]
     "ps": "hidden",        # [F,2,1,96] -> reshaped to [F,192]
+    # Decoder trunk and ConvNeXt head.
+    "pF": "front",         # [1,192,F] channel-first
+    "pY": "up",            # [1,96,2F] channel-first
+    "q2": "scalar0",       # [1,1,F]
+    "q7": "scalar1",       # [1,1,F]
+    "ql": "init",          # [1,128,F] channel-first
+    "qz": "block0",        # [1,128,F] channel-first
+    "qN": "block1",        # [1,128,F] channel-first
+    "r1": "block2",        # [1,128,F] channel-first
+    "rh": "up64",          # [1,64,2F] channel-first
+    "rp": "head_in",       # [1,2F,160] token-first
+    "rE": "head0",         # [1,2F,160] token-first
+    "rT": "head1",         # [1,2F,160] token-first
+    "s8": "head2",         # [1,2F,160] token-first
+    "sn": "head3",         # [1,2F,160] token-first
+    "sq": "head_out",      # [1,2F,642] token-first
 }
 
 TEXTS = [
@@ -127,7 +143,8 @@ def main() -> int:
                 "durations": np.diff(np.concatenate([[0], got["oZ"]])).tolist(), "traces": {}}
         for name, trace in TRACES.items():
             values = got[name]
-            if name in {"nL", "nV", "pa"}:  # channel-first exports; o8/om/oA/oP are already [1,T,192]
+            if name in {"nL", "nV", "pa", "pF", "pY", "ql", "qz", "qN", "r1", "rh"}:
+                # Channel-first exports; everything else is already time-major.
                 # [1, C, T] channel-first exports: present as row-major [T, C].
                 values = np.ascontiguousarray(np.transpose(values[0], (1, 0)))
             elif name == "ps":

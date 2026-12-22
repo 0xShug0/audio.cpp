@@ -3,8 +3,10 @@
 
 # mesm-tts text side parity against onnxruntime fixtures; no ORT linkage.
 add_engine_test_target(mesm_tts_text_side_parity tests/mesm_tts/text_side_parity.cpp)
+add_engine_test_target(mesm_tts_decoder_parity tests/mesm_tts/decoder_parity.cpp)
 if (NOT mesm_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_sources(mesm_tts_text_side_parity PRIVATE src/community_models/mesm_tts/text_side.cpp)
+    target_sources(mesm_tts_decoder_parity PRIVATE src/community_models/mesm_tts/decoder.cpp)
 endif()
 
 # Experimental native encoder/duration parity; no ONNX Runtime linkage.
