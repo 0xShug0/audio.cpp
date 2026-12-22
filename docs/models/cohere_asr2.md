@@ -41,6 +41,28 @@ search uses the checkpoint's existing weights and also supports word timestamps.
 Its KV capacity is bounded by the current prompt and `max_tokens`; beam count
 increases memory and decoding work. The default greedy path is unchanged.
 
+## Hotwords
+
+```bash
+--request-option 'hotwords=["Tailscale","GGUF"]' \
+--request-option hotwords_score=3
+```
+
+Hotwords accept a JSON list of strings or comma/newline/semicolon-separated
+terms; without separators, whitespace separates terms. At most 512 distinct
+terms are accepted. Biasing is applied inside decoding (greedy, beam, native
+batching and streaming ASR): a token that starts a term receives
+`hotwords_score` as a log-probability bonus and a token that continues an open
+term receives twice that bonus. A first token with fewer than two letters or
+digits (such as `▁G` of "GGUF" or `▁T` of "Tailscale") receives no start bonus,
+so ordinary words sharing that first letter are not rewritten; the
+continuation bonus still applies once such a token is emitted. Terms are not
+inserted into the prompt context, and hotwords do not affect forced alignment.
+Explicit hotwords, including an empty list, take precedence over
+recognition-context text; multipart and live requests otherwise use the
+existing `prompt` field. Hotwords bias token selection and do not guarantee
+correction of a named entity; `hotwords_score=0` disables biasing.
+
 Add `--words-out words.json` to return word timestamps with transcription. This
 sets `return_timestamps=true`; ordinary transcription skips the alignment heads.
 
@@ -117,6 +139,8 @@ accepts continuous audio packets within one session.
 | `max_tokens` | `512` | Maximum generated tokens per chunk, up to 4090. |
 | `num_beams` | `1` | Beam count; 1 uses the existing greedy path. |
 | `length_penalty` | `1` | Generated-length exponent used to normalize beam scores. |
+| `hotwords` | empty | Decoder hotword biasing terms (JSON list or separated terms); up to 512. |
+| `hotwords_score` | `3` | Hotword start bonus (0–10); continuations receive twice this bonus. |
 | `return_timestamps` | `false` | Return word timestamps; always enabled for `align`. |
 | `audio_chunk_mode` | `auto` | `auto`/`quiet_energy`, `vad`, `fixed`, or `none`. |
 | `audio_chunk_duration_sec` | `35` | Maximum chunk duration; `none` requires the input to fit in 35 seconds. |

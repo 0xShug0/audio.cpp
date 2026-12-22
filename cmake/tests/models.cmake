@@ -1306,6 +1306,10 @@ if (cohere_asr2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(cohere_asr2_reference_test tests/cohere_asr2/reference_test.cpp)
     target_include_directories(cohere_asr2_reference_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_sources(cohere_asr2_reference_test PRIVATE app/cli/args.cpp)
+    add_engine_test(cohere_asr2_hotwords_test tests/cohere_asr2/test_hotwords.cpp)
+    target_sources(cohere_asr2_hotwords_test PRIVATE src/models/cohere_asr2/hotwords.cpp)
+    target_link_libraries(cohere_asr2_hotwords_test PRIVATE utf8proc_vendor)
+    audiocpp_use_utf8_codepage(cohere_asr2_hotwords_test)
 endif()
 
 # nemo_mel_migration_probe

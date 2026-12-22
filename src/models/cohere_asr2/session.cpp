@@ -5,6 +5,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/registry.h"
 #include "engine/framework/runtime/session_base.h"
@@ -53,6 +54,7 @@ public:
         std::vector<runtime::TimeSpan> chunks;
         int64_t num_beams, max_tokens, source_frames, mel_samples = 0;
         float length_penalty;
+        std::shared_ptr<const HotwordAutomaton> hotwords;
         runtime::TaskResult result;
         std::vector<AlignmentLogits> alignment_chunks;
         std::vector<int64_t> mel_chunk_starts;
@@ -103,6 +105,32 @@ public:
             num_beams = runtime::parse_i64_option(request.options, {"num_beams"}).value_or(1);
             length_penalty = runtime::parse_finite_float_option(request.options, {"length_penalty"}).value_or(1.0f);
             max_tokens = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(512);
+            const float hotwords_score = runtime::parse_finite_float_option(request.options, {"hotwords_score"}).value_or(3.0f);
+            if (!std::isfinite(hotwords_score) || hotwords_score < 0 || hotwords_score > 10)
+                throw runtime::InvalidRequestError("Cohere Transcribe 2.0 hotwords_score must be between 0 and 10");
+            if (!forced) {
+                // Explicit hotwords (including an empty list) take precedence over
+                // recognition-context text from the multipart/live prompt field.
+                std::optional<std::string> hotwords_text;
+                if (const auto it = request.options.find("hotwords"); it != request.options.end())
+                    hotwords_text = it->second;
+                const auto array = request.option_arrays.find("hotwords");
+                if (!hotwords_text && array == request.option_arrays.end() && request.text_input)
+                    hotwords_text = request.text_input->text;
+                if ((hotwords_text || array != request.option_arrays.end()) && hotwords_score > 0) {
+                    std::vector<std::string> terms;
+                    if (hotwords_text) terms = parse_cohere_hotwords(*hotwords_text);
+                    else {
+                        io::json::Value::Array entries;
+                        for (const auto & word : array->second) entries.push_back(io::json::Value::make_string(word));
+                        terms = parse_cohere_hotwords(io::json::stringify(io::json::Value::make_array(std::move(entries))));
+                    }
+                    if (!terms.empty()) {
+                        auto policy = std::make_shared<HotwordAutomaton>(terms, session.assets_->tokenizer->id_to_token(), hotwords_score);
+                        if (!policy->empty()) hotwords = std::move(policy);
+                    }
+                }
+            }
             result.text_output = runtime::Transcript{"", language == "auto" ? "" : language};
             for (const auto & chunk : chunks) {
                 mel_chunk_starts.push_back(mel_samples);
@@ -140,7 +168,7 @@ public:
         Pipeline::BatchItem item(size_t index) const {
             const auto & chunk = chunks[index];
             return {std::vector<float>(mono.begin() + chunk.start_sample, mono.begin() + chunk.end_sample),
-                prompt, max_tokens, length_penalty, timestamps};
+                prompt, max_tokens, length_penalty, timestamps, hotwords};
         }
         void accept(size_t chunk_index, const std::vector<int32_t> & ids, AlignmentLogits logits) {
             const auto & chunk = chunks[chunk_index];
@@ -195,7 +223,7 @@ public:
             std::vector<int32_t> ids;
             if (state.forced) alignment = pipeline_->alignment_logits(item.samples);
             else ids = pipeline_->transcribe(item.samples, item.prompt, item.max_tokens,
-                item.timestamps ? &alignment : nullptr, state.num_beams, item.length_penalty);
+                item.timestamps ? &alignment : nullptr, state.num_beams, item.length_penalty, item.hotwords.get());
             state.accept(chunk, ids, std::move(alignment));
         }
         auto result = state.finish();
@@ -264,6 +292,8 @@ private:
         require_prepared("Cohere Transcribe 2.0 start_stream");
         runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere Transcribe 2.0");
         stream_request_.options = request.options;
+        stream_request_.option_arrays = request.option_arrays;
+        stream_request_.text_input = request.text_input;
         const auto chunk_mode = audio::parse_audio_chunk_mode(request.options);
         if (chunk_mode == audio::AudioChunkMode::None)
             throw std::runtime_error("Cohere live ASR requires audio chunking; use auto, quiet_energy, vad or fixed");

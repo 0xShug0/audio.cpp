@@ -9,6 +9,7 @@
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/tokenizers/hf_tokenizer_json.h"
+#include <cstddef>
 #include <tuple>
 #include <functional>
 
@@ -102,19 +103,53 @@ std::pair<core::TensorValue, core::TensorValue> build_alignment_head(core::Modul
 std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path);
 std::unique_ptr<Weights> load_weights(const Assets & assets, core::ExecutionContext & execution);
 
+// Cohere Transcribe 2.0 hotword biasing: a piece-level Aho-Corasick policy
+// applied to decoder log-probabilities (greedy argmax and beam candidates).
+// A token that starts a term receives the score as a bonus, a token that
+// continues an open term receives twice the score, and a first token with
+// fewer than two letters or digits (for example "▁G" of GGUF) receives no
+// start bonus, so unrelated words starting with the same letter are not
+// rewritten; it can still be emitted on its own and then continues normally.
+std::vector<std::string> parse_cohere_hotwords(const std::string & value);
+
+class HotwordAutomaton {
+public:
+    HotwordAutomaton(const std::vector<std::string> & terms,
+                     const std::vector<std::string> & vocabulary, float score);
+    bool empty() const { return nodes_.size() <= 1; }
+    // Next automaton state after emitting token; unknown and special tokens end any open term.
+    int32_t step(int32_t state, int32_t token) const;
+    // Bonus for token from state, summed over the failure-link suffix chain.
+    float bonus(int32_t state, int32_t token) const;
+    // Tokens with a nonzero bonus from state (start tokens plus continuations).
+    void biased_tokens(int32_t state, std::vector<int32_t> & out) const;
+    // Add every bonus for state into a logit row in place.
+    void apply(int32_t state, float * scores, size_t vocab) const;
+
+private:
+    struct Node {
+        std::unordered_map<int32_t, int32_t> children;
+        int32_t fail = 0;
+        bool weak_start = false;
+    };
+    std::vector<Node> nodes_{1};
+    float score_ = 0;
+};
+
 class Pipeline {
 public:
     Pipeline(const Assets & assets, const Weights & weights, core::ExecutionContext & execution);
     ~Pipeline();
     std::vector<int32_t> transcribe(const std::vector<float> & samples,
         const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment = nullptr,
-        int64_t num_beams = 1, float length_penalty = 1.0f);
+        int64_t num_beams = 1, float length_penalty = 1.0f, const HotwordAutomaton * hotwords = nullptr);
     struct BatchItem {
         std::vector<float> samples;
         std::vector<int32_t> prompt;
         int64_t max_tokens = 512;
         float length_penalty = 1.0f;
         bool timestamps = false; // Transcription only; explicit alignment always returns logits.
+        std::shared_ptr<const HotwordAutomaton> hotwords;
     };
     // All rows share a beam count; prompts, valid audio lengths and token limits are independent.
     void transcribe_batch(const std::vector<BatchItem> & items, int64_t num_beams,
@@ -132,7 +167,8 @@ private:
     Graphs & encode_batch(const std::vector<BatchItem> & items, int64_t num_beams, int64_t capacity, bool decode);
     std::vector<AlignmentLogits> read_batch_alignment(Graphs & graph, const std::vector<BatchItem> & items, bool decode);
     std::vector<int32_t> beam_transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt,
-        int64_t max_tokens, int64_t num_beams, float length_penalty, AlignmentLogits * alignment);
+        int64_t max_tokens, int64_t num_beams, float length_penalty, AlignmentLogits * alignment,
+        const HotwordAutomaton * hotwords);
     const Assets & assets_;
     const Weights & weights_;
     core::ExecutionContext & execution_;
