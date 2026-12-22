@@ -61,6 +61,9 @@ public:
         bool flash_attention);
     ~Qwen3SpeechTokenizerEncoderRuntime();
 
+    void release_runtime_graph();
+    size_t cached_graph_count() const noexcept { return graph_ ? 1 : 0; }
+
     Qwen3SpeechCodes encode(const runtime::AudioBuffer & audio) const;
 
 private:
