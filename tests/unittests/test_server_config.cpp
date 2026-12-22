@@ -833,17 +833,22 @@ void test_idle_unload_ms_defaults_and_overrides() {
 void test_cancel_on_disconnect_defaults_and_overrides() {
     const auto root = make_temp_root();
 
-    const auto default_path = write_config(
-        root, "cancel_default.json", std::string("{") + kMinimalModel + "}");
-    require(
-        minitts::server::load_server_config(default_path).cancel_on_disconnect,
-        "cancel_on_disconnect defaults to true when omitted");
+    const auto load = [&](const std::string & name, const std::string & fields) {
+        return minitts::server::load_server_config(write_config(root, name, "{" + fields + kMinimalModel + "}"));
+    };
 
-    const auto off_path = write_config(
-        root, "cancel_off.json", std::string(R"JSON({"cancel_on_disconnect": false,)JSON") + kMinimalModel + "}");
-    require(
-        !minitts::server::load_server_config(off_path).cancel_on_disconnect,
-        "cancel_on_disconnect is read from the config");
+    auto by_default = load("cancel_default.json", "");
+    require(!by_default.cancels_on_disconnect(), "cancel_on_disconnect is off when omitted");
+    // What --ui does after the config file is read.
+    by_default.ui_enabled = by_default.ui_requested = true;
+    require(by_default.cancels_on_disconnect(), "--ui turns cancel_on_disconnect on");
+
+    require(load("cancel_ui.json", R"("ui": true,)").cancels_on_disconnect(), "ui=true turns it on");
+    require(!load("cancel_no_ui.json", R"("ui": false,)").cancels_on_disconnect(), "ui=false leaves it off");
+    require(load("cancel_on.json", R"("cancel_on_disconnect": true,)").cancels_on_disconnect(),
+            "cancel_on_disconnect=true needs no UI");
+    require(!load("cancel_off.json", R"("ui": true, "cancel_on_disconnect": false,)").cancels_on_disconnect(),
+            "an explicit false wins over the UI");
 }
 
 void test_negative_idle_unload_ms_is_rejected() {

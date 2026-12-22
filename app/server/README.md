@@ -608,23 +608,27 @@ Here `asr` inherits 300000, a request to `music` asking for `60000` waits 60 s, 
 
 ### Client disconnects
 
-When a client closes its connection before a non-streaming response is ready,
-the default runtime stops the run and frees the model for the next request. A
-request still waiting for a busy model is dropped when its turn comes. The
-WebUI's Cancel button works this way.
+By default, a non-streaming run whose client has closed the connection still runs
+to the end, and the next request to that model waits for it. Set the top-level
+`"cancel_on_disconnect": true` to stop the run and free the model instead. A
+request still waiting for a busy model is then dropped when its turn comes.
+
+The WebUI's Cancel button needs this setting, so asking for the UI (`--ui`, or
+`"ui": true` in the config) turns it on for every client of that server. A server
+whose UI is only on by default leaves it off. An explicit `true` or `false` always
+wins.
+
+With the setting on, in the default runtime:
 
 - On CPU the current graph is aborted. On other backends the run stops before
   its next graph, so a model that runs as one graph finishes it first.
-- An interrupted offline session cannot be reused. The model is unloaded, and
-  its next request loads it again.
+- An interrupted offline session cannot be reused. The model stays loaded, and
+  its next request creates a new session, which uploads the weights again.
+- Each offline run gets a thread that checks the connection every 100 ms.
 - Streaming responses already stop at the first failed write. The batch routes
   and `--parallel-jobs` are unchanged.
 - A client that half-closes its socket after sending the request, as `nc -N`
   does, counts as disconnected.
-
-Set the top-level `"cancel_on_disconnect": false` to let abandoned runs finish
-and keep the model loaded. That suits clients that drop short requests often
-enough for the reload to cost more than the rest of the run.
 
 ### Offline and streaming sessions
 

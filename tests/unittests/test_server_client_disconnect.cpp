@@ -70,6 +70,9 @@ struct Script {
     // Runs inside the session. Returning normally means the session reports success.
     std::function<void(TinyGraph &)> body;
     std::atomic<int> runs{0};
+    // Sessions the model has created after the one the fixture starts with.
+    std::atomic<int> new_sessions{0};
+    bool refuse_new_sessions = false;
 };
 
 rt::TaskResult transcript() {
@@ -125,20 +128,50 @@ private:
     TinyGraph graph_;
 };
 
+// Stands in for the parsed model files. Its path does not exist, so the server fails
+// the request if it tries to load the model again instead of reusing this one.
+class ScriptedModel final : public rt::ILoadedVoiceModel {
+public:
+    explicit ScriptedModel(std::shared_ptr<Script> script) : script_(std::move(script)) {}
+    const rt::ModelMetadata & metadata() const noexcept override { return metadata_; }
+    const rt::CapabilitySet & capabilities() const noexcept override { return capabilities_; }
+    std::unique_ptr<rt::IVoiceTaskSession> create_task_session(
+        const rt::TaskSpec & task, const rt::SessionOptions &) const override {
+        if (script_->refuse_new_sessions) {
+            throw std::runtime_error("no new session");
+        }
+        ++script_->new_sessions;
+        return make_session(task.mode, script_);
+    }
+    static std::unique_ptr<rt::IVoiceTaskSession> make_session(rt::RunMode mode, std::shared_ptr<Script> script) {
+        if (mode == rt::RunMode::Streaming) {
+            return std::make_unique<EndlessStreamingSession>(std::move(script));
+        }
+        return std::make_unique<ScriptedOfflineSession>(std::move(script));
+    }
+
+private:
+    std::shared_ptr<Script> script_;
+    rt::ModelMetadata metadata_;
+    rt::CapabilitySet capabilities_;
+};
+
 }  // namespace
 
 namespace minitts::server {
 
 class ServerRuntimeTestAccess {
 public:
-    static void install(ServerState & state, std::unique_ptr<rt::IVoiceTaskSession> session) {
+    static void install(ServerState & state, std::shared_ptr<Script> script, rt::RunMode mode) {
+        auto session = ScriptedModel::make_session(mode, script);
         ServerModelConfig config;
         config.id = "fixture";
         config.family = "disconnect_fixture";
         config.task = "asr";
-        config.mode = session->run_mode() == rt::RunMode::Streaming ? "streaming" : "offline";
+        config.mode = mode == rt::RunMode::Streaming ? "streaming" : "offline";
         config.path = "unused";
         auto model = state.make_model(std::move(config));
+        model->model = std::make_unique<ScriptedModel>(std::move(script));
         model->session = std::move(session);
         model->offline = dynamic_cast<rt::IOfflineVoiceTaskSession *>(model->session.get());
         model->streaming = dynamic_cast<rt::IStreamingVoiceTaskSession *>(model->session.get());
@@ -146,11 +179,13 @@ public:
         state.model_index_.emplace(model->config.id, state.models_.size());
         state.models_.push_back(std::move(model));
     }
-    static bool resident(ServerState & state) {
+    static bool has_session(ServerState & state) { return state.models_.at(0)->session != nullptr; }
+    static bool loaded(ServerState & state) {
         const auto & model = *state.models_.at(0);
-        require(model.loaded.load() == (model.session != nullptr), "loaded flag disagrees with the session");
-        return model.session != nullptr;
+        require(model.loaded.load() == (model.model != nullptr), "loaded flag disagrees with the model");
+        return model.loaded.load();
     }
+    static void unload_idle(ServerState & state) { state.unload_idle_models(); }
     static BusyGuard::Lock occupy(ServerState & state) {
         return state.acquire_model_run(*state.models_.at(0), std::nullopt);
     }
@@ -172,11 +207,7 @@ struct Fixture {
         config.busy_timeout_ms = 0;
         config.cancel_on_disconnect = cancel;
         state = std::make_unique<srv::ServerState>(config, std::filesystem::temp_directory_path());
-        if (streaming) {
-            Access::install(*state, std::make_unique<EndlessStreamingSession>(script));
-        } else {
-            Access::install(*state, std::make_unique<ScriptedOfflineSession>(script));
-        }
+        Access::install(*state, script, streaming ? rt::RunMode::Streaming : rt::RunMode::Offline);
     }
 
     srv::HttpResponse send() {
@@ -214,7 +245,50 @@ void test_disconnect_stops_an_offline_run(bool model_reports_the_stop) {
     current = &fixture;
     const auto response = fixture.send();
     require_eq(response.status, 499, "a stopped run has no result to return: " + response.body);
-    require(!Access::resident(*fixture.state), "the interrupted session must not serve another request");
+    require(!Access::has_session(*fixture.state), "the interrupted session must not serve another request");
+    require(Access::loaded(*fixture.state), "the model itself is still good");
+
+    current->gone = false;
+    fixture.script->body = [](TinyGraph & graph) {
+        require(graph.compute() == GGML_STATUS_SUCCESS, "the new session's run was refused");
+    };
+    for (int request = 0; request < 2; ++request) {
+        const auto next = fixture.send();
+        require_eq(next.status, 200, "the request after a stopped run failed: " + next.body);
+    }
+    require_eq(fixture.script->new_sessions.load(), 1, "one new session must serve both requests");
+}
+
+// Leaves the fixture's model loaded without a session.
+void stop_one_run(Fixture & fixture) {
+    fixture.script->body = [&fixture](TinyGraph & graph) {
+        fixture.gone = true;
+        compute_until_refused(graph);
+    };
+    require_eq(fixture.send().status, 499, "the run must be stopped");
+    fixture.gone = false;
+    require(Access::loaded(*fixture.state) && !Access::has_session(*fixture.state), "only the session must go");
+}
+
+void test_model_without_a_session_can_be_unloaded() {
+    Fixture fixture([](TinyGraph &) {});
+    stop_one_run(fixture);
+    Access::unload_idle(*fixture.state);
+    require(!Access::loaded(*fixture.state), "idle unload must not skip a model that has no session");
+}
+
+void test_failed_session_drops_the_model() {
+    Fixture fixture([](TinyGraph &) {});
+    stop_one_run(fixture);
+    fixture.script->refuse_new_sessions = true;
+    bool threw = false;
+    try {
+        (void) fixture.send();
+    } catch (const std::runtime_error & error) {
+        threw = std::string(error.what()) == "no new session";
+    }
+    require(threw, "the session error must reach the caller");
+    require(!Access::loaded(*fixture.state), "a model that cannot create a session must be loaded again");
 }
 
 void test_connected_client_gets_its_result() {
@@ -225,7 +299,7 @@ void test_connected_client_gets_its_result() {
     });
     const auto response = fixture.send();
     require_eq(response.status, 200, "connected request failed: " + response.body);
-    require(Access::resident(*fixture.state), "a finished run must keep its model");
+    require(Access::has_session(*fixture.state), "a finished run must keep its model");
 }
 
 void test_run_that_finishes_first_keeps_its_model() {
@@ -238,7 +312,7 @@ void test_run_that_finishes_first_keeps_its_model() {
     });
     current = &fixture;
     require_eq(fixture.send().status, 200, "a complete result was discarded");
-    require(Access::resident(*fixture.state), "nothing was interrupted, so the session is still good");
+    require(Access::has_session(*fixture.state), "nothing was interrupted, so the session is still good");
 }
 
 void test_unrelated_failure_is_not_a_disconnect() {
@@ -250,7 +324,7 @@ void test_unrelated_failure_is_not_a_disconnect() {
         threw = std::string(error.what()) == "model failure";
     }
     require(threw, "a model failure must keep its own error");
-    require(Access::resident(*fixture.state), "a model failure must not unload the model");
+    require(Access::has_session(*fixture.state), "a model failure must not unload the model");
 }
 
 void test_config_can_disable_cancellation() {
@@ -260,7 +334,7 @@ void test_config_can_disable_cancellation() {
     }, /*streaming=*/false, /*cancel=*/false);
     fixture.gone = true;
     require_eq(fixture.send().status, 200, "cancel_on_disconnect=false discarded the result");
-    require(Access::resident(*fixture.state), "cancel_on_disconnect=false must keep the model");
+    require(Access::has_session(*fixture.state), "cancel_on_disconnect=false must keep the model");
 }
 
 void test_queued_request_is_dropped() {
@@ -274,7 +348,7 @@ void test_queued_request_is_dropped() {
     client.join();
     require_eq(status, 499, "an abandoned queued request must be dropped");
     require_eq(fixture.script->runs.load(), 0, "an abandoned queued request reached the model");
-    require(Access::resident(*fixture.state), "dropping a queued request must not unload the model");
+    require(Access::has_session(*fixture.state), "dropping a queued request must not unload the model");
 }
 
 void test_disconnect_stops_a_streaming_session_behind_a_json_route() {
@@ -290,7 +364,7 @@ void test_disconnect_stops_a_streaming_session_behind_a_json_route() {
     current = &fixture;
     require_eq(fixture.send().status, 499, "a departed client's stream must stop");
     require_eq(events, 3, "the stream must stop at the next event");
-    require(Access::resident(*fixture.state), "stopping between events leaves the session usable");
+    require(Access::has_session(*fixture.state), "stopping between events leaves the session usable");
 }
 
 }  // namespace
@@ -300,6 +374,8 @@ int main() {
     try {
         test_disconnect_stops_an_offline_run(/*model_reports_the_stop=*/true);
         test_disconnect_stops_an_offline_run(/*model_reports_the_stop=*/false);
+        test_model_without_a_session_can_be_unloaded();
+        test_failed_session_drops_the_model();
         test_connected_client_gets_its_result();
         test_run_that_finishes_first_keeps_its_model();
         test_unrelated_failure_is_not_a_disconnect();

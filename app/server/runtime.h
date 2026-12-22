@@ -61,6 +61,8 @@ private:
         std::unique_ptr<engine::runtime::IVoiceTaskSession> session;
         engine::runtime::IOfflineVoiceTaskSession * offline = nullptr;
         engine::runtime::IStreamingVoiceTaskSession * streaming = nullptr;
+        // Whether the model is in memory. The session can be null while this is
+        // true: discard_session() keeps the model for the next request.
         std::atomic<bool> loaded{false};
         // Steady-clock ms of the most recent load or run of this model. Orders
         // eviction when max_loaded_models forces an unload: the least recently
@@ -91,6 +93,8 @@ private:
         // Release the loaded model and session from memory (frees VRAM on GPU backends).
         // The next request will trigger a reload via ensure_model_loaded_locked().
         void unload();
+        // Drops only the session and keeps the model in memory.
+        void discard_session();
     };
 
     // Acquire the model's run guard. `request_timeout_ms` is the caller-supplied
