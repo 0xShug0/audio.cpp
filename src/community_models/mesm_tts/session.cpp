@@ -47,8 +47,8 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             std::shared_ptr<const model_spec::ModelContract> contract)
         : RuntimeSessionBase(options), task_(task), assets_(std::move(assets)), contract_(std::move(contract)) {
         runtime::validate_spec_backed_session_options(options, *contract_, "mesm_tts", "mesm-tts");
-        if (execution_context().backend_type() != core::BackendType::Cpu)
-            throw std::invalid_argument("mesm_tts currently supports the CPU backend only");
+        // The text side and decoder are backend-agnostic ggml graphs; the vocoder
+        // interpreter and espeak-ng frontend run on the CPU regardless of backend.
         text_side_ = std::make_unique<TextSide>(*assets_->weights, execution_context(), false);
         decoder_ = std::make_unique<Decoder>(*assets_->weights, execution_context(), false);
         vocoder_ = std::make_unique<Vocoder>(*assets_->weights);
