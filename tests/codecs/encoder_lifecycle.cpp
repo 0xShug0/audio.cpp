@@ -89,12 +89,37 @@ int main(int argc, char ** argv) {
                 return runtime.encode_audio(input.samples, input.channels,
                     static_cast<int64_t>(input.samples.size() / input.channels)).values;
             };
-            if (minitts::cli::has_arg(argc, argv, "--memory-cycles")) {
+            if (minitts::cli::has_arg(argc, argv, "--abort-retry")) {
+                if (execution.backend_type() != engine::core::BackendType::Cpu)
+                    throw std::runtime_error("--abort-retry requires CPU");
+                struct AbortState { size_t calls = 0, stop = 0; } state;
+                ggml_backend_cpu_set_abort_callback(execution.backend(), [](void * data) {
+                    auto & s = *static_cast<AbortState *>(data);
+                    return ++s.calls == s.stop;
+                }, &state);
+                const auto expected = encode(*make(), audio);
+                const auto midpoint = state.calls / 2;
+                auto runtime = make();
+                const auto check_abort = [&](size_t stop, const char * message) {
+                    state = {0, stop};
+                    try { (void)encode(*runtime, b); }
+                    catch (const std::runtime_error & error) {
+                        if (std::string(error.what()) != message) throw;
+                        return;
+                    }
+                    throw std::runtime_error("CLAP failed to report an aborted graph");
+                };
+                check_abort(1, "framework.clap_audio graph execution failed");
+                check_abort(midpoint, "framework.clap_audio.encoder graph execution failed");
+                state = {};
+                const auto actual = encode(*runtime, audio);
+                ggml_backend_cpu_set_abort_callback(execution.backend(), nullptr, nullptr);
+                if (actual != expected) throw std::runtime_error("CLAP retry differs from fresh runtime");
+            } else if (minitts::cli::has_arg(argc, argv, "--memory-cycles")) {
                 for (int cycle = 0; cycle < 4; ++cycle) {
                     auto runtime = make();
                     (void)encode(*runtime, audio);
-                    // The first encoder build releases the frontend; a second
-                    // call leaves both graph allocators owned by the runtime.
+                    // Measure after both stages have reused the workspace.
                     (void)encode(*runtime, audio);
                     ggml_backend_synchronize(execution.backend());
                     const auto loaded = engine::core::query_backend_memory(execution.backend(), 0);

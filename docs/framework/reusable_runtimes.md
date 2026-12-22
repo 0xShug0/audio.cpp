@@ -60,6 +60,11 @@ checkpoint configuration parsing stay with the caller. To preserve a fused pipel
 use `ModernBertEncoderModule` directly inside the caller's session-owned graph with
 the same weight bindings.
 
+CLAP caches its log-mel frontend and encoder in one `PreparedGraph` per active
+batch size. The host converts log-mel features to images between the two
+serial graphs, so they can reuse the same scratch allocation. A batch change
+or `release_runtime_graphs()` drops both graphs while retaining the weights.
+
 Vocos owns weights and one graph/ISTFT workspace but borrows the backend. Mimi's
 latent decoder owns its runtime state and keeps a shared weight store alive.
 Serialize calls. Its offline calls do not modify streaming state; reset streaming
