@@ -681,6 +681,10 @@ Qwen3SpeechTokenizerEncoderRuntime::Qwen3SpeechTokenizerEncoderRuntime(
 
 Qwen3SpeechTokenizerEncoderRuntime::~Qwen3SpeechTokenizerEncoderRuntime() = default;
 
+void Qwen3SpeechTokenizerEncoderRuntime::release_runtime_graph() {
+    graph_.reset();
+}
+
 Qwen3SpeechCodes Qwen3SpeechTokenizerEncoderRuntime::encode(const runtime::AudioBuffer & audio) const {
     if (execution_context_ == nullptr) {
         throw std::runtime_error("Qwen3 speech tokenizer execution context is missing");

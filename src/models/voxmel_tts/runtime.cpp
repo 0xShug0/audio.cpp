@@ -336,7 +336,7 @@ public:
         assets::TensorStorageType storage, core::AttentionPreference preference)
         : a(std::move(assets)), execution(e), qwen(*a, e, storage, preference),
           coarse_flow(*a, e, storage, "coarse_flow", a->hidden),
-          vocos(a->vocos, e.backend(), e.config().threads, {a->mels, 1024, a->hop, true}),
+          vocos(a->vocos, e, {a->mels, 1024, a->hop, true}),
           rng(sampling::resolve_torch_cuda_sampling_policy(e.backend_type(), e.config().device,
               "voxmel_tts", "VoxMel", sampling::TorchCudaSamplingPolicyFailureMode::FallbackToDefault)) {
         for (size_t i = 0; i < a->tier_layers.size(); ++i) {

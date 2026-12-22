@@ -16,7 +16,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [Qwen3AudioEncoderRuntime](../../include/engine/framework/modules/speech_encoders/qwen3_audio_encoder_runtime.h) | `encode(Qwen3AudioFeatures)` | Qwen3 audio tower/projector, not arbitrary mel encoders |
 | [RopeTransformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h) | `prepare`, `input`, `attention_mask`, `output`, `run`, `release_workspace` | RoPE encoder math with optional model-owned graph head |
 | [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
-| [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count` | Compatible mel → spectral head → ISTFT waveform |
+| [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count`, `release_runtime_graphs` | Compatible mel → spectral head → ISTFT waveform |
 | [MimiLatentDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents → mono audio |
 | [WavVaeRuntime](../../include/engine/framework/codecs/wav_vae_runtime.h) | `encode_moments`, `decode`, `release_runtime_graphs` | Mono waveform VAE with SnakeBeta blocks, averaging encoder shortcuts and duplicating decoder shortcuts |
 | [SemanticDacVaeRuntime](../../include/engine/framework/codecs/semantic_dac_vae_runtime.h) | `encode`, `decode`, `set_encode_chunking`, `set_decode_chunking`, `release_runtime_graphs` | Semantic DACVAE waveform ↔ continuous frame-major posterior-mean latents |
@@ -60,7 +60,17 @@ checkpoint configuration parsing stay with the caller. To preserve a fused pipel
 use `ModernBertEncoderModule` directly inside the caller's session-owned graph with
 the same weight bindings.
 
-Vocos owns weights and one graph/ISTFT workspace but borrows the backend. Mimi's
+CLAP caches its log-mel frontend and encoder in one `PreparedGraph` per active
+batch size. The host converts log-mel features to images between the two
+serial graphs, so they can reuse the same scratch allocation. A batch change
+or `release_runtime_graphs()` drops both graphs while retaining the weights.
+
+Vocos borrows the caller's `ExecutionContext` and owns its weights, one
+`PreparedGraph` and a host ISTFT workspace. A frame-count change or
+`release_runtime_graphs()` releases the graph and ISTFT workspace together
+while retaining weights and the window. The execution context must outlive Vocos.
+
+Mimi's
 latent decoder owns its runtime state and keeps a shared weight store alive.
 Serialize calls. Its offline calls do not modify streaming state; reset streaming
 before changing stream block size. Releasing a graph is not the same as resetting

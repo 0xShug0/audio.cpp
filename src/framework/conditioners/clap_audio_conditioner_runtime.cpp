@@ -5,6 +5,7 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/core/module.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/feed_forward_modules.h"
 #include "engine/framework/modules/attention/types.h"
 #include "engine/framework/modules/conv_modules.h"
@@ -14,7 +15,6 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
-#include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
 
@@ -42,14 +42,6 @@ constexpr std::array<int64_t, 4> kHeads = {4, 8, 16, 32};
 constexpr int64_t kWindowSize = 8;
 constexpr float kClampMin = 1.0e-10F;
 constexpr double kPi = 3.141592653589793238462643383279502884;
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
 
 std::string tensor_name(const ClapAudioConfig & config, const std::string & name) {
     if (config.tensor_prefix.empty()) {
@@ -862,9 +854,30 @@ struct ClapAudioConditionerRuntime::Impl {
           weights(load_weights(*source, config, execution.backend(), execution.backend_type(), options)) {
     }
 
-    ~Impl() {
-        release_runtime_graphs();
-    }
+    // Both stages have the same batch key. The host image transform consumes
+    // the frontend output before the encoder reuses its scratch allocation.
+    struct Graphs {
+        core::PreparedGraph owner;
+        core::PreparedGraph::GraphId encoder;
+        core::TensorValue waveform, logmel, image, embedding;
+
+        Graphs(Impl & runtime, int64_t batch)
+            : owner(runtime.execution, {"framework.clap_audio",
+                    runtime.options.graph_arena_bytes + (64ULL << 20), 131072}),
+              encoder(owner.add_graph("encoder", 1048576)) {
+            auto & ctx = owner.build_context();
+            const auto & config = runtime.config;
+            waveform = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({batch, 1, config.max_samples}));
+            logmel = build_logmel_frontend(ctx, waveform, runtime.weights, config, runtime.options);
+            ggml_build_forward_expand(owner.graph(), logmel.tensor);
+
+            image = core::make_tensor(ctx, GGML_TYPE_F32,
+                core::TensorShape::from_dims({batch, 1, config.spec_size, config.spec_size}));
+            embedding = build_encoder(ctx, image, runtime.weights, config, runtime.options);
+            ggml_build_forward_expand(owner.graph(encoder), embedding.tensor);
+            owner.allocate();
+        }
+    };
 
     ClapAudioEmbedding encode_audio(
         const std::vector<float> & waveform,
@@ -873,16 +886,19 @@ struct ClapAudioConditionerRuntime::Impl {
         size_t threads) {
         (void)threads;
         const auto padded = prepare_waveform(waveform, batch, samples, config.max_samples);
-        ensure_frontend_graph(batch);
+        if (!graphs || graphs->waveform.shape.at(0) != batch) {
+            graphs.reset();
+            graphs = std::make_unique<Graphs>(*this, batch);
+        }
         const double frontend_upload_ms = debug::measure_ms([&]() {
-            ggml_backend_tensor_set(frontend_input.tensor, padded.data(), 0, padded.size() * sizeof(float));
+            ggml_backend_tensor_set(graphs->waveform.tensor, padded.data(), 0, padded.size() * sizeof(float));
         });
         const double frontend_compute_ms = debug::measure_ms([&]() {
-            core::compute_backend_graph(execution.backend(), frontend_graph);
+            graphs->owner.compute();
         });
         std::vector<float> logmel;
         const double frontend_read_ms = debug::measure_ms([&]() {
-            logmel = core::read_tensor_f32(frontend_output.tensor);
+            logmel = core::read_tensor_f32(graphs->logmel.tensor);
         });
         double image_build_ms = 0.0;
         std::vector<float> image_values;
@@ -893,18 +909,17 @@ struct ClapAudioConditionerRuntime::Impl {
         debug::timing_log_scalar("controlfoley.clap.frontend_compute_ms", frontend_compute_ms);
         debug::timing_log_scalar("controlfoley.clap.frontend_read_ms", frontend_read_ms);
         debug::timing_log_scalar("controlfoley.clap.image_build_ms", image_build_ms);
-        ensure_graph(batch);
         const double encoder_upload_ms = debug::measure_ms([&]() {
-            ggml_backend_tensor_set(input.tensor, image_values.data(), 0, image_values.size() * sizeof(float));
+            ggml_backend_tensor_set(graphs->image.tensor, image_values.data(), 0, image_values.size() * sizeof(float));
         });
         const double encoder_compute_ms = debug::measure_ms([&]() {
-            core::compute_backend_graph(execution.backend(), graph);
+            graphs->owner.compute(graphs->encoder);
         });
         ClapAudioEmbedding embedding;
         embedding.batch = batch;
         embedding.features = config.output_dim;
         const double encoder_read_ms = debug::measure_ms([&]() {
-            embedding.values = core::read_tensor_f32(output.tensor);
+            embedding.values = core::read_tensor_f32(graphs->embedding.tensor);
         });
         debug::timing_log_scalar("controlfoley.clap.encoder_upload_ms", encoder_upload_ms);
         debug::timing_log_scalar("controlfoley.clap.encoder_compute_ms", encoder_compute_ms);
@@ -912,102 +927,12 @@ struct ClapAudioConditionerRuntime::Impl {
         return embedding;
     }
 
-    void release_runtime_graphs() {
-        frontend_graph = nullptr;
-        frontend_input = {};
-        frontend_output = {};
-        if (frontend_gallocr != nullptr) {
-            ggml_gallocr_free(frontend_gallocr);
-            frontend_gallocr = nullptr;
-        }
-        frontend_graph_ctx.reset();
-        cached_frontend_batch = 0;
-        graph = nullptr;
-        input = {};
-        output = {};
-        if (gallocr != nullptr) {
-            ggml_gallocr_free(gallocr);
-            gallocr = nullptr;
-        }
-        graph_ctx.reset();
-        cached_batch = 0;
-    }
-
-    void ensure_frontend_graph(int64_t batch) {
-        if (frontend_graph != nullptr && cached_frontend_batch == batch) {
-            return;
-        }
-        frontend_graph = nullptr;
-        frontend_input = {};
-        frontend_output = {};
-        if (frontend_gallocr != nullptr) {
-            ggml_gallocr_free(frontend_gallocr);
-            frontend_gallocr = nullptr;
-        }
-        frontend_graph_ctx.reset();
-        ggml_init_params params{64ull * 1024ull * 1024ull, nullptr, true};
-        frontend_graph_ctx.reset(ggml_init(params));
-        if (frontend_graph_ctx == nullptr) {
-            throw std::runtime_error("failed to initialize CLAP audio frontend graph context");
-        }
-        core::ModuleBuildContext ctx{frontend_graph_ctx.get(), "framework.clap_audio.frontend", execution.backend_type()};
-        frontend_input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({batch, 1, config.max_samples}));
-        frontend_output = build_logmel_frontend(ctx, frontend_input, weights, config, options);
-        frontend_graph = ggml_new_graph_custom(frontend_graph_ctx.get(), 131072, false);
-        ggml_build_forward_expand(frontend_graph, frontend_output.tensor);
-        frontend_gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend()));
-        if (frontend_gallocr == nullptr) {
-            throw std::runtime_error("failed to create CLAP audio frontend graph allocator");
-        }
-        if (!ggml_gallocr_reserve(frontend_gallocr, frontend_graph) ||
-            !ggml_gallocr_alloc_graph(frontend_gallocr, frontend_graph)) {
-            throw std::runtime_error("failed to allocate CLAP audio frontend graph");
-        }
-        cached_frontend_batch = batch;
-    }
-
-    void ensure_graph(int64_t batch) {
-        if (graph != nullptr && cached_batch == batch) {
-            return;
-        }
-        release_runtime_graphs();
-        ggml_init_params params{options.graph_arena_bytes, nullptr, true};
-        graph_ctx.reset(ggml_init(params));
-        if (graph_ctx == nullptr) {
-            throw std::runtime_error("failed to initialize CLAP audio graph context");
-        }
-        core::ModuleBuildContext ctx{graph_ctx.get(), "framework.clap_audio", execution.backend_type()};
-        input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({batch, 1, config.spec_size, config.spec_size}));
-        output = build_encoder(ctx, input, weights, config, options);
-        graph = ggml_new_graph_custom(graph_ctx.get(), 1048576, false);
-        ggml_build_forward_expand(graph, output.tensor);
-        gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend()));
-        if (gallocr == nullptr) {
-            throw std::runtime_error("failed to create CLAP audio graph allocator");
-        }
-        if (!ggml_gallocr_reserve(gallocr, graph) || !ggml_gallocr_alloc_graph(gallocr, graph)) {
-            throw std::runtime_error("failed to allocate CLAP audio graph");
-        }
-        cached_batch = batch;
-    }
-
     std::shared_ptr<const assets::TensorSource> source;
     core::ExecutionContext & execution;
     ClapAudioConfig config;
     ClapAudioRuntimeOptions options;
     ClapWeights weights;
-    int64_t cached_frontend_batch = 0;
-    int64_t cached_batch = 0;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> frontend_graph_ctx;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> graph_ctx;
-    ggml_gallocr_t frontend_gallocr = nullptr;
-    ggml_gallocr_t gallocr = nullptr;
-    ggml_cgraph * frontend_graph = nullptr;
-    ggml_cgraph * graph = nullptr;
-    core::TensorValue frontend_input;
-    core::TensorValue frontend_output;
-    core::TensorValue input;
-    core::TensorValue output;
+    std::unique_ptr<Graphs> graphs;
 };
 
 ClapAudioConditionerRuntime::ClapAudioConditionerRuntime(
@@ -1037,7 +962,7 @@ ClapAudioEmbedding ClapAudioConditionerRuntime::encode_audio(
 
 void ClapAudioConditionerRuntime::release_runtime_graphs() {
     if (impl_ != nullptr) {
-        impl_->release_runtime_graphs();
+        impl_->graphs.reset();
     }
 }
 
