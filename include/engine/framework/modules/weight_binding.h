@@ -137,7 +137,7 @@ core::TensorValue weight_norm_tensor_from_source(
         }
     }
     const int64_t leading = shape.dims[0];
-    auto weight_v = source.require_f32(weight_v_name, weight_shape);
+    const auto weight_v = source.require_f32(weight_v_name, weight_shape);
     const auto weight_g_meta = source.require_metadata(weight_g_name);
     if (options.require_legacy_layout) {
         std::vector<int64_t> expected(shape.rank, 1);
@@ -153,7 +153,7 @@ core::TensorValue weight_norm_tensor_from_source(
     }
     const auto weight_g = source.require_f32(weight_g_name, weight_g_meta.shape);
 
-    // Fold in place after the whole row has contributed to its norm.
+    std::vector<float> folded(weight_v.size(), 0.0F);
     for (int64_t row = 0; row < leading; ++row) {
         const size_t base = static_cast<size_t>(row * inner_size);
         double norm_sq = 0.0;
@@ -181,10 +181,10 @@ core::TensorValue weight_norm_tensor_from_source(
                 throw std::invalid_argument("Unknown weight normalization precision");
         }
         for (int64_t index = 0; index < inner_size; ++index) {
-            weight_v[base + static_cast<size_t>(index)] *= scale;
+            folded[base + static_cast<size_t>(index)] = weight_v[base + static_cast<size_t>(index)] * scale;
         }
     }
-    return store.make_from_f32(shape, storage_type, std::move(weight_v));
+    return store.make_from_f32(shape, storage_type, std::move(folded));
 }
 
 template <typename Store, typename TensorData>
