@@ -98,6 +98,12 @@ target_compile_definitions(citrinet_tokenizer_decode_test PRIVATE
 # conv1d_pertap_fast_path
 add_engine_test(conv1d_pertap_fast_path_test tests/unittests/test_conv1d_pertap_fast_path.cpp)
 
+# col2im_channel_fast (Metal only)
+if (ENGINE_ENABLE_METAL)
+    add_engine_test(col2im_channel_fast_test tests/unittests/test_col2im_channel_fast.cpp)
+    set_tests_properties(col2im_channel_fast_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # convnext_modules
 add_engine_test(convnext_modules_test
     tests/unittests/test_convnext_modules.cpp
