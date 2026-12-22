@@ -1,10 +1,12 @@
 #pragma once
 
+#include "engine/framework/decoders/hotword_decoder.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/tokenizers/hf_tokenizer_json.h"
 
 #include <cstdint>
+#include <optional>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -70,6 +72,7 @@ struct ParakeetTDTAssets {
     std::shared_ptr<const assets::TensorSource> source;
     std::shared_ptr<engine::tokenizers::HuggingFaceTokenizerJson> tokenizer;
     std::vector<uint8_t> special_token_ids;
+    std::optional<decoders::HotwordDecoder> hotwords;
 };
 
 std::shared_ptr<const ParakeetTDTAssets> load_parakeet_assets(

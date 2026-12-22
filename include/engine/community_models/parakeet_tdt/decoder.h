@@ -5,7 +5,7 @@
 #include "engine/community_models/parakeet_tdt/assets.h"
 #include "engine/community_models/parakeet_tdt/encoder.h"
 #include "engine/community_models/parakeet_tdt/weights.h"
-#include "engine/community_models/parakeet_tdt/hotwords.h"
+#include "engine/framework/decoders/hotword_decoder.h"
 
 #include <cstdint>
 #include <array>
@@ -26,7 +26,7 @@ struct ParakeetDecodeOptions {
     bool keep_language_tags = false;
     int64_t audio_end_sample = -1;
     ParakeetWordEnd word_end = ParakeetWordEnd::NextWord;
-    std::shared_ptr<const PhononHotwordAutomaton> hotwords;
+    std::shared_ptr<const decoders::HotwordBias> hotwords;
 };
 
 struct ParakeetDecodedText {
@@ -89,7 +89,7 @@ private:
     int32_t pending_input_token_ = 0;
     bool predictor_cache_valid_ = false;
     bool state_initialized_ = false;
-    std::shared_ptr<const PhononHotwordAutomaton> hotwords_;
+    std::shared_ptr<const decoders::HotwordBias> hotwords_;
     int32_t hotword_state_ = 0;
     int32_t select_token();
 

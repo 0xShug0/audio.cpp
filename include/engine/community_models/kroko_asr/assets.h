@@ -1,9 +1,11 @@
 #pragma once
 
+#include "engine/framework/decoders/hotword_decoder.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
 
 #include <cstdint>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,6 +41,7 @@ struct KrokoASRAssets {
     assets::ResourceBundle resources;
     std::shared_ptr<const assets::TensorSource> weights;
     std::vector<std::string> tokens;
+    std::optional<decoders::HotwordDecoder> hotwords;
 };
 
 std::shared_ptr<const KrokoASRAssets> load_kroko_asr_assets(

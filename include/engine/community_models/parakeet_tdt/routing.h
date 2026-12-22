@@ -26,7 +26,6 @@ struct ParakeetImplementation {
     std::unique_ptr<WindowFrontend> (*window_frontend)(std::shared_ptr<const ParakeetTDTAssets>) = nullptr;
     int64_t input_prefix_samples = 0;
     bool hotwords = false;
-    const char * hotword_name = "Phonon";
     bool invalid_request_errors = false;
     void (*window_timestamps)(std::vector<runtime::WordTimestamp> &, int64_t) = nullptr;
 };

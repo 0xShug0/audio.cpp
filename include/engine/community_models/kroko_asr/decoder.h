@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/decoders/hotword_decoder.h"
+
 #include "engine/community_models/kroko_asr/assets.h"
 
 #include <array>
@@ -23,8 +25,7 @@ struct KrokoDecoderOptions {
     KrokoDecodingMethod method = KrokoDecodingMethod::GreedySearch;
     int32_t max_active_paths = 4;
     float blank_penalty = 0.0F;
-    float hotwords_score = 1.5F;
-    std::vector<std::vector<int32_t>> hotwords;
+    std::shared_ptr<const decoders::HotwordBias> hotwords;
 };
 
 class KrokoTransducerDecoder {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/framework/decoders/hotword_decoder.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/audio/nemo_mel_frontend.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -11,10 +12,9 @@
 #include "engine/framework/tokenizers/hf_tokenizer_json.h"
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
+#include <optional>
 #include <tuple>
 #include <functional>
-#include <unordered_map>
 
 namespace engine::models::cohere_asr2 {
 
@@ -28,14 +28,18 @@ struct Config {
     std::vector<int64_t> boundary_dilations;
 };
 
-// Vocabulary lookups for hotword segmentation, built once per loaded model
-// (lazily, on first hotword use) instead of on every request.
-struct HotwordVocabularyIndex {
-    std::unordered_map<std::string, int32_t> pieces;
-    std::unordered_map<uint32_t, uint32_t> upper;
-    std::vector<char> weak_piece;
-    size_t max_piece_length = 0;
-};
+inline constexpr auto kHotwords = [] {
+    decoders::HotwordConfig config;
+    config.default_score = 3;
+    config.max_score = 10;
+    config.max_terms = 512;
+    config.max_input_bytes = 65536;
+    config.skip_disabled_input = true;
+    config.spoken_aliases = false;
+    config.min_start_chars = 2;
+    config.continuation_multiplier = 2;
+    return config;
+}();
 
 struct Assets {
     assets::ResourceBundle resources;
@@ -43,10 +47,8 @@ struct Assets {
     Config config;
     std::shared_ptr<tokenizers::HuggingFaceTokenizerJson> tokenizer;
     std::shared_ptr<const audio::NemoMelFrontend> frontend;
+    std::optional<decoders::HotwordDecoder> hotwords;
     std::vector<int32_t> prompt(const std::string & language, const std::string & transcript_mode) const;
-    std::shared_ptr<const HotwordVocabularyIndex> hotword_vocabulary_index() const;
-    mutable std::once_flag hotword_vocabulary_once_;
-    mutable std::shared_ptr<const HotwordVocabularyIndex> hotword_vocabulary_cache_;
 };
 
 struct AttentionWeights {
@@ -118,72 +120,20 @@ std::pair<core::TensorValue, core::TensorValue> build_alignment_head(core::Modul
 std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path);
 std::unique_ptr<Weights> load_weights(const Assets & assets, core::ExecutionContext & execution);
 
-// Cohere Transcribe 2.0 hotword biasing: a piece-level Aho-Corasick policy
-// applied to decoder log-probabilities (greedy argmax and beam candidates).
-// A token that starts a term receives the score as a bonus and a token that
-// continues an open term receives twice the score, but only when the token
-// extends the matched prefix (its trie depth increases by one, following the
-// Phonon-2 policy). A token that merely completes a term and re-enters via a
-// failure link -- for example "the" after "the tents" with hotwords
-// ["the tents", "tents the"] -- is depth-neutral and earns no bonus, so
-// overlapping terms cannot sustain a repetition loop on bonus alone. A first
-// token with fewer than two letters or digits (for example "▁G" of GGUF)
-// receives no start bonus, so unrelated words starting with the same letter
-// are not rewritten; it can still be emitted on its own and then continues
-// normally.
-std::vector<std::string> parse_cohere_hotwords(const std::string & value);
-// Recognition-context (prompt/text) hotwords: the same parsing as explicit
-// hotwords, but best-effort. Bracket-led prose such as "[Music] A quiet
-// conversation" is not a term list and yields no biasing, and malformed
-// values are ignored instead of rejected, preserving the pre-hotword
-// behaviour of the prompt field.
-std::vector<std::string> parse_cohere_prompt_hotwords(const std::string & value);
-std::shared_ptr<const HotwordVocabularyIndex> build_cohere_hotword_vocabulary(
-    const std::vector<std::string> & vocabulary);
-
-class HotwordAutomaton {
-public:
-    HotwordAutomaton(const std::vector<std::string> & terms,
-                     const std::vector<std::string> & vocabulary, float score);
-    HotwordAutomaton(const std::vector<std::string> & terms,
-                     std::shared_ptr<const HotwordVocabularyIndex> vocabulary, float score);
-    bool empty() const { return nodes_.size() <= 1; }
-    // Next automaton state after emitting token; unknown and special tokens end any open term.
-    int32_t step(int32_t state, int32_t token) const;
-    // Bonus for token from state; nonzero only when the token extends the
-    // matched prefix (start: score, continuation: twice the score).
-    float bonus(int32_t state, int32_t token) const;
-    // Tokens with a nonzero bonus from state (start tokens plus continuations).
-    void biased_tokens(int32_t state, std::vector<int32_t> & out) const;
-    // Add every bonus for state into a logit row in place.
-    void apply(int32_t state, float * scores, size_t vocab) const;
-
-private:
-    void build(const std::vector<std::string> & terms, const HotwordVocabularyIndex & vocabulary, float score);
-    struct Node {
-        std::unordered_map<int32_t, int32_t> children;
-        int32_t fail = 0;
-        bool weak_start = false;
-        int32_t depth = 0;
-    };
-    std::vector<Node> nodes_{1};
-    float score_ = 0;
-};
-
 class Pipeline {
 public:
     Pipeline(const Assets & assets, const Weights & weights, core::ExecutionContext & execution);
     ~Pipeline();
     std::vector<int32_t> transcribe(const std::vector<float> & samples,
         const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment = nullptr,
-        int64_t num_beams = 1, float length_penalty = 1.0f, const HotwordAutomaton * hotwords = nullptr);
+        int64_t num_beams = 1, float length_penalty = 1.0f, const decoders::HotwordBias * hotwords = nullptr);
     struct BatchItem {
         std::vector<float> samples;
         std::vector<int32_t> prompt;
         int64_t max_tokens = 512;
         float length_penalty = 1.0f;
         bool timestamps = false; // Transcription only; explicit alignment always returns logits.
-        std::shared_ptr<const HotwordAutomaton> hotwords;
+        std::shared_ptr<const decoders::HotwordBias> hotwords;
     };
     // All rows share a beam count; prompts, valid audio lengths and token limits are independent.
     void transcribe_batch(const std::vector<BatchItem> & items, int64_t num_beams,
@@ -202,7 +152,7 @@ private:
     std::vector<AlignmentLogits> read_batch_alignment(Graphs & graph, const std::vector<BatchItem> & items, bool decode);
     std::vector<int32_t> beam_transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt,
         int64_t max_tokens, int64_t num_beams, float length_penalty, AlignmentLogits * alignment,
-        const HotwordAutomaton * hotwords);
+        const decoders::HotwordBias * hotwords);
     const Assets & assets_;
     const Weights & weights_;
     core::ExecutionContext & execution_;

@@ -1,4 +1,4 @@
-#include "engine/community_models/parakeet_tdt/hotwords.h"
+#include "engine/framework/decoders/hotword_decoder.h"
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/runtime/registry.h"
@@ -12,7 +12,7 @@
 
 namespace j = engine::io::json;
 using namespace engine::runtime;
-using namespace engine::community_models::parakeet_tdt;
+
 j::Value words_json(const std::vector<WordTimestamp> & words) {
     j::Value::Array out;
     for (const auto & w : words) out.push_back(j::Value::make_object({
@@ -27,17 +27,20 @@ int main(int argc, char ** argv) {
         if (const auto * queries = input.find("queries")) {
             std::vector<std::string> vocab;
             for (const auto & v : input.require("vocabulary").as_array()) vocab.push_back(v.as_string());
-            PhononHotwordAutomaton a(parse_phonon_hotwords(j::stringify(input.require("hotwords"))), vocab,
-                static_cast<int32_t>(input.require("blank").as_i64()), input.require("strength").as_f32());
+            engine::decoders::HotwordDecoder decoder(vocab, {}, static_cast<int32_t>(input.require("blank").as_i64()));
+            TaskRequest request;
+            request.options["hotwords"] = j::stringify(input.require("hotwords"));
+            request.options["hotwords_score"] = j::stringify(input.require("strength"));
+            const auto a = decoder.prepare(request);
             j::Value::Array rows;
             for (const auto & query : queries->as_array()) {
                 int32_t state = 0;
-                for (const auto & t : query.require("prefix").as_array()) state = a.step(state, static_cast<int32_t>(t.as_i64()));
+                for (const auto & t : query.require("prefix").as_array()) if (a) state = a->step(state, static_cast<int32_t>(t.as_i64()));
                 j::Value::Array bonuses;
-                for (size_t t = 0; t < vocab.size(); ++t) bonuses.push_back(j::Value::make_number(a.bonus(state, static_cast<int32_t>(t))));
+                for (size_t t = 0; t < vocab.size(); ++t) bonuses.push_back(j::Value::make_number(a ? a->bonus(state, static_cast<int32_t>(t)) : 0));
                 rows.push_back(j::Value::make_object({{"state",j::Value::make_number(state)}, {"bonus",j::Value::make_array(std::move(bonuses))}}));
             }
-            std::cout << j::stringify(j::Value::make_object({{"states",j::Value::make_number(a.states())}, {"rows",j::Value::make_array(std::move(rows))}}));
+            std::cout << j::stringify(j::Value::make_object({{"states",j::Value::make_number(a ? a->states() : 1)}, {"rows",j::Value::make_array(std::move(rows))}}));
             return 0;
         }
         auto registry = make_default_registry();

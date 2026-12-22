@@ -151,6 +151,10 @@ word/spoken forms. Empty lists or zero score disable bias; this is an extension
 to the original runner. Standard emits `Yeah.` on one-second silence; unfiltered
 native inference preserves it, while VAD can skip non-speech.
 
+Recognition prompts are best-effort hints. Bracketed prose such as
+`[Music] A quiet conversation` is ignored for biasing. Malformed lists
+supplied explicitly through `hotwords` return HTTP 400.
+
 Streaming is buffered, not native cache-aware: bidirectional attention and
 whole-utterance normalization change earlier activations when future audio
 arrives. The frontend only caches raw log-mel frames whose complete

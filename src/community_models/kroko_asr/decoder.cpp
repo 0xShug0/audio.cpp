@@ -4,6 +4,7 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/linear_module.h"
+#include "engine/framework/runtime/errors.h"
 
 #include <algorithm>
 #include <array>
@@ -12,7 +13,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <queue>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -35,166 +35,6 @@ double log_add(double lhs, double rhs) {
     }
     return lhs + std::log1p(std::exp(rhs - lhs));
 }
-
-class HotwordGraph {
-public:
-    explicit HotwordGraph(
-        const std::vector<std::vector<int32_t>> & hotwords,
-        float score) {
-        nodes_.push_back(Node{});
-        nodes_.front().fail = 0;
-        for (const auto & tokens : hotwords) {
-            if (tokens.empty()) {
-                continue;
-            }
-            int32_t node = 0;
-            for (size_t index = 0; index < tokens.size(); ++index) {
-                const int32_t token = tokens[index];
-                auto [it, inserted] =
-                    nodes_[static_cast<size_t>(node)].next.emplace(
-                        token, static_cast<int32_t>(nodes_.size()));
-                if (inserted) {
-                    Node child;
-                    child.token = token;
-                    child.token_score = score;
-                    child.node_score =
-                        nodes_[static_cast<size_t>(node)].node_score + score;
-                    child.is_end = index + 1 == tokens.size();
-                    child.output_score =
-                        child.is_end ? child.node_score : 0.0F;
-                    nodes_.push_back(std::move(child));
-                } else {
-                    Node & child =
-                        nodes_[static_cast<size_t>(it->second)];
-                    child.token_score =
-                        std::max(child.token_score, score);
-                    child.node_score =
-                        nodes_[static_cast<size_t>(node)].node_score +
-                        child.token_score;
-                    child.is_end =
-                        child.is_end || index + 1 == tokens.size();
-                    child.output_score =
-                        child.is_end ? child.node_score : 0.0F;
-                }
-                node = it->second;
-            }
-        }
-        fill_failure_links();
-    }
-
-    std::pair<float, int32_t> forward(
-        int32_t state,
-        int32_t token) const {
-        if (state < 0 ||
-            state >= static_cast<int32_t>(nodes_.size())) {
-            state = 0;
-        }
-        int32_t node = state;
-        float score = 0.0F;
-        const auto direct =
-            nodes_[static_cast<size_t>(node)].next.find(token);
-        if (direct !=
-            nodes_[static_cast<size_t>(node)].next.end()) {
-            node = direct->second;
-            score =
-                nodes_[static_cast<size_t>(node)].token_score;
-        } else {
-            node = nodes_[static_cast<size_t>(node)].fail;
-            while (node != 0 &&
-                   nodes_[static_cast<size_t>(node)].next.count(token) == 0) {
-                node = nodes_[static_cast<size_t>(node)].fail;
-            }
-            if (const auto it =
-                    nodes_[static_cast<size_t>(node)].next.find(token);
-                it != nodes_[static_cast<size_t>(node)].next.end()) {
-                node = it->second;
-            }
-            score =
-                nodes_[static_cast<size_t>(node)].node_score -
-                nodes_[static_cast<size_t>(state)].node_score;
-        }
-
-        const Node & current =
-            nodes_[static_cast<size_t>(node)];
-        if (current.output_score != 0.0F) {
-            const int32_t matched =
-                current.is_end ? node : current.output;
-            const float matched_score =
-                matched >= 0
-                ? nodes_[static_cast<size_t>(matched)].node_score
-                : current.node_score;
-            return {
-                score + matched_score - current.node_score,
-                0,
-            };
-        }
-        return {
-            score + current.output_score,
-            node,
-        };
-    }
-
-private:
-    struct Node {
-        std::unordered_map<int32_t, int32_t> next;
-        int32_t token = -1;
-        int32_t fail = 0;
-        int32_t output = -1;
-        float token_score = 0.0F;
-        float node_score = 0.0F;
-        float output_score = 0.0F;
-        bool is_end = false;
-    };
-
-    void fill_failure_links() {
-        std::queue<int32_t> pending;
-        for (const auto & [token, child] : nodes_.front().next) {
-            (void)token;
-            nodes_[static_cast<size_t>(child)].fail = 0;
-            pending.push(child);
-        }
-        while (!pending.empty()) {
-            const int32_t parent = pending.front();
-            pending.pop();
-            for (const auto & [token, child] :
-                 nodes_[static_cast<size_t>(parent)].next) {
-                int32_t failure =
-                    nodes_[static_cast<size_t>(parent)].fail;
-                while (failure != 0 &&
-                       nodes_[static_cast<size_t>(failure)].next.count(token) == 0) {
-                    failure =
-                        nodes_[static_cast<size_t>(failure)].fail;
-                }
-                if (const auto it =
-                        nodes_[static_cast<size_t>(failure)].next.find(token);
-                    it != nodes_[static_cast<size_t>(failure)].next.end() &&
-                    it->second != child) {
-                    failure = it->second;
-                }
-                Node & node = nodes_[static_cast<size_t>(child)];
-                node.fail = failure;
-                int32_t output = failure;
-                while (output != 0 &&
-                       !nodes_[static_cast<size_t>(output)].is_end) {
-                    output =
-                        nodes_[static_cast<size_t>(output)].fail;
-                }
-                node.output =
-                    nodes_[static_cast<size_t>(output)].is_end
-                    ? output
-                    : -1;
-                if (node.output >= 0) {
-                    node.output_score +=
-                        nodes_[static_cast<size_t>(node.output)]
-                            .output_score;
-                }
-                pending.push(child);
-            }
-        }
-    }
-
-    std::vector<Node> nodes_;
-};
 
 struct BeamHypothesis {
     std::vector<int32_t> ids;
@@ -229,7 +69,6 @@ struct KrokoTransducerDecoder::Impl {
     core::TensorValue joiner_input;
     core::TensorValue joiner_output;
     std::vector<BeamHypothesis> hypotheses;
-    std::unique_ptr<HotwordGraph> hotword_graph;
     std::unordered_map<uint64_t, std::array<float, 512>>
         predictor_cache;
 };
@@ -289,15 +128,10 @@ void KrokoTransducerDecoder::configure(
         throw std::runtime_error(
             "Kroko blank_penalty must be a finite non-negative number");
     }
-    if (!std::isfinite(options.hotwords_score) ||
-        options.hotwords_score < 0.0F) {
-        throw std::runtime_error(
-            "Kroko hotwords_score must be a finite non-negative number");
-    }
-    if (!options.hotwords.empty() &&
+    if (options.hotwords &&
         options.method !=
             KrokoDecodingMethod::ModifiedBeamSearch) {
-        throw std::runtime_error(
+        throw runtime::InvalidRequestError(
             "Kroko hotwords require decoding_method=modified_beam_search");
     }
     options_ = std::move(options);
@@ -393,12 +227,6 @@ void KrokoTransducerDecoder::reset(int64_t frame_offset) {
     decoded_frames_ = frame_offset;
     trailing_blank_frames_ = 0;
     impl_->predictor_cache.clear();
-    impl_->hotword_graph =
-        options_.hotwords.empty()
-        ? nullptr
-        : std::make_unique<HotwordGraph>(
-              options_.hotwords,
-              options_.hotwords_score);
     impl_->hypotheses.clear();
     BeamHypothesis initial;
     initial.context = context_;
@@ -414,12 +242,6 @@ void KrokoTransducerDecoder::reset_segment(
     decoded_ = KrokoDecodedTokens{};
     decoded_frames_ = frame_offset;
     trailing_blank_frames_ = 0;
-    impl_->hotword_graph =
-        options_.hotwords.empty()
-        ? nullptr
-        : std::make_unique<HotwordGraph>(
-              options_.hotwords,
-              options_.hotwords_score);
     if (options_.method ==
         KrokoDecodingMethod::GreedySearch) {
         decoder_output_ = predictor(context_);
@@ -625,14 +447,8 @@ void KrokoTransducerDecoder::append_modified_beam(
                 hypothesis.context[1] =
                     candidate.token;
                 hypothesis.trailing_blank_frames = 0;
-                if (impl_->hotword_graph != nullptr) {
-                    const auto [boost, state] =
-                        impl_->hotword_graph->forward(
-                            hypothesis.context_state,
-                            candidate.token);
-                    hypothesis.log_prob += boost;
-                    hypothesis.context_state = state;
-                }
+                if (options_.hotwords)
+                    hypothesis.log_prob += options_.hotwords->consume(hypothesis.context_state, candidate.token);
             }
             const auto existing = std::find_if(
                 next.begin(),

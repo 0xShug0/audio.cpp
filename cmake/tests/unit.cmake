@@ -117,6 +117,8 @@ endif()
 
 # ctc_host_decoder
 add_engine_test(ctc_host_decoder_test tests/unittests/test_ctc_host_decoder.cpp)
+add_engine_test(hotword_decoder_test tests/unittests/test_hotword_decoder.cpp)
+audiocpp_use_utf8_codepage(hotword_decoder_test)
 
 # Synthetic CUDA operator and random-generator checks
 if (ENGINE_ENABLE_CUDA)

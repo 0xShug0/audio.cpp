@@ -239,9 +239,7 @@ int32_t ParakeetTDTDecoderRuntime::run_step(int32_t tok, const float* enc, bool 
 
 int32_t ParakeetTDTDecoderRuntime::select_token() {
     if (!hotwords_) return argmax_vocab(logits_scratch_, assets_->config.vocab_size);
-    const auto token = hotwords_->select(logits_scratch_, hotword_state_);
-    hotword_state_ = hotwords_->step(hotword_state_, token);
-    return token;
+    return hotwords_->select(logits_scratch_.data(), assets_->config.vocab_size, hotword_state_);
 }
 
 std::string ParakeetTDTDecoderRuntime::decode_text(const std::vector<int32_t>& ids, bool keep_tags) const {

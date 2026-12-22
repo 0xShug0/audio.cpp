@@ -62,7 +62,6 @@ const ParakeetImplementation kBarkImplementation = [] {
     impl.window_frontend = create_bark_frontend;
     impl.input_prefix_samples = kBark3InputPrefixSamples;
     impl.hotwords = true;
-    impl.hotword_name = "Bark";
     impl.invalid_request_errors = true;
     impl.window_timestamps = remove_bark3_prefix_timestamps;
     return impl;
