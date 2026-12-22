@@ -139,7 +139,7 @@ int main(int argc, char ** argv) {
         }
         for (size_t i = 0; i < x.size(); ++i) x[i] = x[i] * a->mel_std[i % a->mels] + a->mel_mean[i % a->mels];
         compare("teacher_forced_mel", x, fixture->require_f32("mel"));
-        modules::VocosVocoder vocos(a->vocos, execution.backend(), 8, {a->mels, 1024, a->hop, true});
+        modules::VocosVocoder vocos(a->vocos, execution, {a->mels, 1024, a->hop, true});
         const auto independent = vocos.decode(fixture->require_f32("mel"));
         compare("vocos_same_mel", independent, fixture->require_f32("waveform"));
         const auto wave = vocos.decode(x);

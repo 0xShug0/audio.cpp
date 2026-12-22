@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/framework/core/backend.h"
+#include "engine/framework/core/execution_context.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/modules/convnext_modules.h"
 #include <memory>
@@ -23,17 +23,18 @@ struct VocosVocoderConfig {
 };
 
 // Generalized F5/Vocos mel-24khz graph: Conv1d, ConvNeXt, LN, spectral head.
-// Owns backend weights and one runtime graph/ISTFT workspace. The backend is
+// Owns backend weights and one runtime graph/ISTFT workspace. The execution context is
 // borrowed and must outlive this object. Callers serialize decode calls.
 class VocosVocoder {
 public:
-    VocosVocoder(const std::string & checkpoint, ggml_backend_t backend, int threads);
-    VocosVocoder(std::shared_ptr<const assets::TensorSource> source, ggml_backend_t backend,
-        int threads, VocosVocoderConfig config);
+    VocosVocoder(const std::string & checkpoint, core::ExecutionContext & execution);
+    VocosVocoder(std::shared_ptr<const assets::TensorSource> source, core::ExecutionContext & execution,
+        VocosVocoderConfig config);
     ~VocosVocoder();
     VocosVocoder(const VocosVocoder &) = delete;
     VocosVocoder & operator=(const VocosVocoder &) = delete;
     std::vector<float> decode(const std::vector<float> & mel_rows);
+    void release_runtime_graphs();
     size_t cached_graph_count() const;
 private:
     class Impl;

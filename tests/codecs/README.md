@@ -24,6 +24,7 @@ Run `framework_encoder_lifecycle_test` with `--model`, `--component`, `--prefix`
 | `s3` | Chatterbox GGUF | `s3gen` | `--construction factory` or `--construction weights` |
 | `wav2vec2` | ControlFoley GGUF | `mert` | Uses the published MERT configuration with graph retention enabled |
 | `musicgen_style` | ControlFoley GGUF | `mert` | `--aux-prefix musicgen_style` |
+| `vocos` | VoxMel-TTS, ZipVoice or SoulX-Singer GGUF | `vocos` | Use `--checkpoint` for the ZipVoice path constructor or `--soulx` for 128-bin mel and untrimmed output |
 | `clap` | ControlFoley GGUF | `clap` | Uses batch two for C because waveform length is padded to a fixed graph size |
 
 Use a mono speech recording such as `assets/resources/b.wav`. MERT expects

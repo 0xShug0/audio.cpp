@@ -1,6 +1,7 @@
 #include "app/cli/args.h"
 #include "lifecycle.h"
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/audio/mel_spectrogram_frontend.h"
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/codecs/qwen3_audio_tokenizer_runtime.h"
 #include "engine/framework/conditioners/musicgen_style_conditioner_runtime.h"
@@ -8,6 +9,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/speech_encoders/s3_tokenizer.h"
+#include "engine/framework/modules/vocoders/vocos_vocoder.h"
 
 #include <algorithm>
 #include <iostream>
@@ -38,7 +40,39 @@ int main(int argc, char ** argv) {
         auto c = audio;
         c.samples.resize(c.samples.size() / 2);
         engine::core::ExecutionContext execution(minitts::cli::parse_backend_config_from_cli(argc, argv, 8));
-        if (component == "qwen3") {
+        if (component == "vocos") {
+            engine::modules::VocosVocoderConfig cfg;
+            if (minitts::cli::has_arg(argc, argv, "--soulx")) cfg = {128, 1920, 480, false};
+            engine::audio::MelSpectrogramFrontendConfig params;
+            params.sample_rate = cfg.center_padding ? 24000 : 48000;
+            params.n_fft = params.win_length = cfg.n_fft;
+            params.hop_length = cfg.hop_length;
+            params.n_mels = cfg.mel_bins;
+            params.mel_fmax = params.sample_rate / 2;
+            params.layout = engine::audio::MelOutputLayout::TimeMajor;
+            params.resample_mode = engine::audio::MelResampleMode::Linear;
+            const engine::audio::MelSpectrogramFrontend frontend(params);
+            const auto features = [&](const auto & input) {
+                return frontend.extract_audio(input.samples, input.sample_rate, 1, 8).values;
+            };
+            const auto make = [&] {
+                if (minitts::cli::has_arg(argc, argv, "--checkpoint"))
+                    return std::make_unique<engine::modules::VocosVocoder>(
+                        find_arg(argc, argv, "--model").value(), execution);
+                return std::make_unique<engine::modules::VocosVocoder>(source, execution, cfg);
+            };
+            const auto decode = [&](auto & runtime, const auto & input) {
+                auto result = runtime.decode(input);
+                if (runtime.cached_graph_count() != 1 ||
+                    result.size() != (input.size() / cfg.mel_bins - cfg.center_padding) * cfg.hop_length)
+                    throw std::runtime_error("Unexpected Vocos cache size or waveform length");
+                return result;
+            };
+            check_runtime_lifecycle(make, decode, features(audio), features(b), features(c), [](auto & runtime) {
+                runtime.release_runtime_graphs();
+                if (runtime.cached_graph_count() != 0) throw std::runtime_error("Vocos graph retained after release");
+            });
+        } else if (component == "qwen3") {
             const auto attention = find_arg(argc, argv, "--attention").value_or("eager");
             if (attention != "eager" && attention != "flash") throw std::runtime_error("expected eager or flash attention");
             const auto make = [&] {

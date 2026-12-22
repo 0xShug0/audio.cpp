@@ -121,7 +121,7 @@ class SoulXSingerRuntime::Impl {
     Impl(std::shared_ptr<const ModelAssets> a, core::ExecutionContext &e, assets::TensorStorageType storage,
          core::AttentionPreference attention)
         : assets(std::move(a)), execution(e),
-          vocos(assets->vocos, e.backend(), e.config().threads, {128, 1920, 480, false}),
+          vocos(assets->vocos, e, {128, 1920, 480, false}),
           dit(e, *assets->model, dit_config(*assets, storage, attention, e), dit_weight_names()),
           store(e.backend(), e.backend_type(), "soulx_singer.conditioning", 1024 * 1024) {
         components = assets->impl->create_conditioning(*assets, e);

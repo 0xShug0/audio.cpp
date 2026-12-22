@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/framework/core/backend.h"
+#include "engine/framework/core/execution_context.h"
 
 #include <cstdint>
 #include <string>
@@ -19,14 +19,13 @@ std::shared_ptr<ZipVoiceRuntimeState> make_zipvoice_runtime_state();
 // Compute device for the whole zipvoice stack (text encoder, flow-matching
 // decoder, Vocos backbone). GPU first: the default BestAvailable resolves to
 // Metal/CUDA when a usable accelerator exists and falls back to CPU
-// otherwise; `threads` applies to CPU compute. A runtime that already owns a
-// backend may inject it via `backend`. Destroy/reset this device runtime before
-// freeing a borrowed backend. Copies share runtime ownership and serialize use.
+// otherwise; `threads` applies to CPU compute. An injected execution context takes
+// precedence over device settings. Copies share runtime ownership and serialize use.
 struct ZipVoiceComputeDevice {
     core::BackendType backend_type = core::BackendType::BestAvailable;
     int device_index = 0;
     int threads = 0;  // 0 = hardware concurrency
-    ggml_backend_t backend = nullptr;
+    std::shared_ptr<core::ExecutionContext> execution;
     std::shared_ptr<ZipVoiceRuntimeState> runtime = make_zipvoice_runtime_state();
 };
 

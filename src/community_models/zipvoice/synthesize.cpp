@@ -158,10 +158,8 @@ std::vector<float> zipvoice_logmel(const std::vector<float> & wav) {
 }
 
 std::vector<float> zipvoice_vocos_decode(const std::string & path, const std::vector<float> & mel) {
-    const auto free_backend = [](ggml_backend_t b) { core::free_backend(b); };
-    std::unique_ptr<ggml_backend, decltype(free_backend)> backend(
-        core::init_backend({core::BackendType::Cpu, 0, 4}), free_backend);
-    modules::VocosVocoder vocos(path, backend.get(), 4);
+    core::ExecutionContext execution({core::BackendType::Cpu, 0, 4});
+    modules::VocosVocoder vocos(path, execution);
     return vocos.decode(mel);
 }
 
@@ -175,10 +173,8 @@ std::unordered_map<std::string, int32_t> load_tokens(const std::filesystem::path
 struct LoadedModel {
     std::string path;
     ZipVoiceConfig config;
+    std::shared_ptr<core::ExecutionContext> execution;
     ZipVoiceWeights weights;
-    ggml_backend_t backend = nullptr;
-    bool owns_backend = true;  // false when the backend was injected by the caller
-    core::BackendType backend_type = core::BackendType::Cpu;  // concrete resolved type
     std::mutex mutex;  // serializes graph use (graphs are not thread-safe)
     runtime::CacheSlots<int64_t, std::unique_ptr<ZipVoiceZipformerTextEncoderGraph>> text_graphs{1};
     struct FmKey {
@@ -191,22 +187,13 @@ struct LoadedModel {
     runtime::CacheSlots<std::vector<std::string>, std::unique_ptr<EmiliaTokenizer>> tokenizers{1};
     std::unique_ptr<modules::VocosVocoder> vocos_graph;
     std::string vocos_path;
-    ~LoadedModel() {
-        vocos_graph.reset();
-        text_graphs.clear();
-        fm_graphs.clear();
-        weights = {};
-        if (owns_backend) {
-            core::free_backend(backend);
-        }
-    }
 };
 
 std::vector<float> decode_vocos(LoadedModel & model, const std::string & path,
-                                const std::vector<float> & mel, int threads) {
+                                const std::vector<float> & mel) {
     if (!model.vocos_graph || model.vocos_path != path) {
         model.vocos_graph.reset();
-        model.vocos_graph = std::make_unique<modules::VocosVocoder>(path, model.backend, threads);
+        model.vocos_graph = std::make_unique<modules::VocosVocoder>(path, *model.execution);
         model.vocos_path = path;
     }
     return model.vocos_graph->decode(mel);
@@ -228,13 +215,10 @@ struct SidecarResolver {
     }
 };
 
-// Resolve the requested backend: an injected backend wins; otherwise the
-// device's backend type (BestAvailable by default = GPU first, CPU fallback).
-core::BackendType resolve_backend_type(const ZipVoiceComputeDevice & device) {
-    if (device.backend != nullptr) {
-        return core::backend_type(device.backend);
-    }
-    return device.backend_type;
+int compute_threads(const ZipVoiceComputeDevice & device) {
+    if (device.execution) return std::max(1, device.execution->config().threads);
+    return device.threads > 0 ? device.threads
+                              : static_cast<int>(std::thread::hardware_concurrency());
 }
 
 } // namespace
@@ -261,8 +245,9 @@ std::shared_ptr<LoadedModel> load_model(
         ? std::filesystem::path(path) : std::filesystem::path(path).parent_path();
     const std::string key = path + "::" + sidecars.path("model_config", cache_config_dir, "model.json").string() +
         "::" + sidecars.path("tokens", cache_config_dir, "tokens.txt").string() +
-        "::" + std::to_string(static_cast<int>(resolve_backend_type(device))) +
-        "::" + std::to_string(device.device_index) + "::" + std::to_string(reinterpret_cast<uintptr_t>(device.backend));
+        "::" + std::to_string(static_cast<int>(device.backend_type)) +
+        "::" + std::to_string(device.device_index) + "::" + std::to_string(compute_threads(device)) +
+        "::" + std::to_string(reinterpret_cast<uintptr_t>(device.execution.get()));
     if (state.model && state.key == key) return state.model;
     state.model.reset();
     auto model = std::make_unique<LoadedModel>();
@@ -307,30 +292,13 @@ std::shared_ptr<LoadedModel> load_model(
             model->config.pad_id = it->second;
         }
     }
-    // Device-selected backend: a caller-injected backend (borrowed, not
-    // owned) or one created here — CPU compute with n_threads, or a GPU
-    // backend via BestAvailable (Metal on Apple Silicon, CUDA on NVIDIA).
-    if (device.backend != nullptr) {
-        model->backend = device.backend;
-        model->owns_backend = false;
-    } else {
-        core::BackendConfig cfg;
-        cfg.type = device.backend_type;
-        cfg.device = device.device_index;
-        cfg.threads = device.threads > 0
-            ? device.threads
-            : static_cast<int>(std::thread::hardware_concurrency());
-        model->backend = core::init_backend(cfg);
-        model->owns_backend = true;
+    model->execution = device.execution;
+    if (!model->execution) {
+        model->execution = std::make_shared<core::ExecutionContext>(
+            core::BackendConfig{device.backend_type, device.device_index, compute_threads(device)});
     }
-    if (model->backend == nullptr) {
-        throw std::runtime_error("zipvoice: backend init failed");
-    }
-    // BestAvailable resolves to a concrete backend (Metal on Apple
-    // Silicon); downstream allocation and vocoder decisions use it.
-    model->backend_type = core::backend_type(model->backend);
     model->weights = load_zipvoice_weights(
-        *source, "", model->config, model->backend, model->backend_type);
+        *source, "", model->config, model->execution->backend(), model->execution->backend_type());
 
     state.key = key;
     state.model = std::move(model);
@@ -354,11 +322,6 @@ std::vector<float> timestep_embedding(float t, int64_t dim) {
 void upload_leaf(ggml_backend_t backend, ggml_tensor * leaf, const void * data, size_t bytes) {
     (void)backend;
     ggml_backend_tensor_set(leaf, data, 0, bytes);  // void return; CPU sync path
-}
-
-int compute_threads(const ZipVoiceComputeDevice & device) {
-    return device.threads > 0 ? device.threads
-                              : static_cast<int>(std::thread::hardware_concurrency());
 }
 
 // Fill per-stack pad bias / conv gate leaves given the valid frame count in
@@ -410,13 +373,14 @@ std::vector<float> run_velocity(
     const bool with_guidance = guidance_embedding != nullptr;
     std::lock_guard<std::mutex> lock(model.mutex);
     ZipVoiceZipformerFlowDecoderGraph * g = nullptr;
+    const auto backend = model.execution->backend();
     const LoadedModel::FmKey key{T, B, with_guidance};
     if (const auto * slot = model.fm_graphs.find(key)) {
         g = slot->get();
     } else {
         model.fm_graphs.clear();
         auto built = build_fm_decoder_graph(
-            model.weights, config, T, B, with_guidance, false, model.backend);
+            model.weights, config, T, B, with_guidance, false, backend);
         model.fm_graphs.put(key, std::make_unique<ZipVoiceZipformerFlowDecoderGraph>(std::move(built)));
         g = model.fm_graphs.find(key)->get();
     }
@@ -435,24 +399,24 @@ std::vector<float> run_velocity(
             std::memcpy(dst + 2 * F, s_src, F * sizeof(float));
         }
     }
-    upload_leaf(model.backend, g->x_cat, x_cat.data(), x_cat.size() * sizeof(float));
+    upload_leaf(backend, g->x_cat, x_cat.data(), x_cat.size() * sizeof(float));
     const auto time_values = scratch_time != nullptr
         ? std::vector<float>(scratch_time, scratch_time + config.time_embed_dim)
         : timestep_embedding(t_value, config.time_embed_dim);
-    upload_leaf(model.backend, g->time_emb, time_values.data(),
+    upload_leaf(backend, g->time_emb, time_values.data(),
                 static_cast<size_t>(config.time_embed_dim) * sizeof(float));
     if (with_guidance) {
-        upload_leaf(model.backend, g->guidance_emb, guidance_embedding,
+        upload_leaf(backend, g->guidance_emb, guidance_embedding,
                     static_cast<size_t>(config.time_embed_dim) * sizeof(float));
     }
-    fill_masks(model.backend, config, *g, valid_frames);
+    fill_masks(backend, config, *g, valid_frames);
 
-    core::set_backend_threads(model.backend, compute_threads(device));
-    const auto status = core::compute_backend_graph(model.backend, g->graph, nullptr, "zipvoice_fm");
+    core::set_backend_threads(backend, compute_threads(device));
+    const auto status = core::compute_backend_graph(backend, g->graph, nullptr, "zipvoice_fm");
     if (status != GGML_STATUS_SUCCESS) {
         throw std::runtime_error("zipvoice: fm decoder graph compute failed");
     }
-    ggml_backend_synchronize(model.backend);
+    ggml_backend_synchronize(backend);
 
     // output [F, T, B] -> [B, T, F]
     std::vector<float> out_vec(ggml_nelements(g->output));
@@ -511,29 +475,30 @@ TextConditionResult compute_text_condition(
     const int64_t T = features_len;
 
     std::lock_guard<std::mutex> lock(model.mutex);
+    const auto backend = model.execution->backend();
     ZipVoiceZipformerTextEncoderGraph * g = nullptr;
     if (const auto * slot = model.text_graphs.find(S)) {
         g = slot->get();
     } else {
         model.text_graphs.clear();
-        auto built = build_text_encoder_graph(model.weights, model.config, S, false, model.backend);
+        auto built = build_text_encoder_graph(model.weights, model.config, S, false, backend);
         model.text_graphs.put(S, std::make_unique<ZipVoiceZipformerTextEncoderGraph>(std::move(built)));
         g = model.text_graphs.find(S)->get();
     }
-    upload_leaf(model.backend, g->token_ids, cat.data(), cat.size() * sizeof(int32_t));
+    upload_leaf(backend, g->token_ids, cat.data(), cat.size() * sizeof(int32_t));
     std::vector<float> zeros(static_cast<size_t>(S), 0.0F);
     std::vector<float> ones(static_cast<size_t>(S), 1.0F);
     zeros.back() = -1000.0F;
     ones.back() = 0.0F;
-    upload_leaf(model.backend, g->pad_bias[0], zeros.data(), zeros.size() * sizeof(float));
-    upload_leaf(model.backend, g->conv_gate[0], ones.data(), ones.size() * sizeof(float));
+    upload_leaf(backend, g->pad_bias[0], zeros.data(), zeros.size() * sizeof(float));
+    upload_leaf(backend, g->conv_gate[0], ones.data(), ones.size() * sizeof(float));
 
-    core::set_backend_threads(model.backend, compute_threads(device));
-    const auto status = core::compute_backend_graph(model.backend, g->graph, nullptr, "zipvoice_text");
+    core::set_backend_threads(backend, compute_threads(device));
+    const auto status = core::compute_backend_graph(backend, g->graph, nullptr, "zipvoice_text");
     if (status != GGML_STATUS_SUCCESS) {
         throw std::runtime_error("zipvoice: text encoder graph compute failed");
     }
-    ggml_backend_synchronize(model.backend);
+    ggml_backend_synchronize(backend);
 
     // embed output [feat_dim, S] -> gather per-frame rows
     std::vector<float> embed_vec(ggml_nelements(g->output));
@@ -711,7 +676,7 @@ std::vector<float> zipvoice_vocos_decode_on_device(
     auto owner = load_model(model_path, SidecarResolver{resources}, device);
     auto & model = *owner;
     std::lock_guard<std::mutex> lock(model.mutex);
-    return decode_vocos(model, vocos_path, mel_rows, compute_threads(device));
+    return decode_vocos(model, vocos_path, mel_rows);
 }
 
 std::vector<float> zipvoice_text_condition(
@@ -742,29 +707,30 @@ std::vector<float> zipvoice_text_encoder_raw(
     const int64_t S = static_cast<int64_t>(cat.size());
 
     std::lock_guard<std::mutex> lock(model.mutex);
+    const auto backend = model.execution->backend();
     ZipVoiceZipformerTextEncoderGraph * g = nullptr;
     if (const auto * slot = model.text_graphs.find(S)) {
         g = slot->get();
     } else {
         model.text_graphs.clear();
-        auto built = build_text_encoder_graph(model.weights, model.config, S, false, model.backend);
+        auto built = build_text_encoder_graph(model.weights, model.config, S, false, backend);
         model.text_graphs.put(S, std::make_unique<ZipVoiceZipformerTextEncoderGraph>(std::move(built)));
         g = model.text_graphs.find(S)->get();
     }
-    upload_leaf(model.backend, g->token_ids, cat.data(), cat.size() * sizeof(int32_t));
+    upload_leaf(backend, g->token_ids, cat.data(), cat.size() * sizeof(int32_t));
     std::vector<float> zeros(static_cast<size_t>(S), 0.0F);
     std::vector<float> ones(static_cast<size_t>(S), 1.0F);
     zeros.back() = -1000.0F;
     ones.back() = 0.0F;
-    upload_leaf(model.backend, g->pad_bias[0], zeros.data(), zeros.size() * sizeof(float));
-    upload_leaf(model.backend, g->conv_gate[0], ones.data(), ones.size() * sizeof(float));
+    upload_leaf(backend, g->pad_bias[0], zeros.data(), zeros.size() * sizeof(float));
+    upload_leaf(backend, g->conv_gate[0], ones.data(), ones.size() * sizeof(float));
 
-    core::set_backend_threads(model.backend, compute_threads(device));
-    const auto status = core::compute_backend_graph(model.backend, g->graph, nullptr, "zipvoice_text");
+    core::set_backend_threads(backend, compute_threads(device));
+    const auto status = core::compute_backend_graph(backend, g->graph, nullptr, "zipvoice_text");
     if (status != GGML_STATUS_SUCCESS) {
         throw std::runtime_error("zipvoice: text encoder graph compute failed");
     }
-    ggml_backend_synchronize(model.backend);
+    ggml_backend_synchronize(backend);
 
     // output [feat_dim, S] -> [S, feat_dim] rows
     std::vector<float> out_vec(ggml_nelements(g->output));
@@ -986,7 +952,7 @@ ZipVoiceSynthesisResult zipvoice_synthesize(
     std::vector<float> audio;
     {
         std::lock_guard<std::mutex> lock(model.mutex);
-        audio = decode_vocos(model, vocos_path, features, compute_threads(device));
+        audio = decode_vocos(model, vocos_path, features);
     }
     for (auto & s : audio) s = std::clamp(s, -1.0F, 1.0F);
     if (request.target_rms > 0.0F && prompt_rms < request.target_rms && prompt_rms > 0.0F) {
