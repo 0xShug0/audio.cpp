@@ -1,8 +1,9 @@
 #include "engine/models/cohere_asr2/model.h"
-#include "engine/framework/text/codepoints.h"
 #include "engine/framework/decoders/ctc_host_decoder.h"
 #include "engine/framework/io/binary.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/text/codepoints.h"
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
 #include "normalizer.h"
 #include <utf8proc.h>
@@ -16,22 +17,7 @@
 
 namespace engine::models::cohere_asr2 {
 namespace {
-struct Character {
-    int32_t value;
-    std::string bytes;
-    utf8proc_category_t category;
-};
-std::vector<Character> characters(const std::string & text) {
-    std::vector<Character> result;
-    for (size_t i = 0; i < text.size();) {
-        int32_t cp;
-        const auto n = utf8proc_iterate(reinterpret_cast<const uint8_t *>(text.data() + i), text.size() - i, &cp);
-        if (n < 0) throw std::runtime_error("Cohere alignment text contains invalid UTF-8");
-        result.push_back({cp, text.substr(i, static_cast<size_t>(n)), utf8proc_category(cp)});
-        i += static_cast<size_t>(n);
-    }
-    return result;
-}
+namespace prep = engine::text::normalization;
 bool cjk(int32_t cp) {
     return text::cjk_unified_ideographs_block.contains(cp) || text::cjk_extension_a_block.contains(cp) ||
         text::cjk_extension_b_block.contains(cp) || text::cjk_extension_c_block.contains(cp) ||
@@ -39,7 +25,8 @@ bool cjk(int32_t cp) {
         text::cjk_compatibility_ideographs_block.contains(cp) || text::cjk_compatibility_ideographs_supplement_block.contains(cp) ||
         text::kana.contains(cp) || text::katakana_phonetic_extensions_block.contains(cp) || (cp >= 0xff66 && cp <= 0xff9f);
 }
-std::string unicode_map(const std::string & text, utf8proc_option_t options) {
+std::string case_fold(const std::string & text) {
+    constexpr auto options = static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_CASEFOLD);
     uint8_t * raw = nullptr;
     const auto n = utf8proc_map(reinterpret_cast<const uint8_t *>(text.data()), text.size(), &raw, options);
     const std::unique_ptr<uint8_t, decltype(&std::free)> owned(raw, &std::free);
@@ -163,13 +150,18 @@ struct AlignmentProcessor::Impl {
         return result;
     }
 
-    std::vector<Word> targets(const std::string & text, const std::string & language) const {
-        auto chars = characters(text);
+    std::vector<std::string> split_transcript(const std::string & text, const std::string & language) const {
         int letters = 0, cjk_letters = 0;
-        for (const auto & c : chars) if (c.category >= UTF8PROC_CATEGORY_LU && c.category <= UTF8PROC_CATEGORY_LO) {
-            ++letters; if (cjk(c.value)) ++cjk_letters;
+        if (language.empty() || language == "auto") {
+            for (const auto & c : text::codepoint_spans(text)) {
+                if (!text::is_unicode_letter(c.codepoint)) continue;
+                ++letters;
+                if (cjk(c.codepoint)) ++cjk_letters;
+            }
+        } else {
+            text::count_codepoints(text);  // Validate before SentencePiece can repair malformed input.
         }
-        const bool no_space = language == "zh" || language == "ja" || ((language.empty() || language == "auto") && 2 * cjk_letters > letters);
+        const bool no_space = language == "zh" || language == "ja" || 2 * cjk_letters > letters;
         std::vector<std::string> pieces;
         const auto prepared = prepare(text);
         if (no_space) {
@@ -184,33 +176,49 @@ struct AlignmentProcessor::Impl {
                 begin = next == std::string::npos ? prepared.size() : next;
             }
         }
-        std::vector<Word> words;
-        for (const auto & piece : pieces) {
-            auto folded = unicode_map(piece, static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPAT | UTF8PROC_COMPOSE));
-            folded = unicode_map(folded, static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_CASEFOLD));
-            chars = characters(folded);
-            std::string cleaned;
-            const auto digit = [](const Character & c) { return c.category == UTF8PROC_CATEGORY_ND || c.category == UTF8PROC_CATEGORY_NO; };
-            bool space = false;
-            for (size_t i = 0; i < chars.size(); ++i) {
-                const auto & c = chars[i];
-                if (text::is_extended_whitespace(c.value)) {
-                    if (!space) cleaned += ' ';
-                    space = true;
-                    continue;
-                }
-                space = false;
-                const bool decimal = (c.value == '.' || c.value == 0x66b) && i && i + 1 < chars.size() && digit(chars[i - 1]) && digit(chars[i + 1]);
-                if (decimal) cleaned += '.';
-                else if (c.category < UTF8PROC_CATEGORY_PC && c.category != UTF8PROC_CATEGORY_CN) cleaned += c.bytes;
+        return pieces;
+    }
+
+    static std::string label_text(const std::string & piece) {
+        // Full case folding can expand a single letter, unlike simple lowercase.
+        const auto folded = case_fold(prep::normalize_unicode(piece, prep::UnicodeForm::NFKC));
+        const auto chars = text::codepoint_spans(folded);
+        std::string cleaned;
+        cleaned.reserve(folded.size());
+        const auto digit = [](const text::CodepointSpan & c) {
+            const auto category = utf8proc_category(c.codepoint);
+            return category == UTF8PROC_CATEGORY_ND || category == UTF8PROC_CATEGORY_NO;
+        };
+        bool space = false;
+        for (size_t i = 0; i < chars.size(); ++i) {
+            const auto & c = chars[i];
+            if (text::is_extended_whitespace(c.codepoint)) {
+                if (!space) cleaned += ' ';
+                space = true;
+                continue;
             }
-            cleaned = io::trim_ascii_whitespace(cleaned);
+            space = false;
+            const bool decimal = (c.codepoint == '.' || c.codepoint == 0x66b) && i && i + 1 < chars.size() &&
+                digit(chars[i - 1]) && digit(chars[i + 1]);
+            const auto category = utf8proc_category(c.codepoint);
+            if (decimal) cleaned += '.';
+            else if (category < UTF8PROC_CATEGORY_PC && category != UTF8PROC_CATEGORY_CN) cleaned += c.text;
+        }
+        return io::trim_ascii_whitespace(std::move(cleaned));
+    }
+
+    std::vector<Word> targets(const std::string & text, const std::string & language) const {
+        auto pieces = split_transcript(text, language);
+        std::vector<Word> words;
+        words.reserve(pieces.size());
+        for (auto & piece : pieces) {
+            const auto cleaned = label_text(piece);
             std::vector<int32_t> labels;
             if (!cleaned.empty()) {
                 labels = alignment_tokenizer->encode(prepare(cleaned), false);
                 labels.erase(std::remove(labels.begin(), labels.end(), blank), labels.end());
             }
-            words.push_back({piece, std::move(labels)});
+            words.push_back({std::move(piece), std::move(labels)});
         }
         return words;
     }

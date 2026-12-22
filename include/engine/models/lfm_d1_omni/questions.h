@@ -19,8 +19,14 @@ struct QuestionConfig {
     int codes = 1;
     int prompt = 1;
     bool numbers = false;
-    // Exact special names from tokenizer metadata (including special added tokens).
-    std::vector<std::string> special_tokens;
+    struct SpecialToken {
+        std::string name;
+        std::string escaped;
+        size_t length;
+    };
+    std::vector<SpecialToken> special_tokens;
+    std::string special_initial_bytes;
+    void prepare_special_tokens(const tokenizers::LlamaBpeTokenizer & tokenizer, int64_t vocab_size);
 };
 
 struct ParsedQuestion {
