@@ -159,7 +159,6 @@ KokoroTTSSession::KokoroTTSSession(
     if (pre_tail_token_capacity_ < 0) {
         throw std::runtime_error("kokoro_tts.pre_tail_tokens must be non-negative");
     }
-    rng_seed_ = runtime::random_u64_seed();
     if (fixed_token_capacity_ > weights_->context_length) {
         throw std::runtime_error("Kokoro fixed token capacity exceeds model context length");
     }
@@ -207,23 +206,6 @@ std::vector<int64_t> KokoroTTSSession::prepared_graph_capacities() const {
     return capacities;
 }
 
-KokoroTTSSession::DecoderCapacityContract KokoroTTSSession::make_decoder_capacity_contract(int64_t decoder_frame_capacity) const {
-    if (decoder_frame_capacity <= 0) {
-        throw std::runtime_error("Kokoro decoder frame capacity must be positive");
-    }
-    DecoderCapacityContract contract = {};
-    contract.decoder_frame_capacity = decoder_frame_capacity;
-    contract.conditioning_sample_capacity = contract.decoder_frame_capacity * 300;
-    const int64_t pad = weights_->decoder.generator.gen_istft_n_fft / 2;
-    contract.conditioning_frame_capacity =
-        1 + (contract.conditioning_sample_capacity + 2 * pad - weights_->decoder.generator.gen_istft_n_fft) /
-                weights_->decoder.generator.gen_istft_hop_size;
-    if (contract.conditioning_sample_capacity <= 0 || contract.conditioning_frame_capacity <= 0) {
-        throw std::runtime_error("Kokoro decoder capacity contract overflowed");
-    }
-    return contract;
-}
-
 void KokoroTTSSession::prepare_graph_capacity(int64_t capacity) {
     if (capacity <= 0) {
         throw std::runtime_error("Kokoro graph capacity must be positive");
@@ -258,44 +240,6 @@ void KokoroTTSSession::prepare_graph_capacity(int64_t capacity) {
     });
     prepared_session_capacity_ = capacity;
     engine::debug::timing_log_scalar("kokoro.prepare.predictor.graph.build_ms", build_ms);
-}
-
-void KokoroTTSSession::prepare_decoder_graph_capacity(int64_t capacity) {
-    if (capacity <= 0) {
-        throw std::runtime_error("Kokoro decoder graph capacity must be positive");
-    }
-    if (prepared_decoder_ && prepared_decoder_capacity_ == capacity) {
-        return;
-    }
-    const int threads = std::max(1, execution_context().config().threads);
-    const bool use_device_backend = !execution_context().uses_host_graph_plan();
-    ggml_backend_t backend = execution_context().backend();
-    const DecoderCapacityContract contract = make_decoder_capacity_contract(capacity);
-    double build_ms = 0.0;
-    kokoro_ggml::KokoroIstftNetDecoderCapacityContract decoder_contract;
-    decoder_contract.decoder_frames = contract.decoder_frame_capacity;
-    decoder_contract.conditioning_frames = contract.conditioning_frame_capacity;
-    if (prepared_decoder_) {
-        build_ms = measure_ms([&]() {
-            prepared_decoder_->prepare(decoder_contract);
-        });
-    } else {
-        build_ms = measure_ms([&]() {
-            prepared_decoder_ = std::make_unique<kokoro_ggml::KokoroIstftNetDecoderRuntime>(
-                weights_,
-                backend,
-                threads,
-                use_device_backend,
-                rng_seed_,
-                decoder_contract,
-                rknn_generator_path_,
-                rknn_generator_overlap_,
-                rknn_generator_gain_, neon_generator_);
-        });
-    }
-    prepared_decoder_capacity_ = capacity;
-    prepared_decoder_context_ = contract;
-    engine::debug::timing_log_scalar("kokoro.prepare.decoder_runtime_build_ms", build_ms);
 }
 
 namespace {
@@ -653,9 +597,8 @@ runtime::TaskResult KokoroTTSSession::synthesize(const runtime::TaskRequest & re
     validate_request_options(request.options, request.option_arrays, *contract_);
     const auto voice = voice_with_request_options(request.voice, request.text_input, request.options);
 
-    rng_seed_ = runtime::parse_u64_option(request.options, {"seed"}).value_or(runtime::random_u64_seed());
-    if (prepared_decoder_) prepared_decoder_->set_seed(rng_seed_);
-    engine::debug::trace_log_scalar("kokoro.generation.seed", rng_seed_);
+    const auto seed = runtime::parse_u64_option(request.options, {"seed"}).value_or(runtime::random_u64_seed());
+    engine::debug::trace_log_scalar("kokoro.generation.seed", seed);
 
     const int64_t text_chunk_size = engine::text::parse_text_chunk_size_override(request.options).value_or(
         default_text_chunk_size(resolve_kokoro_frontend_session_state(request.text_input, voice, *assets_)));
@@ -747,29 +690,14 @@ runtime::TaskResult KokoroTTSSession::synthesize(const runtime::TaskRequest & re
                 input.style,
                 input.speaking_rate);
         });
-        const int64_t decoder_request_size = predictor.decoder_x_cols;
-        if (predictor.decoder_x_on_backend && predictor.decoder_x_tensor == nullptr) {
-            throw std::runtime_error("Kokoro predictor reported backend decoder features without a tensor");
-        }
-        if (decoder_request_size <= 0) {
-            throw std::runtime_error("Kokoro predictor produced invalid decoder request size");
-        }
-        if (static_cast<int64_t>(predictor.f0_curve.size()) != decoder_request_size) {
-            throw std::runtime_error("Kokoro predictor decoder and f0 frame counts diverged");
-        }
-        if (!prepared_decoder_ || prepared_decoder_capacity_ != decoder_request_size) {
-            prepare_decoder_graph_capacity(decoder_request_size);
-        }
-        if (!prepared_decoder_ ||
-            prepared_decoder_context_.decoder_frame_capacity <= 0 ||
-            decoder_request_size != prepared_decoder_context_.decoder_frame_capacity) {
-            throw std::runtime_error("Kokoro decoder runtime was not prepared");
+        if (!prepared_decoder_) {
+            prepared_decoder_ = std::make_unique<kokoro_ggml::KokoroIstftNetDecoderRuntime>(
+                weights_, execution_context(), rknn_generator_path_, rknn_generator_overlap_,
+                rknn_generator_gain_, neon_generator_);
         }
         std::vector<float> audio;
         decoder_ms += measure_ms([&]() {
-            audio = prepared_decoder_->decode(
-                predictor,
-                input.style);
+            audio = prepared_decoder_->decode(predictor, input.style, seed);
         });
         const auto inference_ended = std::chrono::steady_clock::now();
         inference_ms += std::chrono::duration<double, std::milli>(inference_ended - inference_started).count();

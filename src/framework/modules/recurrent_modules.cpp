@@ -250,6 +250,89 @@ LSTMSequenceOutputs build_lstm_sequence(
 
 }  // namespace
 
+LSTMSequenceOutputs build_combined_bias_lstm(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    const CombinedBiasLSTMWeights & weights,
+    bool reverse,
+    const core::TensorValue & initial_hidden,
+    const core::TensorValue & initial_cell,
+    const core::TensorValue * valid_mask,
+    LSTMPadding padding,
+    LSTMConcatOrder order) {
+    if (ctx.ggml == nullptr) {
+        throw std::runtime_error("ModuleBuildContext.ggml is null");
+    }
+    const int64_t frames = input.shape.dims[0];
+    const int64_t width = weights.hidden_size;
+    const int64_t gates = 4 * width;
+    const auto & params = reverse ? weights.cells.reverse : weights.cells.forward;
+    const auto & bias = reverse ? weights.reverse_bias : weights.forward_bias;
+    core::validate_shape(input, core::TensorShape::from_dims({frames, weights.input_size}), "input");
+    core::validate_shape(initial_hidden, core::TensorShape::from_dims({1, width}), "initial_hidden");
+    core::validate_shape(initial_cell, core::TensorShape::from_dims({1, width}), "initial_cell");
+    validate_weight_shapes({weights.input_size, width}, params);
+    if (valid_mask) {
+        core::validate_shape(*valid_mask, core::TensorShape::from_dims({frames, 1}), "valid_mask");
+    }
+
+    // Both checkpoint biases are already included in the input projection.
+    const auto projected = LinearModule({weights.input_size, gates, true}).build(ctx, input, {params.weight_ih, bias});
+    const LinearModule recurrent({width, gates, false});
+    std::vector<core::TensorValue> steps(static_cast<size_t>(frames));
+    auto hidden = initial_hidden;
+    auto cell = initial_cell;
+    for (int64_t step = 0; step < frames; ++step) {
+        const int64_t t = reverse ? frames - 1 - step : step;
+        const SliceModule row({0, t, 1});
+        const auto x = row.build(ctx, projected);
+        const auto h = recurrent.build(ctx, hidden, {params.weight_hh, std::nullopt});
+        const auto values = AddModule().build(ctx, x, h);
+        const auto input_gate = SigmoidModule().build(ctx, gate_slice(ctx, values, width, 0));
+        const auto forget_gate = SigmoidModule().build(ctx, gate_slice(ctx, values, width, 1));
+        const auto candidate = TanhModule().build(ctx, gate_slice(ctx, values, width, 2));
+        const auto output_gate = SigmoidModule().build(ctx, gate_slice(ctx, values, width, 3));
+        const auto kept = MulModule().build(ctx, forget_gate, cell);
+        const auto written = MulModule().build(ctx, input_gate, candidate);
+        auto next_cell = AddModule().build(ctx, kept, written);
+        auto next_hidden = MulModule().build(ctx, output_gate, TanhModule().build(ctx, next_cell));
+
+        if (valid_mask) {
+            const auto mask = RepeatModule({hidden.shape}).build(ctx, row.build(ctx, *valid_mask));
+            next_hidden = MulModule().build(ctx, next_hidden, mask);
+            next_cell = MulModule().build(ctx, next_cell, mask);
+            if (padding == LSTMPadding::Carry) {
+                const auto inactive = ScaleBiasModule({-1.0f, 1.0f}).build(ctx, mask);
+                next_hidden = AddModule().build(ctx, next_hidden, MulModule().build(ctx, hidden, inactive));
+                next_cell = AddModule().build(ctx, next_cell, MulModule().build(ctx, cell, inactive));
+            }
+        }
+        hidden = next_hidden;
+        cell = next_cell;
+        steps[static_cast<size_t>(t)] = hidden;
+    }
+
+    const ConcatModule concat_rows({0});
+    if (order == LSTMConcatOrder::Balanced) {
+        // Avoid copying a growing prefix at every timestep of a long sequence.
+        while (steps.size() > 1) {
+            std::vector<core::TensorValue> merged;
+            merged.reserve((steps.size() + 1) / 2);
+            for (size_t i = 0; i < steps.size(); i += 2) {
+                merged.push_back(i + 1 < steps.size() ? concat_rows.build(ctx, steps[i], steps[i + 1]) : steps[i]);
+            }
+            steps = std::move(merged);
+        }
+        return {steps.front(), hidden, cell};
+    }
+
+    auto sequence = steps[0];
+    for (int64_t t = 1; t < frames; ++t) {
+        sequence = concat_rows.build(ctx, sequence, steps[static_cast<size_t>(t)]);
+    }
+    return LSTMSequenceOutputs{sequence, hidden, cell};
+}
+
 LSTMCellModule::LSTMCellModule(LSTMCellConfig config) : config_(config) {
     if (config_.input_size <= 0 || config_.hidden_size <= 0) {
         throw std::runtime_error("LSTMCellConfig dimensions must be positive");

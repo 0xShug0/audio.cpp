@@ -4,20 +4,13 @@
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/modules/speech_decoders/styletts2_runtime.h"
 #include "engine/framework/debug/trace.h"
-#include "engine/framework/modules/activation_modules.h"
-#include "engine/framework/modules/linear_module.h"
-#include "engine/framework/modules/lookup_modules.h"
-#include "engine/framework/modules/norm_modules.h"
-#include "engine/framework/modules/primitive_modules.h"
-#include "engine/framework/modules/structural_modules.h"
 
 #include <ggml-backend.h>
 #include <ggml.h>
 
 #include <algorithm>
-#include <cmath>
-#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -28,142 +21,7 @@ constexpr size_t kPlbertCtxBytes = 128ull * 1024ull * 1024ull;
 
 namespace core = engine::core;
 
-namespace {
-
 using engine::debug::measure_ms;
-
-namespace modules = engine::modules;
-
-core::TensorValue heads_from_linear(core::ModuleBuildContext &ctx, const core::TensorValue &value, int64_t batch,
-                                    int64_t token_count, int64_t num_heads, int64_t head_dim) {
-    auto logical =
-        core::reshape_tensor(ctx, value, core::TensorShape::from_dims({batch, token_count, num_heads, head_dim}));
-    auto heads = modules::TransposeModule({{0, 2, 1, 3}, logical.shape.rank}).build(ctx, logical);
-    return core::ensure_backend_addressable_layout(ctx, heads);
-}
-
-std::vector<ggml_fp16_t> build_attention_mask(const std::vector<int32_t> &token_validity, int64_t token_count,
-                                              int64_t batch) {
-    constexpr float kMaskedAttentionBias = -65504.0f;
-    std::vector<ggml_fp16_t> mask(static_cast<size_t>(token_count * token_count * batch), ggml_fp32_to_fp16(0.0f));
-    for (int64_t b = 0; b < batch; ++b) {
-        for (int64_t q = 0; q < token_count; ++q) {
-            for (int64_t k = 0; k < token_count; ++k) {
-                const bool keep = token_validity[static_cast<size_t>(b * token_count + q)] != 0 &&
-                                  token_validity[static_cast<size_t>(b * token_count + k)] != 0;
-                const float value = keep ? 0.0f : kMaskedAttentionBias;
-                const size_t offset = static_cast<size_t>(b * token_count * token_count + q * token_count + k);
-                mask[offset] = ggml_fp32_to_fp16(value);
-            }
-        }
-    }
-    return mask;
-}
-
-core::TensorValue albert_attention(core::ModuleBuildContext &ctx, const core::TensorValue &x, ggml_tensor *mask,
-                                   const KittenWeights::AlbertWeights &bert,
-                                   const KittenWeights::AlbertAttentionWeights &attention) {
-    const int64_t batch = x.shape.dims[0];
-    const int64_t token_count = x.shape.dims[1];
-    const int64_t head_dim = bert.hidden_size / bert.num_attention_heads;
-
-    auto q =
-        modules::LinearModule({attention.query.in_features, attention.query.out_features, attention.query.use_bias})
-            .build(ctx, x, {attention.query.weight, attention.query.bias});
-    auto k = modules::LinearModule({attention.key.in_features, attention.key.out_features, attention.key.use_bias})
-                 .build(ctx, x, {attention.key.weight, attention.key.bias});
-    auto v =
-        modules::LinearModule({attention.value.in_features, attention.value.out_features, attention.value.use_bias})
-            .build(ctx, x, {attention.value.weight, attention.value.bias});
-
-    auto q_heads = heads_from_linear(ctx, q, batch, token_count, bert.num_attention_heads, head_dim);
-    auto k_heads = heads_from_linear(ctx, k, batch, token_count, bert.num_attention_heads, head_dim);
-    auto v_heads = heads_from_linear(ctx, v, batch, token_count, bert.num_attention_heads, head_dim);
-
-    auto k_transposed = modules::TransposeModule({{0, 1, 3, 2}, k_heads.shape.rank}).build(ctx, k_heads);
-    auto scores = modules::MatMulModule{}.build(ctx, q_heads, k_transposed);
-    scores = core::wrap_tensor(ggml_scale(ctx.ggml, scores.tensor, 1.0f / std::sqrt(static_cast<float>(head_dim))),
-                               scores.shape, GGML_TYPE_F32);
-    if (mask != nullptr) {
-        auto mask_value =
-            core::wrap_tensor(ggml_cast(ctx.ggml, mask, GGML_TYPE_F32),
-                              core::TensorShape::from_dims({batch, 1, token_count, token_count}), GGML_TYPE_F32);
-        mask_value = modules::RepeatModule({scores.shape}).build(ctx, mask_value);
-        scores = modules::AddModule{}.build(ctx, scores, mask_value);
-    }
-    scores = core::ensure_backend_addressable_layout(ctx, scores);
-    auto probs = modules::SoftmaxModule{}.build(ctx, scores);
-
-    auto context = modules::MatMulModule{}.build(ctx, probs, v_heads);
-    context = modules::TransposeModule({{0, 2, 1, 3}, context.shape.rank}).build(ctx, context);
-    context = core::ensure_backend_addressable_layout(ctx, context);
-    auto attn_input =
-        core::reshape_tensor(ctx, context, core::TensorShape::from_dims({batch, token_count, bert.hidden_size}));
-
-    auto attn =
-        modules::LinearModule({attention.dense.in_features, attention.dense.out_features, attention.dense.use_bias})
-            .build(ctx, attn_input, {attention.dense.weight, attention.dense.bias});
-    attn = modules::AddModule{}.build(ctx, attn, x);
-    return modules::LayerNormModule({attention.layer_norm.channels, attention.layer_norm.eps, true, true})
-        .build(ctx, attn, {attention.layer_norm.weight, attention.layer_norm.bias});
-}
-
-core::TensorValue albert_layer(core::ModuleBuildContext &ctx, const core::TensorValue &x, ggml_tensor *mask,
-                               const KittenWeights::AlbertWeights &bert,
-                               const KittenWeights::AlbertLayerWeights &layer) {
-    auto y = albert_attention(ctx, x, mask, bert, layer.attention);
-    auto ffn = modules::LinearModule({layer.ffn.in_features, layer.ffn.out_features, layer.ffn.use_bias})
-                   .build(ctx, y, {layer.ffn.weight, layer.ffn.bias});
-    ffn = modules::GeluModule({modules::GeluApproximation::Tanh}).build(ctx, ffn);
-    ffn =
-        modules::LinearModule({layer.ffn_output.in_features, layer.ffn_output.out_features, layer.ffn_output.use_bias})
-            .build(ctx, ffn, {layer.ffn_output.weight, layer.ffn_output.bias});
-    ffn = modules::AddModule{}.build(ctx, ffn, y);
-    return modules::LayerNormModule({layer.full_layer_layer_norm.channels, layer.full_layer_layer_norm.eps, true, true})
-        .build(ctx, ffn, {layer.full_layer_layer_norm.weight, layer.full_layer_layer_norm.bias});
-}
-
-core::TensorValue plbert_last_hidden_state(core::ModuleBuildContext &ctx, ggml_tensor *input_ids,
-                                           ggml_tensor *attn_mask, ggml_tensor *position_ids,
-                                           ggml_tensor *token_type_ids, const KittenWeights &weights) {
-    auto input = core::wrap_tensor(input_ids, core::TensorShape::from_dims({1, input_ids->ne[0]}), GGML_TYPE_I32);
-    auto positions =
-        core::wrap_tensor(position_ids, core::TensorShape::from_dims({1, position_ids->ne[0]}), GGML_TYPE_I32);
-    auto token_types =
-        core::wrap_tensor(token_type_ids, core::TensorShape::from_dims({1, token_type_ids->ne[0]}), GGML_TYPE_I32);
-    auto word = modules::EmbeddingModule({weights.bert.embeddings.word_embeddings.num_embeddings,
-                                          weights.bert.embeddings.word_embeddings.embedding_dim})
-                    .build(ctx, input, weights.bert.embeddings.word_embeddings.weight);
-    auto pos = modules::EmbeddingModule({weights.bert.embeddings.position_embeddings.num_embeddings,
-                                         weights.bert.embeddings.position_embeddings.embedding_dim})
-                   .build(ctx, positions, weights.bert.embeddings.position_embeddings.weight);
-    auto tok = modules::EmbeddingModule({weights.bert.embeddings.token_type_embeddings.num_embeddings,
-                                         weights.bert.embeddings.token_type_embeddings.embedding_dim})
-                   .build(ctx, token_types, weights.bert.embeddings.token_type_embeddings.weight);
-    auto x = modules::AddModule{}.build(ctx, modules::AddModule{}.build(ctx, word, pos), tok);
-    x = modules::LayerNormModule(
-            {weights.bert.embeddings.layer_norm.channels, weights.bert.embeddings.layer_norm.eps, true, true})
-            .build(ctx, x, {weights.bert.embeddings.layer_norm.weight, weights.bert.embeddings.layer_norm.bias});
-    x = modules::LinearModule({weights.bert.embedding_hidden_mapping_in.in_features,
-                               weights.bert.embedding_hidden_mapping_in.out_features,
-                               weights.bert.embedding_hidden_mapping_in.use_bias})
-            .build(ctx, x,
-                   {weights.bert.embedding_hidden_mapping_in.weight, weights.bert.embedding_hidden_mapping_in.bias});
-
-    for (int64_t i = 0; i < weights.bert.num_hidden_layers; ++i) {
-        x = albert_layer(ctx, x, attn_mask, weights.bert, weights.bert.shared_layer);
-    }
-    return x;
-}
-
-} // namespace
-
-int64_t kitten_plbert_output_dim(std::shared_ptr<const KittenWeights> weights, bool project_hidden) {
-    if (!weights) {
-        throw std::runtime_error("Kitten weights are null");
-    }
-    return project_hidden ? weights->hidden_dim : weights->bert.hidden_size;
-}
 
 struct PlbertSession {
     std::shared_ptr<const KittenWeights> weights;
@@ -173,18 +31,13 @@ struct PlbertSession {
     int n_threads = 1;
     bool use_device_backend = false;
     ggml_context *ctx = nullptr;
-    ggml_tensor *ids = nullptr;
-    ggml_tensor *attn_mask = nullptr;
-    ggml_tensor *position_ids = nullptr;
-    ggml_tensor *token_type_ids = nullptr;
+    engine::modules::StyleTts2PlbertModule plbert;
     ggml_tensor *output = nullptr;
     ggml_cgraph *graph = nullptr;
     ggml_gallocr_t gallocr = nullptr;
     ggml_backend_graph_plan_t plan = nullptr;
     std::unique_ptr<ggml_backend, decltype(&core::free_backend)> blas{nullptr, core::free_backend};
     std::unique_ptr<ggml_backend_sched, decltype(&ggml_backend_sched_free)> scheduler{nullptr, ggml_backend_sched_free};
-    std::vector<int32_t> position_ids_host;
-    std::vector<int32_t> token_type_ids_host;
 
     PlbertSession(std::shared_ptr<const KittenWeights> weights_in, ggml_backend_t backend_in, int64_t token_count_in,
                   bool project_hidden_in, int n_threads_in, bool use_device_backend_in)
@@ -200,25 +53,9 @@ struct PlbertSession {
             throw std::runtime_error("failed to initialize ggml context for kitten_plbert_encode");
         }
         try {
-            ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, token_count, 1);
-            attn_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, token_count, token_count, 1, 1);
-            position_ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, token_count, 1);
-            token_type_ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, token_count, 1);
-            ggml_set_input(ids);
-            ggml_set_input(attn_mask);
-            ggml_set_input(position_ids);
-            ggml_set_output(position_ids);
-            ggml_set_input(token_type_ids);
-            ggml_set_output(token_type_ids);
-
             core::ModuleBuildContext build_ctx{ctx, "kitten.plbert"};
-            auto hidden = plbert_last_hidden_state(build_ctx, ids, attn_mask, position_ids, token_type_ids, *weights);
-            if (project_hidden) {
-                hidden = modules::LinearModule({weights->bert_encoder.in_features, weights->bert_encoder.out_features,
-                                                weights->bert_encoder.use_bias})
-                             .build(build_ctx, hidden, {weights->bert_encoder.weight, weights->bert_encoder.bias});
-            }
-            output = hidden.tensor;
+            using Gelu = engine::modules::StyleTts2PlbertModule::Gelu;
+            output = plbert.build(build_ctx, token_count, *weights, project_hidden, Gelu::FusedTanh).tensor;
             ggml_set_output(output);
             if (output->view_src != nullptr) {
                 ggml_set_output(output->view_src);
@@ -267,13 +104,7 @@ struct PlbertSession {
                     throw std::runtime_error("failed to create Kitten PL-BERT graph plan");
                 }
             }
-            position_ids_host.assign(static_cast<size_t>(token_count), 0);
-            token_type_ids_host.assign(static_cast<size_t>(token_count), 0);
-            for (int64_t t = 0; t < token_count; ++t) {
-                position_ids_host[static_cast<size_t>(t)] = static_cast<int32_t>(t);
-            }
-            ggml_backend_tensor_set(position_ids, position_ids_host.data(), 0, ggml_nbytes(position_ids));
-            ggml_backend_tensor_set(token_type_ids, token_type_ids_host.data(), 0, ggml_nbytes(token_type_ids));
+            plbert.initialize_inputs();
             engine::debug::timing_log_scalar("kitten.graph.build.plbert_alloc_ms", alloc_ms);
         } catch (...) {
             scheduler.reset();
@@ -313,24 +144,7 @@ struct PlbertSession {
     }
 
     std::vector<float> run(const std::vector<int32_t> &input_ids, bool read_back = true) {
-        if (input_ids.empty() || static_cast<int64_t>(input_ids.size()) > token_count) {
-            throw std::runtime_error("Kitten PL-BERT input length exceeds prepared capacity");
-        }
-        std::vector<int32_t> padded_ids(static_cast<size_t>(token_count), 0);
-        std::memcpy(padded_ids.data(), input_ids.data(), static_cast<size_t>(input_ids.size()) * sizeof(int32_t));
-        std::vector<int32_t> valid_mask(static_cast<size_t>(token_count), 0);
-        std::fill_n(valid_mask.begin(), input_ids.size(), 1);
-        std::vector<ggml_fp16_t> attn_mask_host;
-        const double mask_build_ms =
-            measure_ms([&]() { attn_mask_host = build_attention_mask(valid_mask, token_count, 1); });
-
-        const double input_upload_ms = measure_ms([&]() {
-            core::write_tensor_i32(
-                core::wrap_tensor(ids, core::TensorShape::from_dims({1, token_count}), GGML_TYPE_I32), padded_ids);
-            ggml_backend_tensor_set(attn_mask, attn_mask_host.data(), 0, ggml_nbytes(attn_mask));
-
-
-        });
+        plbert.set_tokens(input_ids, "kitten.plbert");
         core::set_backend_threads(backend, n_threads);
         ggml_status status = GGML_STATUS_SUCCESS;
         const double compute_ms =
@@ -339,26 +153,11 @@ struct PlbertSession {
             throw std::runtime_error(std::string("kitten_plbert_encode graph compute failed: ") +
                                      ggml_status_to_string(status));
         }
-        if (!read_back) {
-            engine::debug::timing_log_scalar("kitten.plbert.mask_build_ms", mask_build_ms);
-            engine::debug::timing_log_scalar("kitten.plbert.input_upload_ms", input_upload_ms);
-            engine::debug::timing_log_scalar("kitten.plbert.compute_ms", compute_ms);
-            return {};
-        }
-        std::vector<float> full;
-        const double output_read_ms = measure_ms([&]() { full = core::read_tensor_f32(output); });
-        const int64_t hidden_dim = output->ne[0];
-        std::vector<float> result(static_cast<size_t>(hidden_dim * static_cast<int64_t>(input_ids.size())));
-        const double output_slice_ms = measure_ms([&]() {
-            for (int64_t row = 0; row < static_cast<int64_t>(input_ids.size()); ++row) {
-                std::memcpy(result.data() + static_cast<ptrdiff_t>(row * hidden_dim),
-                            full.data() + static_cast<ptrdiff_t>(row * hidden_dim),
-                            static_cast<size_t>(hidden_dim) * sizeof(float));
-            }
-        });
-        engine::debug::timing_log_scalar("kitten.plbert.mask_build_ms", mask_build_ms);
-        engine::debug::timing_log_scalar("kitten.plbert.input_upload_ms", input_upload_ms);
         engine::debug::timing_log_scalar("kitten.plbert.compute_ms", compute_ms);
+        if (!read_back) return {};
+        std::vector<float> result;
+        const double output_read_ms = measure_ms([&]() { core::read_tensor_f32_into(output, result); });
+        const double output_slice_ms = measure_ms([&]() { result.resize(input_ids.size() * output->ne[0]); });
         engine::debug::timing_log_scalar("kitten.plbert.output_read_ms", output_read_ms);
         engine::debug::timing_log_scalar("kitten.plbert.output_slice_ms", output_slice_ms);
         return result;

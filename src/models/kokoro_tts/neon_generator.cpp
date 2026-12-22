@@ -24,16 +24,18 @@ neon::ExecutionPlan::Value residual(neon::ExecutionPlan &plan, neon::ExecutionPl
     if (!count || w.convs2.size() != count || w.adain1.size() != count || w.adain2.size() != count ||
         w.alpha1.size() != count || w.alpha2.size() != count)
         throw std::invalid_argument("Kokoro NEON residual weights inconsistent");
-    auto normalize = [&](neon::ExecutionPlan::Value x, const KokoroWeights::AdaIn1dWeights &norm) {
+    auto normalize = [&](neon::ExecutionPlan::Value x, const KokoroWeights::StyleAffine &norm) {
         const auto &fc = norm.fc;
+        const auto out_features = fc.weight.shape.dims[0];
+        const auto in_features = fc.weight.shape.dims[1];
         std::optional<neon::ExecutionPlan::Value> affine;
-        auto bias = fc.use_bias ? engine::core::read_tensor_float(fc.bias->tensor) : std::vector<float>{};
+        auto bias = engine::core::read_tensor_float(fc.bias.value().tensor);
         if (fc.weight.type == GGML_TYPE_Q8_0) {
             // Translate GGML storage at the model boundary; the library's
             // quantized operator keeps the original activation quantization.
             const auto raw = engine::core::read_tensor_bytes(fc.weight.tensor);
-            const size_t blocks = size_t(fc.in_features) * fc.out_features / 32;
-            if (fc.in_features % 32 || ggml_type_size(GGML_TYPE_Q8_0) != 34 || raw.size() != blocks * 34)
+            const size_t blocks = size_t(in_features) * out_features / 32;
+            if (in_features % 32 || ggml_type_size(GGML_TYPE_Q8_0) != 34 || raw.size() != blocks * 34)
                 throw std::invalid_argument("Kokoro Q8 style affine layout invalid");
             neon::BlockInt8Weights packed;
             packed.values.resize(blocks * 32);
@@ -44,10 +46,10 @@ neon::ExecutionPlan::Value residual(neon::ExecutionPlan &plan, neon::ExecutionPl
                 packed.scales[block] = ggml_fp16_to_fp32(scale);
                 std::memcpy(packed.values.data() + block * 32, raw.data() + block * 34 + 2, 32);
             }
-            affine = plan.add(neon::QuantizedLinear(int(fc.in_features), int(fc.out_features),
+            affine = plan.add(neon::QuantizedLinear(int(in_features), int(out_features),
                 std::move(packed), std::move(bias)), {style});
         } else {
-            affine = plan.add(neon::Linear(int(fc.in_features), int(fc.out_features),
+            affine = plan.add(neon::Linear(int(in_features), int(out_features),
                 engine::assets::tensor_data_to_f32("Kokoro style affine",
                     {fc.weight.shape, fc.weight.type, engine::core::read_tensor_bytes(fc.weight.tensor)}), std::move(bias)), {style});
         }
@@ -82,9 +84,9 @@ KokoroNeonGenerator::KokoroNeonGenerator(const KokoroWeights::GeneratorWeights &
         const auto &up = w.ups[stage];
         if (up.groups != 1) throw std::invalid_argument("Kokoro generator upsampling requires groups=1");
         x = neon::build_conv_transpose1d(plan_, x,
-            {int(up.in_channels), int(up.out_channels), int(up.kernel), int(up.stride), int(up.padding), int(up.output_padding)},
-            engine::core::read_tensor_float(up.weight.tensor),
-            up.use_bias ? engine::core::read_tensor_float(up.bias->tensor) : std::vector<float>{});
+            {int(up.config.in_channels), int(up.config.out_channels), int(up.config.kernel_size), int(up.config.stride), int(up.padding), int(up.output_padding)},
+            engine::core::read_tensor_float(up.weights.weight.tensor),
+            up.config.use_bias ? engine::core::read_tensor_float(up.weights.bias->tensor) : std::vector<float>{});
         if (stage + 1 == w.ups.size()) x = plan_.add(neon::ReflectPad1d(1, 0), {x});
         x = plan_.add(neon::ScaleAdd({1.0F}), {x, source});
         std::optional<neon::ExecutionPlan::Value> sum;

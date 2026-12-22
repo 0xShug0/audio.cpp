@@ -5,16 +5,8 @@
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
-#include "engine/framework/modules/activation_modules.h"
-#include "engine/framework/modules/conditioning_modules.h"
-#include "engine/framework/modules/conv_modules.h"
-#include "engine/framework/modules/streaming_conv_modules.h"
-#include "engine/framework/modules/linear_module.h"
+#include "engine/framework/modules/speech_decoders/styletts2_runtime.h"
 #include "engine/framework/modules/lookup_modules.h"
-#include "engine/framework/modules/norm_modules.h"
-#include "engine/framework/modules/primitive_modules.h"
-#include "engine/framework/modules/recurrent_modules.h"
-#include "engine/framework/modules/structural_modules.h"
 
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -45,413 +37,6 @@ int64_t checked_capacity(int64_t value, int64_t max_value) {
         throw std::runtime_error("kitten requested capacity exceeds maximum");
     }
     return value;
-}
-
-struct TimeMaskInputs {
-    ggml_tensor *keep = nullptr;
-    ggml_tensor *norm = nullptr;
-    int64_t frame_capacity = 0;
-};
-
-const TimeMaskInputs &add_time_mask_inputs(ggml_context *ctx, std::vector<TimeMaskInputs> &masks,
-                                           int64_t frame_capacity) {
-    if (frame_capacity <= 0) {
-        throw std::runtime_error("kitten predictor mask capacity must be positive");
-    }
-    TimeMaskInputs mask = {};
-    mask.keep = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, frame_capacity, 1);
-    mask.norm = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, frame_capacity, 1);
-    mask.frame_capacity = frame_capacity;
-    ggml_set_input(mask.keep);
-    ggml_set_input(mask.norm);
-    masks.push_back(mask);
-    return masks.back();
-}
-
-const TimeMaskInputs &add_keep_mask_input(ggml_context *ctx, std::vector<TimeMaskInputs> &masks,
-                                          int64_t frame_capacity) {
-    if (frame_capacity <= 0) {
-        throw std::runtime_error("kitten predictor keep-mask capacity must be positive");
-    }
-    TimeMaskInputs mask = {};
-    mask.keep = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, frame_capacity, 1);
-    mask.frame_capacity = frame_capacity;
-    ggml_set_input(mask.keep);
-    masks.push_back(mask);
-    return masks.back();
-}
-
-ggml_tensor *build_masked_adain_ct(core::ModuleBuildContext &build_ctx, ggml_tensor *x, const core::TensorValue &gamma,
-                                   const core::TensorValue &beta, int64_t channels, float eps,
-                                   std::vector<TimeMaskInputs> &masks) {
-    const TimeMaskInputs &mask = add_time_mask_inputs(build_ctx.ggml, masks, x->ne[0]);
-    const auto x_value = core::wrap_tensor(x, core::TensorShape::from_dims({channels, x->ne[0]}), GGML_TYPE_F32);
-    const auto mask_shape = core::TensorShape::from_dims({1, x->ne[0]});
-    const auto keep = modules::RepeatModule({x_value.shape})
-                          .build(build_ctx, core::wrap_tensor(mask.keep, mask_shape, GGML_TYPE_F32));
-    const auto norm = modules::RepeatModule({x_value.shape})
-                          .build(build_ctx, core::wrap_tensor(mask.norm, mask_shape, GGML_TYPE_F32));
-    const auto masked = modules::MulModule{}.build(build_ctx, x_value, norm);
-    const auto mean = modules::ReduceMeanModule({1}).build(build_ctx, masked);
-    const auto mean_rep = modules::RepeatModule({x_value.shape}).build(build_ctx, mean);
-    const auto centered =
-        core::wrap_tensor(ggml_sub(build_ctx.ggml, x_value.tensor, mean_rep.tensor), x_value.shape, GGML_TYPE_F32);
-    const auto centered_for_variance = modules::MulModule{}.build(build_ctx, centered, norm);
-    const auto squared = modules::MulModule{}.build(build_ctx, centered, centered_for_variance);
-    const auto variance = modules::ReduceMeanModule({1}).build(build_ctx, squared);
-    const auto stddev = modules::SqrtModule{}.build(
-        build_ctx,
-        core::wrap_tensor(ggml_scale_bias(build_ctx.ggml, variance.tensor, 1.0f, eps), variance.shape, GGML_TYPE_F32));
-    const auto stddev_rep = modules::RepeatModule({x_value.shape}).build(build_ctx, stddev);
-    auto normalized =
-        core::wrap_tensor(ggml_div(build_ctx.ggml, centered.tensor, stddev_rep.tensor), x_value.shape, GGML_TYPE_F32);
-    normalized = modules::MulModule{}.build(build_ctx, normalized, keep);
-    core::validate_shape(gamma, core::TensorShape::from_dims({channels}), "kitten predictor adain gamma");
-    core::validate_shape(beta, core::TensorShape::from_dims({channels}), "kitten predictor adain beta");
-    const auto gamma_bc = core::reshape_tensor(build_ctx, gamma, core::TensorShape::from_dims({channels, 1}));
-    const auto beta_bc = core::reshape_tensor(build_ctx, beta, core::TensorShape::from_dims({channels, 1}));
-    const auto scaled = modules::MulModule{}.build(build_ctx, normalized, gamma_bc);
-    const auto out = modules::AddModule{}.build(build_ctx, scaled, beta_bc);
-    return modules::MulModule{}.build(build_ctx, out, keep).tensor;
-}
-
-void upload_time_masks(const std::vector<TimeMaskInputs> &masks, int64_t valid_base_frames,
-                       int64_t base_frame_capacity) {
-    if (valid_base_frames <= 0 || valid_base_frames > base_frame_capacity) {
-        throw std::runtime_error("kitten predictor valid frame count exceeds prepared capacity");
-    }
-    for (const TimeMaskInputs &mask : masks) {
-        if (mask.frame_capacity <= 0 || (valid_base_frames * mask.frame_capacity) % base_frame_capacity != 0) {
-            throw std::runtime_error("kitten predictor mask capacity is not aligned with graph capacity");
-        }
-        const int64_t valid_frames = (valid_base_frames * mask.frame_capacity) / base_frame_capacity;
-        if (valid_frames <= 0 || valid_frames > mask.frame_capacity) {
-            throw std::runtime_error("kitten predictor mask valid frame count is invalid");
-        }
-        std::vector<float> keep(static_cast<size_t>(mask.frame_capacity), 0.0f);
-        std::vector<float> norm(static_cast<size_t>(mask.frame_capacity), 0.0f);
-        std::fill(keep.begin(), keep.begin() + valid_frames, 1.0f);
-        const float norm_value = static_cast<float>(mask.frame_capacity) / static_cast<float>(valid_frames);
-        std::fill(norm.begin(), norm.begin() + valid_frames, norm_value);
-        core::write_tensor_f32(
-            core::wrap_tensor(mask.keep, core::TensorShape::from_dims({1, mask.frame_capacity}), GGML_TYPE_F32), keep);
-        if (mask.norm != nullptr) {
-            core::write_tensor_f32(
-                core::wrap_tensor(mask.norm, core::TensorShape::from_dims({1, mask.frame_capacity}), GGML_TYPE_F32),
-                norm);
-        }
-    }
-}
-
-core::TensorValue make_zero_lstm_state(core::ModuleBuildContext &ctx, int64_t hidden_size,
-                                       std::vector<ggml_tensor *> &zero_state_inputs) {
-    auto tensor = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, hidden_size}));
-    ggml_set_input(tensor.tensor);
-    ggml_set_output(tensor.tensor);
-    zero_state_inputs.push_back(tensor.tensor);
-    return tensor;
-}
-
-void upload_zero_state_inputs(const std::vector<ggml_tensor *> &zero_state_inputs) {
-    for (ggml_tensor *tensor : zero_state_inputs) {
-        std::vector<float> zeros(static_cast<size_t>(ggml_nelements(tensor)), 0.0f);
-        core::write_tensor_f32(
-            core::wrap_tensor(tensor, core::TensorShape::from_dims({ggml_nelements(tensor)}), GGML_TYPE_F32), zeros);
-    }
-}
-
-modules::LSTMSequenceOutputs
-build_lstm_sequence_combined_input_bias(core::ModuleBuildContext &ctx, const core::TensorValue &input,
-                                        const KittenWeights::LstmWeights &lstm, bool reverse,
-                                        const core::TensorValue &initial_hidden, const core::TensorValue &initial_cell,
-                                        const core::TensorValue *valid_mask, bool preserve_inactive_state) {
-    core::validate_shape(input, core::TensorShape::from_dims({input.shape.dims[0], lstm.input_size}), "input");
-    if (valid_mask != nullptr) {
-        core::validate_shape(*valid_mask, core::TensorShape::from_dims({input.shape.dims[0], 1}), "valid_mask");
-    }
-    const int64_t frames = input.shape.dims[0];
-    const int64_t gates = 4 * lstm.hidden_size;
-    const auto &weight_ih = reverse ? lstm.weight_ih_l0_reverse : lstm.weight_ih_l0;
-    const auto &weight_hh = reverse ? lstm.weight_hh_l0_reverse : lstm.weight_hh_l0;
-    const auto &combined_bias = reverse ? lstm.combined_bias_l0_reverse : lstm.combined_bias_l0;
-    const auto projected_inputs = modules::LinearModule({lstm.input_size, gates, true})
-                                      .build(ctx, input,
-                                             {
-                                                 weight_ih,
-                                                 combined_bias,
-                                             });
-
-    std::vector<core::TensorValue> steps(static_cast<size_t>(frames));
-    auto hidden = initial_hidden;
-    auto cell = initial_cell;
-    const modules::ConcatModule concat_rows({0});
-
-    for (int64_t step = 0; step < frames; ++step) {
-        const int64_t t = reverse ? (frames - 1 - step) : step;
-        const auto previous_hidden = hidden;
-        const auto previous_cell = cell;
-        const auto projected_x_t = modules::SliceModule({0, t, 1}).build(ctx, projected_inputs);
-        const auto projected_hidden = modules::LinearModule({lstm.hidden_size, gates, false})
-                                          .build(ctx, hidden,
-                                                 {
-                                                     weight_hh,
-                                                     core::TensorValue{},
-                                                 });
-        const auto gate_values = modules::AddModule{}.build(ctx, projected_x_t, projected_hidden);
-
-        const auto input_gate =
-            modules::SigmoidModule().build(ctx, modules::SliceModule({1, 0, lstm.hidden_size}).build(ctx, gate_values));
-        const auto forget_gate = modules::SigmoidModule().build(
-            ctx, modules::SliceModule({1, lstm.hidden_size, lstm.hidden_size}).build(ctx, gate_values));
-        const auto candidate = modules::TanhModule().build(
-            ctx, modules::SliceModule({1, 2 * lstm.hidden_size, lstm.hidden_size}).build(ctx, gate_values));
-        const auto output_gate = modules::SigmoidModule().build(
-            ctx, modules::SliceModule({1, 3 * lstm.hidden_size, lstm.hidden_size}).build(ctx, gate_values));
-        const auto kept_cell = modules::MulModule{}.build(ctx, forget_gate, cell);
-        const auto written_cell = modules::MulModule{}.build(ctx, input_gate, candidate);
-        cell = modules::AddModule{}.build(ctx, kept_cell, written_cell);
-        const auto activated_cell = modules::TanhModule().build(ctx, cell);
-        hidden = modules::MulModule{}.build(ctx, output_gate, activated_cell);
-        if (valid_mask != nullptr) {
-            const auto active = modules::SliceModule({0, t, 1}).build(ctx, *valid_mask);
-            const auto active_hidden = modules::RepeatModule({hidden.shape}).build(ctx, active);
-            if (preserve_inactive_state) {
-                const auto inactive_hidden = core::wrap_tensor(
-                    ggml_scale_bias(ctx.ggml, active_hidden.tensor, -1.0f, 1.0f), hidden.shape, GGML_TYPE_F32);
-                const auto kept_hidden = modules::MulModule{}.build(ctx, previous_hidden, inactive_hidden);
-                const auto written_hidden = modules::MulModule{}.build(ctx, hidden, active_hidden);
-                hidden = modules::AddModule{}.build(ctx, written_hidden, kept_hidden);
-
-                const auto active_cell = modules::RepeatModule({cell.shape}).build(ctx, active);
-                const auto inactive_cell = core::wrap_tensor(ggml_scale_bias(ctx.ggml, active_cell.tensor, -1.0f, 1.0f),
-                                                             cell.shape, GGML_TYPE_F32);
-                const auto kept_cell = modules::MulModule{}.build(ctx, previous_cell, inactive_cell);
-                const auto written_cell = modules::MulModule{}.build(ctx, cell, active_cell);
-                cell = modules::AddModule{}.build(ctx, written_cell, kept_cell);
-            } else {
-                hidden = modules::MulModule{}.build(ctx, hidden, active_hidden);
-                cell = modules::MulModule{}.build(ctx, cell, modules::RepeatModule({cell.shape}).build(ctx, active));
-            }
-        }
-        steps[static_cast<size_t>(t)] = hidden;
-    }
-
-    // The framework's batched sequence path uses the same balanced assembly:
-    // copy each row O(log T) times, rather than recopying every growing prefix.
-    while (steps.size() > 1) {
-        std::vector<core::TensorValue> merged;
-        merged.reserve((steps.size() + 1) / 2);
-        for (size_t i = 0; i < steps.size(); i += 2)
-            merged.push_back(i + 1 < steps.size() ? concat_rows.build(ctx, steps[i], steps[i + 1]) : steps[i]);
-        steps = std::move(merged);
-    }
-    return modules::LSTMSequenceOutputs{steps.front(), hidden, cell};
-}
-
-modules::LSTMSequenceOutputs build_lstm_sequence_combined_input_bias(core::ModuleBuildContext &ctx,
-                                                                     const core::TensorValue &input,
-                                                                     const KittenWeights::LstmWeights &lstm,
-                                                                     bool reverse, const core::TensorValue *valid_mask,
-                                                                     std::vector<ggml_tensor *> &zero_state_inputs) {
-    return build_lstm_sequence_combined_input_bias(
-        ctx, input, lstm, reverse, make_zero_lstm_state(ctx, lstm.hidden_size, zero_state_inputs),
-        make_zero_lstm_state(ctx, lstm.hidden_size, zero_state_inputs), valid_mask, false);
-}
-
-modules::BidirectionalLSTMOutputs build_bidirectional_lstm_combined_input_bias(
-    core::ModuleBuildContext &ctx, const core::TensorValue &input, const KittenWeights::LstmWeights &lstm,
-    const core::TensorValue *valid_mask, std::vector<ggml_tensor *> &zero_state_inputs) {
-    const auto forward =
-        build_lstm_sequence_combined_input_bias(ctx, input, lstm, false, valid_mask, zero_state_inputs);
-    const auto reverse = build_lstm_sequence_combined_input_bias(ctx, input, lstm, true, valid_mask, zero_state_inputs);
-    const auto sequence = modules::ConcatModule({1}).build(ctx, forward.sequence, reverse.sequence);
-    return {sequence, forward.hidden, forward.cell, reverse.hidden, reverse.cell};
-}
-
-core::TensorValue apply_time_mask(core::ModuleBuildContext &ctx, const core::TensorValue &value,
-                                  const core::TensorValue &mask) {
-    return modules::MulModule{}.build(ctx, value, modules::RepeatModule({value.shape}).build(ctx, mask));
-}
-
-template <typename ConvWeightsT> modules::Conv1dWeights make_conv1d_weights(const ConvWeightsT &conv) {
-    modules::Conv1dWeights weights = {};
-    weights.weight = conv.weight;
-    if (conv.use_bias) {
-        weights.bias = conv.bias;
-    }
-    return weights;
-}
-
-modules::ConvTranspose1dWeights
-make_conv_transpose1d_weights(const KittenWeights::WeightNormConvTranspose1dWeights &conv) {
-    modules::ConvTranspose1dWeights weights = {};
-    weights.weight = conv.weight;
-    if (conv.use_bias) {
-        weights.bias = conv.bias;
-    }
-    return weights;
-}
-
-template <typename ConvWeightsT>
-ggml_tensor *build_standard_conv1d_ct_predictor(ggml_context *ctx, ggml_tensor *input, const ConvWeightsT &conv) {
-    if (conv.groups != 1) {
-        throw std::runtime_error("kitten predictor conv1d requires groups == 1");
-    }
-    core::ModuleBuildContext build_ctx = {};
-    build_ctx.ggml = ctx;
-    const auto input_ct = core::wrap_tensor(ggml_cont(ctx, input),
-                                            core::TensorShape::from_dims({input->ne[1], input->ne[0]}), GGML_TYPE_F32);
-    const auto input_bct = modules::ReshapeModule({core::TensorShape::from_dims({1, conv.in_channels, input->ne[0]})})
-                               .build(build_ctx, input_ct);
-    const auto output_bct =
-        modules::Conv1dModule({conv.in_channels, conv.out_channels, conv.kernel, static_cast<int>(conv.stride),
-                               static_cast<int>(conv.padding), static_cast<int>(conv.dilation), conv.use_bias})
-            .build(build_ctx, input_bct, make_conv1d_weights(conv));
-    return modules::ReshapeModule({core::TensorShape::from_dims({conv.out_channels, output_bct.shape.dims[2]})})
-        .build(build_ctx, output_bct)
-        .tensor;
-}
-
-ggml_tensor *build_grouped_conv_transpose1d_ct_predictor(ggml_context *ctx, ggml_tensor *input,
-                                                         const KittenWeights::WeightNormConvTranspose1dWeights &conv) {
-    const int64_t grouped_in = conv.in_channels / conv.groups;
-    const int64_t grouped_out = conv.out_channels / conv.groups;
-    if (conv.groups == conv.in_channels && conv.in_channels == conv.out_channels && grouped_in == 1 &&
-        grouped_out == 1) {
-        core::ModuleBuildContext build_ctx = {};
-        build_ctx.ggml = ctx;
-        const auto input_ct = core::wrap_tensor(
-            ggml_cont(ctx, input), core::TensorShape::from_dims({input->ne[1], input->ne[0]}), GGML_TYPE_F32);
-        const auto input_bct =
-            modules::ReshapeModule({core::TensorShape::from_dims({1, conv.in_channels, input->ne[0]})})
-                .build(build_ctx, input_ct);
-        modules::DepthwiseConvTranspose1dWeights weights = {};
-        weights.weight = conv.depthwise_weight;
-        if (weights.weight.type != GGML_TYPE_F32) {
-            weights.weight = core::wrap_tensor(ggml_cast(ctx, weights.weight.tensor, GGML_TYPE_F32), weights.weight.shape, GGML_TYPE_F32);
-        }
-        if (conv.use_bias) {
-            weights.bias = conv.bias;
-        }
-        auto output_bct = modules::DepthwiseConvTranspose1dModule({conv.in_channels, conv.kernel,
-                                                                   static_cast<int>(conv.stride), conv.use_bias})
-                              .build(build_ctx, input_bct, weights);
-        const int64_t cropped_len =
-            (input->ne[0] - 1) * conv.stride - 2 * conv.padding + conv.kernel + conv.output_padding;
-        const auto cropped =
-            core::wrap_tensor(ggml_cont(ctx, ggml_view_3d(ctx, output_bct.tensor, cropped_len, conv.out_channels, 1,
-                                                          output_bct.tensor->nb[1], output_bct.tensor->nb[2],
-                                                          static_cast<size_t>(conv.padding) * sizeof(float))),
-                              core::TensorShape::from_dims({1, conv.out_channels, cropped_len}), GGML_TYPE_F32);
-        return modules::ReshapeModule({core::TensorShape::from_dims({conv.out_channels, cropped.shape.dims[2]})})
-            .build(build_ctx, cropped)
-            .tensor;
-    }
-    throw std::runtime_error("kitten predictor grouped conv_transpose1d supports "
-                             "only depthwise layout");
-}
-
-ggml_tensor *build_conv_transpose1d_ct_predictor(ggml_context *ctx, ggml_tensor *input,
-                                                 const KittenWeights::WeightNormConvTranspose1dWeights &conv) {
-    if (conv.groups > 1) {
-        return build_grouped_conv_transpose1d_ct_predictor(ctx, input, conv);
-    }
-    core::ModuleBuildContext build_ctx = {};
-    build_ctx.ggml = ctx;
-    const auto input_ct = core::wrap_tensor(ggml_cont(ctx, input),
-                                            core::TensorShape::from_dims({input->ne[1], input->ne[0]}), GGML_TYPE_F32);
-    const auto input_bct = modules::ReshapeModule({core::TensorShape::from_dims({1, conv.in_channels, input->ne[0]})})
-                               .build(build_ctx, input_ct);
-    auto output_bct = modules::ConvTranspose1dModule({conv.in_channels, conv.out_channels, conv.kernel,
-                                                      static_cast<int>(conv.stride), 0, 1, conv.use_bias})
-                          .build(build_ctx, input_bct, make_conv_transpose1d_weights(conv));
-    const int64_t cropped_len = (input->ne[0] - 1) * conv.stride - 2 * conv.padding + conv.kernel + conv.output_padding;
-    const auto cropped = core::wrap_tensor(
-        ggml_cont(ctx, ggml_view_3d(ctx, output_bct.tensor, cropped_len, conv.out_channels, 1, output_bct.tensor->nb[1],
-                                    output_bct.tensor->nb[2], static_cast<size_t>(conv.padding) * sizeof(float))),
-        core::TensorShape::from_dims({1, conv.out_channels, cropped_len}), GGML_TYPE_F32);
-    return modules::ReshapeModule({core::TensorShape::from_dims({conv.out_channels, cropped.shape.dims[2]})})
-        .build(build_ctx, cropped)
-        .tensor;
-}
-
-ggml_tensor *build_adaptive_instance_norm_ct_predictor(ggml_context *ctx, ggml_tensor *x,
-                                                       const KittenWeights::AdaIn1dWeights &weights,
-                                                       const core::TensorValue &style,
-                                                       std::vector<TimeMaskInputs> &masks, bool use_time_masks) {
-    const int64_t channels = x->ne[1];
-    core::ModuleBuildContext build_ctx = {};
-    build_ctx.ggml = ctx;
-    const auto affine = modules::LinearModule({weights.fc.in_features, weights.fc.out_features, weights.fc.use_bias})
-                            .build(build_ctx, style,
-                                   {
-                                       weights.fc.weight,
-                                       weights.fc.bias,
-                                   });
-    const auto scale_delta = modules::SliceModule({1, 0, channels}).build(build_ctx, affine);
-    const auto shift = modules::SliceModule({1, channels, channels}).build(build_ctx, affine);
-    const auto gamma_2d =
-        core::wrap_tensor(ggml_scale_bias(ctx, scale_delta.tensor, 1.0f, 1.0f), scale_delta.shape, GGML_TYPE_F32);
-    const auto gamma = core::wrap_tensor(ggml_reshape_1d(ctx, gamma_2d.tensor, channels),
-                                         core::TensorShape::from_dims({channels}), GGML_TYPE_F32);
-    const auto beta = core::wrap_tensor(ggml_reshape_1d(ctx, shift.tensor, channels),
-                                        core::TensorShape::from_dims({channels}), GGML_TYPE_F32);
-    if (use_time_masks) {
-        return build_masked_adain_ct(build_ctx, x, gamma, beta, channels, weights.eps, masks);
-    }
-    const auto input = core::wrap_tensor(x, core::TensorShape::from_dims({channels, x->ne[0]}), GGML_TYPE_F32);
-    return modules::AdaptiveInstanceNorm1dModule({channels, weights.eps}).build(build_ctx, input, {gamma, beta}).tensor;
-}
-
-ggml_tensor *build_adain_resblock_ct_predictor(ggml_context *ctx, ggml_tensor *x,
-                                               const KittenWeights::AdainResBlock1dWeights &block,
-                                               const core::TensorValue &style_predictor,
-                                               const core::TensorValue &style_decoder, bool use_decoder_style,
-                                               std::vector<TimeMaskInputs> &masks, bool use_time_masks) {
-    const auto &style = use_decoder_style ? style_decoder : style_predictor;
-    ggml_tensor *shortcut = x;
-    if (block.upsample) {
-        core::ModuleBuildContext build_ctx = {};
-        build_ctx.ggml = ctx;
-        const auto input = core::wrap_tensor(x, core::TensorShape::from_dims({x->ne[1], x->ne[0]}), GGML_TYPE_F32);
-        const auto upsampled =
-            modules::Interpolate1dModule({x->ne[0] * 2, modules::Interpolate1dMode::Nearest}).build(build_ctx, input);
-        shortcut = upsampled.tensor;
-    }
-    if (block.learned_sc) {
-        shortcut = build_standard_conv1d_ct_predictor(ctx, shortcut, block.conv1x1);
-    }
-
-    ggml_tensor *residual =
-        build_adaptive_instance_norm_ct_predictor(ctx, x, block.norm1, style, masks, use_time_masks);
-    residual = ggml_leaky_relu(ctx, residual, 0.2f, false);
-    if (block.use_pool) {
-        residual = build_conv_transpose1d_ct_predictor(ctx, residual, block.pool);
-    }
-    residual = build_standard_conv1d_ct_predictor(ctx, residual, block.conv1);
-    residual = build_adaptive_instance_norm_ct_predictor(ctx, residual, block.norm2, style, masks, use_time_masks);
-    residual = ggml_leaky_relu(ctx, residual, 0.2f, false);
-    residual = build_standard_conv1d_ct_predictor(ctx, residual, block.conv2);
-    core::ModuleBuildContext add_ctx = {};
-    add_ctx.ggml = ctx;
-    const auto residual_value =
-        core::wrap_tensor(residual, core::TensorShape::from_dims({residual->ne[1], residual->ne[0]}), GGML_TYPE_F32);
-    const auto shortcut_value =
-        core::wrap_tensor(shortcut, core::TensorShape::from_dims({shortcut->ne[1], shortcut->ne[0]}), GGML_TYPE_F32);
-    ggml_tensor *out = ggml_scale(ctx, modules::AddModule{}.build(add_ctx, residual_value, shortcut_value).tensor,
-                                  0.7071067811865475f);
-    if (!use_time_masks) {
-        return out;
-    }
-    const TimeMaskInputs &mask = add_keep_mask_input(ctx, masks, out->ne[0]);
-    core::ModuleBuildContext mask_ctx = {};
-    mask_ctx.ggml = ctx;
-    const auto out_value =
-        core::wrap_tensor(out, core::TensorShape::from_dims({out->ne[1], out->ne[0]}), GGML_TYPE_F32);
-    const auto keep = modules::RepeatModule({out_value.shape})
-                          .build(mask_ctx, core::wrap_tensor(mask.keep, core::TensorShape::from_dims({1, out->ne[0]}),
-                                                             GGML_TYPE_F32));
-    return modules::MulModule{}.build(mask_ctx, out_value, keep).tensor;
 }
 
 struct PredictorPreTailOutputs {
@@ -501,7 +86,6 @@ class PredictorPreTailGraphRuntime {
     struct DurationSession {
         const KittenWeights *weights = nullptr;
         int64_t token_count = 0;
-        bool use_valid_mask = false;
         int n_threads = 1;
         KittenPredictorGraphConfig graph_config = {};
         ggml_backend_t backend = nullptr;
@@ -510,7 +94,7 @@ class PredictorPreTailGraphRuntime {
         ggml_gallocr_t gallocr = nullptr;
         ggml_backend_graph_plan_t plan = nullptr;
         core::TensorValue plbert_hidden_tc = {};
-        core::TensorValue valid_mask_tc = {};
+        modules::StyleTts2PredictorModule predictor{modules::LSTMConcatOrder::Balanced};
         core::TensorValue style_predictor = {};
         core::TensorValue speed = {};
         core::TensorValue durations_scaled = {};
@@ -518,7 +102,7 @@ class PredictorPreTailGraphRuntime {
 
         DurationSession(const KittenWeights &weights_in, ggml_backend_t backend_in, int64_t token_count_in,
                         bool use_valid_mask_in, int n_threads_in, KittenPredictorGraphConfig graph_config_in)
-            : weights(&weights_in), token_count(token_count_in), use_valid_mask(use_valid_mask_in),
+            : weights(&weights_in), token_count(token_count_in),
               n_threads(n_threads_in), graph_config(graph_config_in), backend(backend_in) {
             ggml_init_params params = {};
             params.mem_size = graph_config.duration_graph_bytes;
@@ -530,7 +114,6 @@ class PredictorPreTailGraphRuntime {
             }
 
             try {
-                std::vector<ggml_tensor *> zero_state_inputs;
 
                 core::ModuleBuildContext build_ctx = {};
                 build_ctx.ggml = ctx;
@@ -539,10 +122,8 @@ class PredictorPreTailGraphRuntime {
 
                 plbert_hidden_tc = core::make_tensor(build_ctx, GGML_TYPE_F32,
                                                      core::TensorShape::from_dims({token_count, weights->hidden_dim}));
-                if (use_valid_mask) {
-                    valid_mask_tc =
-                        core::make_tensor(build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({token_count, 1}));
-                    ggml_set_input(valid_mask_tc.tensor);
+                if (use_valid_mask_in) {
+                    predictor.prepare_mask(build_ctx, token_count);
                 }
                 style_predictor =
                     core::make_tensor(build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, weights->style_dim}));
@@ -551,72 +132,10 @@ class PredictorPreTailGraphRuntime {
                 ggml_set_input(style_predictor.tensor);
                 ggml_set_input(speed.tensor);
 
-                const auto concat_with_style = [&](const core::TensorValue &x_tc) {
-                    const auto repeated_style =
-                        modules::RepeatModule(
-                            {core::TensorShape::from_dims({x_tc.shape.dims[0], style_predictor.shape.dims[1]})})
-                            .build(build_ctx, style_predictor);
-                    return modules::ConcatModule({1}).build(build_ctx, x_tc, repeated_style);
-                };
-
-                const auto apply_adaptive_layer_norm = [&](const core::TensorValue &x_tc,
-                                                           const KittenWeights::AdaLayerNormWeights &ada_weights) {
-                    const int64_t hidden = ada_weights.fc.out_features / 2;
-                    const int64_t cond = ada_weights.fc.in_features;
-                    const auto normed =
-                        modules::LayerNormModule({hidden, ada_weights.eps, false, false}).build(build_ctx, x_tc, {});
-                    const auto affine =
-                        modules::LinearModule({cond, hidden * 2, ada_weights.fc.use_bias})
-                            .build(build_ctx, style_predictor, {ada_weights.fc.weight, ada_weights.fc.bias});
-                    const auto scale_delta = modules::SliceModule({1, 0, hidden}).build(build_ctx, affine);
-                    const auto shift_vec = modules::SliceModule({1, hidden, hidden}).build(build_ctx, affine);
-                    const auto scale_vec = core::wrap_tensor(ggml_scale_bias(ctx, scale_delta.tensor, 1.0f, 1.0f),
-                                                             scale_delta.shape, GGML_TYPE_F32);
-                    const auto scale =
-                        modules::RepeatModule({core::TensorShape::from_dims({x_tc.shape.dims[0], hidden})})
-                            .build(build_ctx, scale_vec);
-                    const auto shift =
-                        modules::RepeatModule({core::TensorShape::from_dims({x_tc.shape.dims[0], hidden})})
-                            .build(build_ctx, shift_vec);
-                    const auto scaled = modules::MulModule{}.build(build_ctx, normed, scale);
-                    return modules::AddModule{}.build(build_ctx, scaled, shift);
-                };
-
-                const auto build_duration_bidir_lstm = [&](const core::TensorValue &input,
-                                                           const KittenWeights::LstmWeights &lstm) {
-                    return build_bidirectional_lstm_combined_input_bias(
-                        build_ctx, input, lstm, use_valid_mask ? &valid_mask_tc : nullptr, zero_state_inputs);
-                };
-
-                duration_features_tc = concat_with_style(plbert_hidden_tc);
-                for (size_t i = 0; i < weights->predictor.duration_encoder.lstms.size(); ++i) {
-                    const auto &lstm = weights->predictor.duration_encoder.lstms[i];
-                    const auto lstm_outs = build_duration_bidir_lstm(duration_features_tc, lstm);
-                    duration_features_tc = concat_with_style(apply_adaptive_layer_norm(
-                        lstm_outs.sequence, weights->predictor.duration_encoder.ada_layer_norms[i]));
-                }
-
-                const auto predictor_hidden_tc =
-                    build_duration_bidir_lstm(duration_features_tc, weights->predictor.lstm).sequence;
-
-                auto logits =
-                    modules::LinearModule({weights->predictor.duration_proj.in_features,
-                                           weights->predictor.duration_proj.out_features,
-                                           weights->predictor.duration_proj.use_bias})
-                        .build(build_ctx, predictor_hidden_tc,
-                               {
-                                   weights->predictor.duration_proj.weight,
-                                   weights->predictor.duration_proj.use_bias ? *weights->predictor.duration_proj.bias
-                                                                             : core::TensorValue{},
-                               });
-
-                auto sig = modules::SigmoidModule().build(build_ctx, logits);
-                auto flat =
-                    core::reshape_tensor(build_ctx, sig, core::TensorShape::from_dims({token_count, weights->max_dur}));
-                auto summed = modules::ReduceSumModule({-1}).build(build_ctx, flat);
-                auto scaled =
-                    core::wrap_tensor(ggml_div(ctx, summed.tensor, speed.tensor), summed.shape, GGML_TYPE_F32);
-                durations_scaled = scaled;
+                const auto result = predictor.duration(build_ctx, *weights, plbert_hidden_tc, style_predictor,
+                                                       speed);
+                duration_features_tc = result.features;
+                durations_scaled = result.scaled;
                 ggml_set_output(durations_scaled.tensor);
                 if (durations_scaled.tensor->view_src != nullptr) {
                     ggml_set_output(durations_scaled.tensor->view_src);
@@ -629,7 +148,6 @@ class PredictorPreTailGraphRuntime {
                 graph = ggml_new_graph_custom(ctx, graph_config.graph_node_capacity, false);
                 ggml_build_forward_expand(graph, durations_scaled.tensor);
                 ggml_build_forward_expand(graph, duration_features_tc.tensor);
-
 
                 core::set_backend_threads(backend, n_threads);
                 const double alloc_ms = measure_ms([&]() {
@@ -645,16 +163,13 @@ class PredictorPreTailGraphRuntime {
                         throw std::runtime_error("failed to create Kitten predictor pre-tail plan");
                     }
                 }
-                const double zero_state_upload_ms = measure_ms([&]() { upload_zero_state_inputs(zero_state_inputs); });
+                const double zero_state_upload_ms = measure_ms([&]() { predictor.initialize_states(); });
                 const double input_init_ms = measure_ms([&]() {
                     std::vector<float> hidden(static_cast<size_t>(token_count * weights->hidden_dim), 0.0f);
                     std::vector<float> style(static_cast<size_t>(weights->style_dim), 0.0f);
                     float speed_value = 1.0f;
                     core::write_tensor_f32(plbert_hidden_tc, hidden);
-                    if (use_valid_mask) {
-                        std::vector<float> valid_mask(static_cast<size_t>(token_count), 1.0f);
-                        core::write_tensor_f32(valid_mask_tc, valid_mask);
-                    }
+                    predictor.set_valid_tokens(token_count);
                     core::write_tensor_f32(style_predictor, style);
                     core::write_tensor_f32(speed, &speed_value, 1);
                 });
@@ -697,11 +212,7 @@ class PredictorPreTailGraphRuntime {
             }
             const double input_upload_ms = measure_ms([&]() {
                 ggml_backend_tensor_copy(hidden_tensor, plbert_hidden_tc.tensor);
-                if (use_valid_mask) {
-                    std::vector<float> valid_mask(static_cast<size_t>(token_count), 0.0f);
-                    std::fill(valid_mask.begin(), valid_mask.begin() + valid_token_count, 1.0f);
-                    core::write_tensor_f32(valid_mask_tc, valid_mask);
-                }
+                predictor.set_valid_tokens(valid_token_count);
                 core::write_tensor_f32(style_predictor, style_predictor_host);
                 core::write_tensor_f32(speed, &speed_host, 1);
             });
@@ -732,7 +243,6 @@ class PredictorPreTailGraphRuntime {
     struct TextSession {
         const KittenWeights *weights = nullptr;
         int64_t token_count = 0;
-        bool use_valid_mask = false;
         int n_threads = 1;
         KittenPredictorGraphConfig graph_config = {};
         ggml_backend_t backend = nullptr;
@@ -741,13 +251,12 @@ class PredictorPreTailGraphRuntime {
         ggml_gallocr_t gallocr = nullptr;
         ggml_backend_graph_plan_t plan = nullptr;
         core::TensorValue input_ids = {};
-        core::TensorValue valid_mask_tc = {};
-        core::TensorValue valid_mask_bct = {};
+        modules::StyleTts2PredictorModule predictor{modules::LSTMConcatOrder::Balanced};
         core::TensorValue text_features_tc = {};
 
         TextSession(const KittenWeights &weights_in, ggml_backend_t backend_in, int64_t token_count_in,
                     bool use_valid_mask_in, int n_threads_in, KittenPredictorGraphConfig graph_config_in)
-            : weights(&weights_in), token_count(token_count_in), use_valid_mask(use_valid_mask_in),
+            : weights(&weights_in), token_count(token_count_in),
               n_threads(n_threads_in), graph_config(graph_config_in), backend(backend_in) {
             ggml_init_params params = {};
             params.mem_size = graph_config.text_graph_bytes;
@@ -759,7 +268,6 @@ class PredictorPreTailGraphRuntime {
             }
 
             try {
-                std::vector<ggml_tensor *> zero_state_inputs;
 
                 core::ModuleBuildContext build_ctx = {};
                 build_ctx.ggml = ctx;
@@ -768,65 +276,17 @@ class PredictorPreTailGraphRuntime {
 
                 input_ids = core::make_tensor(build_ctx, GGML_TYPE_I32, core::TensorShape::from_dims({token_count}));
                 ggml_set_input(input_ids.tensor);
-                if (use_valid_mask) {
-                    valid_mask_tc =
-                        core::make_tensor(build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({token_count, 1}));
-                    valid_mask_bct =
-                        core::make_tensor(build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, token_count}));
-                    ggml_set_input(valid_mask_tc.tensor);
-                    ggml_set_input(valid_mask_bct.tensor);
+                if (use_valid_mask_in) {
+                    predictor.prepare_mask(build_ctx, token_count);
                 }
 
-                auto text_x_tc = modules::EmbeddingModule({weights->text_encoder.embedding.num_embeddings,
-                                                           weights->text_encoder.embedding.embedding_dim})
-                                     .build(build_ctx, input_ids, weights->text_encoder.embedding.weight);
-                if (use_valid_mask) {
-                    text_x_tc = apply_time_mask(build_ctx, text_x_tc, valid_mask_tc);
-                }
-                auto text_x_ct = modules::TransposeModule({{1, 0, 2, 3}, 2}).build(build_ctx, text_x_tc);
-                text_x_ct = core::wrap_tensor(ggml_cont(ctx, text_x_ct.tensor), text_x_ct.shape, GGML_TYPE_F32);
-                auto text_x_bct =
-                    modules::ReshapeModule(
-                        {core::TensorShape::from_dims({1, text_x_ct.shape.dims[0], text_x_ct.shape.dims[1]})})
-                        .build(build_ctx, text_x_ct);
-                for (size_t i = 0; i < weights->text_encoder.cnn.size(); ++i) {
-                    const auto &block = weights->text_encoder.cnn[i];
-                    text_x_bct = modules::Conv1dModule({block.conv.in_channels, block.conv.out_channels,
-                                                        block.conv.kernel, static_cast<int>(block.conv.stride),
-                                                        static_cast<int>(block.conv.padding),
-                                                        static_cast<int>(block.conv.dilation), block.conv.use_bias})
-                                     .build(build_ctx, text_x_bct, make_conv1d_weights(block.conv));
-                    auto norm_in = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(build_ctx, text_x_bct);
-                    auto normed =
-                        modules::LayerNormModule({block.layer_norm.channels, block.layer_norm.eps, true, true})
-                            .build(build_ctx, norm_in,
-                                   {
-                                       block.layer_norm.weight,
-                                       block.layer_norm.bias,
-                                   });
-                    text_x_bct = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(build_ctx, normed);
-                    text_x_bct = core::wrap_tensor(ggml_cont(ctx, text_x_bct.tensor), text_x_bct.shape, GGML_TYPE_F32);
-                    text_x_bct = core::wrap_tensor(ggml_leaky_relu(ctx, text_x_bct.tensor, 0.2f, false),
-                                                   text_x_bct.shape, GGML_TYPE_F32);
-                    if (use_valid_mask) {
-                        text_x_bct = apply_time_mask(build_ctx, text_x_bct, valid_mask_bct);
-                    }
-                }
-                auto text_x_btc = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(build_ctx, text_x_bct);
-                text_x_btc = core::wrap_tensor(ggml_cont(ctx, text_x_btc.tensor), text_x_btc.shape, GGML_TYPE_F32);
-                auto text_x_tc_for_lstm =
-                    modules::ReshapeModule({core::TensorShape::from_dims({token_count, text_x_btc.shape.dims[2]})})
-                        .build(build_ctx, text_x_btc);
-                const auto text_lstm_sequence = build_bidirectional_lstm_combined_input_bias(
-                                                    build_ctx, text_x_tc_for_lstm, weights->text_encoder.lstm,
-                                                    use_valid_mask ? &valid_mask_tc : nullptr, zero_state_inputs)
-                                                    .sequence;
+                const auto text_lstm_sequence = predictor.text(
+                    build_ctx, weights->text_encoder, input_ids);
                 text_features_tc = text_lstm_sequence;
                 ggml_set_output(text_features_tc.tensor);
 
                 graph = ggml_new_graph_custom(ctx, graph_config.graph_node_capacity, false);
                 ggml_build_forward_expand(graph, text_features_tc.tensor);
-
 
                 core::set_backend_threads(backend, n_threads);
                 const double alloc_ms = measure_ms([&]() {
@@ -842,15 +302,11 @@ class PredictorPreTailGraphRuntime {
                         throw std::runtime_error("failed to create Kitten predictor text plan");
                     }
                 }
-                const double zero_state_upload_ms = measure_ms([&]() { upload_zero_state_inputs(zero_state_inputs); });
+                const double zero_state_upload_ms = measure_ms([&]() { predictor.initialize_states(); });
                 const double input_init_ms = measure_ms([&]() {
                     std::vector<int32_t> ids(static_cast<size_t>(token_count), 0);
                     core::write_tensor_i32(input_ids, ids);
-                    if (use_valid_mask) {
-                        std::vector<float> valid_mask(static_cast<size_t>(token_count), 1.0f);
-                        core::write_tensor_f32(valid_mask_tc, valid_mask);
-                        core::write_tensor_f32(valid_mask_bct, valid_mask);
-                    }
+                    predictor.set_valid_tokens(token_count);
                 });
                 engine::debug::timing_log_scalar("kitten.graph.build.predictor_text_alloc_ms", alloc_ms);
                 engine::debug::timing_log_scalar("kitten.graph.build.predictor_text_zero_state_upload_ms",
@@ -890,12 +346,7 @@ class PredictorPreTailGraphRuntime {
             }
             const double input_upload_ms = measure_ms([&]() {
                 core::write_tensor_i32(input_ids, input_ids_host);
-                if (use_valid_mask) {
-                    std::vector<float> valid_mask(static_cast<size_t>(token_count), 0.0f);
-                    std::fill(valid_mask.begin(), valid_mask.begin() + valid_token_count, 1.0f);
-                    core::write_tensor_f32(valid_mask_tc, valid_mask);
-                    core::write_tensor_f32(valid_mask_bct, valid_mask);
-                }
+                predictor.set_valid_tokens(valid_token_count);
             });
             core::set_backend_threads(backend, n_threads);
             ggml_status status = GGML_STATUS_SUCCESS;
@@ -995,7 +446,6 @@ class PredictorTailGraphRuntime {
         ggml_tensor *style_decoder_in = nullptr;
         ggml_tensor *f0_out = nullptr;
         ggml_tensor *decoder_x_out = nullptr;
-        std::vector<TimeMaskInputs> time_masks;
         ggml_cgraph *graph = nullptr;
         ggml_backend_t backend = nullptr;
         ggml_gallocr_t gallocr = nullptr;
@@ -1019,7 +469,7 @@ class PredictorTailGraphRuntime {
                 double define_prosody_ms = 0.0;
                 double define_decoder_ms = 0.0;
                 double define_expand_ms = 0.0;
-                std::vector<ggml_tensor *> zero_states;
+                modules::StyleTts2PredictorModule predictor(modules::LSTMConcatOrder::Balanced);
                 const double define_ms = measure_ms([&]() {
                     encoder_tokens = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, weights->predictor.shared.input_size, token_count);
                     text_tokens = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, weights->hidden_dim, token_count);
@@ -1043,70 +493,19 @@ class PredictorTailGraphRuntime {
                     const auto encoded = modules::EmbeddingModule({token_count, weights->predictor.shared.input_size}).build(
                         build_ctx, ids, core::wrap_tensor(encoder_tokens,
                             core::TensorShape::from_dims({token_count, weights->predictor.shared.input_size}), GGML_TYPE_F32));
-                    const auto shared = build_bidirectional_lstm_combined_input_bias(
-                        build_ctx, encoded, weights->predictor.shared, nullptr, zero_states).sequence;
+                    const auto shared = predictor.bidirectional(build_ctx, encoded, weights->predictor.shared, nullptr);
                     shared_in = ggml_cont(ctx, ggml_transpose(ctx, shared.tensor));
                     const auto asr = modules::EmbeddingModule({token_count, weights->hidden_dim}).build(
                         build_ctx, ids, core::wrap_tensor(text_tokens,
                             core::TensorShape::from_dims({token_count, weights->hidden_dim}), GGML_TYPE_F32));
                     asr_in = ggml_cont(ctx, ggml_transpose(ctx, asr.tensor));
-                    ggml_tensor *shared_ct = shared_in;
-
-                    ggml_tensor *f0 = shared_ct;
-                    ggml_tensor *n = shared_ct;
-                    ggml_tensor *f0_down = nullptr;
-                    ggml_tensor *n_down = nullptr;
-                    define_prosody_ms = measure_ms([&]() {
-                        for (size_t i = 0; i < weights->predictor.f0_blocks.size(); ++i) {
-                            f0 = build_adain_resblock_ct_predictor(ctx, f0, weights->predictor.f0_blocks[i],
-                                                                   style_predictor, style_decoder, false, time_masks,
-                                                                   false);
-                        }
-                        for (size_t i = 0; i < weights->predictor.n_blocks.size(); ++i) {
-                            n = build_adain_resblock_ct_predictor(ctx, n, weights->predictor.n_blocks[i],
-                                                                  style_predictor, style_decoder, false, time_masks,
-                                                                  false);
-                        }
-
-                        f0_out = build_standard_conv1d_ct_predictor(ctx, f0, weights->predictor.f0_proj);
-                        ggml_tensor *n_out = build_standard_conv1d_ct_predictor(ctx, n, weights->predictor.n_proj);
-                        f0_down = build_standard_conv1d_ct_predictor(ctx, f0_out, weights->decoder.f0_conv);
-                        n_down = build_standard_conv1d_ct_predictor(ctx, n_out, weights->decoder.n_conv);
-                    });
-                    const auto asr_in_tv = core::wrap_tensor(
-                        asr_in, core::TensorShape::from_dims({asr_in->ne[1], asr_in->ne[0]}), GGML_TYPE_F32);
-                    const auto f0_down_tv = core::wrap_tensor(
-                        f0_down, core::TensorShape::from_dims({f0_down->ne[1], f0_down->ne[0]}), GGML_TYPE_F32);
-                    const auto n_down_tv = core::wrap_tensor(
-                        n_down, core::TensorShape::from_dims({n_down->ne[1], n_down->ne[0]}), GGML_TYPE_F32);
-                    define_decoder_ms = measure_ms([&]() {
-                        auto asr_f0 = modules::ConcatModule({0}).build(build_ctx, asr_in_tv, f0_down_tv);
-                        auto pre_encode = modules::ConcatModule({0}).build(build_ctx, asr_f0, n_down_tv);
-                        ggml_tensor *x = pre_encode.tensor;
-                        x = build_adain_resblock_ct_predictor(ctx, x, weights->decoder.encode, style_predictor,
-                                                              style_decoder, true, time_masks, false);
-                        ggml_tensor *asr_res =
-                            build_standard_conv1d_ct_predictor(ctx, asr_in, weights->decoder.asr_res);
-                        const auto asr_res_tv = core::wrap_tensor(
-                            asr_res, core::TensorShape::from_dims({asr_res->ne[1], asr_res->ne[0]}), GGML_TYPE_F32);
-                        auto f0_n = modules::ConcatModule({0}).build(build_ctx, f0_down_tv, n_down_tv);
-                        auto cond = modules::ConcatModule({0}).build(build_ctx, asr_res_tv, f0_n);
-                        bool use_residual_conditioning = true;
-                        for (size_t i = 0; i < weights->decoder.decode.size(); ++i) {
-                            if (use_residual_conditioning) {
-                                const auto x_tv = core::wrap_tensor(
-                                    x, core::TensorShape::from_dims({x->ne[1], x->ne[0]}), GGML_TYPE_F32);
-                                auto decode_in = modules::ConcatModule({0}).build(build_ctx, x_tv, cond);
-                                x = decode_in.tensor;
-                            }
-                            x = build_adain_resblock_ct_predictor(ctx, x, weights->decoder.decode[i], style_predictor,
-                                                                  style_decoder, true, time_masks, false);
-                            if (weights->decoder.decode[i].upsample) {
-                                use_residual_conditioning = false;
-                            }
-                        }
-                        decoder_x_out = ggml_cont(ctx, x);
-                    });
+                    const modules::StyleTts2PredictorTailModule tail{
+                        modules::StyleTts2GeneratorConfig::Normalization::GgmlNorm, nullptr};
+                    const auto result = tail.build(build_ctx, *weights, shared_in, asr_in, style_predictor, style_decoder);
+                    f0_out = result.f0;
+                    decoder_x_out = ggml_cont(ctx, result.decoder);
+                    define_prosody_ms = result.prosody_ms;
+                    define_decoder_ms = result.decoder_ms;
                     define_expand_ms = measure_ms([&]() {
                         for (ggml_tensor *output_tensor : {f0_out, decoder_x_out}) {
                             ggml_set_output(output_tensor);
@@ -1136,8 +535,7 @@ class PredictorTailGraphRuntime {
                     }
                 }
                 const double materialize_ms = measure_ms([&]() {
-                    upload_zero_state_inputs(zero_states);
-                    upload_time_masks(time_masks, frames, frames);
+                    predictor.initialize_states();
                 });
                 engine::debug::timing_log_scalar("kitten.graph.build.predictor_tail_define_ms", define_ms);
                 engine::debug::timing_log_scalar("kitten.graph.build.predictor_tail_define_prosody_ms",
@@ -1225,7 +623,7 @@ class PredictorTailGraphRuntime {
             result.decoder_x = std::vector<float>{};
             result.decoder_x_rows = decoder_x_out->ne[1];
             result.decoder_x_cols = decoder_x_cols;
-            result.borrowed_decoder_x_tensor = decoder_x_out;
+            result.decoder_x_tensor = decoder_x_out;
             result.decoder_x_on_backend = true;
             return result;
         }

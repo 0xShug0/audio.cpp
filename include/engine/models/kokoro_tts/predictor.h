@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/models/kokoro_tts/assets.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -10,7 +12,6 @@ typedef struct ggml_backend * ggml_backend_t;
 
 namespace kokoro_ggml {
 
-struct KokoroWeights;
 
 struct KokoroPredictorGraphConfig {
     size_t duration_graph_bytes = 384ull * 1024ull * 1024ull;
@@ -19,15 +20,7 @@ struct KokoroPredictorGraphConfig {
     int graph_node_capacity = 131072;
 };
 
-struct PredictorOutputs {
-    std::vector<int32_t> durations;
-    std::vector<float> f0_curve;
-    std::vector<float> decoder_x;
-    int64_t decoder_x_rows = 0;
-    int64_t decoder_x_cols = 0;
-    const ggml_tensor * decoder_x_tensor = nullptr;
-    bool decoder_x_on_backend = false;
-};
+using PredictorOutputs = engine::modules::StyleTts2PredictorOutput;
 
 class KokoroPredictorRuntime {
 public:
