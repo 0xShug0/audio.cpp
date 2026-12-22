@@ -9,6 +9,7 @@
 #include "engine/framework/modules/structural_modules.h"
 
 #include <ggml-alloc.h>
+#include <ggml-cpp.h>
 #include <ggml.h>
 
 #include <algorithm>
@@ -32,33 +33,24 @@ public:
     LiveAvatarWeightStreamingGraph(
         engine::core::ExecutionContext & execution,
         ggml_cgraph * graph)
-        : execution_(execution) {
-        auto * cpu_device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (cpu_device == nullptr) {
-            throw std::runtime_error("LiveAvatar denoiser weight streaming requires the CPU backend");
-        }
-        cpu_backend_ = ggml_backend_dev_init(cpu_device, nullptr);
-        if (cpu_backend_ == nullptr) {
-            throw std::runtime_error("LiveAvatar denoiser weight streaming could not initialize the CPU backend");
-        }
-        engine::core::set_backend_threads(cpu_backend_, std::max(1, execution_.config().threads));
+        : cpu_({engine::core::BackendType::Cpu, 0, std::max(1, execution.config().threads)}) {
         auto * host_buffer_type = ggml_backend_dev_host_buffer_type(
-            ggml_backend_get_device(execution_.backend()));
+            ggml_backend_get_device(execution.backend()));
         if (host_buffer_type == nullptr) {
             throw std::runtime_error("LiveAvatar denoiser weight streaming requires accelerator host buffers");
         }
-        ggml_backend_t backends[] = {execution_.backend(), cpu_backend_};
+        ggml_backend_t backends[] = {execution.backend(), cpu_.backend()};
         ggml_backend_buffer_type_t buffer_types[] = {
-            ggml_backend_get_default_buffer_type(execution_.backend()),
+            ggml_backend_get_default_buffer_type(execution.backend()),
             host_buffer_type,
         };
-        scheduler_ = ggml_backend_sched_new(
+        scheduler_.reset(ggml_backend_sched_new(
             backends,
             buffer_types,
             2,
             ggml_graph_size(graph),
             false,
-            false);
+            false));
         if (scheduler_ == nullptr) {
             throw std::runtime_error("LiveAvatar denoiser weight streaming scheduler initialization failed");
         }
@@ -79,37 +71,29 @@ public:
                 const bool host_resident =
                     storage->buffer != nullptr && ggml_backend_buffer_is_host(storage->buffer);
                 ggml_backend_sched_set_tensor_backend(
-                    scheduler_,
+                    scheduler_.get(),
                     tensor,
-                    host_resident ? cpu_backend_ : execution_.backend());
+                    host_resident ? cpu_.backend() : execution.backend());
             };
             for (int index = 0; index < ggml_graph_n_nodes(graph); ++index) {
                 assign_tensor(assign_tensor, ggml_graph_node(graph, index));
             }
         };
         assign_execution_backend();
-        if (!ggml_backend_sched_alloc_graph(scheduler_, graph)) {
+        if (!ggml_backend_sched_alloc_graph(scheduler_.get(), graph)) {
             throw std::runtime_error("LiveAvatar denoiser weight streaming graph allocation failed");
         }
     }
 
-    ~LiveAvatarWeightStreamingGraph() {
-        if (scheduler_ != nullptr) {
-            ggml_backend_sched_free(scheduler_);
-        }
-        engine::core::free_backend(cpu_backend_);
-    }
-
     ggml_status compute(ggml_cgraph * graph) const {
-        const ggml_status status = engine::core::compute_backend_sched_graph(scheduler_, graph);
-        ggml_backend_sched_synchronize(scheduler_);
+        const ggml_status status = engine::core::compute_backend_sched_graph(scheduler_.get(), graph);
+        ggml_backend_sched_synchronize(scheduler_.get());
         return status;
     }
 
 private:
-    engine::core::ExecutionContext & execution_;
-    ggml_backend_t cpu_backend_ = nullptr;
-    ggml_backend_sched_t scheduler_ = nullptr;
+    engine::core::ExecutionContext cpu_;
+    ggml_backend_sched_ptr scheduler_;
 };
 
 int64_t liveavatar_motion_token_count(int64_t latent_height, int64_t latent_width) {
