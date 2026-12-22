@@ -23,6 +23,8 @@ struct DecoderInput {
 
 struct DecoderResult {
     std::vector<float> head; // [2*frames, 642] row-major ConvNeXt output.
+    // 2x-rate F0 curve: 100x the scalar1 projection, the vocoder's q5 input.
+    std::vector<float> f0;
     int64_t frames = 0;
     // Intermediate activations, for parity validation.
     std::map<std::string, std::vector<float>> traces;

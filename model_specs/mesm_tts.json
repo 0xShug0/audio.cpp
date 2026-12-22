@@ -46,6 +46,12 @@
                 "required": false,
                 "min": 0.1,
                 "default": 1
+            },
+            {
+                "name": "seed",
+                "type": "int",
+                "description": "Unsigned 32-bit vocoder noise seed; random when omitted.",
+                "required": false
             }
         ],
         "session": [],

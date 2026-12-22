@@ -1,19 +1,32 @@
 #include "engine/community_models/mesm_tts/session.h"
 
 #include "engine/community_models/mesm_tts/assets.h"
+#include "engine/community_models/mesm_tts/decoder.h"
+#include "engine/community_models/mesm_tts/text_side.h"
+#include "engine/community_models/mesm_tts/vocoder.h"
+#include "engine/framework/io/json.h"
+#include "engine/framework/text/language.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/options.h"
 
 #include <chrono>
+#include <cmath>
+#include <random>
 #include <stdexcept>
 #include <utility>
 
 namespace engine::community_models::mesm_tts {
 namespace {
 
-// Skeleton session: package loading, option validation and phoneme tokenization are
-// live; synthesis lands with the model implementation (docs/models/mesm_tts.md).
+bool english(const std::string & value) {
+    static const text::LanguageMap languages = {"en", "en-US", "en-GB"};
+    return value.empty() || languages.find(value).has_value();
+}
+
+// Offline TTS session: prephonemized sentences through the text side, decoder
+// trunk and the harmonic/noise vocoder. One waveform per sentence, concatenated
+// in order; the vocoder noise draws from a seeded RNG.
 class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
   public:
     Session(runtime::TaskSpec task, const runtime::SessionOptions & options,
@@ -23,6 +36,9 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         runtime::validate_spec_backed_session_options(options, *contract_, "mesm_tts", "mesm-tts");
         if (execution_context().backend_type() != core::BackendType::Cpu)
             throw std::invalid_argument("mesm_tts currently supports the CPU backend only");
+        text_side_ = std::make_unique<TextSide>(*assets_->weights, execution_context(), false);
+        decoder_ = std::make_unique<Decoder>(*assets_->weights, execution_context(), false);
+        vocoder_ = std::make_unique<Vocoder>(*assets_->weights);
     }
     std::string family() const override { return "mesm_tts"; }
     runtime::VoiceTaskKind task_kind() const override { return task_.task; }
@@ -34,13 +50,57 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
         require_prepared("mesm_tts run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "mesm_tts");
-        // Text input needs the phonemizer; until it lands, accept prephonemized input only.
-        const bool has_arrays = request.option_arrays.count("phonemes") > 0;
-        const bool has_serialized = request.options.count("phonemes") > 0;
-        if (!has_arrays && !has_serialized)
+        for (const auto & option : request.option_arrays)
+            if (option.first != "phonemes")
+                throw runtime::InvalidRequestError("mesm_tts only accepts phonemes as a list option");
+        const auto supplied = request.option_arrays.find("phonemes");
+        const auto serialized = request.options.find("phonemes");
+        std::vector<std::string> sentences;
+        if (supplied != request.option_arrays.end()) {
+            if (serialized != request.options.end())
+                throw runtime::InvalidRequestError("mesm_tts phonemes was supplied twice");
+            sentences = supplied->second;
+        } else if (serialized != request.options.end()) {
+            // CLI/server transport list options as JSON; C++/C callers use option_arrays.
+            try {
+                const auto values = io::json::parse(serialized->second);
+                for (const auto & value : values.as_array()) sentences.push_back(value.as_string());
+            } catch (const std::exception &) {
+                throw runtime::InvalidRequestError("mesm_tts phonemes must be a JSON string_list");
+            }
+        }
+        if (sentences.empty())
             throw runtime::InvalidRequestError(
-                "mesm_tts synthesis is not implemented yet; supply prephonemized 'phonemes' once it is");
-        throw runtime::InvalidRequestError("mesm_tts synthesis is not implemented yet");
+                "mesm_tts requires prephonemized 'phonemes'; the espeak-ng frontend lands separately");
+        if (request.audio_input)
+            throw runtime::InvalidRequestError("mesm_tts does not accept audio input");
+        if (!english(runtime::find_option(request.options, {"language"}).value_or("en")))
+            throw runtime::InvalidRequestError("mesm_tts currently supports English only");
+        const float speed = runtime::parse_float_option(request.options, {"speed"}).value_or(1.0F);
+        if (!std::isfinite(speed) || speed <= 0.0F)
+            throw runtime::InvalidRequestError("mesm_tts speed must be finite and positive");
+        const uint32_t seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(runtime::random_u32_seed());
+
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<float> noise_dist(0.0F, 1.0F);
+        std::vector<float> waveform;
+        for (const auto & sentence : sentences) {
+            const auto ids = phoneme_ids(sentence, *assets_);
+            if (ids.empty())
+                throw runtime::InvalidRequestError("mesm_tts phonemes produced no vocabulary symbols");
+            const TextSideResult text = text_side_->run(TextSideInput{ids, speed});
+            const DecoderResult decoded = decoder_->run(DecoderInput{text.features, text.hidden});
+            const int64_t frames = decoded.frames;
+            std::vector<float> noise(static_cast<size_t>(2) * 75 * (4 * frames + 1));
+            for (auto & sample : noise) sample = noise_dist(rng);
+            const VocoderResult vocoded =
+                vocoder_->run(VocoderInput{std::move(decoded.head), std::move(decoded.f0), std::move(noise)});
+            waveform.insert(waveform.end(), vocoded.waveform.begin(), vocoded.waveform.end());
+        }
+        runtime::TaskResult result;
+        result.audio_output =
+            runtime::AudioBuffer{static_cast<int>(assets_->sample_rate), 1, std::move(waveform)};
+        return result;
     }
 
   private:
@@ -48,6 +108,9 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
     std::shared_ptr<const ModelAssets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::optional<runtime::VoiceCondition> prepared_voice_;
+    std::unique_ptr<TextSide> text_side_;
+    std::unique_ptr<Decoder> decoder_;
+    std::unique_ptr<Vocoder> vocoder_;
 };
 
 }  // namespace

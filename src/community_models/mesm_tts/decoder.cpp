@@ -383,9 +383,10 @@ class Decoder::Impl {
         auto * scalar0 = conv_scalar(context, project(context, wide_up, scalar0_proj_, up_out, 1, doubled),
                                      scalar0_down_, scalar0_down_bias_);
         trace(context, "scalar0", scalar0);
-        auto * scalar1 = conv_scalar(context,
-            ggml_mul(ctx_, project(context, wide_up, scalar1_proj_, up_out, 1, doubled), gain_.tensor),
-            scalar1_down_, scalar1_down_bias_);
+        // The 2x-rate scalar1 projection is the vocoder's F0 curve (q5).
+        auto * f0 = ggml_mul(ctx_, project(context, wide_up, scalar1_proj_, up_out, 1, doubled), gain_.tensor);
+        trace(context, "f0", f0);
+        auto * scalar1 = conv_scalar(context, f0, scalar1_down_, scalar1_down_bias_);
         trace(context, "scalar1", scalar1);
 
         // 514-channel trunk input, rebuilt before every residual block.
@@ -486,9 +487,10 @@ class Decoder::Impl {
             finite(values);
         }
         result.head = result.traces["head_out"];
+        result.f0 = result.traces["f0"];
         if (!retain_traces_) {
             for (auto it = result.traces.begin(); it != result.traces.end();) {
-                if (it->first != "head_out") it = result.traces.erase(it);
+                if (it->first != "head_out" && it->first != "f0") it = result.traces.erase(it);
                 else ++it;
             }
         }

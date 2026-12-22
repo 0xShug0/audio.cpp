@@ -5,8 +5,13 @@ text-to-speech voices distilled from Kokoro-82M (the "Heart" line) and
 gradium/phonon-31m-en (the Phonon voices). This document records the reverse-engineered
 architecture of the exported ONNX graphs and the planned audio.cpp integration.
 
-**Status: design.** Nothing here runs yet. The unpacker
-(`tools/gguf/mesm_tts_unpack.py`) is landed and verified; the session is not.
+**Status: implementation in progress.** The unpacker (`tools/gguf/mesm_tts_unpack.py`),
+the converter (`tools/gguf/mesm_tts/mesm_tts_convert.py`), the text side, the decoder and
+the vocoder are landed; each stage matches onnxruntime on the pinned v2f export (text-side
+and decoder stage traces, exact waveform with matched noise). The session synthesizes
+end-to-end from prephonemized input. Still missing: the espeak-ng/misaki frontend (raw
+text), the other variants (v2f_lite, v2g, Phonon voices) and statistical parity
+(WER/UTMOS) with free noise.
 
 ## Provenance
 
