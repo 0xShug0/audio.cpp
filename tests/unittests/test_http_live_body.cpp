@@ -73,6 +73,9 @@ bool stop_requested() {
     return g_stop.load();
 }
 
+std::atomic<bool> g_waiting_for_disconnect{false};
+std::atomic<bool> g_saw_disconnect{false};
+
 // Reports what the body stream actually yielded, so a test can tell a complete
 // body from a truncated one and a truncation from an error.
 class EchoHandler final : public minitts::server::IHttpHandler {
@@ -119,6 +122,23 @@ public:
                 writer.write("!");
             };
             return response;
+        }
+        if (request.path == "/test/disconnect") {
+            // The default transport can report a departed client on a buffered body.
+            if (!request.client_disconnected) {
+                return minitts::server::json_response("{\"probe\":false}");
+            }
+            if (request.query == "stay") {
+                const bool gone = request.client_disconnected();
+                return minitts::server::json_response(gone ? "{\"gone\":true}" : "{\"gone\":false}");
+            }
+            g_waiting_for_disconnect = true;
+            for (int attempt = 0; attempt < 200 && !g_saw_disconnect; ++attempt) {
+                g_saw_disconnect = request.client_disconnected();
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            g_waiting_for_disconnect = false;
+            return minitts::server::json_response("{}");
         }
         if (request.path == "/test/throw") {
             throw std::runtime_error("controlled handler error");
@@ -397,6 +417,31 @@ int main(int argc, char ** argv) {
             "stream response lost an event: " + reply);
         require(reply.size() >= 5 && reply.substr(reply.size() - 5) == "0\r\n\r\n",
             "chunked stream did not terminate correctly");
+    }
+
+    // A handler can tell a waiting client from one that closed the connection.
+    {
+        auto handle = connect_to_server();
+        send_raw(handle, "POST /test/disconnect?stay HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+        const auto reply = read_reply(handle);
+        close_socket(handle);
+#if defined(AUDIOCPP_TEST_PARALLEL_HTTP)
+        require(contains(reply, "{\"probe\":false}"), "parallel transport must leave the probe unset: " + reply);
+#else
+        require(contains(reply, "{\"gone\":false}"), "a waiting client was reported gone: " + reply);
+
+        handle = connect_to_server();
+        send_raw(handle, "POST /test/disconnect HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+        for (int attempt = 0; attempt < 200 && !g_waiting_for_disconnect; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        require(g_waiting_for_disconnect && !g_saw_disconnect, "the handler did not start with a live client");
+        close_socket(handle);
+        for (int attempt = 0; attempt < 200 && g_waiting_for_disconnect; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        require(g_saw_disconnect, "a closed connection was not reported to the handler");
+#endif
     }
 
     // Large non-streaming binary response (with embedded NUL bytes) must arrive

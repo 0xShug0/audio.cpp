@@ -104,6 +104,10 @@ struct ServerConfig {
     // single inference (music generation can take minutes). 0 disables the guard and
     // restores unbounded waiting.
     int busy_timeout_ms = 300000;
+    // Stop an offline run once its client has closed the connection. The stopped
+    // session cannot be reused, so the model is unloaded and its next request loads
+    // it again. false lets the run finish and keeps the model resident.
+    bool cancel_on_disconnect = true;
     // Upper bound on how many models may be resident in memory at once. Loading a
     // model past the limit first unloads the least recently used idle model (its
     // next request reloads it), so a multi-model config can run on a device that

@@ -63,6 +63,16 @@ struct HttpRequest {
     // stall, a disconnect before the terminating chunk, or a malformed frame surfaces
     // as an exception rather than as a silently short body.
     std::istream * body_stream = nullptr;
+
+    // Reports whether the client has closed its side of the connection, so a handler
+    // can stop work nobody will read. Set by the default transport, and only when the
+    // body arrived complete: with an incremental body, reads on the stream report it.
+    // Empty means the transport cannot tell. Valid as long as `body_stream` would be,
+    // and callable from another thread while the handler runs.
+    //
+    // TCP does not distinguish a client that is gone from one that half-closed after
+    // sending its request. Both count as disconnected.
+    std::function<bool()> client_disconnected;
 };
 
 struct HttpResponse {

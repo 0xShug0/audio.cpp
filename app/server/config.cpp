@@ -307,6 +307,8 @@ ServerConfig parse_server_config(const std::filesystem::path & path, bool parall
         config.max_request_body_bytes = parse_max_request_body_bytes(*value);
     }
     config.busy_timeout_ms = engine::io::json::optional_i32(root, "busy_timeout_ms", config.busy_timeout_ms);
+    config.cancel_on_disconnect =
+        engine::io::json::optional_bool(root, "cancel_on_disconnect", config.cancel_on_disconnect);
     config.max_loaded_models = engine::io::json::optional_i32(root, "max_loaded_models", config.max_loaded_models);
     config.idle_unload_ms = engine::io::json::optional_i32(root, "idle_unload_ms", config.idle_unload_ms);
     config.min_free_memory_mb = engine::io::json::optional_i32(root, "min_free_memory_mb", config.min_free_memory_mb);

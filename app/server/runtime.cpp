@@ -1,5 +1,6 @@
 #include "runtime.h"
 
+#include "client_disconnect.h"
 #include "live_speech_input.h"
 #include "model_memory.h"
 #include "multipart.h"
@@ -212,6 +213,10 @@ std::unique_ptr<ServerFrontendListener> ServerState::make_frontend_listener(std:
 
 HttpResponse ServerState::handle_request(const HttpRequest & request, bool use_frontends) {
     const ScopedOmpNumThreads omp_threads(config_.threads);
+    // Covers the handler only. A streamed body runs after it returns and already
+    // stops when a write to the departed client fails.
+    const ScopedClientDisconnectProbe disconnect_probe(
+        config_.cancel_on_disconnect ? &request.client_disconnected : nullptr);
     auto response = RequestDispatcher::handle(*this, request, use_frontends,
         [this](const HttpRequest & extra) -> std::optional<HttpResponse> {
             if (extra.method == "GET" && extra.path == "/v1/recipes") {
@@ -862,13 +867,36 @@ ServerState::TimedTaskResult ServerState::run_model(
     const engine::runtime::TaskRequest & request,
     std::optional<int> busy_timeout_ms) {
     BusyGuard::Lock lock = acquire_model_run(model, busy_timeout_ms);
+    // The client may have given up while this request waited its turn.
+    throw_if_client_disconnected();
     ensure_model_loaded_locked(model);
     if (model.offline == nullptr) {
         throw std::runtime_error("configured model does not provide offline execution: " + model.config.id);
     }
     const auto started = Clock::now();
-    model.session->prepare(engine::runtime::build_preparation_request(request));
-    auto result = model.offline->run(request);
+    engine::runtime::TaskResult result;
+    bool stopped = false;
+    {
+        const CancelRunOnDisconnect cancellation;
+        try {
+            model.session->prepare(engine::runtime::build_preparation_request(request));
+            result = model.offline->run(request);
+        } catch (...) {
+            if (!cancellation.stopped()) {
+                throw;
+            }
+        }
+        // Some models ignore a stopped graph and return a partial result.
+        stopped = cancellation.stopped();
+    }
+    if (stopped) {
+        // The interrupted graph may have left the session's buffers half written.
+        // Creating a session uploads the weights again, so keeping the loaded model
+        // around would save little of the reload.
+        model.unload();
+        last_activity_ms_.store(steady_now_ms(), std::memory_order_relaxed);
+        throw ClientDisconnectedError();
+    }
     // Mark activity at completion too: idle unload must measure from when the
     // request finished, not when it started, or a long inference would look idle
     // (and be unloaded) the moment it returns.
@@ -887,6 +915,7 @@ ServerState::TimedTaskResult ServerState::run_streaming_model_impl(
     const std::function<void(const engine::runtime::StreamEvent &)> & event_sink,
     std::optional<int> busy_timeout_ms, bool include_artifacts) {
     BusyGuard::Lock lock = acquire_model_run(model, busy_timeout_ms);
+    throw_if_client_disconnected();
     ensure_model_loaded_locked(model);
     if (model.streaming == nullptr) {
         throw std::runtime_error("configured model does not provide streaming execution: " + model.config.id);
@@ -896,6 +925,9 @@ ServerState::TimedTaskResult ServerState::run_streaming_model_impl(
     TimedTaskResult timed_result;
     const bool diarization = model.task.task == engine::runtime::VoiceTaskKind::Diarization;
     const auto sink = [&](const engine::runtime::StreamEvent & event) {
+        // A JSON response writes nothing until the end, so a departed client would
+        // otherwise go unnoticed. Same exit as a failed SSE write.
+        throw_if_client_disconnected();
         if (!timed_result.ttft_ms.has_value() &&
             (stream_event_has_output(event, include_artifacts) || (diarization && !event.speaker_turns.empty()))) {
             timed_result.ttft_ms = elapsed_ms(started);

@@ -830,6 +830,22 @@ void test_idle_unload_ms_defaults_and_overrides() {
         "idle_unload_ms is read from the config");
 }
 
+void test_cancel_on_disconnect_defaults_and_overrides() {
+    const auto root = make_temp_root();
+
+    const auto default_path = write_config(
+        root, "cancel_default.json", std::string("{") + kMinimalModel + "}");
+    require(
+        minitts::server::load_server_config(default_path).cancel_on_disconnect,
+        "cancel_on_disconnect defaults to true when omitted");
+
+    const auto off_path = write_config(
+        root, "cancel_off.json", std::string(R"JSON({"cancel_on_disconnect": false,)JSON") + kMinimalModel + "}");
+    require(
+        !minitts::server::load_server_config(off_path).cancel_on_disconnect,
+        "cancel_on_disconnect is read from the config");
+}
+
 void test_negative_idle_unload_ms_is_rejected() {
     const auto root = make_temp_root();
     const auto config_path = write_config(
@@ -1494,6 +1510,7 @@ int main() {
         test_negative_max_loaded_models_is_rejected();
         test_idle_unload_ms_defaults_and_overrides();
         test_negative_idle_unload_ms_is_rejected();
+        test_cancel_on_disconnect_defaults_and_overrides();
         test_min_free_memory_mb_defaults_and_overrides();
         test_negative_min_free_memory_mb_is_rejected();
         test_resample_kernel_cache_mb_defaults_and_overrides();

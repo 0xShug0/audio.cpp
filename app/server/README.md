@@ -578,7 +578,8 @@ its own [incremental body limits](api.md#post-v1audiotranscriptionslive).
 
 The default runtime runs one request per model at a time. Top-level
 `busy_timeout_ms` limits waiting for a busy model; it does **not** cancel an
-inference already running on the backend. Requests that cannot acquire the
+inference already running on the backend. [Closing the connection](#client-disconnects)
+does. Requests that cannot acquire the
 model within the policy return HTTP 503 (`server_busy`), or an error event if
 streaming headers have already been sent. The default is `300000` (5 minutes);
 `0` disables the guard. Set it above the slowest legitimate inference for that
@@ -604,6 +605,26 @@ A request may ask for a **shorter** bound than the model's ceiling but never a l
 ```
 
 Here `asr` inherits 300000, a request to `music` asking for `60000` waits 60 s, and one asking for `999999` is clamped to 900000.
+
+### Client disconnects
+
+When a client closes its connection before a non-streaming response is ready,
+the default runtime stops the run and frees the model for the next request. A
+request still waiting for a busy model is dropped when its turn comes. The
+WebUI's Cancel button works this way.
+
+- On CPU the current graph is aborted. On other backends the run stops before
+  its next graph, so a model that runs as one graph finishes it first.
+- An interrupted offline session cannot be reused. The model is unloaded, and
+  its next request loads it again.
+- Streaming responses already stop at the first failed write. The batch routes
+  and `--parallel-jobs` are unchanged.
+- A client that half-closes its socket after sending the request, as `nc -N`
+  does, counts as disconnected.
+
+Set the top-level `"cancel_on_disconnect": false` to let abandoned runs finish
+and keep the model loaded. That suits clients that drop short requests often
+enough for the reload to cost more than the rest of the run.
 
 ### Offline and streaming sessions
 
