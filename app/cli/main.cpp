@@ -35,6 +35,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -74,7 +75,7 @@ void print_task_list_help() {
         << "    --model-spec-override <json-or-directory|embedded>  Select a spec file/directory or the GGUF's embedded spec\n"
         << "    --config <id>\n"
         << "    --weight <id>\n"
-        << "    --log  Stream framework progress and timing logs to stdout\n"
+        << "    --log  Stream framework progress and timing logs to stdout (or stderr with --out -)\n"
         << "    --log-file <path>  Stream framework progress and timing logs to a file\n"
         << "    --load-progress 0|1  with --log/--log-file, emit model-load progress keys\n"
         << "                (runtime.load.phase, <store>.weights.upload_progress); default 0\n"
@@ -168,7 +169,7 @@ void print_task_list_help() {
         << "    --energy-scale <float>\n"
         << "    --style-tag key=value\n"
         << "  Outputs:\n"
-        << "    --out <file>\n"
+        << "    --out <file>  Use - to write WAV audio to stdout (status and logs go to stderr)\n"
         << "    --out-dir <dir>  Write named multi-audio outputs or batch request outputs\n"
         << "    --out-format pcm16|pcm24|float32  WAV sample format for --out/--out-dir audio, default pcm16\n"
         << "    --output-gain-db <dB>            Output gain; default 0\n"
@@ -352,7 +353,7 @@ void print_model_help(const engine::runtime::ModelInspection & inspection) {
     print_option_group("Model session options", inspection.cli.session_options);
     print_option_group("Model load options", inspection.cli.load_options);
     std::cout << "  Common output options:\n"
-              << "    --out <file>\n"
+              << "    --out <file> (use - for stdout)\n"
               << "    --out-dir <dir>\n"
               << "    --text-out <txt>\n"
               << "    --segments-out <json>\n"
@@ -370,7 +371,8 @@ void print_model_help(const engine::runtime::ModelInspection & inspection) {
 void write_text_output(
     const engine::runtime::TaskResult & result,
     const std::filesystem::path & path,
-    const std::string & label) {
+    const std::string & label,
+    std::ostream & status_out) {
     if (!result.text_output.has_value()) {
         throw std::runtime_error("--text-out was requested but the task result has no text output");
     }
@@ -382,7 +384,7 @@ void write_text_output(
         throw std::runtime_error("failed to open text output: " + path.string());
     }
     output << result.text_output->text << "\n";
-    std::cout << label << "=" << path.string() << "\n";
+    status_out << label << "=" << path.string() << "\n";
 }
 
 void print_task_help(const engine::runtime::ModelRegistry & registry, const std::string & task_name) {
@@ -492,7 +494,8 @@ void write_vad_chunks_output(
     const engine::runtime::TaskResult & result,
     const engine::runtime::AudioBuffer & audio,
     const std::filesystem::path & path,
-    const engine::audio::VadAudioChunkOptions & options) {
+    const engine::audio::VadAudioChunkOptions & options,
+    std::ostream & status_out) {
     if (audio.channels <= 0) {
         throw std::runtime_error("VAD chunk planning requires positive audio channels");
     }
@@ -505,7 +508,7 @@ void write_vad_chunks_output(
         std::filesystem::create_directories(path.parent_path());
     }
     std::ofstream(path) << vad_chunks_to_json(chunks);
-    std::cout << "vad_chunks_out=" << path.string() << "\n";
+    status_out << "vad_chunks_out=" << path.string() << "\n";
 }
 
 bool stream_audio_from_stdin(int argc, char ** argv) {
@@ -513,13 +516,24 @@ bool stream_audio_from_stdin(int argc, char ** argv) {
     return audio.has_value() && minitts::cli::is_stdin_audio_source(*audio);
 }
 
+// Inspects argv without recording a query for --out so warn_ignored_args still
+// warns if --out is passed to a utility command that does not consume it.
+bool has_stdout_out_arg(int argc, char ** argv) {
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string_view(argv[i]) == "--out") {
+            return minitts::app::is_stdout_output_target(std::filesystem::path(argv[i + 1]));
+        }
+    }
+    return false;
+}
+
 // Only a terminal can take partials as running text; a redirected stream has to keep the
 // line-per-update format so pipes and logs stay parseable.
-bool stdout_is_terminal() {
+bool stream_is_terminal(FILE * stream) {
 #ifdef _WIN32
-    return _isatty(_fileno(stdout)) != 0;
+    return _isatty(_fileno(stream)) != 0;
 #else
-    return isatty(fileno(stdout)) != 0;
+    return isatty(fileno(stream)) != 0;
 #endif
 }
 
@@ -546,7 +560,8 @@ engine::runtime::TaskResult run_streaming_from_stdin(
     const std::string & input_format,
     engine::runtime::IStreamingVoiceTaskSession & streaming,
     const engine::runtime::TaskRequest & request,
-    const minitts::app::StreamEventSink & sink) {
+    const minitts::app::StreamEventSink & sink,
+    std::ostream & status_out) {
     // build_request_from_cli fills audio_input with the declared format and no samples, which is
     // also what prepare() consumes as its audio contract.
     if (!request.audio_input.has_value()) {
@@ -558,10 +573,10 @@ engine::runtime::TaskResult run_streaming_from_stdin(
         request.audio_input->channels,
     };
     // A headerless stream cannot be checked against a header, so report how it was interpreted.
-    std::cout << "audio_input=stdin format=" << minitts::app::to_string(sample_format)
-              << " rate=" << format.sample_rate
-              << " channels=" << format.channels << "\n"
-              << std::flush;
+    status_out << "audio_input=stdin format=" << minitts::app::to_string(sample_format)
+               << " rate=" << format.sample_rate
+               << " channels=" << format.channels << "\n"
+               << std::flush;
     const auto stream = minitts::app::make_stdin_pcm_stream(format, sample_format);
     return minitts::app::run_streaming_task(streaming, request, sink, stream);
 }
@@ -574,18 +589,20 @@ void run_streaming(
     engine::runtime::TaskRequest & request,
     const minitts::app::FileOutputPolicy & outputs,
     const std::string & input_format,
-    const std::optional<std::filesystem::path> & text_out) {
+    const std::optional<std::filesystem::path> & text_out,
+    std::ostream & status_out) {
     const auto & out_dir = outputs.output_dir;
-    minitts::cli::PartialTextRenderer partial_renderer(stdout_is_terminal());
+    const bool to_stdout = outputs.audio_out.has_value() && minitts::app::is_stdout_output_target(*outputs.audio_out);
+    minitts::cli::PartialTextRenderer partial_renderer(stream_is_terminal(to_stdout ? stderr : stdout));
     const minitts::app::StreamEventSink sink =
         [&](const engine::runtime::StreamEvent & event) {
             if (event.partial_text_snapshot.has_value()) {
-                std::cout << partial_renderer.render_snapshot(event.partial_text_snapshot->text) << std::flush;
+                status_out << partial_renderer.render_snapshot(event.partial_text_snapshot->text) << std::flush;
             }
             if (event.partial_text.has_value()) {
                 // Flushed so a live source's partials appear as they are produced rather than
                 // when the stdio buffer happens to fill.
-                std::cout << partial_renderer.render(event.partial_text->text) << std::flush;
+                status_out << partial_renderer.render(event.partial_text->text) << std::flush;
             }
             engine::runtime::TaskResult event_result;
             event_result.audio_output = event.audio_output;
@@ -601,32 +618,33 @@ void run_streaming(
                 std::nullopt,
                 std::nullopt,
                 std::nullopt,
-                outputs.wav_options);
+                outputs.wav_options,
+                &status_out);
             for (const auto & activity : event.voice_activity) {
-                std::cout << "event=";
+                status_out << "event=";
                 switch (activity.kind) {
                 case engine::runtime::VoiceActivityEvent::Kind::SpeechStart:
-                    std::cout << "speech_start";
+                    status_out << "speech_start";
                     break;
                 case engine::runtime::VoiceActivityEvent::Kind::SpeechEnd:
-                    std::cout << "speech_end";
+                    status_out << "speech_end";
                     break;
                 case engine::runtime::VoiceActivityEvent::Kind::SpeechSegment:
-                    std::cout << "speech_segment";
+                    status_out << "speech_segment";
                     break;
                 }
-                std::cout << " sample=" << activity.sample << " probability=" << activity.probability << "\n";
+                status_out << " sample=" << activity.sample << " probability=" << activity.probability << "\n";
             }
         };
 
     const auto result = stream_audio_from_stdin(argc, argv)
-        ? run_streaming_from_stdin(input_format, streaming, request, sink)
+        ? run_streaming_from_stdin(input_format, streaming, request, sink, status_out)
         : minitts::app::run_streaming_task(streaming, request, sink);
     // Close the transcript line so the summary below starts on a fresh row.
-    std::cout << partial_renderer.finish();
-    std::cout << "family=" << session.family() << "\n";
-    std::cout << "task=" << engine::runtime::to_string(session.task_kind()) << "\n";
-    std::cout << "mode=" << engine::runtime::to_string(session.run_mode()) << "\n";
+    status_out << partial_renderer.finish();
+    status_out << "family=" << session.family() << "\n";
+    status_out << "task=" << engine::runtime::to_string(session.task_kind()) << "\n";
+    status_out << "mode=" << engine::runtime::to_string(session.run_mode()) << "\n";
     minitts::app::emit_task_result(
         result,
         outputs.audio_out,
@@ -635,9 +653,10 @@ void run_streaming(
         outputs.segments_base,
         outputs.turns_base,
         outputs.words_base,
-        outputs.wav_options);
+        outputs.wav_options,
+        &status_out);
     if (text_out.has_value()) {
-        write_text_output(result, *text_out, "text_out");
+        write_text_output(result, *text_out, "text_out", status_out);
     }
 }
 
@@ -675,10 +694,13 @@ int audiocpp_cli_main(int argc, char ** argv) {
     try {
         using namespace minitts::cli;
 
+        const bool output_to_stdout = has_stdout_out_arg(argc, argv);
+        std::ostream & status_out = output_to_stdout ? std::cerr : std::cout;
         const auto log_file = find_arg(argc, argv, "--log-file");
         engine::debug::configure_logging(engine::debug::LoggingConfig{
             has_arg(argc, argv, "--log") || log_file.has_value(),
             log_file,
+            output_to_stdout,
         });
         // Opt-in model-load progress reporting (runtime.load.phase,
         // <store>.weights.upload_progress). Default off so the log for
@@ -892,7 +914,7 @@ int audiocpp_cli_main(int argc, char ** argv) {
             auto result = recipe_registry.require(*recipe_arg).run(executor, request);
             const double wall_ms = duration_ms(std::chrono::steady_clock::now() - started);
             engine::debug::timing_log_scalar("session.wall_ms", wall_ms);
-            std::cout << "recipe=" << *recipe_arg << "\n";
+            status_out << "recipe=" << *recipe_arg << "\n";
             minitts::app::emit_task_result(
                 result,
                 audio_out,
@@ -901,12 +923,13 @@ int audiocpp_cli_main(int argc, char ** argv) {
                 std::nullopt,
                 std::nullopt,
                 std::nullopt,
-                wav_options);
+                wav_options,
+                &status_out);
             if (text_out.has_value()) {
-                write_text_output(result, *text_out, "text_out");
+                write_text_output(result, *text_out, "text_out", status_out);
             }
             if (metrics_requested) {
-                minitts::app::emit_task_metrics(result, audio_metrics_info(request), wall_ms);
+                minitts::app::emit_task_metrics(result, audio_metrics_info(request), wall_ms, "metrics", &status_out);
             }
             return 0;
         }
@@ -1033,31 +1056,32 @@ int audiocpp_cli_main(int argc, char ** argv) {
                 }
             }
             require_known_args(argc, argv);
-            std::cout << "family=" << session->family() << "\n";
-            std::cout << "task=" << engine::runtime::to_string(session->task_kind()) << "\n";
-            std::cout << "mode=" << engine::runtime::to_string(session->run_mode()) << "\n";
+            status_out << "family=" << session->family() << "\n";
+            status_out << "task=" << engine::runtime::to_string(session->task_kind()) << "\n";
+            status_out << "mode=" << engine::runtime::to_string(session->run_mode()) << "\n";
             const auto batch_result = minitts::app::run_offline_batch(
                 *session,
                 *offline,
                 batch_request,
                 merge_mode,
                 [&](size_t index, const minitts::app::AppRequestResult & item) {
-                    minitts::app::emit_batch_item_result(index, item, outputs);
+                    minitts::app::emit_batch_item_result(index, item, outputs, &status_out);
                     if (metrics_requested) {
                         minitts::app::emit_task_metrics(
                             item.result,
                             audio_metrics_info(batch_request.requests[index].request),
                             item.wall_ms,
-                            "metrics[" + minitts::app::safe_output_name(item.id) + "]");
+                            "metrics[" + minitts::app::safe_output_name(item.id) + "]",
+                            &status_out);
                     }
                     if (text_out.has_value()) {
                         const auto request_id = minitts::app::safe_output_name(item.id);
                         const auto path = text_out->parent_path() /
                                           (text_out->stem().string() + "_" + request_id + text_out->extension().string());
-                        write_text_output(item.result, path, "text_out[" + request_id + "]");
+                        write_text_output(item.result, path, "text_out[" + request_id + "]", status_out);
                     }
                 });
-            minitts::app::emit_batch_summary(batch_result, outputs);
+            minitts::app::emit_batch_summary(batch_result, outputs, &status_out);
             return 0;
         }
 
@@ -1087,8 +1111,8 @@ int audiocpp_cli_main(int argc, char ** argv) {
         if (voice_state_out.has_value()) {
             engine::debug::timing_log_scalar(
                 "session.wall_ms", duration_ms(std::chrono::steady_clock::now() - session_start));
-            std::cout << "family=" << session->family() << "\n";
-            std::cout << "voice_state_out=" << voice_state_out->string() << "\n";
+            status_out << "family=" << session->family() << "\n";
+            status_out << "voice_state_out=" << voice_state_out->string() << "\n";
             return 0;
         }
 
@@ -1099,9 +1123,9 @@ int audiocpp_cli_main(int argc, char ** argv) {
             }
             const auto result = offline->run(request);
             const double wall_ms = duration_ms(std::chrono::steady_clock::now() - session_start);
-            std::cout << "family=" << session->family() << "\n";
-            std::cout << "task=" << engine::runtime::to_string(session->task_kind()) << "\n";
-            std::cout << "mode=" << engine::runtime::to_string(session->run_mode()) << "\n";
+            status_out << "family=" << session->family() << "\n";
+            status_out << "task=" << engine::runtime::to_string(session->task_kind()) << "\n";
+            status_out << "mode=" << engine::runtime::to_string(session->run_mode()) << "\n";
             minitts::app::emit_task_result(
                 result,
                 outputs.audio_out,
@@ -1110,19 +1134,21 @@ int audiocpp_cli_main(int argc, char ** argv) {
                 outputs.segments_base,
                 outputs.turns_base,
                 words_out,
-                outputs.wav_options);
+                outputs.wav_options,
+                &status_out);
             if (vad_chunks_out.has_value()) {
                 write_vad_chunks_output(
                     result,
                     *request.audio_input,
                     *vad_chunks_out,
-                    vad_chunk_options_from_cli(argc, argv, request.audio_input->sample_rate));
+                    vad_chunk_options_from_cli(argc, argv, request.audio_input->sample_rate),
+                    status_out);
             }
             if (text_out.has_value()) {
-                write_text_output(result, *text_out, "text_out");
+                write_text_output(result, *text_out, "text_out", status_out);
             }
             if (metrics_requested) {
-                minitts::app::emit_task_metrics(result, audio_metrics_info(request), wall_ms);
+                minitts::app::emit_task_metrics(result, audio_metrics_info(request), wall_ms, "metrics", &status_out);
             }
             return 0;
         }
@@ -1131,7 +1157,7 @@ int audiocpp_cli_main(int argc, char ** argv) {
         if (streaming == nullptr) {
             throw std::runtime_error("selected task session does not support streaming execution");
         }
-        run_streaming(argc, argv, *streaming, *session, request, outputs, input_format, text_out);
+        run_streaming(argc, argv, *streaming, *session, request, outputs, input_format, text_out, status_out);
         return 0;
     } catch (const std::exception & ex) {
         std::cerr << "audiocpp_cli failed: " << ex.what() << "\n";

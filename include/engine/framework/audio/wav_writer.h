@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <vector>
 
 namespace engine::audio {
@@ -77,6 +78,13 @@ float apply_lookahead_limiter_in_place(
 
 int wav_sample_format_bit_depth(WavSampleFormat format);
 const char * wav_sample_format_name(WavSampleFormat format);
+
+void write_wav(
+    std::ostream & out,
+    int sample_rate,
+    int channel_count,
+    const std::vector<float> & audio,
+    const WavWriteOptions & options = {});
 
 void write_wav(
     const std::filesystem::path & path,

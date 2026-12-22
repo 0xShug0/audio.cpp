@@ -1,5 +1,7 @@
 #include "../../app/workflow/file_sink.h"
 
+#include "engine/framework/audio/wav_writer.h"
+#include "engine/framework/debug/trace.h"
 #include "engine/framework/io/json.h"
 
 #include <filesystem>
@@ -7,6 +9,7 @@
 #include <iostream>
 #include <iterator>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -130,12 +133,146 @@ void test_emit_task_result_serializes_all_file_outputs() {
 
 }
 
+void test_stdout_and_special_output_targets() {
+    require(minitts::app::is_stdout_output_target("-"), "'-' must be recognized as stdout");
+    require(!minitts::app::is_stdout_output_target("./-"), "'./-' must stay a literal file path");
+    require(!minitts::app::is_stdout_output_target("out.wav"), "'out.wav' must not be stdout");
+    require(!minitts::app::is_stdout_output_target(""), "empty path must not be stdout");
+
+    require(minitts::app::is_windows_device_path(R"(\\.\pipe\acpp_pcm)"), "Win32 named pipe path must match");
+    require(minitts::app::is_windows_device_path(R"(\\.\CONOUT$)"), "Win32 CONOUT$ device path must match");
+    require(minitts::app::is_windows_device_path("//./pipe/acpp_pcm"), "forward-slash Win32 device path must match");
+    require(!minitts::app::is_windows_device_path(R"(C:\tmp\out.wav)"), "regular Windows path must not match");
+    require(!minitts::app::is_windows_device_path("/dev/stdout"), "POSIX path must not match Win32 device path");
+
+    // Verify --out - writes pure WAV bytes to binary_out and routes status lines to status_out,
+    // without creating literal '-' or '-.tmp' files in the working directory.
+    const auto isolated = std::filesystem::temp_directory_path() /
+        ("audio_cpp_stdout_sink_test_" + std::to_string(std::random_device{}()));
+    require(std::filesystem::create_directory(isolated), "could not create isolated directory");
+    const auto previous_cwd = std::filesystem::current_path();
+    struct DirGuard {
+        std::filesystem::path prev;
+        std::filesystem::path dir;
+        ~DirGuard() {
+            std::error_code ignored;
+            std::filesystem::current_path(prev, ignored);
+            std::filesystem::remove_all(dir, ignored);
+        }
+    } guard{previous_cwd, isolated};
+    std::filesystem::current_path(isolated);
+
+    engine::runtime::TaskResult audio_result;
+    audio_result.audio_output = engine::runtime::AudioBuffer{16000, 1, {0.0F, 0.25F, -0.25F, 0.5F}};
+    audio_result.text_output.emplace();
+    audio_result.text_output->text = "hello";
+
+    engine::audio::WavWriteOptions float_opts;
+    float_opts.format = engine::audio::WavSampleFormat::Float32;
+    std::ostringstream expected_wav(std::ios::binary);
+    engine::audio::write_wav(expected_wav, 16000, 1, audio_result.audio_output->samples, float_opts);
+
+    std::ostringstream binary_out(std::ios::binary);
+    std::ostringstream status_out;
+    minitts::app::emit_task_result(
+        audio_result,
+        std::filesystem::path("-"),
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        float_opts,
+        &status_out,
+        &binary_out);
+
+    require(binary_out.str() == expected_wav.str(), "stdout WAV bytes must match write_wav exactly");
+    require(binary_out.str().rfind("RIFF", 0) == 0, "stdout WAV stream must start with RIFF header");
+    require(status_out.str().find("audio_out=-\n") != std::string::npos, "status output must record audio_out=-");
+    require(status_out.str().find("text_output=hello\n") != std::string::npos, "status output must receive text_output");
+    require(!std::filesystem::exists(isolated / "-"), "must not create literal '-' file");
+    require(!std::filesystem::exists(isolated / "-.tmp"), "must not create '-.tmp' file");
+
+    // Artifact output to --out - writes raw bytes to binary_out and metadata to status_out.
+    engine::runtime::TaskResult artifact_result;
+    engine::runtime::VoiceArtifact midi;
+    midi.kind = engine::runtime::ArtifactKind::Midi;
+    midi.id = "track";
+    midi.payload = {std::byte{'M'}, std::byte{'T'}, std::byte{'h'}, std::byte{'d'}, std::byte{0x0a}, std::byte{0x00}};
+    artifact_result.artifact_output = midi;
+
+    std::ostringstream artifact_binary(std::ios::binary);
+    std::ostringstream artifact_status;
+    minitts::app::emit_task_result(
+        artifact_result,
+        std::filesystem::path("-"),
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        {},
+        &artifact_status,
+        &artifact_binary);
+    require(artifact_binary.str() == std::string("MThd\x0a\x00", 6), "artifact bytes must stream cleanly to stdout");
+    require(artifact_status.str().find("artifact_out=-\n") != std::string::npos, "status output must record artifact_out=-");
+
+    // Batch merged audio to --out - writes merged WAV to binary_out and all batch status lines to status_out.
+    minitts::app::AppBatchResult batch;
+    batch.merged_audio = engine::runtime::AudioBuffer{16000, 1, {0.1F, -0.1F}};
+    minitts::app::AppRequestResult batch_item;
+    batch_item.id = "req1";
+    batch.results.push_back(std::move(batch_item));
+    minitts::app::FileOutputPolicy batch_policy;
+    batch_policy.audio_out = std::filesystem::path("-");
+
+    std::ostringstream batch_binary(std::ios::binary);
+    std::ostringstream batch_status;
+    minitts::app::emit_batch_result(batch, batch_policy, &batch_status, &batch_binary);
+    std::ostringstream expected_batch_wav(std::ios::binary);
+    engine::audio::write_wav(expected_batch_wav, 16000, 1, batch.merged_audio->samples);
+    require(batch_binary.str() == expected_batch_wav.str(), "batch merged WAV must stream to stdout");
+    require(batch_status.str().find("merged_audio_out=-\n") != std::string::npos, "batch status must record merged_audio_out=-");
+    require(batch_status.str().find("request_id=req1\n") != std::string::npos, "batch item status must stay off stdout");
+
+    // copy_file_to_stdout streams binary contents cleanly.
+    const auto src_file = isolated / "sample.bin";
+    const std::string payload("RIFF\x00\x0a\x0dWAVE", 11);
+    {
+        std::ofstream out(src_file, std::ios::binary);
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+    std::ostringstream copied(std::ios::binary);
+    minitts::app::copy_file_to_stdout(src_file, &copied);
+    require(copied.str() == payload, "copy_file_to_stdout must preserve exact binary bytes");
+
+    // LoggingConfig::use_stderr routes framework logs away from std::cout.
+    std::ostringstream captured_cout;
+    std::ostringstream captured_cerr;
+    auto * old_cout = std::cout.rdbuf(captured_cout.rdbuf());
+    auto * old_cerr = std::cerr.rdbuf(captured_cerr.rdbuf());
+    struct StreamRestore {
+        std::streambuf * out_buf;
+        std::streambuf * err_buf;
+        ~StreamRestore() {
+            engine::debug::reset_logging();
+            std::cout.rdbuf(out_buf);
+            std::cerr.rdbuf(err_buf);
+        }
+    } restore{old_cout, old_cerr};
+    engine::debug::configure_logging(engine::debug::LoggingConfig{true, std::nullopt, true});
+    engine::debug::log_message("piped_log_probe");
+    require(captured_cout.str().empty(), "use_stderr logging must not write to std::cout");
+    require(captured_cerr.str().find("piped_log_probe") != std::string::npos, "use_stderr logging must write to std::cerr");
+}
+
 }  // namespace
 
 int main() {
     try {
         test_word_timestamp_json_escapes_control_characters();
         test_emit_task_result_serializes_all_file_outputs();
+        test_stdout_and_special_output_targets();
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
         return 1;

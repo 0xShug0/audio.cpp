@@ -14,6 +14,7 @@ namespace engine::debug {
 struct LoggingConfig {
     bool enabled = false;
     std::optional<std::string> file_path = std::nullopt;
+    bool use_stderr = false;
 };
 
 enum class LogLevel {

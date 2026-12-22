@@ -7,6 +7,7 @@
 #include <deque>
 #include <fstream>
 #include <limits>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 
@@ -89,7 +90,7 @@ std::vector<float> box_smooth(const std::vector<float> & values, int64_t radius)
 }
 
 template <typename T>
-void write_scalar(std::ofstream & out, const T & value) {
+void write_scalar(std::ostream & out, const T & value) {
     out.write(reinterpret_cast<const char *>(&value), sizeof(T));
 }
 
@@ -193,14 +194,13 @@ const char * wav_sample_format_name(WavSampleFormat format) {
 }
 
 void write_wav(
-    const std::filesystem::path & path,
+    std::ostream & out,
     int sample_rate,
     int channel_count,
     const std::vector<float> & audio,
     const WavWriteOptions & options) {
-    std::ofstream out(path, std::ios::binary);
     if (!out) {
-        throw std::runtime_error("could not open WAV output: " + path.string());
+        throw std::runtime_error("WAV output stream is not writable");
     }
     if (sample_rate <= 0) {
         throw std::runtime_error("sample rate must be positive");
@@ -348,7 +348,26 @@ void write_wav(
             used = 0;
         }
     }
-    out.write(block.data(), static_cast<std::streamsize>(used));
+    if (used > 0) {
+        out.write(block.data(), static_cast<std::streamsize>(used));
+    }
+    if (!out) {
+        throw std::runtime_error("failed to write WAV output");
+    }
+}
+
+void write_wav(
+    const std::filesystem::path & path,
+    int sample_rate,
+    int channel_count,
+    const std::vector<float> & audio,
+    const WavWriteOptions & options) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        throw std::runtime_error("could not open WAV output: " + path.string());
+    }
+    write_wav(out, sample_rate, channel_count, audio, options);
+    out.flush();
     if (!out) {
         throw std::runtime_error("failed to write WAV output: " + path.string());
     }
