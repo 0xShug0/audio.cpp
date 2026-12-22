@@ -3,6 +3,7 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/module.h"
 #include "engine/framework/core/backend.h"
+#include "engine/framework/modules/attention/types.h"
 #include "engine/framework/modules/conditioning_modules.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
@@ -11,6 +12,7 @@
 #include "engine/framework/modules/recurrent_modules.h"
 #include "engine/framework/modules/streaming_conv_modules.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -94,6 +96,16 @@ core::TensorValue f32_tensor_from_named_source(
     return store.load_f32_tensor(source, name, tensor_shape_from_source(source, name));
 }
 
+// Rounding before the square root or division changes the folded checkpoint.
+enum class WeightNormScale { FloatNorm, FloatSquaredNorm, Double };
+
+struct WeightNormOptions {
+    WeightNormScale scale = WeightNormScale::FloatNorm;
+    double min_squared_norm = 0;
+    bool reject_zero = false;
+    bool require_legacy_layout = false;
+};
+
 template <typename Store>
 core::TensorValue weight_norm_tensor_from_source(
     Store & store,
@@ -144,6 +156,87 @@ core::TensorValue weight_norm_tensor_from_source(
             norm_sq += static_cast<double>(value) * static_cast<double>(value);
         }
         const float scale = weight_g[static_cast<size_t>(row)] / static_cast<float>(std::sqrt(norm_sq));
+        for (int64_t index = 0; index < inner_size; ++index) {
+            folded[base + static_cast<size_t>(index)] = weight_v[base + static_cast<size_t>(index)] * scale;
+        }
+    }
+    return store.make_from_f32(shape, storage_type, std::move(folded));
+}
+
+template <typename Store>
+core::TensorValue weight_norm_tensor_from_source(
+    Store & store,
+    const assets::TensorSource & source,
+    const std::string & prefix,
+    assets::TensorStorageType storage_type,
+    const core::TensorShape & shape,
+    WeightNormOptions options) {
+    if (shape.rank == 0 || shape.dims[0] <= 0) {
+        throw std::runtime_error(prefix + " weight-norm tensor shape is empty");
+    }
+    const std::string weight_v_name = options.require_legacy_layout || source.has_tensor(prefix + ".weight_v")
+        ? prefix + ".weight_v"
+        : prefix + ".parametrizations.weight.original1";
+    const std::string weight_g_name = options.require_legacy_layout || source.has_tensor(prefix + ".weight_g")
+        ? prefix + ".weight_g"
+        : prefix + ".parametrizations.weight.original0";
+
+    std::vector<int64_t> weight_shape;
+    weight_shape.reserve(shape.rank);
+    int64_t inner_size = 1;
+    for (size_t dim = 0; dim < shape.rank; ++dim) {
+        if (shape.dims[dim] <= 0) {
+            throw std::runtime_error(prefix + " weight-norm tensor shape contains non-positive dimension");
+        }
+        weight_shape.push_back(shape.dims[dim]);
+        if (dim > 0) {
+            inner_size *= shape.dims[dim];
+        }
+    }
+    const int64_t leading = shape.dims[0];
+    const auto weight_v = source.require_f32(weight_v_name, weight_shape);
+    const auto weight_g_meta = source.require_metadata(weight_g_name);
+    if (options.require_legacy_layout) {
+        std::vector<int64_t> expected(shape.rank, 1);
+        expected[0] = leading;
+        if (weight_g_meta.shape != expected) throw std::runtime_error(prefix + " weight-norm g shape mismatch");
+    }
+    int64_t weight_g_elements = 1;
+    for (const int64_t dim : weight_g_meta.shape) {
+        weight_g_elements *= dim;
+    }
+    if (weight_g_elements != leading) {
+        throw std::runtime_error(prefix + " weight-norm g shape mismatch");
+    }
+    const auto weight_g = source.require_f32(weight_g_name, weight_g_meta.shape);
+
+    std::vector<float> folded(weight_v.size(), 0.0F);
+    for (int64_t row = 0; row < leading; ++row) {
+        const size_t base = static_cast<size_t>(row * inner_size);
+        double norm_sq = 0.0;
+        for (int64_t index = 0; index < inner_size; ++index) {
+            const float value = weight_v[base + static_cast<size_t>(index)];
+            norm_sq += static_cast<double>(value) * static_cast<double>(value);
+        }
+        if (options.reject_zero && norm_sq == 0.0) {
+            throw std::runtime_error(prefix + " weight norm row has zero norm");
+        }
+        const float gain = weight_g[static_cast<size_t>(row)];
+        norm_sq = std::max(norm_sq, options.min_squared_norm);
+        float scale;
+        switch (options.scale) {
+            case WeightNormScale::Double:
+                scale = static_cast<float>(static_cast<double>(gain) / std::sqrt(norm_sq));
+                break;
+            case WeightNormScale::FloatSquaredNorm:
+                scale = gain / std::sqrt(static_cast<float>(norm_sq));
+                break;
+            case WeightNormScale::FloatNorm:
+                scale = gain / static_cast<float>(std::sqrt(norm_sq));
+                break;
+            default:
+                throw std::invalid_argument("Unknown weight normalization precision");
+        }
         for (int64_t index = 0; index < inner_size; ++index) {
             folded[base + static_cast<size_t>(index)] = weight_v[base + static_cast<size_t>(index)] * scale;
         }
@@ -382,6 +475,64 @@ LinearWeights linear_from_source(
     return weights;
 }
 
+// Separate Q/K/V projections may have narrower K/V heads and a bias-free output.
+template <typename Store>
+AttentionWeights attention_from_source(
+    Store & store, const assets::TensorSource & source,
+    const std::string & query, const std::string & key, const std::string & value, const std::string & output,
+    assets::TensorStorageType storage, int64_t hidden, int64_t query_width, int64_t kv_width,
+    bool qkv_bias, bool output_bias) {
+    const auto q = linear_from_source(store, source, query, storage, query_width, hidden, qkv_bias);
+    const auto k = linear_from_source(store, source, key, storage, kv_width, hidden, qkv_bias);
+    const auto v = linear_from_source(store, source, value, storage, kv_width, hidden, qkv_bias);
+    const auto out = linear_from_source(store, source, output, storage, hidden, query_width, output_bias);
+    return {q.weight, q.bias, k.weight, k.bias, v.weight, v.bias, std::nullopt, std::nullopt, out.weight, out.bias};
+}
+
+// Both layouts pack Q, K and V in that order along the output dimension.
+enum class PackedAttentionNames { QkvProj, InProjOutProj };
+
+template <typename Store>
+AttentionWeights packed_attention_from_source(
+    Store & store, const assets::TensorSource & source, const std::string & prefix,
+    PackedAttentionNames names, assets::TensorStorageType storage, int64_t hidden, bool use_bias) {
+    const bool in_proj = names == PackedAttentionNames::InProjOutProj;
+    AttentionWeights weights;
+    weights.qkv_weight = store.load_tensor(
+        source, prefix + (in_proj ? ".in_proj_weight" : ".qkv.weight"), storage, {3 * hidden, hidden});
+    if (use_bias) {
+        weights.qkv_bias = store.load_f32_tensor(
+            source, prefix + (in_proj ? ".in_proj_bias" : ".qkv.bias"), {3 * hidden});
+    }
+    const auto out = linear_from_source(
+        store, source, prefix + (in_proj ? ".out_proj" : ".proj"), storage, hidden, hidden, use_bias);
+    weights.out_weight = out.weight;
+    weights.out_bias = out.bias;
+    return weights;
+}
+
+// DecoderMLPWeights and GatedFeedForwardWeights use different packed fields.
+// For separate projections only the three named linear weights are populated.
+template <typename Weights = GatedFeedForwardWeights, typename Store>
+Weights gated_feed_forward_from_source(
+    Store & store, const assets::TensorSource & source, const std::string & prefix,
+    assets::TensorStorageType storage, int64_t hidden, int64_t intermediate, bool use_bias) {
+    Weights weights{};
+    weights.gate_proj = linear_from_source(store, source, prefix + ".gate_proj", storage, intermediate, hidden, use_bias);
+    weights.up_proj = linear_from_source(store, source, prefix + ".up_proj", storage, intermediate, hidden, use_bias);
+    weights.down_proj = linear_from_source(store, source, prefix + ".down_proj", storage, hidden, intermediate, use_bias);
+    return weights;
+}
+
+template <typename Store>
+FeedForwardWeights feed_forward_from_source(
+    Store & store, const assets::TensorSource & source, const std::string & fc1, const std::string & fc2,
+    assets::TensorStorageType storage, int64_t hidden, int64_t intermediate, bool use_bias) {
+    const auto up = linear_from_source(store, source, fc1, storage, intermediate, hidden, use_bias);
+    const auto down = linear_from_source(store, source, fc2, storage, hidden, intermediate, use_bias);
+    return {up.weight, up.bias, down.weight, down.bias};
+}
+
 // Resolve and materialize FFN operands once in the session's weight store.
 // The matching graph precision policy is implemented by FeedForwardModule.
 template <typename Store>
@@ -533,6 +684,30 @@ Conv1dWeights weight_norm_conv1d_from_source(
 }
 
 template <typename Store>
+Conv1dWeights weight_norm_conv1d_from_source(
+    Store & store,
+    const assets::TensorSource & source,
+    const std::string & prefix,
+    assets::TensorStorageType storage_type,
+    int64_t out_channels,
+    int64_t in_channels,
+    int64_t kernel_size,
+    bool use_bias,
+    WeightNormOptions options) {
+    Conv1dWeights weights;
+    weights.weight = weight_norm_tensor_from_source(
+        store,
+        source,
+        prefix,
+        storage_type,
+        core::TensorShape::from_dims({out_channels, in_channels, kernel_size}), options);
+    if (use_bias) {
+        weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
+    }
+    return weights;
+}
+
+template <typename Store>
 Conv1dWeights conv1d_from_source_resolving_weight_norm(
     Store & store,
     const assets::TensorSource & source,
@@ -562,6 +737,39 @@ Conv1dWeights conv1d_from_source_resolving_weight_norm(
         in_channels,
         kernel_size,
         use_bias);
+}
+
+template <typename Store>
+Conv1dWeights conv1d_from_source_resolving_weight_norm(
+    Store & store,
+    const assets::TensorSource & source,
+    const std::string & prefix,
+    assets::TensorStorageType storage_type,
+    int64_t out_channels,
+    int64_t in_channels,
+    int64_t kernel_size,
+    bool use_bias,
+    WeightNormOptions options) {
+    if (source.has_tensor(prefix + ".weight")) {
+        return conv1d_from_source(
+            store,
+            source,
+            prefix,
+            storage_type,
+            out_channels,
+            in_channels,
+            kernel_size,
+            use_bias);
+    }
+    return weight_norm_conv1d_from_source(
+        store,
+        source,
+        prefix,
+        storage_type,
+        out_channels,
+        in_channels,
+        kernel_size,
+        use_bias, options);
 }
 
 template <typename Store>
@@ -666,6 +874,30 @@ ConvTranspose1dWeights weight_norm_conv_transpose1d_from_source(
 }
 
 template <typename Store>
+ConvTranspose1dWeights weight_norm_conv_transpose1d_from_source(
+    Store & store,
+    const assets::TensorSource & source,
+    const std::string & prefix,
+    assets::TensorStorageType storage_type,
+    int64_t in_channels,
+    int64_t out_channels,
+    int64_t kernel_size,
+    bool use_bias,
+    WeightNormOptions options) {
+    ConvTranspose1dWeights weights;
+    weights.weight = weight_norm_tensor_from_source(
+        store,
+        source,
+        prefix,
+        storage_type,
+        core::TensorShape::from_dims({in_channels, out_channels, kernel_size}), options);
+    if (use_bias) {
+        weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
+    }
+    return weights;
+}
+
+template <typename Store>
 ConvTranspose1dWeights conv_transpose1d_from_source_resolving_weight_norm(
     Store & store,
     const assets::TensorSource & source,
@@ -695,6 +927,55 @@ ConvTranspose1dWeights conv_transpose1d_from_source_resolving_weight_norm(
         out_channels,
         kernel_size,
         use_bias);
+}
+
+template <typename Store>
+ConvTranspose1dWeights conv_transpose1d_from_source_resolving_weight_norm(
+    Store & store,
+    const assets::TensorSource & source,
+    const std::string & prefix,
+    assets::TensorStorageType storage_type,
+    int64_t in_channels,
+    int64_t out_channels,
+    int64_t kernel_size,
+    bool use_bias,
+    WeightNormOptions options) {
+    if (source.has_tensor(prefix + ".weight")) {
+        return conv_transpose1d_from_source(
+            store,
+            source,
+            prefix,
+            storage_type,
+            in_channels,
+            out_channels,
+            kernel_size,
+            use_bias);
+    }
+    return weight_norm_conv_transpose1d_from_source(
+        store,
+        source,
+        prefix,
+        storage_type,
+        in_channels,
+        out_channels,
+        kernel_size,
+        use_bias, options);
+}
+
+template <typename Store>
+GRUCellWeights gru_cell_from_source(
+    Store & store, const assets::TensorSource & source, const std::string & prefix,
+    int64_t layer, int64_t input_size, int64_t hidden_size) {
+    const std::string suffix = "_l" + std::to_string(layer);
+    const int64_t gates = 3 * hidden_size;
+    return {
+        {store.load_f32_tensor(source, prefix + ".weight_ih" + suffix, {gates, input_size}),
+         store.load_f32_tensor(source, prefix + ".bias_ih" + suffix, {gates})},
+        {store.load_f32_tensor(source, prefix + ".weight_hh" + suffix, {gates, hidden_size}),
+         store.load_f32_tensor(source, prefix + ".bias_hh" + suffix, {gates})},
+        input_size,
+        hidden_size,
+    };
 }
 
 template <typename Store>

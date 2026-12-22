@@ -10,6 +10,7 @@
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
+#include "engine/framework/modules/weight_binding.h"
 
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -78,16 +79,9 @@ struct BatchNormLayer {
     int64_t channels = 0;
 };
 
-struct GruWeights {
-    modules::LinearWeights input;
-    modules::LinearWeights recurrent;
-    int64_t input_size = 0;
-    int64_t hidden_size = 0;
-};
-
 struct GroupedGruWeights {
-    GruWeights rnn1;
-    GruWeights rnn2;
+    modules::GRUCellWeights rnn1;
+    modules::GRUCellWeights rnn2;
 };
 
 struct BiGroupedGruWeights {
@@ -96,7 +90,7 @@ struct BiGroupedGruWeights {
 };
 
 struct TRAWeights {
-    GruWeights gru;
+    modules::GRUCellWeights gru;
     modules::LinearWeights fc;
 };
 
@@ -231,26 +225,6 @@ BatchNormLayer load_bn(
     };
 }
 
-GruWeights load_gru(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t input_size,
-    int64_t hidden_size) {
-    GruWeights weights;
-    weights.input = {
-        store.load_f32_tensor(source, prefix + ".weight_ih_l0", {hidden_size * 3, input_size}),
-        store.load_f32_tensor(source, prefix + ".bias_ih_l0", {hidden_size * 3}),
-    };
-    weights.recurrent = {
-        store.load_f32_tensor(source, prefix + ".weight_hh_l0", {hidden_size * 3, hidden_size}),
-        store.load_f32_tensor(source, prefix + ".bias_hh_l0", {hidden_size * 3}),
-    };
-    weights.input_size = input_size;
-    weights.hidden_size = hidden_size;
-    return weights;
-}
-
 GroupedGruWeights load_grouped_gru(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
@@ -258,8 +232,8 @@ GroupedGruWeights load_grouped_gru(
     int64_t group_input,
     int64_t group_hidden) {
     return {
-        load_gru(store, source, prefix + ".rnn1", group_input, group_hidden),
-        load_gru(store, source, prefix + ".rnn2", group_input, group_hidden),
+        modules::binding::gru_cell_from_source(store, source, prefix + ".rnn1", 0, group_input, group_hidden),
+        modules::binding::gru_cell_from_source(store, source, prefix + ".rnn2", 0, group_input, group_hidden),
     };
 }
 
@@ -272,8 +246,8 @@ BiGroupedGruWeights load_bi_grouped_gru(
     return {
         load_grouped_gru(store, source, prefix, group_input, group_hidden),
         {
-            load_gru(store, source, prefix + ".rnn1_reverse", group_input, group_hidden),
-            load_gru(store, source, prefix + ".rnn2_reverse", group_input, group_hidden),
+            modules::binding::gru_cell_from_source(store, source, prefix + ".rnn1_reverse", 0, group_input, group_hidden),
+            modules::binding::gru_cell_from_source(store, source, prefix + ".rnn2_reverse", 0, group_input, group_hidden),
         },
     };
 }
@@ -283,7 +257,7 @@ TRAWeights load_tra(
     const assets::TensorSource & source,
     const std::string & prefix) {
     return {
-        load_gru(store, source, prefix + ".att_gru", kHalfChannels, kChannels),
+        modules::binding::gru_cell_from_source(store, source, prefix + ".att_gru", 0, kHalfChannels, kChannels),
         load_linear(store, source, prefix + ".att_fc", kHalfChannels, kChannels, true),
     };
 }
@@ -637,7 +611,7 @@ core::TensorValue gru_step(
     const core::TensorValue & input,
     const core::TensorValue & hidden,
     const core::TensorValue & ones,
-    const GruWeights & weights) {
+    const modules::GRUCellWeights & weights) {
     auto input_gates = modules::LinearModule({weights.input_size, weights.hidden_size * 3, true}).build(ctx, input, weights.input);
     auto recurrent_gates = modules::LinearModule({weights.hidden_size, weights.hidden_size * 3, true}).build(ctx, hidden, weights.recurrent);
     auto input_reset = modules::SliceModule({1, 0, weights.hidden_size}).build(ctx, input_gates);

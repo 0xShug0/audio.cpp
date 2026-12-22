@@ -57,8 +57,7 @@ ModernBertEncoderLayerWeights load_modernbert_layer(
     const ModernBertEncoderConfig &config, int64_t layer) {
   ModernBertEncoderLayerWeights weights;
   if (layer > 0) {
-    weights.attention_norm = store.load_f32_tensor(
-        source, prefix + ".attn_norm.weight", {config.hidden_size});
+    weights.attention_norm = binding::norm_weight_from_source(store, source, prefix + ".attn_norm", config.hidden_size).weight;
   }
   weights.qkv =
       binding::linear_from_source(store, source, prefix + ".attn.Wqkv", storage_type,
@@ -68,8 +67,7 @@ ModernBertEncoderLayerWeights load_modernbert_layer(
       binding::linear_from_source(store, source, prefix + ".attn.Wo", storage_type,
                   config.hidden_size, config.hidden_size,
                   false);
-  weights.mlp_norm = store.load_f32_tensor(source, prefix + ".mlp_norm.weight",
-                                           {config.hidden_size});
+  weights.mlp_norm = binding::norm_weight_from_source(store, source, prefix + ".mlp_norm", config.hidden_size).weight.value();
   weights.mlp_in =
       binding::linear_from_source(store, source, prefix + ".mlp.Wi", storage_type,
                   2 * config.intermediate_size,
@@ -226,8 +224,8 @@ ModernBertEncoderWeights load_modernbert_encoder_weights(core::BackendWeightStor
     ModernBertEncoderWeights weights;
     weights.embedding = store.load_tensor(source, prefix + ".embeddings.tok_embeddings.weight",
         storage, {config.vocab_size, config.hidden_size});
-    weights.embedding_norm = store.load_f32_tensor(source, prefix + ".embeddings.norm.weight", {config.hidden_size});
-    weights.final_norm = store.load_f32_tensor(source, prefix + ".final_norm.weight", {config.hidden_size});
+    weights.embedding_norm = binding::norm_weight_from_source(store, source, prefix + ".embeddings.norm", config.hidden_size).weight.value();
+    weights.final_norm = binding::norm_weight_from_source(store, source, prefix + ".final_norm", config.hidden_size).weight.value();
     for (int64_t layer = 0; layer < config.layers; ++layer)
         weights.layers.push_back(load_modernbert_layer(store, source, prefix + ".layers." + std::to_string(layer),
             storage, config, layer));

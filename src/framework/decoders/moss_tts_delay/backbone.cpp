@@ -39,25 +39,11 @@ struct GgmlContextDeleter {
     }
 };
 
-struct VoiceGenBackboneLayerWeights {
-    core::TensorValue input_norm;
-    core::TensorValue q_proj;
-    core::TensorValue k_proj;
-    core::TensorValue v_proj;
-    core::TensorValue o_proj;
-    core::TensorValue q_norm;
-    core::TensorValue k_norm;
-    core::TensorValue post_norm;
-    core::TensorValue gate_proj;
-    core::TensorValue up_proj;
-    core::TensorValue down_proj;
-};
-
 struct MossTtsDelayBackboneWeights {
     std::shared_ptr<core::BackendWeightStore> store;
     core::TensorValue embed_tokens;
-    std::vector<VoiceGenBackboneLayerWeights> layers;
-    core::TensorValue norm;
+    std::vector<modules::DecoderLayerWeights> layers;
+    modules::NormWeights norm;
 };
 
 void validate_weight_storage_type(assets::TensorStorageType storage_type) {
@@ -98,70 +84,24 @@ MossTtsDelayBackboneWeights load_backbone_weights(
     weights.layers.reserve(static_cast<size_t>(config.num_hidden_layers));
     for (int64_t layer = 0; layer < config.num_hidden_layers; ++layer) {
         const std::string prefix = "language_model.layers." + std::to_string(layer);
-        VoiceGenBackboneLayerWeights w;
-        w.input_norm = weights.store->load_f32_tensor(source, prefix + ".input_layernorm.weight", {config.hidden_size});
-        w.q_proj = weights.store->load_tensor(
-            source,
-            prefix + ".self_attn.q_proj.weight",
-            storage_type,
-            {config.num_attention_heads * dim, config.hidden_size});
-        w.k_proj = weights.store->load_tensor(
-            source,
-            prefix + ".self_attn.k_proj.weight",
-            storage_type,
-            {config.num_key_value_heads * dim, config.hidden_size});
-        w.v_proj = weights.store->load_tensor(
-            source,
-            prefix + ".self_attn.v_proj.weight",
-            storage_type,
-            {config.num_key_value_heads * dim, config.hidden_size});
-        w.o_proj = weights.store->load_tensor(
-            source,
-            prefix + ".self_attn.o_proj.weight",
-            storage_type,
-            {config.hidden_size, config.num_attention_heads * dim});
-        w.q_norm = weights.store->load_f32_tensor(source, prefix + ".self_attn.q_norm.weight", {dim});
-        w.k_norm = weights.store->load_f32_tensor(source, prefix + ".self_attn.k_norm.weight", {dim});
-        w.post_norm = weights.store->load_f32_tensor(
-            source,
-            prefix + ".post_attention_layernorm.weight",
-            {config.hidden_size});
-        w.gate_proj = weights.store->load_tensor(
-            source,
-            prefix + ".mlp.gate_proj.weight",
-            storage_type,
-            {config.intermediate_size, config.hidden_size});
-        w.up_proj = weights.store->load_tensor(
-            source,
-            prefix + ".mlp.up_proj.weight",
-            storage_type,
-            {config.intermediate_size, config.hidden_size});
-        w.down_proj = weights.store->load_tensor(
-            source,
-            prefix + ".mlp.down_proj.weight",
-            storage_type,
-            {config.hidden_size, config.intermediate_size});
+        modules::DecoderLayerWeights w;
+        auto & store = *weights.store;
+        const auto attention = prefix + ".self_attn";
+        w.input_norm = binding::norm_weight_from_source(store, source, prefix + ".input_layernorm", config.hidden_size);
+        w.self_attention = binding::attention_from_source(
+            store, source, attention + ".q_proj", attention + ".k_proj", attention + ".v_proj", attention + ".o_proj",
+            storage_type, config.hidden_size, config.num_attention_heads * dim, config.num_key_value_heads * dim, false, false);
+        w.q_norm = binding::norm_weight_from_source(store, source, attention + ".q_norm", dim);
+        w.k_norm = binding::norm_weight_from_source(store, source, attention + ".k_norm", dim);
+        w.post_norm = binding::norm_weight_from_source(
+            store, source, prefix + ".post_attention_layernorm", config.hidden_size);
+        w.mlp = binding::gated_feed_forward_from_source<modules::DecoderMLPWeights>(
+            store, source, prefix + ".mlp", storage_type, config.hidden_size, config.intermediate_size, false);
         weights.layers.push_back(std::move(w));
     }
-    weights.norm = weights.store->load_f32_tensor(source, "language_model.norm.weight", {config.hidden_size});
+    weights.norm = binding::norm_weight_from_source(*weights.store, source, "language_model.norm", config.hidden_size);
     weights.store->upload();
     return weights;
-}
-
-modules::DecoderLayerWeights qwen_layer_weights(const VoiceGenBackboneLayerWeights & weights) {
-    modules::DecoderLayerWeights out;
-    out.input_norm = {weights.input_norm, std::nullopt};
-    out.self_attention.q_weight = weights.q_proj;
-    out.self_attention.k_weight = weights.k_proj;
-    out.self_attention.v_weight = weights.v_proj;
-    out.self_attention.out_weight = weights.o_proj;
-    out.q_norm = {weights.q_norm, std::nullopt};
-    out.k_norm = {weights.k_norm, std::nullopt};
-    out.post_norm = {weights.post_norm, std::nullopt};
-    out.mlp.gate_proj = {weights.gate_proj, std::nullopt};
-    out.mlp.up_proj = {weights.up_proj, std::nullopt};
-    out.mlp.down_proj = {weights.down_proj, std::nullopt};
-    return out;
 }
 
 modules::DecoderLayerConfig qwen_layer_config(
@@ -342,7 +282,7 @@ void MossTtsDelayBackboneRuntime::build_step_graph(int64_t cache_steps) const {
             impl.step_graph,
             x,
             positions,
-            qwen_layer_weights(layer),
+            layer,
             cache_key,
             cache_value,
             cache_slot,
@@ -350,7 +290,7 @@ void MossTtsDelayBackboneRuntime::build_step_graph(int64_t cache_steps) const {
         x = out.output;
     }
     x = modules::RMSNormModule({config.hidden_size, config.rms_norm_eps, true, false})
-            .build(ctx, x, binding::norm_data(ctx, weights.norm));
+            .build(ctx, x, weights.norm);
     x = core::ensure_backend_addressable_layout(ctx, x);
     auto hidden = modules::ReshapeModule({
         core::TensorShape::from_dims({1, config.hidden_size}),
@@ -507,7 +447,7 @@ std::vector<float> MossTtsDelayBackboneRuntime::prefill(
             ctx,
             x,
             positions,
-            qwen_layer_weights(layer),
+            layer,
             std::nullopt,
             std::nullopt,
             attention_mask);
@@ -519,7 +459,7 @@ std::vector<float> MossTtsDelayBackboneRuntime::prefill(
         layer_values.push_back(out.value);
     }
     x = modules::RMSNormModule({config.hidden_size, config.rms_norm_eps, true, false})
-            .build(ctx, x, binding::norm_data(ctx, impl.weights.norm));
+            .build(ctx, x, impl.weights.norm);
     x = core::ensure_backend_addressable_layout(ctx, x);
     auto hidden = modules::ReshapeModule({
         core::TensorShape::from_dims({steps, config.hidden_size}),

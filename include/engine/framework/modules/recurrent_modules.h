@@ -1,10 +1,18 @@
 #pragma once
 
 #include "engine/framework/core/module.h"
+#include "engine/framework/modules/linear_module.h"
 
 #include <vector>
 
 namespace engine::modules {
+
+struct GRUCellWeights {
+    LinearWeights input;
+    LinearWeights recurrent;
+    int64_t input_size = 0;
+    int64_t hidden_size = 0;
+};
 
 struct LSTMCellConfig {
     int64_t input_size = 0;
