@@ -126,7 +126,12 @@ Tokenization is the 178-symbol char map in `tokenizer.json` with 0 at both ends 
 
 ## Tensor name plan
 
-GGUF tensors carry semantic names (`ts.loop.qkv.weight`, `dec.blocks.2.pw.weight`, ...)
-assigned by the converter from the clean graph; the mapping from the anonymized ONNX
-names is recorded in the conversion manifest (same pattern as chotu). The exact
-name-per-tensor list lands with `tools/gguf/mesm_tts_convert.py`.
+GGUF tensors carry semantic names (`ts.loop.qkv.weight`, `dec.blocks.2.conv1.weight`,
+`voc.band76.weight`, ...); the full source-name map lives in
+`tools/gguf/mesm_tts/mesm_tts_convert.py` and every conversion records it in an
+embedded `mesm_conversion.json` sidecar (same pattern as chotu). The converter
+validates that the pinned `*_noint8` source matches by SHA-256, unpacks it with
+`tools/gguf/mesm_tts_unpack.py`, fails on any unmapped meaningful tensor, and keeps the
+in-graph noise-ladder constants (`nz_*`) and the materialized 2048x64 noise table
+(`voc.noise_table`) as-is. Small structural constants (reshape/pad/slice indices, GELU
+and clip scalars) are not stored; the port hard-codes them.

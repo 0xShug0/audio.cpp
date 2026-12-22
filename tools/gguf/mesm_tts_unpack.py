@@ -231,14 +231,13 @@ def _squeeze(x, axes):
         if shape[idx] == 1: shape.pop(idx)
     return x.reshape(shape)
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('src'); ap.add_argument('dst')
-    ap.add_argument('--report', action='store_true')
-    a = ap.parse_args()
-    m = onnx.load(a.src)
+def unpack_model(m, report=False):
+    """Constant-fold the weight-unpacking chains of a packed graph in place and return it.
+
+    Returns (model, folded_count, skipped) where skipped lists chain heads that could
+    not be evaluated (empty for the known exports).
+    """
     u = Unpacker(m)
-    # fixpoint: fold nodes whose inputs are all constants
     changed = True
     folded = 0
     while changed:
@@ -252,7 +251,7 @@ def main():
                 continue
             try:
                 out = u.eval_node(n)
-            except Exception as e:
+            except Exception:
                 for o in n.output: u.skipped.add((n.op_type, o))
                 continue
             if isinstance(out, (list, tuple)):
@@ -264,42 +263,25 @@ def main():
                 u.vals[n.output[0]] = out
             folded += 1
             changed = True
-    # collect materialized tensors: constants consumed by non-foldable nodes
-    new_inits = {}
-    removed = set()
-    for name, v in u.vals.items():
-        cons = u.consumers.get(name, [])
-        if cons and all(o not in u.vals for o in name.split()) :
-            pass
-    # replace: any initializer that feeds a skipped/unfoldable consumer chain,
-    # materialize every constant that a surviving node consumes.
-    survivors = [n for n in u.g.node if not any(o in u.vals for o in n.output) or n.op_type.startswith('Random')]
-    # A constant feeding a survivor is a "logical weight" if it was produced by folding.
-    producers = {o: n for o, n in ((o, nd) for nd in u.g.node for o in nd.output)}
+    # materialize every constant a surviving node consumes that was produced by folding
     logical = {}
+    init_names = {ii.name for ii in u.g.initializer}
     for n in u.g.node:
         for i in n.input:
-            if i in u.vals and i not in {ii.name for ii in u.g.initializer}:
-                # produced by a folded node
+            if i in u.vals and i not in init_names:
                 logical[i] = u.vals[i]
-    if a.report:
+    if report:
         print(f'folded {folded} nodes; {len(logical)} materialized constants; {len(u.skipped)} skipped chain heads')
         for op, o in sorted(u.skipped):
             print('  skipped:', op, o)
-    # build clean model: keep nodes; add logical weights as initializers; drop folded nodes
-    keep = [n for n in u.g.node if n not in [producers[o] for o in logical] or n.op_type.startswith('Random')]
-    # simpler: drop every node whose outputs are ALL in logical (pure folding nodes)
+    # drop every node whose outputs are ALL in logical (pure folding nodes)
     drop = set()
     for n in u.g.node:
         if all(o in logical for o in n.output) and n.output:
             drop.add(id(n))
     clean_nodes = [n for n in u.g.node if id(n) not in drop]
     used = {i for n in clean_nodes for i in n.input if i}
-    inits = []
-    for i in u.g.initializer:
-        if i.name in used or i.name not in logical:
-            if i.name in used:
-                inits.append(i)
+    inits = [i for i in u.g.initializer if i.name in used]
     for name, v in logical.items():
         if name in used:
             v = np.ascontiguousarray(v)
@@ -309,8 +291,19 @@ def main():
     del u.g.node[:]
     u.g.node.extend(clean_nodes)
     onnx.checker.check_model(m)
+    return m, folded, sorted(u.skipped)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('src'); ap.add_argument('dst')
+    ap.add_argument('--report', action='store_true')
+    a = ap.parse_args()
+    m = onnx.load(a.src)
+    m, folded, skipped = unpack_model(m, report=a.report)
     onnx.save(m, a.dst)
-    print(f'wrote {a.dst}: {len(clean_nodes)} nodes, {len(inits)} initializers')
+    print(f'wrote {a.dst}: {len(m.graph.node)} nodes, {len(m.graph.initializer)} initializers')
+
 
 def _np_dtype(v):
     return {np.dtype('float32'): TP.FLOAT, np.dtype('float64'): TP.DOUBLE,
