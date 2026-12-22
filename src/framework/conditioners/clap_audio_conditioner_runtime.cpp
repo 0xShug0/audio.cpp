@@ -283,35 +283,6 @@ modules::Conv1dWeights make_stft_conv_weights(
         std::nullopt};
 }
 
-modules::AttentionWeights load_attention(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const ClapAudioConfig & config,
-    const std::string & prefix,
-    int64_t hidden,
-    const ClapAudioRuntimeOptions & options) {
-    modules::AttentionWeights weights;
-    weights.qkv_weight = store.load_tensor(
-        source,
-        tensor_name(config, prefix + ".attn.qkv.weight"),
-        options.weight_storage_type,
-        {3 * hidden, hidden});
-    weights.qkv_bias = store.load_f32_tensor(
-        source,
-        tensor_name(config, prefix + ".attn.qkv.bias"),
-        {3 * hidden});
-    weights.out_weight = store.load_tensor(
-        source,
-        tensor_name(config, prefix + ".attn.proj.weight"),
-        options.weight_storage_type,
-        {hidden, hidden});
-    weights.out_bias = store.load_f32_tensor(
-        source,
-        tensor_name(config, prefix + ".attn.proj.bias"),
-        {hidden});
-    return weights;
-}
-
 ClapBlockWeights load_block(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
@@ -326,7 +297,9 @@ ClapBlockWeights load_block(
     ClapBlockWeights weights;
     weights.norm1 = binding::norm_from_source(store, source, tensor_name(config, prefix + ".norm1"), hidden);
     weights.norm2 = binding::norm_from_source(store, source, tensor_name(config, prefix + ".norm2"), hidden);
-    weights.attention = load_attention(store, source, config, prefix, hidden, options);
+    weights.attention = binding::packed_attention_from_source(
+        store, source, tensor_name(config, prefix + ".attn"), binding::PackedAttentionNames::QkvProj,
+        options.weight_storage_type, hidden, true);
     weights.relative_bias = store.make_f32(
         core::TensorShape::from_dims({1, heads, kWindowSize * kWindowSize, kWindowSize * kWindowSize}),
         relative_position_bias(source, config, prefix, heads));
@@ -340,20 +313,9 @@ ClapBlockWeights load_block(
             }),
             shifted_window_mask(resolution, resolution, kWindowSize / 2));
     }
-    weights.mlp = {
-        store.load_tensor(
-            source,
-            tensor_name(config, prefix + ".mlp.fc1.weight"),
-            options.weight_storage_type,
-            {4 * hidden, hidden}),
-        store.load_f32_tensor(source, tensor_name(config, prefix + ".mlp.fc1.bias"), {4 * hidden}),
-        store.load_tensor(
-            source,
-            tensor_name(config, prefix + ".mlp.fc2.weight"),
-            options.weight_storage_type,
-            {hidden, 4 * hidden}),
-        store.load_f32_tensor(source, tensor_name(config, prefix + ".mlp.fc2.bias"), {hidden}),
-    };
+    weights.mlp = binding::feed_forward_from_source(
+        store, source, tensor_name(config, prefix + ".mlp.fc1"), tensor_name(config, prefix + ".mlp.fc2"),
+        options.weight_storage_type, hidden, 4 * hidden, true);
     return weights;
 }
 
@@ -398,16 +360,9 @@ ClapWeights load_weights(
     const auto bn_bias = batch_norm_bias(source, config, "audio_branch.bn0", config.mel_bins, bn_scale);
     weights.bn0_scale = bn_scale;
     weights.bn0_bias = bn_bias;
-    weights.patch_embed = {
-        weights.store->load_tensor(
-            source,
-            tensor_name(config, "audio_branch.patch_embed.proj.weight"),
-            options.weight_storage_type,
-            {config.embed_dim, 1, config.patch_size, config.patch_size}),
-        weights.store->load_f32_tensor(
-            source,
-            tensor_name(config, "audio_branch.patch_embed.proj.bias"),
-            {config.embed_dim})};
+    weights.patch_embed = binding::conv2d_from_source(
+        *weights.store, source, tensor_name(config, "audio_branch.patch_embed.proj"), options.weight_storage_type,
+        config.embed_dim, 1, config.patch_size, config.patch_size, true);
     weights.patch_norm = binding::norm_from_source(
         *weights.store,
         source,
@@ -428,13 +383,9 @@ ClapWeights load_weights(
                 source,
                 tensor_name(config, prefix + ".norm"),
                 4 * hidden);
-            downsample.reduction = {
-                weights.store->load_tensor(
-                    source,
-                    tensor_name(config, prefix + ".reduction.weight"),
-                    options.weight_storage_type,
-                    {2 * hidden, 4 * hidden}),
-                std::nullopt};
+            downsample.reduction = binding::linear_from_source(
+                *weights.store, source, tensor_name(config, prefix + ".reduction"),
+                options.weight_storage_type, 2 * hidden, 4 * hidden, false);
             stage_weights.downsample = std::move(downsample);
             resolution /= 2;
         }
@@ -445,26 +396,12 @@ ClapWeights load_weights(
         source,
         tensor_name(config, "audio_branch.norm"),
         config.embed_dim * 8);
-    weights.audio_proj0 = {
-        weights.store->load_tensor(
-            source,
-            tensor_name(config, "audio_projection.0.weight"),
-            options.weight_storage_type,
-            {config.output_dim, config.embed_dim * 8}),
-        weights.store->load_f32_tensor(
-            source,
-            tensor_name(config, "audio_projection.0.bias"),
-            {config.output_dim})};
-    weights.audio_proj2 = {
-        weights.store->load_tensor(
-            source,
-            tensor_name(config, "audio_projection.2.weight"),
-            options.weight_storage_type,
-            {config.output_dim, config.output_dim}),
-        weights.store->load_f32_tensor(
-            source,
-            tensor_name(config, "audio_projection.2.bias"),
-            {config.output_dim})};
+    weights.audio_proj0 = binding::linear_from_source(
+        *weights.store, source, tensor_name(config, "audio_projection.0"),
+        options.weight_storage_type, config.output_dim, config.embed_dim * 8, true);
+    weights.audio_proj2 = binding::linear_from_source(
+        *weights.store, source, tensor_name(config, "audio_projection.2"),
+        options.weight_storage_type, config.output_dim, config.output_dim, true);
     weights.store->upload();
     return weights;
 }

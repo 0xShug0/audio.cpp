@@ -18,107 +18,45 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-LinearWeights linear_weights(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t out_features,
-    int64_t in_features,
-    bool use_bias) {
-    return binding::linear_from_source(
-        store,
-        source,
-        prefix,
-        storage_type,
-        out_features,
-        in_features,
-        use_bias);
-}
+enum class WhisperLayout { OpenAI, HuggingFace };
 
-void load_openai_embedding_weights(
+void load_embedding_weights(
     WhisperEmbeddingWeights & weights,
     const WhisperEmbeddingConfig & config,
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
-    assets::TensorStorageType matmul_storage_type,
-    assets::TensorStorageType conv_storage_type) {
-    weights.conv1 = {
-        store.load_tensor(
-            source,
-            "encoder.conv1.weight",
-            conv_storage_type,
-            {config.n_audio_state, config.n_mels, 3}),
-        store.load_f32_tensor(source, "encoder.conv1.bias", {config.n_audio_state}),
-    };
-    weights.conv2 = {
-        store.load_tensor(
-            source,
-            "encoder.conv2.weight",
-            conv_storage_type,
-            {config.n_audio_state, config.n_audio_state, 3}),
-        store.load_f32_tensor(source, "encoder.conv2.bias", {config.n_audio_state}),
-    };
+    WhisperLayout layout,
+    assets::TensorStorageType matmul_storage,
+    assets::TensorStorageType conv_storage) {
+    const bool hf = layout == WhisperLayout::HuggingFace;
+    const std::string root = hf ? "model.encoder." : "encoder.";
+    const auto hidden = config.n_audio_state;
+    weights.conv1 = binding::conv1d_from_source(store, source, root + "conv1", conv_storage, hidden, config.n_mels, 3, true);
+    weights.conv2 = binding::conv1d_from_source(store, source, root + "conv2", conv_storage, hidden, hidden, 3, true);
     weights.positional_embedding = store.load_f32_tensor(
-        source,
-        "encoder.positional_embedding",
-        {config.n_audio_ctx, config.n_audio_state});
+        source, root + (hf ? "embed_positions.weight" : "positional_embedding"), {config.n_audio_ctx, hidden});
     weights.layers.reserve(static_cast<size_t>(config.n_audio_layer));
-    for (int64_t layer = 0; layer < config.n_audio_layer; ++layer) {
-        const std::string prefix = "encoder.blocks." + std::to_string(layer);
-        WhisperEncoderLayerWeights layer_weights;
-        layer_weights.attention_norm = binding::norm_from_source(store, source, prefix + ".attn_ln", config.n_audio_state);
-        layer_weights.attention.query = linear_weights(
-            store,
-            source,
-            prefix + ".attn.query",
-            matmul_storage_type,
-            config.n_audio_state,
-            config.n_audio_state,
-            true);
-        layer_weights.attention.key = linear_weights(
-            store,
-            source,
-            prefix + ".attn.key",
-            matmul_storage_type,
-            config.n_audio_state,
-            config.n_audio_state,
-            false);
-        layer_weights.attention.value = linear_weights(
-            store,
-            source,
-            prefix + ".attn.value",
-            matmul_storage_type,
-            config.n_audio_state,
-            config.n_audio_state,
-            true);
-        layer_weights.attention.out = linear_weights(
-            store,
-            source,
-            prefix + ".attn.out",
-            matmul_storage_type,
-            config.n_audio_state,
-            config.n_audio_state,
-            true);
-        layer_weights.mlp_norm = binding::norm_from_source(store, source, prefix + ".mlp_ln", config.n_audio_state);
-        layer_weights.mlp.fc1_weight = store.load_tensor(
-            source,
-            prefix + ".mlp.0.weight",
-            matmul_storage_type,
-            {config.n_audio_state * 4, config.n_audio_state});
-        layer_weights.mlp.fc1_bias = store.load_f32_tensor(
-            source,
-            prefix + ".mlp.0.bias",
-            {config.n_audio_state * 4});
-        layer_weights.mlp.fc2_weight = store.load_tensor(
-            source,
-            prefix + ".mlp.2.weight",
-            matmul_storage_type,
-            {config.n_audio_state, config.n_audio_state * 4});
-        layer_weights.mlp.fc2_bias = store.load_f32_tensor(source, prefix + ".mlp.2.bias", {config.n_audio_state});
-        weights.layers.push_back(std::move(layer_weights));
+    for (int64_t i = 0; i < config.n_audio_layer; ++i) {
+        const auto prefix = root + (hf ? "layers." : "blocks.") + std::to_string(i) + ".";
+        const auto attn = prefix + (hf ? "self_attn." : "attn.");
+        auto & layer = weights.layers.emplace_back();
+        layer.attention_norm = binding::norm_from_source(
+            store, source, prefix + (hf ? "self_attn_layer_norm" : "attn_ln"), hidden);
+        layer.attention.query = binding::linear_from_source(
+            store, source, attn + (hf ? "q_proj" : "query"), matmul_storage, hidden, hidden, true);
+        layer.attention.key = binding::linear_from_source(
+            store, source, attn + (hf ? "k_proj" : "key"), matmul_storage, hidden, hidden, false);
+        layer.attention.value = binding::linear_from_source(
+            store, source, attn + (hf ? "v_proj" : "value"), matmul_storage, hidden, hidden, true);
+        layer.attention.out = binding::linear_from_source(
+            store, source, attn + (hf ? "out_proj" : "out"), matmul_storage, hidden, hidden, true);
+        layer.mlp_norm = binding::norm_from_source(
+            store, source, prefix + (hf ? "final_layer_norm" : "mlp_ln"), hidden);
+        layer.mlp = binding::feed_forward_from_source(
+            store, source, prefix + (hf ? "fc1" : "mlp.0"), prefix + (hf ? "fc2" : "mlp.2"),
+            matmul_storage, hidden, hidden * 4, true);
     }
-    weights.final_norm = binding::norm_from_source(store, source, "encoder.ln_post", config.n_audio_state);
+    weights.final_norm = binding::norm_from_source(store, source, root + (hf ? "layer_norm" : "ln_post"), hidden);
 }
 
 WhisperEmbeddingConfig infer_hf_encoder_config(const assets::TensorSource & source) {
@@ -138,90 +76,6 @@ WhisperEmbeddingConfig infer_hf_encoder_config(const assets::TensorSource & sour
         throw std::runtime_error("Whisper HF encoder config is invalid");
     }
     return config;
-}
-
-void load_hf_embedding_weights(
-    WhisperEmbeddingWeights & weights,
-    const WhisperEmbeddingConfig & config,
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    assets::TensorStorageType storage_type) {
-    weights.conv1 = {
-        store.load_tensor(
-            source,
-            "model.encoder.conv1.weight",
-            storage_type,
-            {config.n_audio_state, config.n_mels, 3}),
-        store.load_f32_tensor(source, "model.encoder.conv1.bias", {config.n_audio_state}),
-    };
-    weights.conv2 = {
-        store.load_tensor(
-            source,
-            "model.encoder.conv2.weight",
-            storage_type,
-            {config.n_audio_state, config.n_audio_state, 3}),
-        store.load_f32_tensor(source, "model.encoder.conv2.bias", {config.n_audio_state}),
-    };
-    weights.positional_embedding = store.load_f32_tensor(
-        source,
-        "model.encoder.embed_positions.weight",
-        {config.n_audio_ctx, config.n_audio_state});
-    weights.layers.reserve(static_cast<size_t>(config.n_audio_layer));
-    for (int64_t layer = 0; layer < config.n_audio_layer; ++layer) {
-        const std::string prefix = "model.encoder.layers." + std::to_string(layer);
-        WhisperEncoderLayerWeights layer_weights;
-        layer_weights.attention_norm = binding::norm_from_source(store, source, prefix + ".self_attn_layer_norm", config.n_audio_state);
-        layer_weights.attention.query = linear_weights(
-            store,
-            source,
-            prefix + ".self_attn.q_proj",
-            storage_type,
-            config.n_audio_state,
-            config.n_audio_state,
-            true);
-        layer_weights.attention.key = linear_weights(
-            store,
-            source,
-            prefix + ".self_attn.k_proj",
-            storage_type,
-            config.n_audio_state,
-            config.n_audio_state,
-            false);
-        layer_weights.attention.value = linear_weights(
-            store,
-            source,
-            prefix + ".self_attn.v_proj",
-            storage_type,
-            config.n_audio_state,
-            config.n_audio_state,
-            true);
-        layer_weights.attention.out = linear_weights(
-            store,
-            source,
-            prefix + ".self_attn.out_proj",
-            storage_type,
-            config.n_audio_state,
-            config.n_audio_state,
-            true);
-        layer_weights.mlp_norm = binding::norm_from_source(store, source, prefix + ".final_layer_norm", config.n_audio_state);
-        layer_weights.mlp.fc1_weight = store.load_tensor(
-            source,
-            prefix + ".fc1.weight",
-            storage_type,
-            {config.n_audio_state * 4, config.n_audio_state});
-        layer_weights.mlp.fc1_bias = store.load_f32_tensor(
-            source,
-            prefix + ".fc1.bias",
-            {config.n_audio_state * 4});
-        layer_weights.mlp.fc2_weight = store.load_tensor(
-            source,
-            prefix + ".fc2.weight",
-            storage_type,
-            {config.n_audio_state, config.n_audio_state * 4});
-        layer_weights.mlp.fc2_bias = store.load_f32_tensor(source, prefix + ".fc2.bias", {config.n_audio_state});
-        weights.layers.push_back(std::move(layer_weights));
-    }
-    weights.final_norm = binding::norm_from_source(store, source, "model.encoder.layer_norm", config.n_audio_state);
 }
 
 }  // namespace
@@ -306,11 +160,12 @@ WhisperFrontendComponent WhisperFrontendComponent::load_openai_layout(
         weights->execution_context->backend_type(),
         component_config.name + ".weights",
         component_config.weight_context_bytes);
-    load_openai_embedding_weights(
+    load_embedding_weights(
         weights->embedding,
         weights->config,
         *weights->store,
         *source,
+        WhisperLayout::OpenAI,
         component_config.matmul_weight_storage_type,
         component_config.conv_weight_storage_type);
     weights->store->upload();
@@ -333,11 +188,13 @@ WhisperFrontendComponent WhisperFrontendComponent::load_hf_encoder_layout(
         weights->execution_context->backend_type(),
         component_config.name + ".weights",
         component_config.weight_context_bytes);
-    load_hf_embedding_weights(
+    load_embedding_weights(
         weights->embedding,
         weights->config,
         *weights->store,
         *source,
+        WhisperLayout::HuggingFace,
+        component_config.matmul_weight_storage_type,
         component_config.matmul_weight_storage_type);
     weights->store->upload();
     source->release_storage();
