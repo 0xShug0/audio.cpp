@@ -4,12 +4,25 @@
 #include "engine/framework/model_spec/package.h"
 
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace engine::models::kroko_asr {
 namespace json = engine::io::json;
 namespace {
+
+constexpr auto kHotwords = [] {
+    decoders::HotwordConfig config;
+    config.default_score = 1.5f;
+    config.max_score = std::numeric_limits<float>::max();
+    config.max_input_bytes = std::numeric_limits<size_t>::max();
+    config.max_states = std::numeric_limits<int32_t>::max();
+    config.input = decoders::HotwordConfig::Input::SlashSeparated;
+    config.encoding = decoders::HotwordConfig::Encoding::ShortestPath;
+    config.scoring = decoders::HotwordConfig::Scoring::RefundIncomplete;
+    return config;
+}();
 
 KrokoASRConfig parse_config(const assets::ResourceBundle & resources) {
     const auto root = resources.parse_json("config");
@@ -126,6 +139,8 @@ std::shared_ptr<const KrokoASRAssets> load_kroko_asr_assets(
     result->tokens = load_tokens(
         resources.require_file("tokens"),
         result->config.vocab_size);
+    result->hotwords.emplace(result->tokens, kHotwords, static_cast<int32_t>(result->config.blank_id),
+                             std::vector<int32_t>{1, static_cast<int32_t>(result->config.unk_id)});
     result->weights = resources.open_tensor_source("weights");
     result->resources = std::move(resources);
     return result;

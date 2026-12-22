@@ -148,6 +148,17 @@ build/debug/bin/cohere_asr2_batch_test --model "$GGUF" --backend cuda \
   --third-audio "$MODEL/tests/audio/cmn_hans_cn-1759__row_000709.wav" --log
 ```
 
+For the hotword isolation check, use the Nano Q8_0 package on CPU with
+`--smoke --check-hotwords` and the three recordings below. The test first
+requires distinct single-request transcripts for `tense` and `tens`, then
+compares A/B/A rows against those controls for greedy and three-beam decoding.
+
+```bash
+--audio assets/asr_validation/librispeech/librispeech_test_clean_6930-75918-0000.wav \
+--other-audio assets/asr_validation/librispeech/librispeech_test_other_7902-96591-0000.wav \
+--third-audio assets/asr_validation/librispeech/librispeech_test_other_7902-96591-0001.wav
+```
+
 The test covers independently batched recordings, greedy and beam decoding,
 different prompts and lengths, optional timestamps, chunk rounds, source-clock
 bounds, early callbacks, singleton equivalence, same-shape content changes,

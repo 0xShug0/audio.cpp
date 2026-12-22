@@ -9,7 +9,6 @@
 #include "engine/framework/runtime/spec_backed_model.h"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -155,42 +154,6 @@ std::vector<runtime::WordTimestamp> build_word_timestamps(
     return result;
 }
 
-std::vector<std::string> split_hotwords(
-    const std::string & value) {
-    std::vector<std::string> result;
-    size_t start = 0;
-    while (start <= value.size()) {
-        const size_t end = value.find_first_of("/\r\n", start);
-        std::string phrase = value.substr(
-            start,
-            end == std::string::npos
-                ? std::string::npos
-                : end - start);
-        while (!phrase.empty() &&
-               std::isspace(
-                   static_cast<unsigned char>(phrase.front())) != 0) {
-            phrase.erase(phrase.begin());
-        }
-        while (!phrase.empty() &&
-               std::isspace(
-                   static_cast<unsigned char>(phrase.back())) != 0) {
-            phrase.pop_back();
-        }
-        if (!phrase.empty()) {
-            result.push_back(std::move(phrase));
-        }
-        if (end == std::string::npos) {
-            break;
-        }
-        start = end + 1;
-        while (start < value.size() &&
-               (value[start] == '\r' || value[start] == '\n')) {
-            ++start;
-        }
-    }
-    return result;
-}
-
 float non_negative_finite_option(
     const std::unordered_map<std::string, std::string> & options,
     std::initializer_list<std::string_view> keys,
@@ -303,17 +266,7 @@ void KrokoASRSession::configure_request(
     decoder_options.blank_penalty =
         non_negative_finite_option(
             request.options, {"blank_penalty"}, 0.0F);
-    decoder_options.hotwords_score =
-        non_negative_finite_option(
-            request.options, {"hotwords_score"}, 1.5F);
-    if (const auto hotwords = runtime::find_option(
-            request.options, {"hotwords"})) {
-        for (const auto & phrase :
-             split_hotwords(*hotwords)) {
-            decoder_options.hotwords.push_back(
-                tokenizer_.encode_hotword(phrase));
-        }
-    }
+    decoder_options.hotwords = assets_->hotwords->prepare(request);
     engine::debug::trace_log_scalar(
         "kroko_asr.decoding_method",
         std::string_view(
@@ -329,7 +282,7 @@ void KrokoASRSession::configure_request(
         static_cast<double>(decoder_options.blank_penalty));
     engine::debug::trace_log_scalar(
         "kroko_asr.hotword_phrases",
-        decoder_options.hotwords.size());
+        decoder_options.hotwords ? decoder_options.hotwords->terms() : 0);
     decoder_.configure(std::move(decoder_options));
 
     endpoint_enabled_ = false;

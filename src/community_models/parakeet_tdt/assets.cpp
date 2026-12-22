@@ -166,6 +166,9 @@ std::shared_ptr<const ParakeetTDTAssets> load_parakeet_assets(
     assets->tokenizer = engine::tokenizers::load_huggingface_tokenizer_json(tokenizer_json);
     assets->special_token_ids =
         parse_special_token_ids(tokenizer_json, assets->config.vocab_size);
+    if (assets->impl->hotwords)
+        assets->hotwords.emplace(assets->tokenizer->id_to_token(), decoders::HotwordConfig{},
+                                 static_cast<int32_t>(assets->config.blank_token_id));
     return assets;
 }
 

@@ -176,6 +176,28 @@ int main(int argc, char ** argv) {
             same(swapped[1], first[0], "same-shape request moved to other lane");
             auto repeated = execute({0,1}, "greedy_repeat");
             same(repeated[0], first[0], "batch repeat A"); same(repeated[1], first[1], "batch repeat B");
+            if (minitts::cli::has_arg(argc, argv, "--check-hotwords")) {
+                // Same audio, different policies. Each row must retain its own compiled bias
+                // even when the next row replaces the decoder's single-entry cache.
+                for (const auto * beams : {"1", "3"}) {
+                    auto left = a;
+                    left.options["return_timestamps"] = "false";
+                    left.options["num_beams"] = beams;
+                    left.options["hotwords_score"] = "9";
+                    left.options["hotwords"] = "tense";
+                    auto right = left;
+                    right.options["hotwords"] = "tens";
+                    const auto left_control = offline.run(left);
+                    const auto right_control = offline.run(right);
+                    test::require(left_control.text_output->text != right_control.text_output->text,
+                                  "hotword controls must produce distinct transcripts");
+                    auto rows = batch.run_batch({left, right, left});
+                    require_eq(rows.size(), size_t(3), "hotword batch result count");
+                    same(rows[0], left_control, "hotword A");
+                    same(rows[1], right_control, "hotword B");
+                    same(rows[2], left_control, "hotword A after B");
+                }
+            }
             std::cout << "serial.greedy.wall_ms=" << serial_ms << '\n';
             if (!smoke) {
             auto beam_first = execute({2,3}, "beam");

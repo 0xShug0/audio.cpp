@@ -54,6 +54,7 @@ std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
     const auto window = audio::get_cached_stft_window(f.stft);
     const auto bank = audio::MelFilterbank().build_sparse({16000, 512, 128, 0, 8000, true});
     a->frontend = std::make_shared<audio::NemoMelFrontend>(f, window, bank.dense);
+    a->hotwords.emplace(a->tokenizer->id_to_token(), kHotwords);
     return a;
 }
 

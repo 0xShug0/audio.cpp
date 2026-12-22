@@ -106,6 +106,10 @@ alternatives per term are accepted. Strength is 0–100; the default is 2.
 Hotwords bias token selection, not blank or duration logits, and do not
 guarantee correction of a named entity.
 
+Recognition prompts are best-effort hints. Bracketed prose such as
+`[Music] A quiet conversation` is ignored for biasing. Malformed lists
+supplied explicitly through `hotwords` return HTTP 400.
+
 ## Streaming
 
 The rolling policy uses 50 ms energy blocks, first attempts decoding after

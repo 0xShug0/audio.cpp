@@ -77,17 +77,16 @@ class BeamSearch {
     size_t count_, vocab_;
     int32_t eos_;
     float penalty_;
-    const HotwordAutomaton * hotwords_ = nullptr;
+    const decoders::HotwordBias * hotwords_ = nullptr;
     std::vector<Beam> active_{1}, finished_;
     std::vector<Candidate> candidates_;
     std::vector<float> scores_;
-    std::vector<int32_t> biased_;
     sampling::HfSamplerScratch scratch_;
     double normalized(const Beam & beam) const {
         return static_cast<double>(beam.score) / std::pow(static_cast<double>(std::max<int64_t>(1, beam.length)), penalty_);
     }
 public:
-    BeamSearch(int64_t beams, int64_t vocab, int32_t eos, float penalty, const HotwordAutomaton * hotwords = nullptr)
+    BeamSearch(int64_t beams, int64_t vocab, int32_t eos, float penalty, const decoders::HotwordBias * hotwords = nullptr)
         : count_(static_cast<size_t>(beams)), vocab_(static_cast<size_t>(vocab)), eos_(eos), penalty_(penalty), hotwords_(hotwords), scores_(vocab_) {
         scratch_.reserve_vocab(vocab_);
         candidates_.reserve(count_ * std::min<size_t>(2 * count_, vocab_));
@@ -104,21 +103,15 @@ public:
             const float log_sum = maximum + std::log(sum);
             if (!std::isfinite(log_sum)) throw std::runtime_error("Cohere beam search received non-finite logits");
             sampling::HfLogitsProcessor::apply_top_k(scores_, top_k, 1, scratch_);
-            const int32_t state = active_[row].hotword_state;
-            const auto bonus = [&](int32_t token) { return hotwords_ && !hotwords_->empty() ? hotwords_->bonus(state, token) : 0.0f; };
-            // A biased start token can sit below the raw top-k; offer it as a
-            // candidate with its bonus so beam search can still select it.
-            if (hotwords_ && !hotwords_->empty()) {
-                hotwords_->biased_tokens(state, biased_);
-                for (const auto token : biased_) {
-                    if (token < 0 || static_cast<size_t>(token) >= vocab_) continue;
-                    const float logit = logits[row * vocab_ + static_cast<size_t>(token)];
-                    if (std::isfinite(logit) && !std::isfinite(scores_[static_cast<size_t>(token)]))
-                        candidates_.push_back({row, token, active_[row].score + (logit - log_sum) + bonus(token)});
-                }
+            const auto & beam = active_[row];
+            if (hotwords_) hotwords_->restore_candidates(beam.hotword_state, logits + row * vocab_, scores_);
+            for (size_t id = 0; id < vocab_; ++id) {
+                if (!std::isfinite(scores_[id])) continue;
+                const auto token = static_cast<int32_t>(id);
+                float score = beam.score + (scores_[id] - log_sum);
+                if (hotwords_) score += hotwords_->bonus(beam.hotword_state, token);
+                candidates_.push_back({row, token, score});
             }
-            for (size_t id = 0; id < vocab_; ++id) if (std::isfinite(scores_[id]))
-                candidates_.push_back({row, static_cast<int32_t>(id), active_[row].score + (scores_[id] - log_sum) + bonus(static_cast<int32_t>(id))});
         }
         std::sort(candidates_.begin(), candidates_.end(), [](const Candidate & a, const Candidate & b) {
             if (a.score != b.score) return a.score > b.score;
@@ -537,11 +530,10 @@ void Pipeline::transcribe_batch(const std::vector<BatchItem> & items, int64_t be
             if (beams == 1) {
                 float * row_scores = logits.data() + offset * vocab;
                 const auto * policy = items[row].hotwords.get();
-                if (policy && !policy->empty()) policy->apply(hotword_states[row], row_scores, vocab);
-                const auto next = sampling::HfLogitsProcessor::argmax(row_scores, vocab, "Cohere Transcribe 2.0 batch");
+                const auto next = policy ? policy->select(row_scores, vocab, hotword_states[row])
+                    : sampling::HfLogitsProcessor::argmax(row_scores, vocab, "Cohere Transcribe 2.0 batch");
                 if (next != c.eos) {
                     result[row].push_back(next);
-                    if (policy) hotword_states[row] = policy->step(hotword_states[row], next);
                 }
                 tokens[offset] = next;
                 complete = next == c.eos || generated == item.max_tokens;
@@ -628,7 +620,7 @@ AlignmentLogits Pipeline::alignment_logits(const std::vector<float> & samples) {
 
 std::vector<int32_t> Pipeline::beam_transcribe(const std::vector<float> & samples,
     const std::vector<int32_t> & prompt, int64_t max_tokens, int64_t beams,
-    float length_penalty, AlignmentLogits * alignment, const HotwordAutomaton * hotwords) {
+    float length_penalty, AlignmentLogits * alignment, const decoders::HotwordBias * hotwords) {
     const int64_t capacity = std::min(assets_.config.context_length,
         (static_cast<int64_t>(prompt.size()) + max_tokens + 31) / 32 * 32);
     auto & g = encode(samples, 1, alignment != nullptr, beams, capacity);
@@ -670,7 +662,7 @@ std::vector<int32_t> Pipeline::beam_transcribe(const std::vector<float> & sample
     return search.finish();
 }
 
-std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment, int64_t num_beams, float length_penalty, const HotwordAutomaton * hotwords) {
+std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens, AlignmentLogits * alignment, int64_t num_beams, float length_penalty, const decoders::HotwordBias * hotwords) {
     const int64_t cache_steps = assets_.config.context_length;
     if (samples.size() < 320 || samples.size() > 35 * 16000 || prompt.empty() ||
         max_tokens < 1 || static_cast<int64_t>(prompt.size()) + max_tokens > cache_steps)
@@ -701,12 +693,10 @@ std::vector<int32_t> Pipeline::transcribe(const std::vector<float> & samples, co
         g.owner.compute(g.decode);
         if (step + 1 < static_cast<int64_t>(prompt.size())) continue;
         core::read_tensor_f32_into(g.logits.tensor, scores);
-        if (hotwords && !hotwords->empty())
-            hotwords->apply(hotword_state, scores.data(), static_cast<size_t>(assets_.config.vocab_size));
-        next = sampling::HfLogitsProcessor::argmax(scores.data(), assets_.config.vocab_size, "Cohere Transcribe 2.0");
+        next = hotwords ? hotwords->select(scores.data(), assets_.config.vocab_size, hotword_state)
+            : sampling::HfLogitsProcessor::argmax(scores.data(), assets_.config.vocab_size, "Cohere Transcribe 2.0");
         if (next == assets_.config.eos) return result;
         result.push_back(next);
-        if (hotwords) hotword_state = hotwords->step(hotword_state, next);
     }
     debug::trace_log_scalar("cohere_asr2.token_limit", max_tokens);
     return result;

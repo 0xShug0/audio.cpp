@@ -299,31 +299,10 @@ ParakeetDecodeOptions ParakeetTDTSessionBase::decode_options_for_request(const r
     if (const auto value = runtime::find_option(request.options, {"keep_language_tags"})) {
         opts.keep_language_tags = runtime::parse_bool_option(*value, "keep_language_tags");
     }
-    const auto & implementation = *assets_->impl;
-    const bool native_hotwords = implementation.hotwords;
-    std::optional<std::string> hotwords;
-    if (const auto it = request.options.find("hotwords"); it != request.options.end())
-        hotwords = it->second;
-    const auto array = request.option_arrays.find("hotwords");
-    if (!hotwords && array == request.option_arrays.end() && native_hotwords && request.text_input)
-        hotwords = request.text_input->text;
-    const auto strength = runtime::parse_float_option(request.options, {"hotwords_score"}).value_or(2.f);
-    if (!std::isfinite(strength) || strength < 0 || strength > 100)
-        throw runtime::InvalidRequestError(std::string(implementation.hotword_name) + " hotwords_score must be between 0 and 100");
-    if (hotwords || array != request.option_arrays.end()) {
-        if (!native_hotwords) throw std::runtime_error("hotwords currently require a Phonon-2 package");
-        std::vector<PhononHotword> terms;
-        if (hotwords) terms = parse_phonon_hotwords(*hotwords);
-        else {
-            engine::io::json::Value::Array entries;
-            for (const auto & word : array->second) entries.push_back(engine::io::json::Value::make_string(word));
-            terms = parse_phonon_hotwords(engine::io::json::stringify(engine::io::json::Value::make_array(std::move(entries))));
-        }
-        if (!terms.empty() && strength > 0) {
-            auto policy = std::make_shared<PhononHotwordAutomaton>(terms, assets_->tokenizer->id_to_token(),
-                static_cast<int32_t>(assets_->config.blank_token_id), strength);
-            if (!policy->empty()) opts.hotwords = std::move(policy);
-        }
+    if (assets_->hotwords) {
+        opts.hotwords = assets_->hotwords->prepare(request);
+    } else if (request.options.count("hotwords") || request.option_arrays.count("hotwords")) {
+        throw runtime::InvalidRequestError("This package does not support hotwords");
     }
     return opts;
 } catch (const std::runtime_error & error) {

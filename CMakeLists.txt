@@ -589,6 +589,7 @@ add_library(engine_core OBJECT
     src/framework/runtime/graph_optimizer.cpp
     src/framework/runtime/host_ops.cpp
     src/framework/decoders/ctc_host_decoder.cpp
+    src/framework/decoders/hotword_decoder.cpp
     src/framework/runtime/kv_cache.cpp
     src/framework/runtime/bounded_static_kv_decode.cpp
     src/framework/runtime/greedy_causal_decoder.cpp
@@ -1353,7 +1354,6 @@ audiocpp_add_model(parakeet_tdt
         src/community_models/parakeet_tdt/decoder.cpp
         src/community_models/parakeet_tdt/frame_cleaner.cpp
         src/community_models/parakeet_tdt/kda_predictor.cpp
-        src/community_models/parakeet_tdt/hotwords.cpp
         src/community_models/parakeet_tdt/phonon_streaming.cpp
         src/community_models/parakeet_tdt/frontend.cpp
         src/community_models/parakeet_tdt/weights.cpp
@@ -2710,7 +2710,6 @@ audiocpp_add_model(cohere_asr2
         src/models/cohere_asr2/weights.cpp
         src/models/cohere_asr2/alignment_head.cpp
         src/models/cohere_asr2/alignment.cpp
-        src/models/cohere_asr2/hotwords.cpp
         src/models/cohere_asr2/pipeline.cpp
         src/models/cohere_asr2/session.cpp
     INCLUDES
