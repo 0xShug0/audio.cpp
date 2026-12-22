@@ -54,6 +54,23 @@ contracts fail without fallback. `--log` reports the selection as
 `runtime.model.contract_spec @gguf/<family>.json`. To select a local file or
 directory literally named `embedded`, use `./embedded` or its absolute path.
 
+## Weight Mapping
+
+The `gguf_mapping` load option controls how GGUF tensor sources read weights.
+Pass `--load-option gguf_mapping=full` to `audiocpp_cli` or `audiocpp_server`,
+or set `"load_options": { "gguf_mapping": "full" }` in an individual server
+model entry. The setting applies when the registry opens a source and stays
+with that source if its storage is released and reopened.
+
+| Value | Behavior |
+|---|---|
+| `auto` (default) | On Windows, map the requested tensor and release the view after the copy. Fall back to the whole-file reader if the mapping object cannot be created. Other platforms keep the whole-file reader. |
+| `full` | Use the original whole-file reader on every platform. |
+| `tensor` | Require per-tensor mapping on Windows. Other platforms reject this value. |
+
+Short-lived views can reduce the peak Windows working set during model
+loading. Resident weights and inference buffers still need the same memory.
+
 ## Support And Test Status
 
 AuK Base and AuK-Flash use separate GGUFs for the generator, Qwen conditioner,
