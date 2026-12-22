@@ -1,0 +1,82 @@
+{
+    "schema_version": 1,
+    "family": "mesm_tts",
+    "display_name": "mesm-tts (Heart v2f)",
+    "description": "mesm-tts Heart v2f: a tiny English TTS distilled from Kokoro-82M's af_heart voice, packaged as a standalone GGUF. Experimental port in progress; see docs/models/mesm_tts.md.",
+    "category": "tts",
+    "status": "experimental",
+    "tasks": [
+        "tts"
+    ],
+    "modes": [
+        "offline"
+    ],
+    "languages": [
+        "en"
+    ],
+    "runtime": {
+        "tags": [
+            "gguf"
+        ]
+    },
+    "capabilities": {
+        "tts": [
+            "long_form"
+        ]
+    },
+    "options": {
+        "request": [
+            {
+                "name": "phonemes",
+                "type": "string_list",
+                "description": "Prephonemized misaki English strings, one per sentence. Takes precedence over text and bypasses G2P and text chunking.",
+                "required": false
+            },
+            {
+                "name": "language",
+                "type": "string",
+                "description": "English only: en or en-us.",
+                "required": false,
+                "default": "en"
+            },
+            {
+                "name": "speed",
+                "type": "float",
+                "description": "Speech speed multiplier; scales the predicted durations. Must be finite and positive.",
+                "required": false,
+                "min": 0.1,
+                "default": 1
+            }
+        ],
+        "session": [],
+        "load": []
+    },
+    "package_defaults": {},
+    "packages": [],
+    "dependencies": [],
+    "sources": [
+        {
+            "format": "gguf",
+            "roots": {
+                "model": ".",
+                "weights": "$gguf"
+            },
+            "files": {
+                "runtime": "model:mesm_runtime.json",
+                "conversion": "model:mesm_conversion.json"
+            },
+            "tensors": {
+                "weights": "weights:"
+            }
+        }
+    ],
+    "ui": {
+        "tags": [
+            "TTS",
+            "GGUF"
+        ],
+        "docs": [
+            "docs/models/mesm_tts.md"
+        ]
+    }
+}

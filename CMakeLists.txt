@@ -1444,6 +1444,16 @@ if (MSVC)
     target_compile_options(engine_model_chotu_tts PRIVATE /utf-8)
 endif()
 
+audiocpp_add_model(mesm_tts
+    SOURCES
+        src/community_models/mesm_tts/assets.cpp
+        src/community_models/mesm_tts/session.cpp
+    INCLUDES
+        engine/community_models/mesm_tts/session.h
+    LOADERS
+        engine::community_models::mesm_tts::make_mesm_tts_loader
+)
+
 audiocpp_add_model(tiny_voca
     SOURCES
         src/community_models/tiny_voca/assets.cpp

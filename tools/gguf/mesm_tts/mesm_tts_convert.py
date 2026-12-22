@@ -193,7 +193,7 @@ NAME_MAP = {
 KEEP_PREFIXES = ("nz_", "i8_")
 
 
-def convert(source: Path, output: Path, converter: Path, overwrite: bool) -> None:
+def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokenizer: Path | None = None) -> None:
     if output.exists() and not overwrite:
         raise FileExistsError(output)
     raw = source.read_bytes()
@@ -239,9 +239,17 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool) -> Non
         root = Path(temp)
         save_file(tensors, root / "model.safetensors")
         (root / "mesm_conversion.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        extra = ["--allow-missing-model-spec"]
+        if tokenizer is not None:
+            tok = json.loads(tokenizer.read_text(encoding="utf-8"))
+            vocab = tok["model"]["vocab"]
+            runtime = {"sample_rate": 24000, "max_ids": 512, "vocab": vocab}
+            (root / "mesm_runtime.json").write_text(json.dumps(runtime, ensure_ascii=False) + "\n", encoding="utf-8")
+            extra += ["--model-spec", str(Path(__file__).resolve().parents[2] / "model_specs/mesm_tts.json"),
+                      "--sidecar", f"{root / 'mesm_runtime.json'}=mesm_runtime.json"]
         subprocess.run([str(converter.resolve()), "--input", str(root / "model.safetensors"),
                         "--root", str(root), "--family", "mesm_tts", "--type", "orig",
-                        "--allow-missing-model-spec", "--output", str(output),
+                        *extra, "--output", str(output),
                         "--sidecar", f"{root / 'mesm_conversion.json'}=mesm_conversion.json",
                         "--overwrite"], check=True)
     print(f"wrote {output} ({output.stat().st_size} bytes, {len(tensors)} tensors)")
@@ -250,11 +258,12 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool) -> Non
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--tokenizer", type=Path, help="the export's tokenizer.json; embedded as the runtime sidecar (vocabulary)")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--converter", type=Path, required=True)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
-    convert(args.source, args.output, args.converter, args.overwrite)
+    convert(args.source, args.output, args.converter, args.overwrite, args.tokenizer)
 
 
 if __name__ == "__main__":
