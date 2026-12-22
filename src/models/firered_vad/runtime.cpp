@@ -174,7 +174,10 @@ public:
         store.upload();
         if (execution.backend_type() == core::BackendType::Cpu) {
             blas.reset(ggml_backend_init_by_name("BLAS", nullptr));
-            if (blas) core::set_backend_threads(blas.get(), execution.config().threads);
+            if (blas) {
+                core::install_backend_cancellation_abort_hook(blas.get());
+                core::set_backend_threads(blas.get(), execution.config().threads);
+            }
         }
         DetectionOptions defaults;
         if (causal) { defaults.threshold = 0.5; defaults.min_speech_frames = 8; }

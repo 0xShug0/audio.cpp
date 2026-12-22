@@ -1178,6 +1178,7 @@ void StyleTts2GeneratorRuntime::prepare(int64_t frames) {
             g.blas.reset(ggml_backend_init_by_name("BLAS", nullptr));
             if (!g.blas)
                 throw std::runtime_error(label + " BLAS initialization failed");
+            core::install_backend_cancellation_abort_hook(g.blas.get());
             auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(g.blas.get()));
             auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
                 ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));
