@@ -2241,12 +2241,25 @@ extern "C" {
         int                   d1, // dilation dimension 1
         bool                  is_2D);
 
+    enum ggml_col2im_1d_layout {
+        GGML_COL2IM_1D_LAYOUT_CHANNELS_FIRST = 0,
+        GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST  = 1,
+    };
+
     GGML_API struct ggml_tensor * ggml_col2im_1d(
         struct ggml_context * ctx,
         struct ggml_tensor  * a,   // columns [K*OC, T_in]
         int                   s0,  // stride
         int                   oc,  // output channels
         int                   p0); // crop padding
+
+    GGML_API struct ggml_tensor * ggml_col2im_1d_ext(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,      // columns [K*OC, T_in]
+        int                   s0,     // stride
+        int                   oc,     // output channels
+        int                   p0,     // crop padding
+        enum ggml_col2im_1d_layout layout);
 
     GGML_API struct ggml_tensor * ggml_conv_1d(
             struct ggml_context * ctx,

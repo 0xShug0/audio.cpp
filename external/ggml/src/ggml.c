@@ -4926,34 +4926,47 @@ struct ggml_tensor * ggml_im2col_back(
     return result;
 }
 
-struct ggml_tensor * ggml_col2im_1d(
+struct ggml_tensor * ggml_col2im_1d_ext(
         struct ggml_context * ctx,
         struct ggml_tensor  * a,
         int                   s0,
         int                   oc,
-        int                   p0) {
+        int                   p0,
+        enum ggml_col2im_1d_layout layout) {
     GGML_ASSERT(ggml_is_matrix(a));
     GGML_ASSERT(s0 > 0);
     GGML_ASSERT(oc > 0);
     GGML_ASSERT(a->ne[0] % oc == 0);
+    GGML_ASSERT(layout == GGML_COL2IM_1D_LAYOUT_CHANNELS_FIRST ||
+                layout == GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST);
 
     const int64_t k = a->ne[0] / oc;
+    const int64_t t_out = (a->ne[1] - 1) * s0 + k - 2 * p0;
+    GGML_ASSERT(t_out > 0);
     const int64_t ne[4] = {
-        (a->ne[1] - 1) * s0 + k - 2 * p0,
-        oc,
+        layout == GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST ? oc : t_out,
+        layout == GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST ? t_out : oc,
         1,
         1,
     };
-    GGML_ASSERT(ne[0] > 0);
     struct ggml_tensor * result = ggml_new_tensor(ctx, a->type, 2, ne);
 
-    int32_t params[] = {s0, oc, p0};
+    int32_t params[] = {s0, oc, p0, (int32_t) layout};
     ggml_set_op_params(result, params, sizeof(params));
 
     result->op     = GGML_OP_COL2IM_1D;
     result->src[0] = a;
 
     return result;
+}
+
+struct ggml_tensor * ggml_col2im_1d(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        int                   s0,
+        int                   oc,
+        int                   p0) {
+    return ggml_col2im_1d_ext(ctx, a, s0, oc, p0, GGML_COL2IM_1D_LAYOUT_CHANNELS_FIRST);
 }
 
 static struct ggml_tensor * ggml_im2col_fast_1d(

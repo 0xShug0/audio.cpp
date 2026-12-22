@@ -371,6 +371,8 @@ core::TensorValue build_conv_transpose1d_cuda_col2im_path(
     if (!is_conv_transpose1d_col2im_fast_path_eligible(ctx, config)) {
         throw std::runtime_error("ConvTranspose1dModule CUDA col2im path was requested for an ineligible config");
     }
+    const bool direct_channel_fast = layout == Conv1dLayout::ChannelsLast &&
+                                     ctx.backend_type == core::BackendType::Metal;
     const auto input_contiguous = core::ensure_backend_addressable_layout(ctx, input);
     auto * weight_perm = conv_transpose1d_col2im_matrix(ctx, weights, config);
     ggml_tensor * bias_matrix = nullptr;
@@ -379,7 +381,9 @@ core::TensorValue build_conv_transpose1d_cuda_col2im_path(
             throw std::runtime_error("ConvTranspose1dModule col2im fast path requires bias when use_bias is true");
         }
         core::validate_shape(*weights.bias, core::TensorShape::from_dims({config.out_channels}), "bias");
-        bias_matrix = ggml_reshape_2d(ctx.ggml, weights.bias->tensor, 1, config.out_channels);
+        bias_matrix = direct_channel_fast
+            ? ggml_reshape_2d(ctx.ggml, weights.bias->tensor, config.out_channels, 1)
+            : ggml_reshape_2d(ctx.ggml, weights.bias->tensor, 1, config.out_channels);
     }
     core::TensorValue output;
     for (int64_t batch_index = 0; batch_index < input.shape.dims[0]; ++batch_index) {
@@ -393,21 +397,40 @@ core::TensorValue build_conv_transpose1d_cuda_col2im_path(
         auto * channel_fast = layout == Conv1dLayout::ChannelsLast
             ? batch_input : ggml_cont(ctx.ggml, ggml_transpose(ctx.ggml, batch_input));
         auto * columns = ggml_mul_mat(ctx.ggml, weight_perm, channel_fast);
-        auto * batch_output = ggml_col2im_1d(
-            ctx.ggml,
-            columns,
-            config.stride,
-            static_cast<int>(config.out_channels),
-            config.padding);
+        auto * batch_output = direct_channel_fast
+            ? ggml_col2im_1d_ext(
+                ctx.ggml,
+                columns,
+                config.stride,
+                static_cast<int>(config.out_channels),
+                config.padding,
+                GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST)
+            : ggml_col2im_1d(
+                ctx.ggml,
+                columns,
+                config.stride,
+                static_cast<int>(config.out_channels),
+                config.padding);
         if (bias_matrix != nullptr) {
             batch_output = ggml_add(ctx.ggml, batch_output, bias_matrix);
         }
-        auto batch_value = core::wrap_tensor(
-            ggml_reshape_3d(ctx.ggml, batch_output, batch_output->ne[0], batch_output->ne[1], 1),
-            core::TensorShape::from_dims({1, config.out_channels, batch_output->ne[0]}),
-            GGML_TYPE_F32);
-        if (batch_value.shape.dims[2] != output_shape.dims[2]) {
-            throw std::runtime_error("ConvTranspose1dModule col2im fast path produced unexpected frame count");
+        core::TensorValue batch_value;
+        if (direct_channel_fast) {
+            batch_value = core::wrap_tensor(
+                ggml_reshape_3d(ctx.ggml, batch_output, batch_output->ne[0], batch_output->ne[1], 1),
+                core::TensorShape::from_dims({1, batch_output->ne[1], config.out_channels}),
+                GGML_TYPE_F32);
+            if (batch_value.shape.dims[1] != output_shape.dims[2]) {
+                throw std::runtime_error("ConvTranspose1dModule col2im fast path produced unexpected frame count");
+            }
+        } else {
+            batch_value = core::wrap_tensor(
+                ggml_reshape_3d(ctx.ggml, batch_output, batch_output->ne[0], batch_output->ne[1], 1),
+                core::TensorShape::from_dims({1, config.out_channels, batch_output->ne[0]}),
+                GGML_TYPE_F32);
+            if (batch_value.shape.dims[2] != output_shape.dims[2]) {
+                throw std::runtime_error("ConvTranspose1dModule col2im fast path produced unexpected frame count");
+            }
         }
         output = output.valid() ? ConcatModule({0}).build(ctx, output, batch_value) : batch_value;
     }
@@ -1378,6 +1401,9 @@ core::TensorValue ConvTranspose1dModule::build(core::ModuleBuildContext & ctx,
         conv_transpose1d_output_frames(config_, input.shape.dims[1])});
     const auto output = build_conv_transpose1d_cuda_col2im_path(ctx, config_, ensure_f32(ctx, input), weights,
         output_shape, layout);
+    if (layout == Conv1dLayout::ChannelsLast && ctx.backend_type == core::BackendType::Metal) {
+        return output;
+    }
     return swap_conv1d_axes(ctx, output);
 }
 
