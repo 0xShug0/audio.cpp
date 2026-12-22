@@ -1,6 +1,12 @@
 # Model-specific component tests, checkpoint tests and manual parity probes.
 # Included only when ENGINE_BUILD_MODEL_TESTS is enabled.
 
+# mesm-tts text side parity against onnxruntime fixtures; no ORT linkage.
+add_engine_test_target(mesm_tts_text_side_parity tests/mesm_tts/text_side_parity.cpp)
+if (NOT mesm_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    target_sources(mesm_tts_text_side_parity PRIVATE src/community_models/mesm_tts/text_side.cpp)
+endif()
+
 # Experimental native encoder/duration parity; no ONNX Runtime linkage.
 add_engine_test_target(chotu_encoder_parity tests/chotu_tts/encoder_parity.cpp)
 add_engine_test_target(chotu_decoder_parity tests/chotu_tts/encoder_parity.cpp)
