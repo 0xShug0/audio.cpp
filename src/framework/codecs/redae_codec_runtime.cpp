@@ -138,16 +138,53 @@ modules::DecoderLayerWeights load_qwen_layer(
     assets::TensorStorageType storage_type) {
     modules::DecoderLayerWeights out;
     out.input_norm = binding::norm_weight_from_source(store, source, prefix + ".input_layernorm", config.stack.hidden_size);
-    const auto attn = prefix + ".self_attn.";
-    out.self_attention = binding::attention_from_source(
-        store, source, attn + "q_proj", attn + "k_proj", attn + "v_proj", attn + "o_proj",
-        storage_type, config.stack.hidden_size, config.stack.num_attention_heads * config.stack.head_dim,
-        config.stack.num_key_value_heads * config.stack.head_dim, false, false);
+    out.self_attention.q_weight = store.load_tensor(
+        source,
+        prefix + ".self_attn.q_proj.weight",
+        storage_type,
+        {config.stack.num_attention_heads * config.stack.head_dim, config.stack.hidden_size});
+    out.self_attention.k_weight = store.load_tensor(
+        source,
+        prefix + ".self_attn.k_proj.weight",
+        storage_type,
+        {config.stack.num_key_value_heads * config.stack.head_dim, config.stack.hidden_size});
+    out.self_attention.v_weight = store.load_tensor(
+        source,
+        prefix + ".self_attn.v_proj.weight",
+        storage_type,
+        {config.stack.num_key_value_heads * config.stack.head_dim, config.stack.hidden_size});
+    out.self_attention.out_weight = store.load_tensor(
+        source,
+        prefix + ".self_attn.o_proj.weight",
+        storage_type,
+        {config.stack.hidden_size, config.stack.num_attention_heads * config.stack.head_dim});
     out.q_norm = binding::norm_weight_from_source(store, source, prefix + ".self_attn.q_norm", config.stack.head_dim);
     out.k_norm = binding::norm_weight_from_source(store, source, prefix + ".self_attn.k_norm", config.stack.head_dim);
     out.post_norm = binding::norm_weight_from_source(store, source, prefix + ".post_attention_layernorm", config.stack.hidden_size);
-    out.mlp = binding::gated_feed_forward_from_source<modules::DecoderMLPWeights>(
-        store, source, prefix + ".mlp", storage_type, config.stack.hidden_size, config.stack.intermediate_size, false);
+    out.mlp.gate_proj = binding::linear_from_source(
+        store,
+        source,
+        prefix + ".mlp.gate_proj",
+        storage_type,
+        config.stack.intermediate_size,
+        config.stack.hidden_size,
+        false);
+    out.mlp.up_proj = binding::linear_from_source(
+        store,
+        source,
+        prefix + ".mlp.up_proj",
+        storage_type,
+        config.stack.intermediate_size,
+        config.stack.hidden_size,
+        false);
+    out.mlp.down_proj = binding::linear_from_source(
+        store,
+        source,
+        prefix + ".mlp.down_proj",
+        storage_type,
+        config.stack.hidden_size,
+        config.stack.intermediate_size,
+        false);
     return out;
 }
 

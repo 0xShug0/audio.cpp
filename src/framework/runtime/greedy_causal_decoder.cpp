@@ -1,5 +1,4 @@
 #include "engine/framework/runtime/greedy_causal_decoder.h"
-#include "engine/framework/modules/weight_binding.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -30,7 +29,6 @@ namespace engine::runtime {
 namespace {
 
 namespace modules = engine::modules;
-namespace binding = modules::binding;
 using Clock = std::chrono::steady_clock;
 
 struct GgmlContextDeleter {
@@ -49,16 +47,81 @@ struct GgmlGallocrDeleter {
     }
 };
 
+struct DecoderLayerWeights {
+    core::TensorValue input_norm;
+    core::TensorValue q_proj;
+    core::TensorValue q_bias;
+    core::TensorValue k_proj;
+    core::TensorValue k_bias;
+    core::TensorValue v_proj;
+    core::TensorValue v_bias;
+    core::TensorValue qkv_weight;
+    core::TensorValue qkv_bias;
+    core::TensorValue o_proj;
+    core::TensorValue q_norm;
+    core::TensorValue k_norm;
+    core::TensorValue post_norm;
+    core::TensorValue gate_proj;
+    core::TensorValue up_proj;
+    core::TensorValue down_proj;
+};
+
 struct DecoderWeights {
     std::shared_ptr<core::BackendWeightStore> store;
     core::TensorValue token_embedding;
-    modules::CausalDecoderWeights decoder;
+    std::vector<DecoderLayerWeights> layers;
+    core::TensorValue norm;
+    core::TensorValue lm_head;
 };
 
 struct PrefillOutput {
     std::vector<float> logits;
     runtime::TransformerKVState kv_state;
 };
+
+modules::DecoderLayerWeights bind_layer_weights(
+    const DecoderLayerWeights & weights,
+    const GreedyCausalDecoderSpec & spec) {
+    modules::DecoderLayerWeights out;
+    out.input_norm = {weights.input_norm, std::nullopt};
+    out.self_attention.q_weight = weights.q_proj;
+    if (spec.attention_bias) {
+        out.self_attention.q_bias = weights.q_bias;
+        out.self_attention.k_bias = weights.k_bias;
+        out.self_attention.v_bias = weights.v_bias;
+    }
+    out.self_attention.k_weight = weights.k_proj;
+    out.self_attention.v_weight = weights.v_proj;
+    if (spec.packed_qkv) {
+        out.self_attention.qkv_weight = weights.qkv_weight;
+        if (spec.attention_bias) {
+            out.self_attention.qkv_bias = weights.qkv_bias;
+        }
+    }
+    out.self_attention.out_weight = weights.o_proj;
+    if (spec.decoder.stack.use_qk_norm) {
+        out.q_norm = {weights.q_norm, std::nullopt};
+        out.k_norm = {weights.k_norm, std::nullopt};
+    }
+    out.post_norm = {weights.post_norm, std::nullopt};
+    out.mlp.gate_proj = {weights.gate_proj, std::nullopt};
+    out.mlp.up_proj = {weights.up_proj, std::nullopt};
+    out.mlp.down_proj = {weights.down_proj, std::nullopt};
+    return out;
+}
+
+modules::CausalDecoderWeights bind_decoder_weights(
+    const DecoderWeights & weights,
+    const GreedyCausalDecoderSpec & spec) {
+    modules::CausalDecoderWeights out;
+    out.stack.layers.reserve(weights.layers.size());
+    for (const auto & layer : weights.layers) {
+        out.stack.layers.push_back(bind_layer_weights(layer, spec));
+    }
+    out.final_norm = {weights.norm, std::nullopt};
+    out.lm_head = {weights.lm_head, std::nullopt};
+    return out;
+}
 
 core::TensorValue prompt_embeddings(
     core::ModuleBuildContext & ctx,
@@ -118,45 +181,48 @@ DecoderWeights load_weights(
         storage_type,
         {spec.vocab_size, stack.hidden_size});
     const int64_t dim = stack.head_dim;
-    auto & store = *weights.store;
-    auto & decoder = weights.decoder;
-    const auto hidden = stack.hidden_size;
-    const auto query_width = stack.num_attention_heads * dim;
-    const auto kv_width = stack.num_key_value_heads * dim;
-    decoder.stack.layers.reserve(static_cast<size_t>(stack.layers));
+    weights.layers.reserve(static_cast<size_t>(stack.layers));
     for (int64_t layer = 0; layer < stack.layers; ++layer) {
         const std::string prefix = spec.layer_prefix + "." + std::to_string(layer);
-        const auto attn = prefix + ".self_attn.";
-        auto & w = decoder.stack.layers.emplace_back();
-        w.input_norm = binding::norm_weight_from_source(store, source, prefix + ".input_layernorm", hidden);
+        DecoderLayerWeights w;
+        w.input_norm = weights.store->load_f32_tensor(source, prefix + ".input_layernorm.weight", {stack.hidden_size});
         if (spec.packed_qkv) {
-            const auto qkv = binding::linear_from_source(
-                store, source, attn + "qkv_proj", storage_type, query_width + 2 * kv_width, hidden, spec.attention_bias);
-            w.self_attention.qkv_weight = qkv.weight;
-            w.self_attention.qkv_bias = qkv.bias;
-            w.self_attention.out_weight = binding::linear_from_source(
-                store, source, attn + "o_proj", storage_type, hidden, query_width, false).weight;
+            const int64_t qkv_rows =
+                (stack.num_attention_heads + 2 * stack.num_key_value_heads) * dim;
+            w.qkv_weight = weights.store->load_tensor(
+                source, prefix + ".self_attn.qkv_proj.weight", storage_type, {qkv_rows, stack.hidden_size});
+            if (spec.attention_bias) {
+                w.qkv_bias = weights.store->load_f32_tensor(source, prefix + ".self_attn.qkv_proj.bias", {qkv_rows});
+            }
         } else {
-            w.self_attention = binding::attention_from_source(
-                store, source, attn + "q_proj", attn + "k_proj", attn + "v_proj", attn + "o_proj",
-                storage_type, hidden, query_width, kv_width, spec.attention_bias, false);
+            w.q_proj = weights.store->load_tensor(source, prefix + ".self_attn.q_proj.weight", storage_type, {stack.num_attention_heads * dim, stack.hidden_size});
+            w.k_proj = weights.store->load_tensor(source, prefix + ".self_attn.k_proj.weight", storage_type, {stack.num_key_value_heads * dim, stack.hidden_size});
+            w.v_proj = weights.store->load_tensor(source, prefix + ".self_attn.v_proj.weight", storage_type, {stack.num_key_value_heads * dim, stack.hidden_size});
+            if (spec.attention_bias) {
+                w.q_bias = weights.store->load_f32_tensor(source, prefix + ".self_attn.q_proj.bias", {stack.num_attention_heads * dim});
+                w.k_bias = weights.store->load_f32_tensor(source, prefix + ".self_attn.k_proj.bias", {stack.num_key_value_heads * dim});
+                w.v_bias = weights.store->load_f32_tensor(source, prefix + ".self_attn.v_proj.bias", {stack.num_key_value_heads * dim});
+            }
         }
+        w.o_proj = weights.store->load_tensor(source, prefix + ".self_attn.o_proj.weight", storage_type, {stack.hidden_size, stack.num_attention_heads * dim});
         if (stack.use_qk_norm) {
-            w.q_norm = binding::norm_weight_from_source(store, source, attn + "q_norm", dim);
-            w.k_norm = binding::norm_weight_from_source(store, source, attn + "k_norm", dim);
+            w.q_norm = weights.store->load_f32_tensor(source, prefix + ".self_attn.q_norm.weight", {dim});
+            w.k_norm = weights.store->load_f32_tensor(source, prefix + ".self_attn.k_norm.weight", {dim});
         }
-        w.post_norm = binding::norm_weight_from_source(store, source, prefix + ".post_attention_layernorm", hidden);
-        w.mlp = binding::gated_feed_forward_from_source<modules::DecoderMLPWeights>(
-            store, source, prefix + ".mlp", storage_type, hidden, stack.intermediate_size, false);
+        w.post_norm = weights.store->load_f32_tensor(source, prefix + ".post_attention_layernorm.weight", {stack.hidden_size});
+        w.gate_proj = weights.store->load_tensor(source, prefix + ".mlp.gate_proj.weight", storage_type, {stack.intermediate_size, stack.hidden_size});
+        w.up_proj = weights.store->load_tensor(source, prefix + ".mlp.up_proj.weight", storage_type, {stack.intermediate_size, stack.hidden_size});
+        w.down_proj = weights.store->load_tensor(source, prefix + ".mlp.down_proj.weight", storage_type, {stack.hidden_size, stack.intermediate_size});
+        weights.layers.push_back(std::move(w));
     }
-    decoder.final_norm.weight = store.load_f32_tensor(source, spec.final_norm_tensor, {hidden});
+    weights.norm = weights.store->load_f32_tensor(source, spec.final_norm_tensor, {stack.hidden_size});
     if (spec.tie_word_embeddings) {
         if (spec.decoder.logits_size != 0 && spec.decoder.logits_size != spec.vocab_size) {
             throw std::runtime_error("tied output embedding requires logits_size == vocab_size");
         }
-        decoder.lm_head.weight = weights.token_embedding;
+        weights.lm_head = weights.token_embedding;
     } else {
-        decoder.lm_head.weight = weights.store->load_tensor(
+        weights.lm_head = weights.store->load_tensor(
             source,
             spec.lm_head_tensor,
             storage_type,
@@ -329,7 +395,7 @@ public:
         auto positions = core::wrap_tensor(positions_, core::TensorShape::from_dims({prompt_steps_}), GGML_TYPE_I32);
 
         auto decoder_out = modules::CausalDecoderModule(spec.decoder)
-                               .build(ctx, x, positions, weights.decoder);
+                               .build(ctx, x, positions, bind_decoder_weights(weights, spec));
         for (const auto & layer : decoder_out.state.layers) {
             if (!layer.key.has_value() || !layer.value.has_value()) {
                 throw std::runtime_error("greedy Qwen decoder prefill did not return K/V state");
@@ -492,7 +558,7 @@ public:
                                    graph_,
                                    x,
                                    positions,
-                                   weights.decoder,
+                                   bind_decoder_weights(weights, spec),
                                    cache_steps_,
                                    attention_mask,
                                    cache_slot);
@@ -620,7 +686,7 @@ struct GreedyCausalDecoderRuntime::Impl {
             config.prefill_graph_arena_bytes = prefill_graph_arena_bytes;
             config.decode_graph_arena_bytes = decode_graph_arena_bytes;
             config.evict_cuda_graph_cache_on_release = true;
-            const auto & bound = weights->weights().decoder;
+            const auto bound = bind_decoder_weights(weights->weights(), spec);
             modules::CausalDecoderRuntimeWeights bound_weights;
             bound_weights.token_embedding = weights->weights().token_embedding;
             bound_weights.stack = bound.stack;

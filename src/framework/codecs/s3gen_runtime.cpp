@@ -1,5 +1,4 @@
 #include "engine/framework/assets/tensor_source.h"
-#include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/core/backend.h"
@@ -25,42 +24,61 @@
 #include <vector>
 
 namespace engine::codecs::s3gen {
-namespace binding = modules::binding;
 namespace {
 
 struct S3FlowEncoderWeights {
     S3FlowEncoderConfig config;
+    struct LayerNormWeights {
+        engine::core::TensorValue weight_tensor;
+        engine::core::TensorValue bias_tensor;
+    };
+    struct LinearWeights {
+        engine::core::TensorValue weight_tensor;
+        engine::core::TensorValue bias_tensor;
+        int64_t out_features = 0;
+        int64_t in_features = 0;
+        bool use_bias = false;
+    };
+    struct Conv1dWeights {
+        engine::core::TensorValue weight_tensor;
+        engine::core::TensorValue bias_tensor;
+        int64_t out_channels = 0;
+        int64_t in_channels = 0;
+        int64_t kernel = 0;
+        int64_t stride = 1;
+        int64_t padding = 0;
+    };
     struct RelativeAttentionWeights {
-        modules::LinearWeights q;
-        modules::LinearWeights k;
-        modules::LinearWeights v;
-        modules::LinearWeights out;
-        modules::LinearWeights pos;
+        LinearWeights q;
+        LinearWeights k;
+        LinearWeights v;
+        LinearWeights out;
+        LinearWeights pos;
         engine::core::TensorValue pos_bias_u_tensor;
         engine::core::TensorValue pos_bias_v_tensor;
     };
     struct FeedForwardWeights {
-        modules::LinearWeights w1;
-        modules::LinearWeights w2;
+        LinearWeights w1;
+        LinearWeights w2;
     };
     struct EncoderLayerWeights {
-        modules::NormWeights norm_mha;
+        LayerNormWeights norm_mha;
         RelativeAttentionWeights attn;
-        modules::NormWeights norm_ff;
+        LayerNormWeights norm_ff;
         FeedForwardWeights ff;
     };
-    modules::LinearWeights speaker_affine;
-    modules::LinearWeights encoder_proj;
-    modules::LinearWeights embed_linear;
-    modules::NormWeights embed_norm;
-    modules::Conv1dWeights prelook_conv1;
-    modules::Conv1dWeights prelook_conv2;
+    LinearWeights speaker_affine;
+    LinearWeights encoder_proj;
+    LinearWeights embed_linear;
+    LayerNormWeights embed_norm;
+    Conv1dWeights prelook_conv1;
+    Conv1dWeights prelook_conv2;
     std::vector<EncoderLayerWeights> encoders;
-    modules::Conv1dWeights up_layer_conv;
-    modules::LinearWeights up_embed_linear;
-    modules::NormWeights up_embed_norm;
+    Conv1dWeights up_layer_conv;
+    LinearWeights up_embed_linear;
+    LayerNormWeights up_embed_norm;
     std::vector<EncoderLayerWeights> up_encoders;
-    modules::NormWeights after_norm;
+    LayerNormWeights after_norm;
     engine::core::TensorValue input_embedding_tensor;
     const engine::core::ExecutionContext * execution_context = nullptr;
     std::shared_ptr<engine::core::BackendWeightStore> store;
@@ -68,32 +86,52 @@ struct S3FlowEncoderWeights {
 
 struct S3FlowDecoderWeights {
     S3FlowDecoderConfig config;
+    struct LayerNormWeights {
+        engine::core::TensorValue weight_tensor;
+        engine::core::TensorValue bias_tensor;
+    };
+    struct LinearWeights {
+        engine::core::TensorValue weight_tensor;
+        engine::core::TensorValue bias_tensor;
+        int64_t out_features = 0;
+        int64_t in_features = 0;
+        bool use_bias = false;
+    };
+    struct Conv1dWeights {
+        engine::core::TensorValue weight_tensor;
+        engine::core::TensorValue bias_tensor;
+        int64_t out_channels = 0;
+        int64_t in_channels = 0;
+        int64_t kernel = 0;
+        int64_t stride = 1;
+        bool use_bias = false;
+    };
     struct CausalBlockWeights {
-        modules::Conv1dWeights conv;
-        modules::NormWeights norm;
+        Conv1dWeights conv;
+        LayerNormWeights norm;
     };
     struct ResnetBlockWeights {
-        modules::LinearWeights time_mlp;
+        LinearWeights time_mlp;
         CausalBlockWeights block1;
         CausalBlockWeights block2;
-        modules::Conv1dWeights res_conv;
+        Conv1dWeights res_conv;
     };
     struct TransformerBlockWeights {
         int64_t heads = 0;
         int64_t head_dim = 0;
-        modules::NormWeights norm1;
-        modules::LinearWeights attn_q;
-        modules::LinearWeights attn_k;
-        modules::LinearWeights attn_v;
-        modules::LinearWeights attn_out;
-        modules::NormWeights norm3;
-        modules::LinearWeights ff_proj_in;
-        modules::LinearWeights ff_proj_out;
+        LayerNormWeights norm1;
+        LinearWeights attn_q;
+        LinearWeights attn_k;
+        LinearWeights attn_v;
+        LinearWeights attn_out;
+        LayerNormWeights norm3;
+        LinearWeights ff_proj_in;
+        LinearWeights ff_proj_out;
     };
     struct DownBlockWeights {
         ResnetBlockWeights resnet;
         std::vector<TransformerBlockWeights> transformers;
-        modules::Conv1dWeights downsample;
+        Conv1dWeights downsample;
     };
     struct MidBlockWeights {
         ResnetBlockWeights resnet;
@@ -102,22 +140,22 @@ struct S3FlowDecoderWeights {
     struct UpBlockWeights {
         ResnetBlockWeights resnet;
         std::vector<TransformerBlockWeights> transformers;
-        modules::Conv1dWeights upsample;
+        Conv1dWeights upsample;
     };
 
-    modules::LinearWeights time_mlp_1;
-    modules::LinearWeights time_mlp_2;
+    LinearWeights time_mlp_1;
+    LinearWeights time_mlp_2;
     std::vector<DownBlockWeights> down_blocks;
     std::vector<MidBlockWeights> mid_blocks;
     std::vector<UpBlockWeights> up_blocks;
     CausalBlockWeights final_block;
-    modules::Conv1dWeights final_proj;
+    Conv1dWeights final_proj;
     // Meanflow-distilled decoders (Chatterbox Turbo) mix a second "r" (end-time) sinusoidal
     // embedding into the time embedding via this diagonal-init, no-bias linear layer before
     // feeding the UNet1D estimator; see decoder.py::get_intmeanflow_time_mixer upstream. Unset
-    // (weight.tensor == nullptr) for the base Chatterbox 10-step CFG decoder.
+    // (weight_tensor.tensor == nullptr) for the base Chatterbox 10-step CFG decoder.
     bool meanflow = false;
-    modules::LinearWeights time_embed_mixer;
+    LinearWeights time_embed_mixer;
     const engine::core::ExecutionContext * execution_context = nullptr;
     std::shared_ptr<engine::core::BackendWeightStore> store;
 };
@@ -275,6 +313,110 @@ private:
 };
 
 namespace {
+
+S3FlowEncoderWeights::LayerNormWeights load_flow_layer_norm(
+    engine::core::BackendWeightStore & store,
+    const engine::assets::TensorSource & source,
+    const std::string & prefix,
+    int64_t channels) {
+    S3FlowEncoderWeights::LayerNormWeights weights;
+    weights.weight_tensor = store.load_f32_tensor(source, prefix + ".weight", {channels});
+    weights.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {channels});
+    return weights;
+}
+
+S3FlowEncoderWeights::LinearWeights load_flow_linear(
+    engine::core::BackendWeightStore & store,
+    const engine::assets::TensorSource & source,
+    const std::string & prefix,
+    int64_t out_features,
+    int64_t in_features,
+    bool use_bias,
+    engine::assets::TensorStorageType weight_storage_type) {
+    S3FlowEncoderWeights::LinearWeights linear;
+    linear.out_features = out_features;
+    linear.in_features = in_features;
+    linear.use_bias = use_bias;
+    linear.weight_tensor = store.load_tensor(source, prefix + ".weight", weight_storage_type, {out_features, in_features});
+    if (use_bias) {
+        linear.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {out_features});
+    }
+    return linear;
+}
+
+S3FlowEncoderWeights::Conv1dWeights load_flow_conv1d(
+    engine::core::BackendWeightStore & store,
+    const engine::assets::TensorSource & source,
+    const std::string & prefix,
+    int64_t out_channels,
+    int64_t in_channels,
+    int64_t kernel,
+    int64_t stride,
+    int64_t padding,
+    engine::assets::TensorStorageType weight_storage_type) {
+    S3FlowEncoderWeights::Conv1dWeights conv;
+    conv.out_channels = out_channels;
+    conv.in_channels = in_channels;
+    conv.kernel = kernel;
+    conv.stride = stride;
+    conv.padding = padding;
+    conv.weight_tensor = store.load_tensor(source, prefix + ".weight", weight_storage_type, {out_channels, in_channels, kernel});
+    conv.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
+    return conv;
+}
+
+S3FlowDecoderWeights::LayerNormWeights load_decoder_layer_norm(
+    engine::core::BackendWeightStore & store,
+    const engine::assets::TensorSource & source,
+    const std::string & prefix,
+    int64_t channels) {
+    S3FlowDecoderWeights::LayerNormWeights weights;
+    weights.weight_tensor = store.load_f32_tensor(source, prefix + ".weight", {channels});
+    weights.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {channels});
+    return weights;
+}
+
+S3FlowDecoderWeights::LinearWeights load_decoder_linear(
+    engine::core::BackendWeightStore & store,
+    const engine::assets::TensorSource & source,
+    const std::string & prefix,
+    int64_t out_features,
+    int64_t in_features,
+    bool use_bias,
+    engine::assets::TensorStorageType weight_storage_type) {
+    S3FlowDecoderWeights::LinearWeights linear;
+    linear.out_features = out_features;
+    linear.in_features = in_features;
+    linear.use_bias = use_bias;
+    linear.weight_tensor = store.load_tensor(source, prefix + ".weight", weight_storage_type, {out_features, in_features});
+    if (use_bias) {
+        linear.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {out_features});
+    }
+    return linear;
+}
+
+S3FlowDecoderWeights::Conv1dWeights load_decoder_conv1d(
+    engine::core::BackendWeightStore & store,
+    const engine::assets::TensorSource & source,
+    const std::string & prefix,
+    int64_t out_channels,
+    int64_t in_channels,
+    int64_t kernel,
+    int64_t stride,
+    bool use_bias,
+    engine::assets::TensorStorageType weight_storage_type) {
+    S3FlowDecoderWeights::Conv1dWeights conv;
+    conv.out_channels = out_channels;
+    conv.in_channels = in_channels;
+    conv.kernel = kernel;
+    conv.stride = stride;
+    conv.use_bias = use_bias;
+    conv.weight_tensor = store.load_tensor(source, prefix + ".weight", weight_storage_type, {out_channels, in_channels, kernel});
+    if (use_bias) {
+        conv.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
+    }
+    return conv;
+}
 
 std::vector<float> decoder_sinusoidal_pos_emb(
     const std::vector<float> & timesteps,
@@ -506,49 +648,50 @@ engine::core::TensorValue batched_matmul(
     return engine::core::wrap_tensor(ggml_mul_mat(ctx.ggml, rhs_transposed.tensor, lhs.tensor), output_shape, GGML_TYPE_F32);
 }
 
+template <typename LinearWeights>
 engine::core::TensorValue linear_lastdim(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const modules::LinearWeights & weights,
+    const LinearWeights & weights,
     engine::core::DeferredTensorWriter & writer) {
     (void) writer;
-    const auto out_features = weights.weight.shape.dims[0];
     const int64_t rows = input.shape.prefix_elements();
     auto flat = engine::core::reshape_tensor(
         ctx,
         contiguous(ctx, input),
         engine::core::TensorShape::from_dims({rows, input.shape.last_dim()}));
     auto projected = engine::core::wrap_tensor(
-        ggml_mul_mat(ctx.ggml, weights.weight.tensor, flat.tensor),
-        engine::core::TensorShape::from_dims({rows, out_features}),
+        ggml_mul_mat(ctx.ggml, weights.weight_tensor.tensor, flat.tensor),
+        engine::core::TensorShape::from_dims({rows, weights.out_features}),
         GGML_TYPE_F32);
-    if (weights.bias.has_value()) {
+    if (weights.use_bias) {
         const auto bias_view = engine::core::reshape_tensor(
             ctx,
-            weights.bias.value(),
-            engine::core::TensorShape::from_dims({1, out_features}));
+            weights.bias_tensor,
+            engine::core::TensorShape::from_dims({1, weights.out_features}));
         projected = engine::core::wrap_tensor(
             ggml_add(ctx.ggml, projected.tensor, bias_view.tensor),
             projected.shape,
             GGML_TYPE_F32);
     }
-    return engine::core::reshape_tensor(ctx, projected, input.shape.with_last_dim(out_features));
+    return engine::core::reshape_tensor(ctx, projected, input.shape.with_last_dim(weights.out_features));
 }
 
+template <typename LayerNormWeights>
 engine::core::TensorValue layer_norm_lastdim(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const modules::NormWeights & weights,
+    const LayerNormWeights & weights,
     engine::core::DeferredTensorWriter & writer,
     float eps = 1.0e-5f) {
     (void) writer;
     auto normalized = engine::core::wrap_tensor(ggml_norm(ctx.ggml, contiguous(ctx, input).tensor, eps), input.shape, GGML_TYPE_F32);
     auto scaled = engine::core::wrap_tensor(
-        ggml_mul(ctx.ggml, normalized.tensor, weights.weight.value().tensor),
+        ggml_mul(ctx.ggml, normalized.tensor, weights.weight_tensor.tensor),
         input.shape,
         GGML_TYPE_F32);
     return engine::core::wrap_tensor(
-        ggml_add(ctx.ggml, scaled.tensor, weights.bias.value().tensor),
+        ggml_add(ctx.ggml, scaled.tensor, weights.bias_tensor.tensor),
         input.shape,
         GGML_TYPE_F32);
 }
@@ -698,34 +841,31 @@ engine::core::TensorValue mish_activation(
 engine::core::TensorValue causal_conv1d_bct(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const modules::Conv1dWeights & weights,
+    const S3FlowDecoderWeights::Conv1dWeights & weights,
     engine::core::DeferredTensorWriter & writer) {
     (void) writer;
-    const auto out_channels = weights.weight.shape.dims[0];
-    const auto in_channels = weights.weight.shape.dims[1];
-    const auto kernel = weights.weight.shape.dims[2];
     const int64_t batch = input.shape.dims[0];
     const int64_t frames = input.shape.dims[2];
-    if (kernel == 1) {
+    if (weights.kernel == 1 && weights.stride == 1) {
         auto input_btc = transpose_bct_btc(ctx, input);
         const int64_t rows = batch * frames;
         auto flat = engine::core::reshape_tensor(
             ctx,
             contiguous(ctx, input_btc),
-            engine::core::TensorShape::from_dims({rows, in_channels}));
+            engine::core::TensorShape::from_dims({rows, weights.in_channels}));
         const auto weight = engine::core::reshape_tensor(
             ctx,
-            weights.weight,
-            engine::core::TensorShape::from_dims({out_channels, in_channels}));
+            weights.weight_tensor,
+            engine::core::TensorShape::from_dims({weights.out_channels, weights.in_channels}));
         auto projected = engine::core::wrap_tensor(
             ggml_mul_mat(ctx.ggml, weight.tensor, flat.tensor),
-            engine::core::TensorShape::from_dims({rows, out_channels}),
+            engine::core::TensorShape::from_dims({rows, weights.out_channels}),
             GGML_TYPE_F32);
-        if (weights.bias.has_value()) {
+        if (weights.use_bias) {
             const auto bias_view = engine::core::reshape_tensor(
                 ctx,
-                weights.bias.value(),
-                engine::core::TensorShape::from_dims({1, out_channels}));
+                weights.bias_tensor,
+                engine::core::TensorShape::from_dims({1, weights.out_channels}));
             projected = engine::core::wrap_tensor(
                 ggml_add(ctx.ggml, projected.tensor, bias_view.tensor),
                 projected.shape,
@@ -734,19 +874,19 @@ engine::core::TensorValue causal_conv1d_bct(
         auto output_btc = engine::core::reshape_tensor(
             ctx,
             projected,
-            engine::core::TensorShape::from_dims({batch, frames, out_channels}));
+            engine::core::TensorShape::from_dims({batch, frames, weights.out_channels}));
         return transpose_bct_btc(ctx, output_btc);
     }
-    const int64_t left_pad = kernel - 1;
-    const auto weight = weights.weight;
+    const int64_t left_pad = weights.kernel - 1;
+    const auto weight = weights.weight_tensor;
     engine::core::TensorValue bias;
     engine::core::TensorValue bias_view;
-    if (weights.bias.has_value()) {
-        bias = weights.bias.value();
+    if (weights.use_bias) {
+        bias = weights.bias_tensor;
         bias_view = engine::core::reshape_tensor(
             ctx,
             bias,
-            engine::core::TensorShape::from_dims({1, out_channels, 1}));
+            engine::core::TensorShape::from_dims({1, weights.out_channels, 1}));
     }
     if (batch > 1) {
         engine::core::TensorValue output;
@@ -758,9 +898,9 @@ engine::core::TensorValue causal_conv1d_bct(
                 input_single);
             auto output_single = engine::core::wrap_tensor(
                 ggml_conv_1d(ctx.ggml, contiguous(ctx, weight).tensor, contiguous(ctx, padded_single).tensor, 1, 0, 1),
-                engine::core::TensorShape::from_dims({1, out_channels, frames}),
+                engine::core::TensorShape::from_dims({1, weights.out_channels, frames}),
                 GGML_TYPE_F32);
-            if (weights.bias.has_value()) {
+            if (weights.use_bias) {
                 output_single = engine::core::wrap_tensor(
                     ggml_add(ctx.ggml, output_single.tensor, bias_view.tensor),
                     output_single.shape,
@@ -778,9 +918,9 @@ engine::core::TensorValue causal_conv1d_bct(
         input);
     auto output = engine::core::wrap_tensor(
         ggml_conv_1d(ctx.ggml, contiguous(ctx, weight).tensor, contiguous(ctx, padded).tensor, 1, 0, 1),
-        engine::core::TensorShape::from_dims({batch, out_channels, frames}),
+        engine::core::TensorShape::from_dims({batch, weights.out_channels, frames}),
         GGML_TYPE_F32);
-    if (weights.bias.has_value()) {
+    if (weights.use_bias) {
         output = engine::core::wrap_tensor(
             ggml_add(ctx.ggml, output.tensor, bias_view.tensor),
             output.shape,
@@ -939,24 +1079,22 @@ engine::core::TensorValue resnet_block_forward(
 engine::core::TensorValue flow_conv1d_bct_backend(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const modules::Conv1dWeights & weights,
+    const S3FlowEncoderWeights::Conv1dWeights & weights,
     engine::core::DeferredTensorWriter & writer) {
     (void) writer;
-    const auto out_channels = weights.weight.shape.dims[0];
-    const auto kernel = weights.weight.shape.dims[2];
     const int64_t out_frames =
-        input.shape.dims[2] - kernel + 1;
+        (input.shape.dims[2] + 2 * weights.padding - weights.kernel) / weights.stride + 1;
     auto output = engine::core::wrap_tensor(
         ggml_conv_1d(
             ctx.ggml,
-            contiguous(ctx, weights.weight).tensor,
+            contiguous(ctx, weights.weight_tensor).tensor,
             contiguous(ctx, input).tensor,
-            1,
-            0,
+            static_cast<int>(weights.stride),
+            static_cast<int>(weights.padding),
             1),
-        engine::core::TensorShape::from_dims({input.shape.dims[0], out_channels, out_frames}),
+        engine::core::TensorShape::from_dims({input.shape.dims[0], weights.out_channels, out_frames}),
         GGML_TYPE_F32);
-    output = bct_add_bias(ctx, output, weights.bias.value());
+    output = bct_add_bias(ctx, output, weights.bias_tensor);
     return output;
 }
 
@@ -965,19 +1103,19 @@ engine::core::TensorValue flow_prelookahead_backend(
     const engine::core::TensorValue & input_btc,
     int64_t frames,
     int64_t hidden,
-    const modules::Conv1dWeights & conv1,
-    const modules::Conv1dWeights & conv2,
+    const S3FlowEncoderWeights::Conv1dWeights & conv1,
+    const S3FlowEncoderWeights::Conv1dWeights & conv2,
     engine::core::DeferredTensorWriter & writer) {
     auto input_bct = transpose_bct_btc(ctx, input_btc);
     auto padded1 = engine::core::wrap_tensor(
-        ggml_pad_ext(ctx.ggml, contiguous(ctx, input_bct).tensor, 0, conv1.weight.shape.dims[2] - 1, 0, 0, 0, 0, 0, 0),
-        engine::core::TensorShape::from_dims({1, hidden, frames + conv1.weight.shape.dims[2] - 1}),
+        ggml_pad_ext(ctx.ggml, contiguous(ctx, input_bct).tensor, 0, conv1.kernel - 1, 0, 0, 0, 0, 0, 0),
+        engine::core::TensorShape::from_dims({1, hidden, frames + conv1.kernel - 1}),
         GGML_TYPE_F32);
     auto h = flow_conv1d_bct_backend(ctx, padded1, conv1, writer);
     h = engine::core::wrap_tensor(ggml_leaky_relu(ctx.ggml, h.tensor, 0.01f, false), h.shape, GGML_TYPE_F32);
     auto padded2 = engine::core::wrap_tensor(
-        ggml_pad_ext(ctx.ggml, contiguous(ctx, h).tensor, conv2.weight.shape.dims[2] - 1, 0, 0, 0, 0, 0, 0, 0),
-        engine::core::TensorShape::from_dims({1, hidden, frames + conv2.weight.shape.dims[2] - 1}),
+        ggml_pad_ext(ctx.ggml, contiguous(ctx, h).tensor, conv2.kernel - 1, 0, 0, 0, 0, 0, 0, 0),
+        engine::core::TensorShape::from_dims({1, hidden, frames + conv2.kernel - 1}),
         GGML_TYPE_F32);
     auto y_bct = flow_conv1d_bct_backend(ctx, padded2, conv2, writer);
     auto y_btc = transpose_bct_btc(ctx, y_bct);
@@ -1041,7 +1179,7 @@ engine::core::TensorValue flow_upsample_repeat_conv_backend(
     const engine::core::TensorValue & input_btc,
     int64_t frames,
     int64_t hidden,
-    const modules::Conv1dWeights & weights,
+    const S3FlowEncoderWeights::Conv1dWeights & weights,
     engine::core::DeferredTensorWriter & writer,
     int factor) {
     std::vector<float> repeat_weight(static_cast<size_t>(hidden * hidden * factor), 0.0f);
@@ -1065,8 +1203,8 @@ engine::core::TensorValue flow_upsample_repeat_conv_backend(
         false,
     }).build(ctx, input_bct, engine::modules::ConvTranspose1dWeights{repeat_kernel, std::nullopt});
     auto padded = engine::core::wrap_tensor(
-        ggml_pad_ext(ctx.ggml, repeated.tensor, weights.weight.shape.dims[2] - 1, 0, 0, 0, 0, 0, 0, 0),
-        engine::core::TensorShape::from_dims({1, hidden, frames * factor + weights.weight.shape.dims[2] - 1}),
+        ggml_pad_ext(ctx.ggml, repeated.tensor, weights.kernel - 1, 0, 0, 0, 0, 0, 0, 0),
+        engine::core::TensorShape::from_dims({1, hidden, frames * factor + weights.kernel - 1}),
         GGML_TYPE_F32);
     auto y_bct = flow_conv1d_bct_backend(ctx, padded, weights, writer);
     return transpose_bct_btc(ctx, y_bct);
@@ -1479,7 +1617,7 @@ private:
     class FlowEncoderAfterNormBackendRunner {
     public:
         FlowEncoderAfterNormBackendRunner(
-            const modules::NormWeights & weights,
+            const S3FlowEncoderWeights::LayerNormWeights & weights,
             const engine::core::ExecutionContext & execution_context,
             int64_t frames,
             int64_t hidden_size,
@@ -1583,7 +1721,7 @@ public:
         const S3FlowDecoderWeights & weights,
         int64_t frames,
         const engine::core::BackendConfig &) {
-        const int64_t mel_channels = weights.final_proj.weight.shape.dims[0];
+        const int64_t mel_channels = weights.final_proj.out_channels;
         const int64_t speaker_channels = mel_channels;
         if (frames <= 0 || frames > capacity_frames_) {
             throw std::runtime_error("S3 flow decoder active frames exceed capacity");
@@ -1920,62 +2058,49 @@ std::shared_ptr<const S3FlowEncoderWeights> load_s3_flow_encoder_weights(
         execution_context.backend_type(),
         "s3gen.encoder.weights",
         8ull * 1024ull * 1024ull);
-    auto & store = *weights->store;
     // ggml_get_rows (used by S3TokenEmbeddingGraph for this lookup table) only supports F32/F16
     // and legacy quant types on the CUDA backend, not K-quants -- pin this one small table
     // (~6.7 MB in F16) to F16 regardless of the requested weight_storage_type so a Q4_K/Q5_K/...
     // package (e.g. Chatterbox Turbo's chatterbox-turbo-s3gen-q4_k.gguf) doesn't crash on it.
-    weights->input_embedding_tensor = store.load_tensor(
+    weights->input_embedding_tensor = weights->store->load_tensor(
         source,
         tensor_prefix + "input_embedding.weight",
         engine::assets::TensorStorageType::F16,
         {c.vocabulary_size, hidden});
-    weights->speaker_affine = binding::linear_from_source(
-        store, source, tensor_prefix + "spk_embed_affine_layer", weight_storage_type, mel, c.speaker_embedding_size, true);
-    weights->encoder_proj = binding::linear_from_source(
-        store, source, tensor_prefix + "encoder_proj", weight_storage_type, mel, hidden, true);
-    weights->embed_linear = binding::linear_from_source(
-        store, source, tensor_prefix + "encoder.embed.out.0", weight_storage_type, hidden, hidden, true);
-    weights->embed_norm = binding::norm_from_source(store, source, tensor_prefix + "encoder.embed.out.1", hidden);
-    weights->prelook_conv1 = binding::conv1d_from_source(
-        store, source, tensor_prefix + "encoder.pre_lookahead_layer.conv1", weight_storage_type, hidden, hidden, c.prelook_kernel_size, true);
-    weights->prelook_conv2 = binding::conv1d_from_source(
-        store, source, tensor_prefix + "encoder.pre_lookahead_layer.conv2", weight_storage_type, hidden, hidden, c.prelook_output_kernel_size, true);
+    weights->speaker_affine = load_flow_linear(*weights->store, source, tensor_prefix + "spk_embed_affine_layer", mel, c.speaker_embedding_size, true, weight_storage_type);
+    weights->encoder_proj = load_flow_linear(*weights->store, source, tensor_prefix + "encoder_proj", mel, hidden, true, weight_storage_type);
+    weights->embed_linear = load_flow_linear(*weights->store, source, tensor_prefix + "encoder.embed.out.0", hidden, hidden, true, weight_storage_type);
+    weights->embed_norm = load_flow_layer_norm(*weights->store, source, tensor_prefix + "encoder.embed.out.1", hidden);
+    weights->prelook_conv1 =
+        load_flow_conv1d(*weights->store, source, tensor_prefix + "encoder.pre_lookahead_layer.conv1", hidden, hidden, c.prelook_kernel_size, 1, 0, weight_storage_type);
+    weights->prelook_conv2 =
+        load_flow_conv1d(*weights->store, source, tensor_prefix + "encoder.pre_lookahead_layer.conv2", hidden, hidden, c.prelook_output_kernel_size, 1, 0, weight_storage_type);
     auto load_layer = [&](const std::string & prefix) {
         S3FlowEncoderWeights::EncoderLayerWeights layer;
-        layer.norm_mha = binding::norm_from_source(store, source, prefix + ".norm_mha", hidden);
-        layer.attn.q = binding::linear_from_source(
-            store, source, prefix + ".self_attn.linear_q", weight_storage_type, hidden, hidden, true);
-        layer.attn.k = binding::linear_from_source(
-            store, source, prefix + ".self_attn.linear_k", weight_storage_type, hidden, hidden, true);
-        layer.attn.v = binding::linear_from_source(
-            store, source, prefix + ".self_attn.linear_v", weight_storage_type, hidden, hidden, true);
-        layer.attn.out = binding::linear_from_source(
-            store, source, prefix + ".self_attn.linear_out", weight_storage_type, hidden, hidden, true);
-        layer.attn.pos = binding::linear_from_source(
-            store, source, prefix + ".self_attn.linear_pos", weight_storage_type, hidden, hidden, false);
-        layer.attn.pos_bias_u_tensor = store.load_f32_tensor(source, prefix + ".self_attn.pos_bias_u", {c.heads, hidden / c.heads});
-        layer.attn.pos_bias_v_tensor = store.load_f32_tensor(source, prefix + ".self_attn.pos_bias_v", {c.heads, hidden / c.heads});
-        layer.norm_ff = binding::norm_from_source(store, source, prefix + ".norm_ff", hidden);
-        layer.ff.w1 = binding::linear_from_source(
-            store, source, prefix + ".feed_forward.w_1", weight_storage_type, c.feed_forward_size, hidden, true);
-        layer.ff.w2 = binding::linear_from_source(
-            store, source, prefix + ".feed_forward.w_2", weight_storage_type, hidden, c.feed_forward_size, true);
+        layer.norm_mha = load_flow_layer_norm(*weights->store, source, prefix + ".norm_mha", hidden);
+        layer.attn.q = load_flow_linear(*weights->store, source, prefix + ".self_attn.linear_q", hidden, hidden, true, weight_storage_type);
+        layer.attn.k = load_flow_linear(*weights->store, source, prefix + ".self_attn.linear_k", hidden, hidden, true, weight_storage_type);
+        layer.attn.v = load_flow_linear(*weights->store, source, prefix + ".self_attn.linear_v", hidden, hidden, true, weight_storage_type);
+        layer.attn.out = load_flow_linear(*weights->store, source, prefix + ".self_attn.linear_out", hidden, hidden, true, weight_storage_type);
+        layer.attn.pos = load_flow_linear(*weights->store, source, prefix + ".self_attn.linear_pos", hidden, hidden, false, weight_storage_type);
+        layer.attn.pos_bias_u_tensor = weights->store->load_f32_tensor(source, prefix + ".self_attn.pos_bias_u", {c.heads, hidden / c.heads});
+        layer.attn.pos_bias_v_tensor = weights->store->load_f32_tensor(source, prefix + ".self_attn.pos_bias_v", {c.heads, hidden / c.heads});
+        layer.norm_ff = load_flow_layer_norm(*weights->store, source, prefix + ".norm_ff", hidden);
+        layer.ff.w1 = load_flow_linear(*weights->store, source, prefix + ".feed_forward.w_1", c.feed_forward_size, hidden, true, weight_storage_type);
+        layer.ff.w2 = load_flow_linear(*weights->store, source, prefix + ".feed_forward.w_2", hidden, c.feed_forward_size, true, weight_storage_type);
         return layer;
     };
     for (int64_t i = 0; i < c.layers; ++i) {
         weights->encoders.push_back(load_layer(tensor_prefix + "encoder.encoders." + std::to_string(i)));
     }
-    weights->up_layer_conv = binding::conv1d_from_source(
-        store, source, tensor_prefix + "encoder.up_layer.conv", weight_storage_type, hidden, hidden, c.upsample_kernel_size, true);
-    weights->up_embed_linear = binding::linear_from_source(
-        store, source, tensor_prefix + "encoder.up_embed.out.0", weight_storage_type, hidden, hidden, true);
-    weights->up_embed_norm = binding::norm_from_source(store, source, tensor_prefix + "encoder.up_embed.out.1", hidden);
+    weights->up_layer_conv = load_flow_conv1d(*weights->store, source, tensor_prefix + "encoder.up_layer.conv", hidden, hidden, c.upsample_kernel_size, 1, 0, weight_storage_type);
+    weights->up_embed_linear = load_flow_linear(*weights->store, source, tensor_prefix + "encoder.up_embed.out.0", hidden, hidden, true, weight_storage_type);
+    weights->up_embed_norm = load_flow_layer_norm(*weights->store, source, tensor_prefix + "encoder.up_embed.out.1", hidden);
     for (int64_t i = 0; i < c.upsample_layers; ++i) {
         weights->up_encoders.push_back(load_layer(tensor_prefix + "encoder.up_encoders." + std::to_string(i)));
     }
-    weights->after_norm = binding::norm_from_source(store, source, tensor_prefix + "encoder.after_norm", hidden);
-    store.upload();
+    weights->after_norm = load_flow_layer_norm(*weights->store, source, tensor_prefix + "encoder.after_norm", hidden);
+    weights->store->upload();
     return weights;
 }
 
@@ -2009,24 +2134,20 @@ std::shared_ptr<const S3FlowDecoderWeights> load_s3_flow_decoder_weights(
         execution_context.backend_type(),
         "s3gen.decoder.weights",
         8ull * 1024ull * 1024ull);
-    auto & store = *weights->store;
 
     auto load_causal_block = [&](const std::string & prefix, int64_t in_channels, int64_t out_channels) {
         S3FlowDecoderWeights::CausalBlockWeights block;
-        block.conv = binding::conv1d_from_source(
-            store, source, prefix + ".block.0", weight_storage_type, out_channels, in_channels, 3, true);
-        block.norm = binding::norm_from_source(store, source, prefix + ".block.2", out_channels);
+        block.conv = load_decoder_conv1d(*weights->store, source, prefix + ".block.0", out_channels, in_channels, 3, 1, true, weight_storage_type);
+        block.norm = load_decoder_layer_norm(*weights->store, source, prefix + ".block.2", out_channels);
         return block;
     };
 
     auto load_resnet = [&](const std::string & prefix, int64_t in_channels, int64_t out_channels) {
         S3FlowDecoderWeights::ResnetBlockWeights block;
-        block.time_mlp = binding::linear_from_source(
-            store, source, prefix + ".mlp.1", weight_storage_type, out_channels, c.time_hidden_size, true);
+        block.time_mlp = load_decoder_linear(*weights->store, source, prefix + ".mlp.1", out_channels, c.time_hidden_size, true, weight_storage_type);
         block.block1 = load_causal_block(prefix + ".block1", in_channels, out_channels);
         block.block2 = load_causal_block(prefix + ".block2", out_channels, out_channels);
-        block.res_conv = binding::conv1d_from_source(
-            store, source, prefix + ".res_conv", weight_storage_type, out_channels, in_channels, 1, true);
+        block.res_conv = load_decoder_conv1d(*weights->store, source, prefix + ".res_conv", out_channels, in_channels, 1, 1, true, weight_storage_type);
         return block;
     };
 
@@ -2034,27 +2155,21 @@ std::shared_ptr<const S3FlowDecoderWeights> load_s3_flow_decoder_weights(
         S3FlowDecoderWeights::TransformerBlockWeights block;
         block.heads = c.heads;
         block.head_dim = c.head_dim;
-        block.norm1 = binding::norm_from_source(store, source, prefix + ".norm1", hidden);
-        block.attn_q = binding::linear_from_source(
-            store, source, prefix + ".attn1.to_q", weight_storage_type, inner, hidden, false);
-        block.attn_k = binding::linear_from_source(
-            store, source, prefix + ".attn1.to_k", weight_storage_type, inner, hidden, false);
-        block.attn_v = binding::linear_from_source(
-            store, source, prefix + ".attn1.to_v", weight_storage_type, inner, hidden, false);
-        block.attn_out = binding::linear_from_source(
-            store, source, prefix + ".attn1.to_out.0", weight_storage_type, hidden, inner, true);
-        block.norm3 = binding::norm_from_source(store, source, prefix + ".norm3", hidden);
-        block.ff_proj_in = binding::linear_from_source(
-            store, source, prefix + ".ff.net.0.proj", weight_storage_type, c.feed_forward_size, hidden, true);
-        block.ff_proj_out = binding::linear_from_source(
-            store, source, prefix + ".ff.net.2", weight_storage_type, hidden, c.feed_forward_size, true);
+        block.norm1 = load_decoder_layer_norm(*weights->store, source, prefix + ".norm1", hidden);
+        block.attn_q = load_decoder_linear(*weights->store, source, prefix + ".attn1.to_q", inner, hidden, false, weight_storage_type);
+        block.attn_k = load_decoder_linear(*weights->store, source, prefix + ".attn1.to_k", inner, hidden, false, weight_storage_type);
+        block.attn_v = load_decoder_linear(*weights->store, source, prefix + ".attn1.to_v", inner, hidden, false, weight_storage_type);
+        block.attn_out = load_decoder_linear(*weights->store, source, prefix + ".attn1.to_out.0", hidden, inner, true, weight_storage_type);
+        block.norm3 = load_decoder_layer_norm(*weights->store, source, prefix + ".norm3", hidden);
+        block.ff_proj_in = load_decoder_linear(*weights->store, source, prefix + ".ff.net.0.proj", c.feed_forward_size, hidden, true, weight_storage_type);
+        block.ff_proj_out = load_decoder_linear(*weights->store, source, prefix + ".ff.net.2", hidden, c.feed_forward_size, true, weight_storage_type);
         return block;
     };
 
-    weights->time_mlp_1 = binding::linear_from_source(
-        store, source, estimator + "time_mlp.linear_1", weight_storage_type, c.time_hidden_size, c.time_embedding_size, true);
-    weights->time_mlp_2 = binding::linear_from_source(
-        store, source, estimator + "time_mlp.linear_2", weight_storage_type, c.time_hidden_size, c.time_hidden_size, true);
+    weights->time_mlp_1 =
+        load_decoder_linear(*weights->store, source, estimator + "time_mlp.linear_1", c.time_hidden_size, c.time_embedding_size, true, weight_storage_type);
+    weights->time_mlp_2 =
+        load_decoder_linear(*weights->store, source, estimator + "time_mlp.linear_2", c.time_hidden_size, c.time_hidden_size, true, weight_storage_type);
 
     weights->down_blocks.resize(1);
     weights->down_blocks[0].resnet = load_resnet(estimator + "down_blocks.0.0", 4 * mel, hidden);
@@ -2062,8 +2177,7 @@ std::shared_ptr<const S3FlowDecoderWeights> load_s3_flow_decoder_weights(
         weights->down_blocks[0].transformers.push_back(load_transformer(estimator + "down_blocks.0.1." + std::to_string(i)));
     }
     weights->down_blocks[0].downsample =
-        binding::conv1d_from_source(
-            store, source, estimator + "down_blocks.0.2", weight_storage_type, hidden, hidden, 3, true);
+        load_decoder_conv1d(*weights->store, source, estimator + "down_blocks.0.2", hidden, hidden, 3, 1, true, weight_storage_type);
 
     weights->mid_blocks.resize(c.middle_blocks);
     for (int64_t block_index = 0; block_index < c.middle_blocks; ++block_index) {
@@ -2081,20 +2195,18 @@ std::shared_ptr<const S3FlowDecoderWeights> load_s3_flow_decoder_weights(
         weights->up_blocks[0].transformers.push_back(load_transformer(estimator + "up_blocks.0.1." + std::to_string(i)));
     }
     weights->up_blocks[0].upsample =
-        binding::conv1d_from_source(
-            store, source, estimator + "up_blocks.0.2", weight_storage_type, hidden, hidden, 3, true);
+        load_decoder_conv1d(*weights->store, source, estimator + "up_blocks.0.2", hidden, hidden, 3, 1, true, weight_storage_type);
 
     weights->final_block = load_causal_block(estimator + "final_block", hidden, hidden);
-    weights->final_proj = binding::conv1d_from_source(
-        store, source, estimator + "final_proj", weight_storage_type, mel, hidden, 1, true);
+    weights->final_proj = load_decoder_conv1d(*weights->store, source, estimator + "final_proj", mel, hidden, 1, 1, true, weight_storage_type);
 
     if (c.variant == S3FlowVariant::MeanFlow) {
         weights->meanflow = true;
-        weights->time_embed_mixer = binding::linear_from_source(
-            store, source, estimator + "time_embed_mixer", weight_storage_type, c.time_hidden_size, 2 * c.time_hidden_size, false);
+        weights->time_embed_mixer = load_decoder_linear(
+            *weights->store, source, estimator + "time_embed_mixer", c.time_hidden_size, 2 * c.time_hidden_size, false, weight_storage_type);
     }
 
-    store.upload();
+    weights->store->upload();
     return weights;
 }
 
@@ -2114,7 +2226,7 @@ S3FlowCFMOutputs compute_s3_flow_cfm_euler(
     bool cosine_schedule,
     engine::core::BackendConfig backend,
     S3FlowCFMTimingBreakdown * timing) {
-    const int64_t mel_channels = weights.final_proj.weight.shape.dims[0];
+    const int64_t mel_channels = weights.final_proj.out_channels;
     if (timing != nullptr) {
         *timing = {};
         timing->steps = num_steps;
@@ -2225,7 +2337,7 @@ S3FlowCFMOutputs compute_s3_flow_cfm_meanflow(
     int64_t capacity_frames,
     int64_t num_steps,
     engine::core::BackendConfig backend) {
-    const int64_t mel_channels = weights.final_proj.weight.shape.dims[0];
+    const int64_t mel_channels = weights.final_proj.out_channels;
     if (!weights.meanflow) {
         throw std::runtime_error("compute_s3_flow_cfm_meanflow requires meanflow-trained S3FlowDecoderWeights");
     }
@@ -2361,16 +2473,16 @@ std::vector<float> make_zero_padded_conditions_bct(
 engine::core::TensorValue linear_rows_graph(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const modules::LinearWeights & weights) {
+    const S3FlowEncoderWeights::LinearWeights & weights) {
     auto projected = engine::core::wrap_tensor(
-        ggml_mul_mat(ctx.ggml, weights.weight.tensor, contiguous(ctx, input).tensor),
-        engine::core::TensorShape::from_dims({input.shape.dims[0], weights.weight.shape.dims[0]}),
+        ggml_mul_mat(ctx.ggml, weights.weight_tensor.tensor, contiguous(ctx, input).tensor),
+        engine::core::TensorShape::from_dims({input.shape.dims[0], weights.out_features}),
         GGML_TYPE_F32);
-    if (weights.bias.has_value()) {
+    if (weights.use_bias) {
         auto bias_view = engine::core::reshape_tensor(
             ctx,
-            weights.bias.value(),
-            engine::core::TensorShape::from_dims({1, weights.weight.shape.dims[0]}));
+            weights.bias_tensor,
+            engine::core::TensorShape::from_dims({1, weights.out_features}));
         auto repeated = engine::core::wrap_tensor(ggml_repeat(ctx.ggml, bias_view.tensor, projected.tensor), projected.shape, GGML_TYPE_F32);
         projected = add_tensor_values(ctx, projected, repeated);
     }
@@ -2492,7 +2604,7 @@ public:
         auto mu_rows = linear_rows_graph(ctx, encoded_in_, weights.encoder_proj);
         mu_bct_ = engine::core::wrap_tensor(
             ggml_cont(ctx.ggml, ggml_permute(ctx.ggml, mu_rows.tensor, 1, 0, 2, 3)),
-            engine::core::TensorShape::from_dims({weights.encoder_proj.weight.shape.dims[0], frames_}),
+            engine::core::TensorShape::from_dims({weights.encoder_proj.out_features, frames_}),
             GGML_TYPE_F32);
 
         auto speaker_sq = engine::core::wrap_tensor(ggml_sqr(ctx.ggml, speaker_in_.tensor), speaker_in_.shape, GGML_TYPE_F32);
@@ -2688,7 +2800,7 @@ S3Token2MelOutputs compute_s3_token2mel_inference(
     S3GenTimingBreakdown * timing) {
     constexpr int64_t batch = 1;
     const int64_t token_dim = encoder_weights.config.hidden_size;
-    const int64_t mel_dim = encoder_weights.encoder_proj.weight.shape.dims[0];
+    const int64_t mel_dim = encoder_weights.encoder_proj.out_features;
     const int64_t prompt_tokens = ref_dict.prompt_token_count;
     const int64_t total_tokens = prompt_tokens + speech_token_count;
     std::vector<int32_t> concat_tokens;

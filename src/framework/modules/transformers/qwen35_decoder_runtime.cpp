@@ -334,8 +334,9 @@ std::shared_ptr<Qwen35Weights> load_qwen35_weights(
             out.linear = load_linear_attention(*weights->store, source, prefix + ".linear_attn", c, storage_type);
         }
         if (!c.prepared_feed_forward) {
-            out.mlp = binding::gated_feed_forward_from_source(
-                *weights->store, source, prefix + ".mlp", storage_type, c.hidden_size, c.intermediate_size, false);
+            out.mlp.gate_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.gate_proj", storage_type, c.intermediate_size, c.hidden_size, false);
+            out.mlp.up_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.up_proj", storage_type, c.intermediate_size, c.hidden_size, false);
+            out.mlp.down_proj = binding::linear_from_source(*weights->store, source, prefix + ".mlp.down_proj", storage_type, c.hidden_size, c.intermediate_size, false);
         }
         weights->layers.push_back(std::move(out));
     }

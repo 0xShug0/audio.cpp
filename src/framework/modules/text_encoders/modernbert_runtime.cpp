@@ -57,7 +57,8 @@ ModernBertEncoderLayerWeights load_modernbert_layer(
     const ModernBertEncoderConfig &config, int64_t layer) {
   ModernBertEncoderLayerWeights weights;
   if (layer > 0) {
-    weights.attention_norm = binding::norm_weight_from_source(store, source, prefix + ".attn_norm", config.hidden_size);
+    weights.attention_norm = store.load_f32_tensor(
+        source, prefix + ".attn_norm.weight", {config.hidden_size});
   }
   weights.qkv =
       binding::linear_from_source(store, source, prefix + ".attn.Wqkv", storage_type,
@@ -67,7 +68,8 @@ ModernBertEncoderLayerWeights load_modernbert_layer(
       binding::linear_from_source(store, source, prefix + ".attn.Wo", storage_type,
                   config.hidden_size, config.hidden_size,
                   false);
-  weights.mlp_norm = binding::norm_weight_from_source(store, source, prefix + ".mlp_norm", config.hidden_size);
+  weights.mlp_norm = store.load_f32_tensor(source, prefix + ".mlp_norm.weight",
+                                           {config.hidden_size});
   weights.mlp_in =
       binding::linear_from_source(store, source, prefix + ".mlp.Wi", storage_type,
                   2 * config.intermediate_size,
@@ -171,16 +173,16 @@ core::TensorValue ModernBertEncoderModule::build(
   hidden = modules::LayerNormModule(
                {config.hidden_size, config.norm_eps, true, false})
                .build(ctx, hidden,
-                      weights.embedding_norm);
+                      {weights.embedding_norm, std::nullopt});
   for (int64_t layer = 0; layer < config.layers; ++layer) {
     const auto &layer_weights =
         weights.layers[static_cast<size_t>(layer)];
     auto attn_input = hidden;
-    if (layer_weights.attention_norm.weight.has_value()) {
+    if (layer_weights.attention_norm.has_value()) {
       attn_input =
           modules::LayerNormModule(
               {config.hidden_size, config.norm_eps, true, false})
-              .build(ctx, hidden, layer_weights.attention_norm);
+              .build(ctx, hidden, {*layer_weights.attention_norm, std::nullopt});
     }
     const bool sliding =
         config.layer_attention[static_cast<size_t>(layer)] ==
@@ -194,14 +196,14 @@ core::TensorValue ModernBertEncoderModule::build(
     auto mlp_input =
         modules::LayerNormModule(
             {config.hidden_size, config.norm_eps, true, false})
-            .build(ctx, hidden, layer_weights.mlp_norm);
+            .build(ctx, hidden, {layer_weights.mlp_norm, std::nullopt});
     hidden = modules::AddModule{}.build(
         ctx, hidden, build_modernbert_mlp(ctx, mlp_input, layer_weights, config));
   }
   hidden = modules::LayerNormModule(
                {config.hidden_size, config.norm_eps, true, false})
                .build(ctx, hidden,
-                      weights.final_norm);
+                      {weights.final_norm, std::nullopt});
   return modules::MaskingModule{}.build(ctx, hidden, mask);
 }
 
@@ -224,8 +226,8 @@ ModernBertEncoderWeights load_modernbert_encoder_weights(core::BackendWeightStor
     ModernBertEncoderWeights weights;
     weights.embedding = store.load_tensor(source, prefix + ".embeddings.tok_embeddings.weight",
         storage, {config.vocab_size, config.hidden_size});
-    weights.embedding_norm = binding::norm_weight_from_source(store, source, prefix + ".embeddings.norm", config.hidden_size);
-    weights.final_norm = binding::norm_weight_from_source(store, source, prefix + ".final_norm", config.hidden_size);
+    weights.embedding_norm = store.load_f32_tensor(source, prefix + ".embeddings.norm.weight", {config.hidden_size});
+    weights.final_norm = store.load_f32_tensor(source, prefix + ".final_norm.weight", {config.hidden_size});
     for (int64_t layer = 0; layer < config.layers; ++layer)
         weights.layers.push_back(load_modernbert_layer(store, source, prefix + ".layers." + std::to_string(layer),
             storage, config, layer));

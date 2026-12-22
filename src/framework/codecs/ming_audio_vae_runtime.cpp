@@ -72,13 +72,24 @@ void load_audio_backbone(core::BackendWeightStore & store, const assets::TensorS
         layer.rope_frequency_factors = rope_factors;
         layer.input_norm = binding::norm_weight_from_source(store, source, p + ".input_layernorm", c.hidden_size);
         layer.post_norm = binding::norm_weight_from_source(store, source, p + ".post_attention_layernorm", c.hidden_size);
-        const auto attn = p + ".self_attn.";
-        layer.self_attention = binding::attention_from_source(
-            store, source, attn + "q_proj", attn + "k_proj", attn + "v_proj", attn + "o_proj",
-            assets::TensorStorageType::Native, c.hidden_size, c.hidden_size, c.num_key_value_heads * c.head_dim,
-            true, false);
-        layer.mlp = binding::gated_feed_forward_from_source<modules::DecoderMLPWeights>(
-            store, source, p + ".mlp", assets::TensorStorageType::Native, c.hidden_size, c.intermediate_size, false);
+        auto & a = layer.self_attention;
+        const auto q = binding::linear_from_source(store, source, p + ".self_attn.q_proj",
+            assets::TensorStorageType::Native, c.hidden_size, c.hidden_size, true);
+        const auto k = binding::linear_from_source(store, source, p + ".self_attn.k_proj",
+            assets::TensorStorageType::Native, c.num_key_value_heads * c.head_dim, c.hidden_size, true);
+        const auto v = binding::linear_from_source(store, source, p + ".self_attn.v_proj",
+            assets::TensorStorageType::Native, c.num_key_value_heads * c.head_dim, c.hidden_size, true);
+        a.q_weight = q.weight; a.q_bias = q.bias;
+        a.k_weight = k.weight; a.k_bias = k.bias;
+        a.v_weight = v.weight; a.v_bias = v.bias;
+        a.out_weight = store.load_tensor(source, p + ".self_attn.o_proj.weight",
+            assets::TensorStorageType::Native, {c.hidden_size, c.hidden_size});
+        layer.mlp.gate_proj = binding::linear_from_source(store, source, p + ".mlp.gate_proj",
+            assets::TensorStorageType::Native, c.intermediate_size, c.hidden_size, false);
+        layer.mlp.up_proj = binding::linear_from_source(store, source, p + ".mlp.up_proj",
+            assets::TensorStorageType::Native, c.intermediate_size, c.hidden_size, false);
+        layer.mlp.down_proj = binding::linear_from_source(store, source, p + ".mlp.down_proj",
+            assets::TensorStorageType::Native, c.hidden_size, c.intermediate_size, false);
         weights.stack.layers.push_back(std::move(layer));
     }
     weights.final_norm = binding::norm_weight_from_source(store, source, prefix + ".norm", c.hidden_size);

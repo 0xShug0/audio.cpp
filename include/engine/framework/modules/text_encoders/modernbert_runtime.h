@@ -2,7 +2,6 @@
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/modules/linear_module.h"
-#include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/core/execution_context.h"
 
 #include <optional>
@@ -31,18 +30,18 @@ struct ModernBertEncoderConfig {
 };
 
 struct ModernBertEncoderLayerWeights {
-    NormWeights attention_norm;
+    std::optional<core::TensorValue> attention_norm;
     LinearWeights qkv;
     LinearWeights out_proj;
-    NormWeights mlp_norm;
+    core::TensorValue mlp_norm;
     LinearWeights mlp_in;
     LinearWeights mlp_out;
 };
 
 struct ModernBertEncoderWeights {
     core::TensorValue embedding;
-    NormWeights embedding_norm;
-    NormWeights final_norm;
+    core::TensorValue embedding_norm;
+    core::TensorValue final_norm;
     std::vector<ModernBertEncoderLayerWeights> layers;
 };
 

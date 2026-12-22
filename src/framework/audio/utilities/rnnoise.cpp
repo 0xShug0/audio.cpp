@@ -6,7 +6,6 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/structural_modules.h"
-#include "engine/framework/modules/weight_binding.h"
 
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -78,6 +77,13 @@ struct DenseGraphWeights {
     int64_t in_features = 0;
 };
 
+struct GruGraphWeights {
+    DenseGraphWeights input;
+    DenseGraphWeights recurrent;
+    int64_t input_size = 0;
+    int64_t hidden_size = 0;
+};
+
 struct CausalConvGraphWeights {
     DenseGraphWeights linear;
     int64_t in_channels = 0;
@@ -124,6 +130,21 @@ DenseGraphWeights load_dense_graph(
     return weights;
 }
 
+DenseGraphWeights load_dense_graph_names(
+    core::BackendWeightStore & store,
+    const assets::TensorSource & source,
+    const std::string & weight_name,
+    const std::string & bias_name,
+    int64_t out_features,
+    int64_t in_features) {
+    DenseGraphWeights weights;
+    weights.linear.weight = store.load_f32_tensor(source, weight_name, {out_features, in_features});
+    weights.linear.bias = store.load_f32_tensor(source, bias_name, {out_features});
+    weights.out_features = out_features;
+    weights.in_features = in_features;
+    return weights;
+}
+
 std::vector<float> flatten_causal_conv_weight(const Conv1dWeights & conv) {
     std::vector<float> flattened(static_cast<size_t>(conv.out_channels * conv.in_channels * conv.kernel));
     for (int64_t out = 0; out < conv.out_channels; ++out) {
@@ -155,6 +176,32 @@ CausalConvGraphWeights make_causal_conv_graph(core::BackendWeightStore & store, 
 RnnoiseConvGraphWeights make_rnnoise_conv_graph(core::BackendWeightStore & store, Conv1dWeights conv) {
     RnnoiseConvGraphWeights weights;
     weights.streaming = make_causal_conv_graph(store, conv);
+    return weights;
+}
+
+GruGraphWeights load_gru_graph(
+    core::BackendWeightStore & store,
+    const assets::TensorSource & source,
+    const std::string & prefix,
+    int64_t input_size,
+    int64_t hidden_size) {
+    GruGraphWeights weights;
+    weights.input = load_dense_graph_names(
+        store,
+        source,
+        prefix + ".weight_ih_l0",
+        prefix + ".bias_ih_l0",
+        hidden_size * 3,
+        input_size);
+    weights.recurrent = load_dense_graph_names(
+        store,
+        source,
+        prefix + ".weight_hh_l0",
+        prefix + ".bias_hh_l0",
+        hidden_size * 3,
+        hidden_size);
+    weights.input_size = input_size;
+    weights.hidden_size = hidden_size;
     return weights;
 }
 
@@ -821,9 +868,9 @@ struct RnnoiseWeights {
     std::shared_ptr<core::BackendWeightStore> store;
     RnnoiseConvGraphWeights conv1;
     RnnoiseConvGraphWeights conv2;
-    modules::GRUCellWeights gru1;
-    modules::GRUCellWeights gru2;
-    modules::GRUCellWeights gru3;
+    GruGraphWeights gru1;
+    GruGraphWeights gru2;
+    GruGraphWeights gru3;
     DenseGraphWeights dense_out;
     DenseGraphWeights vad_dense;
     mutable std::unique_ptr<RnnoiseSequenceGraph> sequence_graph;
@@ -962,12 +1009,12 @@ public:
         const core::TensorValue & input,
         const core::TensorValue & hidden,
         const core::TensorValue & ones,
-        const modules::GRUCellWeights & weights) {
+        const GruGraphWeights & weights) {
         const int64_t hidden_size = weights.hidden_size;
-        auto input_gates = modules::LinearModule({weights.input_size, weights.hidden_size * 3, true})
-                               .build(ctx, input, weights.input);
-        auto recurrent_gates = modules::LinearModule({weights.hidden_size, weights.hidden_size * 3, true})
-                                   .build(ctx, hidden, weights.recurrent);
+        auto input_gates = modules::LinearModule({weights.input.in_features, weights.input.out_features, true})
+                               .build(ctx, input, weights.input.linear);
+        auto recurrent_gates = modules::LinearModule({weights.recurrent.in_features, weights.recurrent.out_features, true})
+                                   .build(ctx, hidden, weights.recurrent.linear);
         auto input_reset = modules::SliceModule({0, 0, hidden_size}).build(ctx, input_gates);
         auto input_update = modules::SliceModule({0, hidden_size, hidden_size}).build(ctx, input_gates);
         auto input_candidate = modules::SliceModule({0, hidden_size * 2, hidden_size}).build(ctx, input_gates);
@@ -1291,9 +1338,9 @@ RnnoiseModel RnnoiseModel::load_from_safetensors(
         16ull * 1024ull * 1024ull);
     weights->conv1 = make_rnnoise_conv_graph(*weights->store, load_conv1d(*source, "conv1", 128, 65, 3));
     weights->conv2 = make_rnnoise_conv_graph(*weights->store, load_conv1d(*source, "conv2", 384, 128, 3));
-    weights->gru1 = modules::binding::gru_cell_from_source(*weights->store, *source, "gru1", 0, 384, 384);
-    weights->gru2 = modules::binding::gru_cell_from_source(*weights->store, *source, "gru2", 0, 384, 384);
-    weights->gru3 = modules::binding::gru_cell_from_source(*weights->store, *source, "gru3", 0, 384, 384);
+    weights->gru1 = load_gru_graph(*weights->store, *source, "gru1", 384, 384);
+    weights->gru2 = load_gru_graph(*weights->store, *source, "gru2", 384, 384);
+    weights->gru3 = load_gru_graph(*weights->store, *source, "gru3", 384, 384);
     weights->dense_out = load_dense_graph(*weights->store, *source, "dense_out", 32, 1536);
     weights->vad_dense = load_dense_graph(*weights->store, *source, "vad_dense", 1, 1536);
     weights->store->upload();
