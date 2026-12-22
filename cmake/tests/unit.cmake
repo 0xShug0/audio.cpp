@@ -36,6 +36,9 @@ endif()
 # cancellation state
 add_engine_test(cancel_state_test tests/unittests/test_cancel_state.cpp)
 
+# graph executor
+add_engine_test(graph_executor_test tests/unittests/test_graph_executor.cpp)
+
 # Bundled asset paths beside the module (default VAD model)
 add_engine_test(bundled_assets_test tests/unittests/test_bundled_assets.cpp $<TARGET_FILE_DIR:bundled_assets_test>)
 

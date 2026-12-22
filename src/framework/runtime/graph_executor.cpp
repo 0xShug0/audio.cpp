@@ -49,12 +49,18 @@ GraphRunResult GraphExecutor::run(
     }
 
     for (int i = 0; i < warmup; ++i) {
-        engine::core::compute_backend_graph(execution_context_.backend(), cached_graph_);
+        const ggml_status status = engine::core::compute_backend_graph(execution_context_.backend(), cached_graph_);
+        if (status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error("GraphExecutor warmup graph compute failed");
+        }
     }
 
     const auto started = std::chrono::steady_clock::now();
     for (int i = 0; i < std::max(1, iterations); ++i) {
-        engine::core::compute_backend_graph(execution_context_.backend(), cached_graph_);
+        const ggml_status status = engine::core::compute_backend_graph(execution_context_.backend(), cached_graph_);
+        if (status != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error("GraphExecutor iteration graph compute failed");
+        }
     }
     const auto ended = std::chrono::steady_clock::now();
 
