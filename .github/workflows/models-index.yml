@@ -1,0 +1,30 @@
+name: Models index
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'model_specs/**'
+      - 'tools/generate_models_index.py'
+      - 'docs/models/index.md'
+      - '.github/workflows/models-index.yml'
+  pull_request:
+    paths:
+      - 'model_specs/**'
+      - 'tools/generate_models_index.py'
+      - 'docs/models/index.md'
+      - '.github/workflows/models-index.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  models-index:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check models index is up to date
+        run: python3 tools/generate_models_index.py --check
