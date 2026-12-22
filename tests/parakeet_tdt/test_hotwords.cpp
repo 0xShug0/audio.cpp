@@ -29,6 +29,15 @@ int main() {
         check(a.select(blank, 5, state) == 4 && state == a.step(0,1), "blank can win midway");
         float suffix[] = {0, 0, 1, 2, 0};
         check(a.select(suffix, 5, state) == 2, "resume after blank");
+        state = 0;
+        float tie[] = {0, 0, 2, 2, 2, 100};
+        check(a.select(tie, 5, state) == 0 && state == a.step(0, 0),
+              "biased tie selects lowest token ID and advances its state");
+        const auto previous = state;
+        bool empty_rejected = false;
+        try { (void)a.select(tie, 0, state); }
+        catch (const std::runtime_error &) { empty_rejected = true; }
+        check(empty_rejected && state == previous, "empty selection must not advance state");
         request.options["hotwords_score"] = "0";
         check(!decoder.prepare(request), "zero strength disables policy");
         request.options.erase("hotwords_score");

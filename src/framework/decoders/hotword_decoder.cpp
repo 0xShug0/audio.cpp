@@ -1,7 +1,6 @@
 #include "engine/framework/decoders/hotword_decoder.h"
 #include "engine/framework/runtime/session.h"
 #include "engine/framework/runtime/options.h"
-#include "engine/framework/sampling/hf_sampler.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/codepoints.h"
@@ -362,9 +361,10 @@ float HotwordBias::consume(int32_t & state, int32_t token) const {
 }
 
 int32_t HotwordBias::select(float * logits, size_t vocab, int32_t & state) const {
+    if (!logits || vocab == 0) throw std::runtime_error("hotword decoding sampler cannot select from empty logits");
     for (const auto & [token, child] : nodes_[state].children)
         if (static_cast<size_t>(token) < vocab) logits[token] += nodes_[child].reward;
-    const auto token = sampling::HfLogitsProcessor::argmax(logits, vocab, "hotword decoding");
+    const auto token = static_cast<int32_t>(std::max_element(logits, logits + vocab) - logits);
     state = step(state, token);
     return token;
 }
