@@ -53,15 +53,24 @@ terms; without separators, whitespace separates terms. At most 512 distinct
 terms are accepted. Biasing is applied inside decoding (greedy, beam, native
 batching and streaming ASR): a token that starts a term receives
 `hotwords_score` as a log-probability bonus and a token that continues an open
-term receives twice that bonus. A first token with fewer than two letters or
+term receives twice that bonus. A bonus is earned only when the token extends
+the matched prefix, so completing a term does not re-bias the start of a term
+nested in its suffix (for example `the` after `the tents` with hotwords
+`["the tents", "tents the"]`); overlapping terms therefore cannot sustain a
+repetition loop on bonus alone. A first token with fewer than two letters or
 digits (such as `▁G` of "GGUF" or `▁T` of "Tailscale") receives no start bonus,
 so ordinary words sharing that first letter are not rewritten; the
 continuation bonus still applies once such a token is emitted. Terms are not
 inserted into the prompt context, and hotwords do not affect forced alignment.
 Explicit hotwords, including an empty list, take precedence over
 recognition-context text; multipart and live requests otherwise use the
-existing `prompt` field. Hotwords bias token selection and do not guarantee
-correction of a named entity; `hotwords_score=0` disables biasing.
+existing `prompt` field as hotwords, except that bracket-led prompt prose
+such as `[Music] A quiet conversation` is left uninterpreted (as before
+hotwords) instead of being parsed as a JSON list, and malformed prompt values
+yield no biasing rather than an error. Malformed explicit hotwords, and terms
+whose automaton exceeds the state limit, are client errors. Hotwords bias
+token selection and do not guarantee correction of a named entity;
+`hotwords_score=0` disables biasing.
 
 Add `--words-out words.json` to return word timestamps with transcription. This
 sets `return_timestamps=true`; ordinary transcription skips the alignment heads.

@@ -96,24 +96,68 @@ std::vector<std::string> parse_cohere_hotwords(const std::string & value) try {
     throw runtime::InvalidRequestError(std::string("Invalid hotwords input: ") + error.what());
 }
 
-HotwordAutomaton::HotwordAutomaton(const std::vector<std::string> & terms,
-                                   const std::vector<std::string> & vocabulary, float score)
-    : score_(score) {
-    if (!std::isfinite(score) || score < 0 || score > max_score)
-        throw std::runtime_error("Cohere hotwords_score must be finite and between 0 and 10");
-    if (score == 0 || terms.empty()) return;
-    std::unordered_map<std::string, int32_t> pieces;
-    std::unordered_map<uint32_t, uint32_t> upper;
-    size_t max_length = 0;
+std::vector<std::string> parse_cohere_prompt_hotwords(const std::string & value) try {
+    const auto trimmed = prep::prepare_text(value, {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
+    if (!trimmed.empty() && trimmed.front() == '[') {
+        size_t i = 1;
+        while (i < trimmed.size() && (trimmed[i] == ' ' || trimmed[i] == '\t')) ++i;
+        // Bracket-led prose such as "[Music] A quiet conversation" is a
+        // recognition-context prompt, not a JSON string list; leave it
+        // uninterpreted, as before hotwords existed for this family.
+        if (i >= trimmed.size() || (trimmed[i] != '"' && trimmed[i] != ']')) return {};
+    }
+    return parse_cohere_hotwords(value);
+} catch (const std::exception &) {
+    // Recognition context is a best-effort hint: malformed values yield no
+    // biasing instead of rejecting an otherwise valid transcription request.
+    return {};
+}
+
+std::shared_ptr<const HotwordVocabularyIndex> build_cohere_hotword_vocabulary(
+    const std::vector<std::string> & vocabulary) {
+    auto index = std::make_shared<HotwordVocabularyIndex>();
+    index->weak_piece.assign(vocabulary.size(), 0);
     for (size_t i = 0; i < vocabulary.size(); ++i) {
         if (special(vocabulary[i]) || byte_piece(vocabulary[i]) || vocabulary[i].empty()) continue;
-        pieces.emplace(vocabulary[i], static_cast<int32_t>(i));
-        max_length = std::max(max_length, vocabulary[i].size());
+        index->pieces.emplace(vocabulary[i], static_cast<int32_t>(i));
+        index->max_piece_length = std::max(index->max_piece_length, vocabulary[i].size());
+        index->weak_piece[i] = piece_word_chars(vocabulary[i]) < 2 ? 1 : 0;
         // Only characters spellable by this vocabulary can match a hotword.
         for (auto c : text::utf8_to_utf32(vocabulary[i])) {
-            if (utf8proc_isupper(c)) upper.emplace(utf8proc_tolower(c), c);
+            if (utf8proc_isupper(c)) index->upper.emplace(utf8proc_tolower(c), c);
         }
     }
+    return index;
+}
+
+std::shared_ptr<const HotwordVocabularyIndex> Assets::hotword_vocabulary_index() const {
+    std::call_once(hotword_vocabulary_once_, [this] {
+        if (!tokenizer) throw std::runtime_error("Cohere Transcribe 2.0 assets have no tokenizer");
+        hotword_vocabulary_cache_ = build_cohere_hotword_vocabulary(tokenizer->id_to_token());
+    });
+    return hotword_vocabulary_cache_;
+}
+
+HotwordAutomaton::HotwordAutomaton(const std::vector<std::string> & terms,
+                                   const std::vector<std::string> & vocabulary, float score) {
+    build(terms, *build_cohere_hotword_vocabulary(vocabulary), score);
+}
+
+HotwordAutomaton::HotwordAutomaton(const std::vector<std::string> & terms,
+                                   std::shared_ptr<const HotwordVocabularyIndex> vocabulary, float score) {
+    if (!vocabulary) throw std::runtime_error("Cohere hotword vocabulary index is missing");
+    build(terms, *vocabulary, score);
+}
+
+void HotwordAutomaton::build(const std::vector<std::string> & terms,
+                             const HotwordVocabularyIndex & vocabulary, float score) {
+    score_ = score;
+    if (!std::isfinite(score) || score < 0 || score > max_score)
+        throw runtime::InvalidRequestError("Cohere hotwords_score must be finite and between 0 and 10");
+    if (score == 0 || terms.empty()) return;
+    const auto & pieces = vocabulary.pieces;
+    const auto & upper = vocabulary.upper;
+    const size_t max_length = vocabulary.max_piece_length;
     std::set<std::vector<int32_t>> phrases;
     for (const auto & term : terms) {
         const auto normalized = prep::prepare_text(term, kClean);
@@ -159,10 +203,12 @@ HotwordAutomaton::HotwordAutomaton(const std::vector<std::string> & terms,
         for (auto t : phrase) {
             auto it = nodes_[s].children.find(t);
             if (it == nodes_[s].children.end()) {
-                if (nodes_.size() >= max_states) throw std::runtime_error("Cohere hotword automaton exceeds 8192 states");
+                if (nodes_.size() >= max_states)
+                    throw runtime::InvalidRequestError("Cohere hotword automaton exceeds 8192 states");
                 const auto next = static_cast<int32_t>(nodes_.size());
+                const auto depth = nodes_[s].depth + 1;
                 nodes_[s].children.emplace(t, next);
-                nodes_.push_back({{}, 0, false});
+                nodes_.push_back({{}, 0, false, depth});
                 s = next;
             } else s = it->second;
         }
@@ -171,8 +217,8 @@ HotwordAutomaton::HotwordAutomaton(const std::vector<std::string> & terms,
     // ordinary words; giving it no start bonus keeps those words unchanged
     // while the continuation bonus still applies once it is emitted.
     for (const auto & [token, child] : nodes_[0].children)
-        nodes_[child].weak_start = token >= 0 && static_cast<size_t>(token) < vocabulary.size() &&
-            piece_word_chars(vocabulary[static_cast<size_t>(token)]) < 2;
+        nodes_[child].weak_start = token >= 0 && static_cast<size_t>(token) < vocabulary.weak_piece.size() &&
+            vocabulary.weak_piece[static_cast<size_t>(token)] != 0;
     std::queue<int32_t> queue;
     for (const auto & [_, s] : nodes_[0].children) queue.push(s);
     while (!queue.empty()) {
@@ -194,17 +240,15 @@ int32_t HotwordAutomaton::step(int32_t state, int32_t token) const {
 
 float HotwordAutomaton::bonus(int32_t state, int32_t token) const {
     if (empty() || token < 0 || state < 0 || static_cast<size_t>(state) >= nodes_.size()) return 0;
-    float total = 0;
-    for (int32_t cur = state;; cur = nodes_[cur].fail) {
-        const auto it = nodes_[cur].children.find(token);
-        if (it != nodes_[cur].children.end()) {
-            if (cur == 0) {
-                if (!nodes_[it->second].weak_start) total += score_;
-            } else total += 2 * score_;
-        }
-        if (cur == 0) break;
-    }
-    return total;
+    // Only a token that extends the matched prefix earns a bonus (the
+    // Phonon-2 depth rule). Summing every failure-link interpretation, as
+    // before, re-biases each token of a completed term through the suffix
+    // term that starts inside it, sustaining runaway repetition for
+    // overlapping hotwords such as ["the tents", "tents the"].
+    const auto next = step(state, token);
+    if (nodes_[next].depth != nodes_[state].depth + 1) return 0;
+    if (nodes_[state].depth == 0) return nodes_[next].weak_start ? 0.0f : score_;
+    return 2 * score_;
 }
 
 void HotwordAutomaton::biased_tokens(int32_t state, std::vector<int32_t> & out) const {
@@ -212,11 +256,13 @@ void HotwordAutomaton::biased_tokens(int32_t state, std::vector<int32_t> & out) 
     if (empty() || state < 0 || static_cast<size_t>(state) >= nodes_.size()) return;
     for (int32_t cur = state;; cur = nodes_[cur].fail) {
         for (const auto & [token, child] : nodes_[cur].children) {
-            const float value = cur == 0 ? (nodes_[child].weak_start ? 0.0f : score_) : 2 * score_;
-            if (value > 0 && std::find(out.begin(), out.end(), token) == out.end()) out.push_back(token);
+            (void)child;
+            if (std::find(out.begin(), out.end(), token) == out.end()) out.push_back(token);
         }
         if (cur == 0) break;
     }
+    out.erase(std::remove_if(out.begin(), out.end(),
+        [&](int32_t token) { return bonus(state, token) <= 0; }), out.end());
 }
 
 void HotwordAutomaton::apply(int32_t state, float * scores, size_t vocab) const {

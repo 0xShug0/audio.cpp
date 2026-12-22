@@ -111,22 +111,30 @@ public:
             if (!forced) {
                 // Explicit hotwords (including an empty list) take precedence over
                 // recognition-context text from the multipart/live prompt field.
+                // Prompt text is best-effort: bracket-led prose such as
+                // "[Music] A quiet conversation" stays uninterpreted instead of
+                // failing JSON parsing, as it did before hotwords existed.
                 std::optional<std::string> hotwords_text;
+                bool from_prompt = false;
                 if (const auto it = request.options.find("hotwords"); it != request.options.end())
                     hotwords_text = it->second;
                 const auto array = request.option_arrays.find("hotwords");
-                if (!hotwords_text && array == request.option_arrays.end() && request.text_input)
+                if (!hotwords_text && array == request.option_arrays.end() && request.text_input) {
                     hotwords_text = request.text_input->text;
+                    from_prompt = true;
+                }
                 if ((hotwords_text || array != request.option_arrays.end()) && hotwords_score > 0) {
                     std::vector<std::string> terms;
-                    if (hotwords_text) terms = parse_cohere_hotwords(*hotwords_text);
+                    if (hotwords_text)
+                        terms = from_prompt ? parse_cohere_prompt_hotwords(*hotwords_text)
+                                            : parse_cohere_hotwords(*hotwords_text);
                     else {
                         io::json::Value::Array entries;
                         for (const auto & word : array->second) entries.push_back(io::json::Value::make_string(word));
                         terms = parse_cohere_hotwords(io::json::stringify(io::json::Value::make_array(std::move(entries))));
                     }
                     if (!terms.empty()) {
-                        auto policy = std::make_shared<HotwordAutomaton>(terms, session.assets_->tokenizer->id_to_token(), hotwords_score);
+                        auto policy = session.hotword_policy(terms, hotwords_score);
                         if (!policy->empty()) hotwords = std::move(policy);
                     }
                 }
@@ -272,6 +280,19 @@ public:
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start));
     }
 private:
+    // One-entry automaton cache: streaming snapshots and chunk windows of a
+    // stream reuse the same terms, so rebuilding (and re-segmenting against
+    // the vocabulary) per snapshot is avoided. Vocabulary indexing itself is
+    // cached per loaded model in Assets.
+    std::shared_ptr<const HotwordAutomaton> hotword_policy(const std::vector<std::string> & terms, float score) {
+        if (cached_hotwords_ && cached_hotword_score_ == score && cached_hotword_terms_ == terms)
+            return cached_hotwords_;
+        auto policy = std::make_shared<HotwordAutomaton>(terms, assets_->hotword_vocabulary_index(), score);
+        cached_hotwords_ = policy;
+        cached_hotword_terms_ = terms;
+        cached_hotword_score_ = score;
+        return policy;
+    }
     runtime::IOfflineVoiceTaskSession & vad_session() {
         if (!vad_session_) {
             runtime::ModelLoadRequest load;
@@ -436,6 +457,9 @@ private:
     std::unique_ptr<runtime::ILoadedVoiceModel> vad_model_;
     std::unique_ptr<runtime::IOfflineVoiceTaskSession> vad_session_;
     std::unique_ptr<AlignmentProcessor> alignment_;
+    std::shared_ptr<const HotwordAutomaton> cached_hotwords_;
+    std::vector<std::string> cached_hotword_terms_;
+    float cached_hotword_score_ = -1.0f;
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::unique_ptr<Weights> weights_;

@@ -14,7 +14,7 @@ int main() {
             "\xE2\x96\x81" "G", "G", "U", "F",                    // 5..8: GGUF
             "\xE2\x96\x81" "Ada", "\xE2\x96\x81" "Claude",        // 9, 10
             "\xE2\x96\x81" "Code", "x", "<|en|>", "<0x47>",       // 11..14
-            "\xE2\x96\x81" "ada"};                               // 15
+            "\xE2\x96\x81" "ada", "\xE2\x96\x81" "the", "\xE2\x96\x81" "tents"}; // 15..17
         const auto terms = parse_cohere_hotwords("Tailscale, GGUF, Ada, Claude, Claude Code, ada");
         check(terms.size() == 5, "deduplication");
         const HotwordAutomaton policy(terms, vocab, 3);
@@ -32,12 +32,33 @@ int main() {
         check(policy.bonus(policy.step(0, 5), 6) == 6, "GGUF continuation");
         const auto claude = policy.step(0, 10);
         check(policy.bonus(claude, 11) == 6, "overlapping phrase continuation");
-        check(policy.bonus(claude, 9) == 3, "root starts remain boosted after a prefix");
+        check(policy.bonus(claude, 9) == 0, "depth-neutral token after a prefix earns no bonus");
         check(policy.step(policy.step(0, 0), 12) == 0, "nonmatching token resets state");
         check(policy.step(policy.step(0, 0), 13) == 0, "special token resets state");
         std::vector<float> scores(vocab.size(), 0);
         policy.apply(0, scores.data(), scores.size());
         check(scores[9] == 3 && scores[10] == 3 && scores[0] == 0 && scores[2] == 0, "apply adds start bonuses only");
+
+        // Overlapping terms must not sustain a repetition loop: completing
+        // "the tents" re-enters the suffix term "tents the" through a failure
+        // link at the same trie depth, so the alternating tokens earn no bonus.
+        const HotwordAutomaton overlapping(parse_cohere_hotwords("[\"the tents\",\"tents the\"]"), vocab, 3);
+        const auto the_state = overlapping.step(0, 16);
+        check(overlapping.bonus(0, 16) == 3 && overlapping.bonus(the_state, 17) == 6,
+            "overlapping phrase start and continuation");
+        const auto tents_state = overlapping.step(the_state, 17);
+        check(overlapping.bonus(tents_state, 16) == 0, "completed phrase does not re-bias its suffix continuation");
+        const auto cycle_state = overlapping.step(tents_state, 16);
+        check(overlapping.bonus(cycle_state, 17) == 0, "alternating overlap gains no bonus on depth-neutral steps");
+        std::vector<int32_t> cycle_biased;
+        overlapping.biased_tokens(tents_state, cycle_biased);
+        check(std::find(cycle_biased.begin(), cycle_biased.end(), 16) == cycle_biased.end(),
+            "completed state offers no biased loop token");
+
+        const HotwordAutomaton indexed(terms, build_cohere_hotword_vocabulary(vocab), 3);
+        check(indexed.bonus(0, 9) == 3 && indexed.bonus(0, 0) == 0 &&
+                  indexed.bonus(indexed.step(0, 0), 1) == 6,
+            "cached vocabulary index builds the same policy");
 
         const HotwordAutomaton disabled(terms, vocab, 0);
         check(disabled.empty() && disabled.bonus(0, 9) == 0, "zero score disables policy");
@@ -70,6 +91,33 @@ int main() {
         std::string many;
         for (int i = 0; i < 600; ++i) { if (i) many += ','; many += "t" + std::to_string(i); }
         check(parse_cohere_hotwords(many).size() == 512, "term cap");
+
+        // Prompt (recognition-context) text is best-effort: bracket-led prose
+        // and malformed values must not reject the request, while a JSON
+        // string list or separated terms still parse as hotwords.
+        check(parse_cohere_prompt_hotwords("[Music] A quiet conversation").empty(),
+            "bracket-led prompt prose is ignored, not parsed as JSON");
+        check(parse_cohere_prompt_hotwords("[\"Ada\", \"Quillon\"]").size() == 2, "prompt JSON list");
+        check(parse_cohere_prompt_hotwords("Tailscale, GGUF").size() == 2, "prompt separated terms");
+        check(parse_cohere_prompt_hotwords("[\"Ada\",]").empty(), "malformed prompt JSON list ignored");
+        check(parse_cohere_prompt_hotwords("Ada, Qu\x80").empty(), "malformed UTF-8 prompt ignored");
+
+        // Exceeding the automaton state limit is caused by the hotwords
+        // value, so it must surface as a client error, not an internal one.
+        {
+            const std::vector<std::string> words = {"Ada", "Claude", "Code", "ada", "the", "tents"};
+            std::vector<std::string> many_terms;
+            for (size_t i = 0; i < 216; ++i) {
+                std::string term = words[i % words.size()] + " " + words[(i / words.size()) % words.size()] +
+                    " " + words[(i / (words.size() * words.size())) % words.size()];
+                for (int repeat = 0; repeat < 40; ++repeat) term += " the";
+                many_terms.push_back(std::move(term));
+            }
+            bool client_error = false;
+            try { (void)HotwordAutomaton(many_terms, vocab, 3); }
+            catch (const engine::runtime::InvalidRequestError &) { client_error = true; }
+            check(client_error, "automaton state limit is a client error");
+        }
 
         const auto mixed_terms = parse_cohere_hotwords("école\x1fМосква, ÉCOLE Москва");
         check(mixed_terms.size() == 1 && mixed_terms.front() == "école Москва", "Unicode deduplication and separators");

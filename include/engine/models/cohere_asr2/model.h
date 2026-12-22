@@ -10,8 +10,11 @@
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/tokenizers/hf_tokenizer_json.h"
 #include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <tuple>
 #include <functional>
+#include <unordered_map>
 
 namespace engine::models::cohere_asr2 {
 
@@ -25,6 +28,15 @@ struct Config {
     std::vector<int64_t> boundary_dilations;
 };
 
+// Vocabulary lookups for hotword segmentation, built once per loaded model
+// (lazily, on first hotword use) instead of on every request.
+struct HotwordVocabularyIndex {
+    std::unordered_map<std::string, int32_t> pieces;
+    std::unordered_map<uint32_t, uint32_t> upper;
+    std::vector<char> weak_piece;
+    size_t max_piece_length = 0;
+};
+
 struct Assets {
     assets::ResourceBundle resources;
     std::shared_ptr<const assets::TensorSource> source;
@@ -32,6 +44,9 @@ struct Assets {
     std::shared_ptr<tokenizers::HuggingFaceTokenizerJson> tokenizer;
     std::shared_ptr<const audio::NemoMelFrontend> frontend;
     std::vector<int32_t> prompt(const std::string & language, const std::string & transcript_mode) const;
+    std::shared_ptr<const HotwordVocabularyIndex> hotword_vocabulary_index() const;
+    mutable std::once_flag hotword_vocabulary_once_;
+    mutable std::shared_ptr<const HotwordVocabularyIndex> hotword_vocabulary_cache_;
 };
 
 struct AttentionWeights {
@@ -105,21 +120,38 @@ std::unique_ptr<Weights> load_weights(const Assets & assets, core::ExecutionCont
 
 // Cohere Transcribe 2.0 hotword biasing: a piece-level Aho-Corasick policy
 // applied to decoder log-probabilities (greedy argmax and beam candidates).
-// A token that starts a term receives the score as a bonus, a token that
-// continues an open term receives twice the score, and a first token with
-// fewer than two letters or digits (for example "▁G" of GGUF) receives no
-// start bonus, so unrelated words starting with the same letter are not
-// rewritten; it can still be emitted on its own and then continues normally.
+// A token that starts a term receives the score as a bonus and a token that
+// continues an open term receives twice the score, but only when the token
+// extends the matched prefix (its trie depth increases by one, following the
+// Phonon-2 policy). A token that merely completes a term and re-enters via a
+// failure link -- for example "the" after "the tents" with hotwords
+// ["the tents", "tents the"] -- is depth-neutral and earns no bonus, so
+// overlapping terms cannot sustain a repetition loop on bonus alone. A first
+// token with fewer than two letters or digits (for example "▁G" of GGUF)
+// receives no start bonus, so unrelated words starting with the same letter
+// are not rewritten; it can still be emitted on its own and then continues
+// normally.
 std::vector<std::string> parse_cohere_hotwords(const std::string & value);
+// Recognition-context (prompt/text) hotwords: the same parsing as explicit
+// hotwords, but best-effort. Bracket-led prose such as "[Music] A quiet
+// conversation" is not a term list and yields no biasing, and malformed
+// values are ignored instead of rejected, preserving the pre-hotword
+// behaviour of the prompt field.
+std::vector<std::string> parse_cohere_prompt_hotwords(const std::string & value);
+std::shared_ptr<const HotwordVocabularyIndex> build_cohere_hotword_vocabulary(
+    const std::vector<std::string> & vocabulary);
 
 class HotwordAutomaton {
 public:
     HotwordAutomaton(const std::vector<std::string> & terms,
                      const std::vector<std::string> & vocabulary, float score);
+    HotwordAutomaton(const std::vector<std::string> & terms,
+                     std::shared_ptr<const HotwordVocabularyIndex> vocabulary, float score);
     bool empty() const { return nodes_.size() <= 1; }
     // Next automaton state after emitting token; unknown and special tokens end any open term.
     int32_t step(int32_t state, int32_t token) const;
-    // Bonus for token from state, summed over the failure-link suffix chain.
+    // Bonus for token from state; nonzero only when the token extends the
+    // matched prefix (start: score, continuation: twice the score).
     float bonus(int32_t state, int32_t token) const;
     // Tokens with a nonzero bonus from state (start tokens plus continuations).
     void biased_tokens(int32_t state, std::vector<int32_t> & out) const;
@@ -127,10 +159,12 @@ public:
     void apply(int32_t state, float * scores, size_t vocab) const;
 
 private:
+    void build(const std::vector<std::string> & terms, const HotwordVocabularyIndex & vocabulary, float score);
     struct Node {
         std::unordered_map<int32_t, int32_t> children;
         int32_t fail = 0;
         bool weak_start = false;
+        int32_t depth = 0;
     };
     std::vector<Node> nodes_{1};
     float score_ = 0;
