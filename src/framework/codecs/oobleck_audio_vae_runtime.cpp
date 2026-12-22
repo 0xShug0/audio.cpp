@@ -1,4 +1,5 @@
 #include "engine/framework/codecs/oobleck_audio_vae_runtime.h"
+#include "engine/framework/modules/weight_binding.h"
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
@@ -19,6 +20,7 @@
 
 namespace engine::codecs {
 namespace {
+namespace binding = modules::binding;
 
 using Clock = std::chrono::steady_clock;
 constexpr int64_t kResidualDilations[]{1, 3, 9};
@@ -109,86 +111,9 @@ std::string join_name(const std::string & prefix, const std::string & name) {
     return prefix.empty() ? name : prefix + "." + name;
 }
 
-std::vector<float> effective_weight_norm_conv(
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    const std::vector<int64_t> & shape) {
-    if (shape.size() != 3) {
-        throw std::runtime_error("Oobleck audio VAE weight-norm conv shape must be rank 3");
-    }
-    auto v = source.require_f32(prefix + ".weight_v", shape);
-    auto g = source.require_f32(prefix + ".weight_g", {shape[0], 1, 1});
-    const int64_t outer = shape[0];
-    const int64_t inner = shape[1] * shape[2];
-    for (int64_t o = 0; o < outer; ++o) {
-        double norm_sq = 0.0;
-        for (int64_t i = 0; i < inner; ++i) {
-            const float value = v[static_cast<size_t>(o * inner + i)];
-            norm_sq += static_cast<double>(value) * static_cast<double>(value);
-        }
-        const float scale = g[static_cast<size_t>(o)] / std::sqrt(static_cast<float>(std::max(norm_sq, 1.0e-24)));
-        for (int64_t i = 0; i < inner; ++i) {
-            v[static_cast<size_t>(o * inner + i)] *= scale;
-        }
-    }
-    return v;
-}
-
-modules::Conv1dWeights load_wn_conv1d(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t out_channels,
-    int64_t in_channels,
-    int64_t kernel,
-    bool use_bias) {
-    modules::Conv1dWeights weights;
-    if (source.has_tensor(prefix + ".weight")) {
-        weights.weight = store.load_tensor(
-            source,
-            prefix + ".weight",
-            storage_type,
-            {out_channels, in_channels, kernel});
-    } else {
-        weights.weight = store.make_from_f32(
-            core::TensorShape::from_dims({out_channels, in_channels, kernel}),
-            storage_type,
-            effective_weight_norm_conv(source, prefix, {out_channels, in_channels, kernel}));
-    }
-    if (use_bias) {
-        weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
-    }
-    return weights;
-}
-
-modules::ConvTranspose1dWeights load_wn_conv_transpose1d(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t in_channels,
-    int64_t out_channels,
-    int64_t kernel,
-    bool use_bias) {
-    modules::ConvTranspose1dWeights weights;
-    if (source.has_tensor(prefix + ".weight")) {
-        weights.weight = store.load_tensor(
-            source,
-            prefix + ".weight",
-            storage_type,
-            {in_channels, out_channels, kernel});
-    } else {
-        weights.weight = store.make_from_f32(
-            core::TensorShape::from_dims({in_channels, out_channels, kernel}),
-            storage_type,
-            effective_weight_norm_conv(source, prefix, {in_channels, out_channels, kernel}));
-    }
-    if (use_bias) {
-        weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
-    }
-    return weights;
-}
+// Clamp the squared norm before rounding to float and taking the square root.
+constexpr binding::WeightNormOptions kWeightNorm{
+    binding::WeightNormScale::FloatSquaredNorm, 1.0e-24, false, true};
 
 modules::SnakeBeta1dWeights load_snake(
     core::BackendWeightStore & store,
@@ -209,9 +134,11 @@ OobleckResidualUnitWeights load_residual_unit(
     int64_t channels) {
     return {
         load_snake(store, source, prefix + ".layers.0", channels),
-        load_wn_conv1d(store, source, prefix + ".layers.1", storage_type, channels, channels, 7, true),
+        binding::conv1d_from_source_resolving_weight_norm(
+            store, source, prefix + ".layers.1", storage_type, channels, channels, 7, true, kWeightNorm),
         load_snake(store, source, prefix + ".layers.2", channels),
-        load_wn_conv1d(store, source, prefix + ".layers.3", storage_type, channels, channels, 1, true),
+        binding::conv1d_from_source_resolving_weight_norm(
+            store, source, prefix + ".layers.3", storage_type, channels, channels, 1, true, kWeightNorm),
     };
 }
 
@@ -228,7 +155,8 @@ OobleckEncoderBlockWeights load_encoder_block(
         load_residual_unit(store, source, prefix + ".layers.1", storage_type, in_channels),
         load_residual_unit(store, source, prefix + ".layers.2", storage_type, in_channels),
         load_snake(store, source, prefix + ".layers.3", in_channels),
-        load_wn_conv1d(store, source, prefix + ".layers.4", storage_type, out_channels, in_channels, 2 * stride, true),
+        binding::conv1d_from_source_resolving_weight_norm(
+            store, source, prefix + ".layers.4", storage_type, out_channels, in_channels, 2 * stride, true, kWeightNorm),
     };
 }
 
@@ -243,7 +171,8 @@ OobleckDecoderBlockWeights load_decoder_block(
     int64_t extra_units) {
     OobleckDecoderBlockWeights weights{
         load_snake(store, source, prefix + ".layers.0", in_channels),
-        load_wn_conv_transpose1d(store, source, prefix + ".layers.1", storage_type, in_channels, out_channels, 2 * stride, true),
+        binding::conv_transpose1d_from_source_resolving_weight_norm(
+            store, source, prefix + ".layers.1", storage_type, in_channels, out_channels, 2 * stride, true, kWeightNorm),
         {},
     };
     for (int64_t i = 0; i < 3 + extra_units; ++i) {
@@ -271,7 +200,7 @@ OobleckAudioVaeWeights load_weights(
         "framework.oobleck_audio_vae.weights",
         options.weight_context_bytes);
     const auto bind_start = Clock::now();
-    weights.encoder_in_conv = load_wn_conv1d(
+    weights.encoder_in_conv = binding::conv1d_from_source_resolving_weight_norm(
         *weights.store,
         source,
         join_name(config.encoder_prefix, "layers.0"),
@@ -279,7 +208,7 @@ OobleckAudioVaeWeights load_weights(
         channels.front(),
         config.audio_channels,
         7,
-        true);
+        true, kWeightNorm);
     weights.encoder_blocks.reserve(config.strides.size());
     for (size_t i = 0; i < config.strides.size(); ++i) {
         weights.encoder_blocks.push_back(load_encoder_block(
@@ -296,7 +225,7 @@ OobleckAudioVaeWeights load_weights(
         source,
         join_name(config.encoder_prefix, "layers." + std::to_string(config.strides.size() + 1)),
         channels.back());
-    weights.encoder_out_conv = load_wn_conv1d(
+    weights.encoder_out_conv = binding::conv1d_from_source_resolving_weight_norm(
         *weights.store,
         source,
         join_name(config.encoder_prefix, "layers." + std::to_string(config.strides.size() + 2)),
@@ -304,8 +233,8 @@ OobleckAudioVaeWeights load_weights(
         config.encoder_latent_dim,
         channels.back(),
         3,
-        true);
-    weights.decoder_in_conv = load_wn_conv1d(
+        true, kWeightNorm);
+    weights.decoder_in_conv = binding::conv1d_from_source_resolving_weight_norm(
         *weights.store,
         source,
         join_name(config.decoder_prefix, "layers.0"),
@@ -313,7 +242,7 @@ OobleckAudioVaeWeights load_weights(
         channels.back(),
         config.decoder_latent_dim,
         config.decoder_input_kernel,
-        true);
+        true, kWeightNorm);
     for (int64_t i = 0; i < config.decoder_pre_units; ++i) {
         weights.decoder_pre_units.push_back(load_residual_unit(
             *weights.store, source, join_name(config.decoder_prefix, "pre." + std::to_string(i)),
@@ -341,7 +270,7 @@ OobleckAudioVaeWeights load_weights(
         source,
         join_name(config.decoder_prefix, "layers." + std::to_string(config.strides.size() + 1)),
         channels.front());
-    weights.decoder_out_conv = load_wn_conv1d(
+    weights.decoder_out_conv = binding::conv1d_from_source_resolving_weight_norm(
         *weights.store,
         source,
         join_name(config.decoder_prefix, "layers." + std::to_string(config.strides.size() + 2)),
@@ -349,7 +278,7 @@ OobleckAudioVaeWeights load_weights(
         config.audio_channels,
         channels.front(),
         7,
-        false);
+        false, kWeightNorm);
     engine::debug::timing_log_scalar("framework.oobleck_audio_vae.weights_bind_ms", engine::debug::elapsed_ms(bind_start));
     const auto upload_start = Clock::now();
     weights.store->upload();

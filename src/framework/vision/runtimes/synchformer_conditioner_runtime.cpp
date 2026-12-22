@@ -90,62 +90,6 @@ struct SynchformerWeights {
     SynchformerSpatialAggregatorWeights spatial_aggregator;
 };
 
-modules::AttentionWeights load_qkv_attention(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const SynchformerConfig & config,
-    const std::string & prefix,
-    const SynchformerRuntimeOptions & options) {
-    modules::AttentionWeights weights;
-    weights.qkv_weight = store.load_tensor(
-        source,
-        tensor_name(config, prefix + ".qkv.weight"),
-        options.weight_storage_type,
-        {3 * config.hidden_size, config.hidden_size});
-    weights.qkv_bias = store.load_f32_tensor(
-        source,
-        tensor_name(config, prefix + ".qkv.bias"),
-        {3 * config.hidden_size});
-    weights.out_weight = store.load_tensor(
-        source,
-        tensor_name(config, prefix + ".proj.weight"),
-        options.weight_storage_type,
-        {config.hidden_size, config.hidden_size});
-    weights.out_bias = store.load_f32_tensor(
-        source,
-        tensor_name(config, prefix + ".proj.bias"),
-        {config.hidden_size});
-    return weights;
-}
-
-modules::AttentionWeights load_in_proj_attention(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const SynchformerConfig & config,
-    const std::string & prefix,
-    const SynchformerRuntimeOptions & options) {
-    modules::AttentionWeights weights;
-    weights.qkv_weight = store.load_tensor(
-        source,
-        tensor_name(config, prefix + ".in_proj_weight"),
-        options.weight_storage_type,
-        {3 * config.hidden_size, config.hidden_size});
-    weights.qkv_bias = store.load_f32_tensor(
-        source,
-        tensor_name(config, prefix + ".in_proj_bias"),
-        {3 * config.hidden_size});
-    weights.out_weight = store.load_tensor(
-        source,
-        tensor_name(config, prefix + ".out_proj.weight"),
-        options.weight_storage_type,
-        {config.hidden_size, config.hidden_size});
-    weights.out_bias = store.load_f32_tensor(
-        source,
-        tensor_name(config, prefix + ".out_proj.bias"),
-        {config.hidden_size});
-    return weights;
-}
-
 SynchformerBlockWeights load_block(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
@@ -157,22 +101,15 @@ SynchformerBlockWeights load_block(
         binding::norm_from_source(store, source, tensor_name(config, prefix + ".norm1"), config.hidden_size),
         binding::norm_from_source(store, source, tensor_name(config, prefix + ".norm2"), config.hidden_size),
         binding::norm_from_source(store, source, tensor_name(config, prefix + ".norm3"), config.hidden_size),
-        load_qkv_attention(store, source, config, prefix + ".attn", options),
-        load_qkv_attention(store, source, config, prefix + ".timeattn", options),
-        {
-            store.load_tensor(
-                source,
-                tensor_name(config, prefix + ".mlp.fc1.weight"),
-                options.weight_storage_type,
-                {config.intermediate_size, config.hidden_size}),
-            store.load_f32_tensor(source, tensor_name(config, prefix + ".mlp.fc1.bias"), {config.intermediate_size}),
-            store.load_tensor(
-                source,
-                tensor_name(config, prefix + ".mlp.fc2.weight"),
-                options.weight_storage_type,
-                {config.hidden_size, config.intermediate_size}),
-            store.load_f32_tensor(source, tensor_name(config, prefix + ".mlp.fc2.bias"), {config.hidden_size}),
-        },
+        binding::packed_attention_from_source(
+            store, source, tensor_name(config, prefix + ".attn"), binding::PackedAttentionNames::QkvProj,
+            options.weight_storage_type, config.hidden_size, true),
+        binding::packed_attention_from_source(
+            store, source, tensor_name(config, prefix + ".timeattn"), binding::PackedAttentionNames::QkvProj,
+            options.weight_storage_type, config.hidden_size, true),
+        binding::feed_forward_from_source(
+            store, source, tensor_name(config, prefix + ".mlp.fc1"), tensor_name(config, prefix + ".mlp.fc2"),
+            options.weight_storage_type, config.hidden_size, config.intermediate_size, true),
     };
 }
 
@@ -271,32 +208,13 @@ SynchformerWeights load_weights(
         source,
         tensor_name(config, "spatial_attn_agg.norm2"),
         config.hidden_size);
-    weights.spatial_aggregator.attention = load_in_proj_attention(
-        *weights.store,
-        source,
-        config,
-        "spatial_attn_agg.self_attn",
-        options);
-    weights.spatial_aggregator.mlp = {
-        weights.store->load_tensor(
-            source,
-            tensor_name(config, "spatial_attn_agg.linear1.weight"),
-            options.weight_storage_type,
-            {config.intermediate_size, config.hidden_size}),
-        weights.store->load_f32_tensor(
-            source,
-            tensor_name(config, "spatial_attn_agg.linear1.bias"),
-            {config.intermediate_size}),
-        weights.store->load_tensor(
-            source,
-            tensor_name(config, "spatial_attn_agg.linear2.weight"),
-            options.weight_storage_type,
-            {config.hidden_size, config.intermediate_size}),
-        weights.store->load_f32_tensor(
-            source,
-            tensor_name(config, "spatial_attn_agg.linear2.bias"),
-            {config.hidden_size}),
-    };
+    weights.spatial_aggregator.attention = binding::packed_attention_from_source(
+        *weights.store, source, tensor_name(config, "spatial_attn_agg.self_attn"),
+        binding::PackedAttentionNames::InProjOutProj, options.weight_storage_type, config.hidden_size, true);
+    weights.spatial_aggregator.mlp = binding::feed_forward_from_source(
+        *weights.store, source, tensor_name(config, "spatial_attn_agg.linear1"),
+        tensor_name(config, "spatial_attn_agg.linear2"), options.weight_storage_type,
+        config.hidden_size, config.intermediate_size, true);
     weights.store->upload();
     return weights;
 }
