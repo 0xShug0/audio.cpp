@@ -110,7 +110,8 @@ modules::StyleTts2GeneratorConfig generator_config(KittenVariant variant) {
     return {"kitten", Config::Normalization::GgmlNorm, kitten_adain_cpu, kitten_snake_cpu,
             kitten_im2col_rows<modules::StyleTts2Weights::Conv1d>, true, Config::InitialPhase::RandomOvertones,
             variant == KittenVariant::Mini2 ? Config::Synthesis::Softplus
-                                            : Config::Synthesis::ExpWithoutOverlapNormalization};
+                                            : Config::Synthesis::ExpWithoutOverlapNormalization,
+            /*reuse_workspace=*/true};
 }
 
 } // namespace engine::models::kitten_tts

@@ -229,6 +229,7 @@ struct StyleTts2GeneratorConfig {
     InitialPhase initial_phase;
     enum class Synthesis { Exp, Softplus, ExpWithoutOverlapNormalization };
     Synthesis synthesis;
+    bool reuse_workspace = false;
 };
 
 struct StyleTts2PlbertModule {

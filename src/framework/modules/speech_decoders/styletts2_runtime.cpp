@@ -1156,9 +1156,20 @@ void StyleTts2GeneratorRuntime::prepare(int64_t frames) {
         1 + (frames * Conditioner::upsample_scale + 2 * (fft / 2) - fft) / weights_.gen_istft_hop_size;
     const auto prefix = config_.log_prefix + ".graph.build.decoder_generator_";
     const auto label = config_.log_prefix + ".decoder.generator";
-    const auto release_ms = measure_ms([&] { release(); });
+    auto next = std::move(graph_);
+    const auto release_ms = measure_ms([&] {
+        // Reset the graph metadata but retain the allocator across length changes.
+        // BLAS owns its buffers through the scheduler and must be rebuilt separately.
+        if (next && config_.reuse_workspace && !next->scheduler) {
+            next->prepared.reset();
+        } else {
+            next.reset();
+            conditioner_.reset();
+        }
+    });
     const auto construct_ms = measure_ms([&] {
-        auto next = std::make_unique<Graph>(execution_, label);
+        if (!next)
+            next = std::make_unique<Graph>(execution_, label);
         auto & g = *next;
         auto * backend = execution_.backend();
         const bool cpu = execution_.uses_host_graph_plan();
