@@ -90,6 +90,23 @@ For token-limit and scoring checks, pass the same `--max-tokens` and
 can change a close beam ranking; report the exact differing text separately
 from teacher-forced KV correctness.
 
+## Hotwords
+
+```bash
+build/debug/bin/cohere_asr2_reference_test --model "$GGUF" --audio "$AUDIO" \
+  --other-audio "$CONTROL_AUDIO" --backend cuda --check-hotwords \
+  --hotwords "Tailscale,GGUF" --hotwords-score 3 --hotwords-expect Tailscale \
+  --check-hotword-control --log
+```
+
+`--audio` should contain the expected term; biased greedy and 4-beam decoding
+must both produce the `--hotwords-expect` text. `--other-audio` must contain
+none of the terms (ideally words sharing a first letter with a term); with
+`--check-hotword-control` its token IDs must be byte-identical with and
+without biasing. The check always verifies that a zero-score policy reproduces
+the unbiased greedy result. The checkpoint-free automaton unit test is
+`cohere_asr2_hotwords_test`.
+
 ## Streaming lifecycle
 
 The model reference target also checks native streaming against offline fixed

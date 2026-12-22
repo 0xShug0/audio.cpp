@@ -2710,6 +2710,7 @@ audiocpp_add_model(cohere_asr2
         src/models/cohere_asr2/weights.cpp
         src/models/cohere_asr2/alignment_head.cpp
         src/models/cohere_asr2/alignment.cpp
+        src/models/cohere_asr2/hotwords.cpp
         src/models/cohere_asr2/pipeline.cpp
         src/models/cohere_asr2/session.cpp
     INCLUDES

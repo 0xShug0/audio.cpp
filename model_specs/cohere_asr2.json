@@ -114,6 +114,21 @@
         "description": "Normalize beam scores by generated length raised to this power."
       },
       {
+        "name": "hotwords",
+        "type": "string",
+        "description": "Optional hotword biasing: comma-separated terms or a JSON list of strings; up to 512 terms. Decoder biasing only; terms are not inserted into the prompt context.",
+        "required": false
+      },
+      {
+        "name": "hotwords_score",
+        "type": "float",
+        "description": "Hotword start bonus in log-probability units; continuation tokens receive twice this bonus. First tokens with fewer than two letters or digits receive no start bonus.",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "default": 3
+      },
+      {
         "name": "streaming_partial_interval_sec",
         "type": "float",
         "description": "Opt-in provisional transcript snapshots from received audio at this interval. Retains the existing chunk context and committed text; zero disables snapshots, otherwise 0.02 to 5 seconds.",
