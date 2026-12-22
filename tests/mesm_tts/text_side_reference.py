@@ -126,7 +126,10 @@ def main() -> int:
         ids = [0] + [vocab[c] for c in ps if c in vocab] + [0]
         return np.array(ids[:512], dtype=np.int64)
 
-    full_session = make_session(args.onnx, list(TRACES) + ["oZ"])
+    # The text-only session probes the frame count without touching the noise
+    # ladder; the full session then reruns with the exact seeded noise stream.
+    probe_session = make_session(args.onnx, list(TRACES) + ["oZ"])
+    full_session = make_session(args.onnx, list(TRACES) + ["oZ", "sr", "q5", "waveform"])
 
     args.out.mkdir(parents=True, exist_ok=True)
     cases = []
@@ -135,12 +138,32 @@ def main() -> int:
         t = ids.shape[0]
         feed = {"input_ids": ids[None], "speed": np.array([1.0], np.float32),
                 "nz_u": np.zeros(1, np.float32)}
+        out = probe_session.run(None, feed)
+        names = [o.name for o in probe_session.get_outputs()]
+        got = dict(zip(names, out))
+        frames = int(got["oZ"][-1])
+        noise_count = 2 * 75 * (4 * frames + 1)
+        rng = np.random.default_rng(42)
+        noise = rng.random(noise_count).astype(np.float32)
+        feed["nz_u"] = noise
         out = full_session.run(None, feed)
         names = [o.name for o in full_session.get_outputs()]
         got = dict(zip(names, out))
-        frames = int(got["oZ"][-1])
         case = {"id": f"case{i}", "ids": ids.tolist(), "frames": frames,
-                "durations": np.diff(np.concatenate([[0], got["oZ"]])).tolist(), "traces": {}}
+                "durations": np.diff(np.concatenate([[0], got["oZ"]])).tolist(), "traces": {},
+                "vocoder": {}}
+        for trace in ("sr", "q5"):
+            values = np.ascontiguousarray(np.asarray(got[trace]).reshape(-1)).astype(np.float32)
+            file = f"{case['id']}_voc_{trace}.f32"
+            values.tofile(args.out / file)
+            case["vocoder"][trace] = {"file": file, "count": int(values.size)}
+        file = f"{case['id']}_voc_noise.f32"
+        noise.tofile(args.out / file)
+        case["vocoder"]["noise"] = {"file": file, "count": int(noise.size)}
+        waveform = np.ascontiguousarray(np.asarray(got["waveform"]).reshape(-1)).astype(np.float32)
+        file = f"{case['id']}_voc_waveform.f32"
+        waveform.tofile(args.out / file)
+        case["vocoder"]["waveform"] = {"file": file, "count": int(waveform.size)}
         for name, trace in TRACES.items():
             values = got[name]
             if name in {"nL", "nV", "pa", "pF", "pY", "ql", "qz", "qN", "r1", "rh"}:

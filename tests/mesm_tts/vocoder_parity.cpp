@@ -1,0 +1,112 @@
+// Checkpoint-dependent native component test for the mesm-tts vocoder.
+// Fixtures come from tests/mesm_tts/text_side_reference.py (onnxruntime),
+// including the exact uniform-noise stream the reference run consumed.
+#include "engine/community_models/mesm_tts/vocoder.h"
+
+#include "engine/framework/io/json.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <set>
+
+namespace fs = std::filesystem;
+namespace json = engine::io::json;
+using json::Value;
+using namespace engine::community_models::mesm_tts;
+
+namespace {
+
+void require(bool ok, const std::string & message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+std::vector<float> read(const fs::path & path, size_t count) {
+    require(fs::file_size(path) == count * sizeof(float), "invalid fixture size: " + path.string());
+    std::vector<float> values(count);
+    std::ifstream in(path, std::ios::binary);
+    in.read(reinterpret_cast<char *>(values.data()), static_cast<std::streamsize>(count * sizeof(float)));
+    require(bool(in), "cannot read fixture");
+    return values;
+}
+
+int64_t integer(const Value & value) {
+    const double n = value.as_number();
+    require(std::isfinite(n) && n == std::floor(n) && n >= 0 && n <= 100000, "invalid integer");
+    return static_cast<int64_t>(n);
+}
+
+Value number(double v) { return Value::make_number(v); }
+Value string(const std::string & v) { return Value::make_string(v); }
+
+}  // namespace
+
+int main(int argc, char ** argv) {
+    if (argc != 4) {
+        std::cerr << "Usage: " << argv[0] << " WEIGHTS.gguf FIXTURE_DIRECTORY OUTPUT_DIRECTORY\n";
+        return 2;
+    }
+    try {
+        const fs::path fixtures = fs::u8path(argv[2]), output = fs::u8path(argv[3]);
+        require(!fs::exists(output), "choose a fresh native output directory");
+        fs::create_directories(output);
+        auto source = engine::assets::open_tensor_source(fs::u8path(argv[1]));
+        Vocoder vocoder(*source);
+        const auto manifest = json::parse_file(fixtures / "cases.json");
+        const auto & cases = manifest.require("cases").as_array();
+        require(!cases.empty(), "empty fixture manifest");
+        Value::Array reports;
+        std::set<std::string> seen;
+        for (const auto & item : cases) {
+            const auto id = item.require("id").as_string();
+            require(!id.empty() && id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos &&
+                seen.insert(id).second, "unsafe or duplicate case ID");
+            const auto frames = integer(item.require("frames"));
+            const auto & voc = item.require("vocoder").as_object();
+            auto fixture = [&](const std::string & key) {
+                const auto & meta = voc.at(key).as_object();
+                return read(fixtures / meta.at("file").as_string(),
+                            static_cast<size_t>(meta.at("count").as_number()));
+            };
+            VocoderInput input;
+            input.head = fixture("sr");       // the head_out flat buffer, [2*frames, 642].
+            input.f0 = fixture("q5");         // 100x scalar1 projection, [2*frames].
+            input.noise = fixture("noise");   // the reference run's uniforms.
+            const auto expected = fixture("waveform");
+            require(input.head.size() == static_cast<size_t>(4 * frames) * 321 &&
+                    input.f0.size() == static_cast<size_t>(2 * frames) &&
+                    input.noise.size() == static_cast<size_t>(2) * 75 * (4 * frames + 1) &&
+                    expected.size() == static_cast<size_t>(600) * frames,
+                    "fixture size mismatch for " + id);
+
+            const auto result = vocoder.run(input);
+            require(result.frames == frames, "frame mismatch");
+            require(result.waveform.size() == expected.size(), "waveform size mismatch");
+            double max_error = 0.0, sum_error = 0.0;
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const double error = std::fabs(static_cast<double>(expected[i]) - result.waveform[i]);
+                max_error = std::max(max_error, error);
+                sum_error += error;
+            }
+            require(std::isfinite(max_error), "nonfinite native waveform");
+            require(max_error <= 2.0e-4, "vocoder parity lost: " + id + " max error " +
+                std::to_string(max_error));
+            reports.push_back(Value::make_object({
+                {"id", string(id)},
+                {"frames", number(static_cast<double>(result.frames))},
+                {"max_abs_error", number(max_error)},
+                {"mean_abs_error", number(sum_error / expected.size())}}));
+            std::cerr << id << ": frames=" << result.frames << " max_err=" << max_error << " ok\n";
+        }
+        const auto text = json::stringify(Value::make_object({{"cases", Value::make_array(std::move(reports))}}));
+        std::ofstream report(output / "report.json");
+        report << text;
+        require(bool(report), "cannot write report");
+        std::cout << "mesm_tts vocoder parity: " << cases.size() << " cases passed\n";
+        return 0;
+    } catch (const std::exception & error) {
+        std::cerr << "FAILED: " << error.what() << "\n";
+        return 1;
+    }
+}
