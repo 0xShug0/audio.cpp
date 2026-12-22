@@ -456,6 +456,8 @@ void PreparedGraph::validate_graphs() const {
                 ++position;
             }
         }
+        // Scratch ownership can only conflict across graphs.
+        if (graphs_.size() == 1) continue;
         std::unordered_set<const ggml_tensor *> visited;
         std::vector<const ggml_tensor *> pending;
         for (int node = 0; node < ggml_graph_n_nodes(entry.graph); ++node)

@@ -47,14 +47,17 @@ void GraphWorkspace::forget(PreparedGraph & graph) {
 
 void GraphWorkspace::prepare() {
     if (prepared_ || graphs_.empty()) throw std::logic_error("workspace preparation requires unprepared graphs");
-    ggml_cgraph * largest = nullptr;
-    size_t maximum = 0;
-    for (auto * graph : graphs_) {
-        size_t bytes = 0;
-        ggml_gallocr_reserve_n_size(allocator_.get(), graph, nullptr, nullptr, &bytes);
-        if (!largest || bytes > maximum) { largest = graph; maximum = bytes; }
+    // Only shared workspaces need to size the allocation for the largest graph first.
+    if (graphs_.size() > 1) {
+        ggml_cgraph * largest = nullptr;
+        size_t maximum = 0;
+        for (auto * graph : graphs_) {
+            size_t bytes = 0;
+            ggml_gallocr_reserve_n_size(allocator_.get(), graph, nullptr, nullptr, &bytes);
+            if (!largest || bytes > maximum) { largest = graph; maximum = bytes; }
+        }
+        if (!ggml_gallocr_reserve(allocator_.get(), largest)) throw std::runtime_error("cannot reserve graph activation workspace");
     }
-    if (!ggml_gallocr_reserve(allocator_.get(), largest)) throw std::runtime_error("cannot reserve graph activation workspace");
     for (auto * graph : graphs_) {
         if (!ggml_gallocr_reserve(allocator_.get(), graph) || !ggml_gallocr_alloc_graph(allocator_.get(), graph))
             throw std::runtime_error("cannot allocate graph activation workspace");
