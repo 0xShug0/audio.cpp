@@ -75,34 +75,6 @@ struct CavMaeStWeights {
     modules::NormWeights norm_v;
 };
 
-modules::AttentionWeights load_attention(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const CavMaeStVisualConfig & config,
-    const std::string & prefix,
-    const CavMaeStRuntimeOptions & options) {
-    modules::AttentionWeights weights;
-    weights.qkv_weight = store.load_tensor(
-        source,
-        tensor_name(config, prefix + ".attn.qkv.weight"),
-        options.weight_storage_type,
-        {3 * config.hidden_size, config.hidden_size});
-    weights.qkv_bias = store.load_f32_tensor(
-        source,
-        tensor_name(config, prefix + ".attn.qkv.bias"),
-        {3 * config.hidden_size});
-    weights.out_weight = store.load_tensor(
-        source,
-        tensor_name(config, prefix + ".attn.proj.weight"),
-        options.weight_storage_type,
-        {config.hidden_size, config.hidden_size});
-    weights.out_bias = store.load_f32_tensor(
-        source,
-        tensor_name(config, prefix + ".attn.proj.bias"),
-        {config.hidden_size});
-    return weights;
-}
-
 CavMaeBlockWeights load_block(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
@@ -113,21 +85,12 @@ CavMaeBlockWeights load_block(
     return {
         binding::norm_from_source(store, source, tensor_name(config, prefix + ".norm1" + norm_suffix), config.hidden_size),
         binding::norm_from_source(store, source, tensor_name(config, prefix + ".norm2" + norm_suffix), config.hidden_size),
-        load_attention(store, source, config, prefix, options),
-        {
-            store.load_tensor(
-                source,
-                tensor_name(config, prefix + ".mlp.fc1.weight"),
-                options.weight_storage_type,
-                {config.intermediate_size, config.hidden_size}),
-            store.load_f32_tensor(source, tensor_name(config, prefix + ".mlp.fc1.bias"), {config.intermediate_size}),
-            store.load_tensor(
-                source,
-                tensor_name(config, prefix + ".mlp.fc2.weight"),
-                options.weight_storage_type,
-                {config.hidden_size, config.intermediate_size}),
-            store.load_f32_tensor(source, tensor_name(config, prefix + ".mlp.fc2.bias"), {config.hidden_size}),
-        },
+        binding::packed_attention_from_source(
+            store, source, tensor_name(config, prefix + ".attn"), binding::PackedAttentionNames::QkvProj,
+            options.weight_storage_type, config.hidden_size, true),
+        binding::feed_forward_from_source(
+            store, source, tensor_name(config, prefix + ".mlp.fc1"), tensor_name(config, prefix + ".mlp.fc2"),
+            options.weight_storage_type, config.hidden_size, config.intermediate_size, true),
     };
 }
 
@@ -143,16 +106,9 @@ CavMaeStWeights load_weights(
         backend_type,
         "framework.cav_mae_st.visual.weights",
         options.weight_context_bytes);
-    weights.patch_embedding = {
-        weights.store->load_tensor(
-            source,
-            tensor_name(config, "patch_embed_v.proj.weight"),
-            options.weight_storage_type,
-            {config.hidden_size, config.image_channels, config.patch_size, config.patch_size}),
-        weights.store->load_f32_tensor(
-            source,
-            tensor_name(config, "patch_embed_v.proj.bias"),
-            {config.hidden_size})};
+    weights.patch_embedding = binding::conv2d_from_source(
+        *weights.store, source, tensor_name(config, "patch_embed_v.proj"), options.weight_storage_type,
+        config.hidden_size, config.image_channels, config.patch_size, config.patch_size, true);
     const int64_t grid = config.image_size / config.patch_size;
     weights.pos_embed_v = weights.store->load_f32_tensor(
         source,

@@ -53,27 +53,6 @@ void validate_config(const MusicGenStyleConfig & config) {
     }
 }
 
-modules::AttentionWeights style_attention_weights(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const MusicGenStyleConfig & config,
-    const MusicGenStyleRuntimeOptions & options,
-    int64_t layer) {
-    const std::string prefix = "transformer.layers." + std::to_string(layer) + ".self_attn";
-    modules::AttentionWeights weights;
-    weights.qkv_weight = store.load_tensor(
-        source,
-        prefix + ".in_proj_weight",
-        options.weight_storage_type,
-        {3 * config.hidden_size, config.hidden_size});
-    weights.out_weight = store.load_tensor(
-        source,
-        prefix + ".out_proj.weight",
-        options.weight_storage_type,
-        {config.hidden_size, config.hidden_size});
-    return weights;
-}
-
 struct StyleLayerWeights {
     modules::NormWeights norm1;
     modules::AttentionWeights attention;
@@ -126,39 +105,28 @@ StyleWeights load_style_weights(
         "framework.musicgen_style.weights",
         options.style_weight_context_bytes);
     auto & store = *weights.store;
-    weights.embed = {
-        store.load_tensor(source, "embed.weight", options.weight_storage_type, {config.hidden_size, config.mert_hidden_size}),
-        store.load_f32_tensor(source, "embed.bias", {config.hidden_size})};
+    weights.embed = binding::linear_from_source(
+        store, source, "embed", options.weight_storage_type, config.hidden_size, config.mert_hidden_size, true);
     weights.layers.reserve(static_cast<size_t>(config.transformer_layers));
     for (int64_t layer = 0; layer < config.transformer_layers; ++layer) {
         const std::string prefix = "transformer.layers." + std::to_string(layer);
         weights.layers.push_back({
             binding::norm_from_source(store, source, prefix + ".norm1", config.hidden_size),
-            style_attention_weights(store, source, config, options, layer),
+            binding::packed_attention_from_source(
+                store, source, prefix + ".self_attn", binding::PackedAttentionNames::InProjOutProj,
+                options.weight_storage_type, config.hidden_size, false),
             binding::norm_from_source(store, source, prefix + ".norm2", config.hidden_size),
-            {
-                store.load_tensor(
-                    source,
-                    prefix + ".linear1.weight",
-                    options.weight_storage_type,
-                    {config.transformer_intermediate_size, config.hidden_size}),
-                std::nullopt,
-                store.load_tensor(
-                    source,
-                    prefix + ".linear2.weight",
-                    options.weight_storage_type,
-                    {config.hidden_size, config.transformer_intermediate_size}),
-                std::nullopt,
-            }});
+            binding::feed_forward_from_source(
+                store, source, prefix + ".linear1", prefix + ".linear2", options.weight_storage_type,
+                config.hidden_size, config.transformer_intermediate_size, false)});
     }
     const auto bn_scale = batch_norm_scale(source, config);
     const auto bn_bias = batch_norm_bias(source, config, bn_scale);
     weights.batch_norm = {
         store.make_f32(core::TensorShape::from_dims({config.hidden_size}), bn_scale),
         store.make_f32(core::TensorShape::from_dims({config.hidden_size}), bn_bias)};
-    weights.output_proj = {
-        store.load_tensor(source, "output_proj.weight", options.weight_storage_type, {config.output_dim, config.hidden_size}),
-        store.load_f32_tensor(source, "output_proj.bias", {config.output_dim})};
+    weights.output_proj = binding::linear_from_source(
+        store, source, "output_proj", options.weight_storage_type, config.output_dim, config.hidden_size, true);
     weights.codebook = source.require_f32("rvq.vq.layers.0._codebook.embed", {config.codebook_size, config.hidden_size});
     store.upload();
     return weights;

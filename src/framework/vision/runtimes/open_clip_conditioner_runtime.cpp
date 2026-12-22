@@ -42,21 +42,15 @@ struct GgmlContextDeleter {
     }
 };
 
-std::string join_name(const OpenClipTextConfig & config, const std::string & name) {
+template <typename Config>
+std::string join_name(const Config & config, const std::string & name) {
     if (config.tensor_prefix.empty()) {
         return name;
     }
     return config.tensor_prefix + "." + name;
 }
 
-std::string join_name(const OpenClipImageConfig & config, const std::string & name) {
-    if (config.tensor_prefix.empty()) {
-        return name;
-    }
-    return config.tensor_prefix + "." + name;
-}
-
-struct OpenClipTextLayerWeights {
+struct OpenClipLayerWeights {
     modules::NormWeights ln_1;
     modules::AttentionWeights attention;
     modules::NormWeights ln_2;
@@ -67,7 +61,7 @@ struct OpenClipTextWeights {
     std::shared_ptr<core::BackendWeightStore> store;
     core::TensorValue token_embedding;
     core::TensorValue positional_embedding;
-    std::vector<OpenClipTextLayerWeights> layers;
+    std::vector<OpenClipLayerWeights> layers;
     modules::NormWeights ln_final;
 };
 
@@ -77,7 +71,7 @@ struct OpenClipImageWeights {
     core::TensorValue class_embedding;
     core::TensorValue positional_embedding;
     modules::NormWeights ln_pre;
-    std::vector<OpenClipTextLayerWeights> layers;
+    std::vector<OpenClipLayerWeights> layers;
     modules::NormWeights ln_post;
     core::TensorValue projection;
 };
@@ -106,115 +100,22 @@ void validate_config(const OpenClipImageConfig & config) {
     }
 }
 
-modules::AttentionWeights load_open_clip_attention(
+template <typename Config>
+OpenClipLayerWeights load_layer(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
-    const OpenClipTextConfig & config,
+    const Config & config,
     const std::string & prefix,
     const OpenClipRuntimeOptions & options) {
-    modules::AttentionWeights weights;
-    weights.qkv_weight = store.load_tensor(
-        source,
-        join_name(config, prefix + ".attn.in_proj_weight"),
-        options.weight_storage_type,
-        {3 * config.hidden_size, config.hidden_size});
-    weights.qkv_bias = store.load_f32_tensor(
-        source,
-        join_name(config, prefix + ".attn.in_proj_bias"),
-        {3 * config.hidden_size});
-    weights.out_weight = store.load_tensor(
-        source,
-        join_name(config, prefix + ".attn.out_proj.weight"),
-        options.weight_storage_type,
-        {config.hidden_size, config.hidden_size});
-    weights.out_bias = store.load_f32_tensor(
-        source,
-        join_name(config, prefix + ".attn.out_proj.bias"),
-        {config.hidden_size});
-    return weights;
-}
-
-modules::AttentionWeights load_open_clip_attention(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const OpenClipImageConfig & config,
-    const std::string & prefix,
-    const OpenClipRuntimeOptions & options) {
-    modules::AttentionWeights weights;
-    weights.qkv_weight = store.load_tensor(
-        source,
-        join_name(config, prefix + ".attn.in_proj_weight"),
-        options.weight_storage_type,
-        {3 * config.hidden_size, config.hidden_size});
-    weights.qkv_bias = store.load_f32_tensor(
-        source,
-        join_name(config, prefix + ".attn.in_proj_bias"),
-        {3 * config.hidden_size});
-    weights.out_weight = store.load_tensor(
-        source,
-        join_name(config, prefix + ".attn.out_proj.weight"),
-        options.weight_storage_type,
-        {config.hidden_size, config.hidden_size});
-    weights.out_bias = store.load_f32_tensor(
-        source,
-        join_name(config, prefix + ".attn.out_proj.bias"),
-        {config.hidden_size});
-    return weights;
-}
-
-OpenClipTextLayerWeights load_text_layer(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const OpenClipTextConfig & config,
-    int64_t layer,
-    const OpenClipRuntimeOptions & options) {
-    const std::string prefix = "transformer.resblocks." + std::to_string(layer);
     return {
         binding::norm_from_source(store, source, join_name(config, prefix + ".ln_1"), config.hidden_size),
-        load_open_clip_attention(store, source, config, prefix, options),
+        binding::packed_attention_from_source(
+            store, source, join_name(config, prefix + ".attn"), binding::PackedAttentionNames::InProjOutProj,
+            options.weight_storage_type, config.hidden_size, true),
         binding::norm_from_source(store, source, join_name(config, prefix + ".ln_2"), config.hidden_size),
-        {
-            store.load_tensor(
-                source,
-                join_name(config, prefix + ".mlp.c_fc.weight"),
-                options.weight_storage_type,
-                {config.intermediate_size, config.hidden_size}),
-            store.load_f32_tensor(source, join_name(config, prefix + ".mlp.c_fc.bias"), {config.intermediate_size}),
-            store.load_tensor(
-                source,
-                join_name(config, prefix + ".mlp.c_proj.weight"),
-                options.weight_storage_type,
-                {config.hidden_size, config.intermediate_size}),
-            store.load_f32_tensor(source, join_name(config, prefix + ".mlp.c_proj.bias"), {config.hidden_size}),
-        },
-    };
-}
-
-OpenClipTextLayerWeights load_image_layer(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const OpenClipImageConfig & config,
-    int64_t layer,
-    const OpenClipRuntimeOptions & options) {
-    const std::string prefix = "visual.transformer.resblocks." + std::to_string(layer);
-    return {
-        binding::norm_from_source(store, source, join_name(config, prefix + ".ln_1"), config.hidden_size),
-        load_open_clip_attention(store, source, config, prefix, options),
-        binding::norm_from_source(store, source, join_name(config, prefix + ".ln_2"), config.hidden_size),
-        {
-            store.load_tensor(
-                source,
-                join_name(config, prefix + ".mlp.c_fc.weight"),
-                options.weight_storage_type,
-                {config.intermediate_size, config.hidden_size}),
-            store.load_f32_tensor(source, join_name(config, prefix + ".mlp.c_fc.bias"), {config.intermediate_size}),
-            store.load_tensor(
-                source,
-                join_name(config, prefix + ".mlp.c_proj.weight"),
-                options.weight_storage_type,
-                {config.hidden_size, config.intermediate_size}),
-            store.load_f32_tensor(source, join_name(config, prefix + ".mlp.c_proj.bias"), {config.hidden_size}),
-        },
+        binding::feed_forward_from_source(
+            store, source, join_name(config, prefix + ".mlp.c_fc"), join_name(config, prefix + ".mlp.c_proj"),
+            options.weight_storage_type, config.hidden_size, config.intermediate_size, true),
     };
 }
 
@@ -241,7 +142,8 @@ OpenClipTextWeights load_text_weights(
         {config.context_length, config.hidden_size});
     weights.layers.reserve(static_cast<size_t>(config.layers));
     for (int64_t layer = 0; layer < config.layers; ++layer) {
-        weights.layers.push_back(load_text_layer(*weights.store, source, config, layer, options));
+        weights.layers.push_back(load_layer(
+            *weights.store, source, config, "transformer.resblocks." + std::to_string(layer), options));
     }
     weights.ln_final = binding::norm_from_source(
         *weights.store,
@@ -264,13 +166,9 @@ OpenClipImageWeights load_image_weights(
         backend_type,
         "framework.open_clip.image.weights",
         options.weight_context_bytes);
-    weights.patch_embedding = {
-        weights.store->load_tensor(
-            source,
-            join_name(config, "visual.conv1.weight"),
-            options.weight_storage_type,
-            {config.hidden_size, config.image_channels, config.patch_size, config.patch_size}),
-        std::nullopt};
+    weights.patch_embedding = binding::conv2d_from_source(
+        *weights.store, source, join_name(config, "visual.conv1"), options.weight_storage_type,
+        config.hidden_size, config.image_channels, config.patch_size, config.patch_size, false);
     weights.class_embedding = weights.store->load_f32_tensor(
         source,
         join_name(config, "visual.class_embedding"),
@@ -287,7 +185,8 @@ OpenClipImageWeights load_image_weights(
         config.hidden_size);
     weights.layers.reserve(static_cast<size_t>(config.layers));
     for (int64_t layer = 0; layer < config.layers; ++layer) {
-        weights.layers.push_back(load_image_layer(*weights.store, source, config, layer, options));
+        weights.layers.push_back(load_layer(
+            *weights.store, source, config, "visual.transformer.resblocks." + std::to_string(layer), options));
     }
     weights.ln_post = binding::norm_from_source(
         *weights.store,
