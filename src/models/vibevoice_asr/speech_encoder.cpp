@@ -22,7 +22,7 @@ int64_t audio_frame_count(const runtime::AudioBuffer & audio) {
     return static_cast<int64_t>(audio.samples.size() / static_cast<size_t>(audio.channels));
 }
 
-void append_latents(VibeVoiceTokenizerLatents & dst, const VibeVoiceTokenizerLatents & src) {
+void append_latents(codecs::VibeVoiceTokenizerLatents & dst, const codecs::VibeVoiceTokenizerLatents & src) {
     if (src.frames <= 0 || src.dim <= 0) {
         throw std::runtime_error("VibeVoice-ASR streaming tokenizer returned empty latents");
     }
@@ -60,14 +60,11 @@ VibeVoiceASRSpeechEncoder::VibeVoiceASRSpeechEncoder(
                         "VibeVoice-ASR",
                         sampling::TorchCudaSamplingPolicyFailureMode::StrictCuda))
               : std::nullopt),
-      tokenizer_(
-          assets_,
-          backend_type,
-          device,
-          threads,
-          tokenizer_weight_context_bytes,
-          128ull * 1024ull * 1024ull,
-          tokenizer_weight_storage_type),
+      tokenizer_execution_({backend_type, device, threads}),
+      tokenizer_(*assets_->model_weights, tokenizer_execution_,
+                 {assets_->config.acoustic_tokenizer, assets_->config.semantic_tokenizer, std::nullopt,
+                  "model.acoustic_tokenizer.encoder", std::nullopt},
+                 {tokenizer_weight_storage_type, tokenizer_weight_context_bytes}),
       connector_(
           assets_,
           backend_type,
@@ -87,35 +84,27 @@ VibeVoiceASRSpeechFeatures VibeVoiceASRSpeechEncoder::encode(
     uint64_t rng_offset) const {
     const int64_t total_frames = audio_frame_count(audio);
     const int64_t segment_samples = static_cast<int64_t>(audio.sample_rate) * kStreamingSegmentSeconds;
-    VibeVoiceTokenizerLatents acoustic_mean;
-    VibeVoiceTokenizerLatents semantic_tokens;
-    if (total_frames > segment_samples) {
-        VibeVoiceTokenizerStreamingState acoustic_state;
-        for (int64_t start = 0; start < total_frames; start += segment_samples) {
-            runtime::TimeSpan span;
-            span.start_sample = start;
-            span.end_sample = std::min(total_frames, start + segment_samples);
-            const auto chunk = audio::slice_audio_buffer(audio, span);
-            const bool is_final_chunk = span.end_sample == total_frames;
-            append_latents(acoustic_mean, tokenizer_.encode_acoustic_streaming(chunk, acoustic_state, is_final_chunk));
+    const auto encode_stage = [&](bool semantic) {
+        codecs::VibeVoiceTokenizerLatents result;
+        if (total_frames <= segment_samples) {
+            result = semantic ? tokenizer_.encode_semantic(audio) : tokenizer_.encode_acoustic(audio);
+        } else {
+            codecs::VibeVoiceTokenizerStreamingState state;
+            for (int64_t start = 0; start < total_frames; start += segment_samples) {
+                runtime::TimeSpan span;
+                span.start_sample = start;
+                span.end_sample = std::min(total_frames, start + segment_samples);
+                const auto chunk = audio::slice_audio_buffer(audio, span);
+                const bool final = span.end_sample == total_frames;
+                append_latents(result, semantic ? tokenizer_.encode_semantic_streaming(chunk, state, final)
+                                                : tokenizer_.encode_acoustic_streaming(chunk, state, final));
+            }
         }
-        tokenizer_.release_cached_graphs();
-        VibeVoiceTokenizerStreamingState semantic_state;
-        for (int64_t start = 0; start < total_frames; start += segment_samples) {
-            runtime::TimeSpan span;
-            span.start_sample = start;
-            span.end_sample = std::min(total_frames, start + segment_samples);
-            const auto chunk = audio::slice_audio_buffer(audio, span);
-            const bool is_final_chunk = span.end_sample == total_frames;
-            append_latents(semantic_tokens, tokenizer_.encode_semantic_streaming(chunk, semantic_state, is_final_chunk));
-        }
-        tokenizer_.release_cached_graphs();
-    } else {
-        acoustic_mean = tokenizer_.encode_acoustic(audio);
-        tokenizer_.release_cached_graphs();
-        semantic_tokens = tokenizer_.encode_semantic(audio);
-        tokenizer_.release_cached_graphs();
-    }
+        tokenizer_.release_runtime_graphs();
+        return result;
+    };
+    auto acoustic_mean = encode_stage(false);
+    auto semantic_tokens = encode_stage(true);
     if (acoustic_mean.frames != semantic_tokens.frames) {
         const int64_t frames = std::min(acoustic_mean.frames, semantic_tokens.frames);
         acoustic_mean.frames = frames;
@@ -123,7 +112,7 @@ VibeVoiceASRSpeechFeatures VibeVoiceASRSpeechEncoder::encode(
         acoustic_mean.values.resize(static_cast<size_t>(frames * acoustic_mean.dim));
         semantic_tokens.values.resize(static_cast<size_t>(frames * semantic_tokens.dim));
     }
-    const auto sampled = sample_vibevoice_acoustic_latents_gaussian(
+    const auto sampled = codecs::sample_vibevoice_acoustic_latents_gaussian(
         {acoustic_mean},
         assets_->config.acoustic_tokenizer.fix_std,
         seed,

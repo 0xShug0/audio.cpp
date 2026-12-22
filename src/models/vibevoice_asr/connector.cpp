@@ -5,7 +5,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/modules/weight_binding.h"
-#include "engine/models/vibevoice_asr/speech_tokenizer.h"
+#include "engine/framework/codecs/vibevoice_codec_runtime.h"
 
 #include "engine/framework/core/constant_tensor_cache.h"
 
@@ -157,7 +157,7 @@ public:
     }
 
     std::vector<VibeVoiceConnectorOutput> run_batch(
-        const std::vector<VibeVoiceTokenizerLatents> & features) {
+        const std::vector<codecs::VibeVoiceTokenizerLatents> & features) {
         if (static_cast<int64_t>(features.size()) != batch_size_) {
             throw std::runtime_error("VibeVoice connector feature batch size mismatch");
         }
@@ -348,7 +348,7 @@ VibeVoiceConnectorOutput VibeVoiceConnectorWeightsRuntime::project_acoustic(
 }
 
 std::vector<VibeVoiceConnectorOutput> VibeVoiceConnectorWeightsRuntime::project_acoustic_batch(
-    const std::vector<VibeVoiceTokenizerLatents> & features) const {
+    const std::vector<codecs::VibeVoiceTokenizerLatents> & features) const {
     if (features.empty()) {
         throw std::runtime_error("VibeVoice acoustic connector batch requires non-empty features");
     }
@@ -400,7 +400,7 @@ VibeVoiceConnectorOutput VibeVoiceConnectorWeightsRuntime::project_semantic(
 }
 
 std::vector<VibeVoiceConnectorOutput> VibeVoiceConnectorWeightsRuntime::project_semantic_batch(
-    const std::vector<VibeVoiceTokenizerLatents> & features) const {
+    const std::vector<codecs::VibeVoiceTokenizerLatents> & features) const {
     if (features.empty()) {
         throw std::runtime_error("VibeVoice semantic connector batch requires non-empty features");
     }

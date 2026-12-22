@@ -2124,6 +2124,10 @@ audiocpp_add_model(voxcpm1
         engine::community_models::voxcpm1::make_voxcpm1_loader
 )
 
+add_library(engine_vibevoice_codec_runtime OBJECT EXCLUDE_FROM_ALL
+    src/framework/codecs/vibevoice_codec_runtime.cpp)
+audiocpp_configure_runtime_object(engine_vibevoice_codec_runtime)
+
 audiocpp_add_model(vibevoice
     SOURCES
         src/models/vibevoice/assets.cpp
@@ -2136,17 +2140,14 @@ audiocpp_add_model(vibevoice
         src/models/vibevoice/lora.cpp
         src/models/vibevoice/scheduler.cpp
         src/models/vibevoice/session.cpp
-        src/models/vibevoice/tokenizer_audio.cpp
         src/models/vibevoice/tokenizer_text.cpp
     INCLUDES
         engine/models/vibevoice/loader.h
     LOADERS
         engine::models::vibevoice::make_vibevoice_loader
+    OBJECT_LIBRARIES
+        engine_vibevoice_codec_runtime
 )
-
-add_library(engine_vibevoice_acoustic_tokenizer OBJECT EXCLUDE_FROM_ALL
-    src/models/vibevoice_asr/speech_tokenizer.cpp)
-audiocpp_configure_runtime_object(engine_vibevoice_acoustic_tokenizer)
 
 audiocpp_add_model(haru
     SOURCES
@@ -2163,7 +2164,7 @@ audiocpp_add_model(haru
     LOADERS
         engine::community_models::haru::make_haru_loader
     OBJECT_LIBRARIES
-        engine_vibevoice_acoustic_tokenizer
+        engine_vibevoice_codec_runtime
 )
 
 audiocpp_add_model(vibevoice_asr
@@ -2183,7 +2184,7 @@ audiocpp_add_model(vibevoice_asr
         engine::models::vibevoice_asr::make_vibevoice_asr_loader
         engine::models::vibevoice_asr::make_vibevoice_asr_streaming_loader
     OBJECT_LIBRARIES
-        engine_vibevoice_acoustic_tokenizer
+        engine_vibevoice_codec_runtime
 )
 
 audiocpp_add_model(voxtral_realtime

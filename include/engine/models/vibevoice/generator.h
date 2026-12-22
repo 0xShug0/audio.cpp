@@ -3,7 +3,7 @@
 #include "engine/models/vibevoice/connector.h"
 #include "engine/models/vibevoice/decoder.h"
 #include "engine/models/vibevoice/diffusion_head.h"
-#include "engine/models/vibevoice/tokenizer_audio.h"
+#include "engine/framework/codecs/vibevoice_codec_runtime.h"
 #include "engine/models/vibevoice/tokenizer_text.h"
 #include "engine/models/vibevoice/types.h"
 
@@ -24,7 +24,7 @@ struct VibeVoicePreparedPrompt {
 VibeVoicePreparedPrompt prepare_vibevoice_prompt(
     const VibeVoiceRequest & request,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     uint64_t seed,
@@ -34,7 +34,7 @@ VibeVoicePreparedPrompt prepare_vibevoice_prompt(
 VibeVoiceResult generate_vibevoice(
     const VibeVoiceRequest & request,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     const VibeVoiceDiffusionHeadWeightsRuntime & diffusion_head);
@@ -42,7 +42,7 @@ VibeVoiceResult generate_vibevoice(
 VibeVoiceResult generate_vibevoice(
     const VibeVoiceRequest & request,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     const VibeVoiceDiffusionHeadWeightsRuntime & diffusion_head,
@@ -53,7 +53,7 @@ VibeVoiceResult generate_vibevoice(
 std::vector<VibeVoiceResult> generate_vibevoice_batch(
     const std::vector<VibeVoiceRequest> & requests,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     const VibeVoiceDiffusionHeadWeightsRuntime & diffusion_head);

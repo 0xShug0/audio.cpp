@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/codecs/vibevoice_codec_runtime.h"
+
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
 
@@ -12,30 +14,6 @@
 namespace engine::models::vibevoice_asr {
 
 struct VibeVoiceASRImplementation;
-
-struct VibeVoiceTokenizerConfig {
-    int64_t channels = 1;
-    bool causal = true;
-    int64_t vae_dim = 0;
-    float fix_std = 0.0F;
-    std::string std_dist_type;
-    std::string mixer_layer;
-    std::string conv_norm;
-    std::string pad_mode;
-    bool disable_last_norm = true;
-    std::string layernorm;
-    float layernorm_eps = 1.0e-5F;
-    bool layernorm_elementwise_affine = true;
-    bool conv_bias = true;
-    float layer_scale_init_value = 1.0e-6F;
-    float weight_init_value = 1.0e-2F;
-    int64_t encoder_n_filters = 0;
-    std::vector<int64_t> encoder_ratios;
-    std::string encoder_depths;
-    int64_t decoder_n_filters = 0;
-    std::vector<int64_t> decoder_ratios;
-    std::string decoder_depths;
-};
 
 struct VibeVoiceQwen2Config {
     int64_t hidden_size = 0;
@@ -74,8 +52,8 @@ struct VibeVoiceConfig {
     int64_t semantic_vae_dim = 0;
     std::string model_type;
     std::string torch_dtype;
-    VibeVoiceTokenizerConfig acoustic_tokenizer;
-    VibeVoiceTokenizerConfig semantic_tokenizer;
+    codecs::VibeVoiceTokenizerConfig acoustic_tokenizer;
+    codecs::VibeVoiceTokenizerConfig semantic_tokenizer;
     VibeVoiceQwen2Config decoder;
     VibeVoiceDiffusionHeadConfig diffusion_head;
 };

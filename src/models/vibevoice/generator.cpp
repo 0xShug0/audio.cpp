@@ -22,22 +22,22 @@ int64_t count_speech_mask_positions(const VibeVoicePromptEncoding & encoding) {
         std::count(encoding.speech_input_mask.begin(), encoding.speech_input_mask.end(), 1U));
 }
 
-VibeVoiceTokenizerLatents tokenizer_latents_from_reference_state(const VibeVoiceReferenceVoiceState & state) {
+codecs::VibeVoiceTokenizerLatents tokenizer_latents_from_reference_state(const VibeVoiceReferenceVoiceState & state) {
     if (state.frames <= 0 || state.dim <= 0 ||
         state.acoustic_mean.size() != static_cast<size_t>(state.frames * state.dim)) {
         throw std::runtime_error("VibeVoice cached reference voice state has invalid acoustic mean shape");
     }
-    VibeVoiceTokenizerLatents out;
+    codecs::VibeVoiceTokenizerLatents out;
     out.values = state.acoustic_mean;
     out.frames = state.frames;
     out.dim = state.dim;
     return out;
 }
 
-std::vector<VibeVoiceTokenizerLatents> resolve_prompt_acoustic_means(
+std::vector<codecs::VibeVoiceTokenizerLatents> resolve_prompt_acoustic_means(
     const std::vector<VibeVoiceSpeakerPrompt> & speakers,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer) {
-    std::vector<VibeVoiceTokenizerLatents> means(speakers.size());
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer) {
+    std::vector<codecs::VibeVoiceTokenizerLatents> means(speakers.size());
     std::vector<runtime::AudioBuffer> missing_audio;
     std::vector<size_t> missing_indices;
     missing_audio.reserve(speakers.size());
@@ -220,7 +220,7 @@ void append_audio(std::vector<float> & output, const runtime::AudioBuffer & chun
 VibeVoicePreparedPrompt prepare_vibevoice_prompt(
     const VibeVoiceRequest & request,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     uint64_t seed,
@@ -246,12 +246,13 @@ VibeVoicePreparedPrompt prepare_vibevoice_prompt(
             throw std::runtime_error("VibeVoice prompt speech mask count mismatch");
         }
         auto acoustic_means = resolve_prompt_acoustic_means(request.speakers, audio_tokenizer);
-        auto acoustic_sample = sample_vibevoice_acoustic_latents_gaussian(
+        auto acoustic_sample = codecs::sample_vibevoice_acoustic_latents_gaussian(
             acoustic_means,
-            audio_tokenizer.assets().config.acoustic_tokenizer.fix_std,
+            decoder.assets().config.acoustic_tokenizer.fix_std,
             seed,
             start_rng_index,
             sampling::TorchRandnPrecision::BFloat16,
+            nullptr,
             prompt_noise_values);
         next_rng_index = acoustic_sample.next_rng_index;
 
@@ -263,10 +264,10 @@ VibeVoicePreparedPrompt prepare_vibevoice_prompt(
             if (latent.frames != padded_frames || latent.dim != acoustic_dim) {
                 throw std::runtime_error("VibeVoice sampled prompt acoustic latent shape mismatch");
             }
-            auto scaled = scale_vibevoice_acoustic_latents_for_connector(
+            auto scaled = codecs::scale_vibevoice_acoustic_latents_for_connector(
                 latent,
-                audio_tokenizer.assets().speech_scaling_factor,
-                audio_tokenizer.assets().speech_bias_factor);
+                decoder.assets().speech_scaling_factor,
+                decoder.assets().speech_bias_factor);
             scaled_features.insert(scaled_features.end(), scaled.values.begin(), scaled.values.end());
         }
         auto connected = connector.project_acoustic(scaled_features, padded_frames * static_cast<int64_t>(request.speakers.size()), acoustic_dim);
@@ -288,7 +289,7 @@ VibeVoicePreparedPrompt prepare_vibevoice_prompt(
 std::vector<VibeVoicePreparedPrompt> prepare_vibevoice_prompts_batch(
     const std::vector<VibeVoiceRequest> & requests,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     uint64_t seed,
@@ -349,12 +350,13 @@ std::vector<VibeVoicePreparedPrompt> prepare_vibevoice_prompts_batch(
     uint64_t next_rng_index = start_rng_index;
     if (!speaker_prompts.empty()) {
         auto acoustic_means = resolve_prompt_acoustic_means(speaker_prompts, audio_tokenizer);
-        auto acoustic_sample = sample_vibevoice_acoustic_latents_gaussian(
+        auto acoustic_sample = codecs::sample_vibevoice_acoustic_latents_gaussian(
             acoustic_means,
-            audio_tokenizer.assets().config.acoustic_tokenizer.fix_std,
+            decoder.assets().config.acoustic_tokenizer.fix_std,
             seed,
             start_rng_index,
             sampling::TorchRandnPrecision::BFloat16,
+            nullptr,
             prompt_noise_values);
         next_rng_index = acoustic_sample.next_rng_index;
 
@@ -366,10 +368,10 @@ std::vector<VibeVoicePreparedPrompt> prepare_vibevoice_prompts_batch(
             if (latent.frames != padded_frames || latent.dim != acoustic_dim) {
                 throw std::runtime_error("VibeVoice batch sampled prompt acoustic latent shape mismatch");
             }
-            auto scaled = scale_vibevoice_acoustic_latents_for_connector(
+            auto scaled = codecs::scale_vibevoice_acoustic_latents_for_connector(
                 latent,
-                audio_tokenizer.assets().speech_scaling_factor,
-                audio_tokenizer.assets().speech_bias_factor);
+                decoder.assets().speech_scaling_factor,
+                decoder.assets().speech_bias_factor);
             scaled_features.insert(scaled_features.end(), scaled.values.begin(), scaled.values.end());
         }
         auto connected = connector.project_acoustic(
@@ -505,7 +507,7 @@ int32_t select_vibevoice_constrained_token(
 VibeVoiceResult generate_vibevoice(
     const VibeVoiceRequest & request,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     const VibeVoiceDiffusionHeadWeightsRuntime & diffusion_head) {
@@ -525,7 +527,7 @@ VibeVoiceResult generate_vibevoice(
 VibeVoiceResult generate_vibevoice(
     const VibeVoiceRequest & request,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     const VibeVoiceDiffusionHeadWeightsRuntime & diffusion_head,
@@ -543,7 +545,7 @@ VibeVoiceResult generate_vibevoice(
         request.generation.seed,
         0,
         prompt_noise_values.empty() ? nullptr : &prompt_noise_values);
-    audio_tokenizer.release_prompt_graphs();
+    audio_tokenizer.release_offline_encoder_graphs();
     const int64_t max_steps = max_generation_steps(prompt, request.generation, config);
     engine::debug::timing_log_scalar("vibevoice.generate.max_steps", max_steps);
     engine::debug::timing_log_scalar("vibevoice.generate.prompt_steps", prompt.steps);
@@ -553,8 +555,8 @@ VibeVoiceResult generate_vibevoice(
     auto negative = decoder.prefill_embeddings(negative_start, 1);
     decoder.reset_cached_state(negative_cache, std::move(negative.state));
     decoder.release_prompt_graphs();
-    const int64_t latent_size = audio_tokenizer.assets().config.diffusion_head.latent_size;
-    if (latent_size != audio_tokenizer.assets().config.acoustic_vae_dim) {
+    const int64_t latent_size = decoder.assets().config.diffusion_head.latent_size;
+    if (latent_size != decoder.assets().config.acoustic_vae_dim) {
         throw std::runtime_error("VibeVoice generation latent size mismatch");
     }
 
@@ -563,8 +565,8 @@ VibeVoiceResult generate_vibevoice(
     uint64_t diffusion_rng_index = prompt.next_rng_index;
     std::vector<float> audio_samples;
     std::vector<int32_t> generated_tokens;
-    VibeVoiceTokenizerStreamingState acoustic_streaming_state;
-    VibeVoiceTokenizerStreamingState semantic_streaming_state;
+    codecs::VibeVoiceTokenizerStreamingState acoustic_streaming_state;
+    codecs::VibeVoiceTokenizerStreamingState semantic_streaming_state;
     VibeVoiceDPMSolverScheduler diffusion_scheduler(diffusion_head.assets().config.diffusion_head);
     diffusion_scheduler.set_timesteps(request.generation.num_inference_steps);
     std::mt19937 sampler_rng(request.generation.seed);
@@ -614,14 +616,14 @@ VibeVoiceResult generate_vibevoice(
                 throw std::runtime_error("VibeVoice diffusion sampler returned unexpected batch size");
             }
 
-            auto decoder_latents = unscale_vibevoice_acoustic_latents_for_decoder(
+            auto decoder_latents = codecs::unscale_vibevoice_acoustic_latents_for_decoder(
                 speech_latents.front(),
-                audio_tokenizer.assets().speech_scaling_factor,
-                audio_tokenizer.assets().speech_bias_factor);
+                decoder.assets().speech_scaling_factor,
+                decoder.assets().speech_bias_factor);
             auto chunk = audio_tokenizer.decode_acoustic_streaming(decoder_latents, acoustic_streaming_state);
             append_audio(audio_samples, chunk);
             if (on_audio) on_audio(chunk);
-            auto semantic_features = audio_tokenizer.encode_semantic_streaming(chunk, semantic_streaming_state);
+            auto semantic_features = audio_tokenizer.encode_semantic_streaming(chunk, semantic_streaming_state, false);
             auto acoustic_embedding = connector.project_acoustic(
                 speech_latents.front().values,
                 speech_latents.front().frames,
@@ -663,7 +665,7 @@ VibeVoiceResult generate_vibevoice(
 std::vector<VibeVoiceResult> generate_vibevoice_batch(
     const std::vector<VibeVoiceRequest> & requests,
     const VibeVoiceTextTokenizer & text_tokenizer,
-    const VibeVoiceTokenizerWeightsRuntime & audio_tokenizer,
+    const codecs::VibeVoiceCodecRuntime & audio_tokenizer,
     const VibeVoiceConnectorWeightsRuntime & connector,
     const VibeVoiceQwen2WeightsRuntime & decoder,
     const VibeVoiceDiffusionHeadWeightsRuntime & diffusion_head) {
@@ -700,8 +702,8 @@ std::vector<VibeVoiceResult> generate_vibevoice_batch(
         VibeVoiceDecoderResult negative;
         VibeVoiceQwen2CachedState positive_cache;
         VibeVoiceQwen2CachedState negative_cache;
-        VibeVoiceTokenizerStreamingState acoustic_streaming_state;
-        VibeVoiceTokenizerStreamingState semantic_streaming_state;
+        codecs::VibeVoiceTokenizerStreamingState acoustic_streaming_state;
+        codecs::VibeVoiceTokenizerStreamingState semantic_streaming_state;
         std::vector<float> audio_samples;
         std::vector<int32_t> generated_tokens;
         std::vector<float> next_embedding;
@@ -715,8 +717,8 @@ std::vector<VibeVoiceResult> generate_vibevoice_batch(
     };
 
     const auto & config = decoder.assets().config.decoder;
-    const int64_t latent_size = audio_tokenizer.assets().config.diffusion_head.latent_size;
-    if (latent_size != audio_tokenizer.assets().config.acoustic_vae_dim) {
+    const int64_t latent_size = decoder.assets().config.diffusion_head.latent_size;
+    if (latent_size != decoder.assets().config.acoustic_vae_dim) {
         throw std::runtime_error("VibeVoice batch generation latent size mismatch");
     }
 
@@ -735,7 +737,7 @@ std::vector<VibeVoiceResult> generate_vibevoice_batch(
         first_options.seed,
         0,
         prompt_noise_values.empty() ? nullptr : &prompt_noise_values);
-    audio_tokenizer.release_prompt_graphs();
+    audio_tokenizer.release_offline_encoder_graphs();
     uint64_t prompt_rng_index = prompts.front().next_rng_index;
     const int64_t prompt_steps = prompts.front().steps;
     std::vector<std::vector<float>> prompt_embeddings;
@@ -874,18 +876,18 @@ std::vector<VibeVoiceResult> generate_vibevoice_batch(
             if (speech_latents.size() != diffusion_indices.size()) {
                 throw std::runtime_error("VibeVoice batch diffusion sampler returned unexpected batch size");
             }
-            std::vector<VibeVoiceTokenizerLatents> decoder_latents;
-            std::vector<VibeVoiceTokenizerStreamingState *> acoustic_states;
-            std::vector<VibeVoiceTokenizerStreamingState *> semantic_states;
+            std::vector<codecs::VibeVoiceTokenizerLatents> decoder_latents;
+            std::vector<codecs::VibeVoiceTokenizerStreamingState *> acoustic_states;
+            std::vector<codecs::VibeVoiceTokenizerStreamingState *> semantic_states;
             decoder_latents.reserve(diffusion_indices.size());
             acoustic_states.reserve(diffusion_indices.size());
             semantic_states.reserve(diffusion_indices.size());
             for (size_t batch = 0; batch < diffusion_indices.size(); ++batch) {
                 auto & state = states[diffusion_indices[batch]];
-                decoder_latents.push_back(unscale_vibevoice_acoustic_latents_for_decoder(
+                decoder_latents.push_back(codecs::unscale_vibevoice_acoustic_latents_for_decoder(
                     speech_latents[batch],
-                    audio_tokenizer.assets().speech_scaling_factor,
-                    audio_tokenizer.assets().speech_bias_factor));
+                    decoder.assets().speech_scaling_factor,
+                    decoder.assets().speech_bias_factor));
                 acoustic_states.push_back(&state.acoustic_streaming_state);
                 semantic_states.push_back(&state.semantic_streaming_state);
             }

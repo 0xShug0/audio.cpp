@@ -7,7 +7,7 @@
 #include "engine/models/vibevoice/decoder.h"
 #include "engine/models/vibevoice/diffusion_head.h"
 #include "engine/models/vibevoice/generator.h"
-#include "engine/models/vibevoice/tokenizer_audio.h"
+#include "engine/framework/codecs/vibevoice_codec_runtime.h"
 #include "engine/models/vibevoice/tokenizer_text.h"
 
 #include <memory>
@@ -50,7 +50,8 @@ private:
     runtime::TaskSpec task_;
     std::shared_ptr<const VibeVoiceAssets> assets_;
     VibeVoiceTextTokenizer text_tokenizer_;
-    VibeVoiceTokenizerWeightsRuntime audio_tokenizer_;
+    core::ExecutionContext tokenizer_execution_;
+    codecs::VibeVoiceCodecRuntime audio_tokenizer_;
     VibeVoiceConnectorWeightsRuntime connector_;
     VibeVoiceQwen2WeightsRuntime decoder_;
     VibeVoiceDiffusionHeadWeightsRuntime diffusion_head_;

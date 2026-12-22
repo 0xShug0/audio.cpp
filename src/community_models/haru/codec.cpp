@@ -8,19 +8,8 @@
 namespace engine::community_models::haru {
 namespace {
 
-namespace vibevoice = models::vibevoice_asr;
-
-std::string depths_string(const std::vector<int64_t> & depths) {
-    std::string result;
-    for (const auto depth : depths) {
-        if (!result.empty()) result.push_back('-');
-        result += std::to_string(depth);
-    }
-    return result;
-}
-
-vibevoice::VibeVoiceTokenizerConfig tokenizer_config(const CodecConfig & codec) {
-    vibevoice::VibeVoiceTokenizerConfig config;
+codecs::VibeVoiceTokenizerConfig tokenizer_config(const CodecConfig & codec) {
+    codecs::VibeVoiceTokenizerConfig config;
     config.vae_dim = codec.latent_dim;
     config.mixer_layer = "depthwise_conv";
     config.conv_norm = "none";
@@ -29,8 +18,8 @@ vibevoice::VibeVoiceTokenizerConfig tokenizer_config(const CodecConfig & codec) 
     config.layernorm_eps = codec.norm_epsilon;
     config.encoder_n_filters = config.decoder_n_filters = codec.base_channels;
     config.encoder_ratios = config.decoder_ratios = codec.ratios;
-    config.encoder_depths = depths_string(codec.encoder_depths);
-    config.decoder_depths = depths_string(codec.decoder_depths);
+    config.encoder_depths = codec.encoder_depths;
+    config.decoder_depths = codec.decoder_depths;
     return config;
 }
 
@@ -131,16 +120,16 @@ private:
 
 Codec::Codec(const PackageAssets & package, core::ExecutionContext & execution, assets::TensorStorageType storage)
     : config_(package.codec),
-      acoustic_(CodecWeights(*package.weights, config_), tokenizer_config(config_),
-          "codec.encoder", "codec.decoder", execution, storage) {}
+      acoustic_(CodecWeights(*package.weights, config_), execution,
+          {tokenizer_config(config_), std::nullopt, std::nullopt, "codec.encoder", "codec.decoder"}, {storage}) {}
 
-std::vector<float> Codec::encode(const std::vector<float> & mono_24k, CodecState & state, bool final) {
+std::vector<float> Codec::encode(std::vector<float> mono_24k, CodecState & state, bool final) {
     const auto hop = static_cast<size_t>(config_.frame_samples);
     if (mono_24k.empty() || (!final && mono_24k.size() % hop != 0)) {
         throw std::invalid_argument("Haru codec expects complete mono 24 kHz frames before the final chunk");
     }
-    auto encoded = acoustic_.encode(mono_24k, state.encoder, final);
     const auto frames = mono_24k.size() / hop + (mono_24k.size() % hop != 0);
+    auto encoded = acoustic_.encode_acoustic_streaming({24000, 1, std::move(mono_24k)}, state.encoder, final);
     if (encoded.dim != config_.latent_dim || encoded.frames != static_cast<int64_t>(frames)) {
         throw std::runtime_error("unexpected Haru codec latent shape");
     }
@@ -153,7 +142,7 @@ runtime::AudioBuffer Codec::decode(const std::vector<float> & latents, CodecStat
         throw std::invalid_argument("Haru codec expects complete latent frames");
     }
     const auto frames = latents.size() / dim;
-    auto pcm = acoustic_.decode({latents, static_cast<int64_t>(frames), config_.latent_dim}, state.decoder);
+    auto pcm = acoustic_.decode_acoustic_streaming({latents, static_cast<int64_t>(frames), config_.latent_dim}, state.decoder);
     if (pcm.samples.size() != frames * static_cast<size_t>(config_.frame_samples)) {
         throw std::runtime_error("unexpected Haru codec sample count");
     }

@@ -2,7 +2,7 @@
 
 #include "engine/models/vibevoice/diffusion_head.h"
 #include "engine/models/vibevoice/scheduler.h"
-#include "engine/models/vibevoice/tokenizer_audio.h"
+#include "engine/framework/codecs/vibevoice_codec_runtime.h"
 
 #include <cstdint>
 #include <vector>
@@ -20,7 +20,7 @@ struct VibeVoiceSpeechDiffusionInput {
     float guidance_scale = 1.0F;
 };
 
-std::vector<VibeVoiceTokenizerLatents> sample_vibevoice_speech_latents(
+std::vector<codecs::VibeVoiceTokenizerLatents> sample_vibevoice_speech_latents(
     const VibeVoiceDiffusionHeadWeightsRuntime & prediction_head,
     VibeVoiceDPMSolverScheduler & scheduler,
     const VibeVoiceSpeechDiffusionInput & input);

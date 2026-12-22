@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/models/vibevoice_asr/speech_tokenizer.h"
+#include "engine/framework/codecs/vibevoice_codec_runtime.h"
 
 namespace engine::community_models::haru {
 
@@ -18,20 +18,20 @@ struct CodecConfig {
 };
 
 struct CodecState {
-    models::vibevoice_asr::VibeVoiceTokenizerStreamingState encoder;
-    models::vibevoice_asr::VibeVoiceTokenizerStreamingState decoder;
+    codecs::VibeVoiceTokenizerStreamingState encoder;
+    codecs::VibeVoiceTokenizerStreamingState decoder;
 };
 
 class Codec {
 public:
     Codec(const PackageAssets & package, core::ExecutionContext & execution, assets::TensorStorageType storage);
 
-    std::vector<float> encode(const std::vector<float> & mono_24k, CodecState & state, bool final = false);
+    std::vector<float> encode(std::vector<float> mono_24k, CodecState & state, bool final = false);
     runtime::AudioBuffer decode(const std::vector<float> & latents, CodecState & state);
 
 private:
     CodecConfig config_;
-    models::vibevoice_asr::VibeVoiceAcousticCodec acoustic_;
+    codecs::VibeVoiceCodecRuntime acoustic_;
 };
 
 }  // namespace engine::community_models::haru
