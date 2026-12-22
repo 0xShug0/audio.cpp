@@ -18,6 +18,9 @@
 #include <numeric>
 #include <stdexcept>
 
+#ifdef LIFECYCLE_VIBEVOICE
+#include "engine/models/vibevoice/assets.h"
+#endif
 #ifdef LIFECYCLE_NEUTTS
 #include "engine/models/neutts/assets.h"
 #include "engine/models/neutts/codec.h"
@@ -478,6 +481,91 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
         input.samples.resize(std::min(input.samples.size(), size_t{4 * 24000}));
     };
     const Registration runtimes[] = {
+#ifdef LIFECYCLE_VIBEVOICE
+        {"vibevoice", audio_case([&](const auto &, auto & audio, auto & b, auto & c, auto & larger) {
+            using namespace engine::codecs;
+            const auto assets = engine::models::vibevoice::load_vibevoice_assets(model);
+            const VibeVoiceCodecConfig config{assets->config.acoustic_tokenizer,
+                                              assets->config.semantic_tokenizer, std::nullopt};
+            const auto make = [&] {
+                return std::make_unique<VibeVoiceCodecRuntime>(*assets->model_weights, execution, config,
+                    VibeVoiceCodecRuntimeOptions{engine::assets::TensorStorageType::Native, 256ull << 20});
+            };
+            const auto encode = [](auto & codec, const auto & input) {
+                auto output = codec.encode_acoustic(input);
+                if (codec.cached_graph_count() != 1) throw std::runtime_error("Missing acoustic encoder graph");
+                return std::move(output.values);
+            };
+            const auto release = [](auto & codec) {
+                codec.release_runtime_graphs();
+                if (codec.cached_graph_count()) throw std::runtime_error("VibeVoice retained a released graph");
+            };
+            suite.run(make, encode, audio, b, c, larger, release,
+                      "vibevoice.tokenizer.acoustic_encoder graph execution failed");
+
+            {
+                auto codec = make();
+                const auto codes = codec->encode_acoustic(audio);
+                const auto expected = codec->decode_acoustic(codes);
+                codec->encode_semantic(audio);
+                if (codec->cached_graph_count() != 3) throw std::runtime_error("Missing offline codec graph");
+                codec->release_offline_encoder_graphs();
+                if (codec->cached_graph_count() != 1 || codec->decode_acoustic(codes).samples != expected.samples)
+                    throw std::runtime_error("Encoder release disturbed acoustic decoding");
+                release(*codec);
+                if (codec->decode_acoustic(codes).samples != expected.samples)
+                    throw std::runtime_error("Decoder changed after release");
+            }
+            {
+                auto encoders = config;
+                encoders.decoder_prefix.reset();
+                VibeVoiceCodecRuntime codec(*assets->model_weights, execution, encoders,
+                    {engine::assets::TensorStorageType::Native, 256ull << 20});
+                const auto codes = codec.encode_acoustic(audio);
+                bool rejected = false;
+                try {
+                    codec.decode_acoustic(codes);
+                } catch (const std::logic_error & error) {
+                    if (std::string(error.what()) != "VibeVoice acoustic decoder is disabled") throw;
+                    rejected = true;
+                }
+                if (!rejected) throw std::runtime_error("Encoder-only codec accepted decode");
+            }
+
+            // Two independent conversations, interleaved on one graph cache.
+            // Release graph storage between chunks while keeping stream state alive.
+            const auto streamed = [&](auto & codec, const auto & first, const auto & second, bool interleave) {
+                VibeVoiceTokenizerStreamingState encoder, decoder, semantic;
+                const auto step = [&](const auto & input, bool final) {
+                    auto codes = codec.encode_acoustic_streaming(input, encoder, final);
+                    auto pcm = codec.decode_acoustic_streaming(codes, decoder);
+                    auto features = codec.encode_semantic_streaming(input, semantic, final);
+                    if (codec.cached_graph_count() != 3) throw std::runtime_error("Missing streaming codec graph");
+                    pcm.samples.insert(pcm.samples.end(), features.values.begin(), features.values.end());
+                    return pcm.samples;
+                };
+                auto result = step(first, false);
+                if (interleave) {
+                    VibeVoiceTokenizerStreamingState other_encoder, other_decoder, other_semantic;
+                    auto other = codec.encode_acoustic_streaming(larger, other_encoder, true);
+                    codec.decode_acoustic_streaming(other, other_decoder);
+                    codec.encode_semantic_streaming(larger, other_semantic, true);
+                    release(codec);
+                }
+                auto tail = step(second, true);
+                result.insert(result.end(), tail.begin(), tail.end());
+                return result;
+            };
+            const auto expected = streamed(*make(), audio, c, false);
+            auto codec = make();
+            if (streamed(*codec, audio, c, true) != expected)
+                throw std::runtime_error("VibeVoice stream changed after interleaving and release");
+        }, [](engine::runtime::AudioBuffer & input) {
+            if (input.sample_rate != 24000 || input.samples.size() < 12800)
+                throw std::invalid_argument("Supply at least 12800 samples of mono 24 kHz speech");
+            input.samples.resize(12800);
+        })},
+#endif
 #ifdef LIFECYCLE_NEUTTS
         {"fsq", [&] { fsq(suite, model, audio_path); }},
 #endif

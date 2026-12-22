@@ -174,14 +174,14 @@ Frame Conversation::start() {
     return emit(hidden);
 }
 
-Frame Conversation::step(const std::vector<float> & mono_24k) {
+Frame Conversation::step(std::vector<float> mono_24k) {
     if (!decoder_ || index_ == 0 || index_ >= options_.max_frames) {
         throw std::logic_error("Haru conversation is not accepting input frames");
     }
     if (mono_24k.size() != static_cast<size_t>(model_.codec_config_.frame_samples)) {
         throw std::invalid_argument("Haru conversation needs one complete mono 24 kHz frame");
     }
-    auto user_latent = model_.codec_.encode(mono_24k, live_codec_);
+    auto user_latent = model_.codec_.encode(std::move(mono_24k), live_codec_);
     sample_latents(user_latent);
     auto embedding = model_.backbone_.token_embeddings({previous_token_});
     add_projection(embedding.data(), model_.model_projection_, previous_latent_);

@@ -54,7 +54,7 @@ class Conversation {
 public:
     Conversation(ConversationRuntime & model, ConversationOptions options);
     Frame start();
-    Frame step(const std::vector<float> & mono_24k);
+    Frame step(std::vector<float> mono_24k);
 
 private:
     Frame emit(const std::vector<float> & hidden);

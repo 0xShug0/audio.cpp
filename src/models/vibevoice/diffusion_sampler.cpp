@@ -55,11 +55,11 @@ std::vector<float> apply_cfg(
     return eps;
 }
 
-std::vector<VibeVoiceTokenizerLatents> first_half_as_latents(
+std::vector<codecs::VibeVoiceTokenizerLatents> first_half_as_latents(
     const std::vector<float> & speech,
     int64_t batch_size,
     int64_t latent_size) {
-    std::vector<VibeVoiceTokenizerLatents> out(static_cast<size_t>(batch_size));
+    std::vector<codecs::VibeVoiceTokenizerLatents> out(static_cast<size_t>(batch_size));
     for (int64_t batch = 0; batch < batch_size; ++batch) {
         auto & latents = out[static_cast<size_t>(batch)];
         latents.frames = 1;
@@ -76,7 +76,7 @@ std::vector<VibeVoiceTokenizerLatents> first_half_as_latents(
 
 }  // namespace
 
-std::vector<VibeVoiceTokenizerLatents> sample_vibevoice_speech_latents(
+std::vector<codecs::VibeVoiceTokenizerLatents> sample_vibevoice_speech_latents(
     const VibeVoiceDiffusionHeadWeightsRuntime & prediction_head,
     VibeVoiceDPMSolverScheduler & scheduler,
     const VibeVoiceSpeechDiffusionInput & input) {

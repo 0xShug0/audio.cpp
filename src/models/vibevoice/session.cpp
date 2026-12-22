@@ -185,7 +185,7 @@ runtime::AudioBuffer cap_voice_sample_duration(
     return audio;
 }
 
-VibeVoiceReferenceVoiceState reference_state_from_latents(const VibeVoiceTokenizerLatents & latents) {
+VibeVoiceReferenceVoiceState reference_state_from_latents(const codecs::VibeVoiceTokenizerLatents & latents) {
     if (latents.frames <= 0 || latents.dim <= 0 ||
         latents.values.size() != static_cast<size_t>(latents.frames * latents.dim)) {
         throw std::runtime_error("VibeVoice reference voice acoustic encoder returned invalid shape");
@@ -207,18 +207,19 @@ VibeVoiceSession::VibeVoiceSession(
       task_(task),
       assets_(apply_vibevoice_finetune_options(require_assets(std::move(assets)), options.options)),
       text_tokenizer_(assets_),
+      tokenizer_execution_({options.backend.type, options.backend.device, options.backend.threads}),
       audio_tokenizer_(
-          assets_,
-          options.backend.type,
-          options.backend.device,
-          options.backend.threads,
-          256ull * 1024ull * 1024ull,
-          128ull * 1024ull * 1024ull,
-          options.options.find("vibevoice.tokenizer_weight_type") != options.options.end()
+          *assets_->model_weights, tokenizer_execution_,
+          {assets_->config.acoustic_tokenizer, assets_->config.semantic_tokenizer,
+           assets_->processor.db_normalize
+               ? std::optional<codecs::VibeVoicePromptNormalization>({assets_->processor.audio_processor.target_db_fs,
+                                                                    assets_->processor.audio_processor.eps})
+               : std::nullopt},
+          {options.options.find("vibevoice.tokenizer_weight_type") != options.options.end()
               ? engine::assets::parse_tensor_storage_type(options.options.at("vibevoice.tokenizer_weight_type"))
               : (options.options.find("vibevoice.weight_type") != options.options.end()
                       ? engine::assets::parse_tensor_storage_type(options.options.at("vibevoice.weight_type"))
-                      : engine::assets::TensorStorageType::Native)),
+                      : engine::assets::TensorStorageType::Native), 256ull << 20}),
       connector_(
           assets_,
           options.backend.type,

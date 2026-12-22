@@ -2,7 +2,7 @@
 
 #include "engine/models/vibevoice_asr/assets.h"
 #include "engine/models/vibevoice_asr/connector.h"
-#include "engine/models/vibevoice_asr/speech_tokenizer.h"
+#include "engine/framework/codecs/vibevoice_codec_runtime.h"
 #include "engine/models/vibevoice_asr/types.h"
 
 #include <cstddef>
@@ -31,7 +31,8 @@ public:
 private:
     std::shared_ptr<const VibeVoiceASRAssets> assets_;
     std::optional<sampling::TorchCudaSamplingPolicy> sampling_policy_;
-    VibeVoiceTokenizerWeightsRuntime tokenizer_;
+    core::ExecutionContext tokenizer_execution_;
+    codecs::VibeVoiceCodecRuntime tokenizer_;
     VibeVoiceConnectorWeightsRuntime connector_;
 };
 

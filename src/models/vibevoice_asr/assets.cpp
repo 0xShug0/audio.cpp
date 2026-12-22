@@ -14,62 +14,6 @@ namespace engine::models::vibevoice_asr {
 namespace json = engine::io::json;
 namespace {
 
-VibeVoiceTokenizerConfig parse_tokenizer_config(const json::Value & value, const char * label) {
-    VibeVoiceTokenizerConfig config;
-    config.channels = json::optional_i64(value, "channels", config.channels);
-    config.causal = json::optional_bool(value, "causal", config.causal);
-    config.vae_dim = json::require_i64(value, "vae_dim");
-    config.fix_std = json::optional_f32(value, "fix_std", config.fix_std);
-    config.std_dist_type = json::optional_string(value, "std_dist_type", config.std_dist_type);
-    config.mixer_layer = json::optional_string(value, "mixer_layer", config.mixer_layer);
-    config.conv_norm = json::optional_string(value, "conv_norm", config.conv_norm);
-    config.pad_mode = json::optional_string(value, "pad_mode", config.pad_mode);
-    config.disable_last_norm = json::optional_bool(value, "disable_last_norm", config.disable_last_norm);
-    config.layernorm = json::optional_string(value, "layernorm", config.layernorm);
-    config.layernorm_eps = json::optional_f32(value, "layernorm_eps", config.layernorm_eps);
-    config.layernorm_elementwise_affine =
-        json::optional_bool(value, "layernorm_elementwise_affine", config.layernorm_elementwise_affine);
-    config.conv_bias = json::optional_bool(value, "conv_bias", config.conv_bias);
-    config.layer_scale_init_value =
-        json::optional_f32(value, "layer_scale_init_value", config.layer_scale_init_value);
-    config.weight_init_value = json::optional_f32(value, "weight_init_value", config.weight_init_value);
-    config.encoder_n_filters = json::require_i64(value, "encoder_n_filters");
-    config.encoder_ratios = json::optional_i64_array(value, "encoder_ratios");
-    config.encoder_depths = json::optional_string(value, "encoder_depths", config.encoder_depths);
-    config.decoder_n_filters = json::optional_i64(value, "decoder_n_filters", config.encoder_n_filters);
-    config.decoder_ratios = json::optional_i64_array(value, "decoder_ratios", config.encoder_ratios);
-    config.decoder_depths = json::optional_string(value, "decoder_depths", config.decoder_depths);
-    engine::io::require_positive(config.channels, label);
-    engine::io::require_positive(config.vae_dim, label);
-    engine::io::require_positive(config.encoder_n_filters, label);
-    engine::io::require_positive(config.decoder_n_filters, label);
-    if (!config.causal) {
-        throw std::runtime_error(std::string("VibeVoice ") + label + " must be causal");
-    }
-    if (config.encoder_ratios.empty()) {
-        throw std::runtime_error(std::string("VibeVoice ") + label + " encoder ratios must be non-empty");
-    }
-    if (config.decoder_ratios.empty()) {
-        config.decoder_ratios = config.encoder_ratios;
-    }
-    for (const auto ratio : config.encoder_ratios) {
-        engine::io::require_positive(ratio, label);
-    }
-    for (const auto ratio : config.decoder_ratios) {
-        engine::io::require_positive(ratio, label);
-    }
-    if (config.mixer_layer != "depthwise_conv") {
-        throw std::runtime_error(std::string("VibeVoice config ") + label + " mixer_layer mismatch");
-    }
-    if (config.conv_norm != "none") {
-        throw std::runtime_error(std::string("VibeVoice config ") + label + " conv_norm mismatch");
-    }
-    if (config.layernorm != "RMSNorm") {
-        throw std::runtime_error(std::string("VibeVoice config ") + label + " layernorm mismatch");
-    }
-    return config;
-}
-
 VibeVoiceQwen2Config parse_decoder_config(const json::Value & value) {
     const auto model_type = json::optional_string(value, "model_type", "");
     if (model_type != "qwen2") {
@@ -162,8 +106,8 @@ VibeVoiceConfig parse_config(const assets::ResourceBundle & resources) {
     config.torch_dtype = json::optional_string(root, "torch_dtype", config.torch_dtype);
     config.acoustic_vae_dim = require_acoustic_vae_dim(root);
     config.semantic_vae_dim = json::require_i64(root, "semantic_vae_dim");
-    config.acoustic_tokenizer = parse_tokenizer_config(root.require("acoustic_tokenizer_config"), "acoustic tokenizer");
-    config.semantic_tokenizer = parse_tokenizer_config(root.require("semantic_tokenizer_config"), "semantic tokenizer");
+    config.acoustic_tokenizer = codecs::parse_vibevoice_tokenizer_config(root.require("acoustic_tokenizer_config"), "acoustic tokenizer");
+    config.semantic_tokenizer = codecs::parse_vibevoice_tokenizer_config(root.require("semantic_tokenizer_config"), "semantic tokenizer");
     config.decoder = parse_decoder_config(root.require("decoder_config"));
     config.diffusion_head = parse_diffusion_head_config(root.require("diffusion_head_config"));
     engine::io::require_positive(config.acoustic_vae_dim, "acoustic_vae_dim");

@@ -19,6 +19,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count`, `release_runtime_graphs` | Compatible mel → spectral head → ISTFT waveform |
 | [MimiLatentDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents → mono audio |
 | [WavVaeRuntime](../../include/engine/framework/codecs/wav_vae_runtime.h) | `encode_moments`, `decode`, `release_runtime_graphs` | Mono waveform VAE with SnakeBeta blocks, averaging encoder shortcuts and duplicating decoder shortcuts |
+| [VibeVoiceCodecRuntime](../../include/engine/framework/codecs/vibevoice_codec_runtime.h) | Acoustic and semantic encoding, acoustic decoding, streaming and batched streaming, graph release | VibeVoice TTS, VibeVoice ASR and Haru. ASR omits decoder weights. The session supplies the execution context and owns each stream’s convolution state. |
 | [SemanticDacVaeRuntime](../../include/engine/framework/codecs/semantic_dac_vae_runtime.h) | `encode`, `decode`, `set_encode_chunking`, `set_decode_chunking`, `release_runtime_graphs` | Semantic DACVAE waveform ↔ continuous frame-major posterior-mean latents |
 
 A common purpose does not imply compatible codebooks, padding or stream state.

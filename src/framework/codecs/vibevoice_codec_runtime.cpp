@@ -1,20 +1,18 @@
-#include "engine/models/vibevoice_asr/speech_tokenizer.h"
-
-#include "engine/framework/core/execution_context.h"
+#include "engine/framework/codecs/vibevoice_codec_runtime.h"
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
-#include "engine/framework/debug/profiler.h"
+#include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/io/config.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
+#include "engine/framework/modules/streaming_conv_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/sampling/torch_random.h"
-
-#include "engine/framework/core/constant_tensor_cache.h"
 
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -27,7 +25,7 @@
 #include <string>
 #include <utility>
 
-namespace engine::models::vibevoice_asr {
+namespace engine::codecs {
 namespace {
 
 namespace binding = modules::binding;
@@ -37,6 +35,56 @@ constexpr int64_t kTokenizerKernelSize = 7;
 constexpr int64_t kTokenizerLastKernelSize = 7;
 constexpr int64_t kTokenizerFfnExpansion = 4;
 constexpr float kTokenizerConvTransposeTrimRightRatio = 1.0F;
+
+struct VibeVoiceTokenizerBlockWeights {
+    modules::NormWeights norm;
+    modules::DepthwiseConv1dWeights mixer;
+    core::TensorValue gamma;
+    modules::NormWeights ffn_norm;
+    modules::LinearWeights ffn_linear1;
+    modules::LinearWeights ffn_linear2;
+    core::TensorValue ffn_gamma;
+    int64_t channels = 0;
+};
+
+struct VibeVoiceTokenizerEncoderWeights {
+    std::vector<modules::Conv1dWeights> downsample_layers;
+    std::vector<std::vector<VibeVoiceTokenizerBlockWeights>> stages;
+    std::optional<modules::NormWeights> norm;
+    modules::Conv1dWeights head;
+};
+
+struct VibeVoiceTokenizerDecoderWeights {
+    modules::Conv1dWeights stem;
+    std::vector<modules::ConvTranspose1dWeights> upsample_layers;
+    std::vector<std::vector<VibeVoiceTokenizerBlockWeights>> stages;
+    std::optional<modules::NormWeights> norm;
+    modules::Conv1dWeights head;
+};
+
+std::vector<float> normalize_vibevoice_prompt_waveform(
+    std::vector<float> waveform,
+    const VibeVoicePromptNormalization & processor) {
+    double energy = 0.0;
+    for (const float sample : waveform) {
+        energy += static_cast<double>(sample) * static_cast<double>(sample);
+    }
+    const float rms = static_cast<float>(std::sqrt(energy / static_cast<double>(waveform.size())));
+    const float target = std::pow(10.0F, processor.target_db_fs / 20.0F);
+    const float scalar = target / (rms + processor.eps);
+    float max_abs = 0.0F;
+    for (float & sample : waveform) {
+        sample *= scalar;
+        max_abs = std::max(max_abs, std::abs(sample));
+    }
+    if (max_abs > 1.0F) {
+        const float clip_scalar = max_abs + processor.eps;
+        for (float & sample : waveform) {
+            sample /= clip_scalar;
+        }
+    }
+    return waveform;
+}
 
 std::vector<float> convert_vibevoice_audio_to_mono_resampled(
     const runtime::AudioBuffer & audio,
@@ -55,14 +103,6 @@ std::vector<float> convert_vibevoice_audio_to_mono_resampled(
     options.fallback_description = "linear resampling";
     return engine::audio::resample_mono_soxr_or_linear(mono, audio.sample_rate, target_sample_rate_hz, options);
 }
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
 
 std::vector<int64_t> parse_depths(const std::string & value, const char * label) {
     if (value.empty()) {
@@ -90,9 +130,9 @@ std::vector<int64_t> parse_depths(const std::string & value, const char * label)
 
 std::vector<int64_t> decoder_depths(const VibeVoiceTokenizerConfig & config) {
     if (!config.decoder_depths.empty()) {
-        return parse_depths(config.decoder_depths, "decoder_depths");
+        return config.decoder_depths;
     }
-    auto depths = parse_depths(config.encoder_depths, "encoder_depths");
+    auto depths = config.encoder_depths;
     std::reverse(depths.begin(), depths.end());
     return depths;
 }
@@ -133,60 +173,6 @@ void validate_tokenizer_config(const VibeVoiceTokenizerConfig & config, bool req
     }
 }
 
-modules::Conv1dWeights load_conv1d(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t in_channels,
-    int64_t out_channels,
-    int64_t kernel_size,
-    assets::TensorStorageType weight_storage_type) {
-    modules::Conv1dWeights weights;
-    weights.weight = store.load_tensor(source, prefix + ".weight", weight_storage_type, {out_channels, in_channels, kernel_size});
-    weights.bias = store.load_tensor(source, prefix + ".bias", assets::TensorStorageType::F32, {out_channels});
-    return weights;
-}
-
-modules::DepthwiseConv1dWeights load_depthwise_conv1d(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t channels,
-    int64_t kernel_size,
-    assets::TensorStorageType weight_storage_type) {
-    modules::DepthwiseConv1dWeights weights;
-    weights.weight = store.load_tensor(source, prefix + ".weight", weight_storage_type, {channels, 1, kernel_size});
-    weights.bias = store.load_tensor(source, prefix + ".bias", assets::TensorStorageType::F32, {channels});
-    return weights;
-}
-
-modules::ConvTranspose1dWeights load_conv_transpose1d(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t in_channels,
-    int64_t out_channels,
-    int64_t kernel_size,
-    assets::TensorStorageType weight_storage_type) {
-    modules::ConvTranspose1dWeights weights;
-    weights.weight = store.load_tensor(source, prefix + ".weight", weight_storage_type, {in_channels, out_channels, kernel_size});
-    weights.bias = store.load_tensor(source, prefix + ".bias", assets::TensorStorageType::F32, {out_channels});
-    return weights;
-}
-
-modules::LinearWeights load_linear(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t in_features,
-    int64_t out_features,
-    assets::TensorStorageType weight_storage_type) {
-    modules::LinearWeights weights;
-    weights.weight = store.load_tensor(source, prefix + ".weight", weight_storage_type, {out_features, in_features});
-    weights.bias = store.load_tensor(source, prefix + ".bias", assets::TensorStorageType::F32, {out_features});
-    return weights;
-}
-
 VibeVoiceTokenizerBlockWeights load_block(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
@@ -198,31 +184,19 @@ VibeVoiceTokenizerBlockWeights load_block(
     }
     VibeVoiceTokenizerBlockWeights weights;
     weights.channels = channels;
-    weights.norm = source.require_f32_tensor(prefix + ".norm.weight", {channels});
-    weights.mixer = load_depthwise_conv1d(
-        store,
-        source,
-        prefix + ".mixer.conv.conv.conv",
-        channels,
-        kTokenizerKernelSize,
-        weight_storage_type);
-    weights.gamma = source.require_f32_tensor(prefix + ".gamma", {channels});
-    weights.ffn_norm = source.require_f32_tensor(prefix + ".ffn_norm.weight", {channels});
-    weights.ffn_linear1 = load_linear(
-        store,
-        source,
-        prefix + ".ffn.linear1",
-        channels,
-        kTokenizerFfnExpansion * channels,
-        weight_storage_type);
-    weights.ffn_linear2 = load_linear(
-        store,
-        source,
-        prefix + ".ffn.linear2",
-        kTokenizerFfnExpansion * channels,
-        channels,
-        weight_storage_type);
-    weights.ffn_gamma = source.require_f32_tensor(prefix + ".ffn_gamma", {channels});
+    weights.norm = binding::norm_weight_from_source(store, source, prefix + ".norm", channels);
+    weights.mixer = binding::depthwise_conv1d_from_source(
+        store, source, prefix + ".mixer.conv.conv.conv",
+        weight_storage_type, channels, kTokenizerKernelSize, true);
+    weights.gamma = store.load_f32_tensor(source, prefix + ".gamma", {channels});
+    weights.ffn_norm = binding::norm_weight_from_source(store, source, prefix + ".ffn_norm", channels);
+    weights.ffn_linear1 = binding::linear_from_source(
+        store, source, prefix + ".ffn.linear1",
+        weight_storage_type, kTokenizerFfnExpansion * channels, channels, true);
+    weights.ffn_linear2 = binding::linear_from_source(
+        store, source, prefix + ".ffn.linear2",
+        weight_storage_type, channels, kTokenizerFfnExpansion * channels, true);
+    weights.ffn_gamma = store.load_f32_tensor(source, prefix + ".ffn_gamma", {channels});
     return weights;
 }
 
@@ -233,7 +207,7 @@ VibeVoiceTokenizerEncoderWeights load_encoder(
     const VibeVoiceTokenizerConfig & config,
     assets::TensorStorageType weight_storage_type) {
     validate_tokenizer_config(config, false);
-    auto depths = parse_depths(config.encoder_depths, "encoder_depths");
+    const auto & depths = config.encoder_depths;
     auto ratios = config.encoder_ratios;
     std::reverse(ratios.begin(), ratios.end());
     if (depths.size() != ratios.size() + 1) {
@@ -242,25 +216,15 @@ VibeVoiceTokenizerEncoderWeights load_encoder(
 
     VibeVoiceTokenizerEncoderWeights weights;
     weights.downsample_layers.reserve(depths.size());
-    weights.downsample_layers.push_back(load_conv1d(
-        store,
-        source,
-        prefix + ".downsample_layers.0.0.conv.conv",
-        config.channels,
-        config.encoder_n_filters,
-        kTokenizerKernelSize,
-        weight_storage_type));
+    weights.downsample_layers.push_back(binding::conv1d_from_source(
+        store, source, prefix + ".downsample_layers.0.0.conv.conv",
+        weight_storage_type, config.encoder_n_filters, config.channels, kTokenizerKernelSize, true));
     for (size_t i = 0; i < ratios.size(); ++i) {
         const int64_t in_ch = config.encoder_n_filters * (int64_t{1} << static_cast<int64_t>(i));
         const int64_t out_ch = config.encoder_n_filters * (int64_t{1} << static_cast<int64_t>(i + 1));
-        weights.downsample_layers.push_back(load_conv1d(
-            store,
-            source,
-            prefix + ".downsample_layers." + std::to_string(i + 1) + ".0.conv.conv",
-            in_ch,
-            out_ch,
-            ratios[i] * 2,
-            weight_storage_type));
+        weights.downsample_layers.push_back(binding::conv1d_from_source(
+            store, source, prefix + ".downsample_layers." + std::to_string(i + 1) + ".0.conv.conv",
+            weight_storage_type, out_ch, in_ch, ratios[i] * 2, true));
     }
 
     weights.stages.reserve(depths.size());
@@ -282,16 +246,11 @@ VibeVoiceTokenizerEncoderWeights load_encoder(
     if (config.disable_last_norm) {
         weights.norm = std::nullopt;
     } else {
-        weights.norm = source.require_f32_tensor(prefix + ".norm.weight", {final_channels});
+        weights.norm = binding::norm_weight_from_source(store, source, prefix + ".norm", final_channels);
     }
-    weights.head = load_conv1d(
-        store,
-        source,
-        prefix + ".head.conv.conv",
-        final_channels,
-        config.vae_dim,
-        kTokenizerLastKernelSize,
-        weight_storage_type);
+    weights.head = binding::conv1d_from_source(
+        store, source, prefix + ".head.conv.conv",
+        weight_storage_type, config.vae_dim, final_channels, kTokenizerLastKernelSize, true);
     return weights;
 }
 
@@ -310,26 +269,16 @@ VibeVoiceTokenizerDecoderWeights load_decoder(
 
     VibeVoiceTokenizerDecoderWeights weights;
     const int64_t top_channels = config.decoder_n_filters * (int64_t{1} << static_cast<int64_t>(depths.size() - 1));
-    weights.stem = load_conv1d(
-        store,
-        source,
-        prefix + ".upsample_layers.0.0.conv.conv",
-        config.vae_dim,
-        top_channels,
-        kTokenizerKernelSize,
-        weight_storage_type);
+    weights.stem = binding::conv1d_from_source(
+        store, source, prefix + ".upsample_layers.0.0.conv.conv",
+        weight_storage_type, top_channels, config.vae_dim, kTokenizerKernelSize, true);
     weights.upsample_layers.reserve(ratios.size());
     for (size_t i = 0; i < ratios.size(); ++i) {
         const int64_t in_ch = config.decoder_n_filters * (int64_t{1} << static_cast<int64_t>(depths.size() - 1 - i));
         const int64_t out_ch = config.decoder_n_filters * (int64_t{1} << static_cast<int64_t>(depths.size() - 2 - i));
-        weights.upsample_layers.push_back(load_conv_transpose1d(
-            store,
-            source,
-            prefix + ".upsample_layers." + std::to_string(i + 1) + ".0.convtr.convtr",
-            in_ch,
-            out_ch,
-            ratios[i] * 2,
-            weight_storage_type));
+        weights.upsample_layers.push_back(binding::conv_transpose1d_from_source(
+            store, source, prefix + ".upsample_layers." + std::to_string(i + 1) + ".0.convtr.convtr",
+            weight_storage_type, in_ch, out_ch, ratios[i] * 2, true));
     }
 
     weights.stages.reserve(depths.size());
@@ -350,16 +299,11 @@ VibeVoiceTokenizerDecoderWeights load_decoder(
     if (config.disable_last_norm) {
         weights.norm = std::nullopt;
     } else {
-        weights.norm = source.require_f32_tensor(prefix + ".norm.weight", {config.decoder_n_filters});
+        weights.norm = binding::norm_weight_from_source(store, source, prefix + ".norm", config.decoder_n_filters);
     }
-    weights.head = load_conv1d(
-        store,
-        source,
-        prefix + ".head.conv.conv",
-        config.decoder_n_filters,
-        config.channels,
-        kTokenizerLastKernelSize,
-        weight_storage_type);
+    weights.head = binding::conv1d_from_source(
+        store, source, prefix + ".head.conv.conv",
+        weight_storage_type, config.channels, config.decoder_n_filters, kTokenizerLastKernelSize, true);
     return weights;
 }
 
@@ -671,25 +615,22 @@ core::TensorValue sconv_transpose1d_streaming(
 core::TensorValue channel_rms_norm(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
-    const assets::TensorDataF32 & weight,
-    core::ConstantTensorCache & constants,
+    const modules::NormWeights & weight,
     float eps) {
     auto btc = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, input);
     btc = modules::RMSNormModule({input.shape.dims[1], eps, true, false})
-              .build(ctx, btc, binding::norm_data(constants, weight));
+              .build(ctx, btc, weight);
     return modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, btc);
 }
 
 core::TensorValue scale_channels(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
-    const assets::TensorDataF32 & values,
-    core::ConstantTensorCache & constants) {
+    const core::TensorValue & values) {
     if (values.shape.rank != 1 || values.shape.dims[0] != input.shape.dims[1]) {
         throw std::runtime_error("VibeVoice tokenizer channel scale shape mismatch");
     }
-    auto scale = binding::tensor_data(constants, values);
-    scale = core::reshape_tensor(ctx, scale, core::TensorShape::from_dims({1, input.shape.dims[1], 1}));
+    auto scale = core::reshape_tensor(ctx, values, core::TensorShape::from_dims({1, input.shape.dims[1], 1}));
     scale = modules::RepeatModule({input.shape}).build(ctx, scale);
     return modules::MulModule{}.build(ctx, input, scale);
 }
@@ -712,22 +653,21 @@ core::TensorValue tokenizer_block(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const VibeVoiceTokenizerBlockWeights & weights,
-    core::ConstantTensorCache & constants,
     float eps) {
     auto residual = input;
-    auto hidden = channel_rms_norm(ctx, input, weights.norm, constants, eps);
+    auto hidden = channel_rms_norm(ctx, input, weights.norm, eps);
     hidden = sconv_depthwise1d(ctx, hidden, weights.mixer, 1);
-    hidden = scale_channels(ctx, hidden, weights.gamma, constants);
+    hidden = scale_channels(ctx, hidden, weights.gamma);
     hidden = modules::AddModule{}.build(ctx, residual, hidden);
 
     residual = hidden;
-    hidden = channel_rms_norm(ctx, hidden, weights.ffn_norm, constants, eps);
+    hidden = channel_rms_norm(ctx, hidden, weights.ffn_norm, eps);
     hidden = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, hidden);
     hidden = linear(ctx, hidden, weights.ffn_linear1);
     hidden = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, hidden);
     hidden = linear(ctx, hidden, weights.ffn_linear2);
     hidden = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, hidden);
-    hidden = scale_channels(ctx, hidden, weights.ffn_gamma, constants);
+    hidden = scale_channels(ctx, hidden, weights.ffn_gamma);
     return modules::AddModule{}.build(ctx, residual, hidden);
 }
 
@@ -735,24 +675,23 @@ core::TensorValue tokenizer_block_streaming(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const VibeVoiceTokenizerBlockWeights & weights,
-    core::ConstantTensorCache & constants,
     VibeVoiceStreamingBuildState & state,
     bool is_final_chunk,
     float eps) {
     auto residual = input;
-    auto hidden = channel_rms_norm(ctx, input, weights.norm, constants, eps);
+    auto hidden = channel_rms_norm(ctx, input, weights.norm, eps);
     hidden = sconv_depthwise1d_streaming(ctx, hidden, weights.mixer, 1, state, is_final_chunk);
-    hidden = scale_channels(ctx, hidden, weights.gamma, constants);
+    hidden = scale_channels(ctx, hidden, weights.gamma);
     hidden = modules::AddModule{}.build(ctx, residual, hidden);
 
     residual = hidden;
-    hidden = channel_rms_norm(ctx, hidden, weights.ffn_norm, constants, eps);
+    hidden = channel_rms_norm(ctx, hidden, weights.ffn_norm, eps);
     hidden = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, hidden);
     hidden = linear(ctx, hidden, weights.ffn_linear1);
     hidden = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, hidden);
     hidden = linear(ctx, hidden, weights.ffn_linear2);
     hidden = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, hidden);
-    hidden = scale_channels(ctx, hidden, weights.ffn_gamma, constants);
+    hidden = scale_channels(ctx, hidden, weights.ffn_gamma);
     return modules::AddModule{}.build(ctx, residual, hidden);
 }
 
@@ -760,8 +699,7 @@ core::TensorValue build_encoder(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const VibeVoiceTokenizerEncoderWeights & weights,
-    const VibeVoiceTokenizerConfig & config,
-    core::ConstantTensorCache & constants) {
+    const VibeVoiceTokenizerConfig & config) {
     if (weights.downsample_layers.size() != weights.stages.size()) {
         throw std::runtime_error("VibeVoice tokenizer encoder layer/stage count mismatch");
     }
@@ -770,11 +708,11 @@ core::TensorValue build_encoder(
         const int64_t stride = stage == 0 ? 1 : config.encoder_ratios[config.encoder_ratios.size() - stage];
         hidden = sconv1d(ctx, hidden, weights.downsample_layers[stage], stride);
         for (const auto & block : weights.stages[stage]) {
-            hidden = tokenizer_block(ctx, hidden, block, constants, config.layernorm_eps);
+            hidden = tokenizer_block(ctx, hidden, block, config.layernorm_eps);
         }
     }
     if (weights.norm.has_value()) {
-        hidden = channel_rms_norm(ctx, hidden, *weights.norm, constants, config.layernorm_eps);
+        hidden = channel_rms_norm(ctx, hidden, *weights.norm, config.layernorm_eps);
     }
     hidden = sconv1d(ctx, hidden, weights.head, 1);
     return hidden;
@@ -785,7 +723,6 @@ core::TensorValue build_encoder_streaming(
     const core::TensorValue & input,
     const VibeVoiceTokenizerEncoderWeights & weights,
     const VibeVoiceTokenizerConfig & config,
-    core::ConstantTensorCache & constants,
     VibeVoiceStreamingBuildState & state,
     bool is_final_chunk) {
     if (weights.downsample_layers.size() != weights.stages.size()) {
@@ -796,11 +733,11 @@ core::TensorValue build_encoder_streaming(
         const int64_t stride = stage == 0 ? 1 : config.encoder_ratios[config.encoder_ratios.size() - stage];
         hidden = sconv1d_streaming(ctx, hidden, weights.downsample_layers[stage], stride, state, is_final_chunk);
         for (const auto & block : weights.stages[stage]) {
-            hidden = tokenizer_block_streaming(ctx, hidden, block, constants, state, is_final_chunk, config.layernorm_eps);
+            hidden = tokenizer_block_streaming(ctx, hidden, block, state, is_final_chunk, config.layernorm_eps);
         }
     }
     if (weights.norm.has_value()) {
-        hidden = channel_rms_norm(ctx, hidden, *weights.norm, constants, config.layernorm_eps);
+        hidden = channel_rms_norm(ctx, hidden, *weights.norm, config.layernorm_eps);
     }
     return sconv1d_streaming(ctx, hidden, weights.head, 1, state, is_final_chunk);
 }
@@ -809,8 +746,7 @@ core::TensorValue build_decoder(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const VibeVoiceTokenizerDecoderWeights & weights,
-    const VibeVoiceTokenizerConfig & config,
-    core::ConstantTensorCache & constants) {
+    const VibeVoiceTokenizerConfig & config) {
     if (weights.stages.size() != weights.upsample_layers.size() + 1) {
         throw std::runtime_error("VibeVoice tokenizer decoder layer/stage count mismatch");
     }
@@ -822,11 +758,11 @@ core::TensorValue build_decoder(
             hidden = sconv_transpose1d(ctx, hidden, weights.upsample_layers[stage - 1], config.decoder_ratios[stage - 1]);
         }
         for (const auto & block : weights.stages[stage]) {
-            hidden = tokenizer_block(ctx, hidden, block, constants, config.layernorm_eps);
+            hidden = tokenizer_block(ctx, hidden, block, config.layernorm_eps);
         }
     }
     if (weights.norm.has_value()) {
-        hidden = channel_rms_norm(ctx, hidden, *weights.norm, constants, config.layernorm_eps);
+        hidden = channel_rms_norm(ctx, hidden, *weights.norm, config.layernorm_eps);
     }
     return sconv1d(ctx, hidden, weights.head, 1);
 }
@@ -836,7 +772,6 @@ core::TensorValue build_decoder_streaming(
     const core::TensorValue & input,
     const VibeVoiceTokenizerDecoderWeights & weights,
     const VibeVoiceTokenizerConfig & config,
-    core::ConstantTensorCache & constants,
     VibeVoiceStreamingBuildState & state) {
     if (weights.stages.size() != weights.upsample_layers.size() + 1) {
         throw std::runtime_error("VibeVoice streaming tokenizer decoder layer/stage count mismatch");
@@ -849,109 +784,93 @@ core::TensorValue build_decoder_streaming(
             hidden = sconv_transpose1d_streaming(ctx, hidden, weights.upsample_layers[stage - 1], config.decoder_ratios[stage - 1], state);
         }
         for (const auto & block : weights.stages[stage]) {
-            hidden = tokenizer_block_streaming(ctx, hidden, block, constants, state, false, config.layernorm_eps);
+            hidden = tokenizer_block_streaming(ctx, hidden, block, state, false, config.layernorm_eps);
         }
     }
     if (weights.norm.has_value()) {
-        hidden = channel_rms_norm(ctx, hidden, *weights.norm, constants, config.layernorm_eps);
+        hidden = channel_rms_norm(ctx, hidden, *weights.norm, config.layernorm_eps);
     }
     return sconv1d_streaming(ctx, hidden, weights.head, 1, state, false);
 }
 
-}  // namespace
+// GGML stores each channel contiguously. Codec callers consume one frame at a time.
+VibeVoiceTokenizerLatents unpack_latents(const float * channels, int64_t frames, int64_t dim) {
+    VibeVoiceTokenizerLatents result;
+    result.frames = frames;
+    result.dim = dim;
+    result.values.resize(static_cast<size_t>(frames * dim));
+    for (int64_t frame = 0; frame < frames; ++frame) {
+        for (int64_t channel = 0; channel < dim; ++channel) {
+            result.values[frame * dim + channel] = channels[channel * frames + frame];
+        }
+    }
+    return result;
+}
+
+void pack_latents(const VibeVoiceTokenizerLatents & latents, float * channels) {
+    for (int64_t frame = 0; frame < latents.frames; ++frame) {
+        for (int64_t channel = 0; channel < latents.dim; ++channel) {
+            channels[channel * latents.frames + frame] = latents.values[frame * latents.dim + channel];
+        }
+    }
+}
+
+std::vector<VibeVoiceTokenizerLatents> read_encoder_batch(
+    ggml_tensor * output, int64_t batch_size, int64_t frames, int64_t dim) {
+    const size_t stride = static_cast<size_t>(frames * dim);
+    std::vector<float> channels(batch_size * stride);
+    ggml_backend_tensor_get(output, channels.data(), 0, channels.size() * sizeof(float));
+    std::vector<VibeVoiceTokenizerLatents> result;
+    result.reserve(batch_size);
+    for (int64_t batch = 0; batch < batch_size; ++batch) {
+        result.push_back(unpack_latents(channels.data() + batch * stride, frames, dim));
+    }
+    return result;
+}
 
 class VibeVoiceTokenizerEncoderGraph {
 public:
     VibeVoiceTokenizerEncoderGraph(
-        std::shared_ptr<const VibeVoiceTokenizerWeightsBundle> weights,
+        const core::ExecutionContext & execution,
         const VibeVoiceTokenizerEncoderWeights & encoder,
         const VibeVoiceTokenizerConfig & config,
         const char * graph_name,
         int64_t batch_size,
-        int64_t sample_capacity,
-        ggml_backend_t backend,
-        core::BackendType backend_type,
-        int threads,
-        core::ConstantTensorCache & constants,
-        size_t graph_arena_bytes)
-        : weights_(std::move(weights)),
-          encoder_(&encoder),
-          config_(&config),
-          batch_size_(batch_size),
+        int64_t sample_capacity)
+        : batch_size_(batch_size),
           sample_capacity_(sample_capacity),
-          backend_(backend),
-          backend_type_(backend_type),
-          compute_threads_(std::max(1, threads)),
-          graph_name_(graph_name) {
-        if (weights_ == nullptr || encoder_ == nullptr || config_ == nullptr) {
-            throw std::runtime_error("VibeVoice tokenizer encoder graph requires weights and config");
-        }
+          prepared_(execution, {graph_name, 32ull << 20, 65536}) {
         if (batch_size_ <= 0) {
             throw std::runtime_error("VibeVoice tokenizer encoder graph requires positive batch size");
         }
         if (sample_capacity_ <= 0) {
             throw std::runtime_error("VibeVoice tokenizer encoder graph requires positive sample capacity");
         }
-        if (backend_ == nullptr) {
-            throw std::runtime_error("VibeVoice tokenizer encoder backend is not initialized");
-        }
-
-        ggml_init_params params{
-            /*.mem_size   =*/ graph_arena_bytes,
-            /*.mem_buffer =*/ nullptr,
-            /*.no_alloc   =*/ true,
-        };
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize VibeVoice tokenizer encoder ggml context");
-        }
-
-        core::ModuleBuildContext build_ctx{ctx_.get(), graph_name_.c_str(), backend_type_};
-        input_ = ggml_new_tensor_3d(ctx_.get(), GGML_TYPE_F32, sample_capacity_, 1, batch_size_);
+        auto & build_ctx = prepared_.build_context();
+        input_ = ggml_new_tensor_3d(build_ctx.ggml, GGML_TYPE_F32, sample_capacity_, 1, batch_size_);
         ggml_set_input(input_);
         auto input_value = core::wrap_tensor(
             input_,
             core::TensorShape::from_dims({batch_size_, 1, sample_capacity_}),
             GGML_TYPE_F32);
 
-        constants.begin_graph();
         auto output = build_encoder(
             build_ctx,
             input_value,
-            *encoder_,
-            *config_,
-            constants);
+            encoder,
+            config);
         output = core::ensure_backend_addressable_layout(build_ctx, output);
         output_ = output.tensor;
         latent_dim_ = output.shape.dims[1];
         latent_frames_ = output.shape.dims[2];
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_.get(), 65536, false);
-        ggml_build_forward_expand(graph_, output_);
-        constants.finish_graph();
-        constants.ensure_uploaded();
+        ggml_build_forward_expand(prepared_.graph(), output_);
 
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
-        if (gallocr_ == nullptr || !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            throw std::runtime_error("failed to allocate VibeVoice tokenizer encoder graph");
-        }
+        prepared_.allocate();
     }
 
-    ~VibeVoiceTokenizerEncoderGraph() {
-        engine::core::release_backend_graph_resources(backend_, graph_, true);
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
-    }
-
-    bool matches(
-        const VibeVoiceTokenizerEncoderWeights & encoder,
-        int64_t batch_size,
-        int64_t sample_capacity,
-        ggml_backend_t backend,
-        int threads) const {
-        return encoder_ == &encoder && batch_size_ == batch_size && sample_capacity_ == sample_capacity &&
-            backend_ == backend && compute_threads_ == std::max(1, threads);
+    bool matches(int64_t batch_size, int64_t sample_capacity) const {
+        return batch_size_ == batch_size && sample_capacity_ == sample_capacity;
     }
 
     std::vector<VibeVoiceTokenizerLatents> run(const std::vector<float> & waveforms) {
@@ -959,171 +878,79 @@ public:
             throw std::runtime_error("VibeVoice tokenizer encoder waveform size does not match graph capacity");
         }
         ggml_backend_tensor_set(input_, waveforms.data(), 0, waveforms.size() * sizeof(float));
-        core::set_backend_threads(backend_, compute_threads_);
-        const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
-        ggml_backend_synchronize(backend_);
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("VibeVoice tokenizer encoder graph compute failed");
-        }
+        prepared_.compute();
 
-        std::vector<float> channel_major(static_cast<size_t>(batch_size_ * latent_dim_ * latent_frames_), 0.0F);
-        ggml_backend_tensor_get(output_, channel_major.data(), 0, channel_major.size() * sizeof(float));
-        std::vector<VibeVoiceTokenizerLatents> out(static_cast<size_t>(batch_size_));
-        for (int64_t batch = 0; batch < batch_size_; ++batch) {
-            auto & latents = out[static_cast<size_t>(batch)];
-            latents.frames = latent_frames_;
-            latents.dim = latent_dim_;
-            latents.values.assign(static_cast<size_t>(latent_frames_ * latent_dim_), 0.0F);
-            for (int64_t frame = 0; frame < latent_frames_; ++frame) {
-                for (int64_t dim = 0; dim < latent_dim_; ++dim) {
-                    latents.values[static_cast<size_t>(frame * latent_dim_ + dim)] =
-                        channel_major[static_cast<size_t>(
-                            (batch * latent_dim_ + dim) * latent_frames_ + frame)];
-                }
-            }
-        }
-        return out;
+        return read_encoder_batch(output_, batch_size_, latent_frames_, latent_dim_);
     }
 
 private:
-    std::shared_ptr<const VibeVoiceTokenizerWeightsBundle> weights_;
-    const VibeVoiceTokenizerEncoderWeights * encoder_ = nullptr;
-    const VibeVoiceTokenizerConfig * config_ = nullptr;
     int64_t batch_size_ = 0;
     int64_t sample_capacity_ = 0;
     int64_t latent_dim_ = 0;
     int64_t latent_frames_ = 0;
-    ggml_backend_t backend_ = nullptr;
-    core::BackendType backend_type_ = core::BackendType::Cpu;
-    int compute_threads_ = 1;
-    std::string graph_name_;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    core::PreparedGraph prepared_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
 };
 
 class VibeVoiceTokenizerDecoderGraph {
 public:
     VibeVoiceTokenizerDecoderGraph(
-        std::shared_ptr<const VibeVoiceTokenizerWeightsBundle> weights,
+        const core::ExecutionContext & execution,
         const VibeVoiceTokenizerDecoderWeights & decoder,
         const VibeVoiceTokenizerConfig & config,
-        int64_t latent_frames,
-        ggml_backend_t backend,
-        core::BackendType backend_type,
-        int threads,
-        core::ConstantTensorCache & constants,
-        size_t graph_arena_bytes)
-        : weights_(std::move(weights)),
-          decoder_(&decoder),
-          config_(&config),
+        int64_t latent_frames)
+        : latent_dim_(config.vae_dim),
           latent_frames_(latent_frames),
-          backend_(backend),
-          backend_type_(backend_type),
-          compute_threads_(std::max(1, threads)) {
-        if (weights_ == nullptr || decoder_ == nullptr || config_ == nullptr) {
-            throw std::runtime_error("VibeVoice tokenizer decoder graph requires weights and config");
-        }
+          prepared_(execution, {"vibevoice.tokenizer.decoder", 32ull << 20, 65536}) {
         if (latent_frames_ <= 0) {
             throw std::runtime_error("VibeVoice tokenizer decoder graph requires positive latent frames");
         }
-        if (backend_ == nullptr) {
-            throw std::runtime_error("VibeVoice tokenizer decoder backend is not initialized");
-        }
-
-        ggml_init_params params{
-            /*.mem_size   =*/ graph_arena_bytes,
-            /*.mem_buffer =*/ nullptr,
-            /*.no_alloc   =*/ true,
-        };
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize VibeVoice tokenizer decoder ggml context");
-        }
-
-        core::ModuleBuildContext build_ctx{ctx_.get(), "vibevoice.tokenizer.decoder", backend_type_};
-        input_ = ggml_new_tensor_3d(ctx_.get(), GGML_TYPE_F32, latent_frames_, config_->vae_dim, 1);
+        auto & build_ctx = prepared_.build_context();
+        input_ = ggml_new_tensor_3d(build_ctx.ggml, GGML_TYPE_F32, latent_frames_, latent_dim_, 1);
         ggml_set_input(input_);
         auto input_value = core::wrap_tensor(
             input_,
-            core::TensorShape::from_dims({1, config_->vae_dim, latent_frames_}),
+            core::TensorShape::from_dims({1, latent_dim_, latent_frames_}),
             GGML_TYPE_F32);
 
-        constants.begin_graph();
-        auto output = build_decoder(build_ctx, input_value, *decoder_, *config_, constants);
+        auto output = build_decoder(build_ctx, input_value, decoder, config);
         output = core::ensure_backend_addressable_layout(build_ctx, output);
         output_ = output.tensor;
         output_samples_ = output.shape.dims[2];
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_.get(), 65536, false);
-        ggml_build_forward_expand(graph_, output_);
-        constants.finish_graph();
-        constants.ensure_uploaded();
+        ggml_build_forward_expand(prepared_.graph(), output_);
 
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
-        if (gallocr_ == nullptr || !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            throw std::runtime_error("failed to allocate VibeVoice tokenizer decoder graph");
-        }
+        prepared_.allocate();
     }
 
-    ~VibeVoiceTokenizerDecoderGraph() {
-        engine::core::release_backend_graph_resources(backend_, graph_, true);
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
-    }
-
-    bool matches(
-        const VibeVoiceTokenizerDecoderWeights & decoder,
-        int64_t latent_frames,
-        ggml_backend_t backend,
-        int threads) const {
-        return decoder_ == &decoder && latent_frames_ == latent_frames && backend_ == backend &&
-            compute_threads_ == std::max(1, threads);
+    bool matches(int64_t latent_frames) const {
+        return latent_frames_ == latent_frames;
     }
 
     std::vector<float> run(const VibeVoiceTokenizerLatents & latents) {
-        if (latents.frames != latent_frames_ || latents.dim != config_->vae_dim) {
+        if (latents.frames != latent_frames_ || latents.dim != latent_dim_) {
             throw std::runtime_error("VibeVoice tokenizer decoder latent shape does not match graph");
         }
         if (static_cast<int64_t>(latents.values.size()) != latents.frames * latents.dim) {
             throw std::runtime_error("VibeVoice tokenizer decoder latent payload size mismatch");
         }
         std::vector<float> channel_major(static_cast<size_t>(latents.frames * latents.dim), 0.0F);
-        for (int64_t frame = 0; frame < latents.frames; ++frame) {
-            for (int64_t dim = 0; dim < latents.dim; ++dim) {
-                channel_major[static_cast<size_t>(dim * latents.frames + frame)] =
-                    latents.values[static_cast<size_t>(frame * latents.dim + dim)];
-            }
-        }
+        pack_latents(latents, channel_major.data());
         ggml_backend_tensor_set(input_, channel_major.data(), 0, channel_major.size() * sizeof(float));
-        core::set_backend_threads(backend_, compute_threads_);
-        const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
-        ggml_backend_synchronize(backend_);
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("VibeVoice tokenizer decoder graph compute failed");
-        }
+        prepared_.compute();
         std::vector<float> samples(static_cast<size_t>(output_samples_), 0.0F);
         ggml_backend_tensor_get(output_, samples.data(), 0, samples.size() * sizeof(float));
         return samples;
     }
 
 private:
-    std::shared_ptr<const VibeVoiceTokenizerWeightsBundle> weights_;
-    const VibeVoiceTokenizerDecoderWeights * decoder_ = nullptr;
-    const VibeVoiceTokenizerConfig * config_ = nullptr;
+    int64_t latent_dim_;
     int64_t latent_frames_ = 0;
     int64_t output_samples_ = 0;
-    ggml_backend_t backend_ = nullptr;
-    core::BackendType backend_type_ = core::BackendType::Cpu;
-    int compute_threads_ = 1;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    core::PreparedGraph prepared_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
 };
 
 class VibeVoiceTokenizerStreamingGraph {
@@ -1135,37 +962,24 @@ public:
     };
 
     VibeVoiceTokenizerStreamingGraph(
-        std::shared_ptr<const VibeVoiceTokenizerWeightsBundle> weights,
+        const core::ExecutionContext & execution,
         const VibeVoiceTokenizerEncoderWeights * encoder,
         const VibeVoiceTokenizerDecoderWeights * decoder,
         const VibeVoiceTokenizerConfig & config,
         Kind kind,
         int64_t batch_size,
         int64_t input_frames,
-        bool is_final_chunk,
-        ggml_backend_t backend,
-        core::BackendType backend_type,
-        int threads,
-        core::ConstantTensorCache & constants,
-        size_t graph_arena_bytes)
-        : weights_(std::move(weights)),
-          encoder_(encoder),
-          decoder_(decoder),
-          config_(&config),
+        bool is_final_chunk)
+        : latent_dim_(config.vae_dim),
           kind_(kind),
           batch_size_(batch_size),
           input_frames_(input_frames),
           is_final_chunk_(is_final_chunk),
-          backend_(backend),
-          backend_type_(backend_type),
-          compute_threads_(std::max(1, threads)) {
-        if (weights_ == nullptr || config_ == nullptr) {
-            throw std::runtime_error("VibeVoice streaming tokenizer graph requires weights and config");
-        }
-        if ((kind_ == Kind::AcousticEncoder || kind_ == Kind::SemanticEncoder) && encoder_ == nullptr) {
+          prepared_(execution, {graph_name(), 32ull << 20, 65536}) {
+        if ((kind_ == Kind::AcousticEncoder || kind_ == Kind::SemanticEncoder) && encoder == nullptr) {
             throw std::runtime_error("VibeVoice streaming encoder graph requires encoder weights");
         }
-        if (kind_ == Kind::AcousticDecoder && decoder_ == nullptr) {
+        if (kind_ == Kind::AcousticDecoder && decoder == nullptr) {
             throw std::runtime_error("VibeVoice acoustic streaming graph requires decoder weights");
         }
         if (batch_size_ <= 0) {
@@ -1174,34 +988,19 @@ public:
         if (input_frames_ <= 0) {
             throw std::runtime_error("VibeVoice streaming tokenizer graph requires positive input frames");
         }
-        if (backend_ == nullptr) {
-            throw std::runtime_error("VibeVoice streaming tokenizer backend is not initialized");
-        }
-
-        ggml_init_params params{
-            /*.mem_size   =*/ graph_arena_bytes,
-            /*.mem_buffer =*/ nullptr,
-            /*.no_alloc   =*/ true,
-        };
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize VibeVoice streaming tokenizer graph context");
-        }
-
-        const int64_t input_channels = kind_ == Kind::AcousticDecoder ? config_->vae_dim : 1;
-        core::ModuleBuildContext build_ctx{ctx_.get(), graph_name(), backend_type_};
-        input_ = ggml_new_tensor_3d(ctx_.get(), GGML_TYPE_F32, input_frames_, input_channels, batch_size_);
+        auto & build_ctx = prepared_.build_context();
+        const int64_t input_channels = kind_ == Kind::AcousticDecoder ? latent_dim_ : 1;
+        input_ = ggml_new_tensor_3d(build_ctx.ggml, GGML_TYPE_F32, input_frames_, input_channels, batch_size_);
         ggml_set_input(input_);
         auto input_value = core::wrap_tensor(
             input_,
             core::TensorShape::from_dims({batch_size_, input_channels, input_frames_}),
             GGML_TYPE_F32);
 
-        constants.begin_graph();
         VibeVoiceStreamingBuildState streaming_state;
         auto output = kind_ == Kind::AcousticDecoder
-            ? build_decoder_streaming(build_ctx, input_value, *decoder_, *config_, constants, streaming_state)
-            : build_encoder_streaming(build_ctx, input_value, *encoder_, *config_, constants, streaming_state, is_final_chunk_);
+            ? build_decoder_streaming(build_ctx, input_value, *decoder, config, streaming_state)
+            : build_encoder_streaming(build_ctx, input_value, *encoder, config, streaming_state, is_final_chunk_);
         output = core::ensure_backend_addressable_layout(build_ctx, output);
         output_ = output.tensor;
         output_channels_ = output.shape.dims[1];
@@ -1217,74 +1016,29 @@ public:
             }
             cache_sample_bytes_.push_back(bytes / static_cast<size_t>(batch_size_));
         }
-        graph_ = ggml_new_graph_custom(ctx_.get(), 65536, false);
-        ggml_build_forward_expand(graph_, output_);
+        ggml_build_forward_expand(prepared_.graph(), output_);
         for (auto * cache_output : cache_outputs_) {
-            ggml_build_forward_expand(graph_, cache_output);
+            ggml_build_forward_expand(prepared_.graph(), cache_output);
         }
-        constants.finish_graph();
-        constants.ensure_uploaded();
 
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
-        if (gallocr_ == nullptr || !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            throw std::runtime_error("failed to allocate VibeVoice streaming tokenizer graph");
-        }
+        prepared_.allocate();
     }
 
-    ~VibeVoiceTokenizerStreamingGraph() {
-        engine::core::release_backend_graph_resources(backend_, graph_, true);
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
+    bool matches(Kind kind, int64_t batch_size, int64_t input_frames, bool is_final_chunk) const {
+        return kind_ == kind && batch_size_ == batch_size && input_frames_ == input_frames &&
+            is_final_chunk_ == is_final_chunk;
     }
 
-    bool matches(Kind kind, int64_t batch_size, int64_t input_frames, bool is_final_chunk, ggml_backend_t backend, int threads) const {
-        return kind_ == kind && batch_size_ == batch_size && input_frames_ == input_frames && backend_ == backend &&
-            is_final_chunk_ == is_final_chunk && compute_threads_ == std::max(1, threads);
-    }
-
-    VibeVoiceTokenizerLatents run_semantic_encoder(
+    VibeVoiceTokenizerLatents run_encoder(
         const std::vector<float> & waveform,
         VibeVoiceTokenizerStreamingState & state) {
-        if (kind_ != Kind::SemanticEncoder) {
-            throw std::runtime_error("VibeVoice streaming tokenizer graph is not a semantic encoder");
+        if (kind_ == Kind::AcousticDecoder) {
+            throw std::runtime_error("VibeVoice streaming tokenizer graph is not an encoder");
         }
         run_graph(waveform, state);
         std::vector<float> channel_major(static_cast<size_t>(output_channels_ * output_frames_), 0.0F);
         ggml_backend_tensor_get(output_, channel_major.data(), 0, channel_major.size() * sizeof(float));
-        VibeVoiceTokenizerLatents out;
-        out.frames = output_frames_;
-        out.dim = output_channels_;
-        out.values.assign(static_cast<size_t>(output_frames_ * output_channels_), 0.0F);
-        for (int64_t frame = 0; frame < output_frames_; ++frame) {
-            for (int64_t dim = 0; dim < output_channels_; ++dim) {
-                out.values[static_cast<size_t>(frame * output_channels_ + dim)] =
-                    channel_major[static_cast<size_t>(dim * output_frames_ + frame)];
-            }
-        }
-        return out;
-    }
-
-    VibeVoiceTokenizerLatents run_acoustic_encoder(
-        const std::vector<float> & waveform,
-        VibeVoiceTokenizerStreamingState & state) {
-        if (kind_ != Kind::AcousticEncoder) {
-            throw std::runtime_error("VibeVoice streaming tokenizer graph is not an acoustic encoder");
-        }
-        run_graph(waveform, state);
-        std::vector<float> channel_major(static_cast<size_t>(output_channels_ * output_frames_), 0.0F);
-        ggml_backend_tensor_get(output_, channel_major.data(), 0, channel_major.size() * sizeof(float));
-        VibeVoiceTokenizerLatents out;
-        out.frames = output_frames_;
-        out.dim = output_channels_;
-        out.values.assign(static_cast<size_t>(output_frames_ * output_channels_), 0.0F);
-        for (int64_t frame = 0; frame < output_frames_; ++frame) {
-            for (int64_t dim = 0; dim < output_channels_; ++dim) {
-                out.values[static_cast<size_t>(frame * output_channels_ + dim)] =
-                    channel_major[static_cast<size_t>(dim * output_frames_ + frame)];
-            }
-        }
-        return out;
+        return unpack_latents(channel_major.data(), output_frames_, output_channels_);
     }
 
     std::vector<VibeVoiceTokenizerLatents> run_semantic_encoder_batch(
@@ -1309,23 +1063,7 @@ public:
                 input.begin() + static_cast<std::ptrdiff_t>(batch * static_cast<int64_t>(per_sample)));
         }
         run_graph_batch(input, states);
-        std::vector<float> channel_major(static_cast<size_t>(batch_size_ * output_channels_ * output_frames_), 0.0F);
-        ggml_backend_tensor_get(output_, channel_major.data(), 0, channel_major.size() * sizeof(float));
-        std::vector<VibeVoiceTokenizerLatents> out(static_cast<size_t>(batch_size_));
-        for (int64_t batch = 0; batch < batch_size_; ++batch) {
-            auto & item = out[static_cast<size_t>(batch)];
-            item.frames = output_frames_;
-            item.dim = output_channels_;
-            item.values.assign(static_cast<size_t>(output_frames_ * output_channels_), 0.0F);
-            for (int64_t frame = 0; frame < output_frames_; ++frame) {
-                for (int64_t dim = 0; dim < output_channels_; ++dim) {
-                    item.values[static_cast<size_t>(frame * output_channels_ + dim)] =
-                        channel_major[static_cast<size_t>(
-                            (batch * output_channels_ + dim) * output_frames_ + frame)];
-                }
-            }
-        }
-        return out;
+        return read_encoder_batch(output_, batch_size_, output_frames_, output_channels_);
     }
 
     runtime::AudioBuffer run_acoustic_decoder(
@@ -1334,19 +1072,14 @@ public:
         if (kind_ != Kind::AcousticDecoder) {
             throw std::runtime_error("VibeVoice streaming tokenizer graph is not an acoustic decoder");
         }
-        if (latents.frames != input_frames_ || latents.dim != config_->vae_dim) {
+        if (latents.frames != input_frames_ || latents.dim != latent_dim_) {
             throw std::runtime_error("VibeVoice streaming acoustic decoder latent shape mismatch");
         }
         if (static_cast<int64_t>(latents.values.size()) != latents.frames * latents.dim) {
             throw std::runtime_error("VibeVoice streaming acoustic decoder latent payload size mismatch");
         }
         std::vector<float> channel_major(static_cast<size_t>(latents.frames * latents.dim), 0.0F);
-        for (int64_t frame = 0; frame < latents.frames; ++frame) {
-            for (int64_t dim = 0; dim < latents.dim; ++dim) {
-                channel_major[static_cast<size_t>(dim * latents.frames + frame)] =
-                    latents.values[static_cast<size_t>(frame * latents.dim + dim)];
-            }
-        }
+        pack_latents(latents, channel_major.data());
         run_graph(channel_major, state);
         std::vector<float> samples(static_cast<size_t>(output_frames_), 0.0F);
         ggml_backend_tensor_get(output_, samples.data(), 0, samples.size() * sizeof(float));
@@ -1362,23 +1095,17 @@ public:
         if (static_cast<int64_t>(latents.size()) != batch_size_) {
             throw std::runtime_error("VibeVoice streaming acoustic decoder latent batch size mismatch");
         }
-        const size_t per_sample = static_cast<size_t>(input_frames_ * config_->vae_dim);
+        const size_t per_sample = static_cast<size_t>(input_frames_ * latent_dim_);
         std::vector<float> input(static_cast<size_t>(batch_size_) * per_sample, 0.0F);
         for (int64_t batch = 0; batch < batch_size_; ++batch) {
             const auto & item = latents[static_cast<size_t>(batch)];
-            if (item.frames != input_frames_ || item.dim != config_->vae_dim) {
+            if (item.frames != input_frames_ || item.dim != latent_dim_) {
                 throw std::runtime_error("VibeVoice streaming acoustic decoder latent shape mismatch");
             }
             if (item.values.size() != per_sample) {
                 throw std::runtime_error("VibeVoice streaming acoustic decoder latent payload size mismatch");
             }
-            const size_t base = static_cast<size_t>(batch) * per_sample;
-            for (int64_t frame = 0; frame < input_frames_; ++frame) {
-                for (int64_t dim = 0; dim < item.dim; ++dim) {
-                    input[base + static_cast<size_t>(dim * input_frames_ + frame)] =
-                        item.values[static_cast<size_t>(frame * item.dim + dim)];
-                }
-            }
+            pack_latents(item, input.data() + batch * per_sample);
         }
         run_graph_batch(input, states);
         if (output_channels_ != 1) {
@@ -1442,7 +1169,7 @@ private:
 
     void run_graph(const std::vector<float> & input, VibeVoiceTokenizerStreamingState & state) {
         const size_t expected_input = static_cast<size_t>(
-            input_frames_ * (kind_ == Kind::AcousticDecoder ? config_->vae_dim : 1));
+            input_frames_ * (kind_ == Kind::AcousticDecoder ? latent_dim_ : 1));
         if (input.size() != expected_input) {
             throw std::runtime_error("VibeVoice streaming tokenizer input payload size mismatch");
         }
@@ -1451,12 +1178,7 @@ private:
         for (size_t i = 0; i < cache_inputs_.size(); ++i) {
             ggml_backend_tensor_set(cache_inputs_[i], state.caches[i].data(), 0, cache_sample_bytes_[i]);
         }
-        core::set_backend_threads(backend_, compute_threads_);
-        const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
-        ggml_backend_synchronize(backend_);
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("VibeVoice streaming tokenizer graph compute failed");
-        }
+        prepared_.compute();
         for (size_t i = 0; i < cache_outputs_.size(); ++i) {
             ggml_backend_tensor_get(cache_outputs_[i], state.caches[i].data(), 0, cache_sample_bytes_[i]);
         }
@@ -1466,7 +1188,7 @@ private:
         const std::vector<float> & input,
         const std::vector<VibeVoiceTokenizerStreamingState *> & states) {
         const size_t expected_input = static_cast<size_t>(
-            batch_size_ * input_frames_ * (kind_ == Kind::AcousticDecoder ? config_->vae_dim : 1));
+            batch_size_ * input_frames_ * (kind_ == Kind::AcousticDecoder ? latent_dim_ : 1));
         if (input.size() != expected_input) {
             throw std::runtime_error("VibeVoice streaming tokenizer batch input payload size mismatch");
         }
@@ -1485,12 +1207,7 @@ private:
             }
             ggml_backend_tensor_set(cache_inputs_[i], cache.data(), 0, cache.size() * sizeof(float));
         }
-        core::set_backend_threads(backend_, compute_threads_);
-        const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
-        ggml_backend_synchronize(backend_);
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("VibeVoice streaming tokenizer graph compute failed");
-        }
+        prepared_.compute();
         for (size_t i = 0; i < cache_outputs_.size(); ++i) {
             const size_t sample_bytes = cache_sample_bytes_[i];
             const size_t sample_count = sample_bytes / sizeof(float);
@@ -1506,147 +1223,179 @@ private:
         }
     }
 
-    std::shared_ptr<const VibeVoiceTokenizerWeightsBundle> weights_;
-    const VibeVoiceTokenizerEncoderWeights * encoder_ = nullptr;
-    const VibeVoiceTokenizerDecoderWeights * decoder_ = nullptr;
-    const VibeVoiceTokenizerConfig * config_ = nullptr;
+    int64_t latent_dim_;
     Kind kind_ = Kind::SemanticEncoder;
     int64_t batch_size_ = 0;
     int64_t input_frames_ = 0;
     bool is_final_chunk_ = false;
     int64_t output_channels_ = 0;
     int64_t output_frames_ = 0;
-    ggml_backend_t backend_ = nullptr;
-    core::BackendType backend_type_ = core::BackendType::Cpu;
-    int compute_threads_ = 1;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    core::PreparedGraph prepared_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * output_ = nullptr;
     std::vector<ggml_tensor *> cache_inputs_;
     std::vector<ggml_tensor *> cache_outputs_;
     std::vector<size_t> cache_bytes_;
     std::vector<size_t> cache_sample_bytes_;
-    ggml_cgraph * graph_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
 };
 
-class VibeVoiceAcousticCodec::Impl {
-public:
-    Impl(const assets::TensorSource & source, VibeVoiceTokenizerConfig config,
-        const std::string & encoder_prefix, const std::string & decoder_prefix,
-        core::ExecutionContext & execution, assets::TensorStorageType storage)
-        : config_(std::move(config)), execution_(execution) {
-        auto weights = std::make_shared<VibeVoiceTokenizerWeightsBundle>();
-        weights->store = std::make_shared<core::BackendWeightStore>(
-            execution.backend(), execution.backend_type(), "vibevoice.acoustic.weights", 8ull * 1024ull * 1024ull);
-        weights->acoustic.encoder = load_encoder(*weights->store, source, encoder_prefix, config_, storage);
-        weights->acoustic.decoder = load_decoder(*weights->store, source, decoder_prefix, config_, storage);
-        weights->store->upload();
-        weights_ = std::move(weights);
+}  // namespace
+
+VibeVoiceTokenizerConfig parse_vibevoice_tokenizer_config(const io::json::Value & value, const char * label) {
+    namespace json = io::json;
+    VibeVoiceTokenizerConfig config;
+    config.channels = json::optional_i64(value, "channels", config.channels);
+    config.causal = json::optional_bool(value, "causal", config.causal);
+    config.vae_dim = json::require_i64(value, "vae_dim");
+    config.fix_std = json::optional_f32(value, "fix_std", config.fix_std);
+    config.std_dist_type = json::optional_string(value, "std_dist_type", config.std_dist_type);
+    config.mixer_layer = json::optional_string(value, "mixer_layer", config.mixer_layer);
+    config.conv_norm = json::optional_string(value, "conv_norm", config.conv_norm);
+    config.pad_mode = json::optional_string(value, "pad_mode", config.pad_mode);
+    config.disable_last_norm = json::optional_bool(value, "disable_last_norm", config.disable_last_norm);
+    config.layernorm = json::optional_string(value, "layernorm", config.layernorm);
+    config.layernorm_eps = json::optional_f32(value, "layernorm_eps", config.layernorm_eps);
+    config.layernorm_elementwise_affine =
+        json::optional_bool(value, "layernorm_elementwise_affine", config.layernorm_elementwise_affine);
+    config.conv_bias = json::optional_bool(value, "conv_bias", config.conv_bias);
+    config.layer_scale_init_value =
+        json::optional_f32(value, "layer_scale_init_value", config.layer_scale_init_value);
+    config.weight_init_value = json::optional_f32(value, "weight_init_value", config.weight_init_value);
+    config.encoder_n_filters = json::require_i64(value, "encoder_n_filters");
+    config.encoder_ratios = json::optional_i64_array(value, "encoder_ratios");
+    config.encoder_depths = parse_depths(json::optional_string(value, "encoder_depths", ""), "encoder_depths");
+    config.decoder_n_filters = json::optional_i64(value, "decoder_n_filters", config.encoder_n_filters);
+    config.decoder_ratios = json::optional_i64_array(value, "decoder_ratios", config.encoder_ratios);
+    const auto decoder_depths = json::optional_string(value, "decoder_depths", "");
+    if (!decoder_depths.empty()) config.decoder_depths = parse_depths(decoder_depths, "decoder_depths");
+    engine::io::require_positive(config.channels, label);
+    engine::io::require_positive(config.vae_dim, label);
+    engine::io::require_positive(config.encoder_n_filters, label);
+    engine::io::require_positive(config.decoder_n_filters, label);
+    if (!config.causal) {
+        throw std::runtime_error(std::string("VibeVoice ") + label + " must be causal");
+    }
+    if (config.encoder_ratios.empty()) {
+        throw std::runtime_error(std::string("VibeVoice ") + label + " encoder ratios must be non-empty");
+    }
+    if (config.decoder_ratios.empty()) {
+        config.decoder_ratios = config.encoder_ratios;
+    }
+    for (const auto ratio : config.encoder_ratios) {
+        engine::io::require_positive(ratio, label);
+    }
+    for (const auto ratio : config.decoder_ratios) {
+        engine::io::require_positive(ratio, label);
+    }
+    if (config.mixer_layer != "depthwise_conv") {
+        throw std::runtime_error(std::string("VibeVoice config ") + label + " mixer_layer mismatch");
+    }
+    if (config.conv_norm != "none") {
+        throw std::runtime_error(std::string("VibeVoice config ") + label + " conv_norm mismatch");
+    }
+    if (config.layernorm != "RMSNorm") {
+        throw std::runtime_error(std::string("VibeVoice config ") + label + " layernorm mismatch");
+    }
+    return config;
+}
+
+struct VibeVoiceCodecRuntime::Impl {
+    using Stream = VibeVoiceTokenizerStreamingGraph;
+
+    core::ExecutionContext & execution;
+    VibeVoiceCodecConfig config;
+    core::BackendWeightStore store;
+    VibeVoiceTokenizerEncoderWeights acoustic;
+    VibeVoiceTokenizerDecoderWeights decoder;
+    VibeVoiceTokenizerEncoderWeights semantic;
+
+    std::unique_ptr<VibeVoiceTokenizerEncoderGraph> acoustic_encoder, semantic_encoder;
+    std::unique_ptr<VibeVoiceTokenizerDecoderGraph> acoustic_decoder;
+    std::unique_ptr<Stream> streaming_acoustic_encoder;
+    std::unique_ptr<Stream> streaming_semantic_encoder;
+    std::unique_ptr<Stream> streaming_acoustic_decoder;
+
+    Impl(const assets::TensorSource & source, core::ExecutionContext & context,
+         VibeVoiceCodecConfig cfg, const VibeVoiceCodecRuntimeOptions & options)
+        : execution(context), config(std::move(cfg)),
+          store(context.backend(), context.backend_type(), "vibevoice.tokenizer.weights", options.weight_context_bytes),
+          acoustic(load_encoder(store, source, config.encoder_prefix, config.acoustic, options.weight_storage_type)) {
+        if (config.decoder_prefix) {
+            decoder = load_decoder(store, source, *config.decoder_prefix, config.acoustic, options.weight_storage_type);
+        }
+        if (config.semantic) {
+            semantic = load_encoder(store, source, "model.semantic_tokenizer.encoder", *config.semantic, options.weight_storage_type);
+        }
+        store.upload();
     }
 
-    VibeVoiceTokenizerLatents encode(const std::vector<float> & waveform,
+    VibeVoiceTokenizerEncoderGraph & encoder(bool use_semantic, int64_t batch, int64_t samples) {
+        if (use_semantic && !config.semantic) throw std::logic_error("VibeVoice semantic encoder is disabled");
+        auto & slot = use_semantic ? semantic_encoder : acoustic_encoder;
+        if (!slot || !slot->matches(batch, samples)) {
+            slot.reset();
+            slot = std::make_unique<VibeVoiceTokenizerEncoderGraph>(
+                execution, use_semantic ? semantic : acoustic, use_semantic ? config.semantic.value() : config.acoustic,
+                use_semantic ? "vibevoice.tokenizer.semantic_encoder" : "vibevoice.tokenizer.acoustic_encoder",
+                batch, samples);
+        }
+        return *slot;
+    }
+
+    Stream & stream(Stream::Kind kind, int64_t batch, int64_t frames, bool final) {
+        const bool decode = kind == Stream::Kind::AcousticDecoder;
+        const bool use_semantic = kind == Stream::Kind::SemanticEncoder;
+        if (decode && !config.decoder_prefix) throw std::logic_error("VibeVoice acoustic decoder is disabled");
+        if (use_semantic && !config.semantic) throw std::logic_error("VibeVoice semantic encoder is disabled");
+        auto & slot = decode ? streaming_acoustic_decoder
+                             : (use_semantic ? streaming_semantic_encoder : streaming_acoustic_encoder);
+        if (!slot || !slot->matches(kind, batch, frames, final)) {
+            slot.reset();
+            slot = std::make_unique<Stream>(
+                execution, decode ? nullptr : use_semantic ? &semantic : &acoustic, decode ? &decoder : nullptr,
+                use_semantic ? config.semantic.value() : config.acoustic, kind, batch, frames, final);
+        }
+        return *slot;
+    }
+
+    VibeVoiceTokenizerLatents encode_stream(Stream::Kind kind, const runtime::AudioBuffer & audio,
         VibeVoiceTokenizerStreamingState & state, bool final) {
-        if (waveform.empty()) throw std::invalid_argument("VibeVoice acoustic encoder needs audio");
-        return graph(encoder_, VibeVoiceTokenizerStreamingGraph::Kind::AcousticEncoder,
-            static_cast<int64_t>(waveform.size()), final).run_acoustic_encoder(waveform, state);
-    }
-
-    runtime::AudioBuffer decode(const VibeVoiceTokenizerLatents & latents,
-        VibeVoiceTokenizerStreamingState & state) {
-        if (latents.frames <= 0 || latents.dim != config_.vae_dim ||
-            latents.values.size() % static_cast<size_t>(config_.vae_dim) != 0 ||
-            latents.values.size() / static_cast<size_t>(config_.vae_dim) != static_cast<size_t>(latents.frames)) {
-            throw std::invalid_argument("VibeVoice acoustic decoder received invalid latents");
+        if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
+            throw std::invalid_argument("VibeVoice streaming encoder requires non-empty audio");
         }
-        return graph(decoder_, VibeVoiceTokenizerStreamingGraph::Kind::AcousticDecoder,
-            latents.frames, false).run_acoustic_decoder(latents, state);
-    }
-
-private:
-    struct GraphSlot {
-        std::unique_ptr<core::ConstantTensorCache> constants;
-        std::unique_ptr<VibeVoiceTokenizerStreamingGraph> graph;
-    };
-
-    VibeVoiceTokenizerStreamingGraph & graph(GraphSlot & slot,
-        VibeVoiceTokenizerStreamingGraph::Kind kind, int64_t input_frames, bool final) {
-        const auto backend = execution_.backend();
-        const int threads = std::max(1, execution_.config().threads);
-        if (!slot.graph || !slot.graph->matches(kind, 1, input_frames, final, backend, threads)) {
-            slot.graph.reset();
-            if (!slot.constants) {
-                slot.constants = std::make_unique<core::ConstantTensorCache>(
-                    backend, threads, "vibevoice.acoustic.constants", 16ull * 1024ull * 1024ull);
-            }
-            const bool encode = kind == VibeVoiceTokenizerStreamingGraph::Kind::AcousticEncoder;
-            slot.graph = std::make_unique<VibeVoiceTokenizerStreamingGraph>(
-                weights_, encode ? &weights_->acoustic.encoder : nullptr, encode ? nullptr : &weights_->acoustic.decoder,
-                config_, kind, 1, input_frames, final, backend, execution_.backend_type(), threads,
-                *slot.constants, 32ull * 1024ull * 1024ull);
+        if (audio.channels == 1 && audio.sample_rate == kTokenizerSampleRate) {
+            return stream(kind, 1, audio.samples.size(), final).run_encoder(audio.samples, state);
         }
-        return *slot.graph;
+        const auto mono = convert_vibevoice_audio_to_mono_resampled(
+            audio, kTokenizerSampleRate, "VibeVoice streaming encoder");
+        return stream(kind, 1, mono.size(), final).run_encoder(mono, state);
     }
-
-    VibeVoiceTokenizerConfig config_;
-    core::ExecutionContext & execution_;
-    std::shared_ptr<const VibeVoiceTokenizerWeightsBundle> weights_;
-    GraphSlot encoder_;
-    GraphSlot decoder_;
 };
 
-VibeVoiceAcousticCodec::VibeVoiceAcousticCodec(const assets::TensorSource & source, VibeVoiceTokenizerConfig config,
-    const std::string & encoder_prefix, const std::string & decoder_prefix,
-    core::ExecutionContext & execution, assets::TensorStorageType storage)
-    : impl_(std::make_unique<Impl>(source, std::move(config), encoder_prefix, decoder_prefix, execution, storage)) {}
+VibeVoiceCodecRuntime::VibeVoiceCodecRuntime(const assets::TensorSource & source, core::ExecutionContext & execution,
+    VibeVoiceCodecConfig config, VibeVoiceCodecRuntimeOptions options)
+    : impl_(std::make_unique<Impl>(source, execution, std::move(config), options)) {}
 
-VibeVoiceAcousticCodec::~VibeVoiceAcousticCodec() = default;
+VibeVoiceCodecRuntime::~VibeVoiceCodecRuntime() = default;
 
-VibeVoiceTokenizerLatents VibeVoiceAcousticCodec::encode(const std::vector<float> & waveform,
-    VibeVoiceTokenizerStreamingState & state, bool final) {
-    return impl_->encode(waveform, state, final);
+void VibeVoiceCodecRuntime::release_offline_encoder_graphs() const {
+    impl_->acoustic_encoder.reset();
+    impl_->semantic_encoder.reset();
 }
 
-runtime::AudioBuffer VibeVoiceAcousticCodec::decode(const VibeVoiceTokenizerLatents & latents,
-    VibeVoiceTokenizerStreamingState & state) {
-    return impl_->decode(latents, state);
+void VibeVoiceCodecRuntime::release_runtime_graphs() const {
+    release_offline_encoder_graphs();
+    impl_->acoustic_decoder.reset();
+    impl_->streaming_acoustic_encoder.reset();
+    impl_->streaming_semantic_encoder.reset();
+    impl_->streaming_acoustic_decoder.reset();
+    core::trim_backend_pools(impl_->execution.backend());
 }
 
-VibeVoiceTokenizerWeightsBundle load_vibevoice_tokenizer_weights(
-    const VibeVoiceASRAssets & assets,
-    ggml_backend_t backend,
-    core::BackendType backend_type,
-    size_t weight_context_bytes,
-    assets::TensorStorageType weight_storage_type) {
-    if (assets.model_weights == nullptr) {
-        throw std::runtime_error("VibeVoice tokenizer weights require model weights");
-    }
-    VibeVoiceTokenizerWeightsBundle weights;
-    weights.store = std::make_shared<core::BackendWeightStore>(
-        backend,
-        backend_type,
-        "vibevoice.tokenizer.weights",
-        weight_context_bytes);
-    weights.acoustic.encoder = load_encoder(
-        *weights.store,
-        *assets.model_weights,
-        "model.acoustic_tokenizer.encoder",
-        assets.config.acoustic_tokenizer,
-        weight_storage_type);
-    weights.acoustic.decoder = load_decoder(
-        *weights.store,
-        *assets.model_weights,
-        "model.acoustic_tokenizer.decoder",
-        assets.config.acoustic_tokenizer,
-        weight_storage_type);
-    weights.semantic.encoder = load_encoder(
-        *weights.store,
-        *assets.model_weights,
-        "model.semantic_tokenizer.encoder",
-        assets.config.semantic_tokenizer,
-        weight_storage_type);
-    weights.store->upload();
-    return weights;
+size_t VibeVoiceCodecRuntime::cached_graph_count() const noexcept {
+    return (impl_->acoustic_encoder != nullptr) + (impl_->semantic_encoder != nullptr) +
+        (impl_->acoustic_decoder != nullptr) + (impl_->streaming_acoustic_encoder != nullptr) +
+        (impl_->streaming_semantic_encoder != nullptr) + (impl_->streaming_acoustic_decoder != nullptr);
 }
 
 VibeVoiceAcousticLatentSample sample_vibevoice_acoustic_latents_gaussian(
@@ -1786,90 +1535,6 @@ VibeVoiceTokenizerLatents unscale_vibevoice_acoustic_latents_for_decoder(
     return out;
 }
 
-VibeVoiceTokenizerWeightsRuntime::VibeVoiceTokenizerWeightsRuntime(
-    std::shared_ptr<const VibeVoiceASRAssets> assets,
-    core::BackendType backend_type,
-    int device,
-    int threads,
-    size_t weight_context_bytes,
-    size_t constant_context_bytes,
-    assets::TensorStorageType weight_storage_type)
-    : assets_(std::move(assets)),
-      backend_type_(backend_type),
-      threads_(threads) {
-    if (assets_ == nullptr) {
-        throw std::runtime_error("VibeVoice tokenizer weights runtime requires assets");
-    }
-    if (threads_ <= 0) {
-        throw std::runtime_error("VibeVoice tokenizer weights runtime requires positive thread count");
-    }
-    const auto backend_started = std::chrono::steady_clock::now();
-    backend_ = core::init_backend({backend_type, device, threads_});
-    engine::debug::timing_log_scalar(
-        "vibevoice.runtime.tokenizer_backend_init_ms",
-        engine::debug::elapsed_ms(backend_started));
-    const auto weights_started = std::chrono::steady_clock::now();
-    weights_ = std::make_shared<VibeVoiceTokenizerWeightsBundle>(
-        load_vibevoice_tokenizer_weights(
-            *assets_,
-            backend_,
-            backend_type,
-            weight_context_bytes,
-            weight_storage_type));
-    engine::debug::timing_log_scalar(
-        "vibevoice.runtime.tokenizer_weights_load_ms",
-        engine::debug::elapsed_ms(weights_started));
-    acoustic_encoder_constants_ = std::make_unique<core::ConstantTensorCache>(
-        backend_,
-        threads_,
-        "vibevoice.tokenizer.acoustic_encoder.constants",
-        constant_context_bytes);
-    semantic_encoder_constants_ = std::make_unique<core::ConstantTensorCache>(
-        backend_,
-        threads_,
-        "vibevoice.tokenizer.semantic_encoder.constants",
-        constant_context_bytes);
-    acoustic_decoder_constants_ = std::make_unique<core::ConstantTensorCache>(
-        backend_,
-        threads_,
-        "vibevoice.tokenizer.acoustic_decoder.constants",
-        constant_context_bytes);
-    semantic_streaming_constants_ = std::make_unique<core::ConstantTensorCache>(
-        backend_,
-        threads_,
-        "vibevoice.tokenizer.semantic_streaming.constants",
-        constant_context_bytes);
-    acoustic_streaming_constants_ = std::make_unique<core::ConstantTensorCache>(
-        backend_,
-        threads_,
-        "vibevoice.tokenizer.acoustic_streaming.constants",
-        constant_context_bytes);
-}
-
-VibeVoiceTokenizerWeightsRuntime::~VibeVoiceTokenizerWeightsRuntime() {
-    acoustic_streaming_graph_.reset();
-    semantic_streaming_graph_.reset();
-    acoustic_decoder_graph_.reset();
-    semantic_encoder_graph_.reset();
-    acoustic_encoder_graph_.reset();
-    acoustic_streaming_constants_.reset();
-    semantic_streaming_constants_.reset();
-    acoustic_decoder_constants_.reset();
-    semantic_encoder_constants_.reset();
-    acoustic_encoder_constants_.reset();
-    weights_.reset();
-    engine::core::free_backend(backend_);
-}
-
-void VibeVoiceTokenizerWeightsRuntime::release_cached_graphs() const {
-    acoustic_streaming_graph_.reset();
-    semantic_streaming_graph_.reset();
-    acoustic_decoder_graph_.reset();
-    semantic_encoder_graph_.reset();
-    acoustic_encoder_graph_.reset();
-    core::trim_backend_pools(backend_);
-}
-
 void VibeVoiceTokenizerStreamingState::reset() {
     caches.clear();
 }
@@ -1880,32 +1545,12 @@ void VibeVoiceTokenizerStreamingState::set_to_zero() {
     }
 }
 
-const VibeVoiceASRAssets & VibeVoiceTokenizerWeightsRuntime::assets() const noexcept {
-    return *assets_;
-}
-
-const VibeVoiceTokenizerWeightsBundle & VibeVoiceTokenizerWeightsRuntime::weights() const noexcept {
-    return *weights_;
-}
-
-ggml_backend_t VibeVoiceTokenizerWeightsRuntime::backend() const noexcept {
-    return backend_;
-}
-
-core::ConstantTensorCache & VibeVoiceTokenizerWeightsRuntime::constants() const noexcept {
-    return *acoustic_encoder_constants_;
-}
-
-int VibeVoiceTokenizerWeightsRuntime::threads() const noexcept {
-    return threads_;
-}
-
-VibeVoiceTokenizerLatents VibeVoiceTokenizerWeightsRuntime::encode_acoustic(const runtime::AudioBuffer & audio) const {
+VibeVoiceTokenizerLatents VibeVoiceCodecRuntime::encode_acoustic(const runtime::AudioBuffer & audio) const {
     auto encoded = encode_acoustic_batch({audio});
     return std::move(encoded.front());
 }
 
-std::vector<VibeVoiceTokenizerLatents> VibeVoiceTokenizerWeightsRuntime::encode_acoustic_batch(
+std::vector<VibeVoiceTokenizerLatents> VibeVoiceCodecRuntime::encode_acoustic_batch(
     const std::vector<runtime::AudioBuffer> & audio) const {
     if (audio.empty()) {
         throw std::runtime_error("VibeVoice acoustic tokenizer requires at least one audio prompt");
@@ -1924,6 +1569,9 @@ std::vector<VibeVoiceTokenizerLatents> VibeVoiceTokenizerWeightsRuntime::encode_
         if (waveform.empty()) {
             throw std::runtime_error("VibeVoice acoustic tokenizer resampled audio is empty");
         }
+        if (impl_->config.prompt_normalization) {
+            waveform = normalize_vibevoice_prompt_waveform(std::move(waveform), *impl_->config.prompt_normalization);
+        }
         sample_count = std::max(sample_count, static_cast<int64_t>(waveform.size()));
         waveforms.push_back(std::move(waveform));
     }
@@ -1936,27 +1584,10 @@ std::vector<VibeVoiceTokenizerLatents> VibeVoiceTokenizerWeightsRuntime::encode_
             waveform.end(),
             padded.begin() + static_cast<std::ptrdiff_t>(batch * sample_count));
     }
-    if (acoustic_encoder_graph_ == nullptr ||
-        !acoustic_encoder_graph_->matches(weights_->acoustic.encoder, batch_size, sample_count, backend_, threads_)) {
-        acoustic_encoder_graph_.reset();
-        acoustic_encoder_graph_ = std::make_unique<VibeVoiceTokenizerEncoderGraph>(
-            weights_,
-            weights_->acoustic.encoder,
-            assets_->config.acoustic_tokenizer,
-            "vibevoice.tokenizer.acoustic_encoder",
-            batch_size,
-            sample_count,
-            backend_,
-            backend_type_,
-            threads_,
-            *acoustic_encoder_constants_,
-            32ull * 1024ull * 1024ull);
-    }
-    auto encoded = acoustic_encoder_graph_->run(padded);
-    return encoded;
+    return impl_->encoder(false, batch_size, sample_count).run(padded);
 }
 
-VibeVoiceTokenizerLatents VibeVoiceTokenizerWeightsRuntime::encode_semantic(const runtime::AudioBuffer & audio) const {
+VibeVoiceTokenizerLatents VibeVoiceCodecRuntime::encode_semantic(const runtime::AudioBuffer & audio) const {
     if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
         throw std::runtime_error("VibeVoice semantic tokenizer requires non-empty audio");
     }
@@ -1968,138 +1599,40 @@ VibeVoiceTokenizerLatents VibeVoiceTokenizerWeightsRuntime::encode_semantic(cons
         throw std::runtime_error("VibeVoice semantic tokenizer resampled audio is empty");
     }
     const int64_t sample_count = static_cast<int64_t>(waveform.size());
-    if (semantic_encoder_graph_ == nullptr ||
-        !semantic_encoder_graph_->matches(weights_->semantic.encoder, 1, sample_count, backend_, threads_)) {
-        semantic_encoder_graph_.reset();
-        semantic_encoder_graph_ = std::make_unique<VibeVoiceTokenizerEncoderGraph>(
-            weights_,
-            weights_->semantic.encoder,
-            assets_->config.semantic_tokenizer,
-            "vibevoice.tokenizer.semantic_encoder",
-            1,
-            sample_count,
-            backend_,
-            backend_type_,
-            threads_,
-            *semantic_encoder_constants_,
-            32ull * 1024ull * 1024ull);
-    }
-    auto encoded = semantic_encoder_graph_->run(waveform);
+    auto encoded = impl_->encoder(true, 1, sample_count).run(waveform);
     return std::move(encoded.front());
 }
 
-runtime::AudioBuffer VibeVoiceTokenizerWeightsRuntime::decode_acoustic(const VibeVoiceTokenizerLatents & latents) const {
-    if (latents.frames <= 0 || latents.dim != assets_->config.acoustic_tokenizer.vae_dim) {
+runtime::AudioBuffer VibeVoiceCodecRuntime::decode_acoustic(const VibeVoiceTokenizerLatents & latents) const {
+    if (latents.frames <= 0 || latents.dim != impl_->config.acoustic.vae_dim) {
         throw std::runtime_error("VibeVoice acoustic decoder received invalid latent shape");
     }
     if (static_cast<int64_t>(latents.values.size()) != latents.frames * latents.dim) {
         throw std::runtime_error("VibeVoice acoustic decoder latent payload size mismatch");
     }
-    if (acoustic_decoder_graph_ == nullptr ||
-        !acoustic_decoder_graph_->matches(weights_->acoustic.decoder, latents.frames, backend_, threads_)) {
-        acoustic_decoder_graph_.reset();
-        acoustic_decoder_graph_ = std::make_unique<VibeVoiceTokenizerDecoderGraph>(
-            weights_,
-            weights_->acoustic.decoder,
-            assets_->config.acoustic_tokenizer,
-            latents.frames,
-            backend_,
-            backend_type_,
-            threads_,
-            *acoustic_decoder_constants_,
-            32ull * 1024ull * 1024ull);
+    if (!impl_->config.decoder_prefix) throw std::logic_error("VibeVoice acoustic decoder is disabled");
+    auto & slot = impl_->acoustic_decoder;
+    if (!slot || !slot->matches(latents.frames)) {
+        slot.reset();
+        slot = std::make_unique<VibeVoiceTokenizerDecoderGraph>(
+            impl_->execution, impl_->decoder, impl_->config.acoustic, latents.frames);
     }
-    auto samples = acoustic_decoder_graph_->run(latents);
-    return runtime::AudioBuffer{kTokenizerSampleRate, 1, std::move(samples)};
+    return runtime::AudioBuffer{kTokenizerSampleRate, 1, slot->run(latents)};
 }
 
-VibeVoiceTokenizerLatents VibeVoiceTokenizerWeightsRuntime::encode_acoustic_streaming(
-    const runtime::AudioBuffer & audio,
-    VibeVoiceTokenizerStreamingState & state,
-    bool is_final_chunk) const {
-    if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
-        throw std::runtime_error("VibeVoice streaming acoustic tokenizer requires non-empty audio");
-    }
-    const auto waveform = convert_vibevoice_audio_to_mono_resampled(
-        audio,
-        kTokenizerSampleRate,
-        "VibeVoice streaming acoustic tokenizer");
-    if (waveform.empty()) {
-        throw std::runtime_error("VibeVoice streaming acoustic tokenizer resampled audio is empty");
-    }
-    const int64_t sample_count = static_cast<int64_t>(waveform.size());
-    if (acoustic_streaming_graph_ == nullptr ||
-        !acoustic_streaming_graph_->matches(
-            VibeVoiceTokenizerStreamingGraph::Kind::AcousticEncoder,
-            1,
-            sample_count,
-            is_final_chunk,
-            backend_,
-            threads_)) {
-        acoustic_streaming_graph_.reset();
-        acoustic_streaming_graph_ = std::make_unique<VibeVoiceTokenizerStreamingGraph>(
-            weights_,
-            &weights_->acoustic.encoder,
-            nullptr,
-            assets_->config.acoustic_tokenizer,
-            VibeVoiceTokenizerStreamingGraph::Kind::AcousticEncoder,
-            1,
-            sample_count,
-            is_final_chunk,
-            backend_,
-            backend_type_,
-            threads_,
-            *acoustic_streaming_constants_,
-            32ull * 1024ull * 1024ull);
-    }
-    return acoustic_streaming_graph_->run_acoustic_encoder(waveform, state);
+VibeVoiceTokenizerLatents VibeVoiceCodecRuntime::encode_acoustic_streaming(
+    const runtime::AudioBuffer & audio, VibeVoiceTokenizerStreamingState & state, bool final) const {
+    return impl_->encode_stream(Impl::Stream::Kind::AcousticEncoder, audio, state, final);
 }
 
-VibeVoiceTokenizerLatents VibeVoiceTokenizerWeightsRuntime::encode_semantic_streaming(
-    const runtime::AudioBuffer & audio,
-    VibeVoiceTokenizerStreamingState & state,
-    bool is_final_chunk) const {
-    if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
-        throw std::runtime_error("VibeVoice streaming semantic tokenizer requires non-empty audio");
-    }
-    const auto waveform = convert_vibevoice_audio_to_mono_resampled(
-        audio,
-        kTokenizerSampleRate,
-        "VibeVoice streaming semantic tokenizer");
-    if (waveform.empty()) {
-        throw std::runtime_error("VibeVoice streaming semantic tokenizer resampled audio is empty");
-    }
-    const int64_t sample_count = static_cast<int64_t>(waveform.size());
-    if (semantic_streaming_graph_ == nullptr ||
-        !semantic_streaming_graph_->matches(
-            VibeVoiceTokenizerStreamingGraph::Kind::SemanticEncoder,
-            1,
-            sample_count,
-            is_final_chunk,
-            backend_,
-            threads_)) {
-        semantic_streaming_graph_.reset();
-        semantic_streaming_graph_ = std::make_unique<VibeVoiceTokenizerStreamingGraph>(
-            weights_,
-            &weights_->semantic.encoder,
-            nullptr,
-            assets_->config.semantic_tokenizer,
-            VibeVoiceTokenizerStreamingGraph::Kind::SemanticEncoder,
-            1,
-            sample_count,
-            is_final_chunk,
-            backend_,
-            backend_type_,
-            threads_,
-            *semantic_streaming_constants_,
-            32ull * 1024ull * 1024ull);
-    }
-    return semantic_streaming_graph_->run_semantic_encoder(waveform, state);
+VibeVoiceTokenizerLatents VibeVoiceCodecRuntime::encode_semantic_streaming(
+    const runtime::AudioBuffer & audio, VibeVoiceTokenizerStreamingState & state, bool final) const {
+    return impl_->encode_stream(Impl::Stream::Kind::SemanticEncoder, audio, state, final);
 }
 
-std::vector<VibeVoiceTokenizerLatents> VibeVoiceTokenizerWeightsRuntime::encode_semantic_streaming_batch(
+std::vector<VibeVoiceTokenizerLatents> VibeVoiceCodecRuntime::encode_semantic_streaming_batch(
     const std::vector<runtime::AudioBuffer> & audio,
-    std::vector<VibeVoiceTokenizerStreamingState *> states) const {
+    const std::vector<VibeVoiceTokenizerStreamingState *> & states) const {
     if (audio.empty()) {
         throw std::runtime_error("VibeVoice batch streaming semantic tokenizer requires non-empty audio");
     }
@@ -2128,72 +1661,26 @@ std::vector<VibeVoiceTokenizerLatents> VibeVoiceTokenizerWeightsRuntime::encode_
         waveforms.push_back(std::move(waveform));
     }
     const int64_t batch_size = static_cast<int64_t>(audio.size());
-    if (semantic_streaming_graph_ == nullptr ||
-        !semantic_streaming_graph_->matches(
-            VibeVoiceTokenizerStreamingGraph::Kind::SemanticEncoder,
-            batch_size,
-            sample_count,
-            false,
-            backend_,
-            threads_)) {
-        semantic_streaming_graph_.reset();
-        semantic_streaming_graph_ = std::make_unique<VibeVoiceTokenizerStreamingGraph>(
-            weights_,
-            &weights_->semantic.encoder,
-            nullptr,
-            assets_->config.semantic_tokenizer,
-            VibeVoiceTokenizerStreamingGraph::Kind::SemanticEncoder,
-            batch_size,
-            sample_count,
-            false,
-            backend_,
-            backend_type_,
-            threads_,
-            *semantic_streaming_constants_,
-            32ull * 1024ull * 1024ull);
-    }
-    return semantic_streaming_graph_->run_semantic_encoder_batch(waveforms, states);
+    return impl_->stream(Impl::Stream::Kind::SemanticEncoder, batch_size, sample_count, false)
+        .run_semantic_encoder_batch(waveforms, states);
 }
 
-runtime::AudioBuffer VibeVoiceTokenizerWeightsRuntime::decode_acoustic_streaming(
+runtime::AudioBuffer VibeVoiceCodecRuntime::decode_acoustic_streaming(
     const VibeVoiceTokenizerLatents & latents,
     VibeVoiceTokenizerStreamingState & state) const {
-    if (latents.frames <= 0 || latents.dim != assets_->config.acoustic_tokenizer.vae_dim) {
+    if (latents.frames <= 0 || latents.dim != impl_->config.acoustic.vae_dim) {
         throw std::runtime_error("VibeVoice streaming acoustic decoder received invalid latent shape");
     }
     if (static_cast<int64_t>(latents.values.size()) != latents.frames * latents.dim) {
         throw std::runtime_error("VibeVoice streaming acoustic decoder latent payload size mismatch");
     }
-    if (acoustic_streaming_graph_ == nullptr ||
-        !acoustic_streaming_graph_->matches(
-            VibeVoiceTokenizerStreamingGraph::Kind::AcousticDecoder,
-            1,
-            latents.frames,
-            false,
-            backend_,
-            threads_)) {
-        acoustic_streaming_graph_.reset();
-        acoustic_streaming_graph_ = std::make_unique<VibeVoiceTokenizerStreamingGraph>(
-            weights_,
-            nullptr,
-            &weights_->acoustic.decoder,
-            assets_->config.acoustic_tokenizer,
-            VibeVoiceTokenizerStreamingGraph::Kind::AcousticDecoder,
-            1,
-            latents.frames,
-            false,
-            backend_,
-            backend_type_,
-            threads_,
-            *acoustic_streaming_constants_,
-            32ull * 1024ull * 1024ull);
-    }
-    return acoustic_streaming_graph_->run_acoustic_decoder(latents, state);
+    return impl_->stream(Impl::Stream::Kind::AcousticDecoder, 1, latents.frames, false)
+        .run_acoustic_decoder(latents, state);
 }
 
-std::vector<runtime::AudioBuffer> VibeVoiceTokenizerWeightsRuntime::decode_acoustic_streaming_batch(
+std::vector<runtime::AudioBuffer> VibeVoiceCodecRuntime::decode_acoustic_streaming_batch(
     const std::vector<VibeVoiceTokenizerLatents> & latents,
-    std::vector<VibeVoiceTokenizerStreamingState *> states) const {
+    const std::vector<VibeVoiceTokenizerStreamingState *> & states) const {
     if (latents.empty()) {
         throw std::runtime_error("VibeVoice batch streaming acoustic decoder requires non-empty latents");
     }
@@ -2201,12 +1688,12 @@ std::vector<runtime::AudioBuffer> VibeVoiceTokenizerWeightsRuntime::decode_acous
         throw std::runtime_error("VibeVoice batch streaming acoustic decoder state count mismatch");
     }
     const int64_t frames = latents.front().frames;
-    if (frames <= 0 || latents.front().dim != assets_->config.acoustic_tokenizer.vae_dim) {
+    if (frames <= 0 || latents.front().dim != impl_->config.acoustic.vae_dim) {
         throw std::runtime_error("VibeVoice batch streaming acoustic decoder received invalid latent shape");
     }
     const size_t per_sample = static_cast<size_t>(frames * latents.front().dim);
     for (const auto & item : latents) {
-        if (item.frames != frames || item.dim != assets_->config.acoustic_tokenizer.vae_dim) {
+        if (item.frames != frames || item.dim != impl_->config.acoustic.vae_dim) {
             throw std::runtime_error("VibeVoice batch streaming acoustic decoder requires uniform latent shape");
         }
         if (item.values.size() != per_sample) {
@@ -2214,31 +1701,8 @@ std::vector<runtime::AudioBuffer> VibeVoiceTokenizerWeightsRuntime::decode_acous
         }
     }
     const int64_t batch_size = static_cast<int64_t>(latents.size());
-    if (acoustic_streaming_graph_ == nullptr ||
-        !acoustic_streaming_graph_->matches(
-            VibeVoiceTokenizerStreamingGraph::Kind::AcousticDecoder,
-            batch_size,
-            frames,
-            false,
-            backend_,
-            threads_)) {
-        acoustic_streaming_graph_.reset();
-        acoustic_streaming_graph_ = std::make_unique<VibeVoiceTokenizerStreamingGraph>(
-            weights_,
-            nullptr,
-            &weights_->acoustic.decoder,
-            assets_->config.acoustic_tokenizer,
-            VibeVoiceTokenizerStreamingGraph::Kind::AcousticDecoder,
-            batch_size,
-            frames,
-            false,
-            backend_,
-            backend_type_,
-            threads_,
-            *acoustic_streaming_constants_,
-            32ull * 1024ull * 1024ull);
-    }
-    return acoustic_streaming_graph_->run_acoustic_decoder_batch(latents, states);
+    return impl_->stream(Impl::Stream::Kind::AcousticDecoder, batch_size, frames, false)
+        .run_acoustic_decoder_batch(latents, states);
 }
 
-}  // namespace engine::models::vibevoice_asr
+}  // namespace engine::codecs
