@@ -332,8 +332,11 @@ SileroRuntime::ChunkResult SileroRuntime::infer_chunk(
     core::write_tensor_f32(chunk_graph_->cell_in, cell_);
     engine::debug::timing_log_scalar("silero_vad.chunk.input_upload_ms", engine::debug::elapsed_ms(upload_start));
     const auto compute_start = Clock::now();
-    engine::core::compute_backend_graph(execution_context_->backend(), chunk_graph_->graph);
+    const ggml_status status = engine::core::compute_backend_graph(execution_context_->backend(), chunk_graph_->graph);
     engine::debug::timing_log_scalar("silero_vad.chunk.graph.compute_ms", engine::debug::elapsed_ms(compute_start));
+    if (status != GGML_STATUS_SUCCESS) {
+        throw std::runtime_error("Silero VAD chunk graph compute failed");
+    }
 
     const auto read_start = Clock::now();
     std::vector<float> probability(static_cast<size_t>(batch), 0.0f);
