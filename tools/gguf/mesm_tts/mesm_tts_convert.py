@@ -29,6 +29,7 @@ from safetensors.numpy import save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mesm_tts_unpack import unpack_model  # noqa: E402
+from mesm_tts_variant_maps import LITE_TO_V2F  # noqa: E402
 
 # Pinned upstream revision of https://huggingface.co/mesmertech/mesm-tts (2026-12-22).
 REVISION = "40a3b2aa25ac9f1eea64b7ecb1da39891590820e"
@@ -36,7 +37,14 @@ SOURCES = {
     # name: (file in the repo, sha256)
     "v2f_noint8": ("onnx/heart/v2f_noint8.onnx",
                    "cebb3091a8e03042be56896be56c74f5f1731a5cb17f66b3092ed408ae6b0225"),
+    "v2f_lite_noint8": ("onnx/heart/v2f_lite_noint8.onnx",
+                        "1a80197348702930b95aa2cab8f38f5a4d43cea0449a766e58d5b59017ebe825"),
 }
+
+# Exports whose clean graph is structurally parallel to v2f (same node sequence,
+# only widths differ). Their anonymized initializer names are translated to the
+# v2f names NAME_MAP knows before mapping; see mesm_tts_variant_maps.py.
+DERIVED_VARIANTS = {"v2f_lite_noint8": LITE_TO_V2F}
 
 # Semantic names for every meaningful tensor of the Heart v2f_noint8 clean graph.
 # Order within a segment follows graph order. Source names are per-export and are not
@@ -208,9 +216,11 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         raise ValueError(f'unfoldable constant chains: {skipped}')
     tensors, entries = {}, []
     mapped = set()
+    translation = DERIVED_VARIANTS.get(match, {})
     for initializer in clean.graph.initializer:
         original = numpy_helper.to_array(initializer)
-        name = initializer.name
+        raw_name = initializer.name
+        name = translation.get(raw_name, raw_name)
         if name in NAME_MAP:
             target = NAME_MAP[name]
             mapped.add(name)
@@ -226,7 +236,7 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         if not np.isfinite(value.astype(np.float64)).all():
             raise ValueError(f"non-finite tensor: {target}")
         tensors[target] = value
-        entries.append({"source": name, "name": target, "dtype": str(value.dtype),
+        entries.append({"source": raw_name, "name": target, "dtype": str(value.dtype),
                         "shape": list(value.shape),
                         "sha256": hashlib.sha256(value.tobytes()).hexdigest()})
     unused = set(NAME_MAP) - mapped

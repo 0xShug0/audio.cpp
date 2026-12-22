@@ -9,9 +9,10 @@ architecture of the exported ONNX graphs and the planned audio.cpp integration.
 the converter (`tools/gguf/mesm_tts/mesm_tts_convert.py`), the text side, the decoder and
 the vocoder are landed; each stage matches onnxruntime on the pinned v2f export (text-side
 and decoder stage traces, exact waveform with matched noise). The session synthesizes
-end-to-end from prephonemized input or raw text (espeak-ng frontend). Still missing: full
-misaki G2P parity, the other variants (v2f_lite, v2g, Phonon voices) and statistical
-parity (WER/UTMOS) with free noise.
+end-to-end from prephonemized input or raw text (espeak-ng frontend). The narrower
+**v2f_lite** variant is supported as well (same graph, smaller widths; see Variants
+below). Still missing: full misaki G2P parity, the remaining variants (v2g, Phonon
+voices) and statistical parity (WER/UTMOS) with free noise.
 
 ## Provenance
 
@@ -131,10 +132,33 @@ The prephonemized `phonemes` option bypasses G2P and chunking, like `generate_fr
 
 - `family: mesm_tts`, task `tts`, English only; GGUF weights produced by
   `tools/gguf/mesm_tts_convert.py` from the unpacked graph.
-- First target: Heart v2f (default voice/model). v2f_lite, v2g and the Phonon voices are
-  planned follow-ups; the converter and session are written so extra variants are more
-  weights, not new code paths, where possible (v2g drops the LSTM; Phonon voices swap
-  the trunk widths and add a content branch).
+- First target: Heart v2f (default voice/model), followed by v2f_lite (landed). v2g and
+  the Phonon voices are planned follow-ups; the converter and session are written so
+  extra variants are more weights, not new code paths, where possible (v2g drops the
+  LSTM; Phonon voices swap the trunk widths and add a content branch).
+
+## Variants
+
+All Heart exports share one clean graph structure; only the widths differ. v2f_lite
+narrows the transformer (`model_dim` 256→192, loop FFN 768→576), the projection
+(192→160), the WaveNet FFN (384→320), the BiLSTM (hidden 96→64) and the decoder trunk
+(front 192→128, up 96→64). The embedding, position table, MLP, head and vocoder are
+identical.
+
+- **Converter**: `tools/gguf/mesm_tts/mesm_tts_variant_maps.py` freezes the
+  initializer-name bijection between the v2f and v2f_lite exports (derived by walking
+  the two clean graphs in parallel; 311 entries, 0 conflicts). The converter translates
+  raw names through the map before applying `NAME_MAP`, pins both sources by sha256 in
+  `SOURCES`, and records the export's `raw_name` plus the variant key in the manifest.
+- **Session**: width-sensitive components infer their dimensions from the weight shapes
+  (text side: `ts.in_proj.bias`, `ts.loop.ffn_up.bias`, `ts.proj.bias`,
+  `ts.wnet.0.ffn_up.bias`, `dec.lstm.r`; decoder: `dec.trunk.conv1`, `dec.up.res0.conv1`)
+  instead of hard-coding them, so one binary runs both variants. `load_assets` accepts
+  either variant and validates the width-invariant anchors.
+- **Parity fixtures**: the exports anonymize intermediate node names independently, so
+  `tests/mesm_tts/text_side_reference.py` takes an optional `--trace-map` JSON translating
+  the reference anchor names to the variant's (derived by node-index correspondence
+  between the two raw graphs; the correspondence is validated by shape probes).
 - Parity reference: the `*_noint8` ONNX under onnxruntime with the in-graph noise
   replaced by a graph input (the harness in the branch history), checked on the repo
   check sentences with matched noise (exact), then statistically (WER/UTMOS) with free

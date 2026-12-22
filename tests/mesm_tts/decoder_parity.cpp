@@ -73,10 +73,11 @@ int main(int argc, char ** argv) {
             const auto frames = integer(item.require("frames"));
             DecoderInput input;
             const auto & traces = item.require("traces").as_object();
+            // Sizes come from the manifest: the hidden width varies with the variant.
             input.features = read(fixtures / traces.at("features").require("file").as_string(),
-                                  static_cast<size_t>(frames) * 512);
+                                  static_cast<size_t>(traces.at("features").require("count").as_number()));
             input.hidden = read(fixtures / traces.at("hidden").require("file").as_string(),
-                                static_cast<size_t>(frames) * 192);
+                                static_cast<size_t>(traces.at("hidden").require("count").as_number()));
             const auto result = decoder.run(input);
             require(result.frames == frames, "frame mismatch");
             Value::Array trace_reports;

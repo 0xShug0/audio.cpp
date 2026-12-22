@@ -112,6 +112,9 @@ def main() -> int:
     ap.add_argument("--onnx", type=Path, required=True)
     ap.add_argument("--tokenizer", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--trace-map", type=Path, default=None,
+                    help="optional JSON {reference anchor: variant anchor} for exports whose "
+                         "anonymized node names differ (derived by node-index correspondence)")
     args = ap.parse_args()
 
     from misaki import en, espeak
@@ -126,10 +129,22 @@ def main() -> int:
         ids = [0] + [vocab[c] for c in ps if c in vocab] + [0]
         return np.array(ids[:512], dtype=np.int64)
 
+    # Exports anonymize intermediate node names independently, so a variant's
+    # names can differ from the reference's. The optional trace map (derived by
+    # node-index correspondence between the two exports) translates them.
+    anchor_map = {}
+    if args.trace_map is not None:
+        anchor_map = json.loads(args.trace_map.read_text(encoding="utf-8"))
+
+    def anchor(name):
+        return anchor_map.get(name, name)
+
+    traces = {anchor(a): name for a, name in TRACES.items()}
+
     # The text-only session probes the frame count without touching the noise
     # ladder; the full session then reruns with the exact seeded noise stream.
-    probe_session = make_session(args.onnx, list(TRACES) + ["oZ"])
-    full_session = make_session(args.onnx, list(TRACES) + ["oZ", "sr", "q5", "waveform"])
+    probe_session = make_session(args.onnx, list(traces) + [anchor("oZ")])
+    full_session = make_session(args.onnx, list(traces) + [anchor("oZ"), anchor("sr"), anchor("q5"), "waveform"])
 
     args.out.mkdir(parents=True, exist_ok=True)
     cases = []
@@ -141,7 +156,7 @@ def main() -> int:
         out = probe_session.run(None, feed)
         names = [o.name for o in probe_session.get_outputs()]
         got = dict(zip(names, out))
-        frames = int(got["oZ"][-1])
+        frames = int(np.ravel(got[anchor("oZ")])[-1])
         noise_count = 2 * 75 * (4 * frames + 1)
         rng = np.random.default_rng(42)
         noise = rng.random(noise_count).astype(np.float32)
@@ -150,13 +165,13 @@ def main() -> int:
         names = [o.name for o in full_session.get_outputs()]
         got = dict(zip(names, out))
         case = {"id": f"case{i}", "ids": ids.tolist(), "frames": frames,
-                "durations": np.diff(np.concatenate([[0], got["oZ"]])).tolist(), "traces": {},
+                "durations": np.diff(np.concatenate([[0], np.ravel(got[anchor("oZ")])])).tolist(), "traces": {},
                 "vocoder": {}}
-        for trace in ("sr", "q5"):
-            values = np.ascontiguousarray(np.asarray(got[trace]).reshape(-1)).astype(np.float32)
-            file = f"{case['id']}_voc_{trace}.f32"
+        for native, key in (("sr", anchor("sr")), ("q5", anchor("q5"))):
+            values = np.ascontiguousarray(np.asarray(got[key]).reshape(-1)).astype(np.float32)
+            file = f"{case['id']}_voc_{native}.f32"
             values.tofile(args.out / file)
-            case["vocoder"][trace] = {"file": file, "count": int(values.size)}
+            case["vocoder"][native] = {"file": file, "count": int(values.size)}
         file = f"{case['id']}_voc_noise.f32"
         noise.tofile(args.out / file)
         case["vocoder"]["noise"] = {"file": file, "count": int(noise.size)}
@@ -164,14 +179,15 @@ def main() -> int:
         file = f"{case['id']}_voc_waveform.f32"
         waveform.tofile(args.out / file)
         case["vocoder"]["waveform"] = {"file": file, "count": int(waveform.size)}
-        for name, trace in TRACES.items():
+        for name, trace in traces.items():
             values = got[name]
-            if name in {"nL", "nV", "pa", "pF", "pY", "ql", "qz", "qN", "r1", "rh"}:
+            if trace in {"mlp_out", "proj_out", "features", "front", "up", "init",
+                         "block0", "block1", "block2", "up64"}:
                 # Channel-first exports; everything else is already time-major.
                 # [1, C, T] channel-first exports: present as row-major [T, C].
                 values = np.ascontiguousarray(np.transpose(values[0], (1, 0)))
-            elif name == "ps":
-                values = np.ascontiguousarray(values.reshape(-1, 192))
+            elif trace == "hidden":
+                values = np.ascontiguousarray(values.reshape(values.shape[0], -1))
             values = np.ascontiguousarray(np.asarray(values).reshape(-1)).astype(np.float32)
             file = f"{case['id']}_{trace}.f32"
             values.tofile(args.out / file)

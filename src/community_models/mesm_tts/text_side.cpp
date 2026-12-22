@@ -19,8 +19,12 @@ namespace engine::community_models::mesm_tts {
 namespace {
 
 constexpr int64_t kMaxTokens = 512;
-constexpr int vocab = 178, token_dim = 128, model_dim = 256, heads = 4, head_dim = 64;
-constexpr int proj_dim = 192, mlp_dim = 512, wnet_ffn = 384, lstm_hidden = 96, dur_bins = 50;
+// Architecture constants shared by every Heart variant. The width constants
+// (model_dim, proj_dim, mlp_dim, wnet_ffn, loop_ffn, lstm_hidden, head_dim)
+// differ between v2f and v2f_lite and are inferred from the weight shapes in
+// the Impl constructor instead.
+constexpr int vocab = 178, token_dim = 128, heads = 4;
+constexpr int dur_bins = 50;
 constexpr int layers = 3, wnet_blocks = 4;
 // The export normalizes the transformer stack with 1e-12 and the WaveNet stack with 1e-5.
 constexpr float kTransformerEps = 1.0e-12F, kWaveNetEps = 1.0e-5F;
@@ -65,6 +69,26 @@ class TextSide::Impl {
           duration_graph_(execution, {"mesm_tts.text_side.duration", 8 * 1024 * 1024, 32768}),
           frame_graph_(execution, {"mesm_tts.text_side.frames", 64 * 1024 * 1024, 262144}) {
         retain_traces_ = retain_traces;
+        // Infer the variant widths from a few unambiguous weight shapes; the
+        // loads below then validate every tensor against them.
+        auto dim = [&](const std::string & name) {
+            const auto shape = source.require_metadata(name).shape;
+            if (shape.size() != 1)
+                throw std::invalid_argument("mesm-tts text side: cannot infer width from " + name);
+            return shape[0];
+        };
+        model_dim = dim("ts.in_proj.bias");
+        loop_ffn = dim("ts.loop.ffn_up.bias");
+        mlp_dim = dim("ts.mlp.up.bias");
+        proj_dim = dim("ts.proj.bias");
+        wnet_ffn = dim("ts.wnet.0.ffn_up.bias");
+        {
+            const auto recurrent = source.require_metadata("dec.lstm.r").shape;
+            if (recurrent.size() != 3 || recurrent[1] != 4 * recurrent[2])
+                throw std::invalid_argument("mesm-tts text side: unexpected dec.lstm.r shape");
+            lstm_hidden = recurrent[2];
+        }
+        head_dim = model_dim / heads;
         auto load = [&](const std::string & name, std::initializer_list<int64_t> shape) {
             return weights_.load_f32_tensor(source, name, shape).tensor;
         };
@@ -75,8 +99,8 @@ class TextSide::Impl {
         in_proj_ = load_linear(weights_, source, "ts.in_proj", token_dim, model_dim);
         loop_qkv_ = load_linear(weights_, source, "ts.loop.qkv", model_dim, 3 * model_dim);
         loop_attn_out_ = load_linear(weights_, source, "ts.loop.attn_out", model_dim, model_dim);
-        loop_ffn_up_ = load_linear(weights_, source, "ts.loop.ffn_up", model_dim, wnet_ffn * 2);
-        loop_ffn_down_ = load_linear(weights_, source, "ts.loop.ffn_down", wnet_ffn * 2, model_dim);
+        loop_ffn_up_ = load_linear(weights_, source, "ts.loop.ffn_up", model_dim, loop_ffn);
+        loop_ffn_down_ = load_linear(weights_, source, "ts.loop.ffn_down", loop_ffn, model_dim);
         // The export shares two LN parameter sets across the stack: attn_norm serves the
         // post-attention norm, ffn_norm the pre-attention norm (and the pre-MLP norm).
         loop_post_norm_ = modules::binding::norm_from_source(weights_, source, "ts.loop.attn_norm", model_dim);
@@ -233,8 +257,8 @@ class TextSide::Impl {
             trace(context, "layer" + std::to_string(layer + 1) + "_attn", x);
             auto * normalized = norm(context, x, loop_post_norm_, model_dim, kTransformerEps, length);
             auto * ffn = project(context, gelu(context,
-                                 project(context, normalized, loop_ffn_up_, model_dim, wnet_ffn * 2, length)),
-                loop_ffn_down_, wnet_ffn * 2, model_dim, length);
+                                 project(context, normalized, loop_ffn_up_, model_dim, loop_ffn, length)),
+                loop_ffn_down_, loop_ffn, model_dim, length);
             x = ggml_add(ctx, normalized, ffn);
             trace(context, "layer" + std::to_string(layer + 1) + "_out", x);
         }
@@ -381,6 +405,8 @@ class TextSide::Impl {
         traces_[name] = ggml_cont(context.ggml, tensor);
     }
 
+    // Variant widths inferred from the weight shapes in the constructor.
+    int64_t model_dim = 0, loop_ffn = 0, mlp_dim = 0, proj_dim = 0, wnet_ffn = 0, lstm_hidden = 0, head_dim = 0;
     core::BackendWeightStore weights_;
     core::PreparedGraph duration_graph_, frame_graph_;
     modules::LinearWeights in_proj_, loop_qkv_, loop_attn_out_, loop_ffn_up_, loop_ffn_down_, mlp_up_, mlp_down_,

@@ -16,9 +16,11 @@
 namespace engine::community_models::mesm_tts {
 namespace {
 
-constexpr int64_t kFeatures = 512, kHidden = 192;
+// Architecture constants shared by every Heart variant. The trunk/front widths
+// (kHidden, up_channels, up_out) differ between v2f and v2f_lite and are
+// inferred from the weight shapes in the Impl constructor.
+constexpr int64_t kFeatures = 512;
 constexpr int trunk_channels = 194, trunk_input_channels = 514, trunk_width = 128, narrow_width = 64;
-constexpr int up_channels = 192, up_out = 96;
 constexpr int head_dim = 160, head_hidden = 480, head_blocks = 4;
 // Export scalars: 1/sqrt(2) residual damping, the scalar1 head gain, norm epsilons.
 constexpr float kDamp = 0.70710677F, kScalarGain = 100.0F, kEps = 1.0e-5F;
@@ -36,6 +38,16 @@ class Decoder::Impl {
         : weights_(execution.backend(), execution.backend_type(), "mesm_tts.decoder.weights", 32 * 1024 * 1024),
           graph_(execution, {"mesm_tts.decoder", 32 * 1024 * 1024, 65536}) {
         retain_traces_ = retain_traces;
+        // Infer the variant widths from unambiguous weight shapes; the loads
+        // below then validate every tensor against them.
+        {
+            const auto conv1 = source.require_metadata("dec.trunk.conv1.weight").shape;
+            if (conv1.size() != 3)
+                throw std::invalid_argument("mesm-tts decoder: unexpected dec.trunk.conv1 shape");
+            kHidden = conv1[1];
+            up_channels = source.require_metadata("dec.trunk.conv1.bias").shape[0];
+            up_out = source.require_metadata("dec.up.res0.conv1.bias").shape[0];
+        }
         auto f32 = [&](const std::string & name, std::initializer_list<int64_t> shape) {
             return weights_.load_f32_tensor(source, name, std::vector<int64_t>(shape)).tensor;
         };
@@ -498,6 +510,9 @@ class Decoder::Impl {
     }
 
   private:
+    // Variant widths inferred from the weight shapes in the constructor.
+    int64_t kHidden = 0;
+    int up_channels = 0, up_out = 0;
     core::BackendWeightStore weights_;
     core::PreparedGraph graph_;
     ggml_context * ctx_ = nullptr;
