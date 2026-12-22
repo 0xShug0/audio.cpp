@@ -104,6 +104,7 @@ struct WeightNormOptions {
     double min_squared_norm = 0;
     bool reject_zero = false;
     bool require_legacy_layout = false;
+    bool fold_in_place = false;
 };
 
 template <typename Store>
@@ -163,12 +164,9 @@ core::TensorValue weight_norm_tensor_from_source(
     return store.make_from_f32(shape, storage_type, std::move(folded));
 }
 
-template <typename Store>
-core::TensorValue weight_norm_tensor_from_source(
-    Store & store,
+inline std::vector<float> fold_weight_norm_from_source(
     const assets::TensorSource & source,
     const std::string & prefix,
-    assets::TensorStorageType storage_type,
     const core::TensorShape & shape,
     WeightNormOptions options) {
     if (shape.rank == 0 || shape.dims[0] <= 0) {
@@ -194,28 +192,30 @@ core::TensorValue weight_norm_tensor_from_source(
         }
     }
     const int64_t leading = shape.dims[0];
-    const auto weight_v = source.require_f32(weight_v_name, weight_shape);
+    auto weight_v = source.require_f32(weight_v_name, weight_shape);
     const auto weight_g_meta = source.require_metadata(weight_g_name);
     if (options.require_legacy_layout) {
-        std::vector<int64_t> expected(shape.rank, 1);
-        expected[0] = leading;
-        if (weight_g_meta.shape != expected) throw std::runtime_error(prefix + " weight-norm g shape mismatch");
-    }
-    int64_t weight_g_elements = 1;
-    for (const int64_t dim : weight_g_meta.shape) {
-        weight_g_elements *= dim;
-    }
-    if (weight_g_elements != leading) {
-        throw std::runtime_error(prefix + " weight-norm g shape mismatch");
+        const auto & dims = weight_g_meta.shape;
+        if (dims.size() != shape.rank || dims[0] != leading ||
+            !std::all_of(dims.begin() + 1, dims.end(), [](int64_t dim) { return dim == 1; })) {
+            throw std::runtime_error(prefix + " weight-norm g shape mismatch");
+        }
+    } else {
+        int64_t elements = 1;
+        for (const int64_t dim : weight_g_meta.shape) elements *= dim;
+        if (elements != leading) throw std::runtime_error(prefix + " weight-norm g shape mismatch");
     }
     const auto weight_g = source.require_f32(weight_g_name, weight_g_meta.shape);
 
-    std::vector<float> folded(weight_v.size(), 0.0F);
+    std::vector<float> output;
+    if (!options.fold_in_place) output.resize(weight_v.size());
+    auto & folded = options.fold_in_place ? weight_v : output;
     for (int64_t row = 0; row < leading; ++row) {
-        const size_t base = static_cast<size_t>(row * inner_size);
+        const float * values = weight_v.data() + row * inner_size;
+        float * result = folded.data() + row * inner_size;
         double norm_sq = 0.0;
         for (int64_t index = 0; index < inner_size; ++index) {
-            const float value = weight_v[base + static_cast<size_t>(index)];
+            const float value = values[index];
             norm_sq += static_cast<double>(value) * static_cast<double>(value);
         }
         if (options.reject_zero && norm_sq == 0.0) {
@@ -238,10 +238,10 @@ core::TensorValue weight_norm_tensor_from_source(
                 throw std::invalid_argument("Unknown weight normalization precision");
         }
         for (int64_t index = 0; index < inner_size; ++index) {
-            folded[base + static_cast<size_t>(index)] = weight_v[base + static_cast<size_t>(index)] * scale;
+            result[index] = values[index] * scale;
         }
     }
-    return store.make_from_f32(shape, storage_type, std::move(folded));
+    return std::move(folded);
 }
 
 template <typename Store, typename TensorData>
@@ -695,12 +695,9 @@ Conv1dWeights weight_norm_conv1d_from_source(
     bool use_bias,
     WeightNormOptions options) {
     Conv1dWeights weights;
-    weights.weight = weight_norm_tensor_from_source(
-        store,
-        source,
-        prefix,
-        storage_type,
-        core::TensorShape::from_dims({out_channels, in_channels, kernel_size}), options);
+    const auto shape = core::TensorShape::from_dims({out_channels, in_channels, kernel_size});
+    weights.weight = store.make_from_f32(
+        shape, storage_type, fold_weight_norm_from_source(source, prefix, shape, options));
     if (use_bias) {
         weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
     }
@@ -885,12 +882,9 @@ ConvTranspose1dWeights weight_norm_conv_transpose1d_from_source(
     bool use_bias,
     WeightNormOptions options) {
     ConvTranspose1dWeights weights;
-    weights.weight = weight_norm_tensor_from_source(
-        store,
-        source,
-        prefix,
-        storage_type,
-        core::TensorShape::from_dims({in_channels, out_channels, kernel_size}), options);
+    const auto shape = core::TensorShape::from_dims({in_channels, out_channels, kernel_size});
+    weights.weight = store.make_from_f32(
+        shape, storage_type, fold_weight_norm_from_source(source, prefix, shape, options));
     if (use_bias) {
         weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
     }

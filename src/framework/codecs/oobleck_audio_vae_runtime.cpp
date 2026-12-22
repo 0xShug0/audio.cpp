@@ -113,7 +113,7 @@ std::string join_name(const std::string & prefix, const std::string & name) {
 
 // Clamp the squared norm before rounding to float and taking the square root.
 constexpr binding::WeightNormOptions kWeightNorm{
-    binding::WeightNormScale::FloatSquaredNorm, 1.0e-24, false, true};
+    binding::WeightNormScale::FloatSquaredNorm, 1.0e-24, false, true, /*fold_in_place=*/true};
 
 modules::SnakeBeta1dWeights load_snake(
     core::BackendWeightStore & store,

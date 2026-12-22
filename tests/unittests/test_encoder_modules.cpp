@@ -1362,7 +1362,7 @@ void test_weight_norm_binding() {
     source.shapes = {{"conv.weight_v", {1, 1, 2}}, {"conv.weight_g", {1, 1, 1}}};
     constexpr auto type = assets::TensorStorageType::F32;
     constexpr binding::WeightNormOptions strict{binding::WeightNormScale::Double, 0, true, true};
-    constexpr binding::WeightNormOptions clamped{binding::WeightNormScale::FloatSquaredNorm, 1e-24, false, true};
+    constexpr binding::WeightNormOptions clamped{binding::WeightNormScale::FloatSquaredNorm, 1e-24, false, true, /*fold_in_place=*/true};
     const auto normal = binding::weight_norm_conv1d_from_source(store, source, "conv", type, 1, 1, 2, false);
     const auto precise = binding::weight_norm_conv1d_from_source(store, source, "conv", type, 1, 1, 2, false, strict);
     const auto rounded = binding::conv_transpose1d_from_source_resolving_weight_norm(
