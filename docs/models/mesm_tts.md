@@ -1,0 +1,132 @@
+# mesm-tts (draft — work in progress)
+
+mesm-tts (https://huggingface.co/mesmertech/mesm-tts) is a family of tiny English
+text-to-speech voices distilled from Kokoro-82M (the "Heart" line) and
+gradium/phonon-31m-en (the Phonon voices). This document records the reverse-engineered
+architecture of the exported ONNX graphs and the planned audio.cpp integration.
+
+**Status: design.** Nothing here runs yet. The unpacker
+(`tools/gguf/mesm_tts_unpack.py`) is landed and verified; the session is not.
+
+## Provenance
+
+The exports are produced by mesmertech's private `paradee-pack_weights` (producer
+string in every graph). The architecture descends from
+https://github.com/sahilmahendrakar/paradee (Apache-2.0), whose training tree contains
+the text-side student, the decoder student, and the "v2" source-filter head
+(`training/scripts/vhead.py`) this family's vocoder implements. Paradee v1.1's
+178-token vocabulary is byte-identical to mesm-tts's `tokenizer.json`.
+
+The released graphs hide their weights behind int4/int6/int8 grids that are unpacked by
+pure-constant op chains at run time, and they generate their noise excitation in-graph.
+`tools/gguf/mesm_tts_unpack.py` constant-folds those chains and emits a clean ONNX that
+is bit-for-bit identical to the original under onnxruntime (verified for v2f, v2g and
+the Phonon voices with matched noise). All descriptions below are of the clean graphs.
+
+## Interface
+
+- Input `input_ids` int64 `[1, T]`, T <= 512: misaki 0.9.4 English G2P phonemes mapped
+  through the 178-symbol character vocabulary, `$`/0 at both ends.
+- Input `speed` float32 `[1]`: scales predicted durations (duration / speed).
+- Output `waveform` float32 `[1, samples]` at 24 kHz. The model draws its own noise;
+  two runs differ slightly in the noisy parts.
+- Long text is split into sentences (and over-long phoneme strings at clause
+  punctuation) to fit the 512-id window; joining/gain rules live in the reference
+  `tts.py` (`join`, `level`).
+
+## Architecture (Heart v2f; v2g removes the LSTM and widens some convs)
+
+### Text side (`ts.`)
+
+| stage | shapes |
+|---|---|
+| token embedding + LN | (178, 128), LN(128) |
+| position embedding | (512, 128), sliced to T |
+| input projection | 128 -> 256 |
+| 3 transformer layers, **all weights shared** | QKV 256->768 (4 heads x 64), attn out 256->256, post-LN(256), FFN 256->768 GELU ->256, post-LN(256) |
+| prosody MLP | 256->512 GELU->512 (the 512-dim "teacher phonetic feature space") |
+| projection | 256 -> 192 |
+| 4 WaveNet-ish blocks | depthwise conv k5 (dilations 1, 2, 4, 1) + LN(192) + FFN 192->384 GELU->192 |
+| duration head | 192->50, sigmoid, expected duration; `round(duration / speed)`, clipped; cumsum gives the length regulator |
+
+GELU is the erf form (exact), epsilon 1e-12 LN in the transformer, 1e-5 elsewhere.
+
+### Frame expansion and decoder trunk (`dec.`)
+
+- The 512-dim features and the 192-dim hidden are gathered per frame (length regulator,
+  80 fps grid; frame count = sum of rounded durations).
+- Source summary: 1x1 conv 512 -> 64 (`pb`, reused by every trunk block).
+- Bidirectional LSTM over the 192-dim hidden: W (2, 384, 192), R (2, 384, 96), B (2, 768).
+- Trunk at 192ch: IN(192)+LeakyReLU(0.2)+conv3x3(192->192)+IN+LReLU+conv3x3+residual.
+- Upsample x2: nearest Resize; skip 1x1 conv 192->96; depthwise ConvTranspose k3
+  stride 2; conv3x3 192->96; two 96ch residual blocks (IN/LReLU/conv3x3).
+- Scalar heads off the 96ch stream: 1x1 conv 96->1, then a stride-2 conv k3 (one
+  channel is the F0-ish curve at 160 fps before halving; the other a second scalar).
+
+### Main synthesis trunk (`dec.blocks`)
+
+Concatenation `[residual(128) + src(64) + 2 scalars]` = 194 channels is rebuilt before
+every block:
+
+1. Initial: concat `[512 feat + 2 scalars]` = 514 -> IN(514)+affine+LReLU ->
+   pointwise 514->128 -> IN(128)+affine+LReLU -> conv3x3 (im2col, 1542->128) ->
+   IN(128)+affine+LReLU -> conv3x3 (384->128) -> residual.
+2. 3x residual blocks: pointwise 194->128, conv3x3 582->128, conv3x3 384->128, each
+   followed by IN+affine+LReLU.
+3. Final block narrows to 64ch: pointwise 194->64, conv3x3 582->64, conv3x3 192->64.
+4. Resize x2 + depthwise ConvTranspose (194,1,3) -> IN(64).
+
+Every linear/conv in this section runs as an in-graph int8 matmul in the released
+graphs: the float weights are quantized absmax/127 (round-half-even, clip ±127) and
+activations via DynamicQuantizeLinear; results dequantize with per-channel scales. The
+`*_noint8` twins carry the same weights as plain fp32 with real Conv/MatMul nodes and
+no quantization ops; they differ from the int8 path by ~3e-3 mean waveform error.
+The C++ port converts from the `*_noint8` graph and runs fp32 math (the quantization is
+a browser-speed artifact); parity is exact against the noint8 graphs with matched
+noise.
+
+### Source-filter head (`head.`)
+
+Four ConvNeXt blocks at dim 160 (input conv k7 64->160; per block: LN, depthwise conv
+k7, LN, 160->480 GELU ->160 with gamma residual), final LN(160), linear 160->642.
+
+642 = 2 x 321. The 321-bin half-spectra are reorganized into 4 bands of 80 bins and
+mapped through shared band matrices (76, 80) / (75, 80) onto 76/75-bin analysis rows
+(n_fft = 150, hop = 75). Combined with the F0-driven harmonic sine bank (64 harmonics,
+muted above 11 kHz, Kokoro's cumulative-phase convention — see paradee `vhead.py`),
+predicted log-gains and phase corrections, and the noise path below, the spectra are
+overlap-added through the 150-sample analysis window to produce the waveform.
+
+### Noise (`nz.`)
+
+The excitation is a 2048 x 64 table generated **in-graph** by an integer modular-hash
+Box-Muller ladder over `Range()` (values exceed 2^53; integer semantics matter).
+Per synthesis, `RandomUniformLike` indices select rows; the folder/converter must
+reproduce the table bit-for-bit or regenerate it from the same integer ladder.
+
+## Frontend
+
+Phonemization target is misaki 0.9.4 English G2P (espeak-ng based, US lexicon, with the
+repo's usual caveat that plain espeak-ng costs ~1 pp WER; full misaki parity deferred).
+Tokenization is the 178-symbol char map in `tokenizer.json` with 0 at both ends and a
+512-id cap; sentence splitting and the >512 window split follow `tts.py`.
+
+## Planned integration
+
+- `family: mesm_tts`, task `tts`, English only; GGUF weights produced by
+  `tools/gguf/mesm_tts_convert.py` from the unpacked graph.
+- First target: Heart v2f (default voice/model). v2f_lite, v2g and the Phonon voices are
+  planned follow-ups; the converter and session are written so extra variants are more
+  weights, not new code paths, where possible (v2g drops the LSTM; Phonon voices swap
+  the trunk widths and add a content branch).
+- Parity reference: the `*_noint8` ONNX under onnxruntime with the in-graph noise
+  replaced by a graph input (the harness in the branch history), checked on the repo
+  check sentences with matched noise (exact), then statistically (WER/UTMOS) with free
+  noise.
+
+## Tensor name plan
+
+GGUF tensors carry semantic names (`ts.loop.qkv.weight`, `dec.blocks.2.pw.weight`, ...)
+assigned by the converter from the clean graph; the mapping from the anonymized ONNX
+names is recorded in the conversion manifest (same pattern as chotu). The exact
+name-per-tensor list lands with `tools/gguf/mesm_tts_convert.py`.
