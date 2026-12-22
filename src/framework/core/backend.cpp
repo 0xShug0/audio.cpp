@@ -228,6 +228,20 @@ struct AbortCallbackScope {
     AbortCallbackScope & operator=(const AbortCallbackScope &) = delete;
 };
 
+bool cancel_abort_callback(void * data) {
+    auto * state = static_cast<BackendCancellationState *>(data);
+    if (state == nullptr) return false;
+    auto run = current_run_cancellation_state();
+    if (run != nullptr) {
+        if (!state->observes_run_id(run->run_id.load(std::memory_order_relaxed))) return false;
+        if (!run->cancellation_requested.load(std::memory_order_acquire)) return false;
+        run->run_stopped.store(true, std::memory_order_release);
+        return true;
+    }
+    // ggml may invoke the hook on its own worker threads.
+    return state->abort_if_all_observers_cancelled();
+}
+
 std::string describe_available_devices() {
     std::string description;
     for (const auto & device : list_backend_devices()) {
@@ -562,41 +576,65 @@ void print_backend_devices_json(std::ostream & out, const std::vector<BackendDev
 
 ggml_backend_t init_backend(const BackendConfig & config) {
     ensure_backends_loaded();
+    ggml_backend_t backend = nullptr;
     switch (config.type) {
         case BackendType::Cpu: {
             if (!config.impl.empty() && config.impl != "default") {
-                return init_device_backend(BackendType::Cpu, "CPU", config);
+                backend = init_device_backend(BackendType::Cpu, "CPU", config);
+            } else {
+                backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+                if (backend == nullptr) {
+                    throw std::runtime_error("Failed to initialize CPU backend");
+                }
             }
-            ggml_backend_t backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-            if (backend == nullptr) {
-                throw std::runtime_error("Failed to initialize CPU backend");
-            }
-            return backend;
+            break;
         }
         case BackendType::Hip:
-            return init_device_backend(BackendType::Hip, "HIP", config);
+            backend = init_device_backend(BackendType::Hip, "HIP", config);
+            break;
         case BackendType::Cuda:
-            return init_device_backend(BackendType::Cuda, "CUDA", config);
+            backend = init_device_backend(BackendType::Cuda, "CUDA", config);
+            break;
         case BackendType::Vulkan:
-            return init_device_backend(BackendType::Vulkan, "Vulkan", config);
+            backend = init_device_backend(BackendType::Vulkan, "Vulkan", config);
+            break;
         case BackendType::Metal:
-            return init_device_backend(BackendType::Metal, "Metal", config);
+            backend = init_device_backend(BackendType::Metal, "Metal", config);
+            break;
         case BackendType::WebGPU:
-            return init_device_backend(BackendType::WebGPU, "WebGPU", config);
+            backend = init_device_backend(BackendType::WebGPU, "WebGPU", config);
+            break;
         case BackendType::Sycl:
-            return init_device_backend(BackendType::Sycl, "SYCL", config);
+            backend = init_device_backend(BackendType::Sycl, "SYCL", config);
+            break;
         case BackendType::BestAvailable: {
             if (!config.impl.empty() && config.impl != "default") {
                 throw std::runtime_error("A named backend implementation requires an explicit backend");
             }
-            ggml_backend_t backend = ggml_backend_init_best();
+            backend = ggml_backend_init_best();
             if (backend == nullptr) {
                 throw std::runtime_error("Failed to initialize best backend");
             }
-            return backend;
+            break;
         }
         default:
             throw std::runtime_error("Unsupported backend type");
+    }
+    install_backend_cancellation_abort_hook(backend);
+    return backend;
+}
+
+void install_backend_cancellation_abort_hook(ggml_backend_t backend) {
+    if (backend == nullptr) return;
+    auto state = register_backend_cancellation_state(backend);
+    if (state == nullptr || !is_host_backend(backend)) return;
+    // The registry proc table exposes the hook in static and all-variants builds.
+    ggml_backend_dev_t device = ggml_backend_get_device(backend);
+    ggml_backend_reg_t reg = device != nullptr ? ggml_backend_dev_backend_reg(device) : nullptr;
+    auto fn = (ggml_backend_set_abort_callback_t)ggml_backend_reg_get_proc_address(
+        reg, "ggml_backend_set_abort_callback");
+    if (fn != nullptr) {
+        fn(backend, cancel_abort_callback, state.get());
     }
 }
 
@@ -604,7 +642,10 @@ void free_backend(ggml_backend_t backend) {
     if (backend == nullptr) {
         return;
     }
+    // Keep the abort callback's state alive until ggml frees the backend.
+    auto state = detach_backend_cancellation_state(backend);
     ggml_backend_free(backend);
+    state.reset();
 }
 
 void set_backend_threads(ggml_backend_t backend, int threads) {
@@ -936,6 +977,9 @@ ggml_status compute_backend_graph(
     if (backend == nullptr || graph == nullptr) {
         return GGML_STATUS_FAILED;
     }
+    if (should_refuse_dispatch(backend)) {
+        return GGML_STATUS_ABORTED;
+    }
 #ifndef NDEBUG
     if (plan == nullptr && backend_graph_validation_enabled()) {
         validate_backend_graph_supported(backend, graph, label);
@@ -954,6 +998,12 @@ ggml_status compute_backend_sched_graph(ggml_backend_sched_t sched, ggml_cgraph 
     if (sched == nullptr || graph == nullptr) {
         return GGML_STATUS_FAILED;
     }
+    const int n_backends = ggml_backend_sched_get_n_backends(sched);
+    for (int i = 0; i < n_backends; ++i) {
+        if (should_refuse_dispatch(ggml_backend_sched_get_backend(sched, i))) {
+            return GGML_STATUS_ABORTED;
+        }
+    }
     return ggml_backend_sched_graph_compute(sched, graph);
 }
 
@@ -963,6 +1013,9 @@ ggml_status compute_backend_graph_async(
     const char * label) {
     if (backend == nullptr || graph == nullptr) {
         return GGML_STATUS_FAILED;
+    }
+    if (should_refuse_dispatch(backend)) {
+        return GGML_STATUS_ABORTED;
     }
 #ifndef NDEBUG
     if (backend_graph_validation_enabled()) {
@@ -998,6 +1051,9 @@ ggml_status compute_graph(
     HostGraphPlan & plan,
     const char * label) {
     if (plan.active()) {
+        if (should_refuse_dispatch(plan.backend)) {
+            return GGML_STATUS_ABORTED;
+        }
         return ggml_backend_graph_plan_compute(plan.backend, plan.plan);
     }
     return compute_backend_graph(execution_context.backend(), graph, nullptr, label);

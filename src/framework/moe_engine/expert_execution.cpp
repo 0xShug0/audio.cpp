@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
@@ -68,6 +69,7 @@ public:
         bool stopping = false, pending = false;
         Layer * layer = nullptr;
         size_t bucket = 0;
+        std::shared_ptr<core::RunCancellationState> run_cancellation_state;
         std::exception_ptr error;
         double compute_ms = 0;
         bool measure_times;
@@ -103,10 +105,13 @@ public:
                 for (;;) {
                     ready.wait(lock, [this] { return pending || stopping; });
                     if (stopping && !pending) return;
+                    auto item_cancellation = run_cancellation_state;
                     lock.unlock();
+                    core::set_thread_run_cancellation_state(item_cancellation);
                     const auto started = measure_times ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     try { graphs.compute(layer->cpu_graphs[bucket]); }
                     catch (...) { error = std::current_exception(); }
+                    core::set_thread_run_cancellation_state(nullptr);
                     compute_ms = measure_times ? debug::elapsed_ms(started) : 0;
                     lock.lock();
                     pending = false;
@@ -119,6 +124,7 @@ public:
                 std::lock_guard<std::mutex> lock(mutex);
                 layer = &next_layer;
                 bucket = next_bucket;
+                run_cancellation_state = core::current_run_cancellation_state();
                 error = nullptr;
                 pending = true;
             }
