@@ -100,6 +100,30 @@ struct BidirectionalLSTMWeights {
     LSTMCellWeights reverse;
 };
 
+// Original cell parameters plus pre-summed biases for single-add LSTM graphs.
+struct CombinedBiasLSTMWeights {
+    BidirectionalLSTMWeights cells;
+    core::TensorValue forward_bias;
+    core::TensorValue reverse_bias;
+    int64_t input_size = 0;
+    int64_t hidden_size = 0;
+};
+
+// Masked rows reset the state for padded sequences, or carry it across streaming blocks.
+enum class LSTMPadding { Reset, Carry };
+enum class LSTMConcatOrder { Sequential, Balanced };
+
+LSTMSequenceOutputs build_combined_bias_lstm(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    const CombinedBiasLSTMWeights & weights,
+    bool reverse,
+    const core::TensorValue & initial_hidden,
+    const core::TensorValue & initial_cell,
+    const core::TensorValue * valid_mask,
+    LSTMPadding padding,
+    LSTMConcatOrder order);
+
 struct BidirectionalLSTMOutputs {
     core::TensorValue sequence;
     core::TensorValue forward_hidden;

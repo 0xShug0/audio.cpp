@@ -11,8 +11,6 @@ namespace engine::models::kitten_tts {
 
 struct KittenWeights;
 
-int64_t kitten_plbert_output_dim(std::shared_ptr<const KittenWeights> weights, bool project_hidden);
-
 class KittenPlbertRuntime {
   public:
     KittenPlbertRuntime(std::shared_ptr<const KittenWeights> weights, ggml_backend_t backend, int n_threads,

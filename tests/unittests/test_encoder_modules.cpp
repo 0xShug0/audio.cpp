@@ -1352,6 +1352,37 @@ private:
     std::filesystem::path path_{"affine-test"};
 };
 
+void test_mixed_storage_binding() {
+    using namespace engine;
+    using T = assets::TensorStorageType;
+    ModuleRunner runner;
+    core::BackendWeightStore store(runner.backend, core::BackendType::Cpu, "mixed-binding", 1024 * 1024);
+    BindingTestSource source;
+    source.values = {{"proj.weight", {1, 2}}, {"proj.bias", {1.0001f}}};
+    source.shapes["proj.weight"] = {1, 2};
+    const auto proj = modules::binding::linear_from_source(store, source, "proj", T::F16, T::F32, {2, 1, true});
+    for (const std::string suffix : {"_l0", "_l0_reverse"}) {
+        source.values["r.weight_ih" + suffix] = std::vector<float>(8, 1);
+        source.shapes["r.weight_ih" + suffix] = {4, 2};
+        source.values["r.weight_hh" + suffix] = std::vector<float>(4, 2);
+        source.shapes["r.weight_hh" + suffix] = {4, 1};
+        // Rounding each term to F16 first would erase the residual.
+        source.values["r.bias_ih" + suffix] = {1.000244140625f, 2, 3, 4};
+        source.values["r.bias_hh" + suffix] = {-1, 0, 0, suffix == "_l0" ? 1.f : -1.f};
+    }
+    const auto lstm = modules::binding::bidirectional_lstm_with_combined_bias_from_source(
+        store, source, "r", 2, 1, T::F32, T::F16);
+    store.upload();
+    require(proj.weight.type == GGML_TYPE_F16 && proj.bias->type == GGML_TYPE_F32 &&
+            core::read_tensor_float(proj.bias->tensor).at(0) == 1.0001f, "independent linear bias storage");
+    require(lstm.cells.forward.weight_ih.type == GGML_TYPE_F32 && lstm.forward_bias.type == GGML_TYPE_F16,
+            "independent LSTM bias storage");
+    require(core::read_tensor_float(lstm.forward_bias.tensor) == std::vector<float>{0.000244140625f, 2, 3, 5},
+            "forward bias sum before conversion");
+    require(core::read_tensor_float(lstm.reverse_bias.tensor) == std::vector<float>{0.000244140625f, 2, 3, 3},
+            "reverse bias sum before conversion");
+}
+
 void test_weight_norm_binding() {
     using namespace engine;
     namespace binding = modules::binding;
@@ -1363,6 +1394,8 @@ void test_weight_norm_binding() {
     constexpr auto type = assets::TensorStorageType::F32;
     constexpr binding::WeightNormOptions strict{binding::WeightNormScale::Double, 0, true, true};
     constexpr binding::WeightNormOptions clamped{binding::WeightNormScale::FloatSquaredNorm, 1e-24, false, true, /*fold_in_place=*/true};
+    const auto additive = binding::fold_conv1d_weight_norm_from_source(source, "conv", 1, 1, 2, 0.63f);
+    require(additive == std::vector<float>{0.1f, 0.6f}, "additive epsilon must not clamp the squared norm");
     const auto normal = binding::weight_norm_conv1d_from_source(store, source, "conv", type, 1, 1, 2, false);
     const auto precise = binding::weight_norm_conv1d_from_source(store, source, "conv", type, 1, 1, 2, false, strict);
     const auto rounded = binding::conv_transpose1d_from_source_resolving_weight_norm(
@@ -1986,6 +2019,7 @@ int main(int argc, char ** argv) {
         test_interpolate_align_corners();
         test_glu_contiguous_gate_opt_in();
         test_depthwise_subsampling_stage_masks();
+        test_mixed_storage_binding();
         test_weight_norm_binding();
         test_projection_binding();
         test_packed_gated_and_gru_bindings();

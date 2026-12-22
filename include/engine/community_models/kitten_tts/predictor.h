@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/modules/speech_decoders/styletts2_runtime.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -19,15 +21,7 @@ struct KittenPredictorGraphConfig {
     int graph_node_capacity = 131072;
 };
 
-struct PredictorOutputs {
-    std::vector<int32_t> durations;
-    std::vector<float> f0_curve;
-    std::vector<float> decoder_x;
-    int64_t decoder_x_rows = 0;
-    int64_t decoder_x_cols = 0;
-    const ggml_tensor *borrowed_decoder_x_tensor = nullptr;
-    bool decoder_x_on_backend = false;
-};
+using PredictorOutputs = engine::modules::StyleTts2PredictorOutput;
 
 class KittenPredictorRuntime {
   public:

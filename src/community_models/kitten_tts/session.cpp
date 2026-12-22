@@ -131,7 +131,6 @@ KittenTTSSession::KittenTTSSession(runtime::TaskSpec task, runtime::SessionOptio
     if (pre_tail_token_capacity_ < 0) {
         throw std::runtime_error("kitten_tts.pre_tail_tokens must be non-negative");
     }
-    rng_seed_ = runtime::random_u64_seed();
     if (fixed_token_capacity_ > weights_->context_length) {
         throw std::runtime_error("Kitten fixed token capacity exceeds model context length");
     }
@@ -187,24 +186,6 @@ std::vector<int64_t> KittenTTSSession::prepared_graph_capacities() const {
     return capacities;
 }
 
-KittenTTSSession::DecoderCapacityContract
-KittenTTSSession::make_decoder_capacity_contract(int64_t decoder_frame_capacity) const {
-    if (decoder_frame_capacity <= 0) {
-        throw std::runtime_error("Kitten decoder frame capacity must be positive");
-    }
-    DecoderCapacityContract contract = {};
-    contract.decoder_frame_capacity = decoder_frame_capacity;
-    contract.conditioning_sample_capacity = contract.decoder_frame_capacity * 300;
-    const int64_t pad = weights_->decoder.generator.gen_istft_n_fft / 2;
-    contract.conditioning_frame_capacity =
-        1 + (contract.conditioning_sample_capacity + 2 * pad - weights_->decoder.generator.gen_istft_n_fft) /
-                weights_->decoder.generator.gen_istft_hop_size;
-    if (contract.conditioning_sample_capacity <= 0 || contract.conditioning_frame_capacity <= 0) {
-        throw std::runtime_error("Kitten decoder capacity contract overflowed");
-    }
-    return contract;
-}
-
 void KittenTTSSession::prepare_graph_capacity(int64_t capacity) {
     if (capacity <= 0) {
         throw std::runtime_error("Kitten graph capacity must be positive");
@@ -234,34 +215,6 @@ void KittenTTSSession::prepare_graph_capacity(int64_t capacity) {
     });
     prepared_session_capacity_ = capacity;
     engine::debug::timing_log_scalar("kitten.prepare.predictor.graph.build_ms", build_ms);
-}
-
-void KittenTTSSession::prepare_decoder_graph_capacity(int64_t capacity) {
-    if (capacity <= 0) {
-        throw std::runtime_error("Kitten decoder graph capacity must be positive");
-    }
-    if (prepared_decoder_ && prepared_decoder_capacity_ == capacity) {
-        return;
-    }
-    const int threads = std::max(1, execution_context().config().threads);
-    const bool use_device_backend = !execution_context().uses_host_graph_plan();
-    ggml_backend_t backend = execution_context().backend();
-    const DecoderCapacityContract contract = make_decoder_capacity_contract(capacity);
-    double build_ms = 0.0;
-    KittenStyleTTS2DecoderCapacityContract decoder_contract;
-    decoder_contract.decoder_frames = contract.decoder_frame_capacity;
-    decoder_contract.conditioning_frames = contract.conditioning_frame_capacity;
-    if (prepared_decoder_) {
-        build_ms = measure_ms([&]() { prepared_decoder_->prepare(decoder_contract); });
-    } else {
-        build_ms = measure_ms([&]() {
-            prepared_decoder_ = std::make_unique<KittenStyleTTS2DecoderRuntime>(weights_, backend, threads, use_device_backend,
-                                                                       rng_seed_, decoder_contract);
-        });
-    }
-    prepared_decoder_capacity_ = capacity;
-    prepared_decoder_context_ = contract;
-    engine::debug::timing_log_scalar("kitten.prepare.decoder_runtime_build_ms", build_ms);
 }
 
 void KittenTTSSession::prepare(const runtime::SessionPreparationRequest &request) {
@@ -308,9 +261,8 @@ runtime::TaskResult KittenTTSSession::run(const runtime::TaskRequest &request) {
     runtime::validate_spec_backed_request_options(validation_options, request.option_arrays, *contract_, kModelName);
     const auto voice = voice_with_request_options(request.voice, request.options);
 
-    rng_seed_ = runtime::parse_u64_option(request.options, {"seed"}).value_or(runtime::random_u64_seed());
-    if (prepared_decoder_) prepared_decoder_->set_seed(rng_seed_);
-    engine::debug::trace_log_scalar("kitten.generation.seed", rng_seed_);
+    const auto seed = runtime::parse_u64_option(request.options, {"seed"}).value_or(runtime::random_u64_seed());
+    engine::debug::trace_log_scalar("kitten.generation.seed", seed);
 
     const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
@@ -360,26 +312,12 @@ runtime::TaskResult KittenTTSSession::run(const runtime::TaskRequest &request) {
         PredictorOutputs predictor;
         predictor_ms += measure_ms(
             [&]() { predictor = prepared_predictor_->predict(input.input_ids, input.style, input.speaking_rate); });
-        const int64_t decoder_request_size = predictor.decoder_x_cols;
-        if (predictor.decoder_x_on_backend && predictor.borrowed_decoder_x_tensor == nullptr) {
-            throw std::runtime_error("Kitten predictor reported backend decoder "
-                                     "features without a tensor");
-        }
-        if (decoder_request_size <= 0) {
-            throw std::runtime_error("Kitten predictor produced invalid decoder request size");
-        }
-        if (static_cast<int64_t>(predictor.f0_curve.size()) != decoder_request_size) {
-            throw std::runtime_error("Kitten predictor decoder and f0 frame counts diverged");
-        }
-        if (!prepared_decoder_ || prepared_decoder_capacity_ != decoder_request_size) {
-            prepare_decoder_graph_capacity(decoder_request_size);
-        }
-        if (!prepared_decoder_ || prepared_decoder_context_.decoder_frame_capacity <= 0 ||
-            decoder_request_size != prepared_decoder_context_.decoder_frame_capacity) {
-            throw std::runtime_error("Kitten decoder runtime was not prepared");
+        if (!prepared_decoder_) {
+            prepared_decoder_ = std::make_unique<modules::StyleTts2GeneratorRuntime>(
+                execution_context(), *weights_, generator_config(weights_->variant));
         }
         std::vector<float> audio;
-        decoder_ms += measure_ms([&]() { audio = prepared_decoder_->decode(predictor, input.style); });
+        decoder_ms += measure_ms([&]() { audio = prepared_decoder_->decode(predictor, input.style, seed); });
         if (assets_->route->variant == KittenVariant::Mini2) {
             const int64_t duration = std::accumulate(predictor.durations.begin(), predictor.durations.end(), int64_t{0});
             if (duration <= 0) throw std::runtime_error("Kitten predictor returned no duration frames");

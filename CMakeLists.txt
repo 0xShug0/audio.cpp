@@ -3742,6 +3742,10 @@ foreach(object_library IN LISTS AUDIOCPP_MODEL_OBJECT_LIBRARIES)
     list(APPEND AUDIOCPP_RUNTIME_OBJECTS $<TARGET_OBJECTS:${object_library}>)
 endforeach()
 
+if (kokoro_tts IN_LIST AUDIOCPP_LINKED_MODELS OR kitten_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    target_sources(engine_core PRIVATE src/framework/modules/speech_decoders/styletts2_runtime.cpp)
+endif()
+
 message(STATUS "audio.cpp model composite: ${AUDIOCPP_MODEL_SET} selected [${AUDIOCPP_ENABLED_MODELS}] linked [${AUDIOCPP_LINKED_MODELS}]")
 add_library(engine_runtime STATIC
     src/framework/runtime/registry.cpp

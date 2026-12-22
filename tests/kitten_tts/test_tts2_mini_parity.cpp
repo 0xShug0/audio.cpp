@@ -52,8 +52,9 @@ int main(int argc, char ** argv) {
             engine::assets::TensorStorageType::Native, engine::assets::TensorStorageType::Native, 8ull * 1024 * 1024);
         auto weights = std::make_shared<kitten::KittenWeights>(*original);
         // Test-only excitation control; production weights remain unchanged.
-        std::fill(weights->decoder.generator.source_linear.weight.begin(), weights->decoder.generator.source_linear.weight.end(), 0.0f);
-        std::fill(weights->decoder.generator.source_linear.bias.begin(), weights->decoder.generator.source_linear.bias.end(), 0.0f);
+        auto & generator = weights->decoder.generator;
+        std::fill(generator.harmonic_weights.begin(), generator.harmonic_weights.end(), 0.0f);
+        generator.harmonic_bias = 0.0f;
         const std::filesystem::path root = argv[2];
         const auto cases = engine::io::json::parse_file(root / "cases.json");
         auto checks = cases.as_array();
@@ -62,6 +63,7 @@ int main(int argc, char ** argv) {
         for (const int64_t capacity : {int64_t{0}, int64_t{512}}) {
         kitten::KittenPredictorRuntime predictor(weights, execution.backend(), 8, !execution.uses_host_graph_plan(), capacity, capacity);
         std::cout << "capacity=" << capacity << '\n';
+        engine::modules::StyleTts2GeneratorRuntime reused(execution, *original, kitten::generator_config(original->variant));
         for (const auto & item : checks) {
             const auto name = item.require("name").as_string();
             std::vector<int32_t> tokens;
@@ -75,16 +77,45 @@ int main(int argc, char ** argv) {
                 if (output.durations[i] != durations[i].as_i64()) throw std::runtime_error(name + " duration mismatch at " + std::to_string(i) +
                     ": actual=" + std::to_string(output.durations[i]) + " expected=" + std::to_string(durations[i].as_i64()));
             compare(name + ".f0", output.f0_curve, engine::io::read_f32_file(root / (name + "-f0.f32")));
-            const auto x = output.decoder_x_on_backend ? core::read_tensor_f32(output.borrowed_decoder_x_tensor) : output.decoder_x;
+            const auto x = output.decoder_x_on_backend ? core::read_tensor_f32(output.decoder_x_tensor) : output.decoder_x;
             compare(name + ".decoder_input", x, engine::io::read_f32_file(root / (name + "-decoder_x.f32")));
             kitten::PredictorOutputs isolated;
             isolated.decoder_x = engine::io::read_f32_file(root / (name + "-decoder_x.f32"));
             isolated.f0_curve = engine::io::read_f32_file(root / (name + "-f0.f32"));
             isolated.decoder_x_rows = 512;
             isolated.decoder_x_cols = static_cast<int64_t>(isolated.f0_curve.size());
-            kitten::KittenStyleTTS2DecoderRuntime decoder(weights, execution.backend(), 8, !execution.uses_host_graph_plan(), 42,
-                {isolated.decoder_x_cols, isolated.decoder_x_cols * 60 + 1});
-            compare(name + ".decoder", decoder.decode(isolated, style), engine::io::read_f32_file(root / (name + "-decoder.f32")));
+            engine::modules::StyleTts2GeneratorRuntime decoder(execution, *weights, kitten::generator_config(weights->variant));
+            compare(name + ".decoder", decoder.decode(isolated, style, 42), engine::io::read_f32_file(root / (name + "-decoder.f32")));
+            // Exercise the real harmonic source separately from the controlled upstream comparison.
+            // Keep one decoder across language/shape changes, then return to the first input.
+            if (capacity == 0) {
+                engine::modules::StyleTts2GeneratorRuntime fresh(execution, *original, kitten::generator_config(original->variant));
+                const auto expected = fresh.decode(isolated, style, 42);
+                if (reused.decode(isolated, style, 42) != expected)
+                    throw std::runtime_error(name + " decoder changed after shape switch");
+                if (reused.decode(isolated, style, 43) == expected)
+                    throw std::runtime_error(name + " excitation ignored the new seed");
+                if (reused.decode(isolated, style, 42) != expected)
+                    throw std::runtime_error(name + " decoder changed after seed switch");
+                if (&item == &checks.back()) {
+                    if (!reused.prepared()) throw std::runtime_error("decoder lost its prepared graph");
+                    auto wrong_shape = isolated;
+                    wrong_shape.decoder_x.pop_back();
+                    bool rejected = false;
+                    try {
+                        reused.decode(wrong_shape, style, 42);
+                    } catch (const std::runtime_error &) {
+                        rejected = true;
+                    }
+                    if (!rejected || reused.decode(isolated, style, 42) != expected)
+                        throw std::runtime_error(name + " malformed input or retry failed");
+                    reused.release();
+                    reused.release();
+                    if (reused.prepared()) throw std::runtime_error("decoder retained its graph after release");
+                    if (reused.decode(isolated, style, 42) != expected)
+                        throw std::runtime_error(name + " decoder changed after release and reprepare");
+                }
+            }
             std::cout << "PASS " << name << '\n';
         }
         }

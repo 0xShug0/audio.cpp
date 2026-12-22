@@ -164,6 +164,29 @@ core::TensorValue weight_norm_tensor_from_source(
     return store.make_from_f32(shape, storage_type, std::move(folded));
 }
 
+// Legacy Conv1d checkpoints with gain [leading, 1, 1]. The epsilon is added
+// to the FP32 squared norm, unlike the lower bound in WeightNormOptions.
+inline std::vector<float> fold_conv1d_weight_norm_from_source(
+    const assets::TensorSource & source, const std::string & prefix,
+    int64_t leading, int64_t channels_per_group, int64_t kernel, float epsilon) {
+    const auto g = source.require_f32(prefix + ".weight_g", {leading, 1, 1});
+    const auto v = source.require_f32(prefix + ".weight_v", {leading, channels_per_group, kernel});
+    const auto inner_size = channels_per_group * kernel;
+    std::vector<float> weight(v.size(), 0.0f);
+    for (int64_t i = 0; i < leading; ++i) {
+        double norm = 0.0;
+        for (int64_t j = 0; j < inner_size; ++j) {
+            const float value = v[static_cast<size_t>(i * inner_size + j)];
+            norm += static_cast<double>(value) * static_cast<double>(value);
+        }
+        const float scale = g[static_cast<size_t>(i)] / std::sqrt(static_cast<float>(norm) + epsilon);
+        for (int64_t j = 0; j < inner_size; ++j) {
+            weight[static_cast<size_t>(i * inner_size + j)] = v[static_cast<size_t>(i * inner_size + j)] * scale;
+        }
+    }
+    return weight;
+}
+
 inline std::vector<float> fold_weight_norm_from_source(
     const assets::TensorSource & source,
     const std::string & prefix,
@@ -471,6 +494,19 @@ LinearWeights linear_from_source(
     weights.weight = store.load_tensor(source, prefix + ".weight", storage_type, {out_features, in_features});
     if (use_bias) {
         weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_features});
+    }
+    return weights;
+}
+
+template <typename Store>
+LinearWeights linear_from_source(
+    Store & store, const assets::TensorSource & source, const std::string & prefix,
+    assets::TensorStorageType storage, assets::TensorStorageType bias_storage,
+    const LinearConfig & config) {
+    LinearWeights weights;
+    weights.weight = store.load_tensor(source, prefix + ".weight", storage, {config.out_features, config.in_features});
+    if (config.use_bias) {
+        weights.bias = store.load_tensor(source, prefix + ".bias", bias_storage, {config.out_features});
     }
     return weights;
 }
@@ -988,6 +1024,36 @@ LSTMCellWeights lstm_cell_from_source(
         store.load_f32_tensor(source, prefix + ".bias_ih" + suffix, {4 * hidden_size}),
         store.load_f32_tensor(source, prefix + ".bias_hh" + suffix, {4 * hidden_size}),
     };
+}
+
+template <typename Store>
+CombinedBiasLSTMWeights bidirectional_lstm_with_combined_bias_from_source(
+    Store & store, const assets::TensorSource & source, const std::string & prefix,
+    int64_t input_size, int64_t hidden_size, assets::TensorStorageType storage,
+    assets::TensorStorageType bias_storage, int64_t layer = 0) {
+    CombinedBiasLSTMWeights weights;
+    weights.input_size = input_size;
+    weights.hidden_size = hidden_size;
+    const auto gates = 4 * hidden_size;
+    for (bool reverse : {false, true}) {
+        const auto suffix = "_l" + std::to_string(layer) + (reverse ? "_reverse" : "");
+        auto & cell = reverse ? weights.cells.reverse : weights.cells.forward;
+        cell.weight_ih = store.load_tensor(source, prefix + ".weight_ih" + suffix, storage, {gates, input_size});
+        cell.weight_hh = store.load_tensor(source, prefix + ".weight_hh" + suffix, storage, {gates, hidden_size});
+        const auto ih = prefix + ".bias_ih" + suffix;
+        const auto hh = prefix + ".bias_hh" + suffix;
+        cell.bias_ih = store.load_tensor(source, ih, bias_storage, {gates});
+        cell.bias_hh = store.load_tensor(source, hh, bias_storage, {gates});
+        // Combine the checkpoint values before rounding to the requested bias storage.
+        const auto a = source.require_f32(ih, {gates});
+        const auto b = source.require_f32(hh, {gates});
+        if (a.size() != b.size()) throw std::runtime_error(prefix + " LSTM bias size mismatch");
+        std::vector<float> sum(a.size());
+        for (size_t i = 0; i < a.size(); ++i) sum[i] = a[i] + b[i];
+        auto & bias = reverse ? weights.reverse_bias : weights.forward_bias;
+        bias = store.make_from_f32(core::TensorShape::from_dims({gates}), bias_storage, std::move(sum));
+    }
+    return weights;
 }
 
 template <typename Store>

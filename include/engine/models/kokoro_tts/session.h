@@ -68,17 +68,9 @@ private:
     runtime::TaskResult generate_stream(const runtime::TaskRequest & request) override;
     void reset_stream_state() override {}
 
-    struct DecoderCapacityContract {
-        int64_t decoder_frame_capacity = 0;
-        int64_t conditioning_sample_capacity = 0;
-        int64_t conditioning_frame_capacity = 0;
-    };
-
     runtime::MappedGraphCapacityAdapter make_graph_capacity_adapter();
     std::vector<int64_t> prepared_graph_capacities() const;
-    DecoderCapacityContract make_decoder_capacity_contract(int64_t decoder_frame_capacity) const;
     void prepare_graph_capacity(int64_t capacity);
-    void prepare_decoder_graph_capacity(int64_t capacity);
 
     runtime::TaskSpec task_;
     std::shared_ptr<const KokoroAssets> assets_;
@@ -93,7 +85,6 @@ private:
     bool neon_generator_ = false;
     int64_t fixed_token_capacity_ = 0;
     int64_t pre_tail_token_capacity_ = 0;
-    uint64_t rng_seed_ = 0;
     engine::assets::TensorStorageType matmul_weight_storage_type_ = engine::assets::TensorStorageType::Native;
     engine::assets::TensorStorageType conv_weight_storage_type_ = engine::assets::TensorStorageType::Native;
     size_t weight_context_bytes_ = 512ull * 1024ull * 1024ull;
@@ -102,9 +93,7 @@ private:
     size_t predictor_tail_graph_bytes_ = 640ull * 1024ull * 1024ull;
     std::string cached_request_key_;
     std::unique_ptr<KokoroSynthesisInput> cached_input_;
-    int64_t prepared_decoder_capacity_ = 0;
     std::unique_ptr<kokoro_ggml::KokoroIstftNetDecoderRuntime> prepared_decoder_;
-    DecoderCapacityContract prepared_decoder_context_ = {};
     int64_t prepared_session_capacity_ = 0;
     std::unique_ptr<kokoro_ggml::KokoroPredictorRuntime> prepared_predictor_;
 };

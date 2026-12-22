@@ -7,14 +7,9 @@
 #include <string>
 #include <vector>
 
-typedef struct ggml_backend * ggml_backend_t;
+namespace engine::core { class ExecutionContext; }
 
 namespace kokoro_ggml {
-
-struct KokoroIstftNetDecoderCapacityContract {
-    int64_t decoder_frames = 0;
-    int64_t conditioning_frames = 0;
-};
 
 class KokoroIstftNetDecoderRuntime {
 public:
@@ -25,11 +20,7 @@ public:
     // default to the shipping walk.
     KokoroIstftNetDecoderRuntime(
         std::shared_ptr<const KokoroWeights> weights,
-        ggml_backend_t backend,
-        int n_threads,
-        bool use_device_backend,
-        uint64_t rng_seed,
-        KokoroIstftNetDecoderCapacityContract contract,
+        const engine::core::ExecutionContext & execution,
         const std::string & rknn_generator_path = {},
         int64_t rknn_generator_overlap = 0,
         bool rknn_generator_gain = false,
@@ -39,12 +30,9 @@ public:
     KokoroIstftNetDecoderRuntime(const KokoroIstftNetDecoderRuntime &) = delete;
     KokoroIstftNetDecoderRuntime & operator=(const KokoroIstftNetDecoderRuntime &) = delete;
 
-    void prepare(KokoroIstftNetDecoderCapacityContract contract);
-    void set_seed(uint64_t seed);
-
     std::vector<float> decode(
         const PredictorOutputs & predictor,
-        const std::vector<float> & ref_s);
+        const std::vector<float> & ref_s, uint64_t seed);
 
 private:
     struct Impl;
