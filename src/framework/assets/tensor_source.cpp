@@ -1,4 +1,5 @@
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/assets/gguf_mapping.h"
 #include "engine/framework/assets/gguf_metadata_cache.h"
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/assets/torch_bin.h"
@@ -32,6 +33,9 @@
 
 namespace engine::assets {
 namespace {
+
+using Mapping = io::BinaryRangeFile::Mapping;
+thread_local Mapping active_gguf_mapping = Mapping::Auto;
 
 enum class TensorContainer { Safetensors, Torch, Gguf };
 constexpr std::pair<std::string_view, TensorContainer> kTensorContainers[] = {
@@ -886,7 +890,7 @@ public:
         }
         gguf_free(gguf);
         ggml_free(tensor_context);
-        bytes_ = engine::io::read_binary_blob(source_path_);
+        storage_.emplace(source_path_, mapping_);
     }
 
     const std::filesystem::path & source_path() const noexcept override { return source_path_; }
@@ -915,18 +919,17 @@ public:
 
     void release_storage() const override {
         auto lock = lock_storage();
-        bytes_ = engine::io::BinaryBlob();
+        storage_.reset();
     }
 
     RawTensorData require_tensor_data(std::string_view name) const override {
         const auto & info = require_info(name);
         auto lock = lock_storage();
-        const auto [data, byte_size] = require_data_range(info);
+        const auto view = require_data_range(info);
         RawTensorData out;
         out.metadata = {info.logical_name, info.dtype, info.shape};
-        out.bytes.resize(byte_size);
-        std::memcpy(out.bytes.data(), data, byte_size);
-        bytes_.discard_range(data_begin_ + info.data_offset, byte_size);
+        out.bytes.resize(view.size());
+        if (view.size()) std::memcpy(out.bytes.data(), view.data(), view.size());
         return out;
     }
 
@@ -940,18 +943,21 @@ public:
         const auto shape = shape_from_dims(expected_shape);
         const ggml_type type = ggml_type_for_tensor_storage(resolve_tensor_storage_type(*this, name, storage_type));
         auto lock = lock_storage();
-        const auto [data, byte_size] = require_data_range(info);
-        if (info.type == type) {
-            validate_raw_tensor_byte_size(name, shape, type, byte_size);
-            set_tensor_bytes(tensor, data, byte_size, name);
-            bytes_.discard_range(data_begin_ + info.data_offset, byte_size);
-            return;
+        std::vector<std::byte> raw_bytes;
+        {
+            // set_tensor_bytes completes the upload synchronously. Release the
+            // source pages before the next tensor or any conversion scratch.
+            const auto view = require_data_range(info);
+            if (info.type == type) {
+                validate_raw_tensor_byte_size(name, shape, type, view.size());
+                set_tensor_bytes(tensor, view.data(), view.size(), name);
+                return;
+            }
+            raw_bytes.resize(view.size());
+            if (view.size()) std::memcpy(raw_bytes.data(), view.data(), view.size());
         }
-        std::vector<std::byte> raw_bytes(byte_size);
-        std::memcpy(raw_bytes.data(), data, byte_size);
         const auto values = decode_tensor_data_f32(name, TensorData{shape, info.type, std::move(raw_bytes)});
         set_backend_tensor_from_f32(tensor, name, values, shape, type);
-        bytes_.discard_range(data_begin_ + info.data_offset, byte_size);
     }
 
     void set_backend_f32_tensor(
@@ -987,10 +993,9 @@ public:
             throw std::runtime_error("tensor is not an I64 scalar: " + std::string(name));
         }
         auto lock = lock_storage();
-        const auto [data, byte_size] = require_data_range(info);
-        (void) byte_size;
+        const auto view = require_data_range(info);
         int64_t value = 0;
-        std::memcpy(&value, data, sizeof(value));
+        std::memcpy(&value, view.data(), sizeof(value));
         return value;
     }
 
@@ -1001,13 +1006,13 @@ private:
         return infos_[it->second];
     }
 
-    std::pair<const std::byte *, size_t> require_data_range(const GgufTensorInfo & info) const {
-        if (bytes_.empty()) bytes_ = engine::io::read_binary_blob(source_path_);
-        const size_t offset = data_begin_ + info.data_offset;
-        if (offset > bytes_.size() || info.byte_size > bytes_.size() - offset) {
+    engine::io::BinaryRangeFile::View require_data_range(const GgufTensorInfo & info) const {
+        if (!storage_) storage_.emplace(source_path_, mapping_);
+        if (data_begin_ > storage_->size() || info.data_offset > storage_->size() - data_begin_ ||
+            info.byte_size > storage_->size() - data_begin_ - info.data_offset) {
             throw std::runtime_error("GGUF tensor data range is out of bounds: " + info.logical_name);
         }
-        return {bytes_.data() + static_cast<std::ptrdiff_t>(offset), info.byte_size};
+        return {*storage_, data_begin_ + info.data_offset, info.byte_size};
     }
 
     std::filesystem::path source_path_;
@@ -1022,7 +1027,8 @@ private:
         if (synchronized_access_) { lock.lock(); }
         return lock;
     }
-    mutable engine::io::BinaryBlob bytes_;
+    const Mapping mapping_ = ScopedGgufMapping::current();
+    mutable std::optional<engine::io::BinaryRangeFile> storage_;
 };
 
 std::unordered_map<std::string, std::string> parse_indexed_tensor_weight_map(
@@ -1918,6 +1924,30 @@ std::vector<std::string> read_gguf_embedded_sidecar_names(const std::filesystem:
 }
 
 }  // namespace
+
+ScopedGgufMapping::ScopedGgufMapping(std::string_view mode) : previous_(active_gguf_mapping) {
+    if (mode == "auto") {
+        active_gguf_mapping = Mapping::Auto;
+    } else if (mode == "full") {
+        active_gguf_mapping = Mapping::Full;
+    } else if (mode == "tensor") {
+#if defined(_WIN32)
+        active_gguf_mapping = Mapping::PerView;
+#else
+        throw std::invalid_argument("gguf_mapping=tensor requires Windows");
+#endif
+    } else {
+        throw std::invalid_argument("gguf_mapping must be auto, full or tensor");
+    }
+}
+
+ScopedGgufMapping::~ScopedGgufMapping() {
+    active_gguf_mapping = previous_;
+}
+
+Mapping ScopedGgufMapping::current() noexcept {
+    return active_gguf_mapping;
+}
 
 ScopedGgufMetadataCache::ScopedGgufMetadataCache() {
     ++gguf_metadata_cache.depth;

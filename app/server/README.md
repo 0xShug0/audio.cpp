@@ -551,6 +551,11 @@ peak workspace of every inference.
 > needed by one model. `lazy_load` changes when loading happens; it does not make
 > a model smaller. The first request after an unload pays the load cost again.
 
+On Windows, [GGUF weight mapping](../../docs/gguf.md#weight-mapping) defaults to
+short-lived tensor views to reduce peak RAM during loading. Set
+`"load_options": { "gguf_mapping": "full" }` on a model to use the original
+whole-file reader.
+
 ### Logging and request limits
 
 Start with `--log --log-file server.log` when diagnosing failures. Request-body

@@ -1,5 +1,6 @@
 #include "engine/framework/runtime/registry.h"
 
+#include "engine/framework/assets/gguf_mapping.h"
 #include "engine/framework/assets/gguf_metadata_cache.h"
 #include "engine/framework/core/load_progress.h"
 #include "engine/framework/debug/trace.h"
@@ -21,6 +22,11 @@
 namespace engine::runtime {
 
 namespace {
+
+std::string_view gguf_mapping_option(const ModelLoadRequest & request) {
+    const auto it = request.options.find("gguf_mapping");
+    return it == request.options.end() ? std::string_view{"auto"} : std::string_view{it->second};
+}
 
 std::vector<std::string> split_csv(std::string value) {
     std::vector<std::string> items;
@@ -138,6 +144,7 @@ std::vector<LoaderAdvertisement> ModelRegistry::advertise_loaders() const {
 }
 
 ModelInspection ModelRegistry::inspect(const ModelLoadRequest & request) const {
+    engine::assets::ScopedGgufMapping mapping(gguf_mapping_option(request));
     engine::assets::ScopedGgufMetadataCache gguf_metadata_cache;
     engine::model_spec::ScopedSpecOverride spec_override(request.model_spec_override, request.model_path);
     validate_request(request);
@@ -155,6 +162,7 @@ ModelInspection ModelRegistry::inspect(const std::filesystem::path & model_path)
 }
 
 std::unique_ptr<ILoadedVoiceModel> ModelRegistry::load(const ModelLoadRequest & request) const {
+    engine::assets::ScopedGgufMapping mapping(gguf_mapping_option(request));
     engine::assets::ScopedGgufMetadataCache gguf_metadata_cache;
     engine::model_spec::ScopedSpecOverride spec_override(request.model_spec_override, request.model_path);
     validate_request(request);
@@ -360,6 +368,7 @@ bool claims_exact_file(const IVoiceModelLoader & loader, const ModelLoadRequest 
 }  // namespace
 
 std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request) {
+    engine::assets::ScopedGgufMapping mapping(gguf_mapping_option(request));
     engine::assets::ScopedGgufMetadataCache gguf_metadata_cache;
     engine::model_spec::ScopedSpecOverride spec_override(request.model_spec_override, request.model_path);
     // Internal load for a host session (e.g. ASR chunking): call the loader directly so the
