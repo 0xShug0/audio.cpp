@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mesm_tts_unpack import unpack_model  # noqa: E402
 from mesm_tts_variant_maps import LITE_TO_V2F  # noqa: E402
 from mesm_tts_v2g_map import NAME_MAP_V2G  # noqa: E402
+from mesm_tts_phonon_map import NAME_MAP_PHONON, NAME_MAP_PHONON_EDWIN  # noqa: E402
 
 # Pinned upstream revision of https://huggingface.co/mesmertech/mesm-tts (2026-12-22).
 REVISION = "40a3b2aa25ac9f1eea64b7ecb1da39891590820e"
@@ -42,12 +43,42 @@ SOURCES = {
                         "1a80197348702930b95aa2cab8f38f5a4d43cea0449a766e58d5b59017ebe825"),
     "v2g_noint8": ("onnx/heart/v2g_noint8.onnx",
                    "067ba764ad9a35e05c6f11e70fca793d58edce221776a8a61dc18a3fd0723006"),
+    # Phonon voices (per-voice distillations of gradium/phonon-31m-en). Unlike the
+    # Heart exports there are no *_noint8 twins; the packed export is the reference
+    # (the unpacker's clean graph is bit-for-bit identical to it under onnxruntime,
+    # verified for all 9 voices, mesm-phonon-port-plan.md I0).
+    "bryony": ("onnx/voices/bryony.onnx",
+               "80c0f9e939e64220806622bf9c86d35330fde1dd72bbdb8e535094d94f57d1ab"),
+    "edwin": ("onnx/voices/edwin.onnx",
+              "4a6953592d78f0b23dda16c96a7f343d919bfc6cf84baa1cccf661b9bf25e234"),
+    "everly": ("onnx/voices/everly.onnx",
+               "5f3240766efd56333f4be0c3a52bddc8e9c3438d37707abf96ed5c8e770875ca"),
+    "hadley": ("onnx/voices/hadley.onnx",
+               "045069a58980ad74e141f6f61eb2a0611841dbba5a45a1fa7aac8eed17a4b2dc"),
+    "hugh": ("onnx/voices/hugh.onnx",
+             "36db3b18dcdfe1e5bf7e0bd4828a0d2e7cd80556e2b8cdd03ca3026434457232"),
+    "maeve": ("onnx/voices/maeve.onnx",
+              "c690e522715d142f37f99bec07e1dbe8b7a2f2197b15a55514ee66910f2eeeb1"),
+    "miles": ("onnx/voices/miles.onnx",
+              "ef9d59b43885b8806b100773fae52c086abc2d5afb59c4fcf3e93644856f22b6"),
+    "trevor": ("onnx/voices/trevor.onnx",
+               "ff8f8fba5fc1f2436e37d54c3cc7fe40499d35c5e3373dfe55e25168573cba1f"),
+    "wren": ("onnx/voices/wren.onnx",
+             "3b9485e8d546b437ede4c1b31d04879d0378e2167585647775e146ebf0522e93"),
 }
 
 # v2g is structurally distinct from v2f (different frame-expansion/upsample stage, no
 # text-side LSTM, no trunk InstanceNorm), so it carries its own semantic name map rather
 # than a name translation. Every other pinned export uses NAME_MAP above.
 VARIANT_NAME_MAPS = {"v2g_noint8": NAME_MAP_V2G}
+# The Phonon voices are yet another model (different duration head, content path,
+# second WaveNet stack, 256/322 trunk, Gaussian-noise vocoder). The eight 160x4-head
+# voices are byte-structurally identical and share NAME_MAP_PHONON; edwin (256x6
+# head) anonymizes independently and carries its own derived map.
+VARIANT_NAME_MAPS.update({name: NAME_MAP_PHONON
+                          for name in SOURCES if name != "edwin" and name in
+                          ("bryony", "everly", "hadley", "hugh", "maeve", "miles", "trevor", "wren")})
+VARIANT_NAME_MAPS["edwin"] = NAME_MAP_PHONON_EDWIN
 
 # Exports whose clean graph is structurally parallel to v2f (same node sequence,
 # only widths differ). Their anonymized initializer names are translated to the
