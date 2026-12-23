@@ -110,7 +110,8 @@ ggml_cpu_optimized_plan * ggml_cpu_optimized_plan_create(ggml_cpu_optimized * im
     std::unordered_map<const ggml_tensor *, ggml_tensor *> lowered;
     if (!pool) {
         auto params = ggml_threadpool_params_default(threads);
-        params.poll = 0;
+        // Keep workers ready across short decode steps using the minimum nonzero poll budget.
+        params.poll = 1;
         if (!impl->pool || impl->pool_threads != threads) {
             impl->pool = std::shared_ptr<ggml_threadpool>(ggml_threadpool_new(&params), ggml_threadpool_free);
             impl->pool_threads = threads;
