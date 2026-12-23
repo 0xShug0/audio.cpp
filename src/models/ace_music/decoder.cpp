@@ -158,7 +158,7 @@ public:
         const modules::Conv2dModule convolution(config);
         if (!config.cuda_cudnn && !convolution.uses_implicit_gemm(ctx.backend_type, x.type, weights.weight.type) &&
             (core::uses_ggml_cuda_or_hip_backend(ctx.backend_type) || ctx.backend_type == core::BackendType::Vulkan ||
-             ctx.backend_type == core::BackendType::Metal)) {
+             ctx.backend_type == core::BackendType::Metal || ctx.backend_type == core::BackendType::Sycl)) {
             // Bound im2col storage without changing the decoder's audio windows.
             constexpr int64_t column_budget = 256 * 1024 * 1024;
             const auto row_bytes = x.shape.dims[3] * config.in_channels *
