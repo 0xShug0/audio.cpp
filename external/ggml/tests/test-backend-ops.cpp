@@ -8375,6 +8375,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_cpy(type_src, type_dst, {1, 1, 1, 1}));
         }
     }
+    // A true transpose and a contiguous singleton-width source both satisfy CUDA's
+    // source stride check. Neither can use a dense store into a permuted destination.
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_I32}) {
+        test_cases.emplace_back(new test_cpy(type, type, {128, 64, 16, 1}, {1, 0, 2, 3}, {0, 2, 1, 3}));
+        test_cases.emplace_back(new test_cpy(type, type, {1, 2560, 17, 1}, {}, {0, 2, 1, 3}));
+    }
     test_cases.emplace_back(new test_cpy(GGML_TYPE_F32, GGML_TYPE_I32, {256, 2, 3, 4}));
     test_cases.emplace_back(new test_cpy(GGML_TYPE_F32, GGML_TYPE_I32, {256, 2, 3, 4}, {1, 0, 2, 3}));
     test_cases.emplace_back(new test_cpy(GGML_TYPE_I32, GGML_TYPE_F32, {256, 2, 3, 4}));
