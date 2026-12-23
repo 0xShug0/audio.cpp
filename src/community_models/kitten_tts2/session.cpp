@@ -380,6 +380,8 @@ private:
         stack.use_qk_norm=true;
         // F32 accumulation alone does not prevent narrowing the down projection input.
         stack.runtime.mlp.vulkan_q4_0_down_f32_input = true;
+        // Raise Vulkan Flash Attention FP16 numerator headroom on long causal contexts.
+        stack.runtime.attention.vulkan_kq_max_offset = true;
         stack.runtime.attention.prefill_mode=modules::DecoderAttentionMode::FlashGrouped;
         stack.runtime.attention.static_mode=modules::DecoderAttentionMode::FlashGrouped;
         stack.runtime.static_cache.update_mode=modules::DecoderStaticCacheUpdateMode::DirectSetRows;

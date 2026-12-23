@@ -179,7 +179,8 @@ core::TensorValue flash_attention_from_grouped_heads(
     const core::TensorValue & v_heads,
     float scale,
     const core::TensorValue & attention_mask,
-    ggml_prec precision) {
+    ggml_prec precision,
+    bool vulkan_kq_max_offset = false) {
     if (!core::has_backend_addressable_layout(q_heads.tensor) ||
         !core::has_backend_addressable_layout(k_heads.tensor) ||
         !core::has_backend_addressable_layout(v_heads.tensor)) {
@@ -195,6 +196,9 @@ core::TensorValue flash_attention_from_grouped_heads(
         0.0F,
         0.0F);
     ggml_flash_attn_ext_set_prec(flash, precision);
+    if (vulkan_kq_max_offset && ctx.backend_type == core::BackendType::Vulkan) {
+        ggml_flash_attn_ext_set_lowering(flash, GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET);
+    }
     return core::wrap_tensor(
         flash,
         core::TensorShape::from_dims(
@@ -209,7 +213,8 @@ core::TensorValue flash_attention_from_grouped_heads_view_kv(
     const core::TensorValue & v_heads,
     float scale,
     const core::TensorValue & attention_mask,
-    ggml_prec precision) {
+    ggml_prec precision,
+    bool vulkan_kq_max_offset = false) {
     const auto q_contiguous = core::ensure_backend_addressable_layout(ctx, q_heads);
     auto * flash = ggml_flash_attn_ext(
         ctx.ggml,
@@ -221,6 +226,9 @@ core::TensorValue flash_attention_from_grouped_heads_view_kv(
         0.0F,
         0.0F);
     ggml_flash_attn_ext_set_prec(flash, precision);
+    if (vulkan_kq_max_offset && ctx.backend_type == core::BackendType::Vulkan) {
+        ggml_flash_attn_ext_set_lowering(flash, GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET);
+    }
     return core::wrap_tensor(
         flash,
         core::TensorShape::from_dims(
@@ -667,7 +675,8 @@ DecoderLayerOutputs DecoderLayerModule::build(
             v_heads,
             attention_scale,
             *attention_mask,
-            config_.attention_precision);
+            config_.attention_precision,
+            config_.runtime.attention.vulkan_kq_max_offset);
     } else if (allow_flash && attention_mask.has_value() && use_prefix_flash) {
         q_heads = core::wrap_tensor(ggml_cont(ctx.ggml, q_heads.tensor), q_heads.shape, q_heads.type);
         auto k_heads = TransposeModule({{0, 2, 1, 3}, all_k.shape.rank}).build(ctx, all_k);
@@ -679,7 +688,8 @@ DecoderLayerOutputs DecoderLayerModule::build(
             v_heads,
             attention_scale,
             *attention_mask,
-            config_.attention_precision);
+            config_.attention_precision,
+            config_.runtime.attention.vulkan_kq_max_offset);
     } else if (allow_flash && attention_mask.has_value() && !prefix_key.has_value() &&
                config_.runtime.attention.prefill_mode == DecoderAttentionMode::FlashGrouped) {
         q_heads = core::wrap_tensor(ggml_cont(ctx.ggml, q_heads.tensor), q_heads.shape, q_heads.type);
@@ -694,7 +704,8 @@ DecoderLayerOutputs DecoderLayerModule::build(
             v_heads,
             attention_scale,
             *attention_mask,
-            config_.attention_precision);
+            config_.attention_precision,
+            config_.runtime.attention.vulkan_kq_max_offset);
     } else {
         auto k_heads = repeat_kv_heads(
             ctx,
@@ -915,7 +926,8 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
             v_heads,
             attention_scale,
             attention_mask,
-            config_.attention_precision);
+            config_.attention_precision,
+            config_.runtime.attention.vulkan_kq_max_offset);
     } else {
         k_heads = core::wrap_tensor(ggml_cont(ctx.ggml, k_heads.tensor), k_heads.shape, k_heads.type);
         v_heads = core::wrap_tensor(ggml_cont(ctx.ggml, v_heads.tensor), v_heads.shape, v_heads.type);
@@ -926,7 +938,8 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
             v_heads,
             attention_scale,
             attention_mask,
-            config_.attention_precision);
+            config_.attention_precision,
+            config_.runtime.attention.vulkan_kq_max_offset);
     }
     if (config_.activation_cast.enabled && config_.activation_cast.after_attention) {
         context = activation_cast(ctx, context, config_.activation_cast);
@@ -1090,7 +1103,8 @@ DecoderLayerOutputs DecoderLayerModule::build_with_static_cache_tail_batched(
             v_heads,
             attention_scale,
             attention_mask,
-            config_.attention_precision);
+            config_.attention_precision,
+            config_.runtime.attention.vulkan_kq_max_offset);
     } else {
         k_heads = core::wrap_tensor(ggml_cont(ctx.ggml, k_heads.tensor), k_heads.shape, k_heads.type);
         v_heads = core::wrap_tensor(ggml_cont(ctx.ggml, v_heads.tensor), v_heads.shape, v_heads.type);
@@ -1101,7 +1115,8 @@ DecoderLayerOutputs DecoderLayerModule::build_with_static_cache_tail_batched(
             v_heads,
             attention_scale,
             attention_mask,
-            config_.attention_precision);
+            config_.attention_precision,
+            config_.runtime.attention.vulkan_kq_max_offset);
     }
     if (config_.activation_cast.enabled && config_.activation_cast.after_attention) {
         context = activation_cast(ctx, context, config_.activation_cast);

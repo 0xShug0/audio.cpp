@@ -88,6 +88,8 @@ struct DecoderAttentionPolicy {
     // Return the prefix+new K/V concatenation the attention already built. Off
     // by default: callers that feed it back would otherwise rebuild it.
     bool prefix_state_returns_full_kv = false;
+    // Apply FATTN_KQ_MAX_OFFSET in Vulkan scalar/CM1 Flash Attention to raise FP16 numerator headroom.
+    bool vulkan_kq_max_offset = false;
 };
 
 struct DecoderStaticCachePolicy {
