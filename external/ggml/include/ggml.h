@@ -2864,6 +2864,8 @@ extern "C" {
         GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT = 0,
         // Request a 128x128 CUDA MMA tile for supported head-64 self attention with F16 keys and values.
         GGML_FLASH_ATTN_EXT_LOWERING_CUDA_TILE_128 = 1,
+        // Apply FATTN_KQ_MAX_OFFSET in Vulkan scalar and CM1 Flash Attention to raise FP16 numerator headroom.
+        GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET = 2,
     };
 
     GGML_API void ggml_flash_attn_ext_set_lowering(

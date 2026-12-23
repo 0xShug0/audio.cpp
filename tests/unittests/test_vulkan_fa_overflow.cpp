@@ -27,6 +27,7 @@ struct Case {
     int kv_len;
     int visible_len;  // 0 = unmasked
     float v_magnitude;
+    ggml_flash_attn_ext_lowering lowering;
 };
 
 bool run_case(ggml_backend_t backend, const Case & tc) {
@@ -48,6 +49,9 @@ bool run_case(ggml_backend_t backend, const Case & tc) {
     const float scale = 1.0f / std::sqrt(static_cast<float>(d));
     auto * out = ggml_flash_attn_ext(ctx.get(), q, k, v, mask, scale, 0.0f, 0.0f);
     ggml_flash_attn_ext_set_prec(out, GGML_PREC_F32);
+    if (tc.lowering != GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT) {
+        ggml_flash_attn_ext_set_lowering(out, tc.lowering);
+    }
 
     if (!ggml_backend_supports_op(backend, out)) {
         return false;
@@ -148,14 +152,17 @@ int main() {
         require(backend != nullptr, "Vulkan backend initialization failed");
 
         const Case cases[] = {
-            // Single-tile GQA (dispatches CM1 on KHR_coopmat GPUs such as Radeon 890M):
+            // Default lowering remains accurate on in-range values (Flags & 16 == 0).
+            {"default_gqa_kv64_v16", 16, 8, 1, 64, 0, 16.0f, GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT},
+            {"default_mha_kv64_v16", 8, 8, 1, 64, 0, 16.0f, GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT},
+            // Opt-in lowering on single-tile GQA (dispatches CM1 on KHR_coopmat GPUs such as Radeon 890M):
             // 64 * 2048 = 131,072 overflows FP16 numerator without FATTN_KQ_MAX_OFFSET.
-            {"gqa_kv64_v2048", 16, 8, 1, 64, 0, 2048.0f},
-            // Single-tile MHA (dispatches scalar path on Radeon 890M).
-            {"mha_kv64_v2048", 8, 8, 1, 64, 0, 2048.0f},
-            // Masked GQA (dispatches split-K CM1 on 16-CU devices: first split accumulates
+            {"optin_gqa_kv64_v2048", 16, 8, 1, 64, 0, 2048.0f, GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET},
+            // Opt-in lowering on single-tile MHA (dispatches scalar path on Radeon 890M).
+            {"optin_mha_kv64_v2048", 8, 8, 1, 64, 0, 2048.0f, GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET},
+            // Opt-in lowering on masked GQA (dispatches split-K CM1 on 16-CU devices: first split accumulates
             // 320 * 224 = 71,680, triggering +/-FLT_MAX in split-K reduction without the offset).
-            {"gqa_kv1152_vis492_v224", 16, 8, 1, 1152, 492, 224.0f},
+            {"optin_gqa_kv1152_vis492_v224", 16, 8, 1, 1152, 492, 224.0f, GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET},
         };
 
         for (const auto & tc : cases) {

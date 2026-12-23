@@ -462,7 +462,9 @@ void main() {
                 }
                 rowmaxf = max(rowmaxf, float(Sf[r][c]));
             }
-            rowmaxf += FATTN_KQ_MAX_OFFSET;
+            if (USE_KQ_MAX_OFFSET) {
+                rowmaxf += FATTN_KQ_MAX_OFFSET;
+            }
             float Moldf = Mf[r];
 
             // M = max(rowmax, Mold)
