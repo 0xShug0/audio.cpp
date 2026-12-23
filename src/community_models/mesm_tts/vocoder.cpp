@@ -484,12 +484,20 @@ class Vocoder::Impl {
         int64_t inferred = -1;
         int64_t known = 1;
         for (size_t d = 0; d < shape_tensor.data.size(); ++d) {
-            const int64_t dim = shape_tensor.ival(static_cast<int64_t>(d));
+            int64_t dim = shape_tensor.ival(static_cast<int64_t>(d));
+            // onnxruntime's allow_zero: a 0 shape dim copies the input's dim at
+            // the same (left-aligned) position. The Phonon export leans on this
+            // (e.g. [0, -1] keeps the input's batch dim and flattens the rest).
+            if (dim == 0 && d < in.shape.size()) dim = in.shape[d];
             shape[d] = dim;
             if (dim == -1) inferred = static_cast<int64_t>(d);
             else known *= dim;
         }
-        if (inferred >= 0) shape[static_cast<size_t>(inferred)] = in.count() / known;
+        if (inferred >= 0) {
+            if (known == 0)
+                throw std::runtime_error("mesm-tts vocoder: reshape cannot infer through a zero extent");
+            shape[static_cast<size_t>(inferred)] = in.count() / known;
+        }
         int64_t product = 1;
         for (auto dim : shape) product *= dim;
         if (product != in.count())
