@@ -17,8 +17,15 @@ namespace engine::community_models::mesm_tts {
 // ConvNeXt source-filter head), pinned to the v2f FP32 export.
 // This component does not implement a TTS session or register a model family.
 struct DecoderInput {
-    std::vector<float> features; // [frames, 512] row-major, from TextSide.
-    std::vector<float> hidden;   // [frames, 192] row-major BiLSTM output.
+    // v2f: [frames, 512] / [frames, 192] row-major — the text side gathers to
+    // frames and runs the length-regulator BiLSTM. v2g: token-level [tokens, 512]
+    // / [tokens, 128] — the decoder performs the frame expansion itself.
+    std::vector<float> features;
+    std::vector<float> hidden;
+    // v2g only: per-token frame counts and their total, used to build the frame
+    // expansion. Ignored by the v2f path.
+    std::vector<int64_t> durations;
+    int64_t frames = 0;
 };
 
 struct DecoderResult {

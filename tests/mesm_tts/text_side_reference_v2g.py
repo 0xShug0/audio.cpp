@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Generate onnxruntime text-side fixtures for the Heart v2g variant.
+
+Companion to text_side_reference.py (which targets v2f/v2f_lite). v2g differs
+enough that a separate generator is clearer than another branch:
+
+  * The anonymized intermediate names are its own (ANCHORS below, derived by
+    tracing v2g_clean.onnx under onnxruntime -- see mesm-plan.md "v2g").
+  * Every text-side intermediate is time-major [1, T, C] (the v2f export keeps
+    proj_out / mlp_out channel-first), so the fixtures ravel directly with no
+    per-trace transpose.
+  * v2g has no length-regulator BiLSTM: the native TextSide hands the decoder
+    the *token-level* MLP features and the last WaveNet block's pre-conv norm.
+    So "features" is the mlp_out tensor (oj) and "hidden" is the lstm_norm
+    tensor (pa), both [T, C] over tokens, not frames.
+
+Usage: text_side_reference_v2g.py --onnx v2g_vn.onnx --tokenizer tokenizer.json --out DIR
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import onnx
+import onnxruntime as ort
+from onnx import helper
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from text_side_reference import TEXTS, prune  # noqa: E402
+
+# Native trace name -> v2g anonymized intermediate. emb_ln..mlp_ln and the wnet /
+# proj / lstm_norm tensors are [1, T, C]; mlp_out (oj) is [1, T, 512]; dur_sums
+# (ps) and the cumsum (pz) are [1, T].
+ANCHORS = {
+    "emb_ln": "m7",
+    "in_proj": "m9",
+    "layer1_attn": "mC",
+    "layer1_out": "mN",
+    "layer2_attn": "ni",
+    "layer2_out": "nt",
+    "layer3_attn": "nY",
+    "layer3_out": "o9",
+    "mlp_ln": "oa",
+    "mlp_out": "oj",
+    "proj_out": "ot",
+    "wnet1_out": "oH",
+    "wnet2_out": "oV",
+    "wnet3_out": "p9",
+    "wnet4_out": "po",
+    "lstm_norm": "pa",
+    "dur_sums": "ps",
+}
+CUMSUM = "pz"  # exclusive scan of the per-token durations; pz[-1] is the frame total
+
+
+def make_session(path: Path, outputs):
+    model = onnx.load(str(path))
+    so = ort.SessionOptions()
+    so.log_severity_level = 3
+    so.intra_op_num_threads = 1
+    return ort.InferenceSession(prune(model, outputs).SerializeToString(), so,
+                                providers=["CPUExecutionProvider"])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--onnx", type=Path, required=True)
+    ap.add_argument("--tokenizer", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+
+    from misaki import en, espeak
+    g2p = en.G2P(trf=False, british=False, fallback=espeak.EspeakFallback(british=False), unk="")
+
+    vocab = json.loads(args.tokenizer.read_text())["model"]["vocab"]
+    strip = __import__("re").compile(r"[^" + "".join(sorted(set("".join(vocab)))) + r"]")
+
+    def ids_for(text: str):
+        ps = g2p(text)[0]
+        ps = strip.sub("", ps)
+        ids = [0] + [vocab[c] for c in ps if c in vocab] + [0]
+        return np.array(ids[:512], dtype=np.int64)
+
+    outputs = list(ANCHORS.values()) + [CUMSUM]
+    session = make_session(args.onnx, outputs)
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    cases = []
+    for i, text in enumerate(TEXTS):
+        ids = ids_for(text)
+        t = ids.shape[0]
+        feed = {"input_ids": ids[None], "speed": np.array([1.0], np.float32),
+                "nz_u": np.zeros(1, np.float32)}
+        got = dict(zip([o.name for o in session.get_outputs()], session.run(None, feed)))
+
+        cumsum = np.ravel(got[CUMSUM])
+        frames = int(cumsum[-1])
+        durations = np.diff(np.concatenate([[0], cumsum])).astype(np.int64)
+        case = {"id": f"case{i}", "ids": ids.tolist(), "frames": frames,
+                "durations": durations.tolist(), "traces": {}}
+        for trace, anchor in ANCHORS.items():
+            values = np.ascontiguousarray(np.asarray(got[anchor]).reshape(-1)).astype(np.float32)
+            file = f"{case['id']}_{trace}.f32"
+            values.tofile(args.out / file)
+            case["traces"][trace] = {"file": file, "count": int(values.size)}
+        # v2g has no BiLSTM: the native "features"/"hidden" are the token-level
+        # mlp_out / lstm_norm tensors the decoder gathers itself.
+        for trace, source in (("features", "mlp_out"), ("hidden", "lstm_norm")):
+            case["traces"][trace] = dict(case["traces"][source])
+        (args.out / f"{case['id']}.json").write_text(json.dumps(case, indent=1))
+        cases.append(case)
+        print(f"{case['id']}: tokens={t} frames={frames}")
+    (args.out / "cases.json").write_text(json.dumps({"cases": cases}, indent=1))
+    print("wrote", args.out / "cases.json")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

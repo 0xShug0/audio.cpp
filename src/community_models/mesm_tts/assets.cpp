@@ -19,9 +19,9 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     if (manifest.require("format").as_string() != kConversionFormat)
         throw std::runtime_error("not a mesm-tts GGUF; convert with tools/gguf/mesm_tts/mesm_tts_convert.py");
     const auto variant = manifest.require("variant").as_string();
-    if (variant != "v2f_noint8" && variant != "v2f_lite_noint8")
+    if (variant != "v2f_noint8" && variant != "v2f_lite_noint8" && variant != "v2g_noint8")
         throw std::runtime_error("unsupported mesm-tts variant: " + variant +
-                                 "; this build accepts the pinned v2f_noint8 and v2f_lite_noint8 exports");
+                                 "; this build accepts the pinned v2f, v2f_lite and v2g exports");
     ModelAssets out;
     const auto runtime = resources.parse_json("runtime");
     out.sample_rate = runtime.require("sample_rate").as_i64();
@@ -49,9 +49,12 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
         const auto qkv = out.weights->require_metadata("ts.loop.qkv.weight").shape;
         if (qkv.size() != 2 || qkv[1] != 3 * qkv[0])
             throw std::runtime_error("mesm-tts weights look stale: ts.loop.qkv.weight shape");
-        const auto recurrent = out.weights->require_metadata("dec.lstm.r").shape;
-        if (recurrent.size() != 3 || recurrent[0] != 2 || recurrent[1] != 4 * recurrent[2])
-            throw std::runtime_error("mesm-tts weights look stale: dec.lstm.r shape");
+        if (variant != "v2g_noint8") {
+            // v2g has no length-regulator BiLSTM.
+            const auto recurrent = out.weights->require_metadata("dec.lstm.r").shape;
+            if (recurrent.size() != 3 || recurrent[0] != 2 || recurrent[1] != 4 * recurrent[2])
+                throw std::runtime_error("mesm-tts weights look stale: dec.lstm.r shape");
+        }
     }
     out.resources = std::move(resources);
     return std::make_shared<ModelAssets>(std::move(out));

@@ -77,12 +77,16 @@ class TextSide::Impl {
                 throw std::invalid_argument("mesm-tts text side: cannot infer width from " + name);
             return shape[0];
         };
+        // v2g drops the length-regulator BiLSTM and carries a v2g-only front+up
+        // stage; the stage's first weight is the unambiguous variant marker.
+        v2g_ = source.has_tensor("dec.gfront.weight");
         model_dim = dim("ts.in_proj.bias");
         loop_ffn = dim("ts.loop.ffn_up.bias");
         mlp_dim = dim("ts.mlp.up.bias");
+        features_dim = dim("ts.mlp.down.bias");
         proj_dim = dim("ts.proj.bias");
         wnet_ffn = dim("ts.wnet.0.ffn_up.bias");
-        {
+        if (!v2g_) {
             const auto recurrent = source.require_metadata("dec.lstm.r").shape;
             if (recurrent.size() != 3 || recurrent[1] != 4 * recurrent[2])
                 throw std::invalid_argument("mesm-tts text side: unexpected dec.lstm.r shape");
@@ -106,7 +110,9 @@ class TextSide::Impl {
         loop_post_norm_ = modules::binding::norm_from_source(weights_, source, "ts.loop.attn_norm", model_dim);
         loop_pre_norm_ = modules::binding::norm_from_source(weights_, source, "ts.loop.ffn_norm", model_dim);
         mlp_up_ = load_linear(weights_, source, "ts.mlp.up", model_dim, mlp_dim);
-        mlp_down_ = load_linear(weights_, source, "ts.mlp.down", mlp_dim, mlp_dim);
+        // v2f's MLP down-projects back to mlp_dim (== features_dim); v2g widens to
+        // the 512-dim frame features, so the output width comes from its own bias.
+        mlp_down_ = load_linear(weights_, source, "ts.mlp.down", mlp_dim, features_dim);
         proj_ = load_linear(weights_, source, "ts.proj", model_dim, proj_dim);
         for (int block = 0; block < wnet_blocks; ++block) {
             const auto prefix = "ts.wnet." + std::to_string(block);
@@ -116,53 +122,58 @@ class TextSide::Impl {
             ffn_up_[block] = load_linear(weights_, source, prefix + ".ffn_up", proj_dim, wnet_ffn);
             ffn_down_[block] = load_linear(weights_, source, prefix + ".ffn_down", wnet_ffn, proj_dim);
         }
-        out_norm_ = modules::binding::norm_from_source(weights_, source, "ts.wnet.out_norm", proj_dim);
+        // v2f keeps a dedicated post-convolution norm for the last WaveNet block;
+        // v2g reuses a per-block norm2 there instead.
+        out_norm_ = modules::binding::norm_from_source(weights_, source,
+            v2g_ ? "ts.wnet.3.norm2" : "ts.wnet.out_norm", proj_dim);
         duration_ = load_linear(weights_, source, "ts.dur", proj_dim, dur_bins);
-        // dec.lstm: [2, 384, 192] gates, [2, 384, 96] recurrent, [2, 768] biases (ih then hh).
-        const auto lw = source.require_f32("dec.lstm.w", {2, 4 * lstm_hidden, proj_dim});
-        const auto lr = source.require_f32("dec.lstm.r", {2, 4 * lstm_hidden, lstm_hidden});
-        const auto lb = source.require_f32("dec.lstm.b", {2, 8 * lstm_hidden});
-        const auto cell = [&](int direction) {
-            modules::LSTMCellWeights cell_weights;
-            const auto wbase = static_cast<size_t>(direction) * 4 * lstm_hidden * proj_dim;
-            const auto rbase = static_cast<size_t>(direction) * 4 * lstm_hidden * lstm_hidden;
-            const auto bbase = static_cast<size_t>(direction) * 8 * lstm_hidden;
-            // The export stores gate blocks in i,o,f,g order; the framework cells expect i,f,g,o.
-            const std::array<int, 4> gate_order{0, 2, 3, 1};
-            const auto reorder = [&](const float * src, size_t rows, size_t cols) {
-                std::vector<float> dst(rows * cols);
-                for (int gate = 0; gate < 4; ++gate)
-                    for (size_t row = 0; row < lstm_hidden; ++row)
-                        for (size_t col = 0; col < cols; ++col)
-                            dst[static_cast<size_t>(gate * lstm_hidden + row) * cols + col] =
-                                src[(static_cast<size_t>(gate_order[gate]) * lstm_hidden + row) * cols + col];
-                return dst;
+        if (!v2g_) {
+            // dec.lstm: [2, 4h, proj] gates, [2, 4h, h] recurrent, [2, 8h] biases (ih then hh).
+            const auto lw = source.require_f32("dec.lstm.w", {2, 4 * lstm_hidden, proj_dim});
+            const auto lr = source.require_f32("dec.lstm.r", {2, 4 * lstm_hidden, lstm_hidden});
+            const auto lb = source.require_f32("dec.lstm.b", {2, 8 * lstm_hidden});
+            const auto cell = [&](int direction) {
+                modules::LSTMCellWeights cell_weights;
+                const auto wbase = static_cast<size_t>(direction) * 4 * lstm_hidden * proj_dim;
+                const auto rbase = static_cast<size_t>(direction) * 4 * lstm_hidden * lstm_hidden;
+                const auto bbase = static_cast<size_t>(direction) * 8 * lstm_hidden;
+                // The export stores gate blocks in i,o,f,g order; the framework cells expect i,f,g,o.
+                const std::array<int, 4> gate_order{0, 2, 3, 1};
+                const auto reorder = [&](const float * src, size_t rows, size_t cols) {
+                    std::vector<float> dst(rows * cols);
+                    for (int gate = 0; gate < 4; ++gate)
+                        for (size_t row = 0; row < lstm_hidden; ++row)
+                            for (size_t col = 0; col < cols; ++col)
+                                dst[static_cast<size_t>(gate * lstm_hidden + row) * cols + col] =
+                                    src[(static_cast<size_t>(gate_order[gate]) * lstm_hidden + row) * cols + col];
+                    return dst;
+                };
+                cell_weights.weight_ih = weights_.make_f32(
+                    core::TensorShape::from_dims({4 * lstm_hidden, proj_dim}),
+                    reorder(lw.data() + wbase, 4 * lstm_hidden, proj_dim));
+                cell_weights.weight_hh = weights_.make_f32(
+                    core::TensorShape::from_dims({4 * lstm_hidden, lstm_hidden}),
+                    reorder(lr.data() + rbase, 4 * lstm_hidden, lstm_hidden));
+                const auto reorder_bias = [&](const float * src) {
+                    std::vector<float> dst(4 * lstm_hidden);
+                    for (int gate = 0; gate < 4; ++gate)
+                        for (size_t row = 0; row < lstm_hidden; ++row)
+                            dst[static_cast<size_t>(gate * lstm_hidden + row)] =
+                                src[static_cast<size_t>(gate_order[gate]) * lstm_hidden + row];
+                    return dst;
+                };
+                cell_weights.bias_ih = weights_.make_f32(core::TensorShape::from_dims({4 * lstm_hidden}),
+                    reorder_bias(lb.data() + bbase));
+                cell_weights.bias_hh = weights_.make_f32(core::TensorShape::from_dims({4 * lstm_hidden}),
+                    reorder_bias(lb.data() + bbase + 4 * lstm_hidden));
+                return cell_weights;
             };
-            cell_weights.weight_ih = weights_.make_f32(
-                core::TensorShape::from_dims({4 * lstm_hidden, proj_dim}),
-                reorder(lw.data() + wbase, 4 * lstm_hidden, proj_dim));
-            cell_weights.weight_hh = weights_.make_f32(
-                core::TensorShape::from_dims({4 * lstm_hidden, lstm_hidden}),
-                reorder(lr.data() + rbase, 4 * lstm_hidden, lstm_hidden));
-            const auto reorder_bias = [&](const float * src) {
-                std::vector<float> dst(4 * lstm_hidden);
-                for (int gate = 0; gate < 4; ++gate)
-                    for (size_t row = 0; row < lstm_hidden; ++row)
-                        dst[static_cast<size_t>(gate * lstm_hidden + row)] =
-                            src[static_cast<size_t>(gate_order[gate]) * lstm_hidden + row];
-                return dst;
-            };
-            cell_weights.bias_ih = weights_.make_f32(core::TensorShape::from_dims({4 * lstm_hidden}),
-                reorder_bias(lb.data() + bbase));
-            cell_weights.bias_hh = weights_.make_f32(core::TensorShape::from_dims({4 * lstm_hidden}),
-                reorder_bias(lb.data() + bbase + 4 * lstm_hidden));
-            return cell_weights;
-        };
-        lstm_.forward = cell(0);
-        lstm_.reverse = cell(1);
-        const std::vector<float> zeros(lstm_hidden, 0.0F);
-        zero_hidden_ = weights_.make_f32(core::TensorShape::from_dims({1, lstm_hidden}), zeros);
-        zero_cell_ = zero_hidden_;
+            lstm_.forward = cell(0);
+            lstm_.reverse = cell(1);
+            const std::vector<float> zeros(lstm_hidden, 0.0F);
+            zero_hidden_ = weights_.make_f32(core::TensorShape::from_dims({1, lstm_hidden}), zeros);
+            zero_cell_ = zero_hidden_;
+        }
         weights_.upload();
     }
 
@@ -265,8 +276,8 @@ class TextSide::Impl {
         x = norm(context, x, loop_pre_norm_, model_dim, kTransformerEps, length);
         trace(context, "mlp_ln", x);
         auto * mlp = project(context, gelu(context, project(context, x, mlp_up_, model_dim, mlp_dim, length)),
-            mlp_down_, mlp_dim, mlp_dim, length);
-        trace(context, "mlp_out", mlp); // Raw (mlp_dim, length): the gather indexes the time axis.
+            mlp_down_, mlp_dim, features_dim, length);
+        trace(context, "mlp_out", mlp); // Raw (features_dim, length): the gather indexes the time axis.
         auto * stream = project(context, x, proj_, model_dim, proj_dim, length);
         trace(context, "proj_out", stream);
         for (int block = 0; block < wnet_blocks; ++block) {
@@ -363,6 +374,24 @@ class TextSide::Impl {
         result.traces["dur_sums"] = std::move(sums);
         if (frames <= 0) throw std::runtime_error("mesm-tts durations produced no frames");
 
+        if (v2g_) {
+            // v2g has no length-regulator BiLSTM: the decoder performs the frame
+            // expansion itself. Hand over the token-level MLP features and the
+            // final WaveNet block's pre-convolution norm output (the "hidden" the
+            // frame expansion gathers), both [tokens, channels] row-major.
+            result.features = result.traces["mlp_out"];
+            result.hidden = result.traces["lstm_norm"];
+            result.traces["features"] = result.features;
+            result.traces["hidden"] = result.hidden;
+            if (!retain_traces_) {
+                for (auto it = result.traces.begin(); it != result.traces.end();) {
+                    if (it->first != "features" && it->first != "hidden") it = result.traces.erase(it);
+                    else ++it;
+                }
+            }
+            return result;
+        }
+
         if (frame_tokens_ != length || frame_frames_ != frames) build_frames(length, frames);
         // Frame f belongs to the first token whose inclusive cumulative sum exceeds f.
         std::vector<int64_t> cumulative(static_cast<size_t>(length), 0);
@@ -406,7 +435,9 @@ class TextSide::Impl {
     }
 
     // Variant widths inferred from the weight shapes in the constructor.
-    int64_t model_dim = 0, loop_ffn = 0, mlp_dim = 0, proj_dim = 0, wnet_ffn = 0, lstm_hidden = 0, head_dim = 0;
+    int64_t model_dim = 0, loop_ffn = 0, mlp_dim = 0, features_dim = 0, proj_dim = 0, wnet_ffn = 0,
+            lstm_hidden = 0, head_dim = 0;
+    bool v2g_ = false;
     core::BackendWeightStore weights_;
     core::PreparedGraph duration_graph_, frame_graph_;
     modules::LinearWeights in_proj_, loop_qkv_, loop_attn_out_, loop_ffn_up_, loop_ffn_down_, mlp_up_, mlp_down_,
