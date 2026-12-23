@@ -80,10 +80,15 @@ class TextSide::Impl {
         // v2g drops the length-regulator BiLSTM and carries a v2g-only front+up
         // stage; the stage's first weight is the unambiguous variant marker.
         v2g_ = source.has_tensor("dec.gfront.weight");
+        // Phonon voices: no 512-dim MLP, a scalar exp duration head, a dedicated
+        // final-WaveNet pre-norm, and an InstanceNorm+LeakyReLU frame path.
+        phonon_ = source.has_tensor("ts.wnet.3.pre_norm.weight");
         model_dim = dim("ts.in_proj.bias");
         loop_ffn = dim("ts.loop.ffn_up.bias");
-        mlp_dim = dim("ts.mlp.up.bias");
-        features_dim = dim("ts.mlp.down.bias");
+        if (!phonon_) {
+            mlp_dim = dim("ts.mlp.up.bias");
+            features_dim = dim("ts.mlp.down.bias");
+        }
         proj_dim = dim("ts.proj.bias");
         wnet_ffn = dim("ts.wnet.0.ffn_up.bias");
         if (!v2g_) {
@@ -109,10 +114,12 @@ class TextSide::Impl {
         // post-attention norm, ffn_norm the pre-attention norm (and the pre-MLP norm).
         loop_post_norm_ = modules::binding::norm_from_source(weights_, source, "ts.loop.attn_norm", model_dim);
         loop_pre_norm_ = modules::binding::norm_from_source(weights_, source, "ts.loop.ffn_norm", model_dim);
-        mlp_up_ = load_linear(weights_, source, "ts.mlp.up", model_dim, mlp_dim);
-        // v2f's MLP down-projects back to mlp_dim (== features_dim); v2g widens to
-        // the 512-dim frame features, so the output width comes from its own bias.
-        mlp_down_ = load_linear(weights_, source, "ts.mlp.down", mlp_dim, features_dim);
+        if (!phonon_) {
+            mlp_up_ = load_linear(weights_, source, "ts.mlp.up", model_dim, mlp_dim);
+            // v2f's MLP down-projects back to mlp_dim (== features_dim); v2g widens to
+            // the 512-dim frame features, so the output width comes from its own bias.
+            mlp_down_ = load_linear(weights_, source, "ts.mlp.down", mlp_dim, features_dim);
+        }
         proj_ = load_linear(weights_, source, "ts.proj", model_dim, proj_dim);
         for (int block = 0; block < wnet_blocks; ++block) {
             const auto prefix = "ts.wnet." + std::to_string(block);
@@ -123,10 +130,21 @@ class TextSide::Impl {
             ffn_down_[block] = load_linear(weights_, source, prefix + ".ffn_down", wnet_ffn, proj_dim);
         }
         // v2f keeps a dedicated post-convolution norm for the last WaveNet block;
-        // v2g reuses a per-block norm2 there instead.
+        // v2g reuses a per-block norm2 there instead. Phonon splits the final
+        // block's pre-norm (its conv input) from the post-convolution norm.
         out_norm_ = modules::binding::norm_from_source(weights_, source,
-            v2g_ ? "ts.wnet.3.norm2" : "ts.wnet.out_norm", proj_dim);
-        duration_ = load_linear(weights_, source, "ts.dur", proj_dim, dur_bins);
+            v2g_ ? "ts.wnet.3.norm2" : (phonon_ ? "ts.wnet.3.norm" : "ts.wnet.out_norm"), proj_dim);
+        if (phonon_) {
+            wnet3_pre_norm_ =
+                modules::binding::norm_from_source(weights_, source, "ts.wnet.3.pre_norm", proj_dim);
+            trunk_norm_scale_ =
+                weights_.load_f32_tensor(source, "dec.trunk.norm.weight", {proj_dim}).tensor;
+            trunk_norm_bias_ = weights_.load_f32_tensor(source, "dec.trunk.norm.bias", {proj_dim}).tensor;
+            // InstanceNorm eps, as a graph constant.
+            trunk_eps_ = weights_.make_f32(core::TensorShape::from_dims({1}), std::vector<float>{1.0e-5F});
+        }
+        duration_ = load_linear(weights_, source, "ts.dur", proj_dim, phonon_ ? 1 : dur_bins);
+        if (phonon_) dur_bias_ = weights_.load_f32_tensor(source, "ts.dur.bias", {1}).tensor;
         if (!v2g_) {
             // dec.lstm: [2, 4h, proj] gates, [2, 4h, h] recurrent, [2, 8h] biases (ih then hh).
             const auto lw = source.require_f32("dec.lstm.w", {2, 4 * lstm_hidden, proj_dim});
@@ -274,17 +292,20 @@ class TextSide::Impl {
             trace(context, "layer" + std::to_string(layer + 1) + "_out", x);
         }
         x = norm(context, x, loop_pre_norm_, model_dim, kTransformerEps, length);
-        trace(context, "mlp_ln", x);
-        auto * mlp = project(context, gelu(context, project(context, x, mlp_up_, model_dim, mlp_dim, length)),
-            mlp_down_, mlp_dim, features_dim, length);
-        trace(context, "mlp_out", mlp); // Raw (features_dim, length): the gather indexes the time axis.
+        trace(context, phonon_ ? "proj_ln" : "mlp_ln", x);
+        if (!phonon_) {
+            auto * mlp = project(context, gelu(context, project(context, x, mlp_up_, model_dim, mlp_dim, length)),
+                mlp_down_, mlp_dim, features_dim, length);
+            trace(context, "mlp_out", mlp); // Raw (features_dim, length): the gather indexes the time axis.
+        }
         auto * stream = project(context, x, proj_, model_dim, proj_dim, length);
-        trace(context, "proj_out", stream);
+        trace(context, "proj_out", stream); // Raw (proj_dim, length): the gather indexes the time axis.
         for (int block = 0; block < wnet_blocks; ++block) {
             if (block == wnet_blocks - 1) {
                 // The export normalizes before the final block's convolution and
                 // feeds that normalized stream to both the convolution and the LSTM.
-                stream = norm(context, stream, norm_[block], proj_dim, kWaveNetEps, length);
+                stream = norm(context, stream, phonon_ ? wnet3_pre_norm_ : norm_[block], proj_dim,
+                    kWaveNetEps, length);
                 trace(context, "lstm_norm", stream);
             }
             auto * conv = depthwise(context, stream, dw_[block].tensor, dw_bias_[block], kDilations[block]);
@@ -296,8 +317,16 @@ class TextSide::Impl {
             stream = ggml_add(ctx, stream, ffn);
             trace(context, "wnet" + std::to_string(block + 1) + "_out", stream);
         }
-        auto * durations = ggml_sigmoid(ctx, project(context, stream, duration_, proj_dim, dur_bins, length));
-        trace(context, "dur_sums", ggml_sum_rows(ctx, durations));
+        // The Phonon fixture anchor is the pre-bias projection (the export adds
+        // ts.dur.bias in a separate node); run() applies exp and the bias there.
+        auto * projected = phonon_ ? ggml_mul_mat(ctx, duration_.weight.tensor, stream)
+                                   : project(context, stream, duration_, proj_dim, dur_bins, length);
+        if (phonon_) {
+            // Raw scalar projection; run() applies exp, the bias and the speed scale.
+            trace(context, "dur_proj", projected);
+        } else {
+            trace(context, "dur_sums", ggml_sum_rows(ctx, ggml_sigmoid(ctx, projected)));
+        }
         for (auto & item : traces_) {
             ggml_set_output(item.second);
             ggml_build_forward_expand(duration_graph_.graph(), item.second);
@@ -311,21 +340,37 @@ class TextSide::Impl {
         frame_graph_.reset();
         auto context = frame_graph_.build_context();
         auto * ctx = context.ggml;
-        mlp_in_ = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, mlp_dim, length);
-        ggml_set_input(mlp_in_);
+        if (!phonon_) mlp_in_ = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, mlp_dim, length);
+        if (!phonon_) ggml_set_input(mlp_in_);
         hidden_in_ = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, proj_dim, length);
         ggml_set_input(hidden_in_);
         frame_index_ = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, frames);
         ggml_set_input(frame_index_);
         frame_traces_.clear();
-        auto * features = ggml_get_rows(ctx, mlp_in_, frame_index_);
-        frame_traces_["features"] = features;
+        if (!phonon_) {
+            auto * features = ggml_get_rows(ctx, mlp_in_, frame_index_);
+            frame_traces_["features"] = features;
+        }
         auto * hidden = ggml_get_rows(ctx, hidden_in_, frame_index_);
         auto sequence = modules::BidirectionalLSTMModule(modules::LSTMSequenceConfig{proj_dim, lstm_hidden})
                             .build(context, core::wrap_tensor(hidden, core::TensorShape::from_dims({frames, proj_dim})),
                                    zero_hidden_, zero_cell_, zero_hidden_, zero_cell_, lstm_)
                             .sequence;
         sequence = core::wrap_tensor(ggml_cont(ctx, sequence.tensor), sequence.shape);
+        if (phonon_) {
+            // Instance normalization over the frame axis, two-pass like the export
+            // (mirrors the decoder's inorm helper), then LeakyReLU(0.2): the
+            // decoder's front+up consumes this directly.
+            const double inv = 1.0 / static_cast<double>(frames);
+            auto * mean = ggml_scale(ctx, ggml_sum_rows(ctx, ggml_cont(ctx, ggml_transpose(ctx, sequence.tensor))), inv);
+            auto * centered = ggml_sub(ctx, sequence.tensor, ggml_reshape_2d(ctx, mean, proj_dim, 1));
+            auto * variance =
+                ggml_scale(ctx, ggml_sum_rows(ctx, ggml_cont(ctx, ggml_transpose(ctx, ggml_sqr(ctx, centered)))), inv);
+            auto * denom = ggml_sqrt(ctx, ggml_add(ctx, variance, trunk_eps_.tensor));
+            auto * normalized = ggml_div(ctx, centered, ggml_reshape_2d(ctx, denom, proj_dim, 1));
+            auto * scaled = ggml_add(ctx, ggml_mul(ctx, normalized, trunk_norm_scale_), trunk_norm_bias_);
+            sequence.tensor = ggml_leaky_relu(ctx, scaled, 0.2F, false);
+        }
         frame_traces_["hidden"] = sequence.tensor;
         for (auto & item : frame_traces_) {
             ggml_set_output(item.second);
@@ -357,21 +402,40 @@ class TextSide::Impl {
             finite(values);
             return values;
         };
-        // round(dur / speed) with ties-to-even, clipped to a minimum of one frame.
-        const auto sums = read(traces_["dur_sums"]);
+        // round(exp(proj + bias) / speed) with ties-to-even, clipped to a minimum
+        // of one half-frame; the frame count is the number of global pair
+        // boundaries. v2f/v2g instead sum a sigmoid over duration bins.
         int64_t frames = 0;
         result.durations.reserve(static_cast<size_t>(length));
-        for (const float value : sums) {
-            const auto rounded = std::nearbyint(value / input.speed);
-            const auto duration = std::max<int64_t>(1, static_cast<int64_t>(rounded));
-            result.durations.push_back(duration);
-            frames += duration;
+        int64_t total_half = 0;
+        std::vector<float> projections, sums;
+        float dur_bias = 0.0F;
+        if (phonon_) ggml_backend_tensor_get(dur_bias_, &dur_bias, 0, sizeof(float));
+        if (phonon_) {
+            projections = read(traces_["dur_proj"]);
+            for (const float value : projections) {
+                const auto rounded = std::nearbyint(std::exp(value + dur_bias) / input.speed);
+                const auto duration = std::max<int64_t>(1, rounded);
+                result.durations.push_back(duration);
+                total_half += duration;
+            }
+            frames = (total_half + 1) / 2;
+        } else {
+            // round(dur / speed) with ties-to-even, clipped to a minimum of one frame.
+            sums = read(traces_["dur_sums"]);
+            for (const float value : sums) {
+                const auto rounded = std::nearbyint(value / input.speed);
+                const auto duration = std::max<int64_t>(1, static_cast<int64_t>(rounded));
+                result.durations.push_back(duration);
+                frames += duration;
+            }
         }
         result.frames = frames;
         for (const auto & item : traces_) {
-            if (item.first != "dur_sums") result.traces[item.first] = read(item.second);
+            if (item.first != "dur_sums" && item.first != "dur_proj") result.traces[item.first] = read(item.second);
         }
-        result.traces["dur_sums"] = std::move(sums);
+        if (phonon_) result.traces["dur_proj"] = std::move(projections);
+        else result.traces["dur_sums"] = std::move(sums);
         if (frames <= 0) throw std::runtime_error("mesm-tts durations produced no frames");
 
         if (v2g_) {
@@ -392,22 +456,31 @@ class TextSide::Impl {
             return result;
         }
 
+        if (phonon_) {
+            // The content path consumes the token-level pre-projection norm output.
+            result.features = result.traces["proj_ln"];
+        }
+
         if (frame_tokens_ != length || frame_frames_ != frames) build_frames(length, frames);
-        // Frame f belongs to the first token whose inclusive cumulative sum exceeds f.
-        std::vector<int64_t> cumulative(static_cast<size_t>(length), 0);
+        // Frame f belongs to the first token whose pair boundary (cumulative
+        // half-frames plus one, halved) exceeds f; a pair may straddle a token
+        // boundary. v2f/v2g instead use the first token whose inclusive
+        // cumulative frame count exceeds f.
+        std::vector<int64_t> boundary(static_cast<size_t>(length), 0);
         int64_t total = 0;
         for (int64_t t = 0; t < length; ++t) {
             total += result.durations[static_cast<size_t>(t)];
-            cumulative[static_cast<size_t>(t)] = total;
+            boundary[static_cast<size_t>(t)] = phonon_ ? (total + 1) / 2 : total;
         }
         std::vector<int32_t> index(static_cast<size_t>(frames));
         int64_t token = 0;
         for (int64_t f = 0; f < frames; ++f) {
-            while (token + 1 < length && cumulative[static_cast<size_t>(token)] <= f) ++token;
+            while (token + 1 < length && boundary[static_cast<size_t>(token)] <= f) ++token;
             index[static_cast<size_t>(f)] = static_cast<int32_t>(token);
         }
         // The traces hold the raw (channels, time) layouts the gather expects.
-        ggml_backend_tensor_set(mlp_in_, result.traces["mlp_out"].data(), 0, mlp_dim * length * sizeof(float));
+        if (!phonon_)
+            ggml_backend_tensor_set(mlp_in_, result.traces["mlp_out"].data(), 0, mlp_dim * length * sizeof(float));
         ggml_backend_tensor_set(hidden_in_, result.traces["lstm_norm"].data(), 0, proj_dim * length * sizeof(float));
         ggml_backend_tensor_set(frame_index_, index.data(), 0, frames * sizeof(int32_t));
         frame_graph_.compute();
@@ -437,7 +510,10 @@ class TextSide::Impl {
     // Variant widths inferred from the weight shapes in the constructor.
     int64_t model_dim = 0, loop_ffn = 0, mlp_dim = 0, features_dim = 0, proj_dim = 0, wnet_ffn = 0,
             lstm_hidden = 0, head_dim = 0;
-    bool v2g_ = false;
+    bool v2g_ = false, phonon_ = false;
+    modules::NormWeights wnet3_pre_norm_;
+    ggml_tensor * trunk_norm_scale_ = nullptr, * trunk_norm_bias_ = nullptr, * dur_bias_ = nullptr;
+    core::TensorValue trunk_eps_;
     core::BackendWeightStore weights_;
     core::PreparedGraph duration_graph_, frame_graph_;
     modules::LinearWeights in_proj_, loop_qkv_, loop_attn_out_, loop_ffn_up_, loop_ffn_down_, mlp_up_, mlp_down_,

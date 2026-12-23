@@ -46,8 +46,8 @@ Value string(const std::string & v) { return Value::make_string(v); }
 // onnxruntime, so parity is bounded rather than bit-exact.
 double tolerance(const std::string & trace) {
     if (trace == "emb_ln" || trace == "in_proj") return 2.0e-4;
-    if (trace.rfind("layer", 0) == 0 || trace == "mlp_ln") return 1.0e-3;
-    if (trace == "mlp_out" || trace == "proj_out") return 1.0e-3;
+    if (trace.rfind("layer", 0) == 0 || trace == "mlp_ln" || trace == "proj_ln") return 1.0e-3;
+    if (trace == "mlp_out" || trace == "proj_out" || trace == "dur_proj") return 1.0e-3;
     if (trace.rfind("wnet", 0) == 0 || trace == "lstm_norm" || trace == "dur_sums") return 2.0e-3;
     if (trace == "features" || trace == "hidden") return 4.0e-3;
     throw std::runtime_error("unknown trace " + trace);
@@ -112,9 +112,9 @@ int main(int argc, char ** argv) {
                 // The shared manifest also carries decoder traces this port does not produce.
                 static const std::set<std::string> kTextSideTraces{
                     "emb_ln", "in_proj", "layer1_attn", "layer1_out", "layer2_attn", "layer2_out",
-                    "layer3_attn", "layer3_out", "mlp_ln", "mlp_out", "proj_out", "wnet1_out",
-                    "wnet2_out", "wnet3_out", "wnet4_out", "lstm_norm", "dur_sums", "features",
-                    "hidden"};
+                    "layer3_attn", "layer3_out", "mlp_ln", "proj_ln", "mlp_out", "proj_out",
+                    "wnet1_out", "wnet2_out", "wnet3_out", "wnet4_out", "lstm_norm", "dur_sums",
+                    "dur_proj", "features", "hidden"};
                 if (kTextSideTraces.find(trace) == kTextSideTraces.end()) continue;
                 const auto & meta = entry.second;
                 const auto expected = read(fixtures / meta.require("file").as_string());
