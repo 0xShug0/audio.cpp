@@ -41,6 +41,17 @@ struct kernel {
     std::atomic<uint64_t> * executions = nullptr;
 };
 
+constexpr int prefill_rows(int64_t head_dim) {
+    return head_dim == 64 ? 4 : 2;
+}
+
+inline bool uses_f32_panels(const ggml_tensor * node) {
+    if (node->op != GGML_OP_MUL_MAT && node->op != GGML_OP_MUL_MAT_ACC) return false;
+    const auto * w = node->src[0];
+    return w->type == GGML_TYPE_F32 && w->ne[2] == 1 && w->ne[3] == 1 &&
+           w->ne[1] % 16 == 0 && w->ne[0] % 16 == 0 && w->ne[0] <= 256 && node->src[1]->ne[1] >= 32;
+}
+
 bool initialize_vector_math();
 bool available();
 bool has_avx512();

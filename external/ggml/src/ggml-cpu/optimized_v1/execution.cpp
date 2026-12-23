@@ -315,12 +315,19 @@ ggml_cpu_optimized_plan * ggml_cpu_optimized_plan_create(ggml_cpu_optimized * im
                 k->rounded_inputs = &plan->rounded_inputs;
                 plan->rounded_inputs.resize(std::max(plan->rounded_inputs.size(), static_cast<size_t>(ggml_nelements(node->src[1]))));
             }
+            if (node->op == GGML_OP_FLASH_ATTN_EXT)
+                k->inputs.resize(static_cast<size_t>(threads) * ggml_optimized_v1::prefill_rows(node->src[0]->ne[0]) * node->src[1]->ne[1]);
             if (node->op == GGML_OP_CONV_TRANSPOSE_1D) {
                 const auto * w = node->src[0];
                 const int64_t lanes = k->avx512 ? 16 : 8;
                 k->weights.resize(static_cast<size_t>((w->ne[1] + lanes - 1) / lanes) * w->ne[0] * w->ne[2] * lanes);
                 k->inputs.resize(ggml_nelements(node->src[1]));
                 if (w->type == GGML_TYPE_F16) k->fp16_inputs.resize(k->inputs.size());
+            }
+            if (ggml_optimized_v1::uses_f32_panels(node)) {
+                // Both panel widths divide the row count. Allow up to 63 bytes for alignment.
+                const auto * w = node->src[0];
+                k->weights.resize(static_cast<size_t>(w->ne[1]) * w->ne[0] + 15);
             }
             if (node->op == GGML_OP_CONV_2D) {
                 const auto * w = node->src[0];
