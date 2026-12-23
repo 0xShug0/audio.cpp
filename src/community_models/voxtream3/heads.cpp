@@ -215,8 +215,11 @@ std::vector<float> HeadRuntime::embed_phones(const std::vector<PhoneRow> & rows,
     std::vector<int32_t> roots(128), attrs(128 * 6), lang(128);
     constexpr int32_t offsets[] = {0, 4, 6, 11, 13, 31};
     for (size_t b = 0; b < 2; ++b) for (size_t i = 0; i < 64; ++i) {
-        roots[b * 64 + i] = rows[i][0]; lang[b * 64 + i] = b == 0 ? languages[i] : 0;
-        for (size_t j = 0; j < 6; ++j) attrs[(b * 64 + i) * 6 + j] = rows[i][j + 1] + offsets[j];
+        // Upstream CFG keeps BOS (1) and prompt (4), replacing target phones and EOS with UNK (3).
+        const bool mask = b == 1 && rows[i][0] != 1 && rows[i][0] != 4;
+        roots[b * 64 + i] = mask ? 3 : rows[i][0];
+        lang[b * 64 + i] = b == 0 ? languages[i] : 0;
+        for (size_t j = 0; j < 6; ++j) attrs[(b * 64 + i) * 6 + j] = (mask ? 0 : rows[i][j + 1]) + offsets[j];
     }
     auto & p = *impl_;
     ggml_backend_tensor_set(p.phone_ids.tensor, roots.data(), 0, roots.size() * sizeof(int32_t));

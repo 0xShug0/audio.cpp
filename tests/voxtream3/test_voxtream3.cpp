@@ -256,6 +256,35 @@ int test_mog(int argc, char ** argv) {
     return 0;
 }
 
+int test_cfg(int argc, char ** argv) {
+    if (argc != 4) return 2;
+    using namespace community_models::voxtream3;
+    core::ExecutionContext execution(test_backend(argv[2]));
+    auto source = assets::open_tensor_source(argv[1]);
+    HeadRuntime heads(execution, *source, assets::TensorStorageType::Native);
+    std::vector<PhoneRow> rows(64);
+    rows[0] = {1}; // BOS
+    rows[1] = {4}; // reference
+    rows[2] = {15, 2, 1, 3, 1, 4, 5};
+    rows[3] = {2}; // EOS
+    rows[4] = {3}; // UNK without attributes
+    std::vector<int32_t> languages(64);
+    const auto reference = heads.embed_phones(rows, languages);
+    std::fill(languages.begin(), languages.end(), 7);
+    const auto actual = heads.embed_phones(rows, languages);
+    // Compare against ordinary embeddings with unknown language and upstream's
+    // explicit unconditional rows: BOS, prompt, UNK, UNK.
+    constexpr size_t expected[] = {0, 1, 4, 4};
+    for (size_t i = 0; i < 4; ++i) {
+        const auto first = actual.begin() + (64 + i) * 1024;
+        if (!std::equal(first, first + 1024, reference.begin() + expected[i] * 1024)) {
+            std::cerr << "Unexpected unconditional phone embedding at row " << i << '\n';
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int test_phonemes(int argc, char ** argv) {
     if (argc != 4 || std::string(argv[3]) != "--log") {
         std::cerr << "usage: voxtream3_test phonemes <vocabulary.json> <reference.json> --log\n";
@@ -480,6 +509,7 @@ int test_transformer(int argc, char ** argv) {
 int main(int argc, char ** argv) {
     engine::debug::configure_logging({true});
     const std::string_view test = argc > 1 ? argv[1] : "";
+    if (test == "cfg") return test_cfg(argc - 1, argv + 1);
     if (test == "codec") return test_codec(argc - 1, argv + 1);
     if (test == "frontend") return test_frontend(argc - 1, argv + 1);
     if (test == "mimi_encoder") return test_mimi_encoder(argc - 1, argv + 1);
@@ -488,6 +518,6 @@ int main(int argc, char ** argv) {
     if (test == "speaker") return test_speaker(argc - 1, argv + 1);
     if (test == "text_stream") return test_text_stream(argc - 1, argv + 1);
     if (test == "transformer") return test_transformer(argc - 1, argv + 1);
-    std::cerr << "usage: voxtream3_test <codec|frontend|mimi_encoder|mog|phonemes|speaker|text_stream|transformer> ... --log\n";
+    std::cerr << "usage: voxtream3_test <cfg|codec|frontend|mimi_encoder|mog|phonemes|speaker|text_stream|transformer> ... --log\n";
     return 2;
 }
