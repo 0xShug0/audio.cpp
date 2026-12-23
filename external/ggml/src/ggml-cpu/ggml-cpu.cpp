@@ -701,10 +701,17 @@ static uint64_t ggml_backend_cpu_optimized_executions(ggml_backend_t backend, gg
     return ggml_cpu_optimized_executions(static_cast<ggml_backend_cpu_context *>(backend->context)->impl, op);
 }
 
+static ggml_backend_buffer_t ggml_backend_cpu_alloc_matmul_weights(
+        ggml_backend_t backend, ggml_context * ctx, ggml_tensor * const * weights, size_t count) {
+    const auto * cpu = static_cast<ggml_backend_cpu_context *>(backend->context);
+    return ggml_cpu_optimized_alloc_weights(cpu->impl, backend, ctx, weights, count);
+}
+
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     if (strcmp(name, "ggml_backend_dev_get_impls") == 0) return (void *)ggml_backend_cpu_get_impls;
     if (strcmp(name, "ggml_backend_dev_init_with_impl") == 0) return (void *)ggml_backend_cpu_init_with_impl;
     if (strcmp(name, "ggml_backend_get_impl") == 0) return (void *)ggml_backend_cpu_get_impl;
+    if (strcmp(name, "ggml_backend_cpu_alloc_matmul_weights") == 0) return (void *)ggml_backend_cpu_alloc_matmul_weights;
     if (strcmp(name, "ggml_backend_optimized_executions") == 0) return (void *)ggml_backend_cpu_optimized_executions;
     if (strcmp(name, "ggml_backend_set_n_threads") == 0) {
         ggml_backend_set_n_threads_t fct = ggml_backend_cpu_set_n_threads;

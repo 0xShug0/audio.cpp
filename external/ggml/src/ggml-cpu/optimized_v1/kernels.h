@@ -52,6 +52,10 @@ inline bool uses_f32_panels(const ggml_tensor * node) {
            w->ne[1] % 16 == 0 && w->ne[0] % 16 == 0 && w->ne[0] <= 256 && node->src[1]->ne[1] >= 32;
 }
 
+bool is_packed_q8(const ggml_tensor * w);
+void prepare_packed_q8(ggml_tensor * node, kernel & state, int threads, std::vector<uint8_t> & scratch);
+ggml_backend_buffer_t alloc_weights(ggml_backend_t backend, ggml_context * ctx,
+    ggml_tensor * const * weights, size_t count);
 bool initialize_vector_math();
 bool available();
 bool has_avx512();

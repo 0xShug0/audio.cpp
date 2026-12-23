@@ -501,6 +501,15 @@ LinearWeights linear_from_source(
 template <typename Store>
 LinearWeights linear_from_source(
     Store & store, const assets::TensorSource & source, const std::string & prefix,
+    assets::TensorStorageType storage, int64_t out, int64_t in, bool bias, std::vector<ggml_tensor *> & matmul_weights) {
+    auto weights = linear_from_source(store, source, prefix, storage, out, in, bias);
+    matmul_weights.push_back(weights.weight.tensor);
+    return weights;
+}
+
+template <typename Store>
+LinearWeights linear_from_source(
+    Store & store, const assets::TensorSource & source, const std::string & prefix,
     assets::TensorStorageType storage, assets::TensorStorageType bias_storage,
     const LinearConfig & config) {
     LinearWeights weights;
@@ -567,6 +576,16 @@ FeedForwardWeights feed_forward_from_source(
     const auto up = linear_from_source(store, source, fc1, storage, intermediate, hidden, use_bias);
     const auto down = linear_from_source(store, source, fc2, storage, hidden, intermediate, use_bias);
     return {up.weight, up.bias, down.weight, down.bias};
+}
+
+template <typename Store>
+FeedForwardWeights feed_forward_from_source(
+    Store & store, const assets::TensorSource & source, const std::string & fc1, const std::string & fc2,
+    assets::TensorStorageType storage, int64_t hidden, int64_t intermediate, bool bias, std::vector<ggml_tensor *> & matmul_weights) {
+    auto weights = feed_forward_from_source(store, source, fc1, fc2, storage, hidden, intermediate, bias);
+    matmul_weights.push_back(weights.fc1_weight.tensor);
+    matmul_weights.push_back(weights.fc2_weight.tensor);
+    return weights;
 }
 
 // Resolve and materialize FFN operands once in the session's weight store.
