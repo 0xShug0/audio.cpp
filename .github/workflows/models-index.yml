@@ -1,30 +1,68 @@
-name: Models index
+name: Update models index
 
 on:
+  schedule:
+    - cron: '17 6 * * *'
   workflow_dispatch:
-  push:
-    paths:
-      - 'model_specs/**'
-      - 'tools/generate_models_index.py'
-      - 'docs/models/index.md'
-      - '.github/workflows/models-index.yml'
-  pull_request:
-    paths:
-      - 'model_specs/**'
-      - 'tools/generate_models_index.py'
-      - 'docs/models/index.md'
-      - '.github/workflows/models-index.yml'
 
 permissions:
-  contents: read
+  actions: read
+  contents: write
+
+concurrency: models-index
 
 jobs:
   models-index:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: |
+            model_specs
+            tools
+            docs/models
+      - name: Check inputs since the last successful refresh
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/models-index.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')
+          if [ -n "$previous" ]; then
+            git fetch --depth=1 --no-tags --filter=blob:none origin "$previous"
+            if git diff --quiet "$previous" HEAD -- model_specs tools/generate_models_index.py; then
+              echo "Index inputs unchanged"
+              exit 0
+            fi
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
+        if: steps.inputs.outputs.changed == 'true'
         with:
           python-version: '3.12'
-      - name: Check models index is up to date
-        run: python3 tools/generate_models_index.py --check
+      - name: Regenerate and publish the models index
+        if: steps.inputs.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch --depth=1 --no-tags origin main
+            git switch --detach FETCH_HEAD
+            python3 tools/generate_models_index.py
+            git add docs/models/index.md
+            if git diff --cached --quiet; then
+              exit 0
+            fi
+            git commit -m "Update models index"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            # Regenerate from the new specs only if main advanced during the push.
+            remote=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+            if [ "$remote" = "$(git rev-parse HEAD^)" ]; then
+              exit 1
+            fi
+          done
+          exit 1
