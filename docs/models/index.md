@@ -4,8 +4,8 @@ Auto-generated from `model_specs/*.json`.
 
 ## Contents
 
-- [Text-to-speech](#text-to-speech) (70)
-- [Voice cloning](#voice-cloning) (46)
+- [Text-to-speech](#text-to-speech) (71)
+- [Voice cloning](#voice-cloning) (47)
 - [Singing voice conversion](#singing-voice-conversion) (3)
 - [Speech recognition (ASR)](#speech-recognition-asr) (44)
 - [Diarization](#diarization) (3)
@@ -766,12 +766,16 @@ Fish Audio Drama 3 native MoE speech generation, voice cloning, and continuation
 Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.
 
 <details>
-<summary>14 packages</summary>
+<summary>18 packages</summary>
 
 - **Phonon 31m English Q8_0 GGUF** **(default)**: [`phonon-31m-en-q8_0.gguf`](https://huggingface.co/gradium/phonon-31m-en-audiocpp/resolve/main/phonon-31m-en-q8_0.gguf), [`default-voice.safetensors`](https://huggingface.co/gradium/phonon-31m-en-audiocpp/resolve/main/default-voice.safetensors)
 - **Phonon 31m English Safetensors (native)**: [`config.json`](https://huggingface.co/gradium/phonon-31m-en/resolve/52433c46975bfa13144c56204c9f4ee1c5b148aa/config.json), [`tokenizer.model`](https://huggingface.co/gradium/phonon-31m-en/resolve/52433c46975bfa13144c56204c9f4ee1c5b148aa/tokenizer.model), [`model.safetensors`](https://huggingface.co/gradium/phonon-31m-en/resolve/52433c46975bfa13144c56204c9f4ee1c5b148aa/model.safetensors), [`default-voice.safetensors`](https://huggingface.co/gradium/phonon-31m-en/resolve/52433c46975bfa13144c56204c9f4ee1c5b148aa/default-voice.safetensors)
 - **Phonon 40m French Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-fr/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-fr), 5 files
 - **Phonon 40m Multilingual Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-multilingual/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-multilingual), 5 files
+- **Phonon 40m English Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-en/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-en), 5 files
+- **Phonon 40m German Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-de/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-de), 5 files
+- **Phonon 40m Spanish Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-es/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-es), 5 files
+- **Phonon 40m Portuguese Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-pt/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-pt), 5 files
 - **Phonon 40m Arabic Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-ar/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-ar), 5 files
 - **Phonon 40m Dutch Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-nl/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-nl), 5 files
 - **Phonon 40m Finnish Q8_0 GGUF (Noncommercial)**: [Gradium-Phonon-GGUF/40m-fi/](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-fi), 5 files
@@ -980,6 +984,19 @@ Software Mansion's 297M-parameter zero-shot voice-cloning TTS for seven language
 
 - **Reverb-TTS Q8_0 GGUF** **(default)**: [`reverb-tts-q8_0.gguf`](https://huggingface.co/JRufer/Reverb-TTS-GGUF/resolve/main/reverb-tts-q8_0.gguf)
 - **Reverb-TTS F16 GGUF**: [`reverb-tts-f16.gguf`](https://huggingface.co/JRufer/Reverb-TTS-GGUF/resolve/main/reverb-tts-f16.gguf)
+
+</details>
+
+### VoXtream3 (`voxtream3`) - experimental
+
+Text in twelve languages and multilingual IPA speech synthesis with voice cloning and streaming.
+
+<details>
+<summary>3 packages</summary>
+
+- **VoXtream3 GGUF Q8_0** **(default)**: [`VoXtream3-GGUF/voxtream3-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/VoXtream3-GGUF/voxtream3-q8_0.gguf)
+- **VoXtream3 GGUF F16**: [`VoXtream3-GGUF/voxtream3-f16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/VoXtream3-GGUF/voxtream3-f16.gguf)
+- **VoXtream3 GGUF Native**: [`VoXtream3-GGUF/voxtream3-native.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/VoXtream3-GGUF/voxtream3-native.gguf)
 
 </details>
 
@@ -1612,6 +1629,19 @@ Software Mansion's 297M-parameter zero-shot voice-cloning TTS for seven language
 
 - **Reverb-TTS Q8_0 GGUF** **(default)**: [`reverb-tts-q8_0.gguf`](https://huggingface.co/JRufer/Reverb-TTS-GGUF/resolve/main/reverb-tts-q8_0.gguf)
 - **Reverb-TTS F16 GGUF**: [`reverb-tts-f16.gguf`](https://huggingface.co/JRufer/Reverb-TTS-GGUF/resolve/main/reverb-tts-f16.gguf)
+
+</details>
+
+### VoXtream3 (`voxtream3`) - experimental
+
+Text in twelve languages and multilingual IPA speech synthesis with voice cloning and streaming.
+
+<details>
+<summary>3 packages</summary>
+
+- **VoXtream3 GGUF Q8_0** **(default)**: [`VoXtream3-GGUF/voxtream3-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/VoXtream3-GGUF/voxtream3-q8_0.gguf)
+- **VoXtream3 GGUF F16**: [`VoXtream3-GGUF/voxtream3-f16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/VoXtream3-GGUF/voxtream3-f16.gguf)
+- **VoXtream3 GGUF Native**: [`VoXtream3-GGUF/voxtream3-native.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/VoXtream3-GGUF/voxtream3-native.gguf)
 
 </details>
 
