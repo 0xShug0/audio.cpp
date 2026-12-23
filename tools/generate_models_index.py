@@ -185,7 +185,7 @@ def load_specs(specs_dir: Path) -> list[dict]:
     specs = []
     for path in sorted(specs_dir.glob("*.json")):
         try:
-            specs.append(json.loads(path.read_text()))
+            specs.append(json.loads(path.read_text(encoding="utf-8")))
         except json.JSONDecodeError as error:
             print(f"warning: skipping {path.name}: {error}", file=sys.stderr)
     return specs
@@ -205,7 +205,7 @@ def main() -> int:
     relative = OUTPUT.relative_to(REPO_ROOT)
 
     if args.check:
-        current = OUTPUT.read_text() if OUTPUT.exists() else None
+        current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else None
         if current != text:
             print(
                 f"{relative} is stale or missing; run: python3 tools/generate_models_index.py",
@@ -215,7 +215,7 @@ def main() -> int:
         print(f"{relative} is up to date ({len(specs)} families)")
         return 0
 
-    OUTPUT.write_text(text)
+    OUTPUT.write_text(text, encoding="utf-8")
     print(f"wrote {relative} ({len(specs)} families)")
     return 0
 
