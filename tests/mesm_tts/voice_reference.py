@@ -63,12 +63,17 @@ TRACES = {
     "yM": "content_concat",  # [1,139,F]: [content | timing | pos | scalars]
     "z0": "content_lstm",    # [1,F,192]: BiLSTM#2 output (the wnet residual source)
     "zV": "dec_wnet",        # [1,F,192]: decoder WaveNet stack output (post final LN)
+    # Trunk and head (noise-free; same session).
+    "Be": "trunk_out",       # [1,128,2F]: trunk output at 2x rate
+    "Fc": "head_out",        # [2F,962]: ConvNeXt head output (head.out)
+    "Cn": "head_scalar",     # [2F,96]: head.scalar_proj (the content-noise modulation)
+    "xw": "energy",          # [1,2F]: the post-gain energy scalar the vocoder consumes
 }
 
 # Channel-first exports to transpose to row-major [time, channels].
 CHANNEL_FIRST = {"proj_out", "wnet1_out", "wnet2_out", "wnet3_out", "wnet4_out",
                  "lstm_norm", "hidden", "hidden_pre", "front_scalars", "front_folded", "pos_enc",
-                 "timing", "content_proj", "content_concat"}
+                 "timing", "content_proj", "content_concat", "trunk_out", "energy"}
 
 TEXTS = [
     "The quick brown fox jumps over the lazy dog near the river bank.",
@@ -210,7 +215,8 @@ def main() -> int:
             elif trace in CHANNEL_FIRST:
                 # Channel-first exports: drop size-1 axes, then orient to
                 # row-major [time, channels].
-                if trace == "front_scalars":
+                if trace == "front_scalars" or trace in ("trunk_out", "head_out", "head_scalar",
+                                                         "energy"):
                     time = 2 * frames
                 elif trace in ("emb_ln", "in_proj", "layer1_attn", "layer1_out", "layer2_attn",
                                "layer2_out", "layer3_attn", "layer3_out", "proj_ln", "proj_out",

@@ -48,8 +48,9 @@ Value string(const std::string & v) { return Value::make_string(v); }
 // relative to onnxruntime, so parity is bounded rather than bit-exact.
 double tolerance(const std::string & trace) {
     if (trace == "pos_enc") return 1.0e-3;  // closed-form; sin/cos argument reduction differs
-    if (trace == "content_lstm" || trace == "dec_wnet") return 2.0e-4;
-    return 2.0e-4; // scalars, fold, projection, concat: measured <= 4e-5
+    if (trace == "head_out" || trace == "head_scalar") return 2.0e-3;
+    if (trace == "trunk_out" || trace == "energy") return 2.0e-4;
+    return 2.0e-4; // front/content/wnet stages: measured <= 4e-5
 }
 
 }  // namespace
@@ -106,7 +107,8 @@ int main(int argc, char ** argv) {
             // Fixed pipeline order keeps the reported failure at the earliest diverging stage.
             static const std::vector<std::string> kFrontTraces{
                 "front_scalars", "front_folded", "pos_enc", "content_proj",
-                "content_concat", "content_lstm", "dec_wnet"};
+                "content_concat", "content_lstm", "dec_wnet", "trunk_out",
+                "head_out", "head_scalar", "energy"};
             for (const auto & trace : kFrontTraces) {
                 const auto entry = traces.find(trace);
                 require(entry != traces.end(), "fixture missing trace " + trace);
@@ -136,7 +138,7 @@ int main(int argc, char ** argv) {
                     {"mean_abs_error", number(sum_error / expected.size())}}));
             }
             const auto replay = decoder.run(input);
-            require(replay.frames == result.frames, "replay changed the frame count");
+            require(replay.frames == result.frames && replay.head == result.head, "replay changed output");
             reports.push_back(Value::make_object({{"id", string(id)},
                 {"frames", number(static_cast<double>(result.frames))},
                 {"graph_builds", number(static_cast<double>(decoder.graph_builds()))},

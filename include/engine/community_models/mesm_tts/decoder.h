@@ -39,9 +39,14 @@ struct DecoderInput {
 };
 
 struct DecoderResult {
-    std::vector<float> head; // [2*frames, 642] row-major ConvNeXt output (Phonon: 962 once landed).
+    std::vector<float> head; // [2*frames, 642] row-major ConvNeXt output (Phonon: 962).
     // 2x-rate F0 curve: 100x the scalar1 projection, the vocoder's q5 input.
     std::vector<float> f0;
+    // Phonon only: the head.scalar_proj output ([2*frames, 96], the content-noise
+    // modulation source) and the post-gain energy scalar ([2*frames]) the carved
+    // vocoder consumes.
+    std::vector<float> head_scalar;
+    std::vector<float> energy;
     int64_t frames = 0;
     // Intermediate activations, for parity validation.
     std::map<std::string, std::vector<float>> traces;

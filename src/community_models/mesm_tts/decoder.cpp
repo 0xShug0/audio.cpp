@@ -31,6 +31,18 @@ void finite(const std::vector<float> & values) {
         throw std::invalid_argument("mesm-tts decoder produced nonfinite values");
 }
 
+// Packs an ONNX [out, in, 7] kernel as [out, tap*in + channel] for im2col matmul.
+std::vector<float> pack_conv7(const engine::assets::TensorSource & source, const std::string & name,
+                              int64_t in, int64_t out) {
+    const auto onnx = source.require_f32(name, {out, in, 7});
+    std::vector<float> packed(static_cast<size_t>(out) * 7 * in);
+    for (int64_t o = 0; o < out; ++o)
+        for (int64_t k = 0; k < 7; ++k)
+            for (int64_t c = 0; c < in; ++c)
+                packed[static_cast<size_t>(o) * 7 * in + k * in + c] = onnx[static_cast<size_t>(o) * in * 7 + c * 7 + k];
+    return packed;
+}
+
 }  // namespace
 
 class Decoder::Impl {
@@ -233,6 +245,83 @@ class Decoder::Impl {
                     linear(prefix + ".ffn_down", phonon_wnet_ffn, kHidden);
             }
             phonon_wnet_out_norm_ = norm("dec.wnet.out_norm", kHidden);
+            // Trunk: two 1x1 projections of the wnet output, the summary, the
+            // stride-2 scalar smoothings, the 66/322-channel residual blocks and
+            // the deconv up-block; widths all come from the weight shapes.
+            const auto pw_shape = [&](const char * name) { return source.require_metadata(name).shape; };
+            src_out = pw_shape("dec.src_proj.0.weight")[0];
+            summary_ch = pw_shape("dec.src_summary.weight")[0];
+            in_w = pw_shape("dec.in.pw.weight")[1];
+            trunk_w = pw_shape("dec.in.pw.weight")[0];
+            concat_w = pw_shape("dec.blocks.0.pw.weight")[1];
+            up_ch = pw_shape("dec.blocks.3.pw.weight")[0];
+            phonon_src0_ = pw("dec.src_proj.0", kHidden, src_out, true);
+            phonon_src1_ = pw("dec.src_proj.1", kHidden, src_out, true);
+            phonon_summary_ = pw("dec.src_summary", 2 * src_out, summary_ch, true);
+            phonon_smooth0_ = weights_.load_f32_tensor(source, "dec.scalar0.smooth.weight", {1, 1, 3});
+            phonon_smooth0_bias_ = f32("dec.scalar0.smooth.bias", {1});
+            phonon_smooth1_ = weights_.load_f32_tensor(source, "dec.scalar1.smooth.weight", {1, 1, 3});
+            phonon_smooth1_bias_ = f32("dec.scalar1.smooth.bias", {1});
+            phonon_in_pw_ = pw("dec.in.pw", in_w, trunk_w);
+            phonon_in_norm_ = norm("dec.in.norm", in_w);
+            phonon_in_affine_ = affine("dec.in.affine", in_w);
+            phonon_in_conv1_ = conv3("dec.in.conv1", in_w, trunk_w);
+            phonon_in_norm2_ = norm("dec.in.norm2", trunk_w);
+            phonon_in_affine2_ = affine("dec.in.affine2", trunk_w);
+            phonon_in_conv2_ = conv3("dec.in.conv2", trunk_w, trunk_w);
+            for (int block = 0; block < 3; ++block) {
+                const auto prefix = "dec.blocks." + std::to_string(block);
+                phonon_block_pw_[static_cast<size_t>(block)] = pw(prefix + ".pw", concat_w, trunk_w);
+                phonon_block_norm_[static_cast<size_t>(block)] = norm(prefix + ".norm", concat_w);
+                phonon_block_affine_[static_cast<size_t>(block)] = affine(prefix + ".affine", concat_w);
+                phonon_block_conv1_[static_cast<size_t>(block)] = conv3(prefix + ".conv1", concat_w, trunk_w);
+                phonon_block_norm2_[static_cast<size_t>(block)] = norm(prefix + ".norm2", trunk_w);
+                phonon_block_affine2_[static_cast<size_t>(block)] = affine(prefix + ".affine2", trunk_w);
+                phonon_block_conv2_[static_cast<size_t>(block)] = conv3(prefix + ".conv2", trunk_w, trunk_w);
+            }
+            phonon_up_pw_ = pw("dec.blocks.3.pw", concat_w, up_ch);
+            phonon_up_norm_ = norm("dec.blocks.3.norm", concat_w);
+            phonon_up_affine_ = affine("dec.blocks.3.affine", concat_w);
+            phonon_trunk_deconv_ = dw("dec.blocks.3.deconv", 3, concat_w);
+            phonon_trunk_deconv_bias_ = f32("dec.blocks.3.deconv.bias", {concat_w});
+            phonon_up_conv1_ = conv3("dec.blocks.3.conv1", concat_w, up_ch);
+            phonon_up_norm2_ = norm("dec.blocks.3.norm2", up_ch);
+            phonon_up_affine2_ = affine("dec.blocks.3.affine2", up_ch);
+            phonon_up_conv2_ = conv3("dec.blocks.3.conv2", up_ch, up_ch);
+            phonon_zero_wide_ = weights_.make_f32(core::TensorShape::from_dims({1, concat_w}),
+                                                  std::vector<float>(static_cast<size_t>(concat_w), 0.0F));
+            // Head: ConvNeXt blocks (four at 160 channels, six at 256 for edwin),
+            // a final norm and the two projections -- head.out feeds the carved
+            // vocoder, scalar_proj modulates its content noise.
+            while (phonon_head_blocks < 8 && source.has_tensor("head.blocks." + std::to_string(phonon_head_blocks) +
+                                                              ".dw.weight"))
+                ++phonon_head_blocks;
+            phonon_head_dim = pw_shape("head.in_conv.weight")[0];
+            phonon_head_ffn = pw_shape("head.blocks.0.pw1.weight")[1];
+            head_out_dim = pw_shape("head.out.weight")[1];
+            head_scalar_dim = pw_shape("head.scalar_proj.weight")[1];
+            phonon_head_in_ = weights_.make_f32(core::TensorShape::from_dims({phonon_head_dim, 7 * up_ch}),
+                                                pack_conv7(source, "head.in_conv.weight", up_ch, phonon_head_dim));
+            phonon_head_in_bias_ = f32("head.in_conv.bias", {phonon_head_dim});
+            phonon_head_pre_norm_ = norm("head.blocks.0.norm1", phonon_head_dim);
+            for (int block = 0; block < phonon_head_blocks; ++block) {
+                const auto prefix = "head.blocks." + std::to_string(block);
+                phonon_head_dw_[static_cast<size_t>(block)] = dw(prefix + ".dw", 7, phonon_head_dim);
+                phonon_head_dw_bias_[static_cast<size_t>(block)] = f32(prefix + ".dw.bias", {phonon_head_dim});
+                // Block 0 keeps a post-convolution norm2; later blocks a single norm.
+                phonon_head_norms_[static_cast<size_t>(block)] =
+                    norm(prefix + (block == 0 ? ".norm2" : ".norm"), phonon_head_dim);
+                phonon_head_pw1_[static_cast<size_t>(block)] = linear(prefix + ".pw1", phonon_head_dim,
+                                                                      phonon_head_ffn);
+                phonon_head_pw2_[static_cast<size_t>(block)] = linear(prefix + ".pw2", phonon_head_ffn,
+                                                                      phonon_head_dim);
+                phonon_head_gamma_[static_cast<size_t>(block)] = weights_.make_f32(
+                    core::TensorShape::from_dims({1, phonon_head_dim}),
+                    source.require_f32(prefix + ".gamma", {phonon_head_dim}));
+            }
+            phonon_head_norm_ = norm("head.norm", phonon_head_dim);
+            phonon_head_out_ = linear("head.out", phonon_head_dim, head_out_dim);
+            phonon_head_scalar_ = linear("head.scalar_proj", phonon_head_dim, head_scalar_dim);
             // Scalar-head constants: the log gate's clip floor, its divisor, the
             // mean divisor and the linear-phase encoding's constants.
             clip10_ = weights_.make_f32(core::TensorShape::from_dims({1}), {10.0F});
@@ -837,6 +926,22 @@ class Decoder::Impl {
     // concatenated with the timing/position/scalar channels) and the
     // decoder-side WaveNet stack. The trunk and head land with the next
     // increment; until then the front's outputs are the result's traces.
+    // One trunk residual block: 1x1 skip plus norm/affine/leaky -> conv3 ->
+    // norm/affine/leaky -> conv3, damped onto the skip.
+    ggml_tensor * trunk_block(core::ModuleBuildContext & context, ggml_tensor * input,
+                              const modules::LinearWeights & pw, const modules::NormWeights & norm,
+                              const std::pair<core::TensorValue, core::TensorValue> & affine,
+                              const modules::LinearWeights & conv1, const modules::NormWeights & norm2,
+                              const std::pair<core::TensorValue, core::TensorValue> & affine2,
+                              const modules::LinearWeights & conv2, int64_t width, int64_t length) const {
+        auto * skip = project(context, input, pw, width, trunk_w, length);
+        auto * body = leaky(scale_bias(inorm(context, input, norm, width, length), affine));
+        body = conv3(context, body, conv1, width, trunk_w, length);
+        body = leaky(scale_bias(inorm(context, body, norm2, trunk_w, length), affine2));
+        body = conv3(context, body, conv2, trunk_w, trunk_w, length);
+        return damp(ggml_add(ctx_, body, skip));
+    }
+
     void build_phonon(int64_t frames, int64_t tokens) {
         reset();
         auto context = graph_.build_context();
@@ -857,6 +962,10 @@ class Decoder::Impl {
         ggml_set_input(up_index_);
         conv_index_ = ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, 2 * frames);
         ggml_set_input(conv_index_);
+        for (int k = 0; k < 3; ++k) {
+            tap_indices_[static_cast<size_t>(k)] = ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, frames);
+            ggml_set_input(tap_indices_[static_cast<size_t>(k)]);
+        }
         traces_.clear();
         const int64_t doubled = 2 * frames;
 
@@ -893,12 +1002,15 @@ class Decoder::Impl {
         // back to frame resolution as (channel, parity) pairs.
         auto * energy = ggml_mul(ctx_, project(context, wide, phonon_scalar0_proj_, up_out, 1, doubled),
                                  gain_.tensor);
+        trace(context, "energy", energy); // The post-gain scalar the carved vocoder consumes.
         auto * mask = ggml_relu(ctx_, ggml_sgn(ctx_, ggml_sub(ctx_, energy, clip10_.tensor)));
+        // max(energy, 10) without ggml_clamp: clamp returns a view of its input
+        // and clobbers the shared buffer in place.
+        auto * clipped = ggml_add(ctx_, ggml_relu(ctx_, ggml_sub(ctx_, energy, clip10_.tensor)), clip10_.tensor);
         auto * gated_log = ggml_mul(ctx_, mask,
-            ggml_log(ctx_, ggml_div(ctx_,
-                ggml_clamp(ctx_, energy, 10.0F, std::numeric_limits<float>::infinity()), div180_.tensor)));
-        auto * mean = ggml_div(ctx_, project(context, wide, phonon_scalar1_proj_, up_out, 1, doubled),
-                               div8_.tensor);
+            ggml_log(ctx_, ggml_div(ctx_, clipped, div180_.tensor)));
+        auto * scalar1_raw = project(context, wide, phonon_scalar1_proj_, up_out, 1, doubled);
+        auto * mean = ggml_div(ctx_, scalar1_raw, div8_.tensor);
         trace(context, "front_scalars", concat_channels(context, {mask, gated_log, mean}));
         const auto pair = [&](ggml_tensor * scalar) {
             // {1, 2F} -> {2, F} view: column f holds the (even, odd) pair.
@@ -953,7 +1065,77 @@ class Decoder::Impl {
                 phonon_wnet_down_[static_cast<size_t>(block)], phonon_wnet_ffn, kHidden, frames);
             stream2 = ggml_add(ctx_, stream2, ffn);
         }
-        trace(context, "dec_wnet", ln_channels(context, stream2, phonon_wnet_out_norm_, kHidden, frames));
+        // The final norm's output is the trunk's input (zW), not the residual.
+        stream2 = ln_channels(context, stream2, phonon_wnet_out_norm_, kHidden, frames);
+        trace(context, "dec_wnet", stream2);
+
+        // Trunk: two 1x1 projections of the wnet output, the summary, the
+        // stride-2 smoothings of the raw scalars, then the 66/322-channel
+        // residual blocks (each re-concatenating the summary and scalars).
+        auto * proj0 = project(context, stream2, phonon_src0_, kHidden, src_out, frames);
+        auto * proj1 = project(context, stream2, phonon_src1_, kHidden, src_out, frames);
+        auto * summary_in = concat_channels(context, {proj1, proj0});
+        auto * summary = project(context, summary_in, phonon_summary_, 2 * src_out, summary_ch, frames);
+        auto * mean_down = conv_scalar(context, scalar1_raw, phonon_smooth0_.tensor, phonon_smooth0_bias_);
+        auto * energy_down = conv_scalar(context, energy, phonon_smooth1_.tensor, phonon_smooth1_bias_);
+        auto * stream3 =
+            trunk_block(context, concat_channels(context, {summary_in, energy_down, mean_down}),
+                        phonon_in_pw_, phonon_in_norm_, phonon_in_affine_, phonon_in_conv1_, phonon_in_norm2_,
+                        phonon_in_affine2_, phonon_in_conv2_, in_w, frames);
+        // Each block consumes the 322-channel re-concatenation; the up-block
+        // consumes the last one too (not the 256-channel stream).
+        auto * trunk_concat = concat_channels(context, {stream3, summary, energy_down, mean_down});
+        for (int i = 0; i < 3; ++i) {
+            stream3 = trunk_block(context, trunk_concat, phonon_block_pw_[static_cast<size_t>(i)],
+                                  phonon_block_norm_[static_cast<size_t>(i)],
+                                  phonon_block_affine_[static_cast<size_t>(i)],
+                                  phonon_block_conv1_[static_cast<size_t>(i)],
+                                  phonon_block_norm2_[static_cast<size_t>(i)],
+                                  phonon_block_affine2_[static_cast<size_t>(i)],
+                                  phonon_block_conv2_[static_cast<size_t>(i)], concat_w, frames);
+            trunk_concat = concat_channels(context, {stream3, summary, energy_down, mean_down});
+        }
+        // Up block: nearest 2x plus a 1x1 skip against a depthwise transposed
+        // path, narrowing to the head's input width.
+        auto * raised = upsample(trunk_concat);
+        auto * raised_skip = project(context, raised, phonon_up_pw_, concat_w, up_ch, doubled);
+        auto * narrowed =
+            leaky(scale_bias(inorm(context, trunk_concat, phonon_up_norm_, concat_w, frames), phonon_up_affine_));
+        auto * stretched = conv_transpose_dw(context, narrowed, phonon_trunk_deconv_, phonon_trunk_deconv_bias_,
+                                             phonon_zero_wide_, concat_w, frames);
+        stretched = conv3(context, stretched, phonon_up_conv1_, concat_w, up_ch, doubled);
+        stretched =
+            leaky(scale_bias(inorm(context, stretched, phonon_up_norm2_, up_ch, doubled), phonon_up_affine2_));
+        stretched = conv3(context, stretched, phonon_up_conv2_, up_ch, up_ch, doubled);
+        auto * trunk_out = damp(ggml_add(ctx_, stretched, raised_skip));
+        trace(context, "trunk_out", trunk_out);
+
+        // Head: 7-wide input convolution, ConvNeXt blocks (block 0 carries the
+        // extra pre-convolution norm), the final norm and the two projections.
+        auto * padded = ggml_pad_ext(ctx_, trunk_out, 0, 0, 3, 3, 0, 0, 0, 0);
+        auto * im = ggml_cont(ctx_, ggml_view_2d(ctx_, padded, up_ch, doubled, padded->nb[1], 0));
+        for (int64_t k = 1; k < 7; ++k)
+            im = ggml_concat(ctx_, im,
+                ggml_cont(ctx_, ggml_view_2d(ctx_, padded, up_ch, doubled, padded->nb[1],
+                             static_cast<size_t>(k) * padded->nb[1])), 0);
+        auto * state = ggml_add(ctx_, ggml_mul_mat(ctx_, phonon_head_in_.tensor, im), phonon_head_in_bias_);
+        state = ln_channels(context, state, phonon_head_pre_norm_, phonon_head_dim, doubled);
+        for (int block = 0; block < phonon_head_blocks; ++block) {
+            auto * next = depthwise(context, state, phonon_head_dw_[static_cast<size_t>(block)],
+                                    phonon_head_dw_bias_[static_cast<size_t>(block)], 7, phonon_head_dim, doubled);
+            next = ln_channels(context, next, phonon_head_norms_[static_cast<size_t>(block)], phonon_head_dim,
+                               doubled);
+            next = project(context, next, phonon_head_pw1_[static_cast<size_t>(block)], phonon_head_dim,
+                           phonon_head_ffn, doubled);
+            next = gelu(context, next);
+            next = project(context, next, phonon_head_pw2_[static_cast<size_t>(block)], phonon_head_ffn,
+                           phonon_head_dim, doubled);
+            state = ggml_add(ctx_, state, ggml_mul(ctx_, next, phonon_head_gamma_[static_cast<size_t>(block)].tensor));
+        }
+        state = ln_channels(context, state, phonon_head_norm_, phonon_head_dim, doubled);
+        trace(context, "head_out", project(context, state, phonon_head_out_, phonon_head_dim, head_out_dim, doubled));
+        trace(context, "head_scalar",
+              project(context, state, phonon_head_scalar_, phonon_head_dim, head_scalar_dim, doubled));
 
         for (auto & item : traces_) {
             ggml_set_output(item.second);
@@ -997,6 +1179,12 @@ class Decoder::Impl {
         }
         ggml_backend_tensor_set(up_index_, up_index.data(), 0, ggml_nbytes(up_index_));
         ggml_backend_tensor_set(conv_index_, conv_index.data(), 0, ggml_nbytes(conv_index_));
+        for (int k = 0; k < 3; ++k) {
+            std::vector<int32_t> taps(static_cast<size_t>(frames));
+            for (int64_t j = 0; j < frames; ++j) taps[static_cast<size_t>(j)] = static_cast<int32_t>(2 * j + k);
+            ggml_backend_tensor_set(tap_indices_[static_cast<size_t>(k)], taps.data(), 0,
+                                    ggml_nbytes(tap_indices_[static_cast<size_t>(k)]));
+        }
         graph_.compute();
         DecoderResult result;
         result.frames = frames;
@@ -1006,6 +1194,9 @@ class Decoder::Impl {
             ggml_backend_tensor_get(item.second, values.data(), 0, ggml_nbytes(item.second));
             finite(values);
         }
+        result.head = result.traces["head_out"];
+        result.head_scalar = result.traces["head_scalar"];
+        result.energy = result.traces["energy"];
         if (!retain_traces_) {
             // The trunk increment fills head/f0; keep only what exists.
             for (auto it = result.traces.begin(); it != result.traces.end();)
@@ -1149,7 +1340,9 @@ class Decoder::Impl {
     // Phonon-only: the front lands first; widths come from the content path.
     bool phonon_ = false;
     int64_t content_proj_in = 0, content_out = 0, content_hidden = 0, content_concat = 0;
-    int phonon_wnet_ffn = 0;
+    int64_t src_out = 0, summary_ch = 0, in_w = 0, trunk_w = 0, concat_w = 0, up_ch = 0;
+    int64_t head_out_dim = 0, head_scalar_dim = 0;
+    int phonon_wnet_ffn = 0, phonon_head_blocks = 0, phonon_head_dim = 0, phonon_head_ffn = 0;
     int64_t phonon_tokens_ = 0;
     modules::LinearWeights phonon_front_conv1_, phonon_front_conv2_, phonon_up_skip_, phonon_up_conv_in_,
         phonon_scalar0_proj_, phonon_scalar1_proj_, phonon_content_proj_, phonon_content_conv_,
@@ -1164,6 +1357,26 @@ class Decoder::Impl {
     std::array<ggml_tensor *, 4> phonon_wnet_dw_bias_{};
     ggml_tensor * phonon_up_deconv_bias_ = nullptr;
     modules::BidirectionalLSTMWeights phonon_content_lstm_;
+    // Phonon trunk: the 66/322-channel residual blocks and the deconv up-block.
+    modules::LinearWeights phonon_src0_, phonon_src1_, phonon_summary_, phonon_in_pw_, phonon_in_conv1_,
+        phonon_in_conv2_, phonon_up_pw_, phonon_up_conv1_, phonon_up_conv2_;
+    std::array<modules::LinearWeights, 3> phonon_block_pw_{}, phonon_block_conv1_{}, phonon_block_conv2_{};
+    modules::NormWeights phonon_in_norm_, phonon_in_norm2_, phonon_up_norm_, phonon_up_norm2_;
+    std::array<modules::NormWeights, 3> phonon_block_norm_{}, phonon_block_norm2_{};
+    std::pair<core::TensorValue, core::TensorValue> phonon_in_affine_, phonon_in_affine2_, phonon_up_affine_,
+        phonon_up_affine2_;
+    std::array<std::pair<core::TensorValue, core::TensorValue>, 3> phonon_block_affine_{}, phonon_block_affine2_{};
+    core::TensorValue phonon_smooth0_, phonon_smooth1_, phonon_trunk_deconv_, phonon_zero_wide_;
+    ggml_tensor * phonon_smooth0_bias_ = nullptr, * phonon_smooth1_bias_ = nullptr;
+    ggml_tensor * phonon_trunk_deconv_bias_ = nullptr;
+    // Phonon head: ConvNeXt blocks (up to eight), the final norm and projections.
+    core::TensorValue phonon_head_in_, phonon_head_dw_[8], phonon_head_gamma_[8];
+    std::array<ggml_tensor *, 8> phonon_head_dw_bias_{};
+    ggml_tensor * phonon_head_in_bias_ = nullptr;
+    modules::NormWeights phonon_head_pre_norm_, phonon_head_norm_;
+    std::array<modules::NormWeights, 8> phonon_head_norms_{};
+    std::array<modules::LinearWeights, 8> phonon_head_pw1_{}, phonon_head_pw2_{};
+    modules::LinearWeights phonon_head_out_, phonon_head_scalar_;
     ggml_tensor * token_features_ = nullptr, * frame_index_ = nullptr, * timing_in_ = nullptr, * pos_in_ = nullptr;
     ggml_tensor * hidden_pre_ = nullptr;
     std::map<std::string, ggml_tensor *> traces_;
