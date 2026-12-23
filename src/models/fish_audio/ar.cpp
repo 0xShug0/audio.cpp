@@ -1,5 +1,7 @@
 #include "engine/models/fish_audio/ar.h"
 
+#include "discrete_sampling.h"
+
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
@@ -150,15 +152,18 @@ modules::DecoderActivationCastPolicy fish_activation_cast_policy(core::BackendTy
     // One ROUND_BF16 kernel per cast point instead of two cast kernels (F32 -> BF16 -> F32), which ggml can also fuse
     // into the op before it; the values are the same. About 13 cast points a layer, so on CUDA this removes ~780 of
     // the slow step's ~2,700 kernels and 68 of each fast step's 225.
-    policy.fused_round = backend_type == core::BackendType::Cuda || backend_type == core::BackendType::Hip;
+    policy.fused_round = backend_type == core::BackendType::Cuda || backend_type == core::BackendType::Hip ||
+                         backend_type == core::BackendType::Metal;
     policy.after_input_norm = true;
     policy.after_qkv_projection = true;
     policy.after_qk_norm = true;
     policy.after_rope = true;
-    // The slow and fast AR keep their static KV caches in BF16, so rounding the updated cache to BF16 changes no
-    // value. On CUDA and HIP the cache then feeds flash attention, which converts BF16 K/V to F16 itself; skipping
-    // the round trip there drops a BF16 copy and an F32 conversion of the whole cache per layer and decode step.
-    policy.after_static_cache_update = !core::uses_ggml_cuda_or_hip_backend(backend_type);
+    // The slow and fast AR keep their static KV caches in BF16/F16, so rounding the updated cache to BF16 changes no
+    // value. On CUDA, HIP, and Metal the cache feeds flash attention directly in F16; skipping the round trip drops a
+    // BF16 copy and an F32 conversion of the whole cache per layer and decode step.
+    const bool direct_f16_kv =
+        core::uses_ggml_cuda_or_hip_backend(backend_type) || backend_type == core::BackendType::Metal;
+    policy.after_static_cache_update = !direct_f16_kv;
     policy.after_attention = true;
     policy.after_attention_output = true;
     policy.after_residual = true;
@@ -170,15 +175,16 @@ modules::DecoderActivationCastPolicy fish_activation_cast_policy(core::BackendTy
     return policy;
 }
 
-// Storage type of the static K/V caches. Vulkan keeps F32. On CUDA and HIP, K (after RoPE) and V (after the QKV
-// projection) are already rounded to BF16 by the activation cast policy, and flash attention converts BF16 K/V to
-// F16 on every layer and step; an F16 cache holds those same F16 values, so the numbers the kernel reads are
-// unchanged and the per-step conversion of the whole cache goes away. Other backends keep BF16.
+// Storage type of the static K/V caches. Vulkan keeps F32. On CUDA, HIP, and Metal, K (after RoPE) and V (after the
+// QKV projection) feed flash attention directly in F16; storing the cache in F16 matches CUDA/HIP and avoids the
+// per-step full-cache BF16->F32->F16 conversion. Other backends keep BF16.
 ggml_type fish_kv_cache_type(core::BackendType backend_type) {
     if (backend_type == core::BackendType::Vulkan) {
         return GGML_TYPE_F32;
     }
-    return core::uses_ggml_cuda_or_hip_backend(backend_type) ? GGML_TYPE_F16 : GGML_TYPE_BF16;
+    return (core::uses_ggml_cuda_or_hip_backend(backend_type) || backend_type == core::BackendType::Metal)
+        ? GGML_TYPE_F16
+        : GGML_TYPE_BF16;
 }
 
 modules::CausalDecoderConfig make_slow_decoder_config(
@@ -490,7 +496,8 @@ SampleDistribution logits_to_distribution(
     const std::vector<float> & logits,
     float temperature,
     float top_p,
-    int top_k) {
+    int top_k,
+    bool metal_deterministic_ties = false) {
     if (logits.empty()) {
         throw std::runtime_error("Fish Audio sampling requires non-empty logits");
     }
@@ -513,8 +520,12 @@ SampleDistribution logits_to_distribution(
         throw std::runtime_error("Fish Audio sampling logits produced zero probability mass");
     }
     const size_t candidate_count = std::min(order.size(), static_cast<size_t>(std::max(top_k, 1)));
+    // Metal breaks equal-logit ties by lowest index so selection does not
+    // depend on STL sorting order; other backends keep the legacy comparator.
     const auto by_logit_desc = [&](int32_t lhs, int32_t rhs) {
-        return logits[static_cast<size_t>(lhs)] > logits[static_cast<size_t>(rhs)];
+        const float a = logits[static_cast<size_t>(lhs)];
+        const float b = logits[static_cast<size_t>(rhs)];
+        return a > b || (metal_deterministic_ties && a == b && lhs < rhs);
     };
     if (candidate_count < order.size()) {
         std::partial_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(candidate_count), order.end(), by_logit_desc);
@@ -558,9 +569,18 @@ SampleDistribution logits_to_distribution(
 int32_t sample_from_distribution(
     const SampleDistribution & distribution,
     SampleState & state,
-    const sampling::TorchCudaSamplingPolicy & policy) {
+    const sampling::TorchCudaSamplingPolicy & policy,
+    bool metal_deterministic_sampling = false) {
     const uint64_t call_index = state.call_index++;
     if (!policy.cuda_fast_path) {
+        if (metal_deterministic_sampling) {
+            const size_t picked = sampling::sample_discrete_mt19937(
+                distribution.candidates.begin(),
+                distribution.candidates.end(),
+                state.rng,
+                [](const SampleCandidate & candidate) noexcept { return candidate.probability; });
+            return distribution.candidates[picked].index;
+        }
         std::vector<double> weights;
         weights.reserve(distribution.candidates.size());
         for (const auto & candidate : distribution.candidates) {
@@ -600,9 +620,12 @@ int32_t sample_from_logits(
     float top_p,
     int top_k,
     SampleState & state,
-    const sampling::TorchCudaSamplingPolicy & policy) {
-    const auto distribution = logits_to_distribution(logits, temperature, top_p, top_k);
-    return sample_from_distribution(distribution, state, policy);
+    const sampling::TorchCudaSamplingPolicy & policy,
+    bool metal_deterministic_sampling = false) {
+    const auto distribution = logits_to_distribution(
+        logits, temperature, top_p, top_k, metal_deterministic_sampling);
+    return sample_from_distribution(
+        distribution, state, policy, metal_deterministic_sampling);
 }
 
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
@@ -768,6 +791,13 @@ struct FishStaticDecoderOutputs {
     runtime::TransformerKVCache cache;
 };
 
+enum class FishStaticDecoderOutputMode {
+    Normal,
+    // Returns only the static KV cache: skips the last layer tail, final norm,
+    // and lm_head for the fast AR init step.
+    CacheOnly,
+};
+
 FishStaticDecoderOutputs build_fish_static_decoder(
     core::ModuleBuildContext & ctx,
     ggml_cgraph * graph,
@@ -782,7 +812,8 @@ FishStaticDecoderOutputs build_fish_static_decoder(
     std::vector<core::TensorValue> cache_values,
     bool norm_fastlayer_input,
     int64_t lm_row_begin = 0,
-    int64_t lm_rows = -1) {
+    int64_t lm_rows = -1,
+    FishStaticDecoderOutputMode output_mode = FishStaticDecoderOutputMode::Normal) {
     if (cache_keys.size() != weights.stack.layers.size() || cache_values.size() != weights.stack.layers.size()) {
         throw std::runtime_error("Fish Audio static decoder cache layer count mismatch");
     }
@@ -791,6 +822,19 @@ FishStaticDecoderOutputs build_fish_static_decoder(
     const auto layer_config = modules::decoder_layer_config_from_stack(config.stack);
     const modules::DecoderLayerModule layer_module(layer_config);
     for (size_t layer_index = 0; layer_index < weights.stack.layers.size(); ++layer_index) {
+        if (output_mode == FishStaticDecoderOutputMode::CacheOnly &&
+            layer_index + 1 == weights.stack.layers.size()) {
+            layer_module.build_with_static_cache_write_only(
+                ctx,
+                graph,
+                x,
+                positions,
+                weights.stack.layers[layer_index],
+                cache_keys[layer_index],
+                cache_values[layer_index],
+                cache_slot);
+            break;
+        }
         auto out = layer_module.build_with_static_cache_tail(
             ctx,
             graph,
@@ -803,10 +847,15 @@ FishStaticDecoderOutputs build_fish_static_decoder(
             attention_mask);
         x = out.output;
     }
-    auto hidden = modules::RMSNormModule({config.stack.hidden_size, config.stack.rms_norm_eps, true, false})
-                      .build(ctx, x, weights.final_norm);
-    const auto logits = build_fish_lm_head(ctx, hidden, weights, config, lm_row_begin, lm_rows);
-    auto fast_hidden = norm_fastlayer_input ? hidden : x;
+    core::TensorValue hidden;
+    core::TensorValue logits;
+    core::TensorValue fast_hidden;
+    if (output_mode == FishStaticDecoderOutputMode::Normal) {
+        hidden = modules::RMSNormModule({config.stack.hidden_size, config.stack.rms_norm_eps, true, false})
+                     .build(ctx, x, weights.final_norm);
+        logits = build_fish_lm_head(ctx, hidden, weights, config, lm_row_begin, lm_rows);
+        fast_hidden = norm_fastlayer_input ? hidden : x;
+    }
     runtime::TransformerKVCacheOptions cache_options;
     cache_options.lazy_import_scratch = true;
     cache_options.allow_bf16_storage = !cache_keys.empty() && cache_keys.front().type == GGML_TYPE_BF16;
@@ -1023,9 +1072,14 @@ public:
             const auto input = build_slow_embedding_for_frame(assets.config, weights, frame);
             profile.slow_embedding_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
-            auto step_out = step_graph_->run(input, profile, fast_graph_->has_device_sampler());
+            auto step_out = step_graph_->run(
+                input,
+                profile,
+                runtime_->backend_type() == core::BackendType::Metal
+                    ? semantic_head_enabled()
+                    : fast_graph_->has_device_sampler());
 #else
-            auto step_out = step_graph_->run(input, profile);
+            auto step_out = step_graph_->run(input, profile, semantic_head_enabled());
 #endif
             // The last frame is discarded on a length-limited generation.
             // Only publish it once a subsequent decoding step has started.
@@ -1535,25 +1589,40 @@ private:
             ggml_backend_t backend = runtime_->backend();
             ++profile.step_runs;
             auto timing_start = Clock::now();
-            // Pageable host-to-device async copies return once the source is staged.
+            const bool metal_direct = runtime_->backend_type() == core::BackendType::Metal;
             const int32_t pos = static_cast<int32_t>(cache_.current_end());
-            ggml_backend_tensor_set_async(backend, position_, &pos, 0, sizeof(pos));
             const int32_t cache_slot = static_cast<int32_t>(cache_.valid_steps());
-            ggml_backend_tensor_set_async(backend, cache_slot_, &cache_slot, 0, sizeof(cache_slot));
             const auto visible = ggml_fp32_to_fp16(0.0F);
             mask_scratch_[static_cast<size_t>(cache_.valid_steps())] = visible;
-            ggml_backend_tensor_set_async(
-                backend,
-                mask_,
-                &visible,
-                static_cast<size_t>(cache_.valid_steps()) * sizeof(ggml_fp16_t),
-                sizeof(ggml_fp16_t));
+            const size_t mask_offset = static_cast<size_t>(cache_.valid_steps()) * sizeof(ggml_fp16_t);
+            if (metal_direct) {
+                // ggml_backend_tensor_set is synchronous on all Metal devices; on Apple Silicon unified
+                // memory it is a direct memcpy, avoiding per-scalar MTLBuffer/blit allocations.
+                ggml_backend_tensor_set(position_, &pos, 0, sizeof(pos));
+                ggml_backend_tensor_set(cache_slot_, &cache_slot, 0, sizeof(cache_slot));
+                ggml_backend_tensor_set(mask_, &visible, mask_offset, sizeof(ggml_fp16_t));
+            } else {
+                // Pageable host-to-device async copies return once the source is staged.
+                ggml_backend_tensor_set_async(backend, position_, &pos, 0, sizeof(pos));
+                ggml_backend_tensor_set_async(backend, cache_slot_, &cache_slot, 0, sizeof(cache_slot));
+                ggml_backend_tensor_set_async(backend, mask_, &visible, mask_offset, sizeof(ggml_fp16_t));
+            }
             profile.step_mask_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             timing_start = Clock::now();
-            ggml_backend_tensor_set_async(backend, input_, embedding.data(), 0, embedding.size() * sizeof(float));
+            if (metal_direct) {
+                ggml_backend_tensor_set(input_, embedding.data(), 0, embedding.size() * sizeof(float));
+            } else {
+                ggml_backend_tensor_set_async(backend, input_, embedding.data(), 0, embedding.size() * sizeof(float));
+            }
             profile.step_input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+            if (metal_direct) {
+                core::set_backend_threads(backend, runtime_->threads());
+            }
             timing_start = Clock::now();
             const ggml_status status = core::compute_backend_graph(backend, graph_, nullptr, "fish_audio.ar.step");
+            if (metal_direct) {
+                ggml_backend_synchronize(backend);
+            }
             profile.step_graph_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             if (status != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error("Fish Audio AR step graph compute failed");
@@ -1745,6 +1814,33 @@ private:
             }
             decoder_weights.final_norm = binding::norm_data(constants, weights.fast_norm);
             decoder_weights.lm_head = binding::linear_data(constants, weights.fast_output);
+            const bool metal_cache_only_init =
+                runtime_->backend_type() == core::BackendType::Metal && !weights.fast_layers.empty();
+            if (metal_cache_only_init) {
+                init_graph_ = ggml_new_graph_custom(graph_ctx_.get(), 32768, false);
+                auto init_input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config.dim}));
+                init_input = core::wrap_tensor(
+                    ggml_cpy(ctx.ggml, input_, init_input.tensor), init_input.shape, init_input.type);
+                // Step 0 only fills the static KV cache; its hidden output and logits are
+                // never read, so skip the final norm, lm_head and the last layer tail.
+                auto init_decoder = build_fish_static_decoder(
+                    ctx,
+                    init_graph_,
+                    init_input,
+                    position_value,
+                    decoder_weights,
+                    make_fast_decoder_config(config, runtime_->backend_type()),
+                    config.num_codebooks,
+                    mask_value,
+                    position_value,
+                    cache_keys,
+                    cache_values,
+                    true,
+                    0,
+                    -1,
+                    FishStaticDecoderOutputMode::CacheOnly);
+                (void) init_decoder;
+            }
             auto decoder = build_fish_static_decoder(
                 ctx,
                 graph_,
@@ -1769,6 +1865,18 @@ private:
                 !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
                 throw std::runtime_error("failed to allocate Fish Audio fast AR graph");
             }
+            if (metal_cache_only_init) {
+                init_gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend()));
+                if (init_gallocr_ == nullptr ||
+                    !ggml_gallocr_reserve(init_gallocr_, init_graph_) ||
+                    !ggml_gallocr_alloc_graph(init_gallocr_, init_graph_)) {
+                    if (init_gallocr_ != nullptr) {
+                        ggml_gallocr_free(init_gallocr_);
+                        init_gallocr_ = nullptr;
+                    }
+                    throw std::runtime_error("failed to allocate Fish Audio fast AR init graph");
+                }
+            }
             mask_scratch_.assign(static_cast<size_t>(config.num_codebooks), ggml_fp32_to_fp16(-INFINITY));
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
             if (device_fast_path_backend(runtime_->backend_type())) {
@@ -1784,8 +1892,12 @@ private:
             hip_sampler_ = nullptr;
 #endif
             core::release_backend_graph_resources(runtime_->backend(), graph_);
+            core::release_backend_graph_resources(runtime_->backend(), init_graph_);
             if (gallocr_ != nullptr) {
                 ggml_gallocr_free(gallocr_);
+            }
+            if (init_gallocr_ != nullptr) {
+                ggml_gallocr_free(init_gallocr_);
             }
             if (state_buffer_ != nullptr) {
                 ggml_backend_buffer_free(state_buffer_);
@@ -1841,7 +1953,8 @@ private:
             profile.fast_input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             core::set_backend_threads(runtime_->backend(), runtime_->threads());
             timing_start = Clock::now();
-            const ggml_status status = core::compute_backend_graph(runtime_->backend(), graph_, nullptr, "fish_audio.ar.fast");
+            const ggml_status status = core::compute_backend_graph(
+                runtime_->backend(), init_graph_ != nullptr ? init_graph_ : graph_, nullptr, "fish_audio.ar.fast");
             ggml_backend_synchronize(runtime_->backend());
             profile.fast_graph_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             if (status != GGML_STATUS_SUCCESS) {
@@ -1953,7 +2066,9 @@ private:
         ggml_tensor * logits_ = nullptr;
         std::vector<ggml_fp16_t> mask_scratch_;
         ggml_cgraph * graph_ = nullptr;
+        ggml_cgraph * init_graph_ = nullptr;
         ggml_gallocr_t gallocr_ = nullptr;
+        ggml_gallocr_t init_gallocr_ = nullptr;
         ggml_backend_buffer_t state_buffer_ = nullptr;
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
         void * hip_sampler_ = nullptr;
@@ -2530,8 +2645,12 @@ private:
         }
     }
 
-    // With the device fast path the slow step projects only onto the lm_head rows its sampler can pick.
+    // The slow step projects only onto the lm_head rows the sampler can pick:
+    // on Metal always, and on HIP when the device fast sampler is active.
     bool semantic_head_enabled() const {
+        if (runtime_->backend_type() == core::BackendType::Metal) {
+            return true;
+        }
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
         return fast_graph_ != nullptr && fast_graph_->has_device_sampler();
 #else
@@ -2574,6 +2693,7 @@ private:
         bool apply_ras,
         FishARProfile & profile) {
         const auto & config = runtime_->assets().config;
+        const bool metal_sampling = runtime_->backend_type() == core::BackendType::Metal;
         auto timing_start = Clock::now();
         const auto biased = apply_semantic_bias(config, im_end_id(), slow_logits);
         profile.sample_bias_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
@@ -2584,7 +2704,8 @@ private:
             options.top_p,
             options.top_k,
             sample,
-            sampling_policy_);
+            sampling_policy_,
+            metal_sampling);
         profile.sample_main_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
         timing_start = Clock::now();
         const int32_t high_token = sample_from_logits(
@@ -2593,7 +2714,8 @@ private:
             kRasHighTopP,
             options.top_k,
             sample,
-            sampling_policy_);
+            sampling_policy_,
+            metal_sampling);
         profile.sample_high_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
         if (apply_ras && is_semantic_token(config, main_token) &&
             std::find(sample.previous_main.begin(), sample.previous_main.end(), main_token) != sample.previous_main.end()) {
@@ -2613,6 +2735,7 @@ private:
         FishARProfile & profile) {
         const auto & config = runtime_->assets().config;
         const auto & weights = runtime_->weights();
+        const bool metal_sampling = runtime_->backend_type() == core::BackendType::Metal;
         const int32_t main_token = sample_main_token(slow_logits, options, sample, apply_ras, profile);
         auto timing_start = Clock::now();
 
@@ -2625,11 +2748,13 @@ private:
         const bool hip_resident_fast_path =
             fast_graph_->has_device_sampler() &&
             options.top_k > 0 && options.top_k <= detail::kHipFastSamplerMaxTopK;
-        if (hip_resident_fast_path) {
-            fast_graph_->run_initial_step(slow_hidden, profile);
-        } else
+        const bool use_initial_step = hip_resident_fast_path || metal_sampling;
+#else
+        const bool use_initial_step = metal_sampling;
 #endif
-        {
+        if (use_initial_step) {
+            fast_graph_->run_initial_step(slow_hidden, profile);
+        } else {
             (void) fast_graph_->run(slow_hidden, 0, profile);
         }
         int32_t code = std::clamp<int32_t>(
@@ -2664,7 +2789,8 @@ private:
                     options.top_p,
                     options.top_k,
                     sample,
-                    sampling_policy_);
+                    sampling_policy_,
+                    metal_sampling);
                 profile.sample_fast_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
             }
             frame[static_cast<size_t>(codebook + 1)] = code;
