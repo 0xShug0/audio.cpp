@@ -30,6 +30,7 @@ from safetensors.numpy import save_file
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mesm_tts_unpack import unpack_model  # noqa: E402
 from mesm_tts_variant_maps import LITE_TO_V2F  # noqa: E402
+from mesm_tts_v2g_map import NAME_MAP_V2G  # noqa: E402
 
 # Pinned upstream revision of https://huggingface.co/mesmertech/mesm-tts (2026-12-22).
 REVISION = "40a3b2aa25ac9f1eea64b7ecb1da39891590820e"
@@ -39,7 +40,14 @@ SOURCES = {
                    "cebb3091a8e03042be56896be56c74f5f1731a5cb17f66b3092ed408ae6b0225"),
     "v2f_lite_noint8": ("onnx/heart/v2f_lite_noint8.onnx",
                         "1a80197348702930b95aa2cab8f38f5a4d43cea0449a766e58d5b59017ebe825"),
+    "v2g_noint8": ("onnx/heart/v2g_noint8.onnx",
+                   "067ba764ad9a35e05c6f11e70fca793d58edce221776a8a61dc18a3fd0723006"),
 }
+
+# v2g is structurally distinct from v2f (different frame-expansion/upsample stage, no
+# text-side LSTM, no trunk InstanceNorm), so it carries its own semantic name map rather
+# than a name translation. Every other pinned export uses NAME_MAP above.
+VARIANT_NAME_MAPS = {"v2g_noint8": NAME_MAP_V2G}
 
 # Exports whose clean graph is structurally parallel to v2f (same node sequence,
 # only widths differ). Their anonymized initializer names are translated to the
@@ -216,13 +224,14 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         raise ValueError(f'unfoldable constant chains: {skipped}')
     tensors, entries = {}, []
     mapped = set()
+    name_map = VARIANT_NAME_MAPS.get(match, NAME_MAP)
     translation = DERIVED_VARIANTS.get(match, {})
     for initializer in clean.graph.initializer:
         original = numpy_helper.to_array(initializer)
         raw_name = initializer.name
         name = translation.get(raw_name, raw_name)
-        if name in NAME_MAP:
-            target = NAME_MAP[name]
+        if name in name_map:
+            target = name_map[name]
             mapped.add(name)
         elif name.startswith(KEEP_PREFIXES):
             target = name
@@ -239,9 +248,9 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         entries.append({"source": raw_name, "name": target, "dtype": str(value.dtype),
                         "shape": list(value.shape),
                         "sha256": hashlib.sha256(value.tobytes()).hexdigest()})
-    unused = set(NAME_MAP) - mapped
+    unused = set(name_map) - mapped
     if unused:
-        raise ValueError(f"NAME_MAP entries not present in the graph: {sorted(unused)}")
+        raise ValueError(f"name map entries not present in the graph: {sorted(unused)}")
     manifest = {"format": "mesm-tts-onnx-archive-v1", "variant": match,
                 "upstream_revision": REVISION, "source_sha256": digest, "tensors": entries}
     output.parent.mkdir(parents=True, exist_ok=True)
