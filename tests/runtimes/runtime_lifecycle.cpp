@@ -348,6 +348,21 @@ void mimi(const RuntimeLifecycleSuite & suite, const std::string & model, const 
     auto weights = engine::models::pocket_tts_small::load_pocket_tts_small_backend_weights(*assets,
             execution.backend(), execution.backend_type(), engine::assets::TensorStorageType::Native,
             engine::assets::TensorStorageType::Native, 64ull << 20, 64ull << 20, 64ull << 20);
+    const auto & model_config = assets->model_config;
+    const auto make_encoder = [&] {
+        engine::codecs::MimiEncoderConfig cfg{model_config.mimi_heads, model_config.mimi_intermediate_size,
+            model_config.mimi_context, {4, 5, 6}, static_cast<int>(model_config.mimi_encoder_upsample_stride),
+            engine::modules::GeluApproximation::Tanh};
+        return std::make_unique<engine::codecs::MimiEncoderRuntime>(execution, cfg, weights->mimi_encoder,
+            weights->flow.speaker_proj_weight, 64ull << 20);
+    };
+    std::vector<float> audio(13 * 1920);
+    for (size_t i = 0; i < audio.size(); ++i) audio[i] = .3F * std::sin(static_cast<float>(i) * .173F);
+    auto reversed = audio;
+    std::reverse(reversed.begin(), reversed.end());
+    suite.run(make_encoder, [](auto & runtime, const auto & input) { return runtime.encode_prompt(input); },
+              audio, reversed, std::vector<float>(1920, .1F), std::vector<float>(31 * 1920, .2F),
+              [](auto & runtime) { runtime.clear_runtime_cache(); }, "mimi.encoder graph execution failed");
     const auto & config = assets->model_config.decoder;
     using engine::codecs::MimiLatentDecoderRuntime;
     const engine::codecs::MimiLatentDecoderExecutionConfig settings{

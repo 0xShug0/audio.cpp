@@ -174,20 +174,6 @@ struct FlowWeights {
     core::TensorValue speaker_proj_weight;
 };
 
-struct MimiEncoderWeights {
-    modules::StreamingConv1dWeights input_conv;
-    ResidualBlockWeights block0;
-    modules::StreamingConv1dWeights downsample0;
-    ResidualBlockWeights block1;
-    modules::StreamingConv1dWeights downsample1;
-    ResidualBlockWeights block2;
-    modules::StreamingConv1dWeights downsample2;
-    modules::StreamingConv1dWeights output_conv;
-    std::vector<TransformerLayerWeights> transformer_layers;
-    modules::StreamingConv1dWeights downsample_conv;
-};
-
-
 struct BackendWeights {
     core::BackendType backend_type = core::BackendType::Cpu;
     bool has_mimi_encoder = true;
@@ -195,7 +181,7 @@ struct BackendWeights {
     std::shared_ptr<core::BackendWeightStore> mimi_encoder_store;
     HostWeights host;
     FlowWeights flow;
-    MimiEncoderWeights mimi_encoder;
+    codecs::MimiCodecEncoderWeights mimi_encoder;
     codecs::MimiLatentDecoderWeights mimi_decoder;
 };
 

@@ -1,3 +1,4 @@
+#include "engine/framework/core/execution_context.h"
 #include "engine/models/pocket_tts/voice_conditioner.h"
 
 #include "engine/framework/audio/conversion.h"
@@ -6,7 +7,6 @@
 #include "engine/framework/debug/trace.h"
 #include "engine/models/pocket_tts/backend_weights.h"
 #include "engine/models/pocket_tts/voice_state_assets.h"
-#include "graph_common.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -118,11 +118,12 @@ VoiceConditioningResult VoiceConditioner::prepare(
     const models::pocket_tts::VoiceConditioningPlan & plan,
     const models::pocket_tts::PocketTTSAssets & manifest,
     const models::pocket_tts::PocketTTSBackendWeights & weights,
-    ggml_backend_t backend,
-    int threads,
+    const core::ExecutionContext & execution,
     size_t mimi_encoder_graph_context_bytes,
     size_t flow_weights_view_context_bytes,
     size_t flow_step_graph_context_bytes) const {
+    auto backend = execution.backend();
+    const int threads = execution.config().threads;
     VoiceConditioningResult result;
     int64_t prompt_frames = 0;
     const double prepare_ms = engine::debug::measure_ms([&]() {
@@ -165,8 +166,19 @@ VoiceConditioningResult VoiceConditioner::prepare(
         const auto audio = plan.clone_audio.has_value()
             ? prepare_conditioning_audio(*plan.clone_audio, sample_rate, frame_size, plan.truncate_clone_audio)
             : load_conditioning_audio(plan.clone_audio_path, sample_rate, frame_size, plan.truncate_clone_audio);
-        auto prompt_embedding =
-            mimi_encoder_.encode_prompt_embedding(backend, threads, manifest, weights, audio, mimi_encoder_graph_context_bytes);
+        const auto & c = manifest.model_config;
+        if (!mimi_encoder_) {
+            codecs::MimiEncoderConfig config{c.mimi_heads, c.mimi_intermediate_size, c.mimi_context,
+                {4, 5, 6}, static_cast<int>(c.mimi_encoder_upsample_stride), modules::GeluApproximation::ExactErf};
+            mimi_encoder_ = std::make_unique<codecs::MimiEncoderRuntime>(execution, std::move(config),
+                weights.mimi_encoder, weights.flow.speaker_proj_weight, mimi_encoder_graph_context_bytes);
+        }
+        MimiPromptEmbedding prompt_embedding;
+        const double encode_ms = debug::measure_ms([&] { prompt_embedding.values = mimi_encoder_->encode_prompt(audio); });
+        // The voice cache retains the prompt state. Release the full-reference graph before synthesis.
+        mimi_encoder_->clear_runtime_cache();
+        debug::timing_log_scalar("pocket_tts.mimi_encoder_ms", encode_ms);
+        prompt_embedding.frames = static_cast<int64_t>(prompt_embedding.values.size()) / c.flow_dim;
         prompt_embedding = append_bos_voice_embedding(manifest, weights.host, std::move(prompt_embedding));
         prompt_frames = prompt_embedding.frames;
         result = VoiceConditioningResult{

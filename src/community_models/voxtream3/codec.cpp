@@ -14,22 +14,12 @@ CodecRuntime::CodecRuntime(core::ExecutionContext & execution,
     config.codebooks = 32;
     codec_ = codecs::MimiCodecComponent::load_from_tensor_source(mimi, config, {},
         execution.backend(), execution.backend_type(), 8 << 20, storage);
-    encoder_ = std::make_unique<codecs::MimiEncoderRuntime>(codec_.weights(), config,
-        execution.backend(), execution.backend_type(), execution.config().threads, 32 << 20);
+    encoder_ = std::make_unique<codecs::MimiEncoderRuntime>(execution, codec_.weights(), config, 32 << 20);
     projection_store_ = std::make_shared<core::BackendWeightStore>(execution.backend(),
         execution.backend_type(), "voxtream3.codec.projection", 1 << 20);
     codecs::MimiLatentDecoderWeights weights;
     weights.store = projection_store_;
-    for (const auto & layer : codec_.weights()->decoder.transformer_layers) {
-        modules::TransformerEncoderBlockWeights block;
-        block.norm1 = layer.norm1;
-        block.self_attention = layer.self_attn;
-        block.layer_scale1 = layer.layer_scale1;
-        block.norm2 = layer.norm2;
-        block.feed_forward = layer.feed_forward;
-        block.layer_scale2 = layer.layer_scale2;
-        weights.transformer_layers.push_back(std::move(block));
-    }
+    weights.transformer_layers = codec_.weights()->decoder.transformer_layers;
     // Concatenate the two original projections along their input dimension.
     // This applies semantic_output_proj(semantic) + acoustic_output_proj(latent)
     // through the existing continuous-latent decoder, without an identity matmul.

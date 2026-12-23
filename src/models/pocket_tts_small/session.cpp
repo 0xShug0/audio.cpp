@@ -544,8 +544,7 @@ FlowLMState Session::resolve_prepared_voice_state(const VoiceConditioningPlan & 
             plan,
             manifest,
             *weights_,
-            execution_context().backend(),
-            options().backend.threads,
+            execution_context(),
             runtime_config_.mimi_encoder_graph_context_bytes,
             runtime_config_.flow_weights_view_context_bytes,
             runtime_config_.flow_step_graph_context_bytes);

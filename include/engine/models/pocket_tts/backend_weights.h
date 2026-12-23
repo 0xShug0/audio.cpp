@@ -49,19 +49,6 @@ struct PocketTTSBackendFlowWeights {
     core::TensorValue speaker_proj_weight;
 };
 
-struct PocketTTSBackendMimiEncoderWeights {
-    modules::StreamingConv1dWeights input_conv;
-    PocketTTSBackendResidualBlockWeights block0;
-    modules::StreamingConv1dWeights downsample0;
-    PocketTTSBackendResidualBlockWeights block1;
-    modules::StreamingConv1dWeights downsample1;
-    PocketTTSBackendResidualBlockWeights block2;
-    modules::StreamingConv1dWeights downsample2;
-    modules::StreamingConv1dWeights output_conv;
-    std::vector<PocketTTSBackendTransformerLayerWeights> transformer_layers;
-    modules::StreamingConv1dWeights downsample_conv;
-};
-
 struct PocketTTSBackendWeights {
     core::BackendType backend_type = core::BackendType::Cpu;
     bool has_mimi_encoder = true;
@@ -69,7 +56,7 @@ struct PocketTTSBackendWeights {
     std::shared_ptr<core::BackendWeightStore> mimi_encoder_store;
     PocketTTSHostWeights host;
     PocketTTSBackendFlowWeights flow;
-    PocketTTSBackendMimiEncoderWeights mimi_encoder;
+    codecs::MimiCodecEncoderWeights mimi_encoder;
     codecs::MimiLatentDecoderWeights mimi_decoder;
 };
 

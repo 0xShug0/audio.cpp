@@ -163,7 +163,7 @@ int test_mimi_encoder(int argc, char ** argv) {
     config.codebooks = std::stoll(argv[3]);
     auto codec = codecs::MimiCodecComponent::load_from_tensor_source(source, config, {},
         execution.backend(), execution.backend_type(), 8 << 20, assets::TensorStorageType::F32);
-    codecs::MimiEncoderRuntime encoder(codec.weights(), config, execution.backend(), execution.backend_type(), 8, 32 << 20);
+    codecs::MimiEncoderRuntime encoder(execution, codec.weights(), config, 32 << 20);
     const auto wave = audio::read_wav_f32(std::filesystem::path(argv[2]));
     runtime::AudioBuffer input{24000, 1, audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
         wave.samples, wave.sample_rate, wave.channels, 24000)};
@@ -172,6 +172,36 @@ int test_mimi_encoder(int argc, char ** argv) {
     for (auto code : codes) if (code < 0 || code >= 2048) throw std::runtime_error("encoded code outside vocabulary");
     encoder.reset_streaming();
     if (codes != encoder.encode(input)) throw std::runtime_error("encoder replay differs after reset");
+    const auto partitioned = [&] {
+        std::vector<int32_t> result;
+        for (size_t i = 0; i < input.samples.size(); i += 1919) {
+            const auto end = std::min(input.samples.size(), i + 1919);
+            auto part = encoder.encode_streaming({24000, 1, {input.samples.begin() + i, input.samples.begin() + end}},
+                                                 end == input.samples.size());
+            result.insert(result.end(), part.begin(), part.end());
+            if (i == 1919 && encoder.encode(input) != codes) throw std::runtime_error("offline encoder changed during stream");
+        }
+        return result;
+    };
+    if (partitioned() != codes) throw std::runtime_error("partitioned encoder differs");
+    encoder.clear_runtime_cache();
+    if (partitioned() != codes) throw std::runtime_error("encoder changed after release");
+    if (config.codebooks == 8 && codes.size() >= 24) {
+        codecs::MimiLatentDecoderRuntime decoder(execution, codec.weights(), config, 32 << 20);
+        const std::vector<int32_t> first(codes.begin(), codes.begin() + 8);
+        const std::vector<int32_t> next(codes.begin() + 8, codes.begin() + 24);
+        const auto start = decoder.decode_codes(first, 1, true).samples;
+        const auto continuation = decoder.decode_codes(next, 2, true).samples;
+        decoder.reset_streaming();
+        if (decoder.decode_codes(first, 1, true).samples != start)
+            throw std::runtime_error("decoder reset changed the first frame");
+        if (decoder.decode_codes(first, 1, false).samples != start ||
+            decoder.decode_codes(next, 2, true).samples != continuation)
+            throw std::runtime_error("offline decode corrupted the stream");
+        decoder.clear_runtime_cache();
+        if (decoder.decode_codes(first, 1, true).samples != start)
+            throw std::runtime_error("decoder changed after release");
+    }
     std::ofstream output(argv[5], std::ios::binary);
     output.write(reinterpret_cast<const char *>(codes.data()), codes.size() * sizeof(int32_t));
     if (!output) throw std::runtime_error("could not write encoded reference");

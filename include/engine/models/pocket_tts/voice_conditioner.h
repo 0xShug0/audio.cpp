@@ -2,7 +2,7 @@
 
 #include "engine/models/pocket_tts/types.h"
 #include "engine/models/pocket_tts/flow_lm.h"
-#include "engine/models/pocket_tts/mimi_encoder.h"
+#include "engine/framework/codecs/mimi_codec_runtime.h"
 
 #include "ggml-backend.h"
 
@@ -12,6 +12,11 @@ namespace engine::models::pocket_tts {
 
 struct PocketTTSAssets;
 struct PocketTTSBackendWeights;
+
+struct MimiPromptEmbedding {
+    std::vector<float> values;
+    int64_t frames = 0;
+};
 
 struct VoiceConditioningResult {
     VoiceConditioningPlan plan;
@@ -26,15 +31,14 @@ public:
         const VoiceConditioningPlan & plan,
         const PocketTTSAssets & manifest,
         const PocketTTSBackendWeights & weights,
-        ggml_backend_t backend,
-        int threads,
+        const core::ExecutionContext & execution,
         size_t mimi_encoder_graph_context_bytes,
         size_t flow_weights_view_context_bytes,
         size_t flow_step_graph_context_bytes) const;
 
 private:
     FlowLM flow_lm_;
-    MimiEncoder mimi_encoder_;
+    mutable std::unique_ptr<codecs::MimiEncoderRuntime> mimi_encoder_;
 };
 
 }  // namespace engine::models::pocket_tts

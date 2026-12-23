@@ -62,27 +62,6 @@ struct MimiPromptEmbedding {
     int64_t frames = 0;
 };
 
-class MimiEncoder {
-public:
-    MimiEncoder();
-    ~MimiEncoder();
-
-    MimiPromptEmbedding encode_prompt_embedding(
-        ggml_backend_t backend,
-        int threads,
-        const Assets & manifest,
-        const BackendWeights & weights,
-        const std::vector<float> & waveform,
-        size_t graph_context_bytes) const;
-
-private:
-    struct Runtime;
-    mutable std::unique_ptr<Runtime> runtime_;
-};
-
-struct Assets;
-struct BackendWeights;
-
 struct VoiceConditioningResult {
     VoiceConditioningPlan plan;
     FlowLMState acoustic_state;
@@ -96,15 +75,14 @@ public:
         const VoiceConditioningPlan & plan,
         const Assets & manifest,
         const BackendWeights & weights,
-        ggml_backend_t backend,
-        int threads,
+        const core::ExecutionContext & execution,
         size_t mimi_encoder_graph_context_bytes,
         size_t flow_weights_view_context_bytes,
         size_t flow_step_graph_context_bytes) const;
 
 private:
     FlowLM flow_lm_;
-    MimiEncoder mimi_encoder_;
+    mutable std::unique_ptr<codecs::MimiEncoderRuntime> mimi_encoder_;
 };
 
 }  // namespace engine::models::pocket_tts_small

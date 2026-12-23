@@ -93,6 +93,6 @@ framework runtime directly. No prefix is needed.
 | `modernbert` | `irodori_tts` | ModernBERT checkpoint, generated tokens, mask refill, invalid inputs and weight ownership |
 | `semantic_dac_vae` | `irodori_tts` | At least four seconds of mono audio at the codec rate, chunk transitions, callbacks and separate graph and weight release |
 | `wav_vae` | `longcat_audiodit2` | Mono audio at the checkpoint rate, retained and inactive-buffer policies, decoder-first execution |
-| `mimi` | `pocket_tts_small` | Generated latents, streaming reset, history saturation, interleaved offline decode and tail partitions |
+| `mimi` | `pocket_tts_small` | Prompt encoding, generated latents, streaming reset, history saturation, interleaved offline decode and tail partitions |
 
 Run cases sequentially. Keep checkpoints, dumps and outputs outside the test directory.

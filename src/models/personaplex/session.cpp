@@ -65,7 +65,6 @@ engine::codecs::MimiCodecConfig mimi_codec_config(const PersonaPlexMimiConfig & 
     out.codebooks = config.codebooks;
     out.total_codebooks = config.total_codebooks;
     out.codebook_size = config.codebook_size;
-    out.encoder_upsample_stride = config.encoder_upsample_stride;
     return out;
 }
 
@@ -387,13 +386,13 @@ PersonaPlexSession::PersonaPlexSession(
             };
             source.decode = [this, state](const std::vector<int32_t> & codes, int64_t frames) {
                 const auto start = Clock::now();
-                auto audio = mimi_decoder_->decode(codes, frames);
+                auto audio = mimi_decoder_->decode_codes(codes, frames, false);
                 state->mimi_decode_ms += debug::elapsed_ms(start);
                 return audio;
             };
             source.decode_stream = [this, state](const std::vector<int32_t> & codes, int64_t frames) {
                 const auto start = Clock::now();
-                auto audio = mimi_decoder_->decode_streaming(codes, frames);
+                auto audio = mimi_decoder_->decode_codes(codes, frames, true);
                 state->mimi_decode_ms += debug::elapsed_ms(start);
                 return audio;
             };
@@ -469,21 +468,11 @@ void PersonaPlexSession::ensure_runtime_graphs() {
     }
     if (mimi_encoder_ == nullptr) {
         mimi_encoder_ = std::make_unique<engine::codecs::MimiEncoderRuntime>(
-            mimi_codec_->weights(),
-            mimi_codec_->config(),
-            execution_context().backend(),
-            execution_context().backend_type(),
-            execution_context().config().threads,
-            graph_arena_bytes_);
+            execution_context(), mimi_codec_->weights(), mimi_codec_->config(), graph_arena_bytes_);
     }
     if (mimi_decoder_ == nullptr) {
-        mimi_decoder_ = std::make_unique<engine::codecs::MimiDecoderRuntime>(
-            mimi_codec_->weights(),
-            mimi_codec_->config(),
-            execution_context().backend(),
-            execution_context().backend_type(),
-            execution_context().config().threads,
-            graph_arena_bytes_);
+        mimi_decoder_ = std::make_unique<engine::codecs::MimiLatentDecoderRuntime>(
+            execution_context(), mimi_codec_->weights(), mimi_codec_->config(), graph_arena_bytes_);
     }
 }
 
