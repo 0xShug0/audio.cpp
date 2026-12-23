@@ -138,7 +138,13 @@ VocValue matmul(const VocValue & a, const VocValue & b) {
 class Vocoder::Impl {
   public:
     explicit Impl(const assets::TensorSource & source) {
-        for (const auto & entry : kVocConsts) {
+        // v2g is the variant whose GGUF carries the gup front projection; its
+        // vocoder is a separate carved program over differently-named boundary
+        // tensors (u4/s2/nz_u/sZ vs v2f's sr/q5/nz_u/rm).
+        const VocProgram * program =
+            source.has_tensor("dec.gfront.weight") ? &prog_v2g::kProgram : &prog_v2f::kProgram;
+        for (int entry_index = 0; entry_index < program->const_count; ++entry_index) {
+            const auto & entry = program->consts[entry_index];
             VocValue value;
             if (entry.gguf != nullptr) {
                 auto tensor = source.require_f32_tensor(entry.gguf);
@@ -178,6 +184,7 @@ class Vocoder::Impl {
             }
             constants_[entry.id] = std::move(value);
         }
+        program_ = program;
     }
 
     VocoderResult run(const VocoderInput & input) const {
@@ -191,27 +198,27 @@ class Vocoder::Impl {
         if (input.noise.size() != static_cast<size_t>(2) * 75 * stft_frames)
             throw std::invalid_argument("mesm-tts vocoder: noise length mismatch");
 
-        std::vector<VocValue> env(static_cast<size_t>(kVocTensorCount));
+        std::vector<VocValue> env(static_cast<size_t>(program_->tensor_count));
         for (const auto & [id, value] : constants_) env[static_cast<size_t>(id)] = value;
 
-        VocValue sr = VocValue::make(kVocF32, {1, 4 * frames, 321});
-        for (size_t i = 0; i < input.head.size(); ++i) sr.data[i] = input.head[i];
-        env[kVocIn_sr] = std::move(sr);
+        VocValue head = VocValue::make(kVocF32, {1, 4 * frames, 321});
+        for (size_t i = 0; i < input.head.size(); ++i) head.data[i] = input.head[i];
+        env[static_cast<size_t>(program_->in_head)] = std::move(head);
 
-        VocValue q5 = VocValue::make(kVocF32, {1, 2 * frames});
-        for (size_t i = 0; i < input.f0.size(); ++i) q5.data[i] = input.f0[i];
-        env[kVocIn_q5] = std::move(q5);
+        VocValue f0 = VocValue::make(kVocF32, {1, 2 * frames});
+        for (size_t i = 0; i < input.f0.size(); ++i) f0.data[i] = input.f0[i];
+        env[static_cast<size_t>(program_->in_f0)] = std::move(f0);
 
         VocValue noise = VocValue::make(kVocF32, {static_cast<int64_t>(input.noise.size())});
         for (size_t i = 0; i < input.noise.size(); ++i) noise.data[i] = input.noise[i];
-        env[kVocIn_nz_u] = std::move(noise);
+        env[static_cast<size_t>(program_->in_noise)] = std::move(noise);
 
-        VocValue rm = VocValue::make(kVocI64, {1});
-        rm.store(0, static_cast<double>(600 * frames + 150));
-        env[kVocIn_rm] = std::move(rm);
+        VocValue len = VocValue::make(kVocI64, {1});
+        len.store(0, static_cast<double>(600 * frames + 150));
+        env[static_cast<size_t>(program_->in_len)] = std::move(len);
 
-        for (size_t node_index = 0; node_index < kVocNodeCount; ++node_index) {
-            const auto & node = kVocNodes[node_index];
+        for (size_t node_index = 0; node_index < static_cast<size_t>(program_->node_count); ++node_index) {
+            const auto & node = program_->nodes[node_index];
             const auto & attrs = node.attrs;
             try {
                 auto input_of = [&](uint16_t i) -> const VocValue * {
@@ -280,7 +287,7 @@ class Vocoder::Impl {
             }
         }
 
-        const auto & waveform = env[kVocOut_waveform];
+        const auto & waveform = env[static_cast<size_t>(program_->out_waveform)];
         VocoderResult result;
         result.frames = frames;
         result.waveform.assign(static_cast<size_t>(waveform.count()), 0.0F);
@@ -755,6 +762,7 @@ class Vocoder::Impl {
     }
 
     std::unordered_map<int, VocValue> constants_;
+    const VocProgram * program_ = nullptr;
 };
 
 Vocoder::Vocoder(const assets::TensorSource & source) : impl_(std::make_unique<Impl>(source)) {}

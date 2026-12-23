@@ -53,6 +53,11 @@ ANCHORS = {
 }
 CUMSUM = "pz"  # exclusive scan of the per-token durations; pz[-1] is the frame total
 
+# Vocoder boundary tensors (v2g carve, see the vocoder-gen tool): u4 is the
+# reshaped head {1, 4*frames, 321} (the native VocoderInput.head), s2 the F0
+# curve {1, 2*frames}, waveform the 600*frames-sample output.
+VOCoder_ANCHORS = {"sr": "u4", "q5": "s2"}
+
 # Decoder trunk + ConvNeXt head traces (v2g anonymized intermediates). The
 # gup/t/trunk tensors (front, up, init, block*, up64) are [1, C, T]
 # channel-first; the scalar heads are [1, 1, T]; the head tensors are
@@ -109,6 +114,9 @@ def main() -> int:
 
     outputs = list(ANCHORS.values()) + list(DECODER_ANCHORS.values()) + [CUMSUM]
     session = make_session(args.onnx, outputs)
+    # The vocoder fixtures need the graph past the head: the second session
+    # keeps the vocoder cone and consumes the exact seeded noise stream.
+    vocoder_session = make_session(args.onnx, list(VOCoder_ANCHORS.values()) + ["waveform"])
 
     args.out.mkdir(parents=True, exist_ok=True)
     cases = []
@@ -137,6 +145,27 @@ def main() -> int:
         # mlp_out / lstm_norm tensors the decoder gathers itself.
         for trace, source in (("features", "mlp_out"), ("hidden", "lstm_norm")):
             case["traces"][trace] = dict(case["traces"][source])
+        # Vocoder traces: rerun with the reference seeded noise stream and dump
+        # the boundary tensors plus the expected waveform (keys match the v2f
+        # fixtures so vocoder_parity.cpp is variant-agnostic).
+        noise_count = 2 * 75 * (4 * frames + 1)
+        noise = np.random.default_rng(42).random(noise_count).astype(np.float32)
+        voc_feed = {"input_ids": ids[None], "speed": np.array([1.0], np.float32), "nz_u": noise}
+        voc_out = vocoder_session.run(None, voc_feed)
+        voc_got = dict(zip([o.name for o in vocoder_session.get_outputs()], voc_out))
+        case["vocoder"] = {}
+        for native, anchor in VOCoder_ANCHORS.items():
+            values = np.ascontiguousarray(np.asarray(voc_got[anchor]).reshape(-1)).astype(np.float32)
+            file = f"{case['id']}_voc_{native}.f32"
+            values.tofile(args.out / file)
+            case["vocoder"][native] = {"file": file, "count": int(values.size)}
+        file = f"{case['id']}_voc_noise.f32"
+        noise.tofile(args.out / file)
+        case["vocoder"]["noise"] = {"file": file, "count": int(noise.size)}
+        waveform = np.ascontiguousarray(np.asarray(voc_got["waveform"]).reshape(-1)).astype(np.float32)
+        file = f"{case['id']}_voc_waveform.f32"
+        waveform.tofile(args.out / file)
+        case["vocoder"]["waveform"] = {"file": file, "count": int(waveform.size)}
         (args.out / f"{case['id']}.json").write_text(json.dumps(case, indent=1))
         cases.append(case)
         print(f"{case['id']}: tokens={t} frames={frames}")
