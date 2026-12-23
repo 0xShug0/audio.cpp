@@ -19,7 +19,7 @@
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/runtime/errors.h"
-#include "engine/framework/runtime/text_streaming_session.h"
+#include "engine/framework/runtime/session.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -328,8 +328,10 @@ int test_text_stream(int argc, char ** argv) {
     session_options.backend = test_backend(argv[4]);
     if (argc == 10) session_options.options["voxtream3.voice_cache_slots"] = argv[9];
     auto session = model->create_task_session({runtime::VoiceTaskKind::VoiceCloning, runtime::RunMode::Streaming}, session_options);
-    auto * streaming = dynamic_cast<runtime::ITextStreamingVoiceTaskSession *>(session.get());
-    if (!streaming) throw std::runtime_error("VoXtream3 did not expose its incremental text interface");
+    auto * streaming = dynamic_cast<runtime::IStreamingVoiceTaskSession *>(session.get());
+    if (!streaming || streaming->streaming_policy().input != runtime::StreamingInputKind::TextChunks ||
+        streaming->streaming_policy().output != runtime::StreamingOutputKind::PullEvents)
+        throw std::runtime_error("VoXtream3 did not expose its incremental text interface");
     session->prepare({});
     const auto wav = audio::read_wav_f32(std::filesystem::path(argv[2]));
     runtime::TaskRequest request;
@@ -352,6 +354,16 @@ int test_text_stream(int argc, char ** argv) {
     std::vector<std::string> words;
     std::string word;
     while (input >> word) words.push_back(word + " ");
+    if (test_case == "plain") {
+        streaming->start_stream(request);
+        streaming->process_text_chunk({"This sentence will be interrupted", "en"});
+        (void)streaming->next_stream_event();
+        bool rejected = false;
+        try { streaming->finish_stream(); } catch (const std::runtime_error &) { rejected = true; }
+        if (!rejected) throw std::runtime_error("unfinished input accepted as complete");
+        streaming->reset();
+        if (streaming->next_stream_event()) throw std::runtime_error("stale event after reset");
+    }
     std::vector<float> baseline, other_voice;
     const auto second = argc == 10 ? audio::read_wav_f32(std::filesystem::path(argv[8])) : wav;
     if (test_case == "voices" && argc != 10) throw std::runtime_error("voices requires a second reference and cache size");
@@ -361,11 +373,11 @@ int test_text_stream(int argc, char ** argv) {
         // Compare native initial phonemes against the same word sent via live JSON.
         const bool initial = test_case == "switch" && repeat == 1;
         if (initial) request.option_arrays["phonemes"] = {words.front()};
-        streaming->start_text_stream(request);
+        streaming->start_stream(request);
         std::vector<float> samples;
         size_t first_word = words.size(), events = 0;
         const auto drain = [&](size_t index) {
-            while (auto event = streaming->next_text_stream_event()) {
+            while (auto event = streaming->next_stream_event()) {
                 if (!event->audio_output || event->audio_output->samples.size() != 1920 ||
                     event->audio_output->sample_rate != 24000) throw std::runtime_error("invalid streaming audio packet");
                 if (first_word == words.size()) first_word = index;
@@ -382,17 +394,17 @@ int test_text_stream(int argc, char ** argv) {
             const auto language = test_case == "switch" && i >= 7 ? "fr" : "en";
             if (test_case == "switch")
                 controls["phonemes"] = "[" + io::json::stringify_string(words[i]) + "]";
-            streaming->append_text({test_case == "switch" ? "" : words[i], language}, controls, false);
+            streaming->process_text_chunk({test_case == "switch" ? "" : words[i], language}, controls, false);
             // Punctuation-only and whitespace chunks must not create a new word.
             if (i == 10 && test_case != "switch") {
-                streaming->append_text({" ", language}, {}, false);
-                streaming->append_text({",", language}, {}, false);
+                streaming->process_text_chunk({" ", language}, {}, false);
+                streaming->process_text_chunk({",", language}, {}, false);
             }
             drain(i);
         }
-        streaming->append_text({"", "en"}, {}, true);
+        streaming->process_text_chunk({"", "en"}, {}, true);
         drain(words.size());
-        auto result = streaming->finish_text_stream();
+        auto result = streaming->finish_stream();
         if (first_word >= words.size() || events < 25) throw std::runtime_error("text input was buffered until the end instead of streaming");
         if (!result.audio_output || result.audio_output->samples != samples) throw std::runtime_error("stream packets and final PCM disagree");
         for (float sample : samples) if (!std::isfinite(sample)) throw std::runtime_error("nonfinite streaming PCM");

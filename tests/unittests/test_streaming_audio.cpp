@@ -107,6 +107,9 @@ int main() {
             pcm.insert(pcm.end(), event.audio_output->samples.begin(), event.audio_output->samples.end());
         });
         require_eq(session.streaming_policy().input == StreamingInputKind::None, true, "text input policy");
+        bool text_rejected = false;
+        try { session.process_text_chunk({"hello", "en"}); } catch (const std::runtime_error &) { text_rejected = true; }
+        require_eq(text_rejected, true, "full-text sessions reject incremental input");
         for (int i = 0; i < 2; ++i) {
             chunks.clear();
             pcm.clear();

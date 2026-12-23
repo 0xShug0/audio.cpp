@@ -7,7 +7,6 @@
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/streaming_tts_session.h"
-#include "engine/framework/runtime/text_streaming_session.h"
 
 #include <cmath>
 #include <limits>
@@ -74,8 +73,7 @@ std::shared_ptr<const VoxtreamAssets> load_assets(const std::filesystem::path & 
 
 class VoxtreamSession final : public runtime::RuntimeSessionBase,
                               public runtime::IOfflineVoiceTaskSession,
-                              public runtime::StreamingTtsSessionBase,
-                              public runtime::ITextStreamingVoiceTaskSession {
+                              public runtime::StreamingTtsSessionBase {
 public:
     VoxtreamSession(runtime::TaskSpec task, const runtime::SessionOptions & options,
         std::shared_ptr<const VoxtreamAssets> assets, std::shared_ptr<const model_spec::ModelContract> contract)
@@ -103,19 +101,24 @@ public:
         return synthesize(request, false);
     }
 
-    void start_text_stream(const runtime::TaskRequest & request) override {
+    runtime::StreamingPolicy streaming_policy() const override {
+        return {runtime::StreamingInputKind::TextChunks, runtime::StreamingOutputKind::PullEvents};
+    }
+
+    void start_stream(const runtime::TaskRequest & request) override {
+        // A supplied transcript is a complete utterance, including its opening retry policy.
+        if (request.text_input) return StreamingTtsSessionBase::start_stream(request);
+        reset();
         require_prepared("VoXtream3 text streaming");
         if (task_.mode != runtime::RunMode::Streaming) throw std::runtime_error("VoXtream3 text streaming requires a streaming session");
         const auto parsed = parse_request(request);
         text_stream_begin_ = std::chrono::steady_clock::now();
-        reset_text_stream();
         generator_->begin(*parsed.reference, parsed.language, parsed.options);
+        if (!parsed.phonemes.empty()) generator_->append_text("", parsed.language, false, parsed.phonemes);
         text_stream_active_ = true;
-        if (!parsed.phonemes.empty() || (request.text_input && !request.text_input->text.empty()))
-            generator_->append_text(request.text_input ? request.text_input->text : "", parsed.language, false, parsed.phonemes);
     }
 
-    void append_text(const runtime::Transcript & chunk,
+    void process_text_chunk(const runtime::Transcript & chunk,
         const std::unordered_map<std::string, std::string> & options, bool final) override {
         if (!text_stream_active_ || text_stream_final_) throw std::runtime_error("VoXtream3 text stream is not accepting input");
         for (const auto & [key, value] : options) {
@@ -128,8 +131,8 @@ public:
         text_stream_final_ = final;
     }
 
-    std::optional<runtime::StreamEvent> next_text_stream_event() override {
-        if (!text_stream_active_) throw std::runtime_error("VoXtream3 text stream has not started");
+    std::optional<runtime::StreamEvent> next_stream_event() override {
+        if (!text_stream_active_) return std::nullopt;
         auto frame = generator_->next();
         if (!frame) return std::nullopt;
         text_stream_audio_.samples.insert(text_stream_audio_.samples.end(), frame->begin(), frame->end());
@@ -138,25 +141,25 @@ public:
         return event;
     }
 
-    runtime::TaskResult finish_text_stream() override {
-        if (!text_stream_active_ || !text_stream_final_ || !generator_->completed())
+    runtime::TaskResult finalize() override {
+        if (!text_stream_active_) return StreamingTtsSessionBase::finalize();
+        if (!text_stream_final_ || !generator_->completed())
             throw std::runtime_error("VoXtream3 text stream must receive final input and drain before finishing");
         runtime::TaskResult result;
         result.audio_output = std::move(text_stream_audio_);
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(text_stream_begin_));
-        reset_text_stream();
+        reset();
         return result;
     }
 
-    void reset_text_stream() override {
+private:
+    void reset_stream_state() override {
         text_stream_active_ = text_stream_final_ = false;
         text_stream_audio_ = {24000, 1, {}};
         if (generator_) generator_->reset();
     }
 
-private:
     runtime::TaskResult generate_stream(const runtime::TaskRequest & request) override { return synthesize(request, true); }
-    void reset_stream_state() override { reset_text_stream(); }
 
     struct ParsedRequest {
         GenerationOptions options;

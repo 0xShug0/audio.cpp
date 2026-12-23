@@ -12,11 +12,11 @@ namespace engine::runtime {
 // publishes events through the sink before start_stream returns its final result.
 class StreamingTtsSessionBase : public IStreamingVoiceTaskSession {
 public:
-    StreamingPolicy streaming_policy() const final {
+    StreamingPolicy streaming_policy() const override {
         return {StreamingInputKind::None, StreamingOutputKind::FinalResult};
     }
 
-    void start_stream(const TaskRequest & request) final {
+    void start_stream(const TaskRequest & request) override {
         if (run_mode() != RunMode::Streaming) {
             throw std::runtime_error(family() + " start_stream requires a streaming session");
         }
@@ -42,7 +42,7 @@ public:
         throw std::runtime_error(family() + " streaming accepts text, not audio chunks");
     }
 
-    TaskResult finalize() final {
+    TaskResult finalize() override {
         if (!result_) {
             throw std::runtime_error(family() + " stream has not completed");
         }
