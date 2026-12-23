@@ -364,11 +364,11 @@ void mimi(const RuntimeLifecycleSuite & suite, const std::string & model, const 
               audio, reversed, std::vector<float>(1920, .1F), std::vector<float>(31 * 1920, .2F),
               [](auto & runtime) { runtime.clear_runtime_cache(); }, "mimi.encoder graph execution failed");
     const auto & config = assets->model_config.decoder;
-    using engine::codecs::MimiLatentDecoderRuntime;
+    using engine::codecs::MimiDecoderRuntime;
     const engine::codecs::MimiLatentDecoderExecutionConfig settings{
         32ull << 20, 96ull << 20, 64ull << 20, 4, 90, 900, "mimi.lifecycle"};
     const auto make = [&] {
-        return std::make_unique<MimiLatentDecoderRuntime>(execution, config, weights->mimi_decoder, settings);
+        return std::make_unique<MimiDecoderRuntime>(execution, config, weights->mimi_decoder, settings);
     };
     const auto decode = [&](auto & runtime, const auto & input) {
         return runtime.decode(input, input.size() / config.latent_size, false);
@@ -384,12 +384,12 @@ void mimi(const RuntimeLifecycleSuite & suite, const std::string & model, const 
     suite.run(make, decode, a, b, c, larger, [](auto & runtime) { runtime.clear_runtime_cache(); },
               "mimi.lifecycle.block graph execution failed");
 
-    MimiLatentDecoderRuntime reused(execution, config, weights->mimi_decoder, settings);
+    MimiDecoderRuntime reused(execution, config, weights->mimi_decoder, settings);
     for (const bool full : {false, true}) {
         for (const int64_t frames : {1, 13, 56, 13}) {
             std::vector<float> input(static_cast<size_t>(frames * config.latent_size));
             for (size_t i = 0; i < input.size(); ++i) input[i] = .3F * std::sin(static_cast<float>(i) * .173F);
-            MimiLatentDecoderRuntime fresh(execution, config, weights->mimi_decoder, settings);
+            MimiDecoderRuntime fresh(execution, config, weights->mimi_decoder, settings);
             const auto expected = fresh.decode(input, frames, full);
             if (expected.size() != static_cast<size_t>(frames * 1920) ||
                 !std::all_of(expected.begin(), expected.end(), [](float value) { return std::isfinite(value); })) {
@@ -407,7 +407,7 @@ void mimi(const RuntimeLifecycleSuite & suite, const std::string & model, const 
     for (size_t frame = 0; frame < inputs.size(); ++frame) {
         for (size_t i = 0; i < inputs[frame].size(); ++i) inputs[frame][i] = .2F * std::sin(static_cast<float>(frame * config.latent_size + i));
     }
-    MimiLatentDecoderRuntime fresh(execution, config, weights->mimi_decoder, settings);
+    MimiDecoderRuntime fresh(execution, config, weights->mimi_decoder, settings);
     std::vector<std::vector<float>> expected;
     for (const auto & input : inputs) expected.push_back(fresh.decode_streaming(input));
     for (int cycle = 0; cycle < 3; ++cycle) {
@@ -429,13 +429,13 @@ void mimi(const RuntimeLifecycleSuite & suite, const std::string & model, const 
         // to catch histories incorrectly advanced by intermediate zero padding.
         std::vector<float> latent(static_cast<size_t>(13 * config.latent_size));
         for (size_t i = 0; i < latent.size(); ++i) latent[i] = .3F * std::sin(static_cast<float>(i) * .173F);
-        MimiLatentDecoderRuntime reference(execution, config, weights->mimi_decoder, settings);
+        MimiDecoderRuntime reference(execution, config, weights->mimi_decoder, settings);
         const auto expected = reference.decode(latent, 13, true);
         for (const auto & partition : {std::pair<int64_t, int64_t>{4, 900}, {7, 97}, {13, 11}}) {
             auto alternate = settings;
             alternate.tail_chunk_frames = partition.first;
             alternate.final_stage_chunk_frames = partition.second;
-            MimiLatentDecoderRuntime decoder(execution, config, weights->mimi_decoder, alternate);
+            MimiDecoderRuntime decoder(execution, config, weights->mimi_decoder, alternate);
             const auto actual = decoder.decode(latent, 13, true);
             if (actual.size() != expected.size()) throw std::runtime_error("Tail partition changed sample count");
             double aa = 0, bb = 0, ab = 0;
@@ -457,7 +457,7 @@ void mimi(const RuntimeLifecycleSuite & suite, const std::string & model, const 
     catch (const std::runtime_error &) { rejected = true; }
     if (!rejected) throw std::runtime_error("Changing stream block size without reset was accepted");
     reused.reset_streaming();
-    MimiLatentDecoderRuntime block_reference(execution, config, weights->mimi_decoder, settings);
+    MimiDecoderRuntime block_reference(execution, config, weights->mimi_decoder, settings);
     if (reused.decode_streaming(block) != block_reference.decode_streaming(block)) {
         throw std::runtime_error("Reset did not permit a new block size");
     }

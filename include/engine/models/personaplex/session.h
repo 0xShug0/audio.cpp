@@ -59,7 +59,7 @@ private:
     std::unique_ptr<PersonaPlexMainStepGraph> main_step_graph_;
     std::unique_ptr<PersonaPlexDepformerRuntime> depformer_runtime_;
     std::unique_ptr<engine::codecs::MimiEncoderRuntime> mimi_encoder_;
-    std::unique_ptr<engine::codecs::MimiLatentDecoderRuntime> mimi_decoder_;
+    std::unique_ptr<engine::codecs::MimiDecoderRuntime> mimi_decoder_;
     engine::sampling::HfSamplerScratch sampler_scratch_;
     std::mt19937 fallback_rng_;
 };

@@ -381,7 +381,7 @@ struct DecoderGraph {
 
 } // namespace
 
-struct MimiLatentDecoderRuntime::Impl {
+struct MimiDecoderRuntime::Impl {
     const core::ExecutionContext & execution;
     MimiLatentDecoderConfig config;
     MimiLatentDecoderWeights weights;
@@ -545,10 +545,10 @@ struct MimiLatentDecoderRuntime::Impl {
     }
 };
 
-MimiLatentDecoderRuntime::MimiLatentDecoderRuntime(const core::ExecutionContext & execution,
+MimiDecoderRuntime::MimiDecoderRuntime(const core::ExecutionContext & execution,
     MimiLatentDecoderConfig config, MimiLatentDecoderWeights weights, MimiLatentDecoderExecutionConfig settings)
     : impl_(std::make_unique<Impl>(execution, std::move(config), std::move(weights), std::move(settings))) {}
-MimiLatentDecoderRuntime::MimiLatentDecoderRuntime(const core::ExecutionContext & execution,
+MimiDecoderRuntime::MimiDecoderRuntime(const core::ExecutionContext & execution,
     std::shared_ptr<const MimiCodecWeights> weights, const MimiCodecConfig & c, size_t arena) {
     MimiLatentDecoderConfig config{c.hidden_size, c.hidden_size, c.num_heads, c.intermediate_size,
         c.transformer_layers, c.downsample_stride, c.context, {c.stage_strides.rbegin(), c.stage_strides.rend()}};
@@ -559,7 +559,7 @@ MimiLatentDecoderRuntime::MimiLatentDecoderRuntime(const core::ExecutionContext 
     impl_->format = c;
 }
 
-runtime::AudioBuffer MimiLatentDecoderRuntime::decode_codes(const std::vector<int32_t> & codes,
+runtime::AudioBuffer MimiDecoderRuntime::decode_codes(const std::vector<int32_t> & codes,
     int64_t frames, bool streaming) {
     auto & r = *impl_;
     const auto & c = r.format;
@@ -592,16 +592,16 @@ runtime::AudioBuffer MimiLatentDecoderRuntime::decode_codes(const std::vector<in
     return {c.sample_rate, static_cast<int>(c.channels), std::move(pcm)};
 }
 
-MimiLatentDecoderRuntime::~MimiLatentDecoderRuntime() = default;
-const MimiLatentDecoderConfig & MimiLatentDecoderRuntime::config() const noexcept { return impl_->config; }
-std::vector<float> MimiLatentDecoderRuntime::decode(const std::vector<float> & latents, int64_t frames, bool full) {
+MimiDecoderRuntime::~MimiDecoderRuntime() = default;
+const MimiLatentDecoderConfig & MimiDecoderRuntime::config() const noexcept { return impl_->config; }
+std::vector<float> MimiDecoderRuntime::decode(const std::vector<float> & latents, int64_t frames, bool full) {
     const auto start = std::chrono::steady_clock::now();
     if (impl_->codec) throw std::logic_error("RVQ decoder requires discrete codes");
     auto result = impl_->decode(latents, frames, full);
     debug::timing_log_scalar(impl_->settings.log_prefix + ".decoder_ms", debug::elapsed_ms(start));
     return result;
 }
-std::vector<float> MimiLatentDecoderRuntime::decode_streaming(const std::vector<float> & latents) {
+std::vector<float> MimiDecoderRuntime::decode_streaming(const std::vector<float> & latents) {
     const auto start = std::chrono::steady_clock::now();
     if (impl_->codec) throw std::logic_error("RVQ decoder requires discrete codes");
     const int64_t frames = static_cast<int64_t>(latents.size() / impl_->config.latent_size);
@@ -620,11 +620,11 @@ std::vector<float> MimiLatentDecoderRuntime::decode_streaming(const std::vector<
     debug::timing_log_scalar(impl_->settings.log_prefix + ".streaming_decoder_step_ms", debug::elapsed_ms(start));
     return result;
 }
-void MimiLatentDecoderRuntime::reset_streaming() {
+void MimiDecoderRuntime::reset_streaming() {
     impl_->stream_block = 0;
     // The next first block resets KV once, after selecting its graph shape.
 }
-void MimiLatentDecoderRuntime::clear_runtime_cache() {
+void MimiDecoderRuntime::clear_runtime_cache() {
     impl_->quantizer.reset();
     impl_->full_graph.reset(); impl_->full_frames = 0;
     impl_->offline_block_graph.reset(); impl_->streaming_block_graph.reset();

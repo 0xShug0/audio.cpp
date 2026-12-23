@@ -65,17 +65,17 @@ struct MimiLatentDecoderExecutionConfig {
 // Serial, session-owned runtime. ExecutionContext must outlive this object.
 // Continuous checkpoints take frame-major latents. RVQ checkpoints take frame-major codes.
 // Offline calls never modify streaming state. Reset before changing stream block size.
-class MimiLatentDecoderRuntime {
+class MimiDecoderRuntime {
 public:
-    MimiLatentDecoderRuntime(const core::ExecutionContext & execution,
+    MimiDecoderRuntime(const core::ExecutionContext & execution,
         MimiLatentDecoderConfig config, MimiLatentDecoderWeights weights,
         MimiLatentDecoderExecutionConfig settings = {});
-    MimiLatentDecoderRuntime(const core::ExecutionContext & execution,
+    MimiDecoderRuntime(const core::ExecutionContext & execution,
         std::shared_ptr<const MimiCodecWeights> weights, const MimiCodecConfig & config, size_t arena_bytes);
-    ~MimiLatentDecoderRuntime();
+    ~MimiDecoderRuntime();
     runtime::AudioBuffer decode_codes(const std::vector<int32_t> & codes, int64_t frames, bool streaming);
-    MimiLatentDecoderRuntime(const MimiLatentDecoderRuntime &) = delete;
-    MimiLatentDecoderRuntime & operator=(const MimiLatentDecoderRuntime &) = delete;
+    MimiDecoderRuntime(const MimiDecoderRuntime &) = delete;
+    MimiDecoderRuntime & operator=(const MimiDecoderRuntime &) = delete;
 
     const MimiLatentDecoderConfig & config() const noexcept;
     std::vector<float> decode(const std::vector<float> & latents, int64_t frames, bool full_sequence);

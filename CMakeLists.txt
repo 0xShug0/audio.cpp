@@ -789,7 +789,7 @@ add_library(engine_core OBJECT
     src/framework/codecs/mel_latent_vae44k_runtime.cpp
     src/framework/codecs/spectrostream_codec_runtime.cpp
     src/framework/codecs/mimi_codec_runtime.cpp
-    src/framework/codecs/mimi_latent_decoder_runtime.cpp
+    src/framework/codecs/mimi_decoder_runtime.cpp
     src/framework/codecs/moss_audio_tokenizer_codec_runtime.cpp
     src/framework/codecs/neural_audio.cpp
     src/framework/codecs/oobleck_audio_vae_runtime.cpp

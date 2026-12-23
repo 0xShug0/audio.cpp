@@ -102,7 +102,7 @@ private:
     TextConditioner text_conditioner_;
     VoiceConditioner voice_conditioner_;
     AcousticModel acoustic_model_;
-    codecs::MimiLatentDecoderRuntime audio_decoder_;
+    codecs::MimiDecoderRuntime audio_decoder_;
     runtime::CacheSlots<std::string, FlowLMState> cached_voice_states_;
     GenerationRequest prepared_session_request_;
     runtime::GraphCapacityController prompt_capacity_controller_;

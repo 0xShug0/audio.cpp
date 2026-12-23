@@ -108,7 +108,7 @@ private:
     TextConditioner text_conditioner_;
     VoiceConditioner voice_conditioner_;
     AcousticModel acoustic_model_;
-    codecs::MimiLatentDecoderRuntime audio_decoder_;
+    codecs::MimiDecoderRuntime audio_decoder_;
     std::vector<float> decoder_fade_in_;
     bool first_decoder_chunk_ = true;
     runtime::CacheSlots<std::string, FlowLMState> cached_voice_states_;

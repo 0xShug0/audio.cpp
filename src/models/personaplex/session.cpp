@@ -471,7 +471,7 @@ void PersonaPlexSession::ensure_runtime_graphs() {
             execution_context(), mimi_codec_->weights(), mimi_codec_->config(), graph_arena_bytes_);
     }
     if (mimi_decoder_ == nullptr) {
-        mimi_decoder_ = std::make_unique<engine::codecs::MimiLatentDecoderRuntime>(
+        mimi_decoder_ = std::make_unique<engine::codecs::MimiDecoderRuntime>(
             execution_context(), mimi_codec_->weights(), mimi_codec_->config(), graph_arena_bytes_);
     }
 }

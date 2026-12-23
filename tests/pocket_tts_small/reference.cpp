@@ -69,7 +69,7 @@ int main(int argc, char ** argv) {
         }
         const auto config = assets->model_config.decoder;
         const auto frames = static_cast<int64_t>(latents.size()) / config.latent_size;
-        engine::codecs::MimiLatentDecoderRuntime decoder(execution, config, weights->mimi_decoder,
+        engine::codecs::MimiDecoderRuntime decoder(execution, config, weights->mimi_decoder,
             {32 << 20, 96 << 20, 64 << 20, chunk_frames, chunk_frames, 900, "pocket_tts_small.mimi"});
         const auto started = std::chrono::steady_clock::now();
         std::vector<float> actual;

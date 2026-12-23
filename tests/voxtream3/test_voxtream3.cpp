@@ -187,7 +187,7 @@ int test_mimi_encoder(int argc, char ** argv) {
     encoder.clear_runtime_cache();
     if (partitioned() != codes) throw std::runtime_error("encoder changed after release");
     if (config.codebooks == 8 && codes.size() >= 24) {
-        codecs::MimiLatentDecoderRuntime decoder(execution, codec.weights(), config, 32 << 20);
+        codecs::MimiDecoderRuntime decoder(execution, codec.weights(), config, 32 << 20);
         const std::vector<int32_t> first(codes.begin(), codes.begin() + 8);
         const std::vector<int32_t> next(codes.begin() + 8, codes.begin() + 24);
         const auto start = decoder.decode_codes(first, 1, true).samples;

@@ -63,7 +63,7 @@ CodecRuntime::CodecRuntime(core::ExecutionContext & execution,
     decoder.stage_strides = {8, 6, 5, 4};
     codecs::MimiLatentDecoderExecutionConfig settings;
     settings.log_prefix = "voxtream3.mimi";
-    decoder_ = std::make_unique<codecs::MimiLatentDecoderRuntime>(execution, decoder, std::move(weights), settings);
+    decoder_ = std::make_unique<codecs::MimiDecoderRuntime>(execution, decoder, std::move(weights), settings);
     const auto normalized = source->require_f32("mog_codebooks", {31, 2048, 256});
     const auto & original = codec_.weights()->quantizer.acoustic_codebooks.front().host_embedding;
     double original_norm = 0, normalized_norm = 0;
