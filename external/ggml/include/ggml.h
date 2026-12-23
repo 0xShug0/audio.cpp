@@ -461,7 +461,12 @@ extern "C" {
         GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS           = 4,
         GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS            = 5,
         GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS      = 6,
+        // Metal Q8_0 x F32 two-row matvec; src1 has two rows and src0 rows are
+        // processed in groups of GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS.
+        GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR             = 7,
     };
+
+#define GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS 2
 
     // model file types
     enum ggml_ftype {
