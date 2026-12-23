@@ -350,6 +350,94 @@
       }
     },
     {
+      "id": "gradium_phonon_40m_en_q8_0",
+      "display_name": "Phonon 40m English Q8_0 GGUF (Noncommercial)",
+      "description": "CC BY-NC 4.0. Noncommercial use only; includes default voice and license notices.",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Gradium-Phonon-GGUF/40m-en",
+      "files": [
+        "Gradium-Phonon-GGUF/40m-en/phonon-40m-en-q8_0.gguf",
+        "Gradium-Phonon-GGUF/40m-en/default-voice.safetensors",
+        "Gradium-Phonon-GGUF/40m-en/README.md",
+        "Gradium-Phonon-GGUF/40m-en/LICENSE",
+        "Gradium-Phonon-GGUF/40m-en/UPSTREAM.md"
+      ],
+      "strip_prefix": "Gradium-Phonon-GGUF/40m-en",
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "audio-cpp/audio.cpp-gguf",
+        "revision": "main",
+        "gated": false
+      }
+    },
+    {
+      "id": "gradium_phonon_40m_de_q8_0",
+      "display_name": "Phonon 40m German Q8_0 GGUF (Noncommercial)",
+      "description": "CC BY-NC 4.0. Noncommercial use only; includes default voice and license notices.",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Gradium-Phonon-GGUF/40m-de",
+      "files": [
+        "Gradium-Phonon-GGUF/40m-de/phonon-40m-de-q8_0.gguf",
+        "Gradium-Phonon-GGUF/40m-de/default-voice.safetensors",
+        "Gradium-Phonon-GGUF/40m-de/README.md",
+        "Gradium-Phonon-GGUF/40m-de/LICENSE",
+        "Gradium-Phonon-GGUF/40m-de/UPSTREAM.md"
+      ],
+      "strip_prefix": "Gradium-Phonon-GGUF/40m-de",
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "audio-cpp/audio.cpp-gguf",
+        "revision": "main",
+        "gated": false
+      }
+    },
+    {
+      "id": "gradium_phonon_40m_es_q8_0",
+      "display_name": "Phonon 40m Spanish Q8_0 GGUF (Noncommercial)",
+      "description": "CC BY-NC 4.0. Noncommercial use only; includes default voice and license notices.",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Gradium-Phonon-GGUF/40m-es",
+      "files": [
+        "Gradium-Phonon-GGUF/40m-es/phonon-40m-es-q8_0.gguf",
+        "Gradium-Phonon-GGUF/40m-es/default-voice.safetensors",
+        "Gradium-Phonon-GGUF/40m-es/README.md",
+        "Gradium-Phonon-GGUF/40m-es/LICENSE",
+        "Gradium-Phonon-GGUF/40m-es/UPSTREAM.md"
+      ],
+      "strip_prefix": "Gradium-Phonon-GGUF/40m-es",
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "audio-cpp/audio.cpp-gguf",
+        "revision": "main",
+        "gated": false
+      }
+    },
+    {
+      "id": "gradium_phonon_40m_pt_q8_0",
+      "display_name": "Phonon 40m Portuguese Q8_0 GGUF (Noncommercial)",
+      "description": "CC BY-NC 4.0. Noncommercial use only; includes default voice and license notices.",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Gradium-Phonon-GGUF/40m-pt",
+      "files": [
+        "Gradium-Phonon-GGUF/40m-pt/phonon-40m-pt-q8_0.gguf",
+        "Gradium-Phonon-GGUF/40m-pt/default-voice.safetensors",
+        "Gradium-Phonon-GGUF/40m-pt/README.md",
+        "Gradium-Phonon-GGUF/40m-pt/LICENSE",
+        "Gradium-Phonon-GGUF/40m-pt/UPSTREAM.md"
+      ],
+      "strip_prefix": "Gradium-Phonon-GGUF/40m-pt",
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "audio-cpp/audio.cpp-gguf",
+        "revision": "main",
+        "gated": false
+      }
+    },
+    {
       "id": "gradium_phonon_40m_ar_q8_0",
       "display_name": "Phonon 40m Arabic Q8_0 GGUF (Noncommercial)",
       "description": "CC BY-NC 4.0. Noncommercial use only; includes default voice and license notices.",
