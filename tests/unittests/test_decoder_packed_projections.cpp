@@ -739,6 +739,124 @@ void test_vulkan_q4_0_down_proj_lowering_opt_in() {
     }
 }
 
+void test_vulkan_fa_kq_max_offset_lowering_opt_in() {
+    if (engine::modules::DecoderAttentionPolicy{}.vulkan_kq_max_offset) {
+        throw std::runtime_error("DecoderAttentionPolicy::vulkan_kq_max_offset must default to false");
+    }
+
+    enum class Path { Prefill, StaticStep, StaticBatched };
+    const auto check_case = [](engine::core::BackendType backend_type,
+                               engine::modules::DecoderAttentionMode attn_mode,
+                               Path path,
+                               bool enable_flag) {
+        constexpr int64_t hidden = 32;
+        constexpr int64_t heads = 2;
+        constexpr int64_t kv_heads = 1;
+        constexpr int64_t head_dim = 16;
+        constexpr int64_t intermediate = 32;
+        constexpr int64_t cache_steps = 8;
+
+        ggml_init_params params{kGraphBytes, nullptr, true};
+        ggml_context * ggml = ggml_init(params);
+        if (ggml == nullptr) {
+            throw std::runtime_error("failed to initialize GGML context");
+        }
+        try {
+            engine::core::ModuleBuildContext ctx{ggml, "vulkan_fa_kq_max_offset_opt_in_test", backend_type};
+            auto make_tensor = [&](ggml_type type, std::initializer_list<int64_t> dims) {
+                return engine::core::make_tensor(ctx, type, engine::core::TensorShape::from_dims(dims));
+            };
+
+            engine::modules::DecoderLayerWeights weights;
+            weights.input_norm = {make_tensor(GGML_TYPE_F32, {hidden}), std::nullopt};
+            weights.post_norm = {make_tensor(GGML_TYPE_F32, {hidden}), std::nullopt};
+            weights.self_attention.q_weight = make_tensor(GGML_TYPE_F32, {heads * head_dim, hidden});
+            weights.self_attention.k_weight = make_tensor(GGML_TYPE_F32, {kv_heads * head_dim, hidden});
+            weights.self_attention.v_weight = make_tensor(GGML_TYPE_F32, {kv_heads * head_dim, hidden});
+            weights.self_attention.out_weight = make_tensor(GGML_TYPE_F32, {hidden, hidden});
+            weights.mlp.gate_proj = {make_tensor(GGML_TYPE_F32, {intermediate, hidden}), std::nullopt};
+            weights.mlp.up_proj = {make_tensor(GGML_TYPE_F32, {intermediate, hidden}), std::nullopt};
+            weights.mlp.down_proj = {make_tensor(GGML_TYPE_F32, {hidden, intermediate}), std::nullopt};
+
+            engine::modules::DecoderLayerConfig config;
+            config.hidden_size = hidden;
+            config.num_attention_heads = heads;
+            config.num_key_value_heads = kv_heads;
+            config.head_dim = head_dim;
+            config.intermediate_size = intermediate;
+            config.rms_norm_eps = 1e-5f;
+            config.qkv_layout = engine::modules::DecoderQKVLayout::Separate;
+            config.use_qk_norm = false;
+            config.runtime.attention.prefill_mode = attn_mode;
+            config.runtime.attention.static_mode = attn_mode;
+            config.runtime.attention.vulkan_kq_max_offset = enable_flag;
+            config.runtime.static_cache.update_mode = engine::modules::DecoderStaticCacheUpdateMode::DirectSetRows;
+
+            ggml_cgraph * graph = ggml_new_graph_custom(ggml, kGraphNodes, false);
+            engine::modules::DecoderLayerOutputs outputs;
+            if (path == Path::Prefill) {
+                const auto input = make_tensor(GGML_TYPE_F32, {1, 2, hidden});
+                const auto positions = make_tensor(GGML_TYPE_I32, {2});
+                const auto mask = make_tensor(GGML_TYPE_F16, {1, 1, 2, 2});
+                outputs = engine::modules::DecoderLayerModule(config).build(
+                    ctx, input, positions, weights, std::nullopt, std::nullopt, mask);
+            } else if (path == Path::StaticStep) {
+                const auto input = make_tensor(GGML_TYPE_F32, {1, 1, hidden});
+                const auto positions = make_tensor(GGML_TYPE_I32, {1});
+                const auto cache_key = make_tensor(GGML_TYPE_F16, {1, cache_steps, kv_heads, head_dim});
+                const auto cache_value = make_tensor(GGML_TYPE_F16, {1, cache_steps, kv_heads, head_dim});
+                const auto cache_slot = make_tensor(GGML_TYPE_I64, {1});
+                const auto mask = make_tensor(GGML_TYPE_F16, {1, 1, 1, cache_steps});
+                outputs = engine::modules::DecoderLayerModule(config).build_with_static_cache_tail(
+                    ctx, graph, input, positions, weights, cache_key, cache_value, cache_slot, mask);
+            } else {
+                const auto input = make_tensor(GGML_TYPE_F32, {2, 1, hidden});
+                const auto positions = make_tensor(GGML_TYPE_I32, {2});
+                const auto cache_key = make_tensor(GGML_TYPE_F16, {2, cache_steps, kv_heads, head_dim});
+                const auto cache_value = make_tensor(GGML_TYPE_F16, {2, cache_steps, kv_heads, head_dim});
+                const auto cache_slot = make_tensor(GGML_TYPE_I64, {2});
+                const auto mask = make_tensor(GGML_TYPE_F16, {2, 1, 1, cache_steps});
+                outputs = engine::modules::DecoderLayerModule(config).build_with_static_cache_tail_batched(
+                    ctx, graph, input, positions, weights, cache_key, cache_value, cache_slot, mask);
+            }
+            ggml_build_forward_expand(graph, outputs.output.tensor);
+
+            const int32_t expected_lowering =
+                (enable_flag && backend_type == engine::core::BackendType::Vulkan)
+                    ? GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET
+                    : GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT;
+            int fa_nodes = 0;
+            for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+                ggml_tensor * node = ggml_graph_node(graph, i);
+                if (node->op != GGML_OP_FLASH_ATTN_EXT) {
+                    continue;
+                }
+                ++fa_nodes;
+                if (node->op_params[4] != expected_lowering) {
+                    throw std::runtime_error("unexpected flash_attn_ext lowering");
+                }
+            }
+            if (fa_nodes != 1) {
+                throw std::runtime_error("expected exactly one flash_attn_ext node");
+            }
+
+            ggml_free(ggml);
+        } catch (...) {
+            ggml_free(ggml);
+            throw;
+        }
+    };
+
+    for (const auto mode : {engine::modules::DecoderAttentionMode::FlashGrouped,
+                            engine::modules::DecoderAttentionMode::FlashGroupedViewKV}) {
+        for (const auto path : {Path::Prefill, Path::StaticStep, Path::StaticBatched}) {
+            check_case(engine::core::BackendType::Vulkan, mode, path, false);
+            check_case(engine::core::BackendType::Vulkan, mode, path, true);
+            check_case(engine::core::BackendType::Cpu, mode, path, true);
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -791,6 +909,7 @@ int main(int argc, char ** argv) {
         test_fast_projection_accepts_cuda_or_hip_backends();
         test_higgs_decode_graph_exposes_cuda_fast_paths();
         test_vulkan_q4_0_down_proj_lowering_opt_in();
+        test_vulkan_fa_kq_max_offset_lowering_opt_in();
         std::cout << "decoder_packed_projection_test: ok\n";
         engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(started));
         return 0;
