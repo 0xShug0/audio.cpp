@@ -33,6 +33,9 @@ struct TextSideResult {
     // features are token-level ([tokens, 256]) and durations are half-frames.
     std::vector<float> features; // v2f/v2g: 512-dim MLP features per frame; Phonon: token-level.
     std::vector<float> hidden;   // Concatenated forward|reverse 96+96 LSTM output.
+    // Phonon only: the same BiLSTM output BEFORE the frame-path InstanceNorm +
+    // LeakyReLU; the decoder's front residual adds it. Empty on the Heart variants.
+    std::vector<float> hidden_pre;
     std::vector<int64_t> durations; // Per-token frame counts (rounded, minimum one).
     // Phonon only: the regulator's per-frame token index and the [frames, 3]
     // timing channels ((f - prefix + 0.5)/width, width/10, 1/width) the

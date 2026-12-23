@@ -360,7 +360,9 @@ class TextSide::Impl {
         if (phonon_) {
             // Instance normalization over the frame axis, two-pass like the export
             // (mirrors the decoder's inorm helper), then LeakyReLU(0.2): the
-            // decoder's front+up consumes this directly.
+            // decoder's front conv consumes this, while the front's residual
+            // adds the pre-norm BiLSTM output (exposed as hidden_pre).
+            frame_traces_["hidden_pre"] = sequence.tensor;
             const double inv = 1.0 / static_cast<double>(frames);
             auto * mean = ggml_scale(ctx, ggml_sum_rows(ctx, ggml_cont(ctx, ggml_transpose(ctx, sequence.tensor))), inv);
             auto * centered = ggml_sub(ctx, sequence.tensor, ggml_reshape_2d(ctx, mean, proj_dim, 1));
@@ -503,8 +505,11 @@ class TextSide::Impl {
             // Gather outputs are already row-major [frames, channels].
             result.traces[item.first] = read(item.second);
         }
-        result.features = result.traces["features"];
+        if (const auto features = result.traces.find("features"); features != result.traces.end())
+            result.features = features->second;
         result.hidden = result.traces["hidden"];
+        if (const auto pre = result.traces.find("hidden_pre"); pre != result.traces.end())
+            result.hidden_pre = pre->second;
         if (!retain_traces_) {
             for (auto it = result.traces.begin(); it != result.traces.end();) {
                 if (it->first != "features" && it->first != "hidden") it = result.traces.erase(it);

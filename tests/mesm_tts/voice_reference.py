@@ -52,6 +52,7 @@ TRACES = {
                           # pair may straddle a token boundary (the export forms
                           # global pair indices before gathering).
     "x4": "hidden",       # frame-level BiLSTM#1 output after InstanceNorm+LeakyReLU
+    "x2": "hidden_pre",   # the same BiLSTM output BEFORE that norm (the front residual)
     "durations": None,    # int64 graph output; cross-checked against dur_proj
     # Decoder front (noise-free; the same pruned session serves it).
     "xR": "front_scalars",   # [1,3,2F]: mask(xw>10), gated log, mean/8
@@ -66,7 +67,7 @@ TRACES = {
 
 # Channel-first exports to transpose to row-major [time, channels].
 CHANNEL_FIRST = {"proj_out", "wnet1_out", "wnet2_out", "wnet3_out", "wnet4_out",
-                 "lstm_norm", "hidden", "front_scalars", "front_folded", "pos_enc",
+                 "lstm_norm", "hidden", "hidden_pre", "front_scalars", "front_folded", "pos_enc",
                  "timing", "content_proj", "content_concat"}
 
 TEXTS = [
@@ -188,13 +189,18 @@ def main() -> int:
         # Durations are half-frames; the export forms global pair indices and
         # gathers every second one, so F = floor((sum(d)+1)/2).
         frames = int((durations.sum() + 1) // 2)
+        # The decoder gathers the content projection with the per-frame token
+        # index: the first token whose pair boundary wx_t = (cum_t+1)//2 exceeds f.
+        boundary = (np.cumsum(durations) + 1) // 2
+        frame_index = np.searchsorted(boundary, np.arange(frames), side="right")
+        frame_index = np.clip(frame_index, 0, len(durations) - 1)
         # Cross-check: the native path computes durations from dur_proj itself.
         dur_proj = np.ravel(got[anchor("wf")]).astype(np.float32)
         expected = np.maximum(np.rint(np.exp(dur_proj + bias)).astype(np.int64), 1)
         if not np.array_equal(expected, durations):
             raise RuntimeError(f"case{i}: dur_proj/round/clip mismatch vs graph durations")
         case = {"id": f"case{i}", "ids": ids.tolist(), "frames": frames,
-                "durations": durations.tolist(), "traces": {}}
+                "durations": durations.tolist(), "frame_index": frame_index.tolist(), "traces": {}}
         for name, trace in TRACES.items():
             if trace is None:
                 continue

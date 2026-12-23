@@ -20,16 +20,26 @@ struct DecoderInput {
     // v2f: [frames, 512] / [frames, 192] row-major — the text side gathers to
     // frames and runs the length-regulator BiLSTM. v2g: token-level [tokens, 512]
     // / [tokens, 128] — the decoder performs the frame expansion itself.
+    // Phonon: token-level [tokens, 256] pre-projection norm output / [frames, 192]
+    // frame-level hidden.
     std::vector<float> features;
     std::vector<float> hidden;
+    // Phonon only: the frame BiLSTM output before the text side's
+    // InstanceNorm + LeakyReLU; the front residual adds it (see
+    // TextSideResult::hidden_pre).
+    std::vector<float> hidden_pre;
     // v2g only: per-token frame counts and their total, used to build the frame
     // expansion. Ignored by the v2f path.
     std::vector<int64_t> durations;
+    // Phonon only: the regulator's per-frame token index and the [frames, 3]
+    // timing channels the content path concatenates (see TextSideResult).
+    std::vector<int32_t> frame_index;
+    std::vector<float> timing;
     int64_t frames = 0;
 };
 
 struct DecoderResult {
-    std::vector<float> head; // [2*frames, 642] row-major ConvNeXt output.
+    std::vector<float> head; // [2*frames, 642] row-major ConvNeXt output (Phonon: 962 once landed).
     // 2x-rate F0 curve: 100x the scalar1 projection, the vocoder's q5 input.
     std::vector<float> f0;
     int64_t frames = 0;

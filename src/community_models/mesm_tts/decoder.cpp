@@ -6,6 +6,7 @@
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/norm_modules.h"
+#include "engine/framework/modules/recurrent_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
 #include <algorithm>
@@ -39,6 +40,7 @@ class Decoder::Impl {
           graph_(execution, {"mesm_tts.decoder", 32 * 1024 * 1024, 65536}) {
         retain_traces_ = retain_traces;
         v2g_ = source.has_tensor("dec.gfront.weight");
+        phonon_ = source.has_tensor("dec.content.conv.weight");
         // Infer the variant widths from unambiguous weight shapes; the loads
         // below then validate every tensor against them.
         if (v2g_) {
@@ -133,6 +135,120 @@ class Decoder::Impl {
             return std::pair<core::TensorValue, core::TensorValue>{one_d("scale"), one_d("bias")};
         };
 
+        // The Phonon voices share the front/up primitive family (and the
+        // semantic names) with v2f but not its trunk or head; their weights are
+        // loaded below and the Heart-shared loads are skipped entirely.
+        phonon_ = source.has_tensor("dec.content.conv.weight");
+        if (phonon_) {
+            const auto conv1 = source.require_metadata("dec.trunk.conv1.weight").shape;
+            if (conv1.size() != 3)
+                throw std::invalid_argument("mesm-tts decoder: unexpected dec.trunk.conv1 shape");
+            kHidden = conv1[1];
+            up_out = source.require_metadata("dec.up.skip.weight").shape[0];
+            const auto content_proj = source.require_metadata("dec.content.proj.weight").shape;
+            if (content_proj.size() != 2)
+                throw std::invalid_argument("mesm-tts decoder: unexpected dec.content.proj shape");
+            content_proj_in = content_proj[0];
+            content_out = content_proj[1];
+            content_hidden = source.require_metadata("dec.content_lstm.r").shape[2];
+            content_concat = source.require_metadata("dec.content.conv.weight").shape[1];
+            phonon_wnet_ffn = source.require_metadata("dec.wnet.0.ffn_up.weight").shape[1];
+            phonon_front_conv1_ = conv3("dec.trunk.conv1", kHidden, kHidden);
+            phonon_front_conv2_ = conv3("dec.trunk.conv2", kHidden, kHidden);
+            phonon_front_norm_ = norm("dec.trunk.norm2", kHidden);
+            phonon_up_skip_ = pw("dec.up.skip", kHidden, up_out);
+            phonon_up_pre_norm_ = norm("dec.up.pre_norm", kHidden);
+            phonon_up_deconv_ = dw("dec.up.deconv", 3, kHidden);
+            phonon_up_deconv_bias_ = f32("dec.up.deconv.bias", {kHidden});
+            phonon_up_conv_in_ = conv3("dec.up.conv_in", kHidden, up_out);
+            for (int i = 0; i < 3; ++i) {
+                phonon_up_res_norms_[static_cast<size_t>(i)] =
+                    norm("dec.up.res0.norm" + std::to_string(i + 1), up_out);
+                phonon_up_res_convs_[static_cast<size_t>(i)] =
+                    conv3("dec.up.res0.conv" + std::to_string(i + 1), up_out, up_out);
+            }
+            phonon_scalar0_proj_ = pw("dec.scalar0.proj", up_out, 1, true);
+            phonon_scalar1_proj_ = pw("dec.scalar1.proj", up_out, 1, true);
+            phonon_content_proj_ = linear("dec.content.proj", content_proj_in, content_out);
+            phonon_content_conv_ = pw("dec.content.conv", content_concat, kHidden, true);
+            // dec.content_lstm mirrors the text-side length regulator: [2, 4h, in]
+            // gates, [2, 4h, h] recurrent, [2, 8h] biases (ih then hh), with the
+            // export's i,o,f,g gate order remapped to the cells' i,f,g,o.
+            {
+                const auto lw = source.require_f32("dec.content_lstm.w", {2, 4 * content_hidden, kHidden});
+                const auto lr = source.require_f32("dec.content_lstm.r", {2, 4 * content_hidden, content_hidden});
+                const auto lb = source.require_f32("dec.content_lstm.b", {2, 8 * content_hidden});
+                const std::array<int, 4> gate_order{0, 2, 3, 1};
+                auto cell = [&](int direction) {
+                    modules::LSTMCellWeights cell_weights;
+                    const auto wbase = static_cast<size_t>(direction) * 4 * content_hidden * kHidden;
+                    const auto rbase = static_cast<size_t>(direction) * 4 * content_hidden * content_hidden;
+                    const auto bbase = static_cast<size_t>(direction) * 8 * content_hidden;
+                    const auto reorder = [&](const float * src, int64_t rows, int64_t cols) {
+                        std::vector<float> dst(static_cast<size_t>(4) * rows * cols);
+                        for (int gate = 0; gate < 4; ++gate)
+                            for (int64_t row = 0; row < rows; ++row)
+                                for (int64_t col = 0; col < cols; ++col)
+                                    dst[static_cast<size_t>(gate * rows + row) * cols + col] =
+                                        src[(static_cast<size_t>(gate_order[static_cast<size_t>(gate)]) * rows +
+                                             row) *
+                                                cols +
+                                            col];
+                        return dst;
+                    };
+                    cell_weights.weight_ih = weights_.make_f32(
+                        core::TensorShape::from_dims({4 * content_hidden, kHidden}),
+                        reorder(lw.data() + wbase, content_hidden, kHidden));
+                    cell_weights.weight_hh = weights_.make_f32(
+                        core::TensorShape::from_dims({4 * content_hidden, content_hidden}),
+                        reorder(lr.data() + rbase, content_hidden, content_hidden));
+                    const auto reorder_bias = [&](const float * src) {
+                        std::vector<float> dst(4 * content_hidden);
+                        for (int gate = 0; gate < 4; ++gate)
+                            for (int64_t row = 0; row < content_hidden; ++row)
+                                dst[static_cast<size_t>(gate * content_hidden + row)] =
+                                    src[static_cast<size_t>(gate_order[static_cast<size_t>(gate)]) * content_hidden +
+                                        row];
+                        return dst;
+                    };
+                    cell_weights.bias_ih = weights_.make_f32(core::TensorShape::from_dims({4 * content_hidden}),
+                        reorder_bias(lb.data() + bbase));
+                    cell_weights.bias_hh = weights_.make_f32(core::TensorShape::from_dims({4 * content_hidden}),
+                        reorder_bias(lb.data() + bbase + 4 * content_hidden));
+                    return cell_weights;
+                };
+                phonon_content_lstm_.forward = cell(0);
+                phonon_content_lstm_.reverse = cell(1);
+            }
+            const std::vector<float> zeros(static_cast<size_t>(content_hidden), 0.0F);
+            phonon_zero_hidden_ =
+                weights_.make_f32(core::TensorShape::from_dims({1, content_hidden}), zeros);
+            for (int block = 0; block < 4; ++block) {
+                const auto prefix = "dec.wnet." + std::to_string(block);
+                phonon_wnet_dw_[static_cast<size_t>(block)] = dw(prefix + ".dw", 5, kHidden);
+                phonon_wnet_dw_bias_[static_cast<size_t>(block)] = f32(prefix + ".dw.bias", {kHidden});
+                phonon_wnet_norm_[static_cast<size_t>(block)] = norm(prefix + ".norm", kHidden);
+                phonon_wnet_up_[static_cast<size_t>(block)] = linear(prefix + ".ffn_up", kHidden, phonon_wnet_ffn);
+                phonon_wnet_down_[static_cast<size_t>(block)] =
+                    linear(prefix + ".ffn_down", phonon_wnet_ffn, kHidden);
+            }
+            phonon_wnet_out_norm_ = norm("dec.wnet.out_norm", kHidden);
+            // Scalar-head constants: the log gate's clip floor, its divisor, the
+            // mean divisor and the linear-phase encoding's constants.
+            clip10_ = weights_.make_f32(core::TensorShape::from_dims({1}), {10.0F});
+            div180_ = weights_.make_f32(core::TensorShape::from_dims({1}), {180.0F});
+            div8_ = weights_.make_f32(core::TensorShape::from_dims({1}), {8.0F});
+            phase300_ = weights_.make_f32(core::TensorShape::from_dims({1}), {300.0F});
+            phase960_ = weights_.make_f32(core::TensorShape::from_dims({1}), {960.0F});
+            phase1920_ = weights_.make_f32(core::TensorShape::from_dims({1}), {1920.0F});
+            damp_ = weights_.make_f32(core::TensorShape::from_dims({1}), {kDamp});
+            gain_ = weights_.make_f32(core::TensorShape::from_dims({1}), {kScalarGain});
+            eps_ = weights_.make_f32(core::TensorShape::from_dims({1}), {kEps});
+            phonon_zero_up_ = weights_.make_f32(core::TensorShape::from_dims({1, kHidden}),
+                                                std::vector<float>(static_cast<size_t>(kHidden), 0.0F));
+            weights_.upload();
+            return;
+        }
         // Weights shared by every Heart variant: the source summary conv, the
         // two scalar F0 heads, the norm-free trunk pointwise/conv/affine stack,
         // the ConvNeXt head and the graph constants. The variant-specific front
@@ -669,6 +785,7 @@ class Decoder::Impl {
     }
 
     DecoderResult run(const DecoderInput & input) {
+        if (phonon_) return run_phonon(input);
         if (v2g_) return run_v2g(input);
         const auto frames = static_cast<int64_t>(input.features.size()) / kFeatures;
         if (frames < 1 || input.features.size() != static_cast<size_t>(frames) * kFeatures ||
@@ -710,6 +827,189 @@ class Decoder::Impl {
                 if (it->first != "head_out" && it->first != "f0") it = result.traces.erase(it);
                 else ++it;
             }
+        }
+        return result;
+    }
+
+    // Phonon front: the InstanceNorm-style front convs, the two-path up stage,
+    // the 2x-rate scalar heads folded back to frame resolution, the linear-phase
+    // position encoding, the content path (token features gathered to frames,
+    // concatenated with the timing/position/scalar channels) and the
+    // decoder-side WaveNet stack. The trunk and head land with the next
+    // increment; until then the front's outputs are the result's traces.
+    void build_phonon(int64_t frames, int64_t tokens) {
+        reset();
+        auto context = graph_.build_context();
+        ctx_ = context.ggml;
+        hidden_ = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, kHidden, frames);
+        ggml_set_input(hidden_);
+        hidden_pre_ = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, kHidden, frames);
+        ggml_set_input(hidden_pre_);
+        token_features_ = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, content_proj_in, tokens);
+        ggml_set_input(token_features_);
+        frame_index_ = ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, frames);
+        ggml_set_input(frame_index_);
+        timing_in_ = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, 3, frames);
+        ggml_set_input(timing_in_);
+        pos_in_ = ggml_new_tensor_1d(ctx_, GGML_TYPE_F32, frames);
+        ggml_set_input(pos_in_);
+        up_index_ = ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, 2 * frames);
+        ggml_set_input(up_index_);
+        conv_index_ = ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, 2 * frames);
+        ggml_set_input(conv_index_);
+        traces_.clear();
+        const int64_t doubled = 2 * frames;
+
+        // Front: conv k3 -> norm -> leaky -> conv k3 -> residual (the pre-norm
+        // BiLSTM output) -> damp.
+        auto * front = conv3(context, hidden_, phonon_front_conv1_, kHidden, kHidden, frames);
+        front = leaky(inorm(context, front, phonon_front_norm_, kHidden, frames));
+        front = conv3(context, front, phonon_front_conv2_, kHidden, kHidden, frames);
+        front = damp(ggml_add(ctx_, front, hidden_pre_));
+
+        // Two-path up stage: nearest 2x plus a 1x1 skip, against a depthwise
+        // transposed path; the streams add without damping, then a residual
+        // block damps.
+        auto * grown = upsample(front);
+        auto * skip = project(context, grown, phonon_up_skip_, kHidden, up_out, doubled);
+        auto * pre = leaky(inorm(context, front, phonon_up_pre_norm_, kHidden, frames));
+        auto * transposed =
+            conv_transpose_dw(context, pre, phonon_up_deconv_, phonon_up_deconv_bias_, phonon_zero_up_,
+                              kHidden, frames);
+        auto * projected = conv3(context, transposed, phonon_up_conv_in_, kHidden, up_out, doubled);
+        auto * first =
+            conv3(context, leaky(inorm(context, projected, phonon_up_res_norms_[0], up_out, doubled)),
+                  phonon_up_res_convs_[0], up_out, up_out, doubled);
+        auto * stream = damp(ggml_add(ctx_, first, skip));
+        auto * second =
+            conv3(context, leaky(inorm(context, stream, phonon_up_res_norms_[1], up_out, doubled)),
+                  phonon_up_res_convs_[1], up_out, up_out, doubled);
+        auto * third =
+            conv3(context, leaky(inorm(context, second, phonon_up_res_norms_[2], up_out, doubled)),
+                  phonon_up_res_convs_[2], up_out, up_out, doubled);
+        auto * wide = damp(ggml_add(ctx_, third, stream));
+
+        // Scalar heads at 2x resolution: a gated log-energy and a mean, folded
+        // back to frame resolution as (channel, parity) pairs.
+        auto * energy = ggml_mul(ctx_, project(context, wide, phonon_scalar0_proj_, up_out, 1, doubled),
+                                 gain_.tensor);
+        auto * mask = ggml_relu(ctx_, ggml_sgn(ctx_, ggml_sub(ctx_, energy, clip10_.tensor)));
+        auto * gated_log = ggml_mul(ctx_, mask,
+            ggml_log(ctx_, ggml_div(ctx_,
+                ggml_clamp(ctx_, energy, 10.0F, std::numeric_limits<float>::infinity()), div180_.tensor)));
+        auto * mean = ggml_div(ctx_, project(context, wide, phonon_scalar1_proj_, up_out, 1, doubled),
+                               div8_.tensor);
+        trace(context, "front_scalars", concat_channels(context, {mask, gated_log, mean}));
+        const auto pair = [&](ggml_tensor * scalar) {
+            // {1, 2F} -> {2, F} view: column f holds the (even, odd) pair.
+            return ggml_view_2d(ctx_, scalar, 2, frames, 2 * sizeof(float), 0);
+        };
+        auto * folded =
+            concat_channels(context, {pair(mask), pair(gated_log), pair(mean)});
+        trace(context, "front_folded", folded);
+
+        // Linear-phase position encoding: ((600f + 300 - 960) / 1920) * 2pi.
+        auto * phase = ggml_scale(ctx_, pos_in_, 600.0F);
+        phase = ggml_add(ctx_, phase, phase300_.tensor);
+        phase = ggml_sub(ctx_, phase, phase960_.tensor);
+        phase = ggml_div(ctx_, phase, phase1920_.tensor);
+        phase = ggml_scale(ctx_, phase, 6.2831855F);
+        auto * positions = concat_channels(context, {
+            ggml_reshape_2d(ctx_, ggml_sin(ctx_, phase), 1, frames),
+            ggml_reshape_2d(ctx_, ggml_cos(ctx_, phase), 1, frames)});
+        trace(context, "pos_enc", positions);
+
+        // Content path: project the token features to 128 channels, gather to
+        // frames and concatenate [content | timing | position | scalars].
+        auto * content = project(context, token_features_, phonon_content_proj_, content_proj_in, content_out,
+                                 tokens);
+        auto * gathered = ggml_get_rows(ctx_, content, frame_index_);
+        trace(context, "content_proj", gathered);
+        auto * concat = concat_channels(context, {gathered, timing_in_, positions, folded});
+        trace(context, "content_concat", concat);
+        auto * mixed = project(context, concat, phonon_content_conv_, content_concat, kHidden, frames);
+
+        // Content BiLSTM (the wnet residual source), then the decoder WaveNet
+        // stack: dilated depthwise conv, norm, FFN, residual; a final norm.
+        auto sequence = modules::BidirectionalLSTMModule(
+                              modules::LSTMSequenceConfig{kHidden, content_hidden})
+                            .build(context,
+                                   core::wrap_tensor(mixed, core::TensorShape::from_dims({frames, kHidden})),
+                                   phonon_zero_hidden_, phonon_zero_hidden_, phonon_zero_hidden_,
+                                   phonon_zero_hidden_, phonon_content_lstm_)
+                            .sequence;
+        auto * stream2 = core::wrap_tensor(ggml_cont(ctx_, sequence.tensor), sequence.shape).tensor;
+        trace(context, "content_lstm", stream2);
+        const std::array<int64_t, 4> dilations{1, 2, 4, 8};
+        for (int block = 0; block < 4; ++block) {
+            auto * conv = depthwise(context, stream2, phonon_wnet_dw_[static_cast<size_t>(block)],
+                                    phonon_wnet_dw_bias_[static_cast<size_t>(block)], 5, kHidden, frames,
+                                    dilations[static_cast<size_t>(block)]);
+            auto * normalized = ln_channels(context, conv, phonon_wnet_norm_[static_cast<size_t>(block)],
+                                            kHidden, frames);
+            auto * ffn = project(context, gelu(context,
+                                 project(context, normalized, phonon_wnet_up_[static_cast<size_t>(block)],
+                                         kHidden, phonon_wnet_ffn, frames)),
+                phonon_wnet_down_[static_cast<size_t>(block)], phonon_wnet_ffn, kHidden, frames);
+            stream2 = ggml_add(ctx_, stream2, ffn);
+        }
+        trace(context, "dec_wnet", ln_channels(context, stream2, phonon_wnet_out_norm_, kHidden, frames));
+
+        for (auto & item : traces_) {
+            ggml_set_output(item.second);
+            ggml_build_forward_expand(graph_.graph(), item.second);
+        }
+        graph_.allocate();
+        phonon_tokens_ = tokens;
+        ++builds_;
+    }
+
+    DecoderResult run_phonon(const DecoderInput & input) {
+        const int64_t tokens = static_cast<int64_t>(input.features.size()) / content_proj_in;
+        const int64_t frames = input.frames;
+        if (tokens < 1 || frames < 1 || input.features.size() != static_cast<size_t>(tokens) * content_proj_in ||
+            input.hidden.size() != static_cast<size_t>(frames) * kHidden ||
+            input.hidden_pre.size() != static_cast<size_t>(frames) * kHidden ||
+            input.frame_index.size() != static_cast<size_t>(frames) ||
+            input.timing.size() != static_cast<size_t>(frames) * 3)
+            throw std::invalid_argument("invalid mesm-tts Phonon decoder input shape");
+        finite(input.features);
+        finite(input.hidden);
+        finite(input.hidden_pre);
+        finite(input.timing);
+        for (const auto index : input.frame_index)
+            if (index < 0 || index >= tokens) throw std::invalid_argument("mesm-tts frame index out of range");
+        if (frames_ != frames || phonon_tokens_ != tokens) build_phonon(frames, tokens);
+        ggml_backend_tensor_set(hidden_, input.hidden.data(), 0, ggml_nbytes(hidden_));
+        ggml_backend_tensor_set(hidden_pre_, input.hidden_pre.data(), 0, ggml_nbytes(hidden_pre_));
+        ggml_backend_tensor_set(token_features_, input.features.data(), 0, ggml_nbytes(token_features_));
+        ggml_backend_tensor_set(frame_index_, input.frame_index.data(), 0, ggml_nbytes(frame_index_));
+        ggml_backend_tensor_set(timing_in_, input.timing.data(), 0, ggml_nbytes(timing_in_));
+        std::vector<float> positions(static_cast<size_t>(frames));
+        for (int64_t f = 0; f < frames; ++f) positions[static_cast<size_t>(f)] = static_cast<float>(f);
+        ggml_backend_tensor_set(pos_in_, positions.data(), 0, ggml_nbytes(pos_in_));
+        std::vector<int32_t> up_index(static_cast<size_t>(2 * frames)), conv_index(static_cast<size_t>(2 * frames));
+        for (int64_t t = 0; t < frames; ++t) {
+            up_index[static_cast<size_t>(2 * t)] = static_cast<int32_t>(t);
+            up_index[static_cast<size_t>(2 * t + 1)] = static_cast<int32_t>(t);
+            conv_index[static_cast<size_t>(2 * t)] = static_cast<int32_t>(t);
+            conv_index[static_cast<size_t>(2 * t + 1)] = static_cast<int32_t>(frames + t);
+        }
+        ggml_backend_tensor_set(up_index_, up_index.data(), 0, ggml_nbytes(up_index_));
+        ggml_backend_tensor_set(conv_index_, conv_index.data(), 0, ggml_nbytes(conv_index_));
+        graph_.compute();
+        DecoderResult result;
+        result.frames = frames;
+        for (const auto & item : traces_) {
+            auto & values = result.traces[item.first];
+            values.resize(ggml_nelements(item.second));
+            ggml_backend_tensor_get(item.second, values.data(), 0, ggml_nbytes(item.second));
+            finite(values);
+        }
+        if (!retain_traces_) {
+            // The trunk increment fills head/f0; keep only what exists.
+            for (auto it = result.traces.begin(); it != result.traces.end();)
+                it = result.traces.erase(it);
         }
         return result;
     }
@@ -846,6 +1146,26 @@ class Decoder::Impl {
     std::array<ggml_tensor *, 4> gup_dw_bias_{};
     ggml_tensor * gup_deconv_bias_ = nullptr;
     ggml_tensor * scalar_in_ = nullptr, * token_mean_ = nullptr;
+    // Phonon-only: the front lands first; widths come from the content path.
+    bool phonon_ = false;
+    int64_t content_proj_in = 0, content_out = 0, content_hidden = 0, content_concat = 0;
+    int phonon_wnet_ffn = 0;
+    int64_t phonon_tokens_ = 0;
+    modules::LinearWeights phonon_front_conv1_, phonon_front_conv2_, phonon_up_skip_, phonon_up_conv_in_,
+        phonon_scalar0_proj_, phonon_scalar1_proj_, phonon_content_proj_, phonon_content_conv_,
+        phonon_wnet_up_[4], phonon_wnet_down_[4];
+    std::array<modules::LinearWeights, 3> phonon_up_res_convs_{};
+    modules::NormWeights phonon_front_norm_, phonon_up_pre_norm_, phonon_wnet_out_norm_;
+    std::array<modules::NormWeights, 3> phonon_up_res_norms_{};
+    std::array<modules::NormWeights, 4> phonon_wnet_norm_{};
+    std::array<core::TensorValue, 4> phonon_wnet_dw_{};
+    core::TensorValue phonon_up_deconv_, phonon_zero_up_, phonon_zero_hidden_;
+    core::TensorValue clip10_, div180_, div8_, phase300_, phase960_, phase1920_;
+    std::array<ggml_tensor *, 4> phonon_wnet_dw_bias_{};
+    ggml_tensor * phonon_up_deconv_bias_ = nullptr;
+    modules::BidirectionalLSTMWeights phonon_content_lstm_;
+    ggml_tensor * token_features_ = nullptr, * frame_index_ = nullptr, * timing_in_ = nullptr, * pos_in_ = nullptr;
+    ggml_tensor * hidden_pre_ = nullptr;
     std::map<std::string, ggml_tensor *> traces_;
     int64_t frames_ = 0;
     size_t builds_ = 0;

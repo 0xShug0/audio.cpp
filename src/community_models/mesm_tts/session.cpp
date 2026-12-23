@@ -118,8 +118,8 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
                 continue;  // A chunk with no vocabulary symbols adds nothing.
             }
             const TextSideResult text = text_side_->run(TextSideInput{ids, speed});
-            const DecoderResult decoded = decoder_->run(
-                DecoderInput{text.features, text.hidden, text.durations, text.frames});
+            const DecoderResult decoded = decoder_->run(DecoderInput{
+                text.features, text.hidden, text.hidden_pre, text.durations, {}, {}, text.frames});
             const int64_t frames = decoded.frames;
             std::vector<float> noise(static_cast<size_t>(2) * 75 * (4 * frames + 1));
             for (auto & sample : noise) sample = noise_dist(rng);
