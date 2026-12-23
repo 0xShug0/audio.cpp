@@ -15,8 +15,7 @@
 namespace engine::models::nemotron_asr {
 
 struct NemotronSubsamplingLayerWeights {
-    engine::core::TensorValue depthwise_weight;
-    engine::core::TensorValue depthwise_bias;
+    engine::modules::Conv2dWeights depthwise;
     engine::modules::Conv2dWeights pointwise;
 };
 

@@ -48,48 +48,6 @@ S3TokenizerLogMelOutputs compute_s3tokenizer_log_mel(const runtime::AudioBuffer 
 S3PromptMelOutputs compute_s3_prompt_mel(const runtime::AudioBuffer & audio);
 CampplusFbankOutputs compute_campplus_fbank(const runtime::AudioBuffer & audio);
 
-struct S3TokenizerV2Weights {
-    struct Conv1dWeights {
-        engine::core::TensorValue weight_tensor;
-        engine::core::TensorValue bias_tensor;
-        int64_t out_channels = 0;
-        int64_t in_channels = 0;
-        int64_t kernel = 0;
-        int64_t stride = 1;
-        int64_t padding = 0;
-    };
-
-    struct LayerNormWeights {
-        engine::core::TensorValue weight_tensor;
-        engine::core::TensorValue bias_tensor;
-    };
-
-    struct LinearWeights {
-        engine::core::TensorValue weight_tensor;
-        engine::core::TensorValue bias_tensor;
-        int64_t out_features = 0;
-        int64_t in_features = 0;
-        bool use_bias = false;
-    };
-
-    struct BlockWeights {
-        LayerNormWeights attn_ln;
-        LinearWeights attn_qkv_packed;
-        LinearWeights attn_out;
-        engine::core::TensorValue fsmn_weight_tensor;
-        LayerNormWeights mlp_ln;
-        LinearWeights mlp_fc1;
-        LinearWeights mlp_fc2;
-    };
-
-    Conv1dWeights conv1;
-    Conv1dWeights conv2;
-    std::vector<BlockWeights> blocks;
-    LinearWeights quantizer_project_down;
-    const engine::core::ExecutionContext * execution_context = nullptr;
-    std::shared_ptr<engine::core::BackendWeightStore> store;
-};
-
 std::vector<float> read_f32_tensor(
     const engine::assets::TensorSource & source,
     const std::string & name,
