@@ -196,6 +196,35 @@ replaces the frame-expansion/upsample stage and drops two normalizations:
   translation from v2f is not safe (see the map's header comment for how it was
   derived).
 
+## Quantized packages
+
+The converter takes `--type orig|f16|q8_0` (default `orig`). All non-`orig`
+types only change weight *storage*: the session loads tensors through
+`require_f32`, which dequantizes at load, so the session math — and its parity
+against the `*_noint8` graphs — is untouched.
+
+- **f16** (v2f 8.7 MB vs 17.4 MB): every tensor converted **except
+  `voc.bin75_0`/`voc.bin76_2`**, which carry the sine-bank angular frequencies
+  in rad/s (up to ~75 400, past f16's finite maximum 65 504). Converting them
+  yields infinities that saturate the waveform; the converter keeps them f32
+  and rejects any other out-of-range tensor up front.
+- **q8_0** (v2f 10.3 MB): the framework quantizes rank-2 `*.weight` tensors
+  whose rows divide the block size — the linear stack (transformer, MLP,
+  WaveNet FFNs, ConvNeXt pointwise). The rank-3 packed convolutions and the
+  vocoder matrices stay f32, which caps the compression at ~1.7x.
+- **No Q4 package**: under that same policy Q4_K needs row lengths divisible by
+  256, which qualifies only 7 text-side tensors — the resulting file is *larger*
+  than q8_0 with no quality gain. Quantizing the packed convolutions would need
+  a framework-level policy change and is future work.
+
+Verified (whisper large-v3-turbo, seed 42): all six quantized packages
+(3 variants x f16/q8_0) are statistically indistinguishable from their fp32
+references — lighthouse passage 0–1.96% WER (fp32: 0%), stress sentences
+13.5–15.4% (fp32: 15.4%; the residual words are the known espeak/whisper
+artifacts, identical across types), and matching durations. The strict
+stage-trace parity suites are exact-math assertions and apply to the fp32
+reference only.
+
 ## Tensor name plan
 
 GGUF tensors carry semantic names (`ts.loop.qkv.weight`, `dec.blocks.2.conv1.weight`,

@@ -12,7 +12,7 @@ implements (see docs/models/mesm_tts.md).
 Usage:
   python3 tools/gguf/mesm_tts/mesm_tts_convert.py \
       --source /path/to/v2f_noint8.onnx --output models/mesm-tts-GGUF/mesm-tts-v2f-f32.gguf \
-      --converter build/debug/bin/audiocpp_gguf [--overwrite]
+      --converter build/debug/bin/audiocpp_gguf [--overwrite] [--type orig|f16|q8_0]
 """
 import argparse
 import hashlib
@@ -208,8 +208,20 @@ NAME_MAP = {
 # clip scalars). The C++ port hard-codes the structural ones.
 KEEP_PREFIXES = ("nz_", "i8_")
 
+# Weight types the converter offers beyond the fp32 reference. All of them store
+# the weights the session dequantizes back to f32 at load, so the session math
+# (and its parity against the noint8 graphs) is unchanged; only storage differs.
+WEIGHT_TYPES = ("orig", "f16", "q8_0")
 
-def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokenizer: Path | None = None) -> None:
+# voc.bin75_0/voc.bin76_2 carry the sine-bank angular frequencies in rad/s: up
+# to ~75400, past f16's finite maximum (65504). Converting them to f16 yields
+# infinities that saturate the waveform, so every f16 package keeps them f32.
+F16_KEEP_F32 = ("voc.bin75_0", "voc.bin76_2")
+F16_MAX_ABS = 65504.0
+
+
+def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokenizer: Path | None = None,
+            weight_type: str = "orig") -> None:
     if output.exists() and not overwrite:
         raise FileExistsError(output)
     raw = source.read_bytes()
@@ -251,6 +263,18 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
     unused = set(name_map) - mapped
     if unused:
         raise ValueError(f"name map entries not present in the graph: {sorted(unused)}")
+    if weight_type == "f16":
+        # The f16 storage must stay finite; see F16_KEEP_F32 above. Check up
+        # front so the failure names the tensors instead of shipping saturated
+        # audio.
+        for name, value in tensors.items():
+            if name in F16_KEEP_F32:
+                continue
+            extent = float(np.abs(value).max()) if value.size else 0.0
+            if extent > F16_MAX_ABS:
+                raise ValueError(
+                    f"tensor {name} exceeds the f16 finite range ({extent} > {F16_MAX_ABS}); "
+                    "add it to F16_KEEP_F32 or convert with --type q8_0/orig")
     manifest = {"format": "mesm-tts-onnx-archive-v1", "variant": match,
                 "upstream_revision": REVISION, "source_sha256": digest, "tensors": entries}
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -267,11 +291,13 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
             extra += ["--model-spec", str(Path(__file__).resolve().parents[2] / "model_specs/mesm_tts.json"),
                       "--sidecar", f"{root / 'mesm_runtime.json'}=mesm_runtime.json"]
         subprocess.run([str(converter.resolve()), "--input", str(root / "model.safetensors"),
-                        "--root", str(root), "--family", "mesm_tts", "--type", "orig",
+                        "--root", str(root), "--family", "mesm_tts", "--type", weight_type,
+                        *(arg for name in F16_KEEP_F32 if weight_type == "f16"
+                          for arg in ("--keep-type", f"{name}=f32")),
                         *extra, "--output", str(output),
                         "--sidecar", f"{root / 'mesm_conversion.json'}=mesm_conversion.json",
                         "--overwrite"], check=True)
-    print(f"wrote {output} ({output.stat().st_size} bytes, {len(tensors)} tensors)")
+    print(f"wrote {output} ({output.stat().st_size} bytes, {len(tensors)} tensors, {weight_type})")
 
 
 def main():
@@ -280,9 +306,12 @@ def main():
     parser.add_argument("--tokenizer", type=Path, help="the export's tokenizer.json; embedded as the runtime sidecar (vocabulary)")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--converter", type=Path, required=True)
+    parser.add_argument("--type", choices=WEIGHT_TYPES, default="orig",
+                        help="weight storage type; orig is the fp32 reference, the others "
+                             "dequantize back to f32 at load (session math unchanged)")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
-    convert(args.source, args.output, args.converter, args.overwrite, args.tokenizer)
+    convert(args.source, args.output, args.converter, args.overwrite, args.tokenizer, args.type)
 
 
 if __name__ == "__main__":
