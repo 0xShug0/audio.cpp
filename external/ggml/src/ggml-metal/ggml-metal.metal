@@ -4038,7 +4038,7 @@ kernel void kernel_mul_mv_q5_1_f32(
     mul_vec_q_n_f32_impl<block_q5_1, N_R0_Q5_1, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
-template<short NR0, typename args_t>
+template<short NR0, typename args_t, short NC = 1>
 void kernel_mul_mv_q8_0_f32_impl(
         args_t args,
         device const char * src0,
@@ -4066,7 +4066,10 @@ void kernel_mul_mv_q8_0_f32_impl(
     const uint64_t offset1 = r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
 
   //device const block_q8_0 * x = (device const block_q8_0 *) (src0 + offset0);
-    device const float      * y = (device const float      *) (src1 + offset1);
+    device const float * y[NC];
+    FOR_UNROLL (short col = 0; col < NC; ++col) {
+        y[col] = (device const float *) (src1 + offset1 + col*args.nb11);
+    }
 
     // pointers to src0 rows
     device const block_q8_0 * ax[NR0];
@@ -4076,40 +4079,58 @@ void kernel_mul_mv_q8_0_f32_impl(
         ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
     }
 
-    float sumf[NR0] = { 0.f };
+    float sumf[NC][NR0] = { 0.f };
 
     const short ix = tiisg/(NW/NQ);
     const short il = tiisg%(NW/NQ);
 
     const int ib0 = sgitg*NQ + ix;
 
-    float yl[NQ];
+    float yl[NC][NQ];
 
-    device const float * yb = y + ib0*QK8_0 + il*NQ;
+    device const float * yb[NC];
+    FOR_UNROLL (short col = 0; col < NC; ++col) {
+        yb[col] = y[col] + ib0*QK8_0 + il*NQ;
+    }
 
     // each thread in a SIMD group deals with NQ quants at a time
     for (int ib = ib0; ib < nb; ib += NSG*NQ) {
-        for (short i = 0; i < NQ; ++i) {
-            yl[i] = yb[i];
+        FOR_UNROLL (short col = 0; col < NC; ++col) {
+            for (short i = 0; i < NQ; ++i) {
+                yl[col][i] = yb[col][i];
+            }
         }
 
         for (short row = 0; row < NR0; row++) {
             device const int8_t * qs = ax[row][ib].qs + il*NQ;
 
-            float sumq = 0.f;
-            FOR_UNROLL (short i = 0; i < NQ; ++i) {
-                sumq += qs[i] * yl[i];
-            }
+            FOR_UNROLL (short col = 0; col < NC; ++col) {
+                float sumq = 0.f;
+                FOR_UNROLL (short i = 0; i < NQ; ++i) {
+                    sumq += qs[i] * yl[col][i];
+                }
 
-            sumf[row] += sumq*ax[row][ib].d;
+                sumf[col][row] += sumq*ax[row][ib].d;
+            }
         }
 
-        yb += NSG*NQ*QK8_0;
+        FOR_UNROLL (short col = 0; col < NC; ++col) {
+            yb[col] += NSG*NQ*QK8_0;
+        }
     }
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    helper_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
+    FOR_UNROLL (short col = 0; col < NC; ++col) {
+        helper_mv_reduce_and_write<NR0>(
+                dst_f32 + (uint64_t)col*args.ne0,
+                sumf[col],
+                r0,
+                args.ne01,
+                tiisg,
+                sgitg,
+                shmem + col*(NW*NR0)*sizeof(float));
+    }
 }
 
 [[host_name("kernel_mul_mv_q8_0_f32")]]
@@ -4123,6 +4144,19 @@ kernel void kernel_mul_mv_q8_0_f32(
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+}
+
+[[host_name("kernel_mul_mv_q8_0_f32_pair")]]
+kernel void kernel_mul_mv_q8_0_f32_pair(
+        constant ggml_metal_kargs_mul_mv & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        threadgroup  char * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+    kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &, 2>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
 template<short NR0, typename args_t>

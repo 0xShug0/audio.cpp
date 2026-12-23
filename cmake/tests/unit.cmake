@@ -107,6 +107,12 @@ if (ENGINE_ENABLE_METAL)
     set_tests_properties(col2im_channel_fast_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# metal_q8_pair_matvec (Metal only): opt-in Q8_0 two-row matvec lowering
+if (ENGINE_ENABLE_METAL)
+    add_engine_test(metal_q8_pair_matvec_test tests/unittests/test_metal_q8_pair_matvec.cpp)
+    set_tests_properties(metal_q8_pair_matvec_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # convnext_modules
 add_engine_test(convnext_modules_test
     tests/unittests/test_convnext_modules.cpp

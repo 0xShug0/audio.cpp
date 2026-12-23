@@ -1293,6 +1293,19 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                 return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32 &&
                        op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
             }
+            if (ggml_get_op_params_i32(op, 1) == GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR) {
+                return has_simdgroup_reduction &&
+                       op->src[0]->type == GGML_TYPE_Q8_0 &&
+                       op->src[1]->type == GGML_TYPE_F32 &&
+                       op->type         == GGML_TYPE_F32 &&
+                       op->src[1]->ne[1] == 2 &&
+                       op->src[1]->ne[2] == 1 && op->src[1]->ne[3] == 1 &&
+                       op->ne[2] == 1 && op->ne[3] == 1 &&
+                       op->src[0]->ne[0] % 32 == 0 &&
+                       op->src[0]->ne[1] % GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS == 0 &&
+                       !ggml_is_transposed(op->src[0]) && !ggml_is_transposed(op->src[1]) &&
+                       ggml_is_contiguous(op->src[1]) && ggml_is_contiguous(op);
+            }
             return has_simdgroup_reduction && op->src[0]->type != GGML_TYPE_NVFP4;
         case GGML_OP_SNAKE_1D:
             // fused snake activation: elementwise F32, nothing exotic required
