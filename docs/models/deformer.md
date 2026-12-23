@@ -13,6 +13,9 @@
 
 ### Choosing a package
 
+> [!WARNING]
+> **On Linux with a Radeon 890M and Mesa RADV, use [HIP](../build/HIP.md) (`--backend hip`) or CPU (`--backend cpu`) for DeFormer.** [Issue #1839](https://github.com/0xShug0/audio.cpp/issues/1839) reports Vulkan compute timeouts with DeFormer-S and DeFormer-M F32. A single window can produce corrupted stems even when the command exits successfully. Longer runs may report `ErrorDeviceLost`. If the kernel log shows an `amdgpu` ring timeout, discard the output and switch backends before retrying. Repeated timeouts can freeze the system.
+
 - **F32** is the default and the reference for comparing output with upstream CPU inference.
 - **F16** is recommended on HIP, Vulkan and Metal. On the Radeon 8060S, F16 execution was faster and closer to upstream CPU FP32 than BF16. Vulkan and Metal already convert BF16 projections to F16 at load time. Starting from the F16 package avoids rounding the weights to BF16 first.
 - **BF16** is recommended on CUDA when speed and VRAM are the priority. On the RTX 5090 it was faster and used less memory than F16. Choose F16 for closer agreement with upstream CPU FP32 at the same package size.
