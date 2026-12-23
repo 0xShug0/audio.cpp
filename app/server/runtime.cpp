@@ -1,5 +1,6 @@
 #include "runtime.h"
 
+#include "client_disconnect.h"
 #include "live_speech_input.h"
 #include "model_memory.h"
 #include "multipart.h"
@@ -212,6 +213,10 @@ std::unique_ptr<ServerFrontendListener> ServerState::make_frontend_listener(std:
 
 HttpResponse ServerState::handle_request(const HttpRequest & request, bool use_frontends) {
     const ScopedOmpNumThreads omp_threads(config_.threads);
+    // Covers the handler only. A streamed body runs after it returns and already
+    // stops when a write to the departed client fails.
+    const ScopedClientDisconnectProbe disconnect_probe(
+        config_.cancels_on_disconnect() ? &request.client_disconnected : nullptr);
     auto response = RequestDispatcher::handle(*this, request, use_frontends,
         [this](const HttpRequest & extra) -> std::optional<HttpResponse> {
             if (extra.method == "GET" && extra.path == "/v1/recipes") {
@@ -680,7 +685,7 @@ void ServerState::evict_for_model_limit(const LoadedModel & loading) {
     {
         std::lock_guard<std::mutex> state_lock(models_mutex_);
         for (const auto & model : models_) {
-            if (model.get() != &loading && model->session != nullptr) {
+            if (model.get() != &loading && model->loaded.load()) {
                 resident.push_back(model.get());
             }
         }
@@ -739,7 +744,6 @@ void ServerState::ensure_model_loaded_locked(LoadedModel & model) {
         // That is acceptable: the 503 tells the client to retry later.
     }
     ensure_model_fits_memory(model.config);
-    auto registry = engine::runtime::make_default_registry();
 
     engine::runtime::ModelLoadRequest load_request;
     load_request.model_path = model.config.path;
@@ -777,7 +781,13 @@ void ServerState::ensure_model_loaded_locked(LoadedModel & model) {
         engine::debug::trace_log_scalar("server.model.session_options." + key, value);
     }
 
-    auto loaded_model = registry.load(load_request);
+    // A stopped run leaves its model without a session. If the new session cannot be
+    // created, that model is dropped too and the next request loads from scratch.
+    auto loaded_model = std::move(model.model);
+    model.loaded.store(false);
+    if (loaded_model == nullptr) {
+        loaded_model = engine::runtime::make_default_registry().load(load_request);
+    }
     auto session = loaded_model->create_task_session(model.task, session_options);
     // The weight stores uploaded during session construction: close the
     // load-progress bracket opened by registry.load (see finish_model_load_trace).
@@ -862,13 +872,35 @@ ServerState::TimedTaskResult ServerState::run_model(
     const engine::runtime::TaskRequest & request,
     std::optional<int> busy_timeout_ms) {
     BusyGuard::Lock lock = acquire_model_run(model, busy_timeout_ms);
+    // The client may have given up while this request waited its turn.
+    throw_if_client_disconnected();
     ensure_model_loaded_locked(model);
     if (model.offline == nullptr) {
         throw std::runtime_error("configured model does not provide offline execution: " + model.config.id);
     }
     const auto started = Clock::now();
-    model.session->prepare(engine::runtime::build_preparation_request(request));
-    auto result = model.offline->run(request);
+    engine::runtime::TaskResult result;
+    bool stopped = false;
+    {
+        const CancelRunOnDisconnect cancellation;
+        try {
+            model.session->prepare(engine::runtime::build_preparation_request(request));
+            result = model.offline->run(request);
+        } catch (...) {
+            if (!cancellation.stopped()) {
+                throw;
+            }
+        }
+        // Some models ignore a stopped graph and return a partial result.
+        stopped = cancellation.stopped();
+    }
+    if (stopped) {
+        // The interrupted graph may have left the session's buffers half written.
+        // The model is still good, so the next request only creates a session.
+        model.discard_session();
+        last_activity_ms_.store(steady_now_ms(), std::memory_order_relaxed);
+        throw ClientDisconnectedError();
+    }
     // Mark activity at completion too: idle unload must measure from when the
     // request finished, not when it started, or a long inference would look idle
     // (and be unloaded) the moment it returns.
@@ -887,6 +919,7 @@ ServerState::TimedTaskResult ServerState::run_streaming_model_impl(
     const std::function<void(const engine::runtime::StreamEvent &)> & event_sink,
     std::optional<int> busy_timeout_ms, bool include_artifacts) {
     BusyGuard::Lock lock = acquire_model_run(model, busy_timeout_ms);
+    throw_if_client_disconnected();
     ensure_model_loaded_locked(model);
     if (model.streaming == nullptr) {
         throw std::runtime_error("configured model does not provide streaming execution: " + model.config.id);
@@ -896,6 +929,9 @@ ServerState::TimedTaskResult ServerState::run_streaming_model_impl(
     TimedTaskResult timed_result;
     const bool diarization = model.task.task == engine::runtime::VoiceTaskKind::Diarization;
     const auto sink = [&](const engine::runtime::StreamEvent & event) {
+        // A JSON response writes nothing until the end, so a departed client would
+        // otherwise go unnoticed. Same exit as a failed SSE write.
+        throw_if_client_disconnected();
         if (!timed_result.ttft_ms.has_value() &&
             (stream_event_has_output(event, include_artifacts) || (diarization && !event.speaker_turns.empty()))) {
             timed_result.ttft_ms = elapsed_ms(started);
@@ -2592,10 +2628,14 @@ bool ServerState::cors_enabled() const noexcept {
     return cors_policy_.enabled();
 }
 
-void ServerState::LoadedModel::unload() {
+void ServerState::LoadedModel::discard_session() {
     offline = nullptr;
     streaming = nullptr;
     session.reset();
+}
+
+void ServerState::LoadedModel::unload() {
+    discard_session();
     model.reset();
     loaded.store(false);
 }
@@ -2627,7 +2667,7 @@ void ServerState::unload_idle_models() {
     {
         std::lock_guard<std::mutex> state_lock(models_mutex_);
         for (const auto & model : models_) {
-            if (model->session != nullptr) {
+            if (model->loaded.load()) {
                 resident.push_back(model.get());
             }
         }
@@ -2727,7 +2767,7 @@ HttpResponse ServerState::handle_unload_models(const std::string & body_text) {
         LoadedModel & model = *models_.at(it->second);
         // Only unload if the model is currently loaded in memory. Acquire the busy
         // lock for the duration of the unload so no inference starts mid-operation.
-        if (model.session != nullptr) {
+        if (model.loaded.load()) {
             [[maybe_unused]] BusyGuard::Lock lock = model.busy.acquire(0, model.config.id);
             model.unload();
             unloaded.push_back(id);
@@ -2754,7 +2794,7 @@ HttpResponse ServerState::handle_unload_all_models() {
     std::vector<std::string> unloaded;
 
     for (auto & model : models_) {
-        if (model->session != nullptr) {
+        if (model->loaded.load()) {
             [[maybe_unused]] BusyGuard::Lock lock = model->busy.acquire(0, model->config.id);
             model->unload();
             unloaded.push_back(model->config.id);

@@ -86,6 +86,8 @@ const char * status_text(int status) noexcept {
         return "Payload Too Large";
     case 431:
         return "Request Header Fields Too Large";
+    case 499:
+        return "Client Closed Request";
     case 500:
         return "Internal Server Error";
     case 503:
@@ -830,6 +832,33 @@ UniqueSocket bind_listen_socket(const std::string & host, int port) {
     return socket_handle;
 }
 
+// Peeks without consuming or blocking. Unread bytes mean the client is still there.
+bool client_closed_connection(SocketHandle socket) {
+    char byte = 0;
+#ifdef _WIN32
+    // Winsock has no per-call nonblocking flag, so only peek once select() says the
+    // socket is readable.
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(socket, &readable);
+    timeval timeout{};
+    if (select(0, &readable, nullptr, nullptr, &timeout) <= 0) {
+        return false;
+    }
+    const int received = recv(socket, &byte, 1, MSG_PEEK);
+    if (received < 0) {
+        const int error = WSAGetLastError();
+        return error != WSAEINTR && error != WSAEWOULDBLOCK;
+    }
+#else
+    const auto received = recv(socket, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+    if (received < 0) {
+        return errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK;
+    }
+#endif
+    return received == 0;
+}
+
 void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t max_request_body_bytes) {
     try {
         std::string leftover;
@@ -858,6 +887,10 @@ void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t
         body_stream.exceptions(std::ios::badbit);
         if (incremental_body) {
             request.body_stream = &body_stream;
+        } else {
+            request.client_disconnected = [handle = socket.get()] {
+                return client_closed_connection(handle);
+            };
         }
         const auto response = handler.handle(request);
         if (response.stream_body) {
@@ -877,6 +910,13 @@ void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t
                 }
             }
             writer.finish();
+        } else if (response.status == 499) {
+            // The handler gave up because the client left. Only one that half-closed
+            // can still read this, so a failed send is expected and not worth logging.
+            try {
+                send_response(socket.get(), response);
+            } catch (const std::exception &) {
+            }
         } else {
             send_response(socket.get(), response);
         }

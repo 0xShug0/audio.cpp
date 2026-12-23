@@ -1114,8 +1114,9 @@ fails to load, a request the model turns away when it runs (HTTP 400 without
 `/v1/audio/speech`. A client knows the run succeeded when it gets
 `task.stream.done`.
 
-An SSE client that disconnects stops the run within the next event or two; a
-JSON client that disconnects leaves its run to finish. An SSE client that stops
+An SSE client that disconnects stops the run within the next event or two. A JSON
+client does so only with `cancel_on_disconnect` on in the server config; it is off unless
+the UI was asked for. An SSE client that stops
 reading keeps the model busy until it reads or disconnects, as on streamed `/v1/audio/speech` and
 `/v1/audio/transcriptions`; `live_ingest.send_timeout_ms` applies only to the
 live routes. The SSE response carries `X-Accel-Buffering: no`; a proxy in front

@@ -830,6 +830,27 @@ void test_idle_unload_ms_defaults_and_overrides() {
         "idle_unload_ms is read from the config");
 }
 
+void test_cancel_on_disconnect_defaults_and_overrides() {
+    const auto root = make_temp_root();
+
+    const auto load = [&](const std::string & name, const std::string & fields) {
+        return minitts::server::load_server_config(write_config(root, name, "{" + fields + kMinimalModel + "}"));
+    };
+
+    auto by_default = load("cancel_default.json", "");
+    require(!by_default.cancels_on_disconnect(), "cancel_on_disconnect is off when omitted");
+    // What --ui does after the config file is read.
+    by_default.ui_enabled = by_default.ui_requested = true;
+    require(by_default.cancels_on_disconnect(), "--ui turns cancel_on_disconnect on");
+
+    require(load("cancel_ui.json", R"("ui": true,)").cancels_on_disconnect(), "ui=true turns it on");
+    require(!load("cancel_no_ui.json", R"("ui": false,)").cancels_on_disconnect(), "ui=false leaves it off");
+    require(load("cancel_on.json", R"("cancel_on_disconnect": true,)").cancels_on_disconnect(),
+            "cancel_on_disconnect=true needs no UI");
+    require(!load("cancel_off.json", R"("ui": true, "cancel_on_disconnect": false,)").cancels_on_disconnect(),
+            "an explicit false wins over the UI");
+}
+
 void test_negative_idle_unload_ms_is_rejected() {
     const auto root = make_temp_root();
     const auto config_path = write_config(
@@ -1494,6 +1515,7 @@ int main() {
         test_negative_max_loaded_models_is_rejected();
         test_idle_unload_ms_defaults_and_overrides();
         test_negative_idle_unload_ms_is_rejected();
+        test_cancel_on_disconnect_defaults_and_overrides();
         test_min_free_memory_mb_defaults_and_overrides();
         test_negative_min_free_memory_mb_is_rejected();
         test_resample_kernel_cache_mb_defaults_and_overrides();

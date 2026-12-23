@@ -1,6 +1,7 @@
 #pragma once
 
 #include "busy_guard.h"
+#include "client_disconnect.h"
 #include "cors.h"
 #include "model_memory.h"
 #include "server_protocol.h"
@@ -186,6 +187,9 @@ struct RequestDispatcher {
       // stream body, after headers are sent, so there it becomes a stream error
       // event instead.)
       response = error_response(503, ex.what(), "server_busy");
+    } catch (const ClientDisconnectedError &ex) {
+      // Only a client that half-closed its connection can still read this.
+      response = error_response(499, ex.what(), "client_disconnected");
     } catch (const std::exception &ex) {
       if (allowed_origin.empty()) {
         throw;
