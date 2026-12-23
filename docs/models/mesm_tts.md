@@ -11,8 +11,11 @@ the vocoder are landed; each stage matches onnxruntime on the pinned v2f export 
 and decoder stage traces, exact waveform with matched noise). The session synthesizes
 end-to-end from prephonemized input or raw text (espeak-ng frontend). The narrower
 **v2f_lite** variant is supported as well (same graph, smaller widths; see Variants
-below). Still missing: full misaki G2P parity, the remaining variants (v2g, Phonon
-voices) and statistical parity (WER/UTMOS) with free noise.
+below), and so is the structurally distinct **v2g** variant (no text-side LSTM, no
+trunk InstanceNorm, new frame-expansion stage; see Variants below) — text side,
+decoder and vocoder all parity-verified against onnxruntime, end-to-end synthesis
+working. Still missing: full misaki G2P parity, the Phonon voices and statistical
+parity (WER/UTMOS) with free noise.
 
 ## Provenance
 
@@ -132,14 +135,16 @@ The prephonemized `phonemes` option bypasses G2P and chunking, like `generate_fr
 
 - `family: mesm_tts`, task `tts`, English only; GGUF weights produced by
   `tools/gguf/mesm_tts_convert.py` from the unpacked graph.
-- First target: Heart v2f (default voice/model), followed by v2f_lite (landed). v2g and
-  the Phonon voices are planned follow-ups; the converter and session are written so
-  extra variants are more weights, not new code paths, where possible (v2g drops the
-  LSTM; Phonon voices swap the trunk widths and add a content branch).
+- First target: Heart v2f (default voice/model), followed by v2f_lite and v2g (both
+  landed). The Phonon voices are a planned follow-up; the converter and session are
+  written so extra variants are more weights, not new code paths, where possible
+  (Phonon voices swap the trunk widths and add a content branch).
 
 ## Variants
 
-All Heart exports share one clean graph structure; only the widths differ. v2f_lite
+The v2f-family exports (v2f, v2f_lite) share one clean graph structure; only the
+widths differ. v2g is structurally distinct and is covered in its own subsection
+below. v2f_lite
 narrows the transformer (`model_dim` 256→192, loop FFN 768→576), the projection
 (192→160), the WaveNet FFN (384→320), the BiLSTM (hidden 96→64) and the decoder trunk
 (front 192→128, up 96→64). The embedding, position table, MLP, head and vocoder are
@@ -163,6 +168,33 @@ identical.
   replaced by a graph input (the harness in the branch history), checked on the repo
   check sentences with matched noise (exact), then statistically (WER/UTMOS) with free
   noise.
+
+### v2g (structurally distinct Heart variant)
+
+v2g keeps the text-side transformer, the ConvNeXt head and the vocoder math but
+replaces the frame-expansion/upsample stage and drops two normalizations:
+
+- **Text side**: same transformer + WaveNet blocks, but no length-regulator BiLSTM
+  and no `ts.wnet.out_norm`; the frame graph is skipped and the decoder gathers the
+  *token-level* MLP features (512) and the last WaveNet block's pre-conv norm
+  output directly.
+- **Decoder**: a new frame-expansion + upsampler (1x1 gfront over the 259-channel
+  concat, four depthwise-dilated bottleneck blocks, two-path 2x upsample to 48ch),
+  an F0 head pair (the `dec.scalar1.proj` width differs: 48 vs 96), and a **norm-free
+  trunk** (concat → affine → LeakyReLU → convs → residual; no InstanceNorm, no
+  affine2). The trunk conv shapes are v2f-identical.
+- **Vocoder**: same source-filter math, but only 4 band-bin branches (lacks
+  `bin76_3`/`bin75_1`/`bin75_2`). The export's anonymized names are unrelated to
+  v2f's, so the vocoder generator carves the `head_out → waveform` cone at a
+  different boundary (`u4/s2/nz_u/sZ` instead of `sr/q5/nz_u/rm`; the boundary
+  tensors are the same math under different names) and emits a second program
+  table set; `Vocoder::Impl` selects it via the `dec.gfront.weight` marker.
+- **Variant detection** everywhere uses an unambiguous marker weight
+  (`dec.gfront.weight` present ⇒ v2g), never the manifest variant string.
+- **Converter**: v2g carries its own semantic name map
+  (`tools/gguf/mesm_tts/mesm_tts_v2g_map.py`, 232 tensors) because a name
+  translation from v2f is not safe (see the map's header comment for how it was
+  derived).
 
 ## Tensor name plan
 
