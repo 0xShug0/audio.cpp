@@ -83,7 +83,7 @@ export const modelCapabilities = Object.fromEntries(Object.values(specModules).m
 const exposeAllGgufPackageFamilies = new Set([
   'longcat_audiodit2', 'magenta_realtime_3',
   'ace_music', 'gigaedge_tts', 'bs_roformer', 'qwen_audio_jev',
-  'zonos2', 'zonos3',
+  'zonos2', 'zonos3', 'zonos3_small',
   'fluid_speech', 'haas_asr', 'lfm_d1_omni', 'nemotron_transcribe', 'phonon2_asr',
   'pocket_tts_small', 'realtime_reuse', 'underdog_bark3', 'lfm3_audio',
   'ming3_tts',
@@ -201,7 +201,7 @@ function exposedPackageRank(entry: PackageEntry, selectedId?: string): number {
 
 function packageLabel(entry: PackageEntry): string {
   if (['fish_realtime', 'irodori_tts_v5', 'overtone', 'deformer'].includes(entry.family)) return entry.display_name || entry.id;
-  if (entry.family === 'zonos3' || entry.family === 'cohere_asr2') return entry.display_name || entry.id;
+  if (entry.family === 'zonos3' || entry.family === 'zonos3_small' || entry.family === 'cohere_asr2') return entry.display_name || entry.id;
   if (entry.family === 'pocket_tts_small') {
     return (entry.display_name || entry.id).replace('PocketTTS Small English ', '').replace(' GGUF', '');
   }

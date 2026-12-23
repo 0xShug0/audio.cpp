@@ -2002,6 +2002,39 @@ if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
     endif()
 endif()
 
+# zonos3_small (a second loader in the zonos3 target)
+if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
+    # Refcomp rows and teacher-forced backbone logits against the Python reference (tests/zonos3_small/make_goldens.py).
+    # The parity binary prints one line per case and exits non-zero when any case fails.
+    set(AUDIOCPP_ZONOS3_SMALL_MODEL_DIR "" CACHE PATH "ZONOS3-Small GGUF directory for the zonos3_small parity tests")
+    set(AUDIOCPP_ZONOS3_SMALL_BACKBONE "backbone-q8_0.gguf" CACHE STRING "Backbone GGUF in AUDIOCPP_ZONOS3_SMALL_MODEL_DIR")
+    set(AUDIOCPP_ZONOS3_SMALL_GOLDENS "" CACHE PATH "Golden directory written by tests/zonos3_small/make_goldens.py")
+    add_engine_test_target(zonos3_small_parity tests/zonos3_small/parity.cpp)
+    if (AUDIOCPP_ZONOS3_SMALL_MODEL_DIR AND AUDIOCPP_ZONOS3_SMALL_GOLDENS)
+        add_test(NAME zonos3_small_parity_wave COMMAND zonos3_small_parity wave
+            "${AUDIOCPP_ZONOS3_SMALL_MODEL_DIR}/wave-encoder.gguf" "${AUDIOCPP_ZONOS3_SMALL_GOLDENS}")
+        add_test(NAME zonos3_small_parity_refcomp COMMAND zonos3_small_parity refcomp
+            "${AUDIOCPP_ZONOS3_SMALL_MODEL_DIR}/refcomp.gguf" "${AUDIOCPP_ZONOS3_SMALL_GOLDENS}")
+        add_test(NAME zonos3_small_parity_backbone COMMAND zonos3_small_parity backbone
+            "${AUDIOCPP_ZONOS3_SMALL_MODEL_DIR}/${AUDIOCPP_ZONOS3_SMALL_BACKBONE}" "${AUDIOCPP_ZONOS3_SMALL_GOLDENS}")
+        add_test(NAME zonos3_small_parity_backbone_disk COMMAND zonos3_small_parity backbone
+            "${AUDIOCPP_ZONOS3_SMALL_MODEL_DIR}/${AUDIOCPP_ZONOS3_SMALL_BACKBONE}" "${AUDIOCPP_ZONOS3_SMALL_GOLDENS}"
+            --disk-experts)
+        set_tests_properties(zonos3_small_parity_wave zonos3_small_parity_refcomp zonos3_small_parity_backbone
+                             zonos3_small_parity_backbone_disk
+            PROPERTIES
+            TIMEOUT 3600
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    # Prompts with the checkpoint tokenizer (cases from tests/zonos3_small/make_prompt_cases.py).
+    add_engine_test_target(zonos3_small_chat_test tests/zonos3_small/chat_test.cpp)
+    if (AUDIOCPP_ZONOS3_SMALL_MODEL_DIR)
+        add_test(NAME zonos3_small_chat_test COMMAND zonos3_small_chat_test
+            "${AUDIOCPP_ZONOS3_SMALL_MODEL_DIR}/${AUDIOCPP_ZONOS3_SMALL_BACKBONE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/zonos3_small/prompt_cases.json")
+    endif()
+endif()
+
 # gigaedge_tts
 if (gigaedge_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     # Manual probe: the acoustic chain stage by stage against reference dumps (docs/models/gigaedge_tts.md).

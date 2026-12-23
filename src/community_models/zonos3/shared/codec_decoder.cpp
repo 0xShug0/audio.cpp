@@ -1,4 +1,4 @@
-#include "engine/community_models/zonos3/codec_decoder.h"
+#include "engine/community_models/zonos3/shared/codec_decoder.h"
 
 #include "engine/framework/assets/gguf_metadata.h"
 #include "engine/framework/audio/fft.h"

@@ -175,6 +175,38 @@
     {"name":"expert_cache_size","type":"number","label":"Expert cache size","info":"Expert slots per MoE layer with disk_experts; at least twice the largest routed top-k.","scope":"session","session_option":"zonos2.expert_cache_size","default":8,"minimum":4,"maximum":16,"step":1},
     {"name":"disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers copying selected experts with disk_experts and without pin_experts.","scope":"session","session_option":"zonos2.disk_expert_read_threads","default":1,"minimum":1,"maximum":64,"step":1}
   ],
+  "zonos3_small": [
+    {"name":"language","type":"text","label":"Language","info":"TTS text normalizer (en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn, ko; aliases en, fr, pt, zh); auto reads the text as typed.","default":"auto"},
+    {"name":"temperature","type":"number","label":"Temperature","info":"Sampling temperature; 0 decodes greedily.","default":0.75,"minimum":0,"step":0.05},
+    {"name":"top_k","type":"number","label":"Top k","info":"Candidates per codebook, capped at 128; 0 = no limit.","default":80,"minimum":0,"step":1},
+    {"name":"top_p","type":"number","label":"Top p","info":"Nucleus probability (mass before each candidate).","default":0.69,"minimum":0,"maximum":1,"step":0.01},
+    {"name":"repetition_penalty","type":"number","label":"Repetition penalty","info":"Penalty on codes of codebooks 0-5 seen in the last 96 frames.","default":2.4,"minimum":1,"step":0.1},
+    {"name":"instruction","type":"text","label":"Instruction","info":"Free text in the system turn describing the speaking style."},
+    {"name":"pauses","type":"bool","label":"Pauses","info":"Pause only at [pause:x] tags.","default":false},
+    {"name":"reference_text","type":"text","label":"Reference text","info":"Transcript of the reference clip (optional)."},
+    {"name":"text_chunk_size","type":"number","label":"Text chunk size","info":"Maximum code points per long-form chunk.","default":1000,"minimum":1,"step":1},
+    {"name":"exec_plan","type":"text","label":"Execution plan JSON","info":"Place the wave encoder and reference compressor, e.g. {\"wave_encoder\":{\"backend\":\"cuda\"},\"refcomp\":{\"backend\":\"cuda\"}}. Both run on the CPU by default. Reload after changing.","scope":"session","session_option":"zonos3_small.exec_plan","default":"{}"},
+    {"name":"voice_cache_slots","type":"number","label":"Voice cache slots","info":"Clips whose wave-encoder latents a session keeps; 0 disables the cache.","scope":"session","session_option":"zonos3_small.voice_cache_slots","default":4,"minimum":0,"step":1},
+    {"name":"stream_chunk_frames","type":"number","label":"Stream chunk frames","info":"Maximum 15 Hz frames per streamed decoder chunk.","scope":"session","session_option":"zonos3_small.stream_chunk_frames","default":16,"minimum":1,"maximum":64,"step":1},
+    {"name":"moe_disk_experts","type":"bool","label":"Disk experts","info":"Keep the routed expert banks in the GGUF/host memory and stage the selected experts through a bounded per-layer cache on the compute backend.","scope":"session","session_option":"moe_disk_experts","default":false},
+    {"name":"moe_pin_experts","type":"bool","label":"Pin experts","info":"With disk experts, hold the full expert banks in pinned host memory for direct uploads.","scope":"session","session_option":"moe_pin_experts","default":false},
+    {"name":"moe_expert_cache_size","type":"number","label":"Expert cache size","info":"Expert slots per MoE layer with disk experts; at least twice the routed top-8.","scope":"session","session_option":"moe_expert_cache_size","default":16,"minimum":16,"maximum":256,"step":1},
+    {"name":"moe_disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers copying selected experts with disk experts and without pinned experts.","scope":"session","session_option":"moe_disk_expert_read_threads","default":1,"minimum":1,"maximum":64,"step":1}
+  ],
+  "zonos3-small-asr": [
+    {"name":"temperature","type":"number","label":"Temperature","info":"Sampling temperature; 0 decodes greedily.","default":0,"minimum":0,"step":0.05},
+    {"name":"top_k","type":"number","label":"Top k","info":"Candidates per step, capped at 128; 0 = no limit.","default":0,"minimum":0,"step":1},
+    {"name":"top_p","type":"number","label":"Top p","info":"Nucleus probability (mass before each candidate).","default":1,"minimum":0,"maximum":1,"step":0.01},
+    {"name":"instruction","type":"text","label":"Instruction","info":"Free text in the system turn describing how to transcribe."},
+    {"name":"pauses","type":"bool","label":"Pauses","info":"Mark gaps of 0.35 s or more as [pause:x].","default":false},
+    {"name":"speaker_labels","type":"bool","label":"Speaker labels","info":"Label speaker turns as [speaker:k]. Excludes pauses.","default":false},
+    {"name":"target_language","type":"text","label":"Target language","info":"Translate the speech into this language (for example French) instead of transcribing it."},
+    {"name":"exec_plan","type":"text","label":"Execution plan JSON","info":"Place the wave encoder and reference compressor, e.g. {\"wave_encoder\":{\"backend\":\"cuda\"},\"refcomp\":{\"backend\":\"cuda\"}}. Both run on the CPU by default. Reload after changing.","scope":"session","session_option":"zonos3_small.exec_plan","default":"{}"},
+    {"name":"moe_disk_experts","type":"bool","label":"Disk experts","info":"Keep the routed expert banks in the GGUF/host memory and stage the selected experts through a bounded per-layer cache on the compute backend.","scope":"session","session_option":"moe_disk_experts","default":false},
+    {"name":"moe_pin_experts","type":"bool","label":"Pin experts","info":"With disk experts, hold the full expert banks in pinned host memory for direct uploads.","scope":"session","session_option":"moe_pin_experts","default":false},
+    {"name":"moe_expert_cache_size","type":"number","label":"Expert cache size","info":"Expert slots per MoE layer with disk experts; at least twice the routed top-8.","scope":"session","session_option":"moe_expert_cache_size","default":16,"minimum":16,"maximum":256,"step":1},
+    {"name":"moe_disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers copying selected experts with disk experts and without pinned experts.","scope":"session","session_option":"moe_disk_expert_read_threads","default":1,"minimum":1,"maximum":64,"step":1}
+  ],
   "zonos3": [
     {"name":"language","type":"text","label":"Language","info":"Text-normalization grammar: en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn or ko (aliases en, fr, pt, zh). The model itself takes no language input.","default":"en_us"},
     {"name":"text_normalization","type":"bool","label":"Text normalization","info":"Rewrite numbers, symbols and abbreviations into spoken form with zyphra-textnorm. Builds without AUDIOCPP_ZONOS3_TEXTNORM only collapse line breaks.","default":true},

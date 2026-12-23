@@ -2329,10 +2329,8 @@ audiocpp_add_model(zonos3
     SOURCES
         src/community_models/zonos3/assets.cpp
         src/community_models/zonos3/backbone.cpp
-        src/community_models/zonos3/codec_decoder.cpp
         src/community_models/zonos3/generator.cpp
         src/community_models/zonos3/loader.cpp
-        src/community_models/zonos3/npy.cpp
         src/community_models/zonos3/prompt.cpp
         src/community_models/zonos3/reference_encoder.cpp
         src/community_models/zonos3/resample.cpp
@@ -2340,12 +2338,29 @@ audiocpp_add_model(zonos3
         src/community_models/zonos3/session.cpp
         src/community_models/zonos3/speaker_encoder.cpp
         src/community_models/zonos3/ssl_teacher.cpp
-        src/community_models/zonos3/textnorm.cpp
-        src/community_models/zonos3/tokenizer.cpp
+        src/community_models/zonos3/shared/codec_decoder.cpp
+        src/community_models/zonos3/shared/npy.cpp
+        src/community_models/zonos3/shared/textnorm.cpp
+        src/community_models/zonos3/shared/tokenizer.cpp
+        src/community_models/zonos3_small/assets.cpp
+        src/community_models/zonos3_small/backbone.cpp
+        src/community_models/zonos3_small/loader.cpp
+        src/community_models/zonos3_small/prompt.cpp
+        src/community_models/zonos3_small/refcomp.cpp
+        src/community_models/zonos3_small/sampler.cpp
+        src/community_models/zonos3_small/session.cpp
+        src/community_models/zonos3_small/tags.cpp
+        src/community_models/zonos3_small/wave_encoder.cpp
     INCLUDES
         engine/community_models/zonos3/loader.h
+        engine/community_models/zonos3_small/loader.h
     LOADERS
         engine::models::zonos3::make_zonos3_loader
+        engine::models::zonos3::make_zonos3_small_loader
+    ALIASES
+        zonos3_small
+    OBJECT_LIBRARIES
+        utf8proc_vendor
 )
 
 audiocpp_add_model(zonos2

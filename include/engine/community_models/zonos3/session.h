@@ -4,7 +4,7 @@
 
 #include "engine/community_models/zonos3/assets.h"
 #include "engine/community_models/zonos3/backbone.h"
-#include "engine/community_models/zonos3/tokenizer.h"
+#include "engine/community_models/zonos3/shared/tokenizer.h"
 #include "engine/framework/model_spec/metadata.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/session_base.h"

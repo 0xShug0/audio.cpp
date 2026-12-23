@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "family": "zonos3_small",
+  "display_name": "ZONOS3-Small",
+  "description": "Zyphra ZONOS3-Small: a 61B-parameter speech and text model (48 GDN/attention layers with Block AttnRes, 256-expert latent MoE, a wave encoder for input audio, 10-codebook 15 Hz codec at 44.1 kHz) for text-to-speech, cloning from reference audio, transcription and speech translation.",
+  "category": "tts",
+  "status": "community",
+  "tasks": [
+    "tts",
+    "clone",
+    "asr"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "multilingual"
+  ],
+  "capabilities": {
+    "tts": [
+      "long_form",
+      "style_control"
+    ],
+    "clone": [
+      "speaker_reference",
+      "long_form",
+      "style_control"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf",
+      "stream",
+      "cpu",
+      "cuda"
+    ]
+  },
+  "options": {
+    "request": [
+      {"name": "language", "type": "string", "description": "TTS: language of the text normalizer (en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn, ko; aliases en, fr, pt, zh) that rewrites numbers and symbols as words first; auto reads the text as typed. The model itself takes no language input; ASR ignores it.", "required": false, "default": "auto"},
+      {"name": "text_normalization", "type": "bool", "description": "TTS: apply the language's text normalizer when language is set.", "required": false, "default": true},
+      {"name": "seed", "type": "int", "description": "Sampler seed; random when omitted. Long-form chunk i uses seed + i.", "required": false, "min": 0, "max": 4294967295},
+      {"name": "max_tokens", "type": "int", "description": "TTS: 15 Hz frames per text chunk (default 15 * (5 + 0.3 * code points), at most 9000). ASR: transcript tokens per window (default 64 + 12 per second of audio).", "required": false, "min": 1},
+      {"name": "temperature", "type": "float", "description": "Sampling temperature; 0 decodes greedily. Defaults: 0.75 for speech, 0 for transcripts.", "required": false, "min": 0},
+      {"name": "top_k", "type": "int", "description": "Top-k candidates per codebook, capped at 128 (ties keep the lowest id); 0 = no limit. Defaults: 80 for speech, 0 for transcripts.", "required": false, "min": 0},
+      {"name": "top_p", "type": "float", "description": "Nucleus probability (mass before each candidate). Defaults: 0.69 for speech, 1 for transcripts.", "required": false, "min": 0, "max": 1},
+      {"name": "repetition_penalty", "type": "float", "description": "Speech: penalty on codes of codebooks 0-5 seen in the last 96 frames.", "required": false, "min": 1, "default": 2.4},
+      {"name": "instruction", "type": "string", "description": "Free-text instruction in the system turn (the server's OpenAI-style instructions field): a speaking style for speech, or how to transcribe (at most 256 tokens with the other transcription instructions).", "required": false},
+      {"name": "pauses", "type": "bool", "description": "TTS: pause mode, the model pauses for 0.35 s or more only at [pause:x] tags (on by itself when the text has such a tag). ASR: mark gaps of 0.35 s or more as [pause:x]; excludes speaker_labels.", "required": false, "default": false},
+      {"name": "reference_text", "type": "string", "description": "Transcript of the --voice-ref clip or reference_latents_file (optional).", "required": false},
+      {"name": "reference_latents_file", "type": "path", "description": "Float .npy wave-encoder latents [T,1024], as written by encode_reference_only; replaces --voice-ref. The first 3600 frames (240 s) are used.", "required": false},
+      {"name": "encode_reference_only", "type": "bool", "description": "Return the --voice-ref wave-encoder latents as an .npy artifact without generating speech.", "required": false, "default": false},
+      {"name": "speaker_labels", "type": "bool", "description": "ASR: label speaker turns as [speaker:k]. Excludes pauses.", "required": false, "default": false},
+      {"name": "target_language", "type": "string", "description": "ASR: translate the speech into this language (a name such as French) instead of transcribing it.", "required": false},
+      {"name": "headroom_db", "type": "float", "description": "Output attenuation in dB; defaults to the decoder's headroom_db (3).", "required": false, "min": 0, "max": 24, "default": 3.0},
+      {"name": "text_chunk_size", "type": "int", "description": "Maximum Unicode code points per long-form text chunk; later chunks continue from the previous chunk's speech.", "required": false, "min": 1, "default": 1000},
+      {"name": "text_chunk_mode", "type": "enum", "description": "Text chunking policy for long-form input.", "preset": "text_chunk_mode_full", "required": false, "default": "word_budget"}
+    ],
+    "session": [
+      {"name": "exec_plan", "type": "string", "description": "Component execution plan JSON. wave_encoder and refcomp (the reference compressor) accept impl=ggml; their backend defaults to cpu and may be the session backend.", "required": false, "default": "{}"},
+      {"name": "voice_cache_slots", "type": "int", "description": "LRU slots for wave-encoder latents per audio clip; 0 disables caching.", "required": false, "min": 0, "default": 4},
+      {"name": "stream_chunk_frames", "type": "int", "description": "Maximum 15 Hz frames per streamed decoder chunk.", "required": false, "min": 1, "max": 64, "default": 16}
+    ],
+    "load": []
+  },
+  "ui": {
+    "recommended_package": "zonos3_small_q8_0",
+    "tags": [
+      "TTS",
+      "Clone",
+      "ASR",
+      "GGUF",
+      "Stream"
+    ],
+    "docs": [
+      "docs/models/zonos3_small.md"
+    ]
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "Zyphra/ZONOS3-Small",
+      "revision": "39209811e793187767dc8cd633aee2314c5b44ae",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "zonos3_small_q8_0",
+      "display_name": "ZONOS3-Small Q8_0",
+      "description": "Q8_0 backbone, reference compressor, wave encoder and full-size MR-iSTFT decoder (68 GB).",
+      "default": true,
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "ZONOS3-Small-GGUF",
+      "files": [
+        "gguf/backbone-q8_0.gguf",
+        "gguf/refcomp.gguf",
+        "gguf/wave-encoder.gguf",
+        "gguf/zac.gguf"
+      ],
+      "strip_prefix": "gguf"
+    },
+    {
+      "id": "zonos3_small_q4_0",
+      "display_name": "ZONOS3-Small Q4_0 experts",
+      "description": "Q4_0 experts with a Q8_0 dense backbone, plus the same companions (39 GB).",
+      "format": "gguf",
+      "precision": "q4_0",
+      "target_directory": "ZONOS3-Small-GGUF",
+      "files": [
+        "gguf/backbone-q4_0.gguf",
+        "gguf/refcomp.gguf",
+        "gguf/wave-encoder.gguf",
+        "gguf/zac.gguf"
+      ],
+      "strip_prefix": "gguf"
+    }
+  ],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {},
+      "tensors": {
+        "backbone": {"source": "weights:"},
+        "refcomp": "model:refcomp.gguf",
+        "wave_encoder": "model:wave-encoder.gguf",
+        "decoder": "model:zac.gguf"
+      }
+    }
+  ],
+  "dependencies": []
+}

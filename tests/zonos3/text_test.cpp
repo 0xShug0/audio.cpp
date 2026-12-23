@@ -1,7 +1,7 @@
 // ZONOS3 text normalization, language codes, .npy voice files and phoneme-marker rejection.
-#include "engine/community_models/zonos3/npy.h"
-#include "engine/community_models/zonos3/textnorm.h"
-#include "engine/community_models/zonos3/tokenizer.h"
+#include "engine/community_models/zonos3/shared/npy.h"
+#include "engine/community_models/zonos3/shared/textnorm.h"
+#include "engine/community_models/zonos3/shared/tokenizer.h"
 #include "engine/framework/runtime/errors.h"
 
 #include <cstdio>

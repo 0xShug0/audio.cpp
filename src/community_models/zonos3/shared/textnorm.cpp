@@ -1,4 +1,4 @@
-#include "engine/community_models/zonos3/textnorm.h"
+#include "engine/community_models/zonos3/shared/textnorm.h"
 
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/preparation.h"

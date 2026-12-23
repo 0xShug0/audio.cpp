@@ -240,7 +240,7 @@ option. Availability depends on the build and device; see [HIP](build/HIP.md).
 
 ### Shared MoE session controls
 
-Drama 3, Ming3 Audio (Thinker), Nemotron Transcribe (decoder), Zonos2 and Zonos3 accept these
+Drama 3, Ming3 Audio (Thinker), Nemotron Transcribe (decoder), Zonos2, Zonos3 and Zonos3-Small accept these
 canonical session options. Each CLI flag is equivalent to
 `--session-option <key>=<value>`; boolean flags take `true` or `false`.
 An explicit zero share is disabled. Active placement policies require staged expert storage on a supported MoE path.
@@ -249,7 +249,7 @@ An explicit zero share is disabled. Active placement policies require staged exp
 |---|---|---|
 | `moe_disk_experts` | `--moe-disk-experts` | Stage native expert banks through bounded caches instead of keeping full banks resident. |
 | `moe_pin_experts` | `--moe-pin-experts` | Retain complete staged expert banks in pinned host RAM; requires backend support. |
-| `moe_expert_cache_size` | `--moe-expert-cache-size` | Slots per staged layer; at least top-k (twice top-k for Zonos2/3) and at most the expert count. |
+| `moe_expert_cache_size` | `--moe-expert-cache-size` | Slots per staged layer; at least top-k (twice top-k for Zonos2, Zonos3 and Zonos3-Small) and at most the expert count. |
 | `moe_host_expert_cache_size` | (session option only) | RAM slots per staged layer. A positive value also enables direct SSD reads on Linux. Zero (default) disables both. Use at least the backend slot count and at most the layer's expert count. |
 | `moe_overlap_prefill` | (session option only) | CUDA only. With pinned staged experts, a step that needs more experts than the cache holds uploads the next group into one half of the cache while the other half computes. Default true. False restores whole-cache groups with upload and compute in turns, which can be faster for some workloads. |
 | `moe_disk_expert_read_threads` | `--moe-disk-expert-read-threads` | Host staging readers, 1–64; parallel reads require OpenMP or Apple dispatch. |
@@ -265,6 +265,7 @@ An explicit zero share is disabled. Active placement policies require staged exp
 | [Nemotron Transcribe](models/nemotron_transcribe.md) | false | false | 8 | 4 | 0 | 0 |
 | [Zonos2](models/zonos2.md) | false | false | 8 | 1 | 0 | 0 |
 | [Zonos3](models/zonos3.md) | false | false | 16 | 1 | 0 | 0 |
+| [Zonos3-Small](models/zonos3_small.md) | false | false | 16 | 1 | 0 | 0 |
 
 The CPU-layer count selects MoE ordinals `0..N-1`, not backbone indices;
 dense-only layers do not count. CPU-selected layers take precedence over

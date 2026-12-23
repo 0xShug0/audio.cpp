@@ -215,6 +215,7 @@ Licenses change. If a row is wrong or out of date, please open a PR.
 | `zipvoice` | [k2-fsa/ZipVoice](https://huggingface.co/k2-fsa/ZipVoice) | Not stated | Unclear | The model card states no license; the [code](https://github.com/k2-fsa/ZipVoice) is Apache-2.0. | 2026-09-21 |
 | `zonos2` | [Zyphra/ZONOS2](https://huggingface.co/Zyphra/ZONOS2) | Apache-2.0 | Yes | GGUFs from [Zyphra/ZONOS2-GGUF](https://huggingface.co/Zyphra/ZONOS2-GGUF) (Apache-2.0). | 2026-11-12 |
 | `zonos3` | [Zyphra/ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) | Apache-2.0 | Yes | Runtime code ported from [Zyphra/ZONOS3](https://github.com/Zyphra/ZONOS3) (MIT); optional zyphra-textnorm (MIT) is linked only with `AUDIOCPP_ZONOS3_TEXTNORM`. | 2026-11-12 |
+| `zonos3_small` | [Zyphra/ZONOS3-Small](https://huggingface.co/Zyphra/ZONOS3-Small) | Apache-2.0 | Yes | Runtime code ported from [Zyphra/ZONOS3-Small](https://github.com/Zyphra/ZONOS3-Small) (Apache-2.0); the codec decoder GGUF is that of `zonos3` (Apache-2.0); optional zyphra-textnorm (MIT) is linked only with `AUDIOCPP_ZONOS3_TEXTNORM`. | 2026-12-22 |
 
 ## Adding or updating a row
 

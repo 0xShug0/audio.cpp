@@ -174,6 +174,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **zipvoice** (C)<br>Community | TTS, Clone | zh, en | [ZipVoice](docs/models/zipvoice.md) | GGUF original/Q8, Stream |
 | **zonos2** (C)<br>[@Ryu1845](https://github.com/Ryu1845) | TTS, Clone | en, fr, de, es, it, pt, ja, zh, ko | [ZONOS2](docs/models/zonos2.md) | GGUF Q8_0, Stream |
 | **zonos3** (C)<br>[@Ryu1845](https://github.com/Ryu1845) | TTS, Clone | en, fr, de, es, it, pt, ja, zh, ko | [ZONOS3-Mini](docs/models/zonos3.md) | GGUF Q4_0/Q8_0, Stream |
+| **zonos3_small** (C)<br>[@Ryu1845](https://github.com/Ryu1845) | TTS, Clone, Ctrl, ASR, Translate | multilingual (100+ speech languages) | [ZONOS3-Small](docs/models/zonos3_small.md) | GGUF Q8_0/Q4_0 experts, Stream |
 
 ### Speech Recognition And Analysis
 

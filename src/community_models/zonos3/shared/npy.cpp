@@ -1,4 +1,4 @@
-#include "engine/community_models/zonos3/npy.h"
+#include "engine/community_models/zonos3/shared/npy.h"
 
 #include "engine/framework/runtime/errors.h"
 
@@ -175,6 +175,27 @@ std::vector<int32_t> read_reference_codes_npy(const std::filesystem::path & path
     return out;
 }
 
+std::vector<float> read_reference_latents_npy(const std::filesystem::path & path, int dim, int max_frames) {
+    const auto file = read_npy(path, {"cannot open reference latents: ", "invalid NPY latents header",
+                                      "invalid NPY latents metadata", "latents NPY must be C-order"});
+    if (file.dtype != "<f4" && file.dtype != "<f8") reject("latents NPY needs little-endian f4 or f8 dtype");
+    if (file.shape.size() != 2 || file.shape[0] < 1 || file.shape[1] != dim) {
+        reject("reference latents must have shape [T," + std::to_string(dim) + "], T >= 1");
+    }
+    const size_t count = static_cast<size_t>(file.shape[0]) * static_cast<size_t>(dim);
+    require_payload(file, count, "truncated reference latents", "unexpected trailing data in latents NPY");
+    const size_t kept = static_cast<size_t>(std::min<int64_t>(file.shape[0], std::max(0, max_frames))) * static_cast<size_t>(dim);
+    std::vector<float> out(kept);
+    for (size_t i = 0; i < count; ++i) {
+        const double value = element(file, i);
+        if (!std::isfinite(value) || std::fabs(value) > static_cast<double>(std::numeric_limits<float>::max())) {
+            reject("reference latents contain a non-finite value");
+        }
+        if (i < kept) out[i] = static_cast<float>(value);
+    }
+    return out;
+}
+
 std::vector<std::byte> speaker_embedding_npy(const std::vector<float> & embedding) {
     if (embedding.size() != 192) throw std::runtime_error("zonos3: speaker embedding must have 192 values");
     return npy_bytes("{'descr': '<f4', 'fortran_order': False, 'shape': (192,), }", embedding.data(),
@@ -186,6 +207,15 @@ std::vector<std::byte> reference_codes_npy(const std::vector<int32_t> & codes) {
     return npy_bytes("{'descr': '<i4', 'fortran_order': False, 'shape': (" + std::to_string(codes.size() / 10) +
                          ", 10), }",
                      codes.data(), codes.size() * sizeof(int32_t));
+}
+
+std::vector<std::byte> reference_latents_npy(const std::vector<float> & latents, int dim) {
+    if (dim <= 0 || latents.empty() || latents.size() % static_cast<size_t>(dim) != 0) {
+        throw std::runtime_error("zonos3: reference latents must be [T," + std::to_string(dim) + "]");
+    }
+    return npy_bytes("{'descr': '<f4', 'fortran_order': False, 'shape': (" +
+                         std::to_string(latents.size() / static_cast<size_t>(dim)) + ", " + std::to_string(dim) + "), }",
+                     latents.data(), latents.size() * sizeof(float));
 }
 
 Zonos3NpyF32 read_f32_npy(const std::filesystem::path & path) {
