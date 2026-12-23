@@ -149,6 +149,9 @@ if (ENGINE_ENABLE_CUDA)
     set_tests_properties(torch_random_cuda_multi_device_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# discrete_sampling
+add_engine_test(discrete_sampling_test tests/unittests/test_discrete_sampling.cpp)
+
 # device_denoiser_runtime
 add_engine_test(device_denoiser_runtime_test
     tests/unittests/test_device_denoiser_runtime.cpp
