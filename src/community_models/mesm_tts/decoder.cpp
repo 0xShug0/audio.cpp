@@ -38,9 +38,22 @@ class Decoder::Impl {
         : weights_(execution.backend(), execution.backend_type(), "mesm_tts.decoder.weights", 32 * 1024 * 1024),
           graph_(execution, {"mesm_tts.decoder", 32 * 1024 * 1024, 65536}) {
         retain_traces_ = retain_traces;
+        v2g_ = source.has_tensor("dec.gfront.weight");
         // Infer the variant widths from unambiguous weight shapes; the loads
         // below then validate every tensor against them.
-        {
+        if (v2g_) {
+            // v2g replaces the InstanceNorm front with a gfront 1x1 over the
+            // 259-channel frame-expansion concat [hidden | 3 scalars | mean];
+            // the in-dimension is the middle axis whichever way the shape is
+            // stored, and the remaining widths come from 1-D bias tensors.
+            const auto gfront = source.require_metadata("dec.gfront.weight").shape;
+            if (gfront.size() != 3 || (gfront[1] - 3) % 2 != 0)
+                throw std::invalid_argument("mesm-tts decoder: unexpected dec.gfront shape");
+            kHidden = (gfront[1] - 3) / 2;
+            up_channels = source.require_metadata("dec.gfront.bias").shape[0];
+            up_out = source.require_metadata("dec.gup.res0.bias").shape[0];
+            gup_ffn = static_cast<int>(source.require_metadata("dec.gup.up0.bias").shape[0]);
+        } else {
             const auto conv1 = source.require_metadata("dec.trunk.conv1.weight").shape;
             if (conv1.size() != 3)
                 throw std::invalid_argument("mesm-tts decoder: unexpected dec.trunk.conv1 shape");
@@ -120,51 +133,31 @@ class Decoder::Impl {
             return std::pair<core::TensorValue, core::TensorValue>{one_d("scale"), one_d("bias")};
         };
 
+        // Weights shared by every Heart variant: the source summary conv, the
+        // two scalar F0 heads, the norm-free trunk pointwise/conv/affine stack,
+        // the ConvNeXt head and the graph constants. The variant-specific front
+        // and normalization weights are loaded in the branch below.
         src_ = pw("dec.src_conv", kFeatures, narrow_width, true);
-        front_norm1_ = norm("dec.trunk.norm", up_channels);
-        front_norm2_ = norm("dec.trunk.norm2", up_channels);
-        front_conv1_ = conv3("dec.trunk.conv1", up_channels, up_channels);
-        front_conv2_ = conv3("dec.trunk.conv2", up_channels, up_channels);
-        up_skip_ = pw("dec.up.skip", up_channels, up_out);
-        up_pre_norm_ = norm("dec.up.pre_norm", up_channels);
-        up_conv_in_ = conv3("dec.up.conv_in", up_channels, up_out);
-        up_deconv_ = dw("dec.up.deconv", 3, up_channels);
-        up_deconv_bias_ = f32("dec.up.deconv.bias", {up_channels});
-        up_res_norms_[0] = norm("dec.up.res0.norm1", up_out);
-        up_res_norms_[1] = norm("dec.up.res0.norm2", up_out);
-        up_res_norms_[2] = norm("dec.up.res0.norm3", up_out);
-        up_res_convs_[0] = conv3("dec.up.res0.conv1", up_out, up_out);
-        up_res_convs_[1] = conv3("dec.up.res0.conv2", up_out, up_out);
-        up_res_convs_[2] = conv3("dec.up.res0.conv3", up_out, up_out);
         scalar0_proj_ = pw("dec.scalar0.proj", up_out, 1, true);
         scalar1_proj_ = pw("dec.scalar1.proj", up_out, 1, true);
         scalar0_down_ = weights_.load_f32_tensor(source, "dec.scalar0.down.weight", {1, 1, 3}).tensor;
         scalar0_down_bias_ = f32("dec.scalar0.down.bias", {1});
         scalar1_down_ = weights_.load_f32_tensor(source, "dec.scalar1.down.weight", {1, 1, 3}).tensor;
         scalar1_down_bias_ = f32("dec.scalar1.down.bias", {1});
-        in_norm_ = norm("dec.in_norm", trunk_input_channels);
         in_affine_ = affine("dec.in_affine", trunk_input_channels);
-        init_norm_ = norm("dec.init.norm", trunk_width);
-        init_affine_ = affine("dec.init_affine", trunk_width);
         init_pw_ = pw("dec.init.pw", trunk_input_channels, trunk_width);
         init_conv1_ = conv3("dec.init.conv1", trunk_input_channels, trunk_width);
         init_conv2_ = conv3("dec.init.conv2", trunk_width, trunk_width);
         for (int block = 0; block < 3; ++block) {
             const auto prefix = "dec.blocks." + std::to_string(block);
             block_pw_[block] = pw(prefix + ".pw", trunk_channels, trunk_width);
-            block_norm_[block] = norm(prefix + ".norm", trunk_channels);
             block_affine_[block] = affine(prefix + ".affine", trunk_channels);
-            block_norm2_[block] = norm(prefix + ".norm2", trunk_width);
-            block_affine2_[block] = affine(prefix + ".affine2", trunk_width);
             block_conv1_[block] = conv3(prefix + ".conv1", trunk_channels, trunk_width);
             block_conv2_[block] = conv3(prefix + ".conv2", trunk_width, trunk_width);
         }
         const std::string wide = "dec.blocks.3";
         up64_pw_ = pw(wide + ".pw", trunk_channels, narrow_width);
-        up64_norm_ = norm(wide + ".norm", trunk_channels);
         up64_affine_ = affine(wide + ".affine", trunk_channels);
-        up64_norm2_ = norm(wide + ".norm2", narrow_width);
-        up64_affine2_ = affine(wide + ".affine2", narrow_width);
         up64_conv1_ = conv3(wide + ".conv1", trunk_channels, narrow_width);
         up64_conv2_ = conv3(wide + ".conv2", narrow_width, narrow_width);
         up64_deconv_ = dw(wide + ".deconv", 3, trunk_channels);
@@ -194,6 +187,63 @@ class Decoder::Impl {
                                      std::vector<float>(up_channels, 0.0F));
         zero_wide_ = weights_.make_f32(core::TensorShape::from_dims({1, trunk_channels}),
                                        std::vector<float>(trunk_channels, 0.0F));
+        if (v2g_) {
+            // v2g replaces the InstanceNorm front and the two-path v2f up stage
+            // with a gfront 1x1 plus the gup bottleneck/mid/upsample stack.
+            gfront_ = pw("dec.gfront", 2 * kHidden + 3, up_channels, true);
+            for (int block = 0; block < 4; ++block) {
+                const auto n = std::to_string(block);
+                gup_dw_[static_cast<size_t>(block)] = dw("dec.gup.dw" + n, 3, up_channels);
+                gup_dw_bias_[static_cast<size_t>(block)] = f32("dec.gup.dw" + n + ".bias", {up_channels});
+                gup_norm_[static_cast<size_t>(block)] = norm("dec.gup.norm" + n, up_channels);
+                gup_up_[static_cast<size_t>(block)] = linear("dec.gup.up" + n, up_channels, gup_ffn);
+                gup_down_[static_cast<size_t>(block)] = linear("dec.gup.down" + n, gup_ffn, up_channels);
+            }
+            gup_mid_norm_[0] = norm("dec.gup.mid0.norm", up_channels);
+            gup_mid_conv_[0] = conv3("dec.gup.mid0.conv", up_channels, up_channels);
+            gup_mid_norm_[1] = norm("dec.gup.mid1.norm", up_channels);
+            gup_mid_conv_[1] = conv3("dec.gup.mid1.conv", up_channels, up_channels);
+            gup_pre_norm_ = norm("dec.gup.pre_norm", up_channels);
+            gup_pre_ = pw("dec.gup.pre", up_channels, up_out);
+            gup_deconv_ = dw("dec.gup.deconv", 3, up_channels);
+            gup_deconv_bias_ = f32("dec.gup.deconv.bias", {up_channels});
+            gup_conv1_ = conv3("dec.gup.conv1", up_channels, up_out);
+            gup_cnorm_ = norm("dec.gup.cnorm", up_out);
+            gup_res_conv_[0] = conv3("dec.gup.res0", up_out, up_out);
+            gup_res_norm_[0] = norm("dec.gup.res0.norm", up_out);
+            gup_res_conv_[1] = conv3("dec.gup.res1", up_out, up_out);
+            gup_res_norm_[1] = norm("dec.gup.res1.norm", up_out);
+            gup_res_conv_[2] = conv3("dec.gup.res2", up_out, up_out);
+        } else {
+            // v2f/v2f_lite: InstanceNorm front, two-path up stage, trunk norms.
+            front_norm1_ = norm("dec.trunk.norm", up_channels);
+            front_norm2_ = norm("dec.trunk.norm2", up_channels);
+            front_conv1_ = conv3("dec.trunk.conv1", up_channels, up_channels);
+            front_conv2_ = conv3("dec.trunk.conv2", up_channels, up_channels);
+            up_skip_ = pw("dec.up.skip", up_channels, up_out);
+            up_pre_norm_ = norm("dec.up.pre_norm", up_channels);
+            up_conv_in_ = conv3("dec.up.conv_in", up_channels, up_out);
+            up_deconv_ = dw("dec.up.deconv", 3, up_channels);
+            up_deconv_bias_ = f32("dec.up.deconv.bias", {up_channels});
+            up_res_norms_[0] = norm("dec.up.res0.norm1", up_out);
+            up_res_norms_[1] = norm("dec.up.res0.norm2", up_out);
+            up_res_norms_[2] = norm("dec.up.res0.norm3", up_out);
+            up_res_convs_[0] = conv3("dec.up.res0.conv1", up_out, up_out);
+            up_res_convs_[1] = conv3("dec.up.res0.conv2", up_out, up_out);
+            up_res_convs_[2] = conv3("dec.up.res0.conv3", up_out, up_out);
+            in_norm_ = norm("dec.in_norm", trunk_input_channels);
+            init_norm_ = norm("dec.init.norm", trunk_width);
+            init_affine_ = affine("dec.init_affine", trunk_width);
+            for (int block = 0; block < 3; ++block) {
+                const auto prefix = "dec.blocks." + std::to_string(block);
+                block_norm_[block] = norm(prefix + ".norm", trunk_channels);
+                block_norm2_[block] = norm(prefix + ".norm2", trunk_width);
+                block_affine2_[block] = affine(prefix + ".affine2", trunk_width);
+            }
+            up64_norm_ = norm(wide + ".norm", trunk_channels);
+            up64_norm2_ = norm(wide + ".norm2", narrow_width);
+            up64_affine2_ = affine(wide + ".affine2", narrow_width);
+        }
         weights_.upload();
     }
 
@@ -241,8 +291,15 @@ class Decoder::Impl {
 
     ggml_tensor * ln(core::ModuleBuildContext & context, ggml_tensor * x,
                      const modules::NormWeights & weights, int64_t length) const {
-        return modules::LayerNormModule({head_dim, kEps})
-            .build(context, core::wrap_tensor(x, core::TensorShape::from_dims({1, length, head_dim})), weights)
+        return ln_channels(context, x, weights, head_dim, length);
+    }
+
+    // LayerNorm over an explicit channel count: the head is fixed at head_dim,
+    // while the v2g gup stage runs 96- and 48-channel norms.
+    ggml_tensor * ln_channels(core::ModuleBuildContext & context, ggml_tensor * x,
+                              const modules::NormWeights & weights, int64_t channels, int64_t length) const {
+        return modules::LayerNormModule({channels, kEps})
+            .build(context, core::wrap_tensor(x, core::TensorShape::from_dims({1, length, channels})), weights)
             .tensor;
     }
 
@@ -255,15 +312,17 @@ class Decoder::Impl {
     ggml_tensor * damp(ggml_tensor * x) const { return ggml_mul(ctx_, x, damp_.tensor); }
 
     // Same-padding depthwise convolution over the channel axis, taps summed.
+    // `dilation` spaces the taps d apart; the v2g gup bottlenecks use 1/2/4/8.
     ggml_tensor * depthwise(core::ModuleBuildContext & context, ggml_tensor * x, const core::TensorValue & columns,
-                            ggml_tensor * bias, int64_t kernel, int64_t channels, int64_t length) const {
+                            ggml_tensor * bias, int64_t kernel, int64_t channels, int64_t length,
+                            int64_t dilation = 1) const {
         auto * ctx = context.ggml;
-        const int64_t pad = kernel / 2;
+        const int64_t pad = dilation * (kernel - 1) / 2;
         auto * padded = ggml_pad_ext(ctx, x, 0, 0, pad, pad, 0, 0, 0, 0);
         auto * out = ggml_reshape_2d(ctx, bias, channels, 1);
         for (int64_t k = 0; k < kernel; ++k) {
             auto * tap = ggml_cont(ctx, ggml_view_2d(ctx, padded, channels, length, padded->nb[1],
-                                      static_cast<size_t>(k) * padded->nb[1]));
+                                      static_cast<size_t>(k * dilation) * padded->nb[1]));
             auto * column = ggml_cont(ctx, ggml_view_2d(ctx, columns.tensor, channels, 1, columns.tensor->nb[1],
                                          static_cast<size_t>(k) * channels * sizeof(float)));
             out = ggml_add(ctx, ggml_mul(ctx, tap, column), out);
@@ -464,7 +523,153 @@ class Decoder::Impl {
         ++builds_;
     }
 
+    // v2g front: the decoder performs the frame expansion itself. run_v2g feeds
+    // the gathered frame-level features/hidden, the three per-frame position
+    // scalars and the token-mean hidden; this builds the gfront, the four gup
+    // bottleneck blocks, the mid convolutions, the two-path upsample, the scalar
+    // F0 heads, the norm-free trunk and the shared ConvNeXt head.
+    void build_v2g(int64_t frames) {
+        reset();
+        auto context = graph_.build_context();
+        ctx_ = context.ggml;
+        features_ = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, kFeatures, frames);
+        ggml_set_input(features_);
+        hidden_ = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, kHidden, frames);
+        ggml_set_input(hidden_);
+        scalar_in_ = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, 3, frames);
+        ggml_set_input(scalar_in_);
+        token_mean_ = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, kHidden, frames);
+        ggml_set_input(token_mean_);
+        up_index_ = ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, 2 * frames);
+        ggml_set_input(up_index_);
+        for (int64_t k = 0; k < 3; ++k) {
+            tap_indices_[static_cast<size_t>(k)] = ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, frames);
+            ggml_set_input(tap_indices_[static_cast<size_t>(k)]);
+        }
+        conv_index_ = ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, 2 * frames);
+        ggml_set_input(conv_index_);
+        traces_.clear();
+        const int64_t doubled = 2 * frames;
+
+        // Source summary and the gfront over [gathered hidden | scalars | mean].
+        auto * src = project(context, features_, src_, kFeatures, narrow_width, frames);
+        auto * gfront_in = concat_channels(context, {hidden_, scalar_in_, token_mean_});
+        auto * front = project(context, gfront_in, gfront_, 2 * kHidden + 3, up_channels, frames);
+        trace(context, "front", front);
+
+        // Four bottleneck blocks: x + down(gelu(up(ln(dw(x))))). The depthwise
+        // convolutions are dilated 1/2/4/8 (a WaveNet-style stack).
+        static const int64_t kDilations[4] = {1, 2, 4, 8};
+        auto * stage = front;
+        for (int block = 0; block < 4; ++block) {
+            const auto index = static_cast<size_t>(block);
+            auto * conv = depthwise(context, stage, gup_dw_[index], gup_dw_bias_[index], 3, up_channels, frames,
+                                    kDilations[block]);
+            conv = ln_channels(context, conv, gup_norm_[index], up_channels, frames);
+            conv = project(context, conv, gup_up_[index], up_channels, gup_ffn, frames);
+            conv = gelu(context, conv);
+            conv = project(context, conv, gup_down_[index], gup_ffn, up_channels, frames);
+            stage = ggml_add(ctx_, stage, conv);
+        }
+
+        // Mid convolutions: damp(mid1(leaky(ln(mid0(leaky(ln(x)))))) + x).
+        auto * mid = ln_channels(context, stage, gup_mid_norm_[0], up_channels, frames);
+        mid = leaky(mid);
+        mid = conv3(context, mid, gup_mid_conv_[0], up_channels, up_channels, frames);
+        mid = ln_channels(context, mid, gup_mid_norm_[1], up_channels, frames);
+        mid = leaky(mid);
+        mid = conv3(context, mid, gup_mid_conv_[1], up_channels, up_channels, frames);
+        auto * wide_in = damp(ggml_add(ctx_, mid, stage));
+
+        // Two-path nearest 2x upsample to the 48-channel stream.
+        auto * grown = upsample(wide_in);
+        auto * path_a = project(context, grown, gup_pre_, up_channels, up_out, doubled);
+        auto * pre = ln_channels(context, wide_in, gup_pre_norm_, up_channels, frames);
+        pre = leaky(pre);
+        auto * transposed = conv_transpose_dw(context, pre, gup_deconv_, gup_deconv_bias_, zero_up_,
+                                              up_channels, frames);
+        auto * projected = conv3(context, transposed, gup_conv1_, up_channels, up_out, doubled);
+        auto * first = conv3(context, leaky(ln_channels(context, projected, gup_cnorm_, up_out, doubled)),
+                             gup_res_conv_[0], up_out, up_out, doubled);
+        auto * residual = damp(ggml_add(ctx_, first, path_a));
+        auto * second = conv3(context, leaky(ln_channels(context, residual, gup_res_norm_[0], up_out, doubled)),
+                              gup_res_conv_[1], up_out, up_out, doubled);
+        auto * third = conv3(context, leaky(ln_channels(context, second, gup_res_norm_[1], up_out, doubled)),
+                             gup_res_conv_[2], up_out, up_out, doubled);
+        auto * wide_up = damp(ggml_add(ctx_, third, residual));
+        trace(context, "up", wide_up);
+
+        // Scalar heads at 2x resolution, folded back to frame resolution.
+        auto * scalar0 = conv_scalar(context, project(context, wide_up, scalar0_proj_, up_out, 1, doubled),
+                                     scalar0_down_, scalar0_down_bias_);
+        trace(context, "scalar0", scalar0);
+        auto * f0 = ggml_mul(ctx_, project(context, wide_up, scalar1_proj_, up_out, 1, doubled), gain_.tensor);
+        trace(context, "f0", f0);
+        auto * scalar1 = conv_scalar(context, f0, scalar1_down_, scalar1_down_bias_);
+        trace(context, "scalar1", scalar1);
+
+        // Norm-free trunk: the v2f stack minus every InstanceNorm/affine2.
+        auto * trunk_in = concat_channels(context, {features_, scalar1, scalar0});
+        auto * init = project(context, trunk_in, init_pw_, trunk_input_channels, trunk_width, frames);
+        auto * stem = leaky(scale_bias(trunk_in, in_affine_));
+        stem = conv3(context, stem, init_conv1_, trunk_input_channels, trunk_width, frames);
+        stem = leaky(stem);
+        stem = conv3(context, stem, init_conv2_, trunk_width, trunk_width, frames);
+        auto * stream = damp(ggml_add(ctx_, stem, init));
+        trace(context, "init", stream);
+        auto * concat = concat_channels(context, {stream, src, scalar1, scalar0});
+        for (int block = 0; block < 3; ++block) {
+            const auto index = static_cast<size_t>(block);
+            auto * shortcut = project(context, concat, block_pw_[index], trunk_channels, trunk_width, frames);
+            auto * body = leaky(scale_bias(concat, block_affine_[index]));
+            body = conv3(context, body, block_conv1_[index], trunk_channels, trunk_width, frames);
+            body = leaky(body);
+            body = conv3(context, body, block_conv2_[index], trunk_width, trunk_width, frames);
+            stream = damp(ggml_add(ctx_, body, shortcut));
+            trace(context, "block" + std::to_string(block), stream);
+            concat = concat_channels(context, {stream, src, scalar1, scalar0});
+        }
+
+        // Widening block: 2x upsample the 194-channel concat, narrow to 64.
+        auto * raised = upsample(concat);
+        auto * raised_skip = project(context, raised, up64_pw_, trunk_channels, narrow_width, doubled);
+        auto * narrowed = leaky(scale_bias(concat, up64_affine_));
+        auto * stretched = conv_transpose_dw(context, narrowed, up64_deconv_, up64_deconv_bias_, zero_wide_,
+                                             trunk_channels, frames);
+        stretched = conv3(context, stretched, up64_conv1_, trunk_channels, narrow_width, doubled);
+        stretched = leaky(stretched);
+        stretched = conv3(context, stretched, up64_conv2_, narrow_width, narrow_width, doubled);
+        auto * head_input = damp(ggml_add(ctx_, stretched, raised_skip));
+        trace(context, "up64", head_input);
+
+        // ConvNeXt source-filter head at 2x resolution (identical to v2f).
+        auto * state = ln(context, conv7(context, head_input), head_pre_norm_, doubled);
+        trace(context, "head_in", state);
+        for (int block = 0; block < head_blocks; ++block) {
+            const auto index = static_cast<size_t>(block);
+            auto * next = depthwise(context, state, head_dw_[index], head_dw_bias_[index], 7, head_dim, doubled);
+            next = ln(context, next, head_post_norm_[index], doubled);
+            next = project(context, next, head_pw1_[index], head_dim, head_hidden, doubled);
+            next = gelu(context, next);
+            next = project(context, next, head_pw2_[index], head_hidden, head_dim, doubled);
+            state = ggml_add(ctx_, state, ggml_mul(ctx_, next, head_gamma_[index].tensor));
+            trace(context, "head" + std::to_string(block), state);
+        }
+        state = ln(context, state, head_norm_, doubled);
+        auto * out = project(context, state, head_out_, head_dim, 2 * 321, doubled);
+        trace(context, "head_out", out);
+
+        for (auto & item : traces_) {
+            ggml_set_output(item.second);
+            ggml_build_forward_expand(graph_.graph(), item.second);
+        }
+        graph_.allocate();
+        frames_ = frames;
+        ++builds_;
+    }
+
     DecoderResult run(const DecoderInput & input) {
+        if (v2g_) return run_v2g(input);
         const auto frames = static_cast<int64_t>(input.features.size()) / kFeatures;
         if (frames < 1 || input.features.size() != static_cast<size_t>(frames) * kFeatures ||
             input.hidden.size() != static_cast<size_t>(frames) * kHidden)
@@ -484,6 +689,94 @@ class Decoder::Impl {
         ggml_backend_tensor_set(up_index_, up_index.data(), 0, ggml_nbytes(up_index_));
         ggml_backend_tensor_set(conv_index_, conv_index.data(), 0, ggml_nbytes(conv_index_));
         for (int k = 0; k < 3; ++k) {
+            std::vector<int32_t> taps(static_cast<size_t>(frames));
+            for (int64_t j = 0; j < frames; ++j) taps[static_cast<size_t>(j)] = static_cast<int32_t>(2 * j + k);
+            ggml_backend_tensor_set(tap_indices_[static_cast<size_t>(k)], taps.data(), 0,
+                                    ggml_nbytes(tap_indices_[static_cast<size_t>(k)]));
+        }
+        graph_.compute();
+        DecoderResult result;
+        result.frames = frames;
+        for (const auto & item : traces_) {
+            auto & values = result.traces[item.first];
+            values.resize(ggml_nelements(item.second));
+            ggml_backend_tensor_get(item.second, values.data(), 0, ggml_nbytes(item.second));
+            finite(values);
+        }
+        result.head = result.traces["head_out"];
+        result.f0 = result.traces["f0"];
+        if (!retain_traces_) {
+            for (auto it = result.traces.begin(); it != result.traces.end();) {
+                if (it->first != "head_out" && it->first != "f0") it = result.traces.erase(it);
+                else ++it;
+            }
+        }
+        return result;
+    }
+
+    // v2g run: build the frame expansion on the CPU (the text side already
+    // applied speed and rounded the durations), then drive build_v2g's graph.
+    DecoderResult run_v2g(const DecoderInput & input) {
+        const int64_t tokens = static_cast<int64_t>(input.durations.size());
+        const int64_t frames = input.frames;
+        if (tokens < 1 || frames < 1 || input.features.size() != static_cast<size_t>(tokens) * kFeatures ||
+            input.hidden.size() != static_cast<size_t>(tokens) * static_cast<size_t>(kHidden))
+            throw std::invalid_argument("invalid mesm-tts v2g decoder input shape");
+        finite(input.features);
+        finite(input.hidden);
+        // Cumulative durations give the frame->token map and each token's start.
+        std::vector<int64_t> ends(static_cast<size_t>(tokens), 0);
+        int64_t total = 0;
+        for (int64_t t = 0; t < tokens; ++t) {
+            const int64_t duration = input.durations[static_cast<size_t>(t)];
+            if (duration < 1) throw std::invalid_argument("mesm-tts v2g durations must be at least one");
+            total += duration;
+            ends[static_cast<size_t>(t)] = total;
+        }
+        if (total != frames) throw std::invalid_argument("mesm-tts v2g durations do not sum to the frame count");
+        std::vector<float> mean_hidden(static_cast<size_t>(kHidden), 0.0F);
+        for (int64_t t = 0; t < tokens; ++t)
+            for (int64_t c = 0; c < kHidden; ++c)
+                mean_hidden[static_cast<size_t>(c)] += input.hidden[static_cast<size_t>(t) * kHidden + c];
+        const float inverse_tokens = 1.0F / static_cast<float>(tokens);
+        for (float & value : mean_hidden) value *= inverse_tokens;
+        std::vector<float> gathered_features(static_cast<size_t>(frames) * kFeatures);
+        std::vector<float> gathered_hidden(static_cast<size_t>(frames) * kHidden);
+        std::vector<float> scalars(static_cast<size_t>(frames) * 3);
+        std::vector<float> token_mean(static_cast<size_t>(frames) * kHidden);
+        int64_t token = 0;
+        for (int64_t f = 0; f < frames; ++f) {
+            while (token < tokens && ends[static_cast<size_t>(token)] <= f) ++token;
+            const int64_t duration = input.durations[static_cast<size_t>(token)];
+            const int64_t start = ends[static_cast<size_t>(token)] - duration;
+            const float position = static_cast<float>(f - start);
+            scalars[static_cast<size_t>(f) * 3 + 0] = (position + 0.5F) / static_cast<float>(duration);
+            scalars[static_cast<size_t>(f) * 3 + 1] = static_cast<float>(duration) / 10.0F;
+            scalars[static_cast<size_t>(f) * 3 + 2] = 1.0F / static_cast<float>(duration);
+            for (int64_t c = 0; c < kFeatures; ++c)
+                gathered_features[static_cast<size_t>(f) * kFeatures + c] =
+                    input.features[static_cast<size_t>(token) * kFeatures + c];
+            for (int64_t c = 0; c < kHidden; ++c) {
+                const auto index = static_cast<size_t>(f) * kHidden + c;
+                gathered_hidden[index] = input.hidden[static_cast<size_t>(token) * kHidden + c];
+                token_mean[index] = mean_hidden[static_cast<size_t>(c)];
+            }
+        }
+        if (frames_ != frames) build_v2g(frames);
+        ggml_backend_tensor_set(features_, gathered_features.data(), 0, ggml_nbytes(features_));
+        ggml_backend_tensor_set(hidden_, gathered_hidden.data(), 0, ggml_nbytes(hidden_));
+        ggml_backend_tensor_set(scalar_in_, scalars.data(), 0, ggml_nbytes(scalar_in_));
+        ggml_backend_tensor_set(token_mean_, token_mean.data(), 0, ggml_nbytes(token_mean_));
+        std::vector<int32_t> up_index(static_cast<size_t>(2 * frames)), conv_index(static_cast<size_t>(2 * frames));
+        for (int64_t t = 0; t < frames; ++t) {
+            up_index[static_cast<size_t>(2 * t)] = static_cast<int32_t>(t);
+            up_index[static_cast<size_t>(2 * t + 1)] = static_cast<int32_t>(t);
+            conv_index[static_cast<size_t>(2 * t)] = static_cast<int32_t>(t);
+            conv_index[static_cast<size_t>(2 * t + 1)] = static_cast<int32_t>(frames + t);
+        }
+        ggml_backend_tensor_set(up_index_, up_index.data(), 0, ggml_nbytes(up_index_));
+        ggml_backend_tensor_set(conv_index_, conv_index.data(), 0, ggml_nbytes(conv_index_));
+        for (int64_t k = 0; k < 3; ++k) {
             std::vector<int32_t> taps(static_cast<size_t>(frames));
             for (int64_t j = 0; j < frames; ++j) taps[static_cast<size_t>(j)] = static_cast<int32_t>(2 * j + k);
             ggml_backend_tensor_set(tap_indices_[static_cast<size_t>(k)], taps.data(), 0,
@@ -535,6 +828,24 @@ class Decoder::Impl {
     ggml_tensor * up_deconv_bias_ = nullptr, * up64_deconv_bias_ = nullptr, * head_in_bias_ = nullptr;
     ggml_tensor * features_ = nullptr, * hidden_ = nullptr, * up_index_ = nullptr, * conv_index_ = nullptr;
     std::array<ggml_tensor *, 3> tap_indices_{};
+    // v2g-only: the decoder performs the frame expansion itself, so it takes the
+    // token-level features/hidden plus the gathered frame indices and the three
+    // per-frame position scalars as inputs.
+    bool v2g_ = false;
+    int gup_ffn = 0;
+    modules::LinearWeights gfront_, gup_pre_, gup_conv1_;
+    std::array<modules::LinearWeights, 4> gup_up_, gup_down_{};
+    std::array<modules::LinearWeights, 2> gup_mid_conv_{};
+    std::array<modules::LinearWeights, 3> gup_res_conv_{};
+    std::array<modules::NormWeights, 4> gup_norm_{};
+    std::array<modules::NormWeights, 2> gup_mid_norm_{};
+    std::array<modules::NormWeights, 2> gup_res_norm_{};
+    modules::NormWeights gup_pre_norm_, gup_cnorm_;
+    std::array<core::TensorValue, 4> gup_dw_{};
+    core::TensorValue gup_deconv_;
+    std::array<ggml_tensor *, 4> gup_dw_bias_{};
+    ggml_tensor * gup_deconv_bias_ = nullptr;
+    ggml_tensor * scalar_in_ = nullptr, * token_mean_ = nullptr;
     std::map<std::string, ggml_tensor *> traces_;
     int64_t frames_ = 0;
     size_t builds_ = 0;

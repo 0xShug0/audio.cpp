@@ -53,6 +53,31 @@ ANCHORS = {
 }
 CUMSUM = "pz"  # exclusive scan of the per-token durations; pz[-1] is the frame total
 
+# Decoder trunk + ConvNeXt head traces (v2g anonymized intermediates). The
+# gup/t/trunk tensors (front, up, init, block*, up64) are [1, C, T]
+# channel-first; the scalar heads are [1, 1, T]; the head tensors are
+# [1, 2T, C] token-first. head_in is the pre-norm LayerNorm output that the
+# ConvNeXt blocks residual from, matching the v2f "front"-style trace point.
+DECODER_ANCHORS = {
+    "front": "qo",
+    "up": "rV",
+    "scalar0": "rZ",
+    "scalar1": "s4",
+    "init": "se",
+    "block0": "so",
+    "block1": "sy",
+    "block2": "sI",
+    "up64": "sU",
+    "head_in": "t2",
+    "head0": "th",
+    "head1": "tw",
+    "head2": "tL",
+    "head3": "u0",
+    "head_out": "u3",
+}
+# Channel-first decoder traces, transposed to time-major to match the native.
+CHANNEL_FIRST = {"front", "up", "init", "block0", "block1", "block2", "up64"}
+
 
 def make_session(path: Path, outputs):
     model = onnx.load(str(path))
@@ -82,7 +107,7 @@ def main() -> int:
         ids = [0] + [vocab[c] for c in ps if c in vocab] + [0]
         return np.array(ids[:512], dtype=np.int64)
 
-    outputs = list(ANCHORS.values()) + [CUMSUM]
+    outputs = list(ANCHORS.values()) + list(DECODER_ANCHORS.values()) + [CUMSUM]
     session = make_session(args.onnx, outputs)
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -99,8 +124,12 @@ def main() -> int:
         durations = np.diff(np.concatenate([[0], cumsum])).astype(np.int64)
         case = {"id": f"case{i}", "ids": ids.tolist(), "frames": frames,
                 "durations": durations.tolist(), "traces": {}}
-        for trace, anchor in ANCHORS.items():
-            values = np.ascontiguousarray(np.asarray(got[anchor]).reshape(-1)).astype(np.float32)
+        for trace, anchor in {**ANCHORS, **DECODER_ANCHORS}.items():
+            values = np.asarray(got[anchor])
+            if trace in CHANNEL_FIRST:
+                # [1, C, T] channel-first -> [T, C] time-major.
+                values = np.transpose(values[0], (1, 0))
+            values = np.ascontiguousarray(values.reshape(-1)).astype(np.float32)
             file = f"{case['id']}_{trace}.f32"
             values.tofile(args.out / file)
             case["traces"][trace] = {"file": file, "count": int(values.size)}

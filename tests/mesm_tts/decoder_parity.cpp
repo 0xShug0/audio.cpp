@@ -72,6 +72,12 @@ int main(int argc, char ** argv) {
                 seen.insert(id).second, "unsafe or duplicate case ID");
             const auto frames = integer(item.require("frames"));
             DecoderInput input;
+            input.frames = frames;
+            // v2g: the decoder builds the frame expansion from per-token durations.
+            if (const auto * durations = item.find("durations")) {
+                for (const auto & duration : durations->as_array())
+                    input.durations.push_back(integer(duration));
+            }
             const auto & traces = item.require("traces").as_object();
             // Sizes come from the manifest: the hidden width varies with the variant.
             input.features = read(fixtures / traces.at("features").require("file").as_string(),
