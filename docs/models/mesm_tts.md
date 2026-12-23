@@ -225,6 +225,15 @@ artifacts, identical across types), and matching durations. The strict
 stage-trace parity suites are exact-math assertions and apply to the fp32
 reference only.
 
+Runtime cost is unaffected by the weight type (dequantization happens once at
+load; the graphs and the vocoder interpreter run f32 regardless), so the
+packages are a disk/memory-footprint choice, not a speed choice. Synthesis is
+comfortably below real time on ordinary CPUs (RTF < 0.1, i.e. more than 10x
+realtime, across all variants and weight types). The Vulkan backend runs at
+essentially the same speed as the CPU — the model's graphs are small and
+fragmented, and a sizeable share of the runtime is the CPU-pinned vocoder
+interpreter — so there is no GPU advantage to chase here.
+
 ## Tensor name plan
 
 GGUF tensors carry semantic names (`ts.loop.qkv.weight`, `dec.blocks.2.conv1.weight`,
