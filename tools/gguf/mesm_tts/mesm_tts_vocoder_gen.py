@@ -29,12 +29,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mesm_tts_unpack import unpack_model  # noqa: E402
 from mesm_tts_convert import NAME_MAP, KEEP_PREFIXES  # noqa: E402
 from mesm_tts_v2g_map import NAME_MAP_V2G  # noqa: E402
+from mesm_tts_phonon_map import NAME_MAP_PHONON  # noqa: E402
+
+# Noise sources are replaced by graph inputs (see patch_noise); the op set that
+# marks them. Heart exports draw one uniform stream, Phonon draws four Gaussian
+# ones (content branch + per-band), so the carve stops at each as a leaf.
+NOISE_OPS = ("RandomUniformLike", "RandomNormalLike")
 
 # Per-variant carve configuration. The boundary tensors differ per export: the
 # v2g anonymized names are unrelated to v2f's (see the handoff plan §3), so
-# each variant carves the head_out -> waveform cone at its own leaf set.
-#   head: reshaped head_out {1, 4*frames, 321}; f0: 100x scalar1 projection {1, 2*frames};
-#   noise: the patched RandomUniformLike input; len: output length 600*frames+150.
+# each variant carves the head_out -> waveform cone at its own leaf set. The
+# leaves dict maps a stable input name (what vocoder.cpp binds by) to the
+# export's raw anonymized tensor name.
+#   v2f/v2g: head = reshaped head_out {1, 4*frames, 321}; f0 = 100x scalar1
+#     projection {1, 2*frames}; noise = the patched RandomUniformLike input;
+#     len = output length 600*frames+150.
+#   phonon: the vocoder consumes decoder conditioning, not just head+f0. head =
+#     head_out {1, 2*frames, 962}; head_scalar = head.scalar_proj {1, 2*frames,
+#     96} (content-noise modulation source); energy = the gated log-energy
+#     {1, 2*frames}; trunk = trunk_out {1, 128, 2*frames}, consumed only via
+#     Shape for the frame count; plus four Gaussian noise leaves. The eight
+#     160x4 voices share one raw-name layout (carved from trevor); edwin's cone
+#     is structurally identical (verified) and reuses the same program.
 VARIANTS = {
     "v2f": {
         "leaves": {"head": "sr", "f0": "q5", "noise": "nz_u", "len": "rm"},
@@ -51,24 +67,37 @@ VARIANTS = {
         "name_map": NAME_MAP_V2G,
         "hard_vectors": {},
     },
+    "phonon": {
+        "leaves": {"head": "Fc", "head_scalar": "Cn", "energy": "xw", "trunk": "Be",
+                   "noise_content": "CD", "noise_sample": "Es",
+                   "noise_band76": "G7", "noise_band75": "GL"},
+        "name_map": NAME_MAP_PHONON,
+        "hard_vectors": {},
+    },
 }
 
 
-def variant_for(path: Path) -> str:
+def detect_variant(path: Path, model) -> str:
+    # Phonon is the variant whose export draws Gaussian noise in-graph; the
+    # file name alone can't tell it from v2f (the carved voice is trevor.onnx).
+    if any(n.op_type == "RandomNormalLike" for n in model.graph.node):
+        return "phonon"
     return "v2g" if "v2g" in path.name else "v2f"
 
 
 def patch_noise(model):
-    """Replace RandomUniformLike with the nz_u graph input (see prepare_reference_onnx.py)."""
+    """Replace the in-graph noise draws with plain graph inputs (see
+    prepare_reference_onnx.py). The carve stops at these as leaves regardless;
+    dropping the nodes keeps unpack_model from seeing non-deterministic ops."""
     from onnx import helper, TensorProto
     replaced, kept = [], []
     for node in model.graph.node:
-        if node.op_type == "RandomUniformLike":
+        if node.op_type in NOISE_OPS:
             replaced.extend(node.output)
             continue
         kept.append(node)
     if not replaced:
-        raise SystemExit("no RandomUniformLike node found")
+        raise SystemExit("no in-graph noise source found")
     del model.graph.node[:]
     model.graph.node.extend(kept)
     existing = {i.name for i in model.graph.input}
@@ -104,9 +133,11 @@ def build_cone(model, leaves):
     return order
 
 
-def fold_constants(order, model):
+def fold_constants(order, model, protected):
     """Rewrite Constant nodes as synthetic initializers (the inline-constant
-    machinery then homes them like any other small structural constant)."""
+    machinery then homes them like any other small structural constant).
+    `protected` names (boundary leaves + the waveform output) must not be
+    shadowed by a folded constant."""
     inits = {i.name for i in model.graph.initializer}
     kept, folded = [], 0
     for n in order:
@@ -117,7 +148,7 @@ def fold_constants(order, model):
             raise SystemExit(f"unsupported Constant node {n.name}")
         arr = nh.to_array(n.attribute[0].t)
         name = n.output[0]  # the Constant node is dropped; its output name is now free
-        if name in inits or name in {"waveform", "u4", "s2", "nz_u", "sZ"}:
+        if name in inits or name in protected:
             raise SystemExit(f"constant name collision {name}")
         model.graph.initializer.append(nh.from_array(arr, name))
         inits.add(name)
@@ -126,15 +157,16 @@ def fold_constants(order, model):
 
 
 def load_variant(path: Path):
-    variant = variant_for(path)
-    config = VARIANTS[variant]
     model = onnx.load(str(path))
+    variant = detect_variant(path, model)
+    config = VARIANTS[variant]
     model = patch_noise(model)
     model, _, skipped = unpack_model(model)
     if skipped:
         raise SystemExit(f"unfoldable constant chains: {skipped}")
     order = build_cone(model, set(config["leaves"].values()))
-    order, folded = fold_constants(order, model)
+    order, folded = fold_constants(order, model,
+                                   set(config["leaves"].values()) | {"waveform"})
     inits = {i.name: nh.to_array(i) for i in model.graph.initializer}
     return variant, config, order, inits
 
@@ -180,7 +212,9 @@ def main() -> int:
     lines.append("    const VocNode * nodes;")
     lines.append("    const VocConstTable * consts;")
     lines.append("    int node_count, const_count, tensor_count, out_waveform;")
-    lines.append("    int in_head, in_f0, in_noise, in_len;  // boundary tensor ids")
+    lines.append("    const int * input_ids;            // boundary tensor ids, in input_names order")
+    lines.append("    const char * const * input_names; // stable names vocoder.cpp binds by")
+    lines.append("    int input_count;")
     lines.append("};")
     lines.append("")
 
@@ -330,16 +364,20 @@ def main() -> int:
         lines.append(f"constexpr int kVocTensorCount = {len(ids)};")
         lines.append(f"constexpr int kVocOut_waveform = {vid('waveform')};")
         lines.append("")
-        lines.append("// Input tensor ids.")
-        lines.append(f"constexpr int kVocIn_head = {vid(leaves['head'])};")
-        lines.append(f"constexpr int kVocIn_f0 = {vid(leaves['f0'])};")
-        lines.append(f"constexpr int kVocIn_noise = {vid(leaves['noise'])};")
-        lines.append(f"constexpr int kVocIn_len = {vid(leaves['len'])};")
+        lines.append("// Input tensor ids (boundary tensors), in input_names order.")
+        for iname in leaves:
+            lines.append(f"constexpr int kVocIn_{iname} = {vid(leaves[iname])};")
+        lines.append("")
+        lines.append("static constexpr const char * kVocInputNames[] = {"
+                     + ", ".join(f'"{n}"' for n in leaves) + "};")
+        lines.append("static constexpr int kVocInputIds[] = {"
+                     + ", ".join(f"kVocIn_{n}" for n in leaves) + "};")
         lines.append("")
         lines.append("constexpr VocProgram kProgram = {")
         lines.append("    kVocNodes, kVocConsts,")
         lines.append("    kVocNodeCount, kVocConstCount, kVocTensorCount, kVocOut_waveform,")
-        lines.append("    kVocIn_head, kVocIn_f0, kVocIn_noise, kVocIn_len,")
+        lines.append("    kVocInputIds, kVocInputNames,")
+        lines.append(f"    {len(leaves)},")
         lines.append("};")
         lines.append("")
         lines.append(f"}}  // namespace prog_{variant}")

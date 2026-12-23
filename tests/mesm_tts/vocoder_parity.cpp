@@ -69,16 +69,22 @@ int main(int argc, char ** argv) {
                 return read(fixtures / meta.at("file").as_string(),
                             static_cast<size_t>(meta.at("count").as_number()));
             };
-            VocoderInput input;
-            input.head = fixture("sr");       // the head_out flat buffer, [2*frames, 642].
-            input.f0 = fixture("q5");         // 100x scalar1 projection, [2*frames].
-            input.noise = fixture("noise");   // the reference run's uniforms.
+            const auto head = fixture("sr");     // the head_out flat buffer, [2*frames, 642].
+            const auto f0 = fixture("q5");       // 100x scalar1 projection, [2*frames].
+            const auto noise = fixture("noise"); // the reference run's uniforms.
             const auto expected = fixture("waveform");
-            require(input.head.size() == static_cast<size_t>(4 * frames) * 321 &&
-                    input.f0.size() == static_cast<size_t>(2 * frames) &&
-                    input.noise.size() == static_cast<size_t>(2) * 75 * (4 * frames + 1) &&
+            require(head.size() == static_cast<size_t>(4 * frames) * 321 &&
+                    f0.size() == static_cast<size_t>(2 * frames) &&
+                    noise.size() == static_cast<size_t>(2) * 75 * (4 * frames + 1) &&
                     expected.size() == static_cast<size_t>(600) * frames,
                     "fixture size mismatch for " + id);
+            VocoderInput input;
+            input.frames = frames;
+            input.tensors = {
+                VocoderTensor{"head", std::move(head)},
+                VocoderTensor{"f0", std::move(f0)},
+                VocoderTensor{"noise", std::move(noise)},
+            };
 
             const auto result = vocoder.run(input);
             require(result.frames == frames, "frame mismatch");

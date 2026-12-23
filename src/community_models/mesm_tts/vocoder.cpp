@@ -8,6 +8,7 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 namespace engine::community_models::mesm_tts {
@@ -81,6 +82,8 @@ double fn_exp(double x) { return std::exp(x); }
 double fn_sqrt(double x) { return std::sqrt(x); }
 double fn_floor(double x) { return std::floor(x); }
 double fn_tanh(double x) { return std::tanh(x); }
+// ONNX Round is half-to-even; nearbyint follows the default FE_TONEAREST mode.
+double fn_round(double x) { return std::nearbyint(x); }
 
 VocValue unary(const VocValue & a, double (*fn)(double)) {
     VocValue out = VocValue::make(a.type, a.shape);
@@ -138,11 +141,16 @@ VocValue matmul(const VocValue & a, const VocValue & b) {
 class Vocoder::Impl {
   public:
     explicit Impl(const assets::TensorSource & source) {
-        // v2g is the variant whose GGUF carries the gup front projection; its
-        // vocoder is a separate carved program over differently-named boundary
-        // tensors (u4/s2/nz_u/sZ vs v2f's sr/q5/nz_u/rm).
-        const VocProgram * program =
-            source.has_tensor("dec.gfront.weight") ? &prog_v2g::kProgram : &prog_v2f::kProgram;
+        // Phonon carries the content-noise modulation matrices; v2g is the
+        // variant whose GGUF carries the gup front projection. Each is a
+        // separate carved program over differently-named boundary tensors.
+        const VocProgram * program;
+        if (source.has_tensor("dec.content.mod.weight"))
+            program = &prog_phonon::kProgram;
+        else if (source.has_tensor("dec.gfront.weight"))
+            program = &prog_v2g::kProgram;
+        else
+            program = &prog_v2f::kProgram;
         for (int entry_index = 0; entry_index < program->const_count; ++entry_index) {
             const auto & entry = program->consts[entry_index];
             VocValue value;
@@ -188,34 +196,61 @@ class Vocoder::Impl {
     }
 
     VocoderResult run(const VocoderInput & input) const {
-        const int64_t head_rows = static_cast<int64_t>(input.head.size()) / 642;
-        if (head_rows < 2 || input.head.size() != static_cast<size_t>(head_rows) * 642 || head_rows % 2 != 0)
-            throw std::invalid_argument("mesm-tts vocoder: head output must be [2*frames, 642]");
-        const int64_t frames = head_rows / 2;
-        if (input.f0.size() != static_cast<size_t>(2 * frames))
-            throw std::invalid_argument("mesm-tts vocoder: f0 curve length mismatch");
-        const int64_t stft_frames = 4 * frames + 1;
-        if (input.noise.size() != static_cast<size_t>(2) * 75 * stft_frames)
-            throw std::invalid_argument("mesm-tts vocoder: noise length mismatch");
+        std::unordered_map<std::string, const VocoderTensor *> by_name;
+        for (const auto & tensor : input.tensors) by_name[tensor.name] = &tensor;
+        std::unordered_map<std::string, int> id_of;
+        for (int i = 0; i < program_->input_count; ++i)
+            id_of[program_->input_names[i]] = program_->input_ids[i];
+
+        // v2f/v2g take an f0 curve; Phonon takes energy + head_scalar instead.
+        const bool is_v2 = id_of.count("f0") != 0;
+
+        int64_t frames = input.frames;
+        if (frames == 0) {
+            auto it = by_name.find(is_v2 ? "f0" : "energy");
+            if (it == by_name.end() || it->second->data.empty() || it->second->data.size() % 2 != 0)
+                throw std::invalid_argument("mesm-tts vocoder: cannot derive the frame count");
+            frames = static_cast<int64_t>(it->second->data.size()) / 2;
+        }
+        if (frames < 1) throw std::invalid_argument("mesm-tts vocoder: invalid frame count");
 
         std::vector<VocValue> env(static_cast<size_t>(program_->tensor_count));
         for (const auto & [id, value] : constants_) env[static_cast<size_t>(id)] = value;
 
-        VocValue head = VocValue::make(kVocF32, {1, 4 * frames, 321});
-        for (size_t i = 0; i < input.head.size(); ++i) head.data[i] = input.head[i];
-        env[static_cast<size_t>(program_->in_head)] = std::move(head);
+        auto bind = [&](const char * name, std::vector<int64_t> shape) {
+            auto it = by_name.find(name);
+            if (it == by_name.end())
+                throw std::invalid_argument(std::string("mesm-tts vocoder: missing boundary input '") + name + "'");
+            int64_t count = 1;
+            for (int64_t d : shape) count *= d;
+            if (static_cast<int64_t>(it->second->data.size()) != count)
+                throw std::invalid_argument(std::string("mesm-tts vocoder: input '") + name + "' size mismatch");
+            VocValue value = VocValue::make(kVocF32, std::move(shape));
+            const std::vector<float> & src = it->second->data;
+            for (size_t i = 0; i < src.size(); ++i) value.data[i] = src[i];
+            env[static_cast<size_t>(id_of.at(name))] = std::move(value);
+        };
 
-        VocValue f0 = VocValue::make(kVocF32, {1, 2 * frames});
-        for (size_t i = 0; i < input.f0.size(); ++i) f0.data[i] = input.f0[i];
-        env[static_cast<size_t>(program_->in_f0)] = std::move(f0);
-
-        VocValue noise = VocValue::make(kVocF32, {static_cast<int64_t>(input.noise.size())});
-        for (size_t i = 0; i < input.noise.size(); ++i) noise.data[i] = input.noise[i];
-        env[static_cast<size_t>(program_->in_noise)] = std::move(noise);
-
-        VocValue len = VocValue::make(kVocI64, {1});
-        len.store(0, static_cast<double>(600 * frames + 150));
-        env[static_cast<size_t>(program_->in_len)] = std::move(len);
+        const int64_t stft_frames = 4 * frames + 1;
+        if (is_v2) {
+            bind("head", {1, 4 * frames, 321});
+            bind("f0", {1, 2 * frames});
+            bind("noise", {2 * 75 * stft_frames});
+        } else {
+            bind("head", {1, 2 * frames, 962});
+            bind("head_scalar", {1, 2 * frames, 96});
+            bind("energy", {1, 2 * frames});
+            bind("trunk", {1, 128, 2 * frames});
+            bind("noise_content", {2, 2, 38, 8 * frames + 1});
+            bind("noise_sample", {600 * frames});
+            bind("noise_band76", {2, 76, stft_frames});
+            bind("noise_band75", {2, 75, stft_frames});
+        }
+        if (id_of.count("len") != 0) {  // v2f/v2g synthesize the output length
+            VocValue len = VocValue::make(kVocI64, {1});
+            len.store(0, static_cast<double>(600 * frames + 150));
+            env[static_cast<size_t>(id_of["len"])] = std::move(len);
+        }
 
         for (size_t node_index = 0; node_index < static_cast<size_t>(program_->node_count); ++node_index) {
             const auto & node = program_->nodes[node_index];
@@ -231,11 +266,13 @@ class Vocoder::Impl {
                     case VocOp::Sub: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x - y; }); break;
                     case VocOp::Mul: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x * y; }); break;
                     case VocOp::Div: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x / y; }); break;
+                    case VocOp::Min: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return std::min(x, y); }); break;
                     case VocOp::Sin: out = unary(in0, fn_sin); break;
                     case VocOp::Cos: out = unary(in0, fn_cos); break;
                     case VocOp::Exp: out = unary(in0, fn_exp); break;
                     case VocOp::Sqrt: out = unary(in0, fn_sqrt); break;
                     case VocOp::Floor: out = unary(in0, fn_floor); break;
+                    case VocOp::Round: out = unary(in0, fn_round); break;
                     case VocOp::Tanh: out = unary(in0, fn_tanh); break;
                     case VocOp::Equal: out = compare(in0, env[node.inputs[1]], 0); break;
                     case VocOp::Less: out = compare(in0, env[node.inputs[1]], 1); break;

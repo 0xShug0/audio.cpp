@@ -123,8 +123,14 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             const int64_t frames = decoded.frames;
             std::vector<float> noise(static_cast<size_t>(2) * 75 * (4 * frames + 1));
             for (auto & sample : noise) sample = noise_dist(rng);
-            const VocoderResult vocoded =
-                vocoder_->run(VocoderInput{std::move(decoded.head), std::move(decoded.f0), std::move(noise)});
+            VocoderInput vocoder_input;
+            vocoder_input.frames = frames;
+            vocoder_input.tensors = {
+                VocoderTensor{"head", std::move(decoded.head)},
+                VocoderTensor{"f0", std::move(decoded.f0)},
+                VocoderTensor{"noise", std::move(noise)},
+            };
+            const VocoderResult vocoded = vocoder_->run(std::move(vocoder_input));
             waveform.insert(waveform.end(), vocoded.waveform.begin(), vocoded.waveform.end());
         }
         if (waveform.empty())
