@@ -6,8 +6,8 @@ so this family reuses the `pocket_tts` graphs and session. Output is mono 24 kHz
 
 The default model is Phonon 31m English
 ([gradium/phonon-31m-en](https://huggingface.co/gradium/phonon-31m-en), Apache-2.0).
-40m packages are also available: French, a five-language multilingual model, and one
-model for each of ten further languages:
+40m packages are also available: a five-language multilingual model, and one model for
+each of fifteen languages, including the five the multilingual model covers:
 
 | Package | Source | Weights |
 |---|---|---|
@@ -15,6 +15,10 @@ model for each of ten further languages:
 | `gradium_phonon_31m_en_safetensors` | [gradium/phonon-31m-en](https://huggingface.co/gradium/phonon-31m-en), as published | Safetensors: BF16 flow model, F32 Mimi |
 | `gradium_phonon_40m_fr_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-fr), from [Gradium](https://huggingface.co/gradium/phonon-40m-fr) | Q8_0 flow transformer; French |
 | `gradium_phonon_40m_multilingual_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-multilingual), from [Gradium](https://huggingface.co/gradium/phonon-40m-multilingual) | Q8_0 flow transformer; English, French, German, Spanish, Portuguese |
+| `gradium_phonon_40m_en_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-en), from [Gradium](https://huggingface.co/gradium/phonon-40m-en) | Q8_0 flow transformer; English |
+| `gradium_phonon_40m_de_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-de), from [Gradium](https://huggingface.co/gradium/phonon-40m-de) | Q8_0 flow transformer; German |
+| `gradium_phonon_40m_es_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-es), from [Gradium](https://huggingface.co/gradium/phonon-40m-es) | Q8_0 flow transformer; Spanish |
+| `gradium_phonon_40m_pt_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-pt), from [Gradium](https://huggingface.co/gradium/phonon-40m-pt) | Q8_0 flow transformer; Portuguese |
 | `gradium_phonon_40m_ar_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-ar), from [Gradium](https://huggingface.co/gradium/phonon-40m-ar) | Q8_0 flow transformer; Arabic |
 | `gradium_phonon_40m_nl_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-nl), from [Gradium](https://huggingface.co/gradium/phonon-40m-nl) | Q8_0 flow transformer; Dutch |
 | `gradium_phonon_40m_fi_q8_0` | [audio.cpp GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Gradium-Phonon-GGUF/40m-fi), from [Gradium](https://huggingface.co/gradium/phonon-40m-fi) | Q8_0 flow transformer; Finnish |
@@ -61,7 +65,7 @@ audiocpp_cli --task tts --family gradium_phonon \
 Use `models/Gradium-Phonon-GGUF/40m-multilingual` for multilingual text and
 `models/Gradium-Phonon-GGUF/40m-<lang>` for the other languages.
 Offline and streaming generation are checked on CUDA, Vulkan and CPU for the French
-and multilingual packages, and on CPU for the ten others. Language is determined by
+and multilingual packages, and on CPU for the fourteen others. Language is determined by
 the input text and checkpoint; these packages do not add a runtime language-style
 control.
 
@@ -206,11 +210,11 @@ frame and the frame count match exactly, and the per-frame latents agree to abou
 relative. BF16 and Q8_0 weights and the Metal backend drift as usual for a lower
 precision, with the same Whisper transcripts.
 
-The ten language packages and the French package rebuilt from Gradium's retrained
-checkpoint were checked on the CPU, offline and streaming, by transcribing a
+The fourteen other language packages and the French package rebuilt from Gradium's
+retrained checkpoint were checked on the CPU, offline and streaming, by transcribing a
 two-sentence prompt in each language with Whisper large-v3-turbo. The character error
-rate is 0 for Dutch, Finnish, French, Italian, Japanese, Korean, Norwegian, Polish and
-Swedish. Arabic (0.014) differs in one diacritic and Hindi (0.066) in Whisper's spelling
+rate is 0 for Dutch, English, Finnish, French, German, Italian, Japanese, Korean,
+Norwegian, Polish, Portuguese, Spanish and Swedish. Arabic (0.014) differs in one diacritic and Hindi (0.066) in Whisper's spelling
 of a few words. Paragraphs of five sentences in Japanese (19 s), Hindi (16 s) and Arabic
 (14 s), without a final full stop, are spoken in full. Their remaining differences are
 Whisper's spelling: kanji for kana and digits for numerals in Japanese, variant
