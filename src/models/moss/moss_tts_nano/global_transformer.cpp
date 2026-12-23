@@ -1,4 +1,5 @@
 #include "engine/models/moss/moss_tts_nano/global_transformer.h"
+#include "transformer_weights.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -38,17 +39,6 @@ struct GgmlContextDeleter {
             ggml_free(ctx);
         }
     }
-};
-
-struct TransformerLayerWeights {
-    core::TensorValue ln1_weight;
-    core::TensorValue ln1_bias;
-    modules::LinearWeights c_attn;
-    modules::LinearWeights c_proj;
-    core::TensorValue ln2_weight;
-    core::TensorValue ln2_bias;
-    modules::LinearWeights fc_in;
-    modules::LinearWeights fc_out;
 };
 
 core::TensorValue reshape_heads(
@@ -100,7 +90,7 @@ HeadProjections project_attention_heads(
     const MossTTSNanoGlobalTransformerConfig & config) {
     const int64_t head_dim = config.hidden_size / config.num_attention_heads;
     auto x = modules::LayerNormModule({config.hidden_size, config.layer_norm_epsilon, true, true})
-                 .build(ctx, input, {weights.ln1_weight, weights.ln1_bias});
+                 .build(ctx, input, weights.ln1);
     auto qkv = modules::LinearModule({config.hidden_size, config.hidden_size * 3, true})
                    .build(ctx, x, {weights.c_attn.weight, weights.c_attn.bias});
     auto q = modules::SliceModule({2, 0, config.hidden_size}).build(ctx, qkv);
@@ -138,7 +128,7 @@ core::TensorValue finish_attention_layer(
         modules::LinearModule({config.hidden_size, config.hidden_size, true})
             .build(ctx, context, {weights.c_proj.weight, weights.c_proj.bias}));
     auto ff = modules::LayerNormModule({config.hidden_size, config.layer_norm_epsilon, true, true})
-                  .build(ctx, x, {weights.ln2_weight, weights.ln2_bias});
+                  .build(ctx, x, weights.ln2);
     ff = modules::LinearModule({config.hidden_size, config.intermediate_size, true})
              .build(ctx, ff, {weights.fc_in.weight, weights.fc_in.bias});
     ff = modules::GeluModule({modules::GeluApproximation::Tanh}).build(ctx, ff);
@@ -209,8 +199,7 @@ struct MossTTSNanoGlobalTransformerRuntime::Weights {
     core::TensorValue text_embedding;
     std::vector<core::TensorValue> audio_embeddings;
     std::vector<TransformerLayerWeights> layers;
-    core::TensorValue final_norm_weight;
-    core::TensorValue final_norm_bias;
+    modules::NormWeights final_norm;
 };
 
 // Persistent single-row decode graph. Every tensor (inputs, K/V cache, intermediates) is allocated
@@ -309,7 +298,7 @@ public:
         }
 
         hidden = modules::LayerNormModule({hidden_size, config.layer_norm_epsilon, true, true})
-                     .build(ctx, hidden, {weights.final_norm_weight, weights.final_norm_bias});
+                     .build(ctx, hidden, weights.final_norm);
         hidden = core::ensure_backend_addressable_layout(ctx, hidden);
         auto output = modules::ReshapeModule({core::TensorShape::from_dims({1, hidden_size})}).build(ctx, hidden);
         output = core::ensure_backend_addressable_layout(ctx, output);
@@ -484,19 +473,10 @@ MossTTSNanoGlobalTransformerRuntime::MossTTSNanoGlobalTransformerRuntime(
     weights_->layers.reserve(static_cast<size_t>(config.num_hidden_layers));
     for (int64_t layer = 0; layer < config.num_hidden_layers; ++layer) {
         const std::string prefix = "transformer.h." + std::to_string(layer);
-        TransformerLayerWeights w;
-        w.ln1_weight = weights_->store->load_f32_tensor(source, prefix + ".ln_1.weight", {config.hidden_size});
-        w.ln1_bias = weights_->store->load_f32_tensor(source, prefix + ".ln_1.bias", {config.hidden_size});
-        w.c_attn = modules::binding::linear_from_source(*weights_->store, source, prefix + ".attn.c_attn", weight_storage_type, config.hidden_size * 3, config.hidden_size, true);
-        w.c_proj = modules::binding::linear_from_source(*weights_->store, source, prefix + ".attn.c_proj", weight_storage_type, config.hidden_size, config.hidden_size, true);
-        w.ln2_weight = weights_->store->load_f32_tensor(source, prefix + ".ln_2.weight", {config.hidden_size});
-        w.ln2_bias = weights_->store->load_f32_tensor(source, prefix + ".ln_2.bias", {config.hidden_size});
-        w.fc_in = modules::binding::linear_from_source(*weights_->store, source, prefix + ".mlp.fc_in", weight_storage_type, config.intermediate_size, config.hidden_size, true);
-        w.fc_out = modules::binding::linear_from_source(*weights_->store, source, prefix + ".mlp.fc_out", weight_storage_type, config.hidden_size, config.intermediate_size, true);
-        weights_->layers.push_back(std::move(w));
+        weights_->layers.push_back(load_transformer_layer(
+            *weights_->store, source, prefix, weight_storage_type, config.hidden_size, config.intermediate_size));
     }
-    weights_->final_norm_weight = weights_->store->load_f32_tensor(source, "transformer.ln_f.weight", {config.hidden_size});
-    weights_->final_norm_bias = weights_->store->load_f32_tensor(source, "transformer.ln_f.bias", {config.hidden_size});
+    weights_->final_norm = modules::binding::norm_from_source(*weights_->store, source, "transformer.ln_f", config.hidden_size);
     weights_->store->upload();
     prefill_graph_arena_bytes_ = prefill_graph_arena_bytes;
     decode_graph_arena_bytes_ = decode_graph_arena_bytes;
@@ -647,7 +627,7 @@ std::vector<float> MossTTSNanoGlobalTransformerRuntime::prefill(
             set_rows);
     }
     hidden = modules::LayerNormModule({hidden_size, config.layer_norm_epsilon, true, true})
-                 .build(ctx, hidden, {weights_->final_norm_weight, weights_->final_norm_bias});
+                 .build(ctx, hidden, weights_->final_norm);
     hidden = core::ensure_backend_addressable_layout(ctx, hidden);
     auto output = modules::ReshapeModule({core::TensorShape::from_dims({steps, hidden_size})}).build(ctx, hidden);
     output = core::ensure_backend_addressable_layout(ctx, output);

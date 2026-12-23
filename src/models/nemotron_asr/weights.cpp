@@ -14,44 +14,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 namespace binding = engine::modules::binding;
 
-engine::modules::LinearWeights load_linear(
-    engine::core::BackendWeightStore & store,
-    const engine::assets::TensorSource & source,
-    const std::string & prefix,
-    engine::assets::TensorStorageType storage_type,
-    int64_t out_features,
-    int64_t in_features,
-    bool use_bias) {
-    engine::modules::LinearWeights weights;
-    weights.weight = store.load_tensor(source, prefix + ".weight", storage_type, {out_features, in_features});
-    if (use_bias) {
-        weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_features});
-    }
-    return weights;
-}
-
-engine::modules::Conv2dWeights load_conv2d(
-    engine::core::BackendWeightStore & store,
-    const engine::assets::TensorSource & source,
-    const std::string & prefix,
-    engine::assets::TensorStorageType storage_type,
-    int64_t out_channels,
-    int64_t in_channels,
-    int64_t kernel_h,
-    int64_t kernel_w,
-    bool use_bias) {
-    engine::modules::Conv2dWeights weights;
-    weights.weight = store.load_tensor(
-        source,
-        prefix + ".weight",
-        storage_type,
-        {out_channels, in_channels, kernel_h, kernel_w});
-    if (use_bias) {
-        weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
-    }
-    return weights;
-}
-
 engine::modules::RelativeAttentionWeights load_relative_attention(
     engine::core::BackendWeightStore & store,
     const engine::assets::TensorSource & source,
@@ -61,10 +23,9 @@ engine::modules::RelativeAttentionWeights load_relative_attention(
     int64_t heads,
     int64_t head_dim) {
     engine::modules::RelativeAttentionWeights weights;
-    weights.attention.q_weight = store.load_tensor(source, prefix + ".q_proj.weight", storage_type, {hidden, hidden});
-    weights.attention.k_weight = store.load_tensor(source, prefix + ".k_proj.weight", storage_type, {hidden, hidden});
-    weights.attention.v_weight = store.load_tensor(source, prefix + ".v_proj.weight", storage_type, {hidden, hidden});
-    weights.attention.out_weight = store.load_tensor(source, prefix + ".o_proj.weight", storage_type, {hidden, hidden});
+    weights.attention = binding::attention_from_source(
+        store, source, prefix + ".q_proj", prefix + ".k_proj", prefix + ".v_proj", prefix + ".o_proj",
+        storage_type, hidden, hidden, hidden, false, false);
     weights.pos_weight = store.load_tensor(source, prefix + ".relative_k_proj.weight", storage_type, {hidden, hidden});
     weights.pos_bias_u = store.load_f32_tensor(source, prefix + ".bias_u", {heads, head_dim});
     weights.pos_bias_v = store.load_f32_tensor(source, prefix + ".bias_v", {heads, head_dim});
@@ -80,7 +41,7 @@ NemotronSubsamplingWeights load_subsampling(
     NemotronSubsamplingWeights weights;
     const auto & enc = config.encoder;
     const int64_t channels = enc.subsampling_channels;
-    weights.conv_in = load_conv2d(
+    weights.conv_in = binding::conv2d_from_source(
         store,
         source,
         "encoder.subsampling.conv_in",
@@ -93,14 +54,10 @@ NemotronSubsamplingWeights load_subsampling(
     weights.layers.resize(2);
     for (size_t i = 0; i < weights.layers.size(); ++i) {
         const std::string prefix = "encoder.subsampling.layers." + std::to_string(i);
-        weights.layers[i].depthwise_weight = store.load_tensor(
-            source,
-            prefix + ".depthwise_conv.weight",
-            conv_storage_type,
-            {channels, 1, enc.subsampling_kernel, enc.subsampling_kernel});
-        weights.layers[i].depthwise_bias =
-            store.load_f32_tensor(source, prefix + ".depthwise_conv.bias", {channels});
-        weights.layers[i].pointwise = load_conv2d(
+        weights.layers[i].depthwise = binding::conv2d_from_source(
+            store, source, prefix + ".depthwise_conv", conv_storage_type,
+            channels, 1, enc.subsampling_kernel, enc.subsampling_kernel, true);
+        weights.layers[i].pointwise = binding::conv2d_from_source(
             store,
             source,
             prefix + ".pointwise_conv",
@@ -112,7 +69,7 @@ NemotronSubsamplingWeights load_subsampling(
             true);
     }
     const int64_t freq_after = config.frontend.feature_size / enc.subsampling_factor + 1;
-    weights.linear = load_linear(
+    weights.linear = binding::linear_from_source(
         store,
         source,
         "encoder.subsampling.linear",
@@ -141,10 +98,10 @@ NemotronFastConformerEncoderLayerWeights load_encoder_layer(
     layer.conv_norm = binding::norm_from_source(store, source, prefix + ".conv.norm", hidden);
     layer.norm_feed_forward2 = binding::norm_from_source(store, source, prefix + ".norm_feed_forward2", hidden);
     layer.norm_out = binding::norm_from_source(store, source, prefix + ".norm_out", hidden);
-    layer.ff1_linear1 = load_linear(store, source, prefix + ".feed_forward1.linear1", matmul_storage_type, enc.intermediate_size, hidden, false);
-    layer.ff1_linear2 = load_linear(store, source, prefix + ".feed_forward1.linear2", matmul_storage_type, hidden, enc.intermediate_size, false);
-    layer.ff2_linear1 = load_linear(store, source, prefix + ".feed_forward2.linear1", matmul_storage_type, enc.intermediate_size, hidden, false);
-    layer.ff2_linear2 = load_linear(store, source, prefix + ".feed_forward2.linear2", matmul_storage_type, hidden, enc.intermediate_size, false);
+    layer.ff1_linear1 = binding::linear_from_source(store, source, prefix + ".feed_forward1.linear1", matmul_storage_type, enc.intermediate_size, hidden, false);
+    layer.ff1_linear2 = binding::linear_from_source(store, source, prefix + ".feed_forward1.linear2", matmul_storage_type, hidden, enc.intermediate_size, false);
+    layer.ff2_linear1 = binding::linear_from_source(store, source, prefix + ".feed_forward2.linear1", matmul_storage_type, enc.intermediate_size, hidden, false);
+    layer.ff2_linear2 = binding::linear_from_source(store, source, prefix + ".feed_forward2.linear2", matmul_storage_type, hidden, enc.intermediate_size, false);
     layer.self_attn = load_relative_attention(store, source, prefix + ".self_attn", matmul_storage_type, hidden, enc.heads, head_dim);
     layer.conv_pointwise1 = {
         store.load_tensor_as_shape(
@@ -155,10 +112,8 @@ NemotronFastConformerEncoderLayerWeights load_encoder_layer(
             engine::core::TensorShape::from_dims({2 * hidden, hidden})),
         std::nullopt,
     };
-    layer.conv_depthwise = {
-        store.load_tensor(source, prefix + ".conv.depthwise_conv.weight", conv_storage_type, {hidden, 1, enc.conv_kernel}),
-        std::nullopt,
-    };
+    layer.conv_depthwise = binding::depthwise_conv1d_from_source(
+        store, source, prefix + ".conv.depthwise_conv", conv_storage_type, hidden, enc.conv_kernel, false);
     layer.conv_pointwise2 = {
         store.load_tensor_as_shape(
             source,
@@ -183,7 +138,7 @@ NemotronFastConformerEncoderWeights load_encoder_weights(
     for (int64_t i = 0; i < config.encoder.layers; ++i) {
         weights.layers.push_back(load_encoder_layer(store, source, config, i, matmul_storage_type, conv_storage_type));
     }
-    weights.prompt_linear1 = load_linear(
+    weights.prompt_linear1 = binding::linear_from_source(
         store,
         source,
         "prompt_projector.linear_1",
@@ -191,7 +146,7 @@ NemotronFastConformerEncoderWeights load_encoder_weights(
         config.prompt_intermediate_size,
         config.encoder.hidden_size + config.num_prompts,
         true);
-    weights.prompt_linear2 = load_linear(
+    weights.prompt_linear2 = binding::linear_from_source(
         store,
         source,
         "prompt_projector.linear_2",
@@ -199,7 +154,7 @@ NemotronFastConformerEncoderWeights load_encoder_weights(
         config.encoder.hidden_size,
         config.prompt_intermediate_size,
         true);
-    weights.encoder_projector = load_linear(
+    weights.encoder_projector = binding::linear_from_source(
         store,
         source,
         "encoder_projector",
@@ -221,17 +176,10 @@ NemotronRnntDecoderWeights load_decoder_weights(
         "decoder.embedding.weight",
         storage_type,
         {config.vocab_size, config.decoder_hidden_size});
-    weights.lstm_layers.reserve(static_cast<size_t>(config.decoder_layers));
-    for (int64_t layer = 0; layer < config.decoder_layers; ++layer) {
-        const std::string prefix = "decoder.lstm.";
-        weights.lstm_layers.push_back({
-            store.load_tensor(source, prefix + "weight_ih_l" + std::to_string(layer), storage_type, {4 * config.decoder_hidden_size, config.decoder_hidden_size}),
-            store.load_tensor(source, prefix + "weight_hh_l" + std::to_string(layer), storage_type, {4 * config.decoder_hidden_size, config.decoder_hidden_size}),
-            store.load_f32_tensor(source, prefix + "bias_ih_l" + std::to_string(layer), {4 * config.decoder_hidden_size}),
-            store.load_f32_tensor(source, prefix + "bias_hh_l" + std::to_string(layer), {4 * config.decoder_hidden_size}),
-        });
-    }
-    weights.decoder_projector = load_linear(
+    weights.lstm_layers = binding::lstm_stack_from_source(
+        store, source, "decoder.lstm", config.decoder_layers,
+        config.decoder_hidden_size, config.decoder_hidden_size, storage_type).layers;
+    weights.decoder_projector = binding::linear_from_source(
         store,
         source,
         "decoder.decoder_projector",
@@ -239,7 +187,7 @@ NemotronRnntDecoderWeights load_decoder_weights(
         config.decoder_hidden_size,
         config.decoder_hidden_size,
         true);
-    weights.joint_head = load_linear(
+    weights.joint_head = binding::linear_from_source(
         store,
         source,
         "joint.head",

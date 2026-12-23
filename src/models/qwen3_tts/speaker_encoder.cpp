@@ -49,25 +49,20 @@ struct GgmlContextDeleter {
     }
 };
 
-struct ConvWeights {
-    int64_t in_channels = 0;
-    int64_t out_channels = 0;
-    int64_t kernel = 0;
-    int64_t dilation = 1;
-    core::TensorValue weight;
-    core::TensorValue bias;
+struct SpeakerConv {
+    modules::Conv1dConfig config;
+    modules::Conv1dWeights weights;
 };
 
 struct SERes2NetWeights {
-    ConvWeights tdnn1;
-    std::vector<ConvWeights> res2net;
-    ConvWeights tdnn2;
-    ConvWeights se_conv1;
-    ConvWeights se_conv2;
-    int64_t dilation = 1;
+    SpeakerConv tdnn1;
+    std::vector<SpeakerConv> res2net;
+    SpeakerConv tdnn2;
+    SpeakerConv se_conv1;
+    SpeakerConv se_conv2;
 };
 
-ConvWeights load_conv(
+SpeakerConv load_conv(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
     const std::string & prefix,
@@ -76,15 +71,11 @@ ConvWeights load_conv(
     int64_t in_channels,
     int64_t kernel,
     int64_t dilation = 1) {
-    const std::string full = "speaker_encoder." + prefix;
-    ConvWeights conv;
-    conv.in_channels = in_channels;
-    conv.out_channels = out_channels;
-    conv.kernel = kernel;
-    conv.dilation = dilation;
-    conv.weight = store.load_tensor(source, full + ".weight", storage_type, {out_channels, in_channels, kernel});
-    conv.bias = store.load_tensor(source, full + ".bias", assets::TensorStorageType::F32, {out_channels});
-    return conv;
+    return {
+        {in_channels, out_channels, kernel, 1, 0, static_cast<int>(dilation), true},
+        binding::conv1d_from_source(store, source, "speaker_encoder." + prefix, storage_type,
+                                    out_channels, in_channels, kernel, true),
+    };
 }
 
 }  // namespace
@@ -114,41 +105,30 @@ namespace {
 core::TensorValue conv1d(
     core::ModuleBuildContext & ctx,
     core::TensorValue x,
-    const ConvWeights & conv,
-    core::ConstantTensorCache & constants) {
-    if (x.shape.dims[1] != conv.in_channels) {
+    const SpeakerConv & conv) {
+    if (x.shape.dims[1] != conv.config.in_channels) {
         throw std::runtime_error("Qwen3 speaker conv channel mismatch");
     }
-    const int64_t padding = conv.dilation * (conv.kernel - 1) / 2;
+    const int64_t padding = conv.config.dilation * (conv.config.kernel_size - 1) / 2;
     if (padding > 0) {
         x = modules::ReflectPad1dModule({padding, padding}).build(ctx, x);
     }
-    return modules::Conv1dModule({
-        conv.in_channels,
-        conv.out_channels,
-        conv.kernel,
-        1,
-        0,
-        static_cast<int>(conv.dilation),
-        true,
-    }).build(ctx, x, binding::conv1d_data(constants, conv.weight, conv.bias));
+    return modules::Conv1dModule(conv.config).build(ctx, x, conv.weights);
 }
 
 core::TensorValue tdnn(
     core::ModuleBuildContext & ctx,
     core::TensorValue x,
-    const ConvWeights & conv,
-    core::ConstantTensorCache & constants) {
-    x = conv1d(ctx, x, conv, constants);
+    const SpeakerConv & conv) {
+    x = conv1d(ctx, x, conv);
     return modules::ReluModule{}.build(ctx, x);
 }
 
 core::TensorValue se_res2net(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
-    const SERes2NetWeights & block,
-    core::ConstantTensorCache & constants) {
-    auto y = tdnn(ctx, input, block.tdnn1, constants);
+    const SERes2NetWeights & block) {
+    auto y = tdnn(ctx, input, block.tdnn1);
     core::TensorValue merged;
     core::TensorValue previous;
     constexpr int64_t scale = 8;
@@ -159,27 +139,26 @@ core::TensorValue se_res2net(
         if (i == 0) {
             out = chunk;
         } else if (i == 1) {
-            out = tdnn(ctx, chunk, block.res2net[0], constants);
+            out = tdnn(ctx, chunk, block.res2net[0]);
         } else {
-            out = tdnn(ctx, modules::ResidualAddModule{}.build(ctx, chunk, previous), block.res2net[static_cast<size_t>(i - 1)], constants);
+            out = tdnn(ctx, modules::ResidualAddModule{}.build(ctx, chunk, previous), block.res2net[static_cast<size_t>(i - 1)]);
         }
         previous = out;
         merged = merged.valid() ? modules::ConcatModule({1}).build(ctx, merged, out) : out;
     }
-    y = tdnn(ctx, merged, block.tdnn2, constants);
+    y = tdnn(ctx, merged, block.tdnn2);
     y = modules::SqueezeExcite1dModule({512, 128, true}).build(
         ctx,
         y,
-        {binding::conv1d_data(constants, block.se_conv1.weight, block.se_conv1.bias),
-         binding::conv1d_data(constants, block.se_conv2.weight, block.se_conv2.bias)});
+        {block.se_conv1.weights, block.se_conv2.weights});
     return modules::ResidualAddModule{}.build(ctx, y, input);
 }
 
 core::TensorValue attentive_statistics_pool(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & x,
-    const ConvWeights & tdnn_conv,
-    const ConvWeights & attention_conv,
+    const SpeakerConv & tdnn_conv,
+    const SpeakerConv & attention_conv,
     core::ConstantTensorCache & constants) {
     auto mean = modules::ReduceMeanModule({2}).build(ctx, x);
     auto mean_rep = modules::RepeatModule({x.shape}).build(ctx, mean);
@@ -195,9 +174,9 @@ core::TensorValue attentive_statistics_pool(
         ctx,
         modules::ConcatModule({1}).build(ctx, x, mean_rep),
         std_rep);
-    attention = tdnn(ctx, attention, tdnn_conv, constants);
+    attention = tdnn(ctx, attention, tdnn_conv);
     attention = modules::TanhModule{}.build(ctx, attention);
-    attention = conv1d(ctx, attention, attention_conv, constants);
+    attention = conv1d(ctx, attention, attention_conv);
     auto weights = modules::SoftmaxModule{}.build(ctx, attention);
 
     auto weighted = modules::MulModule{}.build(ctx, x, weights);
@@ -216,12 +195,12 @@ core::TensorValue attentive_statistics_pool(
 
 struct Qwen3TTSEcapaTdnnEncoderWeights {
     std::shared_ptr<core::BackendWeightStore> store;
-    ConvWeights block0;
+    SpeakerConv block0;
     std::vector<SERes2NetWeights> blocks;
-    ConvWeights mfa;
-    ConvWeights asp_tdnn;
-    ConvWeights asp_conv;
-    ConvWeights fc;
+    SpeakerConv mfa;
+    SpeakerConv asp_tdnn;
+    SpeakerConv asp_conv;
+    SpeakerConv fc;
     int64_t embedding_dim = 0;
 };
 
@@ -259,7 +238,6 @@ std::shared_ptr<const Qwen3TTSEcapaTdnnEncoderWeights> load_weights(
         layer.tdnn2 = load_conv(*weights->store, source, prefix + ".tdnn2.conv", conv_weight_storage_type, 512, 512, 1, 1);
         layer.se_conv1 = load_conv(*weights->store, source, prefix + ".se_block.conv1", conv_weight_storage_type, 128, 512, 1, 1);
         layer.se_conv2 = load_conv(*weights->store, source, prefix + ".se_block.conv2", conv_weight_storage_type, 512, 128, 1, 1);
-        layer.dilation = dilation;
         weights->blocks.push_back(std::move(layer));
     }
     weights->mfa = load_conv(*weights->store, source, "mfa.conv", conv_weight_storage_type, 1536, 1536, 1, 1);
@@ -313,19 +291,19 @@ public:
         auto input = core::make_tensor(build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, kFeatureDim, frames_}));
         input_ = input.tensor;
         constants_.begin_graph();
-        auto x = tdnn(build_ctx, input, weights_->block0, constants_);
+        auto x = tdnn(build_ctx, input, weights_->block0);
         std::vector<core::TensorValue> hidden;
         for (const auto & block : weights_->blocks) {
-            x = se_res2net(build_ctx, x, block, constants_);
+            x = se_res2net(build_ctx, x, block);
             hidden.push_back(x);
         }
         x = modules::ConcatModule({1}).build(
             build_ctx,
             modules::ConcatModule({1}).build(build_ctx, hidden[0], hidden[1]),
             hidden[2]);
-        x = tdnn(build_ctx, x, weights_->mfa, constants_);
+        x = tdnn(build_ctx, x, weights_->mfa);
         x = attentive_statistics_pool(build_ctx, x, weights_->asp_tdnn, weights_->asp_conv, constants_);
-        output_ = conv1d(build_ctx, x, weights_->fc, constants_).tensor;
+        output_ = conv1d(build_ctx, x, weights_->fc).tensor;
         ggml_set_output(output_);
         graph_ = ggml_new_graph_custom(ctx_.get(), 4096, false);
         ggml_build_forward_expand(graph_, output_);

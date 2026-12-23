@@ -4,6 +4,8 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/core/module.h"
+#include "engine/framework/modules/speech_encoders/s3_tokenizer.h"
+#include "engine/framework/modules/weight_binding.h"
 
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -13,63 +15,14 @@
 namespace engine::models::chatterbox::components {
 namespace {
 
+namespace binding = modules::binding;
+
 inline int torch_round_to_int(float value) {
     return static_cast<int>(std::nearbyint(value));
 }
 
 bool same_backend(const engine::core::BackendConfig & lhs, const engine::core::BackendConfig & rhs) {
     return lhs.type == rhs.type && lhs.device == rhs.device && lhs.threads == rhs.threads;
-}
-
-S3TokenizerV2Weights::Conv1dWeights load_tokenizer_conv1d(
-    engine::core::BackendWeightStore & store,
-    const engine::assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t out_channels,
-    int64_t in_channels,
-    int64_t kernel,
-    int64_t stride,
-    int64_t padding,
-    engine::assets::TensorStorageType weight_storage_type) {
-    S3TokenizerV2Weights::Conv1dWeights conv;
-    conv.out_channels = out_channels;
-    conv.in_channels = in_channels;
-    conv.kernel = kernel;
-    conv.stride = stride;
-    conv.padding = padding;
-    conv.weight_tensor = store.load_tensor(source, prefix + ".weight", weight_storage_type, {out_channels, in_channels, kernel});
-    conv.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
-    return conv;
-}
-
-S3TokenizerV2Weights::LayerNormWeights load_tokenizer_layer_norm(
-    engine::core::BackendWeightStore & store,
-    const engine::assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t channels) {
-    S3TokenizerV2Weights::LayerNormWeights weights;
-    weights.weight_tensor = store.load_f32_tensor(source, prefix + ".weight", {channels});
-    weights.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {channels});
-    return weights;
-}
-
-S3TokenizerV2Weights::LinearWeights load_tokenizer_linear(
-    engine::core::BackendWeightStore & store,
-    const engine::assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t out_features,
-    int64_t in_features,
-    bool use_bias,
-    engine::assets::TensorStorageType weight_storage_type) {
-    S3TokenizerV2Weights::LinearWeights linear;
-    linear.out_features = out_features;
-    linear.in_features = in_features;
-    linear.use_bias = use_bias;
-    linear.weight_tensor = store.load_tensor(source, prefix + ".weight", weight_storage_type, {out_features, in_features});
-    if (use_bias) {
-        linear.bias_tensor = store.load_f32_tensor(source, prefix + ".bias", {out_features});
-    }
-    return linear;
 }
 
 engine::core::TensorValue contiguous(
@@ -124,44 +77,45 @@ engine::core::TensorValue batched_matmul(
 engine::core::TensorValue linear_lastdim(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const S3TokenizerV2Weights::LinearWeights & weights) {
+    const modules::LinearWeights & weights) {
+    const int64_t out_features = weights.weight.shape.dims[0];
     const int64_t rows = input.shape.prefix_elements();
     auto flat = engine::core::reshape_tensor(
         ctx,
         contiguous(ctx, input),
         engine::core::TensorShape::from_dims({rows, input.shape.last_dim()}));
     auto projected = engine::core::wrap_tensor(
-        ggml_mul_mat(ctx.ggml, weights.weight_tensor.tensor, flat.tensor),
-        engine::core::TensorShape::from_dims({rows, weights.out_features}),
+        ggml_mul_mat(ctx.ggml, weights.weight.tensor, flat.tensor),
+        engine::core::TensorShape::from_dims({rows, out_features}),
         GGML_TYPE_F32);
-    if (weights.use_bias) {
+    if (weights.bias) {
         const auto bias_view = engine::core::reshape_tensor(
             ctx,
-            weights.bias_tensor,
-            engine::core::TensorShape::from_dims({1, weights.out_features}));
+            *weights.bias,
+            engine::core::TensorShape::from_dims({1, out_features}));
         projected = engine::core::wrap_tensor(
             ggml_add(ctx.ggml, projected.tensor, bias_view.tensor),
             projected.shape,
             GGML_TYPE_F32);
     }
-    return engine::core::reshape_tensor(ctx, projected, input.shape.with_last_dim(weights.out_features));
+    return engine::core::reshape_tensor(ctx, projected, input.shape.with_last_dim(out_features));
 }
 
 engine::core::TensorValue layer_norm_lastdim(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const S3TokenizerV2Weights::LayerNormWeights & weights,
+    const modules::NormWeights & weights,
     float eps = 1.0e-5f) {
     auto normalized = engine::core::wrap_tensor(
         ggml_norm(ctx.ggml, contiguous(ctx, input).tensor, eps),
         input.shape,
         GGML_TYPE_F32);
     auto scaled = engine::core::wrap_tensor(
-        ggml_mul(ctx.ggml, contiguous(ctx, normalized).tensor, weights.weight_tensor.tensor),
+        ggml_mul(ctx.ggml, contiguous(ctx, normalized).tensor, weights.weight->tensor),
         input.shape,
         GGML_TYPE_F32);
     return engine::core::wrap_tensor(
-        ggml_add(ctx.ggml, contiguous(ctx, scaled).tensor, weights.bias_tensor.tensor),
+        ggml_add(ctx.ggml, contiguous(ctx, scaled).tensor, weights.bias->tensor),
         input.shape,
         GGML_TYPE_F32);
 }
@@ -272,25 +226,26 @@ engine::core::TensorValue negate_tensor(
 engine::core::TensorValue tokenizer_conv1d_bct(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const S3TokenizerV2Weights::Conv1dWeights & weights) {
+    const modules::Conv1dWeights & weights,
+    const modules::S3TokenizerConfig & config) {
     const int64_t batch = input.shape.dims[0];
     const int64_t in_frames = input.shape.dims[2];
     const int64_t out_frames =
-        (in_frames + 2 * weights.padding - weights.kernel) / weights.stride + 1;
+        (in_frames + 2 * config.conv_padding - config.conv_kernel) / config.conv_stride + 1;
     auto output = engine::core::wrap_tensor(
         ggml_conv_1d(
             ctx.ggml,
-            contiguous(ctx, weights.weight_tensor).tensor,
+            contiguous(ctx, weights.weight).tensor,
             contiguous(ctx, input).tensor,
-            static_cast<int>(weights.stride),
-            static_cast<int>(weights.padding),
+            static_cast<int>(config.conv_stride),
+            static_cast<int>(config.conv_padding),
             1),
-        engine::core::TensorShape::from_dims({batch, weights.out_channels, out_frames}),
+        engine::core::TensorShape::from_dims({batch, config.channels, out_frames}),
         GGML_TYPE_F32);
     const auto bias_view = engine::core::reshape_tensor(
         ctx,
-        weights.bias_tensor,
-        engine::core::TensorShape::from_dims({1, weights.out_channels, 1}));
+        *weights.bias,
+        engine::core::TensorShape::from_dims({1, config.channels, 1}));
     return engine::core::wrap_tensor(
         ggml_add(ctx.ggml, output.tensor, bias_view.tensor),
         output.shape,
@@ -373,11 +328,11 @@ public:
             GGML_TYPE_F32,
             engine::core::TensorShape::from_dims({batch, input_mels, input_frames}));
 
-        auto x = tokenizer_conv1d_bct(ctx, input_, weights.conv1);
+        auto x = tokenizer_conv1d_bct(ctx, input_, weights.conv1, weights.config);
         x = engine::core::wrap_tensor(ggml_gelu_erf(ctx.ggml, x.tensor), x.shape, GGML_TYPE_F32);
         time_ = x.shape.dims[2];
 
-        x = tokenizer_conv1d_bct(ctx, x, weights.conv2);
+        x = tokenizer_conv1d_bct(ctx, x, weights.conv2, weights.config);
         x = engine::core::wrap_tensor(ggml_gelu_erf(ctx.ggml, x.tensor), x.shape, GGML_TYPE_F32);
         time_ = x.shape.dims[2];
 
@@ -404,7 +359,7 @@ public:
             auto q = view_bthd_from_btc_chunk(ctx, qkv, 0, time_, heads, head_dim);
             auto k = view_bthd_from_btc_chunk(ctx, qkv, channels, time_, heads, head_dim);
             auto v_flat = view_btc_last_dim_chunk(ctx, qkv, 2 * channels, channels);
-            auto fsmn = tokenizer_fsmn_btc(ctx, v_flat, block.fsmn_weight_tensor);
+            auto fsmn = tokenizer_fsmn_btc(ctx, v_flat, block.fsmn.weight);
 
             auto v = view_bthd_from_btc_chunk(ctx, qkv, 2 * channels, time_, heads, head_dim);
 
@@ -613,44 +568,30 @@ static std::shared_ptr<const S3TokenizerV2Weights> load_s3tokenizer_v2_weights(
     const engine::core::ExecutionContext & execution_context,
     engine::assets::TensorStorageType weight_storage_type) {
     auto weights = std::make_shared<S3TokenizerV2Weights>();
+    weights->config.weight_storage_type = weight_storage_type;
     weights->execution_context = &execution_context;
     weights->store = std::make_shared<engine::core::BackendWeightStore>(
         execution_context.backend(),
         execution_context.backend_type(),
         "chatterbox.s3_tokenizer.weights",
-        768ull * 1024ull * 1024ull);
-    weights->conv1 = load_tokenizer_conv1d(
-        *weights->store,
-        source,
-        "tokenizer.encoder.conv1",
-        1280,
-        128,
-        3,
-        2,
-        1,
-        weight_storage_type);
-    weights->conv2 = load_tokenizer_conv1d(
-        *weights->store,
-        source,
-        "tokenizer.encoder.conv2",
-        1280,
-        1280,
-        3,
-        2,
-        1,
-        weight_storage_type);
+        weights->config.weight_context_bytes);
+    const auto & config = weights->config;
+    weights->conv1 = binding::conv1d_from_source(
+        *weights->store, source, "tokenizer.encoder.conv1", weight_storage_type,
+        config.channels, config.input_mels, config.conv_kernel, true);
+    weights->conv2 = binding::conv1d_from_source(
+        *weights->store, source, "tokenizer.encoder.conv2", weight_storage_type,
+        config.channels, config.channels, config.conv_kernel, true);
     weights->blocks.resize(6);
     for (int layer = 0; layer < 6; ++layer) {
         const std::string prefix = "tokenizer.encoder.blocks." + std::to_string(layer);
         auto & block = weights->blocks[static_cast<size_t>(layer)];
-        block.attn_ln = load_tokenizer_layer_norm(*weights->store, source, prefix + ".attn_ln", 1280);
-        block.attn_qkv_packed.out_features = 1280 * 3;
-        block.attn_qkv_packed.in_features = 1280;
-        block.attn_qkv_packed.use_bias = true;
-        std::vector<float> qkv_weight(static_cast<size_t>(block.attn_qkv_packed.out_features * block.attn_qkv_packed.in_features));
-        auto query_weight = read_f32_tensor(source, prefix + ".attn.query.weight", {1280, 1280});
-        auto key_weight = read_f32_tensor(source, prefix + ".attn.key.weight", {1280, 1280});
-        auto value_weight = read_f32_tensor(source, prefix + ".attn.value.weight", {1280, 1280});
+        block.attn_ln = binding::norm_from_source(*weights->store, source, prefix + ".attn_ln", config.channels);
+        const int64_t qkv_out_features = 3 * config.channels;
+        std::vector<float> qkv_weight(static_cast<size_t>(qkv_out_features * config.channels));
+        auto query_weight = read_f32_tensor(source, prefix + ".attn.query.weight", {config.channels, config.channels});
+        auto key_weight = read_f32_tensor(source, prefix + ".attn.key.weight", {config.channels, config.channels});
+        auto value_weight = read_f32_tensor(source, prefix + ".attn.value.weight", {config.channels, config.channels});
         std::copy(
             query_weight.begin(),
             query_weight.end(),
@@ -658,14 +599,14 @@ static std::shared_ptr<const S3TokenizerV2Weights> load_s3tokenizer_v2_weights(
         std::copy(
             key_weight.begin(),
             key_weight.end(),
-            qkv_weight.begin() + static_cast<ptrdiff_t>(1280 * 1280));
+            qkv_weight.begin() + static_cast<ptrdiff_t>(config.channels * config.channels));
         std::copy(
             value_weight.begin(),
             value_weight.end(),
-            qkv_weight.begin() + static_cast<ptrdiff_t>(2 * 1280 * 1280));
-        std::vector<float> qkv_bias(static_cast<size_t>(block.attn_qkv_packed.out_features), 0.0f);
-        auto query_bias = read_f32_tensor(source, prefix + ".attn.query.bias", {1280});
-        auto value_bias = read_f32_tensor(source, prefix + ".attn.value.bias", {1280});
+            qkv_weight.begin() + static_cast<ptrdiff_t>(2 * config.channels * config.channels));
+        std::vector<float> qkv_bias(static_cast<size_t>(qkv_out_features), 0.0f);
+        auto query_bias = read_f32_tensor(source, prefix + ".attn.query.bias", {config.channels});
+        auto value_bias = read_f32_tensor(source, prefix + ".attn.value.bias", {config.channels});
         std::copy(
             query_bias.begin(),
             query_bias.end(),
@@ -673,54 +614,29 @@ static std::shared_ptr<const S3TokenizerV2Weights> load_s3tokenizer_v2_weights(
         std::copy(
             value_bias.begin(),
             value_bias.end(),
-            qkv_bias.begin() + static_cast<ptrdiff_t>(2 * 1280));
-        block.attn_qkv_packed.weight_tensor = weights->store->make_from_f32(
-            engine::core::TensorShape::from_dims({block.attn_qkv_packed.out_features, block.attn_qkv_packed.in_features}),
+            qkv_bias.begin() + static_cast<ptrdiff_t>(2 * config.channels));
+        block.attn_qkv_packed.weight = weights->store->make_from_f32(
+            engine::core::TensorShape::from_dims({qkv_out_features, config.channels}),
             weight_storage_type,
             std::move(qkv_weight));
-        block.attn_qkv_packed.bias_tensor = weights->store->make_f32(
-            engine::core::TensorShape::from_dims({block.attn_qkv_packed.out_features}),
+        block.attn_qkv_packed.bias = weights->store->make_f32(
+            engine::core::TensorShape::from_dims({qkv_out_features}),
             std::move(qkv_bias));
-        block.attn_out = load_tokenizer_linear(
-            *weights->store,
-            source,
-            prefix + ".attn.out",
-            1280,
-            1280,
-            true,
-            weight_storage_type);
-        auto fsmn_weight = read_f32_tensor(source, prefix + ".attn.fsmn_block.weight", {1280, 1, 31});
-        block.fsmn_weight_tensor = weights->store->make_from_f32(
-            engine::core::TensorShape::from_dims({1280, 1, 31}),
+        block.attn_out = binding::linear_from_source(
+            *weights->store, source, prefix + ".attn.out", weight_storage_type, config.channels, config.channels, true);
+        auto fsmn_weight = read_f32_tensor(source, prefix + ".attn.fsmn_block.weight", {config.channels, 1, config.fsmn_kernel});
+        block.fsmn.weight = weights->store->make_from_f32(
+            engine::core::TensorShape::from_dims({config.channels, 1, config.fsmn_kernel}),
             weight_storage_type,
             std::move(fsmn_weight));
-        block.mlp_ln = load_tokenizer_layer_norm(*weights->store, source, prefix + ".mlp_ln", 1280);
-        block.mlp_fc1 = load_tokenizer_linear(
-            *weights->store,
-            source,
-            prefix + ".mlp.0",
-            5120,
-            1280,
-            true,
-            weight_storage_type);
-        block.mlp_fc2 = load_tokenizer_linear(
-            *weights->store,
-            source,
-            prefix + ".mlp.2",
-            1280,
-            5120,
-            true,
-            weight_storage_type);
+        block.mlp_ln = binding::norm_from_source(*weights->store, source, prefix + ".mlp_ln", config.channels);
+        block.mlp_fc1 = binding::linear_from_source(
+            *weights->store, source, prefix + ".mlp.0", weight_storage_type, 4 * config.channels, config.channels, true);
+        block.mlp_fc2 = binding::linear_from_source(
+            *weights->store, source, prefix + ".mlp.2", weight_storage_type, config.channels, 4 * config.channels, true);
     }
-    weights->quantizer_project_down =
-        load_tokenizer_linear(
-            *weights->store,
-            source,
-            "tokenizer.quantizer._codebook.project_down",
-            8,
-            1280,
-            true,
-            weight_storage_type);
+    weights->quantizer_project_down = binding::linear_from_source(
+        *weights->store, source, "tokenizer.quantizer._codebook.project_down", weight_storage_type, config.quantizer_dim, config.channels, true);
     weights->store->upload();
     return weights;
 }

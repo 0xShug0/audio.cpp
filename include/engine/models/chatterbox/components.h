@@ -14,6 +14,7 @@
 
 namespace engine::modules {
 struct HiftVocoderWeights;
+struct S3TokenizerWeights;
 }  // namespace engine::modules
 
 namespace engine::models::chatterbox {
@@ -27,7 +28,7 @@ struct EmbedReferenceOutputs : codecs::s3gen::S3GenConditioning {
 void apply_s3_trim_fade(std::vector<float> & waveform, int sample_rate);
 
 namespace components {
-struct S3TokenizerV2Weights;
+using S3TokenizerV2Weights = modules::S3TokenizerWeights;
 }  // namespace components
 
 struct SpeakerEncoderOutputs {

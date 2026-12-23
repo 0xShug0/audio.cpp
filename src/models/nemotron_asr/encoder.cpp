@@ -201,7 +201,7 @@ engine::core::TensorValue build_causal_subsampling(
 
     x = pad_causal_2d(ctx, x, k, s, false);
     x = engine::modules::DepthwiseConv2dModule({enc.subsampling_channels, k, k, static_cast<int>(s), static_cast<int>(s), 0, 0, 1, 1, true})
-            .build(ctx, x, {weights.layers[0].depthwise_weight, weights.layers[0].depthwise_bias});
+            .build(ctx, x, weights.layers[0].depthwise);
     x = engine::modules::TimeMask4dModule().build(ctx, x, mask2);
     x = engine::modules::Conv2dModule({enc.subsampling_channels, enc.subsampling_channels, 1, 1, 1, 1, 0, 0, 1, 1, true})
             .build(ctx, x, weights.layers[0].pointwise);
@@ -209,7 +209,7 @@ engine::core::TensorValue build_causal_subsampling(
 
     x = pad_causal_2d(ctx, x, k, s, false);
     x = engine::modules::DepthwiseConv2dModule({enc.subsampling_channels, k, k, static_cast<int>(s), static_cast<int>(s), 0, 0, 1, 1, true})
-            .build(ctx, x, {weights.layers[1].depthwise_weight, weights.layers[1].depthwise_bias});
+            .build(ctx, x, weights.layers[1].depthwise);
     x = engine::modules::TimeMask4dModule().build(ctx, x, mask3);
     x = engine::modules::Conv2dModule({enc.subsampling_channels, enc.subsampling_channels, 1, 1, 1, 1, 0, 0, 1, 1, true})
             .build(ctx, x, weights.layers[1].pointwise);
@@ -935,7 +935,7 @@ NemotronFastConformerEncoderRuntime::Graph & NemotronFastConformerEncoderRuntime
         ? engine::modules::ConcatModule({2}).build(ctx, zero_time_prefix_4d(ctx, x, 1), engine::modules::ConcatModule({2}).build(ctx, graph->subsampling_cache1, x))
         : engine::modules::ConcatModule({2}).build(ctx, graph->subsampling_cache1, x);
     x = engine::modules::DepthwiseConv2dModule({enc.subsampling_channels, k, k, static_cast<int>(s), static_cast<int>(s), 0, 0, 1, 1, true})
-            .build(ctx, x, {weights.subsampling.layers[0].depthwise_weight, weights.subsampling.layers[0].depthwise_bias});
+            .build(ctx, x, weights.subsampling.layers[0].depthwise);
     x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask2);
     x = engine::modules::Conv2dModule({enc.subsampling_channels, enc.subsampling_channels, 1, 1, 1, 1, 0, 0, 1, 1, true})
             .build(ctx, x, weights.subsampling.layers[0].pointwise);
@@ -949,7 +949,7 @@ NemotronFastConformerEncoderRuntime::Graph & NemotronFastConformerEncoderRuntime
         ? engine::modules::ConcatModule({2}).build(ctx, zero_time_prefix_4d(ctx, x, 1), engine::modules::ConcatModule({2}).build(ctx, graph->subsampling_cache2, x))
         : engine::modules::ConcatModule({2}).build(ctx, graph->subsampling_cache2, x);
     x = engine::modules::DepthwiseConv2dModule({enc.subsampling_channels, k, k, static_cast<int>(s), static_cast<int>(s), 0, 0, 1, 1, true})
-            .build(ctx, x, {weights.subsampling.layers[1].depthwise_weight, weights.subsampling.layers[1].depthwise_bias});
+            .build(ctx, x, weights.subsampling.layers[1].depthwise);
     x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask3);
     x = engine::modules::Conv2dModule({enc.subsampling_channels, enc.subsampling_channels, 1, 1, 1, 1, 0, 0, 1, 1, true})
             .build(ctx, x, weights.subsampling.layers[1].pointwise);

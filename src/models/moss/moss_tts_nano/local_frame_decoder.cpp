@@ -1,4 +1,5 @@
 #include "engine/models/moss/moss_tts_nano/local_frame_decoder.h"
+#include "transformer_weights.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -38,17 +39,6 @@ struct GgmlContextDeleter {
             ggml_free(ctx);
         }
     }
-};
-
-struct TransformerLayerWeights {
-    core::TensorValue ln1_weight;
-    core::TensorValue ln1_bias;
-    modules::LinearWeights c_attn;
-    modules::LinearWeights c_proj;
-    core::TensorValue ln2_weight;
-    core::TensorValue ln2_bias;
-    modules::LinearWeights fc_in;
-    modules::LinearWeights fc_out;
 };
 
 core::TensorValue reshape_heads(
@@ -97,7 +87,7 @@ core::TensorValue cached_local_layer(
     const modules::AddModule add;
     const modules::LayerNormModule norm({config.hidden_size, config.layer_norm_epsilon, true, true});
 
-    auto x = norm.build(ctx, input, {weights.ln1_weight, weights.ln1_bias});
+    auto x = norm.build(ctx, input, weights.ln1);
     auto qkv = modules::LinearModule({config.hidden_size, config.hidden_size * 3, true})
                    .build(ctx, x, {weights.c_attn.weight, weights.c_attn.bias});
     auto q = modules::SliceModule({2, 0, config.hidden_size}).build(ctx, qkv);
@@ -133,7 +123,7 @@ core::TensorValue cached_local_layer(
         input,
         modules::LinearModule({config.hidden_size, config.hidden_size, true})
             .build(ctx, context, {weights.c_proj.weight, weights.c_proj.bias}));
-    auto ff = norm.build(ctx, x, {weights.ln2_weight, weights.ln2_bias});
+    auto ff = norm.build(ctx, x, weights.ln2);
     ff = modules::LinearModule({config.hidden_size, config.intermediate_size, true})
              .build(ctx, ff, {weights.fc_in.weight, weights.fc_in.bias});
     ff = modules::GeluModule({modules::GeluApproximation::Tanh}).build(ctx, ff);
@@ -151,8 +141,7 @@ struct MossTTSNanoLocalFrameDecoderRuntime::Weights {
     std::vector<core::TensorValue> audio_embeddings;
     std::vector<core::TensorValue> audio_lm_heads;
     std::vector<TransformerLayerWeights> layers;
-    core::TensorValue final_norm_weight;
-    core::TensorValue final_norm_bias;
+    modules::NormWeights final_norm;
 };
 
 // One frame = a chain of single-row forwards over a shared 18-slot K/V cache:
@@ -361,7 +350,7 @@ private:
                 set_rows);
         }
         x = modules::LayerNormModule({hidden_size, config.layer_norm_epsilon, true, true})
-                .build(ctx, x, {weights.final_norm_weight, weights.final_norm_bias});
+                .build(ctx, x, weights.final_norm);
         if (k == 0) {
             auto logits = modules::LinearModule({hidden_size, assets_->config.global_transformer.vocab_size, false})
                               .build(ctx, x, {weights.text_lm_head, std::nullopt});
@@ -454,19 +443,10 @@ MossTTSNanoLocalFrameDecoderRuntime::MossTTSNanoLocalFrameDecoderRuntime(
     weights_->layers.reserve(static_cast<size_t>(config.num_hidden_layers));
     for (int64_t layer = 0; layer < config.num_hidden_layers; ++layer) {
         const std::string prefix = "local_transformer.h." + std::to_string(layer);
-        TransformerLayerWeights w;
-        w.ln1_weight = weights_->store->load_f32_tensor(source, prefix + ".ln_1.weight", {config.hidden_size});
-        w.ln1_bias = weights_->store->load_f32_tensor(source, prefix + ".ln_1.bias", {config.hidden_size});
-        w.c_attn = modules::binding::linear_from_source(*weights_->store, source, prefix + ".attn.c_attn", weight_storage_type, config.hidden_size * 3, config.hidden_size, true);
-        w.c_proj = modules::binding::linear_from_source(*weights_->store, source, prefix + ".attn.c_proj", weight_storage_type, config.hidden_size, config.hidden_size, true);
-        w.ln2_weight = weights_->store->load_f32_tensor(source, prefix + ".ln_2.weight", {config.hidden_size});
-        w.ln2_bias = weights_->store->load_f32_tensor(source, prefix + ".ln_2.bias", {config.hidden_size});
-        w.fc_in = modules::binding::linear_from_source(*weights_->store, source, prefix + ".mlp.fc_in", weight_storage_type, config.intermediate_size, config.hidden_size, true);
-        w.fc_out = modules::binding::linear_from_source(*weights_->store, source, prefix + ".mlp.fc_out", weight_storage_type, config.hidden_size, config.intermediate_size, true);
-        weights_->layers.push_back(std::move(w));
+        weights_->layers.push_back(load_transformer_layer(
+            *weights_->store, source, prefix, weight_storage_type, config.hidden_size, config.intermediate_size));
     }
-    weights_->final_norm_weight = weights_->store->load_f32_tensor(source, "local_transformer.ln_f.weight", {config.hidden_size});
-    weights_->final_norm_bias = weights_->store->load_f32_tensor(source, "local_transformer.ln_f.bias", {config.hidden_size});
+    weights_->final_norm = modules::binding::norm_from_source(*weights_->store, source, "local_transformer.ln_f", config.hidden_size);
     weights_->store->upload();
 }
 

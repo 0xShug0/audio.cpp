@@ -12,6 +12,7 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/streaming_conv_modules.h"
 #include "engine/framework/modules/structural_modules.h"
+#include "engine/framework/modules/weight_binding.h"
 
 #include "../../framework/modules/attention/attention_internal.h"
 
@@ -26,6 +27,7 @@ namespace engine::models::higgs_audio_stt {
 namespace assets = engine::assets;
 namespace ai = engine::modules::attention::internal;
 namespace modules = engine::modules;
+namespace binding = modules::binding;
 
 using Clock = std::chrono::steady_clock;
 
@@ -39,74 +41,27 @@ struct GgmlContextDeleter {
     }
 };
 
-struct Conv1dWeightsData {
-    core::TensorValue weight;
-    core::TensorValue bias;
-};
-
-struct LinearWeightsData {
-    core::TensorValue weight;
-    core::TensorValue bias;
-};
-
 struct AudioLayerWeights {
-    core::TensorValue self_attn_norm_weight;
-    core::TensorValue self_attn_norm_bias;
-    core::TensorValue q_proj_weight;
-    core::TensorValue q_proj_bias;
-    core::TensorValue k_proj_weight;
-    core::TensorValue v_proj_weight;
-    core::TensorValue v_proj_bias;
-    core::TensorValue out_proj_weight;
-    core::TensorValue out_proj_bias;
-    core::TensorValue final_norm_weight;
-    core::TensorValue final_norm_bias;
-    core::TensorValue fc1_weight;
-    core::TensorValue fc1_bias;
-    core::TensorValue fc2_weight;
-    core::TensorValue fc2_bias;
+    modules::NormWeights self_attn_norm;
+    modules::LinearWeights q_proj;
+    modules::LinearWeights k_proj;
+    modules::LinearWeights v_proj;
+    modules::LinearWeights out_proj;
+    modules::NormWeights final_norm;
+    modules::FeedForwardWeights ffn;
 };
 
 struct HiggsAudioSTTWhisperEncoderWeights {
     std::shared_ptr<core::BackendWeightStore> store;
-    Conv1dWeightsData conv1;
-    Conv1dWeightsData conv2;
+    modules::Conv1dWeights conv1;
+    modules::Conv1dWeights conv2;
     core::TensorValue embed_positions;
     std::vector<AudioLayerWeights> layers;
-    core::TensorValue layer_norm_weight;
-    core::TensorValue layer_norm_bias;
-    core::TensorValue temporal_weight;
-    core::TensorValue temporal_bias;
-    LinearWeightsData linear1;
-    LinearWeightsData linear2;
+    modules::NormWeights layer_norm;
+    modules::DepthwiseConv1dWeights temporal;
+    modules::LinearWeights linear1;
+    modules::LinearWeights linear2;
 };
-
-Conv1dWeightsData load_conv1d(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t out_channels,
-    int64_t in_channels,
-    int64_t kernel_size) {
-    return {
-        store.load_tensor(source, prefix + ".weight", storage_type, {out_channels, in_channels, kernel_size}),
-        store.load_f32_tensor(source, prefix + ".bias", {out_channels}),
-    };
-}
-
-LinearWeightsData load_linear(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t out_features,
-    int64_t in_features) {
-    return {
-        store.load_tensor(source, prefix + ".weight", storage_type, {out_features, in_features}),
-        store.load_f32_tensor(source, prefix + ".bias", {out_features}),
-    };
-}
 
 std::shared_ptr<const HiggsAudioSTTWhisperEncoderWeights> load_weights(
     const HiggsAudioSTTAssets & assets,
@@ -123,8 +78,8 @@ std::shared_ptr<const HiggsAudioSTTWhisperEncoderWeights> load_weights(
         "higgs_audio_stt.audio_encoder.weights",
         kDefaultAudioWeightContextBytes);
     weights->store = store;
-    weights->conv1 = load_conv1d(*store, source, "audio_tower.conv1", storage_type, config.d_model, config.num_mel_bins, 3);
-    weights->conv2 = load_conv1d(*store, source, "audio_tower.conv2", storage_type, config.d_model, config.d_model, 3);
+    weights->conv1 = binding::conv1d_from_source(*store, source, "audio_tower.conv1", storage_type, config.d_model, config.num_mel_bins, 3, true);
+    weights->conv2 = binding::conv1d_from_source(*store, source, "audio_tower.conv2", storage_type, config.d_model, config.d_model, 3, true);
     weights->embed_positions = store->load_f32_tensor(
         source,
         "audio_tower.embed_positions.weight",
@@ -133,33 +88,22 @@ std::shared_ptr<const HiggsAudioSTTWhisperEncoderWeights> load_weights(
     for (int64_t i = 0; i < config.encoder_layers; ++i) {
         const std::string prefix = "audio_tower.layers." + std::to_string(i);
         AudioLayerWeights w;
-        w.self_attn_norm_weight = store->load_f32_tensor(source, prefix + ".self_attn_layer_norm.weight", {config.d_model});
-        w.self_attn_norm_bias = store->load_f32_tensor(source, prefix + ".self_attn_layer_norm.bias", {config.d_model});
-        w.q_proj_weight = store->load_tensor(source, prefix + ".self_attn.q_proj.weight", storage_type, {config.d_model, config.d_model});
-        w.q_proj_bias = store->load_f32_tensor(source, prefix + ".self_attn.q_proj.bias", {config.d_model});
-        w.k_proj_weight = store->load_tensor(source, prefix + ".self_attn.k_proj.weight", storage_type, {config.d_model, config.d_model});
-        w.v_proj_weight = store->load_tensor(source, prefix + ".self_attn.v_proj.weight", storage_type, {config.d_model, config.d_model});
-        w.v_proj_bias = store->load_f32_tensor(source, prefix + ".self_attn.v_proj.bias", {config.d_model});
-        w.out_proj_weight = store->load_tensor(source, prefix + ".self_attn.out_proj.weight", storage_type, {config.d_model, config.d_model});
-        w.out_proj_bias = store->load_f32_tensor(source, prefix + ".self_attn.out_proj.bias", {config.d_model});
-        w.final_norm_weight = store->load_f32_tensor(source, prefix + ".final_layer_norm.weight", {config.d_model});
-        w.final_norm_bias = store->load_f32_tensor(source, prefix + ".final_layer_norm.bias", {config.d_model});
-        w.fc1_weight = store->load_tensor(source, prefix + ".fc1.weight", storage_type, {config.encoder_ffn_dim, config.d_model});
-        w.fc1_bias = store->load_f32_tensor(source, prefix + ".fc1.bias", {config.encoder_ffn_dim});
-        w.fc2_weight = store->load_tensor(source, prefix + ".fc2.weight", storage_type, {config.d_model, config.encoder_ffn_dim});
-        w.fc2_bias = store->load_f32_tensor(source, prefix + ".fc2.bias", {config.d_model});
+        w.self_attn_norm = binding::norm_from_source(*store, source, prefix + ".self_attn_layer_norm", config.d_model);
+        const auto attn = prefix + ".self_attn.";
+        w.q_proj = binding::linear_from_source(*store, source, attn + "q_proj", storage_type, config.d_model, config.d_model, true);
+        w.k_proj = binding::linear_from_source(*store, source, attn + "k_proj", storage_type, config.d_model, config.d_model, false);
+        w.v_proj = binding::linear_from_source(*store, source, attn + "v_proj", storage_type, config.d_model, config.d_model, true);
+        w.out_proj = binding::linear_from_source(*store, source, attn + "out_proj", storage_type, config.d_model, config.d_model, true);
+        w.final_norm = binding::norm_from_source(*store, source, prefix + ".final_layer_norm", config.d_model);
+        w.ffn = binding::feed_forward_from_source(
+            *store, source, prefix + ".fc1", prefix + ".fc2", storage_type, config.d_model, config.encoder_ffn_dim, true);
         weights->layers.push_back(std::move(w));
     }
-    weights->layer_norm_weight = store->load_f32_tensor(source, "audio_tower.layer_norm.weight", {config.d_model});
-    weights->layer_norm_bias = store->load_f32_tensor(source, "audio_tower.layer_norm.bias", {config.d_model});
-    weights->temporal_weight = store->load_tensor(
-        source,
-        "audio_encoder_proj.temporal.weight",
-        storage_type,
-        {config.d_model, 1, 3});
-    weights->temporal_bias = store->load_f32_tensor(source, "audio_encoder_proj.temporal.bias", {config.d_model});
-    weights->linear1 = load_linear(*store, source, "audio_encoder_proj.linear1", storage_type, text_config.hidden_size, config.d_model);
-    weights->linear2 = load_linear(*store, source, "audio_encoder_proj.linear2", storage_type, text_config.hidden_size, text_config.hidden_size);
+    weights->layer_norm = binding::norm_from_source(*store, source, "audio_tower.layer_norm", config.d_model);
+    weights->temporal = binding::depthwise_conv1d_from_source(
+        *store, source, "audio_encoder_proj.temporal", storage_type, config.d_model, 3, true);
+    weights->linear1 = binding::linear_from_source(*store, source, "audio_encoder_proj.linear1", storage_type, text_config.hidden_size, config.d_model, true);
+    weights->linear2 = binding::linear_from_source(*store, source, "audio_encoder_proj.linear2", storage_type, text_config.hidden_size, text_config.hidden_size, true);
     store->upload();
     return weights;
 }
@@ -176,16 +120,16 @@ core::TensorValue audio_self_attention(
     const modules::LinearModule v_proj({config.d_model, config.d_model, true});
     const modules::LinearModule out_proj({config.d_model, config.d_model, true});
 
-    auto q = q_proj.build(ctx, input, {weights.q_proj_weight, weights.q_proj_bias});
+    auto q = q_proj.build(ctx, input, weights.q_proj);
     q = ai::reshape_heads(ctx, core::ensure_backend_addressable_layout(ctx, q), config.encoder_attention_heads, head_dim);
     auto k = ai::reshape_heads(
         ctx,
-        core::ensure_backend_addressable_layout(ctx, k_proj.build(ctx, input, {weights.k_proj_weight, std::nullopt})),
+        core::ensure_backend_addressable_layout(ctx, k_proj.build(ctx, input, weights.k_proj)),
         config.encoder_attention_heads,
         head_dim);
     auto v = ai::reshape_heads(
         ctx,
-        core::ensure_backend_addressable_layout(ctx, v_proj.build(ctx, input, {weights.v_proj_weight, weights.v_proj_bias})),
+        core::ensure_backend_addressable_layout(ctx, v_proj.build(ctx, input, weights.v_proj)),
         config.encoder_attention_heads,
         head_dim);
     auto q_heads = modules::TransposeModule({{0, 2, 1, 3}, q.shape.rank}).build(ctx, q);
@@ -198,7 +142,7 @@ core::TensorValue audio_self_attention(
     }).build(ctx, q_heads, k_heads, v_heads, attention_mask);
     context = core::ensure_backend_addressable_layout(ctx, context);
     context = core::reshape_tensor(ctx, context, core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], config.d_model}));
-    return out_proj.build(ctx, context, {weights.out_proj_weight, weights.out_proj_bias});
+    return out_proj.build(ctx, context, weights.out_proj);
 }
 
 core::TensorValue audio_encoder_layer(
@@ -208,13 +152,13 @@ core::TensorValue audio_encoder_layer(
     const HiggsAudioSTTWhisperEncoderConfig & config,
     const core::TensorValue & attention_mask) {
     const modules::LayerNormModule norm({config.d_model, 1.0e-5F, true, true});
-    auto attn_in = norm.build(ctx, input, {weights.self_attn_norm_weight, weights.self_attn_norm_bias});
+    auto attn_in = norm.build(ctx, input, weights.self_attn_norm);
     auto attn = audio_self_attention(ctx, attn_in, weights, config, attention_mask);
     auto x = modules::AddModule().build(ctx, input, attn);
-    auto ff_in = norm.build(ctx, x, {weights.final_norm_weight, weights.final_norm_bias});
-    auto ff = modules::LinearModule({config.d_model, config.encoder_ffn_dim, true}).build(ctx, ff_in, {weights.fc1_weight, weights.fc1_bias});
+    auto ff_in = norm.build(ctx, x, weights.final_norm);
+    auto ff = modules::LinearModule({config.d_model, config.encoder_ffn_dim, true}).build(ctx, ff_in, {weights.ffn.fc1_weight, weights.ffn.fc1_bias});
     ff = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, ff);
-    ff = modules::LinearModule({config.encoder_ffn_dim, config.d_model, true}).build(ctx, ff, {weights.fc2_weight, weights.fc2_bias});
+    ff = modules::LinearModule({config.encoder_ffn_dim, config.d_model, true}).build(ctx, ff, {weights.ffn.fc2_weight, weights.ffn.fc2_bias});
     return modules::AddModule().build(ctx, x, ff);
 }
 
@@ -304,10 +248,10 @@ public:
         auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({chunks_, config.num_mel_bins, frames_}));
         input_ = input.tensor;
         auto x = modules::Conv1dModule({config.num_mel_bins, config.d_model, 3, 1, 1, 1, true})
-                     .build(ctx, input, {weights_->conv1.weight, weights_->conv1.bias});
+                     .build(ctx, input, weights_->conv1);
         x = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, x);
         x = modules::Conv1dModule({config.d_model, config.d_model, 3, 2, 1, 1, true})
-                .build(ctx, x, {weights_->conv2.weight, weights_->conv2.bias});
+                .build(ctx, x, weights_->conv2);
         x = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(ctx, x);
         x = modules::TransposeModule({{0, 2, 1}, x.shape.rank}).build(ctx, x);
         auto pos = modules::SliceModule({0, 0, conv_tokens_}).build(ctx, weights_->embed_positions);
@@ -324,7 +268,7 @@ public:
         x = modules::TransposeModule({{0, 2, 1}, x.shape.rank}).build(ctx, x);
         x = avg_pool_time_2x(ctx, modules::TransposeModule({{0, 2, 1}, x.shape.rank}).build(ctx, x));
         x = modules::LayerNormModule({config.d_model, 1.0e-5F, true, true})
-                .build(ctx, x, {weights_->layer_norm_weight, weights_->layer_norm_bias});
+                .build(ctx, x, weights_->layer_norm);
         x = modules::TransposeModule({{0, 2, 1}, x.shape.rank}).build(ctx, x);
         x = modules::DepthwiseConv1dModule({
                 config.d_model,
@@ -333,7 +277,7 @@ public:
                 1,
                 1,
                 true,
-            }).build(ctx, x, {weights_->temporal_weight, weights_->temporal_bias});
+            }).build(ctx, x, weights_->temporal);
         if (x.shape.dims[2] != output_tokens_) {
             throw std::runtime_error("Higgs Audio STT projector temporal output token count mismatch");
         }
@@ -341,12 +285,12 @@ public:
         x = modules::LinearModule({config.d_model, text_config.hidden_size, true}).build(
             ctx,
             x,
-            {weights_->linear1.weight, weights_->linear1.bias});
+            weights_->linear1);
         x = modules::ReluModule().build(ctx, x);
         x = modules::LinearModule({text_config.hidden_size, text_config.hidden_size, true}).build(
             ctx,
             x,
-            {weights_->linear2.weight, weights_->linear2.bias});
+            weights_->linear2);
         output_ = x.tensor;
         output_dim_ = text_config.hidden_size;
         ggml_set_output(output_);
