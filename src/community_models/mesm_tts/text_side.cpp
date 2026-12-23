@@ -478,6 +478,21 @@ class TextSide::Impl {
             while (token + 1 < length && boundary[static_cast<size_t>(token)] <= f) ++token;
             index[static_cast<size_t>(f)] = static_cast<int32_t>(token);
         }
+        if (phonon_) {
+            // The content path concatenates per-frame regulator timing: the
+            // pair position within the token, the token's pair width and its
+            // reciprocal (width_t = boundary_t - boundary_{t-1}).
+            result.timing.reserve(static_cast<size_t>(frames) * 3);
+            for (int64_t f = 0; f < frames; ++f) {
+                const auto t = static_cast<size_t>(index[static_cast<size_t>(f)]);
+                const double prefix = t == 0 ? 0.0 : static_cast<double>(boundary[t - 1]);
+                const double width = static_cast<double>(boundary[t]) - prefix;
+                result.timing.push_back(static_cast<float>((f - prefix + 0.5) / width));
+                result.timing.push_back(static_cast<float>(width / 10.0));
+                result.timing.push_back(static_cast<float>(1.0 / width));
+            }
+            result.frame_index = index;
+        }
         // The traces hold the raw (channels, time) layouts the gather expects.
         if (!phonon_)
             ggml_backend_tensor_set(mlp_in_, result.traces["mlp_out"].data(), 0, mlp_dim * length * sizeof(float));

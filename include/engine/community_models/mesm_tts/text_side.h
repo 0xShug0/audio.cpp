@@ -34,6 +34,11 @@ struct TextSideResult {
     std::vector<float> features; // v2f/v2g: 512-dim MLP features per frame; Phonon: token-level.
     std::vector<float> hidden;   // Concatenated forward|reverse 96+96 LSTM output.
     std::vector<int64_t> durations; // Per-token frame counts (rounded, minimum one).
+    // Phonon only: the regulator's per-frame token index and the [frames, 3]
+    // timing channels ((f - prefix + 0.5)/width, width/10, 1/width) the
+    // decoder's content path concatenates. Empty on the Heart variants.
+    std::vector<int32_t> frame_index;
+    std::vector<float> timing;
     int64_t frames = 0;
     // Intermediate activations as flat row-major tensors, for parity validation.
     std::map<std::string, std::vector<float>> traces;

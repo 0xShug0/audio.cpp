@@ -137,6 +137,18 @@ int main(int argc, char ** argv) {
             }
             require(result.frames == integer(item.require("frames")), "frame count mismatch: native " +
                 std::to_string(result.frames) + " expected " + std::to_string(integer(item.require("frames"))));
+            // Phonon fixtures carry the regulator timing channels as a trace;
+            // the native result exposes them as a field.
+            if (const auto timing = traces.find("timing"); timing != traces.end() && !result.timing.empty()) {
+                const auto & meta = timing->second;
+                const auto expected_timing = read(fixtures / meta.require("file").as_string());
+                require(expected_timing.size() == result.timing.size(), "timing size mismatch");
+                double timing_error = 0.0;
+                for (size_t i = 0; i < expected_timing.size(); ++i)
+                    timing_error = std::max(timing_error,
+                        static_cast<double>(std::fabs(expected_timing[i] - result.timing[i])));
+                require(timing_error <= 1.0e-5, "timing parity lost: max error " + std::to_string(timing_error));
+            }
             const auto & durations = item.require("durations").as_array();
             require(durations.size() == result.durations.size(), "duration count mismatch");
             for (size_t i = 0; i < durations.size(); ++i)

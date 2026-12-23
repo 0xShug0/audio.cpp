@@ -53,11 +53,21 @@ TRACES = {
                           # global pair indices before gathering).
     "x4": "hidden",       # frame-level BiLSTM#1 output after InstanceNorm+LeakyReLU
     "durations": None,    # int64 graph output; cross-checked against dur_proj
+    # Decoder front (noise-free; the same pruned session serves it).
+    "xR": "front_scalars",   # [1,3,2F]: mask(xw>10), gated log, mean/8
+    "xU": "front_folded",    # [1,6,F]: front_scalars space-to-depth folded (c,p)
+    "yi": "pos_enc",         # [1,2,F]: sin/cos of the linear frame phase
+    "yz": "timing",          # [1,3,F]: (f-prefix+0.5)/width, width/10, 1/width
+    "yL": "content_proj",    # [1,128,F]: token features projected 256->128, gathered
+    "yM": "content_concat",  # [1,139,F]: [content | timing | pos | scalars]
+    "z0": "content_lstm",    # [1,F,192]: BiLSTM#2 output (the wnet residual source)
+    "zV": "dec_wnet",        # [1,F,192]: decoder WaveNet stack output (post final LN)
 }
 
 # Channel-first exports to transpose to row-major [time, channels].
 CHANNEL_FIRST = {"proj_out", "wnet1_out", "wnet2_out", "wnet3_out", "wnet4_out",
-                 "lstm_norm", "hidden"}
+                 "lstm_norm", "hidden", "front_scalars", "front_folded", "pos_enc",
+                 "timing", "content_proj", "content_concat"}
 
 TEXTS = [
     "The quick brown fox jumps over the lazy dog near the river bank.",
@@ -193,9 +203,15 @@ def main() -> int:
                 values = values.reshape(-1)
             elif trace in CHANNEL_FIRST:
                 # Channel-first exports: drop size-1 axes, then orient to
-                # row-major [time, channels] (time = tokens for text traces,
-                # frames for "hidden").
-                time = frames if trace == "hidden" else ids.shape[0]
+                # row-major [time, channels].
+                if trace == "front_scalars":
+                    time = 2 * frames
+                elif trace in ("emb_ln", "in_proj", "layer1_attn", "layer1_out", "layer2_attn",
+                               "layer2_out", "layer3_attn", "layer3_out", "proj_ln", "proj_out",
+                               "wnet1_out", "wnet2_out", "wnet3_out", "wnet4_out", "lstm_norm"):
+                    time = ids.shape[0]
+                else:
+                    time = frames
                 values = values.reshape(-1, values.shape[-1])
                 if values.shape[0] == time:
                     pass
