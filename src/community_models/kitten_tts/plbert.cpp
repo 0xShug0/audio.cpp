@@ -67,6 +67,7 @@ struct PlbertSession {
             if (!use_device_backend && ggml_backend_reg_by_name("BLAS")) {
                 blas.reset(ggml_backend_init_by_name("BLAS", nullptr));
                 if (!blas) throw std::runtime_error("Kitten PL-BERT BLAS initialization failed");
+                core::install_backend_cancellation_abort_hook(blas.get());
                 const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(blas.get()));
                 const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
                     ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));

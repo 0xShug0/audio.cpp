@@ -109,6 +109,9 @@ ggml_backend_t init_blas_backend_if_available(int threads) {
         }
         ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, 0);
         ggml_backend_t backend = ggml_backend_dev_init(dev, nullptr);
+        if (backend != nullptr) {
+            engine::core::install_backend_cancellation_abort_hook(backend);
+        }
         if (backend != nullptr && threads > 0) {
             engine::core::set_backend_threads(backend, threads);
         }
