@@ -1,0 +1,314 @@
+{
+  "schema_version": 1,
+  "family": "voxtream3",
+  "display_name": "VoXtream3",
+  "description": "Text in twelve languages and multilingual IPA speech synthesis with voice cloning and streaming.",
+  "category": "tts",
+  "status": "experimental",
+  "tasks": [
+    "tts",
+    "clone"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "af",
+    "am",
+    "ar",
+    "as",
+    "az",
+    "ba",
+    "be",
+    "bg",
+    "bn",
+    "bs",
+    "ca",
+    "cmn",
+    "cs",
+    "cy",
+    "da",
+    "de",
+    "el",
+    "en",
+    "es",
+    "et",
+    "eu",
+    "fa",
+    "fi",
+    "fr",
+    "ga",
+    "gn",
+    "gu",
+    "he",
+    "hi",
+    "hr",
+    "hu",
+    "hy",
+    "id",
+    "is",
+    "it",
+    "ja",
+    "ka",
+    "kk",
+    "kn",
+    "ko",
+    "ku",
+    "ky",
+    "lt",
+    "lv",
+    "mi",
+    "mk",
+    "ml",
+    "mn",
+    "mr",
+    "ms",
+    "mt",
+    "nb",
+    "ne",
+    "nl",
+    "om",
+    "or",
+    "pa",
+    "pl",
+    "pt",
+    "ro",
+    "ru",
+    "sd",
+    "sk",
+    "sl",
+    "sq",
+    "sr",
+    "sv",
+    "sw",
+    "ta",
+    "te",
+    "th",
+    "ti",
+    "tr",
+    "tt",
+    "ug",
+    "uk",
+    "ur",
+    "uz",
+    "vi",
+    "yue"
+  ],
+  "capabilities": {
+    "tts": [
+      "long_form"
+    ],
+    "clone": [
+      "speaker_reference",
+      "long_form"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf",
+      "stream"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Semantic sampler seed; random when omitted.",
+        "required": false,
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "temperature",
+        "type": "float",
+        "description": "Semantic sampling temperature; zero selects greedy decoding.",
+        "required": false,
+        "min": 0,
+        "default": 0.9
+      },
+      {
+        "name": "top_k",
+        "type": "int",
+        "description": "Semantic sampling top-k cutoff.",
+        "required": false,
+        "min": 1,
+        "default": 50
+      },
+      {
+        "name": "top_p",
+        "type": "float",
+        "description": "Semantic nucleus probability.",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "default": 0.9
+      },
+      {
+        "name": "guidance_scale",
+        "type": "float",
+        "description": "Semantic classifier-free guidance scale.",
+        "required": false,
+        "min": 0,
+        "default": 2.0
+      },
+      {
+        "name": "acoustic_guidance_scale",
+        "type": "float",
+        "description": "Depth transformer classifier-free guidance scale.",
+        "required": false,
+        "min": 0,
+        "default": 2.0
+      },
+      {
+        "name": "mog_guidance_scale",
+        "type": "float",
+        "description": "Guidance on MoG features after its nonlinear MLP.",
+        "required": false,
+        "min": 0,
+        "default": 2.0
+      },
+      {
+        "name": "duration_sec",
+        "type": "float",
+        "description": "Maximum generated audio duration in seconds.",
+        "required": false,
+        "min": 0,
+        "default": 300.0,
+        "max": 300
+      },
+      {
+        "name": "speaking_rate",
+        "type": "float",
+        "description": "Target speaking rate in syllables per second; zero uses natural model timing.",
+        "required": false,
+        "min": 0,
+        "default": 0.0
+      },
+      {
+        "name": "normalize_reference",
+        "type": "bool",
+        "description": "Normalize reference loudness to -23 LUFS before speaker and codec encoding.",
+        "required": false,
+        "default": true
+      },
+      {
+        "name": "phonemes",
+        "type": "string_list",
+        "description": "Nonempty IPA chunks in order, with pipes between phones and spaces between words. Replaces the text frontend. Required outside the built-in text languages.",
+        "required": false
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Normal text supports en, es, it, tr, de, nl, hu, hi, cs, fr, cmn (zh) and ja. Other languages require the phonemes option.",
+        "required": false,
+        "default": "en"
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Runtime weight storage.",
+        "values": [
+          "native",
+          "f32",
+          "f16",
+          "q8_0"
+        ],
+        "required": false,
+        "default": "native"
+      },
+      {
+        "name": "voice_cache_slots",
+        "type": "int",
+        "min": 0,
+        "description": "LRU slots for encoded voice references; zero disables caching.",
+        "required": false,
+        "default": 4
+      }
+    ],
+    "load": []
+  },
+  "packages": [
+    {
+      "id": "voxtream3_gguf_q8_0",
+      "display_name": "VoXtream3 GGUF Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": true,
+      "target_directory": "VoXtream3-GGUF",
+      "files": [
+        "VoXtream3-GGUF/voxtream3-q8_0.gguf"
+      ],
+      "strip_prefix": "VoXtream3-GGUF"
+    },
+    {
+      "id": "voxtream3_gguf_f16",
+      "display_name": "VoXtream3 GGUF F16",
+      "format": "gguf",
+      "precision": "f16",
+      "default": false,
+      "target_directory": "VoXtream3-GGUF",
+      "files": [
+        "VoXtream3-GGUF/voxtream3-f16.gguf"
+      ],
+      "strip_prefix": "VoXtream3-GGUF"
+    },
+    {
+      "id": "voxtream3_gguf_native",
+      "display_name": "VoXtream3 GGUF Native",
+      "format": "gguf",
+      "precision": "native",
+      "default": false,
+      "target_directory": "VoXtream3-GGUF",
+      "files": [
+        "VoXtream3-GGUF/voxtream3-native.gguf"
+      ],
+      "strip_prefix": "VoXtream3-GGUF"
+    }
+  ],
+  "dependencies": [],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "phoneme_vocab": "model:phoneme_vocab.json",
+        "espeak_phontab": "model:espeak-ng-data/phontab",
+        "pinyin_characters": "model:text/pinyin-characters.tsv",
+        "pinyin_phrases": "model:text/pinyin-phrases.tsv",
+        "jieba_dictionary": "model:text/jieba.dict.utf8",
+        "jieba_model": "model:text/jieba.hmm.utf8",
+        "ipadic_analysis": "model:text/ipadic.dict"
+      },
+      "tensors": {
+        "model_weights": "weights:"
+      }
+    }
+  ],
+  "ui": {
+    "recommended_package": "voxtream3_gguf_q8_0",
+    "tags": [
+      "TTS",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/community_models/voxtream3.md"
+    ]
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  }
+}

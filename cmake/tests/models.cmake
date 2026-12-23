@@ -38,6 +38,16 @@ if (AUDIOCPP_CHOTU_ORT_ROOT)
     endif()
 endif()
 
+if (voxtream3 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(voxtream3_test tests/voxtream3/test_voxtream3.cpp)
+    target_include_directories(voxtream3_test PRIVATE external/utf8proc)
+    target_sources(voxtream3_test PRIVATE
+        src/community_models/voxtream3/phonemes.cpp
+        src/community_models/voxtream3/llama3_decoder.cpp
+        src/community_models/voxtream3/codec.cpp
+        src/community_models/voxtream3/speaker.cpp)
+endif()
+
 # Haru checkpoint-level parity and conversation probes use the normal model objects.
 if (haru IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(haru_meanflow_parity tests/haru/meanflow_parity.cpp)

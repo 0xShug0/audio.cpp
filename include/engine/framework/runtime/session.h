@@ -9,6 +9,7 @@
 #include <functional>
 #include <initializer_list>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -251,6 +252,7 @@ struct StreamEvent {
 enum class StreamingInputKind {
     None,
     AudioChunks,
+    TextChunks,
 };
 
 enum class StreamingOutputKind {
@@ -329,6 +331,13 @@ public:
     virtual void reset() = 0;
     virtual StreamEvent process_audio_chunk(const AudioChunk & chunk) = 0;
     virtual TaskResult finalize() = 0;
+
+    // TextChunks sessions accept word-boundary chunks after start_stream.
+    // Pull available events after each chunk and drain after the final chunk.
+    virtual void process_text_chunk(const Transcript &,
+        const std::unordered_map<std::string, std::string> & = {}, bool /* final */ = false) {
+        throw std::runtime_error("This session does not support incremental text input");
+    }
 };
 
 SessionPreparationRequest build_preparation_request(const AudioBuffer & audio);
