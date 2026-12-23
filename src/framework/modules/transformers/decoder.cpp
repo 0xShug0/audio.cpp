@@ -781,7 +781,7 @@ DecoderLayerOutputs DecoderLayerModule::build_with_static_cache_tail(
     const std::optional<core::TensorValue> & cache_slot,
     const core::TensorValue & attention_mask) const {
     return build_static_cache_impl(ctx, graph, input, positions, weights, cache_key, cache_value,
-                                   cache_slot, attention_mask, false);
+                                   cache_slot, &attention_mask, StaticCacheBuildMode::Tail);
 }
 
 DecoderLayerOutputs DecoderLayerModule::build_with_static_cache_block(
@@ -795,7 +795,20 @@ DecoderLayerOutputs DecoderLayerModule::build_with_static_cache_block(
     const std::optional<core::TensorValue> & cache_slot,
     const core::TensorValue & attention_mask) const {
     return build_static_cache_impl(ctx, graph, input, positions, weights, cache_key, cache_value,
-                                   cache_slot, attention_mask, true);
+                                   cache_slot, &attention_mask, StaticCacheBuildMode::Block);
+}
+
+void DecoderLayerModule::build_with_static_cache_write_only(
+    core::ModuleBuildContext & ctx,
+    ggml_cgraph * graph,
+    const core::TensorValue & input,
+    const core::TensorValue & positions,
+    const DecoderLayerWeights & weights,
+    const core::TensorValue & cache_key,
+    const core::TensorValue & cache_value,
+    const std::optional<core::TensorValue> & cache_slot) const {
+    (void)build_static_cache_impl(ctx, graph, input, positions, weights, cache_key, cache_value,
+                                  cache_slot, nullptr, StaticCacheBuildMode::WriteOnly);
 }
 
 DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
@@ -807,10 +820,10 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
     const core::TensorValue & cache_key,
     const core::TensorValue & cache_value,
     const std::optional<core::TensorValue> & cache_slot,
-    const core::TensorValue & attention_mask,
-    bool block) const {
+    const core::TensorValue * attention_mask,
+    StaticCacheBuildMode mode) const {
     validate_sequence_input(input, config_.hidden_size, "input");
-    if (block && (input.shape.dims[0] != 1 ||
+    if (mode == StaticCacheBuildMode::Block && (input.shape.dims[0] != 1 ||
         config_.runtime.static_cache.update_mode != DecoderStaticCacheUpdateMode::DirectSetRows)) {
         throw std::runtime_error("Qwen static-cache blocks require a single sequence and DirectSetRows");
     }
@@ -872,10 +885,10 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
                 ? FastKVSetRowsMode::BackendViewOptimized
                 : FastKVSetRowsMode::Exact,
         });
-        attention_key_cache = block ? set_rows.build_block(ctx, cache_key, k, *cache_slot)
-                                    : set_rows.build(ctx, cache_key, k, *cache_slot);
-        attention_value_cache = block ? set_rows.build_block(ctx, cache_value, v, *cache_slot)
-                                      : set_rows.build(ctx, cache_value, v, *cache_slot);
+        attention_key_cache = mode == StaticCacheBuildMode::Block ? set_rows.build_block(ctx, cache_key, k, *cache_slot)
+                                                                  : set_rows.build(ctx, cache_key, k, *cache_slot);
+        attention_value_cache = mode == StaticCacheBuildMode::Block ? set_rows.build_block(ctx, cache_value, v, *cache_slot)
+                                                                    : set_rows.build(ctx, cache_value, v, *cache_slot);
         if (config_.activation_cast.enabled && config_.activation_cast.after_static_cache_update) {
             attention_key_cache = activation_cast(ctx, attention_key_cache, config_.activation_cast);
             attention_value_cache = activation_cast(ctx, attention_value_cache, config_.activation_cast);
@@ -886,6 +899,13 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
         stored_value = cache_view(ctx, cache_value, scratch_slot, 1, config_.num_key_value_heads, dim);
         ggml_build_forward_expand(graph, ggml_cpy(ctx.ggml, k.tensor, stored_key.tensor));
         ggml_build_forward_expand(graph, ggml_cpy(ctx.ggml, v.tensor, stored_value.tensor));
+    }
+    if (mode == StaticCacheBuildMode::WriteOnly) {
+        if (config_.runtime.static_cache.update_mode == DecoderStaticCacheUpdateMode::DirectSetRows) {
+            ggml_build_forward_expand(graph, attention_key_cache.tensor);
+            ggml_build_forward_expand(graph, attention_value_cache.tensor);
+        }
+        return {};
     }
 
     auto q_heads = TransposeModule({{0, 2, 1, 3}, q.shape.rank}).build(ctx, q);
@@ -911,13 +931,13 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
             attention_scale,
             config_.num_attention_heads,
             config_.num_key_value_heads,
-            attention_mask);
+            *attention_mask);
     } else if (!allow_flash ||
                config_.runtime.attention.static_mode == DecoderAttentionMode::ManualRepeat ||
                config_.runtime.attention.static_mode == DecoderAttentionMode::ManualRepeatThenGroupedQuery) {
         k_heads = repeat_kv_heads(ctx, k_heads, kv_repeats);
         v_heads = repeat_kv_heads(ctx, v_heads, kv_repeats);
-        context = attention_from_heads(ctx, q_heads, k_heads, v_heads, attention_scale, attention_mask);
+        context = attention_from_heads(ctx, q_heads, k_heads, v_heads, attention_scale, *attention_mask);
     } else if (config_.runtime.attention.static_mode == DecoderAttentionMode::FlashGroupedViewKV) {
         context = flash_attention_from_grouped_heads_view_kv(
             ctx,
@@ -925,7 +945,7 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
             k_heads,
             v_heads,
             attention_scale,
-            attention_mask,
+            *attention_mask,
             config_.attention_precision,
             config_.runtime.attention.vulkan_kq_max_offset);
     } else {
@@ -937,7 +957,7 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
             k_heads,
             v_heads,
             attention_scale,
-            attention_mask,
+            *attention_mask,
             config_.attention_precision,
             config_.runtime.attention.vulkan_kq_max_offset);
     }
@@ -948,7 +968,8 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
     context = core::reshape_tensor(
         ctx,
         context,
-        core::TensorShape::from_dims({1, block ? input.shape.dims[1] : 1, config_.num_attention_heads * dim}));
+        core::TensorShape::from_dims(
+            {1, mode == StaticCacheBuildMode::Block ? input.shape.dims[1] : 1, config_.num_attention_heads * dim}));
 
     auto attn_out = LinearModule(
                         {

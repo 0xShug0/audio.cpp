@@ -152,6 +152,9 @@ endif()
 # discrete_sampling
 add_engine_test(discrete_sampling_test tests/unittests/test_discrete_sampling.cpp)
 
+# decoder_write_only_cache
+add_engine_test(decoder_write_only_cache_test tests/unittests/test_decoder_write_only_cache.cpp)
+
 # device_denoiser_runtime
 add_engine_test(device_denoiser_runtime_test
     tests/unittests/test_device_denoiser_runtime.cpp

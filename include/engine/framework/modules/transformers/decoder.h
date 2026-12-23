@@ -213,9 +213,27 @@ public:
         const core::TensorValue & cache_slot,
         const core::TensorValue & attention_mask) const;
 
+    // Builds only the static-cache write for a layer whose hidden output has
+    // no consumer, expanding the cache update tensors into the graph.
+    void build_with_static_cache_write_only(
+        core::ModuleBuildContext & ctx,
+        ggml_cgraph * graph,
+        const core::TensorValue & input,
+        const core::TensorValue & positions,
+        const DecoderLayerWeights & weights,
+        const core::TensorValue & cache_key,
+        const core::TensorValue & cache_value,
+        const std::optional<core::TensorValue> & cache_slot) const;
+
     static const core::ModuleSchema & static_schema() noexcept;
 
 private:
+    enum class StaticCacheBuildMode {
+        Tail,
+        Block,
+        WriteOnly,
+    };
+
     DecoderLayerOutputs build_static_cache_impl(
         core::ModuleBuildContext & ctx,
         ggml_cgraph * graph,
@@ -225,8 +243,8 @@ private:
         const core::TensorValue & cache_key,
         const core::TensorValue & cache_value,
         const std::optional<core::TensorValue> & cache_slot,
-        const core::TensorValue & attention_mask,
-        bool block) const;
+        const core::TensorValue * attention_mask,
+        StaticCacheBuildMode mode) const;
     DecoderLayerConfig config_;
 };
 
