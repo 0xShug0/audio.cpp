@@ -1,8 +1,8 @@
 {
     "schema_version": 1,
     "family": "mesm_tts",
-    "display_name": "mesm-tts (Heart v2f)",
-    "description": "mesm-tts Heart v2f: a tiny English TTS distilled from Kokoro-82M's af_heart voice, packaged as a standalone GGUF. Experimental port in progress; see docs/models/mesm_tts.md.",
+    "display_name": "mesm-tts",
+    "description": "mesm-tts: tiny English TTS voices distilled from Kokoro-82M (the Heart variants v2f / v2f_lite / v2g) and gradium/phonon-31m-en (the nine Phonon voices), each packaged as a standalone GGUF. See docs/models/mesm_tts.md.",
     "category": "tts",
     "status": "experimental",
     "tasks": [
