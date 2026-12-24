@@ -18,7 +18,8 @@ public:
 
 private:
     friend struct DecoderWeights;
-    std::vector<float> mean_, down_;
+    std::vector<float> mean_, down_, up_;
+    std::vector<double> gain_, offset_;
     std::vector<float> decode_weight_, decode_bias_;
     float scale_;
 };
@@ -35,7 +36,7 @@ private:
     EncoderWeights weights_;
     core::PreparedGraph graph_;
     core::TensorValue input_, positions_, mask_, output_;
-    int64_t capacity_ = 0;
+    int64_t prepared_frames_ = 0;
 };
 
 class Decoder {

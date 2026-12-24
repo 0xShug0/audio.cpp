@@ -265,7 +265,7 @@ Model::~Model() = default;
 
 FrameSpace::FrameSpace(const assets::TensorSource & source, const gguf_context * metadata)
     : mean_(source.require_f32("frames.mean", {512})), down_(source.require_f32("frames.down_t", {96, 512})) {
-    const auto up = source.require_f32("frames.up_t", {512, 96});
+    up_ = source.require_f32("frames.up_t", {512, 96});
     const auto scale = gguf_find_key(metadata, "minitts.frames.scale");
     if (scale < 0 || gguf_get_kv_type(metadata, scale) != GGUF_TYPE_FLOAT32)
         throw std::runtime_error("Missing Mini 1 frame scale");
@@ -278,8 +278,8 @@ FrameSpace::FrameSpace(const assets::TensorSource & source, const gguf_context *
         const auto * data = static_cast<const double *>(gguf_get_arr_data(metadata, id));
         return std::vector<double>(data, data + 96);
     };
-    const auto gain = coefficients("minitts.post.a");
-    const auto offset = coefficients("minitts.post.b");
+    gain_ = coefficients("minitts.post.a");
+    offset_ = coefficients("minitts.post.b");
     // y = mean + U*s*x; y += U*((gain-1)*D*(y-mean)+bias).
     // All coefficients are fixed. Compose the three projections once instead
     // of evaluating them for every generated frame. Intermediate FP32 rounding
@@ -289,19 +289,19 @@ FrameSpace::FrameSpace(const assets::TensorSource & source, const gguf_context *
         for (int col = 0; col < 96; ++col) {
             double value = 0;
             for (int k = 0; k < 512; ++k)
-                value += double(down_[row * 512 + k]) * up[k * 96 + col];
+                value += double(down_[row * 512 + k]) * up_[k * 96 + col];
             down_up[row * 96 + col] = value;
         }
     decode_weight_.resize(512 * 96);
     decode_bias_.resize(512);
     for (int row = 0; row < 512; ++row) {
         double bias = mean_[row];
-        for (int k = 0; k < 96; ++k) bias += double(up[row * 96 + k]) * offset[k];
+        for (int k = 0; k < 96; ++k) bias += double(up_[row * 96 + k]) * offset_[k];
         decode_bias_[row] = static_cast<float>(bias);
         for (int col = 0; col < 96; ++col) {
-            double value = up[row * 96 + col];
+            double value = up_[row * 96 + col];
             for (int k = 0; k < 96; ++k)
-                value += double(up[row * 96 + k]) * (gain[k] - 1.) * down_up[k * 96 + col];
+                value += double(up_[row * 96 + k]) * (gain_[k] - 1.) * down_up[k * 96 + col];
             decode_weight_[row * 96 + col] = static_cast<float>(value * scale_);
         }
     }

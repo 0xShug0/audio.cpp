@@ -45,8 +45,7 @@ int main(int argc, char ** argv) {
         const auto short_result = encoder.encode(shorter);
         const auto actual = encoder.encode(samples);
         const auto reused = encoder.encode(shorter);
-        if (reused.size() != short_result.size() ||
-            !(cosine(reused.data(), short_result.data(), reused.size()) > .99999))
+        if (reused != short_result)
             return 1;
         if (encoder.encode(samples) != actual)
             return 1;

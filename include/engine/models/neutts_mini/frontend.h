@@ -2,9 +2,26 @@
 
 #include "engine/framework/tokenizers/hf_unigram.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
+#include "engine/framework/text/pronunciation/japanese_kanji.h"
+#include "engine/framework/text/pronunciation/jieba_segmenter.h"
+#include "engine/framework/text/pronunciation/mandarin_pinyin.h"
 #include <gguf.h>
+#include <optional>
+
+namespace engine::assets { class ResourceBundle; }
 
 namespace engine::models::neutts_mini {
+
+class Pronunciation {
+public:
+    std::string normalize(const assets::ResourceBundle & resources, const std::string & language,
+                          const std::string & input);
+
+private:
+    std::optional<text::MandarinPinyinReader> pinyin_;
+    std::optional<text::JiebaSegmenter> jieba_;
+    std::optional<text::IpadicKanjiReader> japanese_;
+};
 
 struct ReferenceText {
     std::vector<int32_t> ids;

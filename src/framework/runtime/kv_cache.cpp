@@ -485,7 +485,8 @@ void TransformerBatchedKVCache::clear_on_backend() {
 }
 
 void TransformerBatchedKVCache::truncate(int64_t steps) {
-    if (steps < 0 || valid_steps_by_batch_.size() != static_cast<size_t>(batch_size_))
+    if (steps < 0 || valid_steps_by_batch_.size() != static_cast<size_t>(batch_size_) ||
+        current_end_by_batch_.size() != valid_steps_by_batch_.size())
         throw std::runtime_error("TransformerBatchedKVCache truncate requires an initialized nonnegative prefix");
     for (size_t batch = 0; batch < valid_steps_by_batch_.size(); ++batch) {
         if (current_end_by_batch_[batch] != valid_steps_by_batch_[batch] || steps > valid_steps_by_batch_[batch])

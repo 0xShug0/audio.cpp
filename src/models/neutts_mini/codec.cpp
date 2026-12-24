@@ -50,10 +50,23 @@ std::vector<float> FrameSpace::decode(const std::vector<float> & generated) cons
     std::array<double, 512> y;
     for (size_t i = 0; i < generated.size() / 96; ++i) {
         auto * frame = result.data() + i * 512;
-        for (size_t j = 0; j < 96; ++j) x[j] = generated[i * 96 + j];
-        project(decode_weight_, x, y);
+        // Keep upstream's intermediate float rounding for unfused frame decoding.
+        // The production decoder uses the folded affine projection instead.
+        for (size_t j = 0; j < 96; ++j)
+            x[j] = generated[i * 96 + j] * scale_;
+        project(up_, x, y);
+        for (size_t j = 0; j < 512; ++j) {
+            frame[j] = mean_[j] + static_cast<float>(y[j]);
+            y[j] = frame[j] - mean_[j];
+        }
+        project(down_, y, x);
+        for (size_t j = 0; j < 96; ++j) {
+            const double value = static_cast<float>(x[j]);
+            x[j] = gain_[j] * value + offset_[j] - value;
+        }
+        project(up_, x, y);
         for (size_t j = 0; j < 512; ++j)
-            frame[j] = static_cast<float>(y[j] + decode_bias_[j]);
+            frame[j] = static_cast<float>(frame[j] + y[j]);
     }
     return result;
 }
@@ -104,10 +117,11 @@ VoiceEncoder::VoiceEncoder(const core::ExecutionContext & execution, const asset
     : weights_(execution, source), graph_(execution, {"neutts_mini.encoder", 8 << 20, 4096}) {}
 
 void VoiceEncoder::prepare(int64_t frames) {
-    if (capacity_ >= frames)
+    // Padding to a previous reference's length changes the encoder boundary.
+    if (prepared_frames_ == frames)
         return;
     graph_.reset();
-    capacity_ = 0;
+    prepared_frames_ = 0;
     auto & ctx = graph_.build_context();
     ctx.elide_identity_reshapes = true;
 
@@ -161,7 +175,7 @@ void VoiceEncoder::prepare(int64_t frames) {
     ggml_set_output(output_.tensor);
     ggml_build_forward_expand(graph_.graph(), output_.tensor);
     graph_.allocate();
-    capacity_ = frames;
+    prepared_frames_ = frames;
 }
 
 std::vector<float> VoiceEncoder::encode(const std::vector<float> & mono) {
@@ -170,8 +184,8 @@ std::vector<float> VoiceEncoder::encode(const std::vector<float> & mono) {
     const int64_t frames = (mono.size() + 1919) / 1920;
     prepare(frames);
     auto samples = mono;
-    samples.resize(capacity_ * 1920);
-    const auto steps = 2 * capacity_;
+    samples.resize(frames * 1920);
+    const auto steps = 2 * frames;
     std::vector<int32_t> positions(steps);
     std::iota(positions.begin(), positions.end(), 0);
     std::vector<float> mask(steps * steps, -INFINITY);
@@ -181,9 +195,7 @@ std::vector<float> VoiceEncoder::encode(const std::vector<float> & mono) {
     core::write_tensor_f32(mask_, mask);
     core::write_tensor_f32(input_, samples);
     graph_.compute();
-    auto result = core::read_tensor_f32(output_.tensor);
-    result.resize(frames * 512);
-    return result;
+    return core::read_tensor_f32(output_.tensor);
 }
 
 core::TensorValue DecoderInput::build(core::ModuleBuildContext & ctx, const core::TensorValue & frames) const {

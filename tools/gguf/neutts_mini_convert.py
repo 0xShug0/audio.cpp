@@ -3,7 +3,11 @@
 
 import argparse
 import json
+import tempfile
+from importlib.metadata import distribution
 from pathlib import Path
+
+from mandarin_japanese_resources import export_text_resources
 
 from gguf import GGUFReader, GGUFValueType, GGUFWriter
 
@@ -11,6 +15,7 @@ from gguf import GGUFReader, GGUFValueType, GGUFWriter
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--ipadic", type=Path, required=True, help="MeCab IPADIC source directory")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--log", action="store_true", required=True)
     args = parser.parse_args()
@@ -31,6 +36,19 @@ def main():
     for name in files:
         data.extend((args.source / name).read_bytes())
         offsets.append(len(data))
+
+    from pypinyin_dict.phrase_pinyin_data import large_pinyin
+    large_pinyin.load()
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp) / "text"
+        export_text_resources(directory, args.ipadic)
+        package = distribution("pypinyin-dict")
+        license_file = next(file for file in package.files if file.name == "LICENSE")
+        (directory / "LICENSE.pypinyin-dict").write_bytes(license_file.read_binary())
+        for path in sorted(directory.iterdir()):
+            files.append(f"text/{path.name}")
+            data.extend(path.read_bytes())
+            offsets.append(len(data))
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     writer = GGUFWriter(args.output, "audiocpp")

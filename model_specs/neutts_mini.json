@@ -151,7 +151,12 @@
       },
       "files": {
         "metadata": "weights:",
-        "voices": "model:voices/voices.json"
+        "voices": "model:voices/voices.json",
+        "pinyin_characters": "model:text/pinyin-characters.tsv",
+        "pinyin_phrases": "model:text/pinyin-phrases.tsv",
+        "jieba_dict": "model:text/jieba.dict.utf8",
+        "jieba_hmm": "model:text/jieba.hmm.utf8",
+        "ipadic_analysis": "model:text/ipadic.dict"
       },
       "tensors": {
         "backbone": {

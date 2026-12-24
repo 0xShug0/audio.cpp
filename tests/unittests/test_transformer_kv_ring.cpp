@@ -388,6 +388,13 @@ void test_batched_truncate() {
     check(cache.valid_steps() == 0 && cache.current_end() == 0, "repeated zero truncation invalidates all rows");
     cache.advance_after_direct_append(2);
     auto shifted = cache.export_state();
+    auto incomplete = shifted;
+    incomplete.current_end_by_batch.clear();
+    cache.import_state(incomplete);
+    bool missing_cursors = false;
+    try { cache.truncate(1); } catch (const std::runtime_error &) { missing_cursors = true; }
+    check(missing_cursors, "truncate requires a cursor for every lane");
+    check(cache.valid_steps_by_batch() == incomplete.valid_steps_by_batch, "rejected truncate preserves lengths");
     shifted.current_end = 10;
     shifted.current_end_by_batch = {10, 10};
     cache.import_state(shifted);

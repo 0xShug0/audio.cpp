@@ -73,7 +73,8 @@ private:
             if (language.empty())
                 language = "en";
             cloned.language = language;
-            cloned.transcript = runtime::find_option(request.options, {"reference_text"}).value_or("");
+            cloned.transcript = pronunciation_.normalize(
+                model_->resources, language, runtime::find_option(request.options, {"reference_text"}).value_or(""));
             const auto text = model_->vocabulary->reference(language, cloned.transcript);
             const auto mono = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
                 recording->samples, recording->sample_rate, recording->channels, 24000);
@@ -102,6 +103,8 @@ private:
         const auto & voice = *selected_voice;
         if (language.empty())
             language = voice.language;
+        const auto transcript = recording ? voice.transcript
+                                          : pronunciation_.normalize(model_->resources, voice.language, voice.transcript);
         const auto size = text::parse_text_chunk_size_override(request.options).value_or(240);
         const auto mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::Default);
         const auto chunks = runtime::chunk_text_request(request, size, mode);
@@ -115,7 +118,8 @@ private:
         if (!cached)
             fresh.conditioning = model_->space->encode(voice.prompt.frames);
         for (size_t i = 0; i < chunks.size(); ++i) {
-            const auto prompt = model_->vocabulary->encode(language, voice.transcript, chunks[i].text_input->text);
+            const auto target = pronunciation_.normalize(model_->resources, language, chunks[i].text_input->text);
+            const auto prompt = model_->vocabulary->encode(language, transcript, target);
             render(prompt, voice.prompt, cached ? *cached : fresh, uint64_t(seed) + i, sink, result);
         }
         if (!cached && voices_.capacity())
@@ -178,6 +182,7 @@ private:
     std::shared_ptr<const Model> model_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     runtime::CacheSlots<std::vector<float>, VoiceState> voices_;
+    Pronunciation pronunciation_;
     Generator generator_;
     Decoder decoder_;
     std::unique_ptr<VoiceEncoder> encoder_;
