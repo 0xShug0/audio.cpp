@@ -4,10 +4,10 @@ Auto-generated from `model_specs/*.json`.
 
 ## Contents
 
-- [Text-to-speech](#text-to-speech) (71)
-- [Voice cloning](#voice-cloning) (47)
+- [Text-to-speech](#text-to-speech) (72)
+- [Voice cloning](#voice-cloning) (48)
 - [Singing voice conversion](#singing-voice-conversion) (3)
-- [Speech recognition (ASR)](#speech-recognition-asr) (44)
+- [Speech recognition (ASR)](#speech-recognition-asr) (45)
 - [Diarization](#diarization) (3)
 - [Forced alignment](#forced-alignment) (4)
 - [Voice activity detection (VAD)](#voice-activity-detection-vad) (3)
@@ -641,6 +641,18 @@ Zyphra ZONOS3-Mini: a GDN/attention latent-MoE TTS backbone with Full AttnRes ov
 
 - **ZONOS3-Mini PTQ (q4_0)** **(default)**: [`gguf/backbone-ptq.gguf`](https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/backbone-ptq.gguf), [`gguf/zac-keep2.gguf`](https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/zac-keep2.gguf), [`gguf/spk-encoder.gguf`](https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/spk-encoder.gguf)
 - **ZONOS3-Mini PTQ + raw-reference encoder (q4_0)**: [gguf/](https://huggingface.co/Zyphra/ZONOS3-Mini/tree/main/gguf), 5 files
+
+</details>
+
+### ZONOS3-Small (`zonos3_small`) - community
+
+Zyphra ZONOS3-Small: a 61B-parameter speech and text model (48 GDN/attention layers with Block AttnRes, 256-expert latent MoE, a wave encoder for input audio, 10-codebook 15 Hz codec at 44.1 kHz) for text-to-speech, cloning from reference audio, transcription and speech translation.
+
+<details>
+<summary>2 packages</summary>
+
+- **ZONOS3-Small Q8_0** **(default)**: [`gguf/backbone-q8_0.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/backbone-q8_0.gguf), [`gguf/refcomp.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/refcomp.gguf), [`gguf/wave-encoder.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/wave-encoder.gguf), [`gguf/zac.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/zac.gguf)
+- **ZONOS3-Small Q4_0 experts**: [`gguf/backbone-q4_0.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/backbone-q4_0.gguf), [`gguf/refcomp.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/refcomp.gguf), [`gguf/wave-encoder.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/wave-encoder.gguf), [`gguf/zac.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/zac.gguf)
 
 </details>
 
@@ -1397,6 +1409,18 @@ Zyphra ZONOS3-Mini: a GDN/attention latent-MoE TTS backbone with Full AttnRes ov
 
 </details>
 
+### ZONOS3-Small (`zonos3_small`) - community
+
+Zyphra ZONOS3-Small: a 61B-parameter speech and text model (48 GDN/attention layers with Block AttnRes, 256-expert latent MoE, a wave encoder for input audio, 10-codebook 15 Hz codec at 44.1 kHz) for text-to-speech, cloning from reference audio, transcription and speech translation.
+
+<details>
+<summary>2 packages</summary>
+
+- **ZONOS3-Small Q8_0** **(default)**: [`gguf/backbone-q8_0.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/backbone-q8_0.gguf), [`gguf/refcomp.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/refcomp.gguf), [`gguf/wave-encoder.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/wave-encoder.gguf), [`gguf/zac.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/zac.gguf)
+- **ZONOS3-Small Q4_0 experts**: [`gguf/backbone-q4_0.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/backbone-q4_0.gguf), [`gguf/refcomp.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/refcomp.gguf), [`gguf/wave-encoder.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/wave-encoder.gguf), [`gguf/zac.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/zac.gguf)
+
+</details>
+
 ### AuK (`auk`) - experimental
 
 Tencent AuK base and AuK-Flash speech generation and editing models.
@@ -2121,6 +2145,18 @@ VibeASR.cpp's CPU-first VibeVoice ASR port: an INT8 (I8_S) audio VAE encoder fee
 <summary>1 package</summary>
 
 - **VibeVoice-ASR-BitNet I8_S encoder + I2_S decoder (native)** **(default)**: [`vibeasr-vae-encoder-i8_s.gguf`](https://huggingface.co/microsoft/VibeVoice-ASR-BitNet/resolve/main/vibeasr-vae-encoder-i8_s.gguf), [`vibeasr-lm-i2_s-embed-q6_k.gguf`](https://huggingface.co/microsoft/VibeVoice-ASR-BitNet/resolve/main/vibeasr-lm-i2_s-embed-q6_k.gguf), [`tokenizer.json`](https://huggingface.co/microsoft/VibeVoice-ASR-BitNet/resolve/main/tokenizer.json), [`tokenizer_config.json`](https://huggingface.co/microsoft/VibeVoice-ASR-BitNet/resolve/main/tokenizer_config.json)
+
+</details>
+
+### ZONOS3-Small (`zonos3_small`) - community
+
+Zyphra ZONOS3-Small: a 61B-parameter speech and text model (48 GDN/attention layers with Block AttnRes, 256-expert latent MoE, a wave encoder for input audio, 10-codebook 15 Hz codec at 44.1 kHz) for text-to-speech, cloning from reference audio, transcription and speech translation.
+
+<details>
+<summary>2 packages</summary>
+
+- **ZONOS3-Small Q8_0** **(default)**: [`gguf/backbone-q8_0.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/backbone-q8_0.gguf), [`gguf/refcomp.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/refcomp.gguf), [`gguf/wave-encoder.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/wave-encoder.gguf), [`gguf/zac.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/zac.gguf)
+- **ZONOS3-Small Q4_0 experts**: [`gguf/backbone-q4_0.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/backbone-q4_0.gguf), [`gguf/refcomp.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/refcomp.gguf), [`gguf/wave-encoder.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/wave-encoder.gguf), [`gguf/zac.gguf`](https://huggingface.co/Zyphra/ZONOS3-Small/resolve/39209811e793187767dc8cd633aee2314c5b44ae/gguf/zac.gguf)
 
 </details>
 
