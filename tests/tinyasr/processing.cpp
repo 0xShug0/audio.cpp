@@ -3,23 +3,20 @@
 #include "../../src/community_models/tinyasr/decoder.h"
 #include "../../src/community_models/tinyasr/segmentation.h"
 #include "../../src/community_models/tinyasr/text.h"
+#include "memory_weights.h"
 #include "engine/framework/runtime/errors.h"
 
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
-#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <limits>
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace assets = engine::assets;
 namespace ta = engine::community_models::tinyasr;
 using engine::runtime::TimeSpan;
 
@@ -148,51 +145,6 @@ void test_samples() {
     }
 }
 
-// F32 tensors held in memory; zeros unless values are given.
-class MemoryWeights final : public assets::TensorSource {
-public:
-    void add(const std::string & name, const std::vector<int64_t> & shape, std::vector<float> values = {}) {
-        size_t count = 1;
-        for (const auto dim : shape) count *= static_cast<size_t>(dim);
-        values.resize(count, 0.0F);
-        tensors_[name] = {shape, std::move(values)};
-    }
-    void add_linear(const std::string & name, int64_t out, int64_t in, std::vector<float> bias = {}) {
-        add(name + ".weight", {out, in});
-        add(name + ".bias", {out}, std::move(bias));
-    }
-    const std::filesystem::path & source_path() const noexcept override { return path_; }
-    bool has_tensor(std::string_view name) const noexcept override { return tensors_.count(std::string(name)) != 0; }
-    assets::TensorMetadata require_metadata(std::string_view name) const override {
-        return {std::string(name), "F32", tensors_.at(std::string(name)).first};
-    }
-    std::vector<assets::TensorMetadata> tensors() const override {
-        std::vector<assets::TensorMetadata> result;
-        for (const auto & entry : tensors_) result.push_back(require_metadata(entry.first));
-        return result;
-    }
-    assets::RawTensorData require_tensor_data(std::string_view name) const override {
-        const auto & values = tensors_.at(std::string(name)).second;
-        assets::RawTensorData data{require_metadata(name), std::vector<std::byte>(values.size() * sizeof(float))};
-        std::memcpy(data.bytes.data(), values.data(), data.bytes.size());
-        return data;
-    }
-    std::vector<float> require_f32(std::string_view name, const std::optional<std::vector<int64_t>> & shape) const override {
-        const auto & [actual, values] = tensors_.at(std::string(name));
-        check(!shape || *shape == actual, "shape of " + std::string(name));
-        return values;
-    }
-    std::optional<std::vector<float>> optional_f32(std::string_view name,
-                                                   const std::optional<std::vector<int64_t>> & shape) const override {
-        return has_tensor(name) ? std::optional(require_f32(name, shape)) : std::nullopt;
-    }
-    int64_t require_i64_scalar(std::string_view) const override { throw std::logic_error("no integer tensors"); }
-
-private:
-    std::filesystem::path path_;
-    std::map<std::string, std::pair<std::vector<int64_t>, std::vector<float>>> tensors_;
-};
-
 void test_decoder() {
     constexpr int64_t kDim = 128, kJoiner = 8, kEncoder = 16, kVocabulary = 8;
     ta::Assets model;
@@ -203,7 +155,7 @@ void test_decoder() {
     model.config.joiner_dim = kJoiner;
     model.config.encoder_dims = {kEncoder};
     model.tokens.assign(static_cast<size_t>(kVocabulary), "a");
-    const auto weights = std::make_shared<MemoryWeights>();
+    const auto weights = std::make_shared<ta::MemoryWeights>();
     weights->add("decoder.embedding.weight", {kVocabulary, kDim});
     weights->add("decoder.conv.weight", {kDim, 1, 2});
     for (const std::string suffix : {"ih_l0", "hh_l0"}) {

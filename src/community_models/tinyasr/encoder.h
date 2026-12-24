@@ -4,7 +4,6 @@
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/execution_context.h"
-#include "engine/framework/runtime/cache_slots.h"
 
 #include <cstdint>
 #include <memory>
@@ -35,19 +34,17 @@ public:
     Encoder(const Assets & assets, core::ExecutionContext & execution);
     ~Encoder();
 
-    // features: [frames, 80] log-mel filterbanks. Graphs are kept for the last kCachedGraphs lengths.
+    // features: [frames, 80] log-mel filterbanks. The graph is kept for the last length.
     EncoderOutput run(const std::vector<float> & features, int64_t language);
 
 private:
     class Graph;
-    static constexpr size_t kCachedGraphs = 2;
 
     const Config & config_;
-    core::ExecutionContext & execution_;
     core::BackendWeightStore store_;
     Params params_;
     std::vector<std::vector<float>> language_embeddings_;
-    runtime::CacheSlots<int64_t, std::unique_ptr<Graph>> graphs_;
+    std::unique_ptr<Graph> graph_;
 };
 
 }  // namespace engine::community_models::tinyasr

@@ -49,19 +49,29 @@ bool is_host_value(std::string_view name) {
 
 }  // namespace
 
+// One graph for every length: rebuilding it for another number of frames keeps the scratch buffer.
 class Encoder::Graph {
 public:
-    Graph(const Config & config, const Params & params, const core::ExecutionContext & execution, int64_t frames)
-        : config_(config), params_(params),
-          graph_(execution, {"tinyasr.encoder", 16 * 1024 * 1024, kGraphNodes, 256 * 1024}),
+    Graph(const Config & config, const Params & params, const core::ExecutionContext & execution)
+        : config_(config), params_(params), graph_(execution, {"tinyasr.encoder", 16 * 1024 * 1024, kGraphNodes}),
           ctx_(graph_.build_context()) {
         constants_ = [this](const core::TensorShape & s, std::vector<float> values) {
-            auto tensor = core::make_tensor(graph_.persistent_build_context(), GGML_TYPE_F32, s);
+            auto tensor = core::make_tensor(ctx_, GGML_TYPE_F32, s);
+            ggml_set_input(tensor.tensor);
             constant_values_.emplace_back(tensor.tensor, std::move(values));
             return tensor;
         };
+    }
+
+    void prepare(int64_t frames) {
+        if (frames == frames_) {
+            return;
+        }
+        frames_ = 0;  // stays so if building fails
+        constant_values_.clear();
+        graph_.reset();
         features_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape({1, frames, kMels, 1}));
-        language_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape({1, 1, config.encoder_dims.front()}));
+        language_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape({1, 1, config_.encoder_dims.front()}));
         ggml_set_input(features_.tensor);
         ggml_set_input(language_.tensor);
         values_ = zipformer(add_broadcast(embed(features_), language_));
@@ -70,17 +80,17 @@ public:
             ggml_set_output(output.tensor);
             ggml_build_forward_expand(graph_.graph(), output.tensor);
         }
-        graph_.allocate_persistent();
         graph_.allocate();
-        for (const auto & [tensor, values] : constant_values_) {
-            ggml_backend_tensor_set(tensor, values.data(), 0, values.size() * sizeof(float));
-        }
-        constant_values_.clear();
+        frames_ = frames;
     }
 
     EncoderOutput run(const std::vector<float> & features, const std::vector<float> & language) {
         ggml_backend_tensor_set(features_.tensor, features.data(), 0, features.size() * sizeof(float));
         ggml_backend_tensor_set(language_.tensor, language.data(), 0, language.size() * sizeof(float));
+        // Later nodes may reuse the memory of the inputs, so every run writes them again.
+        for (const auto & [tensor, values] : constant_values_) {
+            ggml_backend_tensor_set(tensor, values.data(), 0, values.size() * sizeof(float));
+        }
         graph_.compute();
         EncoderOutput result;
         result.frames = values_.shape.dims[0];
@@ -314,13 +324,13 @@ private:
     core::ModuleBuildContext & ctx_;
     modules::ZipformerConstantFactory constants_;
     std::vector<std::pair<ggml_tensor *, std::vector<float>>> constant_values_;
+    int64_t frames_ = 0;
     Tensor features_, language_, values_, projected_;
 };
 
 Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution)
-    : config_(assets.config), execution_(execution),
-      store_(execution.backend(), execution.backend_type(), "tinyasr.encoder.weights", 1024 * 1024),
-      graphs_(kCachedGraphs) {
+    : config_(assets.config),
+      store_(execution.backend(), execution.backend_type(), "tinyasr.encoder.weights", 1024 * 1024) {
     const auto & source = *assets.weights;
     for (const auto & info : source.tensors()) {
         const auto & name = info.name;
@@ -349,6 +359,7 @@ Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution)
         const auto row = table.begin() + static_cast<std::ptrdiff_t>(i) * shape[1];
         language_embeddings_.emplace_back(row, row + shape[1]);
     }
+    graph_ = std::make_unique<Graph>(config_, params_, execution);
 }
 
 Encoder::~Encoder() = default;
@@ -358,16 +369,8 @@ EncoderOutput Encoder::run(const std::vector<float> & features, int64_t language
     if (frames < kMinFeatureFrames || frames * kMels != static_cast<int64_t>(features.size())) {
         throw std::runtime_error("TinyASR encoder received an invalid number of feature frames");
     }
-    auto * graph = graphs_.find(frames);
-    if (graph == nullptr) {
-        // Free the oldest graph before allocating a new one: put() alone would hold one graph more at the peak.
-        graphs_.set_capacity(kCachedGraphs - 1);
-        auto created = std::make_unique<Graph>(config_, params_, execution_, frames);
-        graphs_.set_capacity(kCachedGraphs);
-        graphs_.put(frames, std::move(created));
-        graph = graphs_.find(frames);
-    }
-    return (*graph)->run(features, language_embeddings_.at(static_cast<size_t>(language)));
+    graph_->prepare(frames);
+    return graph_->run(features, language_embeddings_.at(static_cast<size_t>(language)));
 }
 
 }  // namespace engine::community_models::tinyasr
