@@ -484,6 +484,18 @@ void TransformerBatchedKVCache::clear_on_backend() {
     valid_steps_by_batch_ = current_end_by_batch_;
 }
 
+void TransformerBatchedKVCache::truncate(int64_t steps) {
+    if (steps < 0 || valid_steps_by_batch_.size() != static_cast<size_t>(batch_size_))
+        throw std::runtime_error("TransformerBatchedKVCache truncate requires an initialized nonnegative prefix");
+    for (size_t batch = 0; batch < valid_steps_by_batch_.size(); ++batch) {
+        if (current_end_by_batch_[batch] != valid_steps_by_batch_[batch] || steps > valid_steps_by_batch_[batch])
+            throw std::runtime_error("TransformerBatchedKVCache truncate requires a retained zero-based prefix");
+    }
+    std::fill(valid_steps_by_batch_.begin(), valid_steps_by_batch_.end(), steps);
+    std::fill(current_end_by_batch_.begin(), current_end_by_batch_.end(), steps);
+    valid_steps_ = current_end_ = steps;
+}
+
 void TransformerBatchedKVCache::advance_after_direct_append(const std::vector<int64_t> & steps_by_batch) {
     if (steps_by_batch.size() != static_cast<size_t>(batch_size_) || valid_steps_by_batch_.size() != steps_by_batch.size()) {
         throw std::runtime_error("TransformerBatchedKVCache append batch size mismatch");

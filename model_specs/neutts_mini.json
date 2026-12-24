@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "family": "neutts_mini",
+  "display_name": "NeuTTS Mini 1",
+  "description": "Multilingual autoregressive speech synthesis with 24 kHz streaming audio.",
+  "category": "tts",
+  "status": "supported",
+  "tasks": [
+    "tts",
+    "clone"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "en",
+    "de",
+    "es",
+    "fr",
+    "it",
+    "ja",
+    "ko",
+    "pt",
+    "zh"
+  ],
+  "capabilities": {
+    "tts": [
+      "built_in_voices",
+      "long_form"
+    ],
+    "clone": [
+      "speaker_reference",
+      "long_form"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf",
+      "stream"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Semantic sampler seed; random when omitted.",
+        "required": false,
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "voice_id",
+        "type": "enum",
+        "required": false,
+        "description": "Built-in speaker name.",
+        "values": [
+          "amelia",
+          "oscar",
+          "jonas",
+          "lucia",
+          "camille",
+          "wei",
+          "lena",
+          "felix",
+          "carmen",
+          "diego",
+          "chloe",
+          "louis",
+          "giulia",
+          "marco",
+          "haruka",
+          "kenji",
+          "minji",
+          "junho",
+          "rafael",
+          "beatriz",
+          "mei",
+          "hao"
+        ]
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "required": false,
+        "description": "Language of the target text."
+      },
+      {
+        "name": "reference_text",
+        "type": "string",
+        "description": "Transcript of the reference audio for cloning.",
+        "required": false
+      },
+      {
+        "name": "text_chunk_size",
+        "type": "int",
+        "min": 32,
+        "max": 400,
+        "required": false,
+        "default": 240,
+        "description": "Maximum Unicode codepoints per framework text chunk."
+      },
+      {
+        "name": "text_chunk_mode",
+        "type": "enum",
+        "values": [
+          "default",
+          "tag_aware",
+          "japanese",
+          "endline"
+        ],
+        "required": false,
+        "default": "default",
+        "description": "Framework long-form text chunking mode."
+      }
+    ],
+    "load": [],
+    "session": [
+      {
+        "name": "voice_cache_slots",
+        "type": "int",
+        "min": 0,
+        "default": 4,
+        "required": false,
+        "description": "LRU slots for voice conditioning and decoder reference history. Zero disables caching."
+      }
+    ]
+  },
+  "packages": [
+    {
+      "id": "neutts_mini_q8_0",
+      "display_name": "NeuTTS Mini 1 Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": true,
+      "target_directory": "NeuTTS-Mini-1-GGUF",
+      "files": [
+        "NeuTTS-Mini-1-GGUF/neutts-mini-1-q8_0.gguf"
+      ],
+      "strip_prefix": "NeuTTS-Mini-1-GGUF"
+    }
+  ],
+  "dependencies": [],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "metadata": "weights:",
+        "voices": "model:voices/voices.json"
+      },
+      "tensors": {
+        "backbone": {
+          "source": "weights:",
+          "prefix": "backbone"
+        },
+        "decoder": {
+          "source": "weights:",
+          "prefix": "decoder"
+        },
+        "encoder": {
+          "source": "weights:",
+          "prefix": "encoder"
+        }
+      }
+    }
+  ],
+  "ui": {
+    "docs": [
+      "docs/models/neutts_mini.md"
+    ],
+    "recommended_package": "neutts_mini_q8_0",
+    "tags": [
+      "TTS",
+      "GGUF"
+    ],
+    "builtin_voices": [
+      "amelia",
+      "oscar",
+      "jonas",
+      "lucia",
+      "camille",
+      "wei",
+      "lena",
+      "felix",
+      "carmen",
+      "diego",
+      "chloe",
+      "louis",
+      "giulia",
+      "marco",
+      "haruka",
+      "kenji",
+      "minji",
+      "junho",
+      "rafael",
+      "beatriz",
+      "mei",
+      "hao"
+    ],
+    "default_voice": "amelia"
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  }
+}

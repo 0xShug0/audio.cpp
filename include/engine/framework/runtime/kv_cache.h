@@ -154,6 +154,10 @@ public:
 
     void import_state(const TransformerBatchedKVState & state);
     void clear_on_backend();
+    // Retain a zero-based prefix in every lane without copying/clearing K/V.
+    // Attention must mask discarded rows until subsequent appends overwrite them.
+    void truncate(int64_t steps);
+
     TransformerBatchedKVState export_state() const;
 
     void advance_after_direct_append(int64_t steps);
