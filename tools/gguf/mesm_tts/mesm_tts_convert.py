@@ -85,6 +85,22 @@ VARIANT_NAME_MAPS["edwin"] = NAME_MAP_PHONON_EDWIN
 # v2f names NAME_MAP knows before mapping; see mesm_tts_variant_maps.py.
 DERIVED_VARIANTS = {"v2f_lite_noint8": LITE_TO_V2F}
 
+# Per-voice output post-processing from the upstream voices.json: gain_db applied
+# before the soft-knee level rule, and the inter-sentence join coefficients. The
+# join rule ships for completeness but the session defers it (no flow.mjs
+# reference for the silence threshold); gain_db + level rule are applied.
+PHONON_META = {
+    "bryony": {"gain_db": 0.1, "gap_scale": 0.75, "lead_keep_s": 0.02},
+    "edwin": {"gain_db": -1.8, "gap_scale": 0.92, "lead_keep_s": 0.02},
+    "everly": {"gain_db": 1.7, "gap_scale": 0.741, "lead_keep_s": 0.02},
+    "hadley": {"gain_db": 2.2, "gap_scale": 0.496, "lead_keep_s": 0.02},
+    "hugh": {"gain_db": -1.8, "gap_scale": 0.898, "lead_keep_s": 0.02},
+    "maeve": {"gain_db": 1.4, "gap_scale": 0.756, "lead_keep_s": 0.02},
+    "miles": {"gain_db": 2.8, "gap_scale": 0.597, "lead_keep_s": 0.02},
+    "trevor": {"gain_db": 1.2, "gap_scale": 0.905, "lead_keep_s": 0.02},
+    "wren": {"gain_db": 1.4, "gap_scale": 0.787, "lead_keep_s": 0.02},
+}
+
 # Semantic names for every meaningful tensor of the Heart v2f_noint8 clean graph.
 # Order within a segment follows graph order. Source names are per-export and are not
 # stable across model files; the manifest records them.
@@ -318,6 +334,12 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
             tok = json.loads(tokenizer.read_text(encoding="utf-8"))
             vocab = tok["model"]["vocab"]
             runtime = {"sample_rate": 24000, "max_ids": 512, "vocab": vocab}
+            if match in PHONON_META:
+                meta = PHONON_META[match]
+                runtime["family"] = "phonon"
+                runtime["gain_db"] = meta["gain_db"]
+                runtime["join"] = {"gap_scale": meta["gap_scale"],
+                                   "lead_keep_s": meta["lead_keep_s"]}
             (root / "mesm_runtime.json").write_text(json.dumps(runtime, ensure_ascii=False) + "\n", encoding="utf-8")
             extra += ["--model-spec", str(Path(__file__).resolve().parents[2] / "model_specs/mesm_tts.json"),
                       "--sidecar", f"{root / 'mesm_runtime.json'}=mesm_runtime.json"]

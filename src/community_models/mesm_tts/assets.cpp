@@ -19,9 +19,6 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     if (manifest.require("format").as_string() != kConversionFormat)
         throw std::runtime_error("not a mesm-tts GGUF; convert with tools/gguf/mesm_tts/mesm_tts_convert.py");
     const auto variant = manifest.require("variant").as_string();
-    if (variant != "v2f_noint8" && variant != "v2f_lite_noint8" && variant != "v2g_noint8")
-        throw std::runtime_error("unsupported mesm-tts variant: " + variant +
-                                 "; this build accepts the pinned v2f, v2f_lite and v2g exports");
     ModelAssets out;
     const auto runtime = resources.parse_json("runtime");
     out.sample_rate = runtime.require("sample_rate").as_i64();
@@ -37,23 +34,50 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     }
     if (out.vocabulary.size() < 100) throw std::runtime_error("mesm-tts vocabulary looks truncated");
     out.weights = resources.open_tensor_source("weights");
-    // Structural anchors that hold for every Heart variant; a wrong or stale
-    // package fails here. Widths that differ between variants are validated by
-    // the components when they load.
-    const std::vector<int64_t> emb{178, 128}, pos{512, 128}, head_out{160, 642}, noise{2048, 64};
-    out.weights->require_f32("ts.emb.weight", emb);
-    out.weights->require_f32("ts.pos_emb.weight", pos);
-    out.weights->require_f32("head.out.weight", head_out);
-    out.weights->require_f32("voc.noise_table", noise);
-    {
-        const auto qkv = out.weights->require_metadata("ts.loop.qkv.weight").shape;
-        if (qkv.size() != 2 || qkv[1] != 3 * qkv[0])
-            throw std::runtime_error("mesm-tts weights look stale: ts.loop.qkv.weight shape");
-        if (variant != "v2g_noint8") {
-            // v2g has no length-regulator BiLSTM.
-            const auto recurrent = out.weights->require_metadata("dec.lstm.r").shape;
-            if (recurrent.size() != 3 || recurrent[0] != 2 || recurrent[1] != 4 * recurrent[2])
-                throw std::runtime_error("mesm-tts weights look stale: dec.lstm.r shape");
+    // Phonon is detected by the content-noise modulation marker -- the same
+    // anchor the decoder and vocoder select on; Heart packages lack it.
+    if (out.weights->has_tensor("dec.content.mod.weight")) {
+        out.phonon = true;
+        if (const auto * gain = runtime.find("gain_db"))
+            out.gain_db = static_cast<float>(gain->as_number());
+        if (const auto * join = runtime.find("join")) {
+            out.has_join = true;
+            out.gap_scale = join->require("gap_scale").as_number();
+            out.lead_keep_s = join->require("lead_keep_s").as_number();
+        }
+        // Phonon anchors: the marker matrix, the shared text-side tables, and
+        // the 962-wide head projection (160 output channels for the eight 160x4
+        // voices, 256 for edwin's wider head). Shapes are in tensor_source
+        // order (the gguf-py probe reports them reversed).
+        const std::vector<int64_t> mod{2, 38, 24}, emb{178, 128}, pos{512, 128};
+        out.weights->require_f32("dec.content.mod.weight", mod);
+        out.weights->require_f32("ts.emb.weight", emb);
+        out.weights->require_f32("ts.pos_emb.weight", pos);
+        const auto head_out = out.weights->require_metadata("head.out.weight").shape;
+        if (head_out.size() != 2 || head_out[1] != 962 || (head_out[0] != 160 && head_out[0] != 256))
+            throw std::runtime_error("mesm-tts Phonon weights look stale: head.out.weight shape");
+    } else {
+        if (variant != "v2f_noint8" && variant != "v2f_lite_noint8" && variant != "v2g_noint8")
+            throw std::runtime_error("unsupported mesm-tts variant: " + variant +
+                                     "; this build accepts the pinned v2f, v2f_lite and v2g exports");
+        // Structural anchors that hold for every Heart variant; a wrong or stale
+        // package fails here. Widths that differ between variants are validated by
+        // the components when they load.
+        const std::vector<int64_t> emb{178, 128}, pos{512, 128}, head_out{160, 642}, noise{2048, 64};
+        out.weights->require_f32("ts.emb.weight", emb);
+        out.weights->require_f32("ts.pos_emb.weight", pos);
+        out.weights->require_f32("head.out.weight", head_out);
+        out.weights->require_f32("voc.noise_table", noise);
+        {
+            const auto qkv = out.weights->require_metadata("ts.loop.qkv.weight").shape;
+            if (qkv.size() != 2 || qkv[1] != 3 * qkv[0])
+                throw std::runtime_error("mesm-tts weights look stale: ts.loop.qkv.weight shape");
+            if (variant != "v2g_noint8") {
+                // v2g has no length-regulator BiLSTM.
+                const auto recurrent = out.weights->require_metadata("dec.lstm.r").shape;
+                if (recurrent.size() != 3 || recurrent[0] != 2 || recurrent[1] != 4 * recurrent[2])
+                    throw std::runtime_error("mesm-tts weights look stale: dec.lstm.r shape");
+            }
         }
     }
     out.resources = std::move(resources);
