@@ -4,7 +4,6 @@
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/community_models/voxcpm1/assets.h"
-#include "engine/community_models/voxcpm1/audiovae.h"
 #include "engine/community_models/voxcpm1/generator.h"
 
 #include <cstddef>
@@ -58,9 +57,8 @@ protected:
   runtime::TaskSpec task_;
   std::shared_ptr<const VoxCPM1Assets> assets_;
   VoxCPM1FeatureGeneratorConfig generator_config_;
-  VoxCPM1AudioVAEDecoderConfig decoder_config_;
   std::unique_ptr<VoxCPM1FeatureGeneratorRuntime> generator_;
-  std::unique_ptr<VoxCPM1AudioVAEDecoderRuntime> decoder_;
+  std::unique_ptr<codecs::DacAutoencoderRuntime> decoder_;
   runtime::CacheSlots<EncodedPromptCacheKey, EncodedPromptCacheEntry,
                       EncodedPromptCacheKeyEqual>
       encoded_prompt_cache_;

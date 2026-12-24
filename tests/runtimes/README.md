@@ -94,6 +94,7 @@ framework runtime directly. No prefix is needed.
 | `fsq` | `neutts` | Generated valid codes, raw decoder head |
 | `modernbert` | `irodori_tts` | ModernBERT checkpoint, generated tokens, mask refill, invalid inputs and weight ownership |
 | `semantic_dac_vae` | `irodori_tts` | At least four seconds of mono audio at the codec rate, chunk transitions, callbacks and separate graph and weight release |
+| `dac_voxcpm1`, `dac_voxcpm2`, `dac_mira_tts` | `voxcpm1`, `voxcpm2`, `mira_tts` respectively | Model package, generated latents, tiled vs full waveform, causal stream reset and reprepare |
 | `wav_vae` | `longcat_audiodit2` | Mono audio at the checkpoint rate, retained and inactive-buffer policies, decoder-first execution |
 | `mimi` | `pocket_tts_small` | Prompt encoding, generated latents, streaming reset, history saturation, interleaved offline decode and tail partitions |
 

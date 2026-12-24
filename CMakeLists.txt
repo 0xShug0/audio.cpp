@@ -788,6 +788,7 @@ add_library(engine_core OBJECT
     src/framework/codecs/fish_dac_codec_runtime.cpp
     src/framework/codecs/mel_latent_vae44k_runtime.cpp
     src/framework/codecs/spectrostream_codec_runtime.cpp
+    src/framework/codecs/dac_autoencoder_runtime.cpp
     src/framework/codecs/mimi_codec_runtime.cpp
     src/framework/codecs/mimi_decoder_runtime.cpp
     src/framework/codecs/moss_audio_tokenizer_codec_runtime.cpp
@@ -2110,7 +2111,6 @@ audiocpp_add_model(muscriptor
 audiocpp_add_model(voxcpm2
     SOURCES
         src/models/voxcpm2/assets.cpp
-        src/models/voxcpm2/audiovae.cpp
         src/models/voxcpm2/generator.cpp
         src/models/voxcpm2/loader.cpp
         src/models/voxcpm2/minicpm.cpp
@@ -2125,7 +2125,6 @@ audiocpp_add_model(voxcpm2
 audiocpp_add_model(voxcpm1
     SOURCES
         src/community_models/voxcpm1/assets.cpp
-        src/community_models/voxcpm1/audiovae.cpp
         src/community_models/voxcpm1/generator.cpp
         src/community_models/voxcpm1/minicpm.cpp
         src/community_models/voxcpm1/session.cpp
@@ -3400,7 +3399,6 @@ audiocpp_add_model(m5_tts
 audiocpp_add_model(mira_tts
     SOURCES
         src/community_models/mira_tts/assets.cpp
-        src/community_models/mira_tts/decoder.cpp
         src/community_models/mira_tts/generator.cpp
         src/community_models/mira_tts/processor.cpp
         src/community_models/mira_tts/prompt.cpp
