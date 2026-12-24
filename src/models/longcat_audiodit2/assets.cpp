@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <numeric>
 #include <functional>
+#include <cmath>
 namespace engine::models::longcat_audiodit2 {
 std::shared_ptr<const Assets> load_assets(const std::filesystem::path &path) {
     auto a = std::make_shared<Assets>();
@@ -25,16 +26,28 @@ std::shared_ptr<const Assets> load_assets(const std::filesystem::path &path) {
     a->max_duration = h.require("max_wav_duration").as_number();
     a->steps = h.require("dmdr").require("dmd_distill_steps").as_i64();
     const auto &v = a->config.require("synthesis").require("vae");
+    a->vae_options.graph_arena_bytes = 32ull << 20;
+    a->vae_options.weight_context_bytes = 8ull << 20;
+    a->vae_options.graph_nodes = 32768;
+    a->vae_options.release_inactive_buffers = true;
+    a->vae_options.preload_weights = true;
+    a->vae.audio_channels = 1;
+    a->vae.sample_rate = a->sample_rate;
+    a->vae.encoder_prefix = "vae.encoder";
+    a->vae.decoder_prefix = "vae.decoder";
+    a->vae.resampling_shortcuts = true;
+    a->vae.encoder_latent_dim = v.require("encoder_latent_dim").as_i64();
     a->vae.channels = v.require("channels").as_i64();
-    a->vae.latent_dim = v.require("latent_dim").as_i64();
-    a->vae.scale = static_cast<float>(v.require("scale").as_number());
+    a->vae.decoder_latent_dim = v.require("latent_dim").as_i64();
+    a->vae.decoder_input_scale = static_cast<float>(v.require("scale").as_number());
     a->vae.c_mults.clear();
     a->vae.strides.clear();
     for (const auto &n : v.require("c_mults").as_array())
         a->vae.c_mults.push_back(n.as_i64());
     for (const auto &n : v.require("strides").as_array())
         a->vae.strides.push_back(n.as_i64());
-    if (v.require("encoder_latent_dim").as_i64() != 2 * a->vae.latent_dim || a->vae.latent_dim != a->latent ||
+    if (!std::isfinite(a->vae.decoder_input_scale) || a->vae.decoder_input_scale <= 0 ||
+        a->vae.encoder_latent_dim != 2 * a->vae.decoder_latent_dim || a->vae.decoder_latent_dim != a->latent ||
         std::accumulate(a->vae.strides.begin(), a->vae.strides.end(), int64_t{1}, std::multiplies<int64_t>()) != a->hop ||
         v.require("in_channels").as_i64() != 1 || !v.require("use_snake").as_bool() ||
         v.require("final_tanh").as_bool() || v.require("downsample_shortcut").as_string() != "averaging" ||

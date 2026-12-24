@@ -793,7 +793,6 @@ add_library(engine_core OBJECT
     src/framework/codecs/moss_audio_tokenizer_codec_runtime.cpp
     src/framework/codecs/neural_audio.cpp
     src/framework/codecs/oobleck_audio_vae_runtime.cpp
-    src/framework/codecs/wav_vae_runtime.cpp
     src/framework/codecs/semantic_dac_vae_runtime.cpp
     src/framework/codecs/redae_codec_runtime.cpp
     src/framework/codecs/qwen3_audio_tokenizer_encoder.cpp

@@ -87,6 +87,17 @@ void validate_config(const OobleckAudioVaeConfig & config) {
     if (config.c_mults.empty() || config.c_mults.size() != config.strides.size()) {
         throw std::runtime_error("Oobleck audio VAE c_mults and strides must have matching positive sizes");
     }
+    if (config.resampling_shortcuts) {
+        const auto channels = channel_plan(config);
+        for (size_t i = 0; i < config.strides.size(); ++i) {
+            if (channels[i + 1] <= 0 || config.strides[i] % 2 != 0 ||
+                channels[i] * config.strides[i] % channels[i + 1] != 0)
+                throw std::invalid_argument("Oobleck resampling shortcut requires even strides and exact channel groups");
+        }
+        if (channels.back() % config.encoder_latent_dim || channels.back() % config.decoder_latent_dim ||
+            config.decoder_input_stride != 1 || 2 * config.decoder_input_padding + 1 != config.decoder_input_kernel)
+            throw std::invalid_argument("Oobleck shortcut projections require matching lengths and exact channel groups");
+    }
     if (!config.decoder_output_padding.empty()) {
         if (config.decoder_output_padding.size() != config.strides.size()) {
             throw std::runtime_error("Oobleck audio VAE decoder_output_padding must match strides");
@@ -220,20 +231,26 @@ OobleckAudioVaeWeights load_weights(
             channels[i + 1],
             config.strides[i]));
     }
-    weights.encoder_final_snake = load_snake(
-        *weights.store,
-        source,
-        join_name(config.encoder_prefix, "layers." + std::to_string(config.strides.size() + 1)),
-        channels.back());
-    weights.encoder_out_conv = binding::conv1d_from_source_resolving_weight_norm(
-        *weights.store,
-        source,
-        join_name(config.encoder_prefix, "layers." + std::to_string(config.strides.size() + 2)),
-        options.weight_storage_type,
-        config.encoder_latent_dim,
-        channels.back(),
-        3,
-        true, kWeightNorm);
+    if (config.resampling_shortcuts) {
+        weights.encoder_out_conv = binding::conv1d_from_source_resolving_weight_norm(
+            *weights.store, source, join_name(config.encoder_prefix, "layers." + std::to_string(config.strides.size() + 1)),
+            options.weight_storage_type, config.encoder_latent_dim, channels.back(), 3, true, kWeightNorm);
+    } else {
+        weights.encoder_final_snake = load_snake(
+            *weights.store,
+            source,
+            join_name(config.encoder_prefix, "layers." + std::to_string(config.strides.size() + 1)),
+            channels.back());
+        weights.encoder_out_conv = binding::conv1d_from_source_resolving_weight_norm(
+            *weights.store,
+            source,
+            join_name(config.encoder_prefix, "layers." + std::to_string(config.strides.size() + 2)),
+            options.weight_storage_type,
+            config.encoder_latent_dim,
+            channels.back(),
+            3,
+            true, kWeightNorm);
+    }
     weights.decoder_in_conv = binding::conv1d_from_source_resolving_weight_norm(
         *weights.store,
         source,
@@ -311,6 +328,30 @@ core::TensorValue residual_unit(
     return modules::AddModule{}.build(ctx, input, hidden);
 }
 
+core::TensorValue averaging_shortcut(core::ModuleBuildContext & ctx, core::TensorValue x, int64_t out, int64_t factor) {
+    const auto batch = x.shape.dims[0], n = x.shape.dims[2] / factor, c = x.shape.dims[1];
+    x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
+                             core::TensorShape::from_dims({batch, c, n, factor}));
+    x = modules::TransposeModule({{0, 1, 3, 2}, 4}).build(ctx, x);
+    x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
+                             core::TensorShape::from_dims({batch, out, c * factor / out, n}));
+    x = modules::ReduceMeanModule({2}).build(ctx, x);
+    return core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
+                                core::TensorShape::from_dims({batch, out, n}));
+}
+
+core::TensorValue duplicating_shortcut(core::ModuleBuildContext & ctx, core::TensorValue x, int64_t out, int64_t factor) {
+    const auto batch = x.shape.dims[0], n = x.shape.dims[2], c = x.shape.dims[1], repeat = out * factor / c;
+    x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
+                             core::TensorShape::from_dims({batch, c, 1, n}));
+    x = modules::RepeatModule({core::TensorShape::from_dims({batch, c, repeat, n})}).build(ctx, x);
+    x = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
+                             core::TensorShape::from_dims({batch, out, factor, n}));
+    x = modules::TransposeModule({{0, 1, 3, 2}, 4}).build(ctx, x);
+    return core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x),
+                                core::TensorShape::from_dims({batch, out, n * factor}));
+}
+
 core::TensorValue encoder_block(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -383,6 +424,7 @@ struct OobleckAudioVaeRuntime::Impl {
             throw std::runtime_error("Oobleck audio VAE runtime requires tensor source");
         }
         validate_config(this->config);
+        if (options.preload_weights) require_weights();
     }
 
     const OobleckAudioVaeWeights & require_weights() {
@@ -417,7 +459,7 @@ public:
           config_(config),
           weights_(weights),
           frames_(frames),
-          graph_(execution, {"framework.oobleck_audio_vae.encode", options.graph_arena_bytes, 524288, 0}) {
+          graph_(execution, {"framework.oobleck_audio_vae.encode", options.graph_arena_bytes, options.graph_nodes, 0}) {
         if (backend_ == nullptr || frames_ <= 0) {
             throw std::runtime_error("Oobleck audio VAE encode graph initialization failed");
         }
@@ -474,7 +516,17 @@ private:
         auto hidden = modules::Conv1dModule({config_.audio_channels, channels.front(), 7, 1, 3, 1, true})
                           .build(ctx, input_, weights_.encoder_in_conv);
         for (size_t i = 0; i < weights_.encoder_blocks.size(); ++i) {
+            core::TensorValue shortcut;
+            if (config_.resampling_shortcuts)
+                shortcut = averaging_shortcut(ctx, hidden, channels[i + 1], config_.strides[i]);
             hidden = encoder_block(ctx, hidden, weights_.encoder_blocks[i], channels[i], channels[i + 1], config_.strides[i], config_.snake_logscale);
+            if (config_.resampling_shortcuts) hidden = modules::AddModule().build(ctx, hidden, shortcut);
+        }
+        if (config_.resampling_shortcuts) {
+            auto shortcut = averaging_shortcut(ctx, hidden, config_.encoder_latent_dim, 1);
+            hidden = modules::Conv1dModule({channels.back(), config_.encoder_latent_dim, 3, 1, 1, 1, true})
+                         .build(ctx, hidden, weights_.encoder_out_conv);
+            return modules::AddModule().build(ctx, hidden, shortcut);
         }
         hidden = snake_beta(ctx, hidden, weights_.encoder_final_snake, channels.back(), config_.snake_logscale);
         return modules::Conv1dModule({channels.back(), config_.encoder_latent_dim, 3, 1, 1, 1, true})
@@ -500,7 +552,7 @@ public:
           weights_(weights),
           batch_(batch),
           latent_frames_(latent_frames),
-          graph_(execution, {"framework.oobleck_audio_vae.decode", options.graph_arena_bytes, 524288, 0}) {
+          graph_(execution, {"framework.oobleck_audio_vae.decode", options.graph_arena_bytes, options.graph_nodes, 0}) {
         if (backend_ == nullptr || batch_ <= 0 || latent_frames_ <= 0) {
             throw std::runtime_error("Oobleck audio VAE decode graph initialization failed");
         }
@@ -557,15 +609,23 @@ private:
 
     core::TensorValue build_graph_output(core::ModuleBuildContext & ctx) const {
         const auto channels = channel_plan(config_);
+        auto input = input_;
+        if (config_.decoder_input_scale != 1.0F)
+            input = modules::ScaleBiasModule({config_.decoder_input_scale, 0}).build(ctx, input);
+        core::TensorValue shortcut;
+        if (config_.resampling_shortcuts) shortcut = duplicating_shortcut(ctx, input, channels.back(), 1);
         auto hidden = modules::Conv1dModule({config_.decoder_latent_dim, channels.back(), config_.decoder_input_kernel,
             config_.decoder_input_stride, config_.decoder_input_padding, 1, true})
-                          .build(ctx, input_, weights_.decoder_in_conv);
+                          .build(ctx, input, weights_.decoder_in_conv);
+        if (config_.resampling_shortcuts) hidden = modules::AddModule().build(ctx, hidden, shortcut);
         for (size_t i = 0; i < weights_.decoder_pre_units.size(); ++i) {
             hidden = residual_unit(ctx, hidden, weights_.decoder_pre_units[i], channels.back(),
                 kResidualDilations[i % 3], config_.snake_logscale);
         }
         for (size_t i = 0; i < weights_.decoder_blocks.size(); ++i) {
             const int64_t block = static_cast<int64_t>(config_.strides.size() - i);
+            if (config_.resampling_shortcuts)
+                shortcut = duplicating_shortcut(ctx, hidden, channels[block - 1], config_.strides[block - 1]);
             hidden = decoder_block(
                 ctx,
                 hidden,
@@ -575,6 +635,7 @@ private:
                 config_.strides[static_cast<size_t>(block - 1)],
                 config_.decoder_output_padding.empty() ? 0 : config_.decoder_output_padding[static_cast<size_t>(block - 1)],
                 config_.snake_logscale);
+            if (config_.resampling_shortcuts) hidden = modules::AddModule().build(ctx, hidden, shortcut);
         }
         hidden = snake_beta(ctx, hidden, weights_.decoder_final_snake, channels.front(), config_.snake_logscale);
         auto output = modules::Conv1dModule({channels.front(), config_.audio_channels, 7, 1, 3, 1, false})
@@ -645,6 +706,11 @@ void OobleckAudioVaeRuntime::prepare_decode(int64_t batch, int64_t latent_frames
 
 std::vector<float> OobleckAudioVaeRuntime::encode_planar(const std::vector<float> & planar_audio, int64_t frames) {
     const auto start = Clock::now();
+    if (impl_->config.resampling_shortcuts) {
+        const auto & strides = impl_->config.strides;
+        const auto hop = std::accumulate(strides.begin(), strides.end(), int64_t{1}, std::multiplies<int64_t>());
+        if (frames % hop != 0) throw std::invalid_argument("Oobleck shortcut input requires complete latent hops");
+    }
     prepare_encode(frames);
     auto out = impl_->encode_graph->run(planar_audio);
     engine::debug::timing_log_scalar("framework.oobleck_audio_vae.encode_planar_ms", engine::debug::elapsed_ms(start));
