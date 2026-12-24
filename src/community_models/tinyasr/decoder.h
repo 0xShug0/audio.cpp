@@ -50,6 +50,13 @@ private:
         std::vector<float> projected;  // predicted, in the joiner's space
     };
 
+    // The joiner of one language: only the rows of the tokens allowed for it.
+    struct Joiner {
+        core::PreparedGraph::GraphId graph = 0;
+        core::TensorValue encoder, predictor, durations;
+        std::vector<std::pair<int64_t, core::TensorValue>> tokens;  // first token of the range, its scores
+    };
+
     void reset_state() override;
     void predict_start(int32_t blank_id) override;
     void predict_token(int32_t token_id) override;
@@ -58,7 +65,7 @@ private:
     void restore_state(const decoders::TdtPredictorStateSnapshot & snapshot) override;
 
     void build_predictor(const Assets & assets);
-    void build_joiner(const Assets & assets);
+    void build_joiners(const Assets & assets);
     void build_end_of_utterance(const Assets & assets);
     core::TensorValue input(std::initializer_list<int64_t> dims);
     void output(core::PreparedGraph::GraphId graph, const core::TensorValue & tensor);
@@ -75,18 +82,17 @@ private:
     std::vector<float> context_kernel_;
     core::BackendWeightStore weights_;
     core::PreparedGraph graph_;
-    core::PreparedGraph::GraphId joiner_ = 0;
+    std::vector<Joiner> joiners_;  // one per language
     core::PreparedGraph::GraphId end_ = 0;
 
     core::TensorValue embedded_in_, context_in_, hidden_in_, cell_in_;
     core::TensorValue hidden_out_, cell_out_, predicted_out_, projected_out_;
-    core::TensorValue encoder_in_, predictor_in_, tokens_out_, durations_out_;
     core::TensorValue end_frames_in_, end_mask_in_, end_predicted_in_, end_out_;
 
     State state_;
     std::optional<State> carried_;
-    std::vector<std::pair<int64_t, int64_t>> allowed_;  // token ranges of the current language
-    std::vector<float> token_scores_;
+    const Joiner * joiner_ = nullptr;  // of the current language
+    std::vector<float> token_scores_;  // by token; -infinity for the tokens that are not allowed
     std::vector<float> duration_scores_;
     Observer observer_;
 };

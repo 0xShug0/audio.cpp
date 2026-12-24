@@ -2,7 +2,8 @@
 
 The reference is a directory of raw little-endian float32 files written by any independent implementation of the model
 (this repository contains none): fbank.f32 [frames, 80], encoder.f32 [frames, 512], predictor.f32 [steps, 512],
-joint.f32 [steps, 3104] with unmasked token logits, end_of_utterance.f32 [1], and tokens.txt with the greedy token ids.
+joint.f32 [steps, 3104] with token logits (those of other languages are not compared), end_of_utterance.f32 [1], and
+tokens.txt with the greedy token ids.
 The default tolerance fits the F32 GGUF; F16 and Q4_0 need a larger --rtol. Requires numpy.
 """
 
@@ -40,6 +41,10 @@ def main():
                 failed.append(name)
                 print(f"{name}: {actual.size} values, reference has {expected.size}")
                 continue
+            if name == "joint":
+                # The probe writes -inf for the tokens it does not compute.
+                computed = actual != -np.inf
+                actual, expected = actual[computed], expected[computed]
             error = np.linalg.norm(actual - expected) / np.linalg.norm(expected)
             print(f"{name}: relative error {error:.3g}, largest difference {np.abs(actual - expected).max():.3g}")
             if not error <= args.rtol:
