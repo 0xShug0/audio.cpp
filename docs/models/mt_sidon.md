@@ -25,7 +25,7 @@ all 880 source tensors byte for byte. The original CSTR file cannot be
 loaded directly. No Python dependencies are required for inference.
 
 ```sh
-uv run tools/gguf/mt_sidon_repack.py \
+uv run tools/gguf/mt_sidon_convert.py \
   --source build-mt/weights/mt-sidon-q8_0.gguf \
   --output build-mt/weights/mt-sidon.gguf
 ```
@@ -36,7 +36,7 @@ uv run tools/gguf/mt_sidon_repack.py \
 cmake -S . -B build-mt -DCMAKE_BUILD_TYPE=Release \
   -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=mt_sidon \
   -DENGINE_ENABLE_CUDA=ON -DENGINE_ENABLE_CUDA_GRAPHS=OFF \
-  -DENGINE_BUILD_TESTS=ON -DENGINE_BUILD_MODEL_TESTS=ON
+  -DENGINE_ENABLE_OPENMP=OFF -DENGINE_BUILD_TESTS=ON -DENGINE_BUILD_MODEL_TESTS=ON
 cmake --build build-mt --target audiocpp_cli -j4
 
 build-mt/bin/audiocpp_cli --family mt_sidon --task sep --backend cuda \

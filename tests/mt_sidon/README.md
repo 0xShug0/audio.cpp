@@ -3,6 +3,8 @@
 Run from the audio.cpp root after [preparing the GGUFs and building the CLI](../../docs/models/mt_sidon.md).
 Use a fresh output directory for each run. Keep checkpoints and generated audio
 outside the source tree or under the ignored build directory.
+For the Tesla V100 run, add `-G Ninja -DCMAKE_CUDA_ARCHITECTURES=70-real` to
+the CMake configure command. Use CUDA 12.8 and these settings for all probes.
 
 ## Activity masks and attention
 
@@ -75,16 +77,18 @@ The check requires matching input hashes, speaker counts, track lengths and samp
 rates. It compares output tracks in arrival order with no permutation, gain fit
 or time alignment. The thresholds apply to these clips. The envelope is the
 per-track RMS over non-overlapping 20 ms frames. This measures agreement with
-the original model, not ground-truth separation quality.
+the original model. It does not measure ground-truth separation quality.
 
 ## Resident CUDA memory
 
 ```sh
-python3 tests/mt_sidon/residency.py --runner build-mt/bin/mt_sidon_resident \
-  --model build-mt/weights/mt-sidon.gguf \
-  --diarizer build-mt/weights/nemotron-3-diarization-bf16.gguf \
-  --audio build-mt/reference/ami-30.wav --output build-mt/reference \
-  --window 30 --repeats 5
+for clip in ami-0 ami-30; do
+  python3 tests/mt_sidon/residency.py --runner build-mt/bin/mt_sidon_resident \
+    --model build-mt/weights/mt-sidon.gguf \
+    --diarizer build-mt/weights/nemotron-3-diarization-bf16.gguf \
+    --audio "build-mt/reference/$clip.wav" --output build-mt/reference \
+    --window 30 --repeats 5
+done
 ```
 
 One process loads the separator and diarizer once, warms up once, then repeats
