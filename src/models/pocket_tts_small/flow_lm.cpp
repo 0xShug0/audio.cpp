@@ -823,6 +823,8 @@ FlowLMState FlowLM::prompt_state(
             cache.weights = &weights;
             cache.weights_context_bytes = weights_view_context_bytes;
         }
+        // Experimental graph reuse avoids rebuilding for shorter voice prefixes.
+        // Masked padding can still change attention rounding and same-seed output after a voice switch.
         const bool cache_hit = cache.runtime && cache.steps >= steps && cache.prefix_steps >= state.current_end
             && cache.graph_context_bytes == step_graph_context_bytes;
         if (!cache_hit) {
@@ -931,6 +933,7 @@ std::shared_ptr<FlowLMDecodeRuntime> AcousticModel::prepare_decode_runtime(
     const bool same_context = decode_runtime_ && decode_runtime_->backend == backend && decode_runtime_->threads == threads
         && decode_runtime_->weights().source == &weights && decode_runtime_->weights().context_bytes == weights_context_bytes
         && decode_runtime_->graph_context_bytes == graph_context_bytes;
+    // The same reproducibility trade-off applies to decode capacity, especially with eager attention.
     const bool graph_hit = same_context && decode_runtime_->batch_size >= batch && decode_runtime_->cache_steps >= capacity;
     debug::trace_log_scalar("pocket_tts_small.flow_lm.decode.graph_cache_hit", graph_hit ? 1 : 0);
     if (!graph_hit) {
