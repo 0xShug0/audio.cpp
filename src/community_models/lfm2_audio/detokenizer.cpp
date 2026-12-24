@@ -73,7 +73,7 @@ DetokenizerWeights load_weights(
     // The detokenizer GGUF's token_embd is a text embedding the model never
     // uses; the codes are embedded with the vocoder's emb.emb.
     out.code_embedding = store.load_tensor(vocoder, "emb.emb.weight", native, table_shape);
-    if (!lfm2_blocks::backend_gathers(execution.backend(), out.code_embedding.tensor->type)) {
+    if (!core::supports_embedding(execution.backend(), out.code_embedding.tensor->type)) {
         out.code_embedding = store.load_tensor(vocoder, "emb.emb.weight", assets::TensorStorageType::F16, table_shape);
     }
 
