@@ -145,6 +145,13 @@ Weight controls do not change activation or accumulation precision. Biases, norm
 and other control tensors keep their existing loading rules. Expanding a quantized or
 FP16 package to F32 does not restore precision lost during conversion.
 
+With native LM weights on Vulkan, the LM token embedding (also the tied output head) is
+stored as Q8_0, then Q4_0, when the device rejects its native tensor — for example a
+device whose `maxStorageBufferRange` is smaller than the F16 embedding table. This can
+change generated tokens on affected devices; set `ace_music.llm_weight_type` explicitly
+to override the fallback. The DiT and text-encoder embeddings are not covered by this
+fallback.
+
 For example, keep the LLM and DiT at package precision and use F32 VAE weights:
 
 ```bash
