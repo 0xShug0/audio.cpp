@@ -2002,6 +2002,23 @@ audiocpp_add_model(moss_voicegen
         moss
 )
 
+audiocpp_add_model(tinyasr
+    SOURCES
+        src/community_models/tinyasr/assets.cpp
+        src/community_models/tinyasr/decoder.cpp
+        src/community_models/tinyasr/encoder.cpp
+        src/community_models/tinyasr/segmentation.cpp
+        src/community_models/tinyasr/session.cpp
+        src/community_models/tinyasr/text.cpp
+    INCLUDES
+        engine/community_models/tinyasr/session.h
+    LOADERS
+        engine::community_models::tinyasr::make_tinyasr_loader
+    DEPENDS
+        kroko_asr
+    OBJECT_LIBRARIES utf8proc_vendor
+)
+
 audiocpp_add_model(beat_this
     SOURCES
         src/community_models/beat_this/network.cpp

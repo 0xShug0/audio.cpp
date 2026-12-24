@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "family": "tinyasr",
+  "display_name": "TinyASR en-ru-uk",
+  "description": "Offline en, ru and uk speech recognition with punctuation: a 63M-parameter Zipformer2 encoder with a TDT transducer, Silero VAD segmentation and an end-of-utterance head.",
+  "category": "asr",
+  "status": "experimental",
+  "tasks": [
+    "asr"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "en",
+    "ru",
+    "uk"
+  ],
+  "capabilities": {
+    "asr": [
+      "word_timestamps",
+      "segments"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Spoken language: en, ru or uk (region suffixes such as uk-UA are accepted). The model does not detect it.",
+        "required": true
+      },
+      {
+        "name": "num_beams",
+        "type": "int",
+        "description": "Hypotheses kept by the transducer beam search; 1 selects greedy decoding, which is faster and slightly less accurate.",
+        "required": false,
+        "min": 1,
+        "max": 16,
+        "default": 4
+      },
+      {
+        "name": "return_timestamps",
+        "type": "bool",
+        "description": "Return word timestamps derived from the transducer's token frames.",
+        "required": false,
+        "default": false
+      }
+    ],
+    "session": [],
+    "load": []
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokens": "model:tokens.json"
+      },
+      "tensors": {
+        "weights": "weights:",
+        "vad": {
+          "source": "weights:",
+          "prefix": "vad"
+        }
+      }
+    }
+  ],
+  "packages": [],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "ASR",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/tinyasr.md"
+    ]
+  }
+}

@@ -1,0 +1,373 @@
+#include "encoder.h"
+
+#include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/modules/conv_modules.h"
+#include "engine/framework/modules/linear_module.h"
+#include "engine/framework/modules/norm_modules.h"
+#include "engine/framework/modules/primitive_modules.h"
+#include "engine/framework/modules/structural_modules.h"
+#include "engine/framework/modules/zipformer_modules.h"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+namespace engine::community_models::tinyasr {
+namespace {
+
+constexpr int64_t kMels = 80;
+constexpr int64_t kEmbedChannels = 128;
+constexpr int64_t kEmbedBins = 19;  // 80 mel bins after the three convolutions
+constexpr int64_t kOutputDownsampling = 2;  // 50 Hz inside the encoder, 25 Hz at its output
+constexpr size_t kGraphNodes = 16384;
+
+using Tensor = core::TensorValue;
+
+core::TensorShape shape(std::initializer_list<int64_t> dims) {
+    return core::TensorShape::from_dims(dims);
+}
+
+Tensor reshape(core::ModuleBuildContext & ctx, const Tensor & x, std::initializer_list<int64_t> dims) {
+    return core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, x), shape(dims));
+}
+
+Tensor add(core::ModuleBuildContext & ctx, const Tensor & a, const Tensor & b) {
+    return modules::AddModule().build(ctx, a, b);
+}
+
+// Values the graph builder needs on the host: constants folded into other tensors.
+bool is_host_value(std::string_view name) {
+    const auto ends_with = [&](std::string_view suffix) {
+        return name.size() >= suffix.size() && name.substr(name.size() - suffix.size()) == suffix;
+    };
+    return ends_with("linear_pos.weight") || ends_with("log_scale") || ends_with("chunkwise_conv_scale") ||
+           ends_with("downsample.bias") || name == "encoder.downsample_output.bias";
+}
+
+}  // namespace
+
+class Encoder::Graph {
+public:
+    Graph(const Config & config, const Params & params, const core::ExecutionContext & execution, int64_t frames)
+        : config_(config), params_(params),
+          graph_(execution, {"tinyasr.encoder", 16 * 1024 * 1024, kGraphNodes, 256 * 1024}),
+          ctx_(graph_.build_context()) {
+        constants_ = [this](const core::TensorShape & s, std::vector<float> values) {
+            auto tensor = core::make_tensor(graph_.persistent_build_context(), GGML_TYPE_F32, s);
+            constant_values_.emplace_back(tensor.tensor, std::move(values));
+            return tensor;
+        };
+        features_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape({1, frames, kMels, 1}));
+        language_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape({1, 1, config.encoder_dims.front()}));
+        ggml_set_input(features_.tensor);
+        ggml_set_input(language_.tensor);
+        values_ = zipformer(add_broadcast(embed(features_), language_));
+        projected_ = linear(values_, "joiner.encoder_proj");
+        for (const auto & output : {values_, projected_}) {
+            ggml_set_output(output.tensor);
+            ggml_build_forward_expand(graph_.graph(), output.tensor);
+        }
+        graph_.allocate_persistent();
+        graph_.allocate();
+        for (const auto & [tensor, values] : constant_values_) {
+            ggml_backend_tensor_set(tensor, values.data(), 0, values.size() * sizeof(float));
+        }
+        constant_values_.clear();
+    }
+
+    EncoderOutput run(const std::vector<float> & features, const std::vector<float> & language) {
+        ggml_backend_tensor_set(features_.tensor, features.data(), 0, features.size() * sizeof(float));
+        ggml_backend_tensor_set(language_.tensor, language.data(), 0, language.size() * sizeof(float));
+        graph_.compute();
+        EncoderOutput result;
+        result.frames = values_.shape.dims[0];
+        const auto read = [](const Tensor & tensor, std::vector<float> & values) {
+            values.resize(static_cast<size_t>(tensor.shape.dims[0] * tensor.shape.last_dim()));
+            ggml_backend_tensor_get(tensor.tensor, values.data(), 0, values.size() * sizeof(float));
+        };
+        read(values_, result.values);
+        read(projected_, result.projected);
+        return result;
+    }
+
+private:
+    const Param & param(const std::string & name) const {
+        const auto it = params_.find(name);
+        if (it == params_.end()) {
+            throw std::runtime_error("missing TinyASR tensor: " + name);
+        }
+        return it->second;
+    }
+
+    modules::ZipformerLinearWeights linear_weights(const std::string & prefix) const {
+        return {param(prefix + ".weight").tensor, param(prefix + ".bias").tensor};
+    }
+
+    Tensor linear(const Tensor & x, const std::string & prefix) {
+        const auto weights = linear_weights(prefix);
+        return modules::LinearModule({x.shape.last_dim(), weights.weight.shape.dims[0], true})
+            .build(ctx_, x, {weights.weight, weights.bias});
+    }
+
+    Tensor add_broadcast(const Tensor & x, const Tensor & y) {
+        return modules::AddModule(false, true).build(ctx_, x, y);
+    }
+
+    Tensor bias_norm(const Tensor & x, const std::string & prefix) {
+        return modules::BiasNormModule({x.shape.last_dim()})
+            .build(ctx_, x, {param(prefix + ".bias").tensor, param(prefix + ".log_scale").host.at(0)});
+    }
+
+    // Conv2dSubsampling: three valid convolutions, one ConvNeXt block, projection. Output [(frames - 7) / 2, 1, dim].
+    Tensor embed(const Tensor & features) {
+        const auto conv = [&](const Tensor & x, modules::Conv2dConfig config, const std::string & name) {
+            config.impl = modules::Conv2dImpl::ChannelFast;
+            const auto weights = linear_weights(name);
+            const auto y = modules::Conv2dModule(config).build(
+                ctx_, x, {weights.weight, weights.bias}, modules::Conv2dLayout::ChannelsLast);
+            return modules::SwooshRModule().build(ctx_, y);
+        };
+        auto x = conv(features, {1, 8, 3, 3, 1, 1, 0, 1, 1, 1, true}, "encoder_embed.conv.0");
+        x = conv(x, {8, 32, 3, 3, 2, 2, 0, 0, 1, 1, true}, "encoder_embed.conv.4");
+        x = conv(x, {32, kEmbedChannels, 3, 3, 1, 2, 0, 0, 1, 1, true}, "encoder_embed.conv.7");
+        x = core::ensure_backend_addressable_layout(ctx_, x);
+
+        modules::DepthwiseConv2dConfig depthwise{kEmbedChannels, 7, 7, 1, 1, 3, 3, 1, 1, true};
+        depthwise.impl = modules::Conv2dImpl::ChannelFast;
+        const auto depthwise_weights = linear_weights("encoder_embed.convnext.depthwise_conv");
+        auto y = modules::DepthwiseConv2dModule(depthwise)
+                     .build(ctx_, x, {depthwise_weights.weight, depthwise_weights.bias},
+                            modules::Conv2dLayout::ChannelsLast);
+        y = linear(y, "encoder_embed.convnext.pointwise_conv1");
+        y = modules::SwooshLModule().build(ctx_, y);
+        y = linear(y, "encoder_embed.convnext.pointwise_conv2");
+        x = add(ctx_, x, y);
+        // [1, time, bins, channels] -> [time, 1, channels * bins]
+        const int64_t frames = x.shape.dims[1];
+        x = modules::TransposeModule({{0, 1, 3, 2}, 4}).build(ctx_, x);
+        x = reshape(ctx_, x, {frames, 1, kEmbedChannels * kEmbedBins});
+        return bias_norm(linear(x, "encoder_embed.out"), "encoder_embed.out_norm");
+    }
+
+    Tensor feed_forward(const Tensor & x, const std::string & prefix) {
+        const auto y = modules::SwooshLModule().build(ctx_, linear(x, prefix + ".in_proj"));
+        return add(ctx_, x, linear(y, prefix + ".out_proj"));
+    }
+
+    Tensor self_attention(const Tensor & x, const Tensor & attention, const std::string & prefix) {
+        const int64_t frames = x.shape.dims[0];
+        const int64_t heads = attention.shape.dims[0];
+        auto values = linear(x, prefix + ".in_proj");
+        const int64_t channels = values.shape.last_dim();
+        values = reshape(ctx_, values, {frames, heads, channels / heads});
+        values = modules::TransposeModule({{1, 0, 2, 3}, 3}).build(ctx_, values);
+        values = modules::MatMulModule().build(ctx_, attention, values);
+        values = modules::TransposeModule({{1, 0, 2, 3}, 3}).build(ctx_, values);
+        return add(ctx_, x, linear(reshape(ctx_, values, {frames, 1, channels}), prefix + ".out_proj"));
+    }
+
+    // The whole segment is one chunk of the chunk-causal convolution, so the frames before it are zeros.
+    Tensor convolution(const Tensor & x, const std::string & prefix, int64_t kernel) {
+        const int64_t channels = x.shape.last_dim();
+        const auto & edges = param(prefix + ".chunkwise_conv_scale").host;
+        if (static_cast<int64_t>(edges.size()) != 2 * channels * kernel) {
+            throw std::runtime_error("TinyASR tensor " + prefix + ".chunkwise_conv_scale has an unexpected size");
+        }
+        const auto middle = edges.begin() + static_cast<std::ptrdiff_t>(channels * kernel);
+        const auto conv = [&](const std::string & name) {
+            return modules::DepthwiseConv1dWeights{param(prefix + name + ".weight").tensor,
+                                                   param(prefix + name + ".bias").tensor};
+        };
+        const modules::ZipformerConvolutionWeights weights{linear_weights(prefix + ".in_proj"),
+                                                           conv(".causal_conv"),
+                                                           conv(".chunkwise_conv"),
+                                                           {edges.begin(), middle},
+                                                           {middle, edges.end()},
+                                                           linear_weights(prefix + ".out_proj")};
+        const auto left_context = constants_(shape({1, channels, kernel / 2}),
+                                             std::vector<float>(static_cast<size_t>(channels * (kernel / 2)), 0.0F));
+        return add(ctx_, x, modules::ZipformerConvolutionModule({kernel})
+                                .build(ctx_, constants_, x, left_context, weights).output);
+    }
+
+    Tensor bypass(const Tensor & original, const Tensor & x, const std::string & name) {
+        return modules::ScaledBypassModule().build(ctx_, original, x, param(name + ".bypass_scale").tensor);
+    }
+
+    // Zipformer2EncoderLayer in evaluation mode.
+    Tensor layer(const Tensor & input, size_t stack, const std::string & prefix) {
+        const auto attention =
+            modules::ZipformerRelativeAttentionModule({config_.num_heads[stack], config_.query_head_dims[stack],
+                                                       config_.pos_dim, config_.pos_head_dims[stack],
+                                                       modules::ZipformerAttentionImpl::Batched})
+                .build(ctx_, constants_, input, {}, {},
+                       {linear_weights(prefix + ".self_attn_weights.in_proj"),
+                        param(prefix + ".self_attn_weights.linear_pos.weight").host});
+        const int64_t kernel = config_.cnn_module_kernels[stack];
+        auto x = feed_forward(input, prefix + ".feed_forward1");
+        x = add(ctx_, x, modules::ZipformerNonlinearAttentionModule()
+                             .build(ctx_, x, attention.weights.front(), {},
+                                    {linear_weights(prefix + ".nonlin_attention.in_proj"),
+                                     linear_weights(prefix + ".nonlin_attention.out_proj")})
+                             .output);
+        x = self_attention(x, attention.batched_weights, prefix + ".self_attn1");
+        x = convolution(x, prefix + ".conv_module1", kernel);
+        x = feed_forward(x, prefix + ".feed_forward2");
+        x = bypass(input, x, prefix + ".bypass_mid");
+        x = self_attention(x, attention.batched_weights, prefix + ".self_attn2");
+        x = convolution(x, prefix + ".conv_module2", kernel);
+        x = feed_forward(x, prefix + ".feed_forward3");
+        return bypass(input, bias_norm(x, prefix + ".norm"), prefix + ".bypass");
+    }
+
+    Tensor convert_channels(const Tensor & x, int64_t channels) {
+        const int64_t current = x.shape.last_dim();
+        if (current > channels) {
+            return modules::SliceModule({2, 0, channels}).build(ctx_, x);
+        }
+        if (current == channels) {
+            return x;
+        }
+        const int64_t frames = x.shape.dims[0];
+        const auto padded = modules::Pad2dModule({0, channels - current, 0, 0})
+                                .build(ctx_, reshape(ctx_, x, {1, 1, frames, current}));
+        return reshape(ctx_, padded, {frames, 1, channels});
+    }
+
+    // SimpleDownsample: weighted average of `factor` frames; the last frame is repeated to fill the last group.
+    Tensor downsample(const Tensor & x, const std::string & name, int64_t factor) {
+        const auto & logits = param(name).host;
+        if (static_cast<int64_t>(logits.size()) != factor) {
+            throw std::runtime_error("TinyASR tensor " + name + " does not match its downsampling factor");
+        }
+        const int64_t frames = x.shape.dims[0];
+        const int64_t channels = x.shape.last_dim();
+        const int64_t groups = (frames + factor - 1) / factor;
+        auto padded = x;
+        if (const int64_t missing = groups * factor - frames; missing > 0) {
+            const auto last = modules::SliceModule({0, frames - 1, 1}).build(ctx_, x);
+            padded = modules::ConcatModule({0}).build(
+                ctx_, x, modules::RepeatModule({shape({missing, 1, channels})}).build(ctx_, last));
+        }
+        padded = reshape(ctx_, padded, {groups, factor, channels});
+        std::vector<float> weights(logits.size());
+        const float maximum = *std::max_element(logits.begin(), logits.end());
+        float total = 0.0F;
+        for (size_t i = 0; i < weights.size(); ++i) {
+            total += weights[i] = std::exp(logits[i] - maximum);
+        }
+        Tensor result;
+        for (int64_t i = 0; i < factor; ++i) {
+            const auto frame = reshape(ctx_, modules::SliceModule({1, i, 1}).build(ctx_, padded), {groups, 1, channels});
+            const auto term = core::wrap_tensor(
+                ggml_scale(ctx_.ggml, frame.tensor, weights[static_cast<size_t>(i)] / total), frame.shape, GGML_TYPE_F32);
+            result = result.valid() ? add(ctx_, result, term) : term;
+        }
+        return result;
+    }
+
+    Tensor upsample(const Tensor & x, int64_t factor, int64_t frames) {
+        const int64_t groups = x.shape.dims[0];
+        const int64_t channels = x.shape.last_dim();
+        auto y = reshape(ctx_, x, {groups, 1, channels});
+        y = modules::RepeatModule({shape({groups, factor, channels})}).build(ctx_, y);
+        return modules::SliceModule({0, 0, frames}).build(ctx_, reshape(ctx_, y, {groups * factor, 1, channels}));
+    }
+
+    Tensor zipformer(Tensor x) {
+        std::vector<Tensor> outputs;
+        for (size_t stack = 0; stack < config_.encoder_dims.size(); ++stack) {
+            const auto prefix = "encoder." + std::to_string(stack);
+            const int64_t factor = config_.downsampling_factors[stack];
+            x = convert_channels(x, config_.encoder_dims[stack]);
+            const auto input = x;
+            if (factor > 1) {
+                x = downsample(x, prefix + ".downsample.bias", factor);
+            }
+            for (int64_t i = 0; i < config_.num_encoder_layers[stack]; ++i) {
+                x = layer(x, stack, prefix + ".layer." + std::to_string(i));
+            }
+            if (factor > 1) {
+                x = bypass(input, upsample(x, factor, input.shape.dims[0]), prefix + ".out_combiner");
+            }
+            outputs.push_back(x);
+        }
+        // Full-dimension output: each channel comes from the last stack that is wide enough to hold it.
+        x = outputs.back();
+        for (size_t i = outputs.size() - 1; i-- > 0;) {
+            const int64_t have = x.shape.last_dim();
+            const int64_t width = config_.encoder_dims[i];
+            if (width > have) {
+                x = modules::ConcatModule({2}).build(
+                    ctx_, x, modules::SliceModule({2, have, width - have}).build(ctx_, outputs[i]));
+            }
+        }
+        return downsample(x, "encoder.downsample_output.bias", kOutputDownsampling);
+    }
+
+    const Config & config_;
+    const Params & params_;
+    core::PreparedGraph graph_;
+    core::ModuleBuildContext & ctx_;
+    modules::ZipformerConstantFactory constants_;
+    std::vector<std::pair<ggml_tensor *, std::vector<float>>> constant_values_;
+    Tensor features_, language_, values_, projected_;
+};
+
+Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution)
+    : config_(assets.config), execution_(execution),
+      store_(execution.backend(), execution.backend_type(), "tinyasr.encoder.weights", 1024 * 1024),
+      graphs_(kCachedGraphs) {
+    const auto & source = *assets.weights;
+    for (const auto & info : source.tensors()) {
+        const auto & name = info.name;
+        if (name.rfind("encoder.", 0) != 0 && name.rfind("encoder_embed.", 0) != 0 &&
+            name.rfind("joiner.encoder_proj.", 0) != 0) {
+            continue;
+        }
+        Param value;
+        if (is_host_value(name)) {
+            value.host = source.require_f32(name, info.shape);
+        } else if (info.shape.size() == 2) {
+            value.tensor = store_.load_tensor(source, name, assets::TensorStorageType::Native, info.shape);
+        } else {
+            value.tensor = store_.load_f32_tensor(source, name, info.shape);
+        }
+        params_.emplace(name, std::move(value));
+    }
+    store_.upload();
+    const auto shape = source.require_metadata("lang_embed.weight").shape;
+    const auto table = source.require_f32("lang_embed.weight", shape);
+    if (shape.size() != 2 || shape[0] < static_cast<int64_t>(config_.languages.size()) ||
+        shape[1] != config_.encoder_dims.front()) {
+        throw std::runtime_error("TinyASR language embedding has an unexpected shape");
+    }
+    for (size_t i = 0; i < config_.languages.size(); ++i) {
+        const auto row = table.begin() + static_cast<std::ptrdiff_t>(i) * shape[1];
+        language_embeddings_.emplace_back(row, row + shape[1]);
+    }
+}
+
+Encoder::~Encoder() = default;
+
+EncoderOutput Encoder::run(const std::vector<float> & features, int64_t language) {
+    const auto frames = static_cast<int64_t>(features.size()) / kMels;
+    if (frames < kMinFeatureFrames || frames * kMels != static_cast<int64_t>(features.size())) {
+        throw std::runtime_error("TinyASR encoder received an invalid number of feature frames");
+    }
+    auto * graph = graphs_.find(frames);
+    if (graph == nullptr) {
+        // Free the oldest graph before allocating a new one: put() alone would hold one graph more at the peak.
+        graphs_.set_capacity(kCachedGraphs - 1);
+        auto created = std::make_unique<Graph>(config_, params_, execution_, frames);
+        graphs_.set_capacity(kCachedGraphs);
+        graphs_.put(frames, std::move(created));
+        graph = graphs_.find(frames);
+    }
+    return (*graph)->run(features, language_embeddings_.at(static_cast<size_t>(language)));
+}
+
+}  // namespace engine::community_models::tinyasr
