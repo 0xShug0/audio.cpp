@@ -1,21 +1,22 @@
-# mesm-tts (draft — work in progress)
+# mesm-tts
 
 mesm-tts (https://huggingface.co/mesmertech/mesm-tts) is a family of tiny English
 text-to-speech voices distilled from Kokoro-82M (the "Heart" line) and
 gradium/phonon-31m-en (the Phonon voices). This document records the reverse-engineered
-architecture of the exported ONNX graphs and the planned audio.cpp integration.
+architecture of the exported ONNX graphs and the audio.cpp integration.
 
-**Status: implementation in progress.** The unpacker (`tools/gguf/mesm_tts_unpack.py`),
-the converter (`tools/gguf/mesm_tts/mesm_tts_convert.py`), the text side, the decoder and
-the vocoder are landed; each stage matches onnxruntime on the pinned v2f export (text-side
-and decoder stage traces, exact waveform with matched noise). The session synthesizes
-end-to-end from prephonemized input or raw text (espeak-ng frontend). The narrower
-**v2f_lite** variant is supported as well (same graph, smaller widths; see Variants
-below), and so is the structurally distinct **v2g** variant (no text-side LSTM, no
-trunk InstanceNorm, new frame-expansion stage; see Variants below) — text side,
-decoder and vocoder all parity-verified against onnxruntime, end-to-end synthesis
-working. Still missing: full misaki G2P parity, the Phonon voices and statistical
-parity (WER/UTMOS) with free noise.
+**Status: complete for the pinned exports.** The unpacker
+(`tools/gguf/mesm_tts_unpack.py`), the converter (`tools/gguf/mesm_tts/mesm_tts_convert.py`),
+the text side, the decoder and the vocoder are landed; each stage matches onnxruntime on
+the pinned v2f export (text-side and decoder stage traces, exact waveform with matched
+noise). The session synthesizes end-to-end from prephonemized input or raw text
+(espeak-ng frontend). Supported variants: the Heart **v2f** / **v2f_lite** (same graph,
+smaller widths; see Variants below) and the structurally distinct **v2g** (no text-side
+LSTM, no trunk InstanceNorm, new frame-expansion stage; see Variants below), plus all
+nine **Phonon** voices (see Phonon voices below) — text side, decoder and vocoder
+parity-verified against onnxruntime for every variant. Still missing: full misaki G2P
+parity (plain espeak-ng costs roughly 1 pp WER) and the inter-sentence join rule for
+the Phonon voices (the upstream reference for its silence threshold is unavailable).
 
 ## Provenance
 
@@ -131,14 +132,13 @@ fitting space. espeak-ng is located via `AUDIOCPP_ESPEAK_LIBRARY`/`AUDIOCPP_ESPE
 or the system defaults. Pure pieces are unit-tested in `mesm_tts_frontend_parity`.
 The prephonemized `phonemes` option bypasses G2P and chunking, like `generate_from_phonemes`.
 
-## Planned integration
+## Integration
 
 - `family: mesm_tts`, task `tts`, English only; GGUF weights produced by
-  `tools/gguf/mesm_tts_convert.py` from the unpacked graph.
-- First target: Heart v2f (default voice/model), followed by v2f_lite and v2g (both
-  landed). The Phonon voices are a planned follow-up; the converter and session are
-  written so extra variants are more weights, not new code paths, where possible
-  (Phonon voices swap the trunk widths and add a content branch).
+  `tools/gguf/mesm_tts_convert.py` from the unpacked graph, with the semantic name
+  map, a sha256-pinned source and the embedded conversion/runtime sidecars. The
+  session, frontend and chunking are shared by every variant; variant detection uses
+  marker weights, never manifest strings.
 
 ## Variants
 
@@ -168,6 +168,54 @@ identical.
   replaced by a graph input (the harness in the branch history), checked on the repo
   check sentences with matched noise (exact), then statistically (WER/UTMOS) with free
   noise.
+
+### Phonon voices (second distillation family)
+
+The nine Phonon voices (bryony, edwin, everly, hadley, hugh, maeve, miles, trevor,
+wren; engine "pv") are distilled from gradium/phonon-31m-en. They share the
+interface, the 178-symbol tokenizer (the embedding is byte-identical to Heart's) and
+the frontend, but the internals differ from the v2f family:
+
+- **Text side**: same transformer and WaveNet blocks (identical widths), but no
+  prosody MLP — the decoder consumes the token-level pre-projection norm output
+  (256-dim). The duration head is a scalar 192→1 projection: `exp`, `/speed`,
+  `round`, clipped at 1 — in **half-frame** units, and the frame count is the number
+  of global token-boundary pairs, `(sum(d)+1)/2`, so a pair may straddle a token
+  boundary. The frame-level BiLSTM output additionally passes through an
+  InstanceNorm + LeakyReLU on the frame path.
+- **Decoder front**: the v2g gup stage's structural twin (front convs with the
+  residual on the *pre-norm* BiLSTM output, two-path 2x upsample), but the
+  upsampled stream feeds two scalar heads (a gated log-energy and a mean), the
+  position encoding is a closed-form linear phase, and a new **content path** runs
+  token features → 256→128 projection → per-frame gather → concat with the timing,
+  position and scalar channels (139 total) → 1x1 conv → BiLSTM → a second
+  4-block WaveNet stack.
+- **Trunk + head**: 322-channel residual blocks with a content-noise modulation
+  branch, then the familiar ConvNeXt head family — 160×4 blocks for eight voices,
+  **256×6 for edwin** (widths inferred from weight shapes; edwin also anonymizes
+  its initializer names independently, so it carries its own name map), and the
+  head output widens 642 → 962.
+- **Vocoder**: a generator-style iSTFT vocoder (~520 nodes carved from
+  `head_out`/`head_scalar`/`energy`/`trunk_out` plus noise) rather than the Heart
+  F0-driven source-filter. The excitation noise is **four Gaussian streams**
+  (content `(2,2,38,8F+1)`, per-sample `600F`, and 76-/75-band `(2,{76,75},4F+1)`),
+  not the Heart uniform table rows. One `prog_phonon` program serves all nine
+  voices (edwin's cone is structurally identical to the others; only the boundary
+  tensor names differ), selected by the `dec.content.mod.weight` marker.
+- **Parity reference**: unlike Heart there is no `*_noint8` twin; the unpacker
+  keeps the in-graph quantize ops, so the *packed* graph under onnxruntime is the
+  reference and clean-vs-packed is bit-identical (verified for all nine voices).
+- **Per-voice post-processing**: the converter embeds the upstream `voices.json`
+  subset (`gain_db` and the join coefficients) in the runtime sidecar; the session
+  applies `gain_db` and then the upstream soft knee (above |0.9|: bend toward 1.0 via
+  `0.9 + 0.1·tanh((|y|−0.9)/0.1)`). The inter-sentence `join_rule` ships in the
+  sidecar but is **not applied**: the upstream reference (`web/pv/flow.mjs`) is
+  unavailable and its silence threshold cannot be reconstructed, so Phonon
+  sentences concatenate exactly as Heart's.
+- **Quality sweep** (whisper large-v3-turbo, seed 42): all nine voices
+  synthesize intelligibly; the four G2P stress sentences aggregate 9.6-15.4%
+  WER per voice (Heart scores 17.8% on the same set) and the lighthouse passage
+  is clean apart from the usual transcriber normalization artifacts.
 
 ### v2g (structurally distinct Heart variant)
 
@@ -227,12 +275,27 @@ reference only.
 
 Runtime cost is unaffected by the weight type (dequantization happens once at
 load; the graphs and the vocoder interpreter run f32 regardless), so the
-packages are a disk/memory-footprint choice, not a speed choice. Synthesis is
-comfortably below real time on ordinary CPUs (RTF < 0.1, i.e. more than 10x
-realtime, across all variants and weight types). The Vulkan backend runs at
-essentially the same speed as the CPU — the model's graphs are small and
-fragmented, and a sizeable share of the runtime is the CPU-pinned vocoder
-interpreter — so there is no GPU advantage to chase here.
+packages are a disk/memory-footprint choice, not a speed choice.
+
+## Speed
+
+Ryzen 7 5800X, 8 threads, Release build, seed 42, the five-sentence bench set
+(lighthouse passage through "Hello.", ~34-37 s of audio per config). Mean
+realtime factor (higher is better):
+
+| variant | CPU | Vulkan |
+|---|---:|---:|
+| Heart v2f (fp32) | 15.1x | 13.3x |
+| Heart v2f_lite | 14.3x | — |
+| Heart v2g | 16.5x | — |
+| Phonon (all 9 voices, fp32) | 9.5-10.1x | 9.1-9.3x |
+
+The Phonon voices are ~1.5x slower than Heart despite only ~1.4x the parameters:
+the generator vocoder's interpreter cone is larger than Heart's source-filter
+path, and it dominates. The Vulkan backend is again no help — the graphs are
+small and fragmented and the vocoder interpreter is CPU-pinned — so the CPU
+number is the one that matters. All variants synthesize comfortably faster
+than realtime on ordinary CPUs.
 
 ## Tensor name plan
 
