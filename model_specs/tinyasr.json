@@ -54,11 +54,12 @@
         "values": [
           "auto",
           "off",
-          "exact"
+          "exact",
+          "avx2"
         ],
         "required": false,
         "default": "auto",
-        "description": "Fused CPU kernels of the encoder instead of the ggml graph. auto uses them on an x86-64 CPU and keeps the graph elsewhere; off always keeps the graph; exact gives the same bits as the graph on x86-64 and is rejected on a non-CPU session."
+        "description": "Fused CPU kernels of the encoder instead of the ggml graph. exact gives the same bits as the graph on x86-64; avx2 is faster and computes the activations approximately, which can change words with quantized files; off keeps the graph. auto is exact on an x86-64 CPU, avx2 there with the CPU implementation optimized_v1, and off elsewhere. exact and avx2 are rejected on a non-CPU session, avx2 also on a CPU without it."
       }
     ],
     "load": []

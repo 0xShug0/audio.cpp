@@ -2,6 +2,8 @@
 
 #include "engine/framework/modules/structural_modules.h"
 
+#include <ggml-backend.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -10,11 +12,16 @@
 #include <string>
 #include <utility>
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#include <immintrin.h>
+#define TINYASR_KERNELS_X86 1
+#endif
+
 namespace engine::community_models::tinyasr::kernels {
 namespace {
 
 // Where auto uses the kernels: the platform on which they were measured and give the bits of the graph.
-#if defined(__x86_64__) && !defined(__APPLE__) && !defined(_MSC_VER)
+#if defined(TINYASR_KERNELS_X86) && !defined(__APPLE__)
 constexpr bool kAutomatic = true;
 #else
 constexpr bool kAutomatic = false;
@@ -35,6 +42,80 @@ inline float swoosh_value(float x, const SwooshShape & shape) {
     return (softplus + x * -0.08F) + shape.constant;
 }
 
+// x and out may be the same row; bias may be null.
+using SwooshRow = void (*)(const float * x, const float * bias, float * out, int64_t count, const SwooshShape & shape);
+
+void swoosh_row_exact(const float * x, const float * bias, float * out, int64_t count, const SwooshShape & shape) {
+    for (int64_t i = 0; i < count; ++i) {
+        out[i] = swoosh_value(bias != nullptr ? x[i] + bias[i] : x[i], shape);
+    }
+}
+
+#ifdef TINYASR_KERNELS_X86
+
+// softplus(u) = max(u, 0) + log1p(z), z = exp(-|u|). Polynomials of Cephes expf and logf; z above sqrt(2) - 1 goes
+// through log1p(z) = log(2) + log1p((z - 1) / 2). The tail of a row goes through the same code, so the split between
+// threads does not matter.
+constexpr float kMaxExponent = 87.0F;  // exp(-87) is still a normal number
+constexpr float kLog2Inverse = 1.44269504F, kLog2High = 0.693359375F, kLog2Low = -2.12194440E-4F, kLog2 = 0.693147181F;
+constexpr float kSplit = 0.414213562F;
+constexpr float kExp[] = {1.9875691500E-4F, 1.3981999507E-3F, 8.3334519073E-3F,
+                          4.1665795894E-2F, 1.6666665459E-1F, 5.0000001201E-1F};
+constexpr float kLog[] = {7.0376836292E-2F, -1.1514610310E-1F, 1.1676998740E-1F, -1.2420140846E-1F, 1.4249322787E-1F,
+                          -1.6668057665E-1F, 2.0000714765E-1F, -2.4999993993E-1F, 3.3333331174E-1F};
+
+__attribute__((target("avx2,fma"))) inline __m256 swoosh_avx2(__m256 x, const SwooshShape & shape) {
+    const __m256 one = _mm256_set1_ps(1.0F), half = _mm256_set1_ps(0.5F), zero = _mm256_setzero_ps();
+    const __m256 u = _mm256_add_ps(x, _mm256_set1_ps(shape.shift));
+    const __m256 v = _mm256_sub_ps(
+        zero, _mm256_min_ps(_mm256_andnot_ps(_mm256_set1_ps(-0.0F), u), _mm256_set1_ps(kMaxExponent)));
+    const __m256 n = _mm256_round_ps(_mm256_mul_ps(v, _mm256_set1_ps(kLog2Inverse)),
+                                     _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    const __m256 r = _mm256_fnmadd_ps(n, _mm256_set1_ps(kLog2Low), _mm256_fnmadd_ps(n, _mm256_set1_ps(kLog2High), v));
+    __m256 p = _mm256_set1_ps(kExp[0]);
+    for (int i = 1; i < 6; ++i) p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(kExp[i]));
+    p = _mm256_add_ps(_mm256_fmadd_ps(_mm256_mul_ps(r, r), p, r), one);
+    const __m256i power = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127)), 23);
+    const __m256 z = _mm256_mul_ps(p, _mm256_castsi256_ps(power));
+    const __m256 large = _mm256_cmp_ps(z, _mm256_set1_ps(kSplit), _CMP_GT_OQ);
+    const __m256 f = _mm256_blendv_ps(z, _mm256_mul_ps(_mm256_sub_ps(z, one), half), large);
+    const __m256 f2 = _mm256_mul_ps(f, f);
+    __m256 q = _mm256_set1_ps(kLog[0]);
+    for (int i = 1; i < 9; ++i) q = _mm256_fmadd_ps(q, f, _mm256_set1_ps(kLog[i]));
+    q = _mm256_fmadd_ps(_mm256_mul_ps(f2, f), q, _mm256_fnmadd_ps(half, f2, f));
+    q = _mm256_add_ps(q, _mm256_and_ps(large, _mm256_set1_ps(kLog2)));
+    // The second operand of max is returned for a NaN.
+    const __m256 softplus = _mm256_add_ps(_mm256_max_ps(zero, u), q);
+    return _mm256_add_ps(_mm256_fmadd_ps(x, _mm256_set1_ps(-0.08F), softplus), _mm256_set1_ps(shape.constant));
+}
+
+__attribute__((target("avx2,fma"))) void swoosh_row_avx2(const float * x, const float * bias, float * out,
+                                                         int64_t count, const SwooshShape & shape) {
+    alignas(32) static constexpr int32_t kMask[16] = {-1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0};
+    int64_t i = 0;
+    for (; i + 8 <= count; i += 8) {
+        __m256 value = _mm256_loadu_ps(x + i);
+        if (bias != nullptr) value = _mm256_add_ps(value, _mm256_loadu_ps(bias + i));
+        _mm256_storeu_ps(out + i, swoosh_avx2(value, shape));
+    }
+    if (i < count) {
+        const __m256i mask = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(kMask + 8 - (count - i)));
+        __m256 value = _mm256_maskload_ps(x + i, mask);
+        if (bias != nullptr) value = _mm256_add_ps(value, _mm256_maskload_ps(bias + i, mask));
+        _mm256_maskstore_ps(out + i, mask, swoosh_avx2(value, shape));
+    }
+}
+
+#endif
+
+bool cpu_supports(Isa isa) {
+#ifdef TINYASR_KERNELS_X86
+    __builtin_cpu_init();
+    if (isa == Isa::Avx2) return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#endif
+    return isa == Isa::Off || isa == Isa::Exact;
+}
+
 // The items of one thread, in blocks that keep two threads off the same cache line.
 std::pair<int64_t, int64_t> thread_range(int64_t count, int64_t block, int ith, int nth) {
     const int64_t blocks = (count + block - 1) / block;
@@ -45,6 +126,7 @@ const float * floats(const ggml_tensor * tensor) {
     return static_cast<const float *>(tensor->data);
 }
 
+template <SwooshRow Row>
 void swoosh_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     const auto & shape = *static_cast<const SwooshShape *>(userdata);
     const float * bias = dst->src[1] != nullptr ? floats(dst->src[1]) : nullptr;
@@ -54,9 +136,7 @@ void swoosh_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     for (int64_t i = begin; i < end;) {
         const int64_t column = i % width;
         const int64_t count = std::min(width - column, end - i);
-        for (int64_t k = 0; k < count; ++k) {
-            values[i + k] = swoosh_value(bias != nullptr ? values[i + k] + bias[column + k] : values[i + k], shape);
-        }
+        Row(values + i, bias != nullptr ? bias + column : nullptr, values + i, count, shape);
         i += count;
     }
 }
@@ -103,6 +183,7 @@ void bias_norm_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     }
 }
 
+template <SwooshRow Row>
 void convolution_output_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     constexpr int64_t kBlock = 16;
     const auto & edges = *static_cast<const std::vector<float> *>(userdata);
@@ -131,9 +212,7 @@ void convolution_output_op(ggml_tensor * dst, int ith, int nth, void * userdata)
                 out[t * channels + channel] = (causal[t] + causal_bias[channel]) + value;
             }
         }
-        for (int64_t i = first * channels; i < last * channels; ++i) {
-            out[i] = swoosh_value(out[i], kRight);
-        }
+        Row(out + first * channels, nullptr, out + first * channels, (last - first) * channels, kRight);
     }
 }
 
@@ -175,27 +254,42 @@ ggml_tensor * custom(ggml_context * ctx, std::array<int64_t, 4> ne, std::array<g
 }  // namespace
 
 Isa select(std::string_view policy, const core::ExecutionContext & execution) {
-    const bool cpu = execution.backend_type() == core::BackendType::Cpu;
+    return select(policy, execution.backend_type(), ggml_backend_get_impl(execution.backend()));
+}
+
+Isa select(std::string_view policy, core::BackendType backend, std::string_view implementation) {
     if (policy == "off") {
         return Isa::Off;
     }
     if (policy == "auto") {
-        return cpu && kAutomatic ? Isa::Exact : Isa::Off;
+        if (backend != core::BackendType::Cpu || !kAutomatic) {
+            return Isa::Off;
+        }
+        return implementation == "optimized_v1" && cpu_supports(Isa::Avx2) ? Isa::Avx2 : Isa::Exact;
     }
     const auto option = "tinyasr.encoder_kernels=" + std::string(policy);
-    if (policy != "exact") {
-        throw std::invalid_argument(option + " is not auto, off or exact");
+    if (policy != "exact" && policy != "avx2") {
+        throw std::invalid_argument(option + " is not auto, off, exact or avx2");
     }
-    if (!cpu) {
+    const auto isa = policy == "exact" ? Isa::Exact : Isa::Avx2;
+    if (backend != core::BackendType::Cpu) {
         throw std::invalid_argument(option + " needs the CPU backend");
     }
-    return Isa::Exact;
+    if (!cpu_supports(isa)) {
+        throw std::invalid_argument(option + " is not supported by this CPU or build");
+    }
+    return isa;
 }
 
-ggml_tensor * swoosh(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias, Swoosh kind) {
+ggml_tensor * swoosh(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias, Swoosh kind,
+                     [[maybe_unused]] Isa isa) {
     GGML_ASSERT(contiguous_f32(x) && (bias == nullptr || is_vector(bias, x->ne[0])));
+    ggml_custom_op_t function = swoosh_op<swoosh_row_exact>;
+#ifdef TINYASR_KERNELS_X86
+    if (isa == Isa::Avx2) function = swoosh_op<swoosh_row_avx2>;
+#endif
     const auto & shape = kind == Swoosh::Left ? kLeft : kRight;
-    return ggml_custom_inplace(ctx, x, &bias, bias != nullptr ? 1 : 0, swoosh_op, GGML_N_TASKS_MAX,
+    return ggml_custom_inplace(ctx, x, &bias, bias != nullptr ? 1 : 0, function, GGML_N_TASKS_MAX,
                                const_cast<SwooshShape *>(&shape));
 }
 
@@ -220,13 +314,18 @@ ggml_tensor * bias_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias,
 }
 
 ggml_tensor * convolution_output(ggml_context * ctx, ggml_tensor * causal, ggml_tensor * causal_bias,
-                                 ggml_tensor * chunk, ggml_tensor * chunk_bias, const std::vector<float> * edges) {
+                                 ggml_tensor * chunk, ggml_tensor * chunk_bias, const std::vector<float> * edges,
+                                 [[maybe_unused]] Isa isa) {
     const int64_t frames = causal->ne[0];
     const int64_t channels = ggml_nrows(causal);
     GGML_ASSERT(contiguous_f32(causal) && contiguous_f32(chunk) && chunk->ne[0] == frames &&
                 ggml_nrows(chunk) == channels && is_vector(causal_bias, channels) && is_vector(chunk_bias, channels));
     GGML_ASSERT(!edges->empty() && static_cast<int64_t>(edges->size()) % (2 * channels) == 0);
-    return custom<4>(ctx, {channels, 1, frames, 1}, {causal, causal_bias, chunk, chunk_bias}, convolution_output_op,
+    ggml_custom_op_t function = convolution_output_op<swoosh_row_exact>;
+#ifdef TINYASR_KERNELS_X86
+    if (isa == Isa::Avx2) function = convolution_output_op<swoosh_row_avx2>;
+#endif
+    return custom<4>(ctx, {channels, 1, frames, 1}, {causal, causal_bias, chunk, chunk_bias}, function,
                      const_cast<std::vector<float> *>(edges));
 }
 

@@ -144,7 +144,7 @@ private:
                                                  : modules::SwooshRModule().build(ctx_, x);
         }
         const auto y = kernel_input(x);
-        return core::wrap_tensor(kernels::swoosh(ctx_.ggml, y.tensor, bias.tensor, kind), y.shape, GGML_TYPE_F32);
+        return core::wrap_tensor(kernels::swoosh(ctx_.ggml, y.tensor, bias.tensor, kind, isa_), y.shape, GGML_TYPE_F32);
     }
 
     Tensor add_broadcast(const Tensor & x, const Tensor & y) {
@@ -264,7 +264,7 @@ private:
         return core::wrap_tensor(
             kernels::convolution_output(ctx_.ggml, kernel_input(causal).tensor,
                                         param(prefix + ".causal_conv.bias").tensor.tensor, kernel_input(chunk).tensor,
-                                        param(prefix + ".chunkwise_conv.bias").tensor.tensor, &edges),
+                                        param(prefix + ".chunkwise_conv.bias").tensor.tensor, &edges, isa_),
             x.shape, GGML_TYPE_F32);
     }
 

@@ -11,19 +11,22 @@
 #include <string_view>
 #include <vector>
 
-// CPU kernels that replace chains of ggml nodes in the Zipformer2 encoder. Every kernel repeats the arithmetic of the
-// chain it replaces, value by value and in the same order, so on x86-64 its output has the same bits. An exception is a
-// ggml with Apple's Accelerate: its mean, in BiasNorm, sums in single precision.
+// CPU kernels that replace chains of ggml nodes in the Zipformer2 encoder. They repeat the arithmetic of the chain value by
+// value and in the same order, so on x86-64 the output has the same bits. An exception is a ggml with Apple's Accelerate:
+// its mean, in BiasNorm, sums in single precision. Only the Swoosh activations also have a faster version.
 namespace engine::community_models::tinyasr::kernels {
 
 enum class Isa {
     Off,    // the ggml graph
     Exact,  // portable C++
+    Avx2,   // vector math in the Swoosh activations, within 2^-22 * max(1, |y|) of the exact value; the rest is exact
 };
 
-// Resolves the session option auto|off|exact. auto: exact on an x86-64 CPU, off elsewhere. std::invalid_argument for
-// another value and for exact on a backend other than the CPU.
+// Resolves the session option auto|off|exact|avx2. auto: exact on an x86-64 CPU, or avx2 if the session runs on the CPU
+// implementation optimized_v1, which trades exact results for speed as well; off elsewhere. std::invalid_argument for
+// another value and for a version that cannot run.
 Isa select(std::string_view policy, const core::ExecutionContext & execution);
+Isa select(std::string_view policy, core::BackendType backend, std::string_view implementation);
 
 enum class Swoosh { Left, Right };
 
@@ -32,7 +35,7 @@ struct Im2col {
 };
 
 // swoosh(x + bias) in place: x must be contiguous and have no other consumer. bias: [x->ne[0]] or null.
-ggml_tensor * swoosh(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias, Swoosh kind);
+ggml_tensor * swoosh(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias, Swoosh kind, Isa isa);
 
 // original + (values - original) * scale, scale: [original->ne[0]]. Row i of the output takes row i / factor of x:
 // factor > 1 upsamples it by repetition.
@@ -47,7 +50,8 @@ ggml_tensor * bias_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias,
 // [frames, 1, channels] (ggml order) to [channels, 1, frames]. `edges` holds the tables [channels, kernel] of the first
 // and of the last frames; edge is 1 plus their values there, 1 elsewhere. It is read when the graph runs.
 ggml_tensor * convolution_output(ggml_context * ctx, ggml_tensor * causal, ggml_tensor * causal_bias,
-                                 ggml_tensor * chunk, ggml_tensor * chunk_bias, const std::vector<float> * edges);
+                                 ggml_tensor * chunk, ggml_tensor * chunk_bias, const std::vector<float> * edges,
+                                 Isa isa);
 
 // ggml_im2col for a 2D kernel without dilation, split by output rows instead of input channels.
 ggml_tensor * im2col(ggml_context * ctx, ggml_tensor * x, const Im2col * shape);

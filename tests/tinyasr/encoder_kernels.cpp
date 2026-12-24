@@ -8,6 +8,8 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/zipformer_modules.h"
 
+#include <ggml-backend.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -130,7 +132,8 @@ void test_swoosh() {
         };
         const auto kernel = [kind](core::ModuleBuildContext & ctx, const std::vector<core::TensorValue> & in) {
             auto * x = ggml_cont(ctx.ggml, in[0].tensor);
-            return core::wrap_tensor(kernels::swoosh(ctx.ggml, x, in.size() < 2 ? nullptr : in[1].tensor, kind),
+            return core::wrap_tensor(kernels::swoosh(ctx.ggml, x, in.size() < 2 ? nullptr : in[1].tensor, kind,
+                                                     kernels::Isa::Exact),
                                      in[0].shape, GGML_TYPE_F32);
         };
         const std::vector<std::pair<int64_t, int64_t>> sizes{{1, 1},   {1, 7},   {5, 8},    {3, 15},    {16, 16},
@@ -144,6 +147,62 @@ void test_swoosh() {
             a.inputs.emplace_back(shape({width}), random_values(width, 1.0F, 5));
             b.inputs = a.inputs;
             check_exact(a, b, name + " with bias");
+        }
+    }
+}
+
+bool has_avx2() {
+    static const bool result = [] {
+        try {
+            kernels::select("avx2", core::BackendType::Cpu, "default");
+            return true;
+        } catch (const std::invalid_argument &) {
+            std::cout << "avx2: not supported by this CPU or build, not tested\n";
+            return false;
+        }
+    }();
+    return result;
+}
+
+// The vector version: the error against a reference in double, special values as in the exact version, and the same bits
+// for every split between threads and every position in the row.
+void test_vector_swoosh() {
+    if (!has_avx2()) return;
+    constexpr int64_t kCount = (1 << 20) + 13;
+    std::vector<float> x(kCount);
+    for (int64_t i = 0; i < kCount; ++i) x[static_cast<size_t>(i)] = -40.0F + 80.0F * static_cast<float>(i) / kCount;
+    std::copy(kSpecialValues.begin(), kSpecialValues.end(), x.begin());
+    for (const auto kind : {kernels::Swoosh::Left, kernels::Swoosh::Right}) {
+        const double offset = kind == kernels::Swoosh::Left ? 4.0 : 1.0;
+        const double constant = kind == kernels::Swoosh::Left ? -0.035F : -0.313261687F;
+        const auto run = [&](const std::vector<float> & values, kernels::Isa isa, int threads) {
+            return compute({{{shape({static_cast<int64_t>(values.size())}), values}},
+                            [=](core::ModuleBuildContext & ctx, const std::vector<core::TensorValue> & in) {
+                                return core::wrap_tensor(kernels::swoosh(ctx.ggml, ggml_cont(ctx.ggml, in[0].tensor),
+                                                                         nullptr, kind, isa),
+                                                         in[0].shape, GGML_TYPE_F32);
+                            }},
+                           threads, "");
+        };
+        const auto exact = run(x, kernels::Isa::Exact, 8);
+        const auto y = run(x, kernels::Isa::Avx2, 1);
+        for (size_t i = 0; i < x.size(); ++i) {
+            if (!std::isfinite(exact[i])) {
+                check(std::isnan(exact[i]) ? std::isnan(y[i]) : y[i] == exact[i], "special value");
+                continue;
+            }
+            const double u = static_cast<double>(x[i]) - offset;
+            const double expected = std::max(u, 0.0) + std::log1p(std::exp(-std::abs(u))) +
+                                    static_cast<double>(x[i]) * static_cast<double>(-0.08F) + constant;
+            check(std::abs(y[i] - expected) <= std::ldexp(std::max(1.0, std::abs(expected)), -22),
+                  "vector swoosh of " + std::to_string(x[i]));
+        }
+        for (const int threads : {2, 3, 8}) {
+            check(same(run(x, kernels::Isa::Avx2, threads), y), "vector swoosh with threads");
+        }
+        for (int64_t length = 1; length < 40; ++length) {
+            const std::vector<float> part(x.end() - length, x.end());
+            check(same(run(part, kernels::Isa::Avx2, 1), {y.end() - length, y.end()}), "tail of the vector swoosh");
         }
     }
 }
@@ -268,14 +327,27 @@ void test_convolution_output() {
                     return modules::SwooshRModule().build(ctx,
                                                           modules::TransposeModule({{2, 0, 1, 3}, 3}).build(ctx, y));
                 };
-                kernel.build = [&edges, channels, frames](Context & ctx, const Inputs & in) {
+                auto isa = kernels::Isa::Exact;
+                kernel.build = [&edges, &isa, channels, frames](Context & ctx, const Inputs & in) {
                     return wrap(kernels::convolution_output(ctx.ggml, in[0].tensor, in[1].tensor, in[2].tensor,
-                                                            in[3].tensor, &edges),
+                                                            in[3].tensor, &edges, isa),
                                 shape({frames, 1, channels}));
                 };
                 check_exact(graph, kernel,
                             "convolution output " + std::to_string(channels) + "x" + std::to_string(frames) +
                                 " kernel " + std::to_string(kernel_size));
+                if (has_avx2()) {
+                    const auto exact = compute(kernel, 1, "");
+                    isa = kernels::Isa::Avx2;
+                    const auto y = compute(kernel, 1, "");
+                    for (size_t i = 0; i < y.size(); ++i) {
+                        check(std::isfinite(exact[i])
+                                  ? std::abs(y[i] - exact[i]) <= std::ldexp(std::max(1.0F, std::abs(exact[i])), -21)
+                                  : std::isnan(exact[i]) == std::isnan(y[i]),
+                              "vector convolution output");
+                    }
+                    check(same(compute(kernel, 8, ""), y), "vector convolution output with threads");
+                }
             }
         }
     }
@@ -357,18 +429,31 @@ void test_selection() {
     const core::ExecutionContext execution({BackendType::Cpu, 0, 1});
 #if defined(__x86_64__) && !defined(__APPLE__) && !defined(_MSC_VER)
     check(kernels::select("auto", execution) == Isa::Exact, "auto on the CPU");
+    const auto fast = has_avx2() ? Isa::Avx2 : Isa::Exact;
 #else
     check(kernels::select("auto", execution) == Isa::Off, "auto on another CPU");
+    const auto fast = Isa::Off;
 #endif
+    check(kernels::select("auto", BackendType::Cpu, "optimized_v1") == fast, "auto with optimized_v1");
+    const auto * implementations = ggml_backend_dev_get_impls(ggml_backend_get_device(execution.backend()));
+    for (; *implementations != nullptr; ++implementations) {
+        const core::ExecutionContext other({BackendType::Cpu, 0, 1, *implementations});
+        check(kernels::select("auto", other) == kernels::select("auto", BackendType::Cpu, *implementations),
+              std::string("implementation ") + *implementations);
+    }
     check(kernels::select("off", execution) == Isa::Off, "off");
     check(kernels::select("exact", execution) == Isa::Exact, "exact");
-    bool rejected = false;
-    try {
-        kernels::select("fast", execution);
-    } catch (const std::invalid_argument &) {
-        rejected = true;
+    check(kernels::select("auto", BackendType::Cuda, "default") == Isa::Off, "auto on another backend");
+    for (const auto & [policy, backend] :
+         {std::pair{"exact", BackendType::Vulkan}, {"avx2", BackendType::Cuda}, {"fast", BackendType::Cpu}}) {
+        bool rejected = false;
+        try {
+            kernels::select(policy, backend, "default");
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        check(rejected, std::string("accepted ") + policy);
     }
-    check(rejected, "accepted fast");
 }
 
 }  // namespace
@@ -377,6 +462,7 @@ int main() {
     try {
         test_selection();
         test_swoosh();
+        test_vector_swoosh();
         test_norm_and_bypass();
         test_convolution_output();
         test_im2col();
