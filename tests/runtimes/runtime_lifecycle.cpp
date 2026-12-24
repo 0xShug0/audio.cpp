@@ -829,7 +829,7 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
             suite.run(make, encode, audio, b, c, larger, [](auto & runtime) {
                 runtime.release_runtime_graph();
                 if (runtime.cached_graph_count() != 0) throw std::runtime_error("Qwen3 encoder graph retained after release");
-            }, "Qwen3 speech tokenizer graph compute failed");
+            }, "qwen3_tts.speech_tokenizer_encoder graph execution failed");
         })},
         {"s3", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
             const auto construction = find_arg(argc, argv, "--construction").value_or("factory");

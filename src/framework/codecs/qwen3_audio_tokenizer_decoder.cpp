@@ -1,14 +1,16 @@
 #include "engine/framework/codecs/qwen3_audio_tokenizer_runtime.h"
 
 #include "engine/framework/assets/tensor_source.h"
-#include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/constant_tensor_cache.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/attention/scaled_dot_product_attention.h"
 #include "engine/framework/modules/attention/streaming_frame_attention_cache.h"
 #include "engine/framework/modules/conv_modules.h"
+#include "engine/framework/modules/feed_forward_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/lookup_modules.h"
 #include "engine/framework/modules/norm_modules.h"
@@ -17,9 +19,8 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
-#include "engine/framework/core/constant_tensor_cache.h"
-
 #include <ggml-backend.h>
+#include <ggml-cpp.h>
 #include <ggml.h>
 
 #include <algorithm>
@@ -78,42 +79,15 @@ constexpr std::array<int64_t, 2> kStrixHaloCachedChunkFrames{300, 105};
 constexpr float kCodebookEps = 1.0e-5F;
 constexpr float kMaskNegInf = -1.0e9F;
 
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
+struct CausalConv {
+    modules::Conv1dWeights data;
+    int dilation = 1;
+    bool depthwise = false;
 };
 
-struct LinearWeights {
-    core::TensorValue weight;
-    std::optional<core::TensorValue> bias;
-    int64_t input_dim = 0;
-    int64_t output_dim = 0;
-    bool use_bias = true;
-};
-
-struct Conv1dWeights {
-    core::TensorValue weight;
-    std::optional<core::TensorValue> bias;
-    int64_t in_channels = 0;
-    int64_t out_channels = 0;
-    int64_t kernel = 0;
-    int64_t stride = 1;
-    int64_t dilation = 1;
-    int64_t groups = 1;
-    bool use_bias = true;
-};
-
-struct ConvTranspose1dWeights {
-    core::TensorValue weight;
-    std::optional<core::TensorValue> bias;
-    int64_t in_channels = 0;
-    int64_t out_channels = 0;
-    int64_t kernel = 0;
-    int64_t stride = 1;
-    bool use_bias = true;
+struct CausalUpsample {
+    modules::ConvTranspose1dWeights data;
+    int stride;
 };
 
 struct LayerNormWeights {
@@ -131,22 +105,9 @@ struct CodebookWeights {
     std::vector<float> embedding;
 };
 
-struct AttentionWeights {
-    LinearWeights q;
-    LinearWeights k;
-    LinearWeights v;
-    LinearWeights o;
-};
-
-struct MlpWeights {
-    LinearWeights gate;
-    LinearWeights up;
-    LinearWeights down;
-};
-
 struct TransformerLayerWeights {
-    AttentionWeights attention;
-    MlpWeights mlp;
+    modules::AttentionWeights attention;
+    modules::GatedFeedForwardWeights mlp;
     RmsNormWeights input_norm;
     RmsNormWeights post_norm;
     std::vector<float> attn_scale;
@@ -154,31 +115,31 @@ struct TransformerLayerWeights {
 };
 
 struct ConvNeXtWeights {
-    Conv1dWeights dwconv;
+    CausalConv dwconv;
     LayerNormWeights norm;
-    LinearWeights pwconv1;
-    LinearWeights pwconv2;
+    modules::LinearWeights pwconv1;
+    modules::LinearWeights pwconv2;
     std::vector<float> gamma;
 };
 
 struct ResidualUnitWeights {
     std::vector<float> act1_alpha;
     std::vector<float> act1_beta;
-    Conv1dWeights conv1;
+    CausalConv conv1;
     std::vector<float> act2_alpha;
     std::vector<float> act2_beta;
-    Conv1dWeights conv2;
+    CausalConv conv2;
 };
 
 struct UpsampleStageWeights {
-    ConvTranspose1dWeights upconv;
+    CausalUpsample upconv;
     ConvNeXtWeights convnext;
 };
 
 struct DecoderBlockWeights {
     std::vector<float> input_alpha;
     std::vector<float> input_beta;
-    ConvTranspose1dWeights upconv;
+    CausalUpsample upconv;
     std::vector<ResidualUnitWeights> residual_units;
 };
 
@@ -189,19 +150,19 @@ struct Qwen3SpeechTokenizerDecoderWeights {
     Qwen3AudioTokenizerDecoderConfig config;
     std::vector<CodebookWeights> semantic_codebooks;
     std::vector<CodebookWeights> acoustic_codebooks;
-    LinearWeights semantic_output_proj;
-    LinearWeights acoustic_output_proj;
-    Conv1dWeights pre_conv;
-    LinearWeights transformer_input_proj;
+    modules::LinearWeights semantic_output_proj;
+    modules::LinearWeights acoustic_output_proj;
+    CausalConv pre_conv;
+    modules::LinearWeights transformer_input_proj;
     std::vector<TransformerLayerWeights> transformer_layers;
     RmsNormWeights transformer_norm;
-    LinearWeights transformer_output_proj;
+    modules::LinearWeights transformer_output_proj;
     std::vector<UpsampleStageWeights> upsample_stages;
-    Conv1dWeights decoder_input_conv;
+    CausalConv decoder_input_conv;
     std::vector<DecoderBlockWeights> decoder_blocks;
     std::vector<float> output_alpha;
     std::vector<float> output_beta;
-    Conv1dWeights output_conv;
+    CausalConv output_conv;
 };
 
 // Persistent stream tensors are separate from graph scratch: grow chunks and
@@ -212,10 +173,6 @@ public:
     explicit Qwen3SpeechDecoderStreamState(size_t arena_bytes) {
         ctx_.reset(ggml_init({arena_bytes, nullptr, true}));
         if (!ctx_) throw std::runtime_error("failed to initialize Qwen3 decoder stream state");
-    }
-
-    ~Qwen3SpeechDecoderStreamState() {
-        if (buffer_) ggml_backend_buffer_free(buffer_);
     }
 
     core::TensorValue tensor(const void * layer, size_t slot, const core::TensorShape & shape) {
@@ -239,21 +196,21 @@ public:
 
     void allocate(ggml_backend_t backend) {
         if (buffer_) return;
-        buffer_ = ggml_backend_alloc_ctx_tensors(ctx_.get(), backend);
+        buffer_.reset(ggml_backend_alloc_ctx_tensors(ctx_.get(), backend));
         if (!buffer_) throw std::runtime_error("failed to allocate Qwen3 decoder stream state");
         reset();
     }
 
     void reset() {
-        if (buffer_) ggml_backend_buffer_clear(buffer_, 0);
+        if (buffer_) ggml_backend_buffer_clear(buffer_.get(), 0);
         frames = 0;
     }
 
     int64_t frames = 0;
 
 private:
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
-    ggml_backend_buffer_t buffer_ = nullptr;
+    ggml_context_ptr ctx_;
+    ggml_backend_buffer_ptr buffer_;
     std::map<const void *, std::vector<core::TensorValue>, std::less<const void *>> tensors_;
 };
 
@@ -356,86 +313,14 @@ std::vector<float> normalized_codebook(
 }
 
 
-Conv1dWeights load_conv(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t in_channels,
-    int64_t out_channels,
-    int64_t kernel,
-    int64_t stride = 1,
-    int64_t dilation = 1,
-    int64_t groups = 1,
-    bool use_bias = true) {
-    Conv1dWeights weights;
-    weights.in_channels = in_channels;
-    weights.out_channels = out_channels;
-    weights.kernel = kernel;
-    weights.stride = stride;
-    weights.dilation = dilation;
-    weights.groups = groups;
-    weights.use_bias = use_bias;
-    weights.weight = store.load_tensor(source, prefix + ".weight", storage_type, {out_channels, in_channels / groups, kernel});
-    if (use_bias) {
-        weights.bias = store.load_tensor(source, prefix + ".bias", assets::TensorStorageType::F32, {out_channels});
-    }
-    return weights;
-}
-
-ConvTranspose1dWeights load_conv_transpose(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t in_channels,
-    int64_t out_channels,
-    int64_t kernel,
-    int64_t stride,
-    bool use_bias = true) {
-    ConvTranspose1dWeights weights;
-    weights.in_channels = in_channels;
-    weights.out_channels = out_channels;
-    weights.kernel = kernel;
-    weights.stride = stride;
-    weights.use_bias = use_bias;
-    weights.weight = store.load_tensor(source, prefix + ".weight", storage_type, {in_channels, out_channels, kernel});
-    if (use_bias) {
-        weights.bias = store.load_tensor(source, prefix + ".bias", assets::TensorStorageType::F32, {out_channels});
-    }
-    return weights;
-}
-
-LinearWeights load_linear(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t input_dim,
-    int64_t output_dim,
-    bool use_bias = true) {
-    LinearWeights weights;
-    weights.input_dim = input_dim;
-    weights.output_dim = output_dim;
-    weights.use_bias = use_bias;
-    weights.weight = store.load_tensor(source, prefix + ".weight", storage_type, {output_dim, input_dim});
-    if (use_bias) {
-        weights.bias = store.load_tensor(source, prefix + ".bias", assets::TensorStorageType::F32, {output_dim});
-    }
-    return weights;
-}
-
-LinearWeights load_conv1x1_as_linear(
+modules::LinearWeights load_conv1x1_as_linear(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
     const std::string & prefix,
     assets::TensorStorageType storage_type,
     int64_t input_dim,
     int64_t output_dim) {
-    LinearWeights weights;
-    weights.input_dim = input_dim;
-    weights.output_dim = output_dim;
-    weights.use_bias = false;
+    modules::LinearWeights weights;
     const auto data = source.require_tensor_as_shape(
         prefix + ".weight",
         storage_type,
@@ -480,6 +365,11 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
         32ull * 1024ull * 1024ull);
     weights->config = config;
     const int64_t split_dim = config.codebook_dim / 2;
+    const auto conv = [&](const std::string & name, int64_t in, int64_t out, int64_t kernel,
+                          int dilation = 1, bool depthwise = false) {
+        return CausalConv{binding::conv1d_from_source(*weights->store, source, name, conv_weight_storage_type,
+                                                      out, depthwise ? 1 : in, kernel, true), dilation, depthwise};
+    };
 
     for (int64_t layer = 0; layer < config.num_semantic_quantizers; ++layer) {
         const std::string prefix = "decoder.quantizer.rvq_first.vq.layers." + std::to_string(layer) + "._codebook.";
@@ -503,70 +393,45 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
         linear_weight_storage_type,
         split_dim,
         config.hidden_size);
-    weights->pre_conv = load_conv(*weights->store, source, "decoder.pre_conv.conv", conv_weight_storage_type, config.hidden_size, config.latent_dim, 3);
-    weights->transformer_input_proj = load_linear(
-        *weights->store,
-        source,
-        "decoder.pre_transformer.input_proj",
-        linear_weight_storage_type,
-        config.latent_dim,
-        config.hidden_size);
+    weights->pre_conv = conv("decoder.pre_conv.conv", config.hidden_size, config.latent_dim, 3);
+    weights->transformer_input_proj = binding::linear_from_source(*weights->store, source,
+        "decoder.pre_transformer.input_proj", linear_weight_storage_type, config.hidden_size, config.latent_dim, true);
     for (int64_t layer = 0; layer < config.num_layers; ++layer) {
         const std::string prefix = "decoder.pre_transformer.layers." + std::to_string(layer);
         TransformerLayerWeights block;
         block.input_norm = load_rms_norm(source, prefix + ".input_layernorm", config.hidden_size, config.rms_norm_eps);
         block.post_norm = load_rms_norm(source, prefix + ".post_attention_layernorm", config.hidden_size, config.rms_norm_eps);
-        block.attention.q = load_linear(*weights->store, source, prefix + ".self_attn.q_proj", linear_weight_storage_type, config.hidden_size, config.num_heads * config.head_dim, false);
-        block.attention.k = load_linear(*weights->store, source, prefix + ".self_attn.k_proj", linear_weight_storage_type, config.hidden_size, config.num_kv_heads * config.head_dim, false);
-        block.attention.v = load_linear(*weights->store, source, prefix + ".self_attn.v_proj", linear_weight_storage_type, config.hidden_size, config.num_kv_heads * config.head_dim, false);
-        block.attention.o = load_linear(*weights->store, source, prefix + ".self_attn.o_proj", linear_weight_storage_type, config.num_heads * config.head_dim, config.hidden_size, false);
-        block.mlp.gate = load_linear(*weights->store, source, prefix + ".mlp.gate_proj", linear_weight_storage_type, config.hidden_size, config.intermediate_size, false);
-        block.mlp.up = load_linear(*weights->store, source, prefix + ".mlp.up_proj", linear_weight_storage_type, config.hidden_size, config.intermediate_size, false);
-        block.mlp.down = load_linear(*weights->store, source, prefix + ".mlp.down_proj", linear_weight_storage_type, config.intermediate_size, config.hidden_size, false);
+        const auto attn = prefix + ".self_attn.";
+        block.attention = binding::attention_from_source(*weights->store, source,
+            attn + "q_proj", attn + "k_proj", attn + "v_proj", attn + "o_proj", linear_weight_storage_type,
+            config.hidden_size, config.num_heads * config.head_dim, config.num_kv_heads * config.head_dim, false, false);
+        block.mlp = binding::gated_feed_forward_from_source(*weights->store, source, prefix + ".mlp",
+            linear_weight_storage_type, config.hidden_size, config.intermediate_size, false);
         block.attn_scale = source.require_f32(prefix + ".self_attn_layer_scale.scale", {config.hidden_size});
         block.mlp_scale = source.require_f32(prefix + ".mlp_layer_scale.scale", {config.hidden_size});
         weights->transformer_layers.push_back(std::move(block));
     }
     weights->transformer_norm = load_rms_norm(source, "decoder.pre_transformer.norm", config.hidden_size, config.rms_norm_eps);
-    weights->transformer_output_proj = load_linear(
-        *weights->store,
-        source,
-        "decoder.pre_transformer.output_proj",
-        linear_weight_storage_type,
-        config.hidden_size,
-        config.latent_dim);
+    weights->transformer_output_proj = binding::linear_from_source(*weights->store, source,
+        "decoder.pre_transformer.output_proj", linear_weight_storage_type, config.latent_dim, config.hidden_size, true);
 
     for (size_t i = 0; i < config.upsampling_ratios.size(); ++i) {
         const std::string prefix = "decoder.upsample." + std::to_string(i);
         UpsampleStageWeights stage;
-        stage.upconv = load_conv_transpose(
-            *weights->store,
-            source,
-            prefix + ".0.conv",
-            conv_weight_storage_type,
-            config.latent_dim,
-            config.latent_dim,
-            config.upsampling_ratios[i],
-            config.upsampling_ratios[i]);
-        stage.convnext.dwconv = load_conv(
-            *weights->store,
-            source,
-            prefix + ".1.dwconv.conv",
-            conv_weight_storage_type,
-            config.latent_dim,
-            config.latent_dim,
-            7,
-            1,
-            1,
-            config.latent_dim);
+        const auto stride = config.upsampling_ratios[i];
+        stage.upconv = {binding::conv_transpose1d_from_source(*weights->store, source, prefix + ".0.conv",
+            conv_weight_storage_type, config.latent_dim, config.latent_dim, stride, true), static_cast<int>(stride)};
+        stage.convnext.dwconv = conv(prefix + ".1.dwconv.conv", config.latent_dim, config.latent_dim, 7, 1, true);
         stage.convnext.norm = load_layer_norm(source, prefix + ".1.norm", config.latent_dim);
-        stage.convnext.pwconv1 = load_linear(*weights->store, source, prefix + ".1.pwconv1", linear_weight_storage_type, config.latent_dim, config.latent_dim * 4);
-        stage.convnext.pwconv2 = load_linear(*weights->store, source, prefix + ".1.pwconv2", linear_weight_storage_type, config.latent_dim * 4, config.latent_dim);
+        stage.convnext.pwconv1 = binding::linear_from_source(*weights->store, source,
+            prefix + ".1.pwconv1", linear_weight_storage_type, config.latent_dim * 4, config.latent_dim, true);
+        stage.convnext.pwconv2 = binding::linear_from_source(*weights->store, source,
+            prefix + ".1.pwconv2", linear_weight_storage_type, config.latent_dim, config.latent_dim * 4, true);
         stage.convnext.gamma = source.require_f32(prefix + ".1.gamma", {config.latent_dim});
         weights->upsample_stages.push_back(std::move(stage));
     }
 
-    weights->decoder_input_conv = load_conv(*weights->store, source, "decoder.decoder.0.conv", conv_weight_storage_type, config.latent_dim, config.decoder_dim, 7);
+    weights->decoder_input_conv = conv("decoder.decoder.0.conv", config.latent_dim, config.decoder_dim, 7);
     int64_t channels = config.decoder_dim;
     for (size_t i = 0; i < config.upsample_rates.size(); ++i) {
         const std::string prefix = "decoder.decoder." + std::to_string(i + 1) + ".block";
@@ -574,32 +439,28 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
         DecoderBlockWeights block;
         block.input_alpha = source.require_f32(prefix + ".0.alpha", {channels});
         block.input_beta = source.require_f32(prefix + ".0.beta", {channels});
-        block.upconv = load_conv_transpose(
-            *weights->store,
-            source,
-            prefix + ".1.conv",
-            conv_weight_storage_type,
-            channels,
-            out_channels,
-            config.upsample_rates[i] * 2,
-            config.upsample_rates[i]);
+        const auto stride = config.upsample_rates[i];
+        block.upconv = {binding::conv_transpose1d_from_source(*weights->store, source, prefix + ".1.conv",
+            conv_weight_storage_type, channels, out_channels, 2 * stride, true), static_cast<int>(stride)};
         for (int unit_index = 0; unit_index < 3; ++unit_index) {
             const std::string unit = prefix + "." + std::to_string(unit_index + 2);
             ResidualUnitWeights residual;
             residual.act1_alpha = source.require_f32(unit + ".act1.alpha", {out_channels});
             residual.act1_beta = source.require_f32(unit + ".act1.beta", {out_channels});
-            residual.conv1 = load_conv(*weights->store, source, unit + ".conv1.conv", conv_weight_storage_type, out_channels, out_channels, 7, 1, unit_index == 0 ? 1 : unit_index == 1 ? 3 : 9);
+            residual.conv1 = conv(unit + ".conv1.conv", out_channels, out_channels, 7, unit_index == 0 ? 1 : unit_index == 1 ? 3 : 9);
             residual.act2_alpha = source.require_f32(unit + ".act2.alpha", {out_channels});
             residual.act2_beta = source.require_f32(unit + ".act2.beta", {out_channels});
-            residual.conv2 = load_conv(*weights->store, source, unit + ".conv2.conv", conv_weight_storage_type, out_channels, out_channels, 1);
+            residual.conv2 = conv(unit + ".conv2.conv", out_channels, out_channels, 1);
             block.residual_units.push_back(std::move(residual));
         }
         weights->decoder_blocks.push_back(std::move(block));
         channels = out_channels;
     }
-    weights->output_alpha = source.require_f32("decoder.decoder.5.alpha", {channels});
-    weights->output_beta = source.require_f32("decoder.decoder.5.beta", {channels});
-    weights->output_conv = load_conv(*weights->store, source, "decoder.decoder.6.conv", conv_weight_storage_type, channels, 1, 7);
+    const auto final_index = config.upsample_rates.size() + 1;
+    const auto activation = "decoder.decoder." + std::to_string(final_index);
+    weights->output_alpha = source.require_f32(activation + ".alpha", {channels});
+    weights->output_beta = source.require_f32(activation + ".beta", {channels});
+    weights->output_conv = conv("decoder.decoder." + std::to_string(final_index + 1) + ".conv", channels, 1, 7);
     weights->store->upload();
     return weights;
 }
@@ -607,16 +468,12 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
 core::TensorValue causal_conv1d(
     core::ModuleBuildContext & build_ctx,
     const core::TensorValue & input,
-    const Conv1dWeights & weights,
-    core::ConstantTensorCache & constants,
+    const CausalConv & conv,
     DecoderStreamGraphState * stream = nullptr) {
-    const int64_t kernel_extent = (weights.kernel - 1) * weights.dilation + 1;
-    const int64_t left_pad = kernel_extent - weights.stride;
-    const int64_t length = input.shape.dims[2];
-    const float n_frames = static_cast<float>(length - kernel_extent + left_pad) / static_cast<float>(weights.stride) + 1.0F;
-    const int64_t ideal_length =
-        (static_cast<int64_t>(std::ceil(n_frames)) - 1) * weights.stride + (kernel_extent - left_pad);
-    const int64_t right_pad = std::max<int64_t>(0, ideal_length - length);
+    const auto & weights = conv.data;
+    const auto & dims = weights.weight.shape.dims;
+    const auto out_channels = dims[0];
+    const auto left_pad = (dims[2] - 1) * conv.dilation;
     core::TensorValue padded_value;
     if (stream != nullptr) {
         padded_value = stream->convolution_input(build_ctx, &weights, input, left_pad);
@@ -625,7 +482,7 @@ core::TensorValue causal_conv1d(
             build_ctx.ggml,
             input.tensor,
             static_cast<int>(left_pad),
-            static_cast<int>(right_pad),
+            0,
             0,
             0,
             0,
@@ -634,7 +491,7 @@ core::TensorValue causal_conv1d(
             0);
         padded_value = core::wrap_tensor(
             padded,
-            core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], input.shape.dims[2] + left_pad + right_pad}),
+            core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], input.shape.dims[2] + left_pad}),
             GGML_TYPE_F32);
     }
     auto * padded = padded_value.tensor;
@@ -644,13 +501,10 @@ core::TensorValue causal_conv1d(
             ggml_type_name(weights.weight.type));
     }
     ggml_tensor * result = nullptr;
-    if (weights.groups == weights.in_channels) {
+    if (conv.depthwise) {
         ggml_tensor * bias = nullptr;
-        if (weights.use_bias) {
-            if (!weights.bias.has_value()) {
-                throw std::runtime_error("Qwen3 speech decoder depthwise conv requires bias");
-            }
-            bias = core::reshape_tensor(build_ctx, *weights.bias, core::TensorShape::from_dims({weights.out_channels, 1})).tensor;
+        if (weights.bias) {
+            bias = core::reshape_tensor(build_ctx, *weights.bias, core::TensorShape::from_dims({out_channels, 1})).tensor;
         }
         for (int64_t batch = 0; batch < padded_value.shape.dims[0]; ++batch) {
             auto * batch_input = ggml_view_2d(
@@ -664,9 +518,9 @@ core::TensorValue causal_conv1d(
                 build_ctx.ggml,
                 weights.weight.tensor,
                 core::has_backend_addressable_layout(batch_input) ? batch_input : ggml_cont(build_ctx.ggml, batch_input),
-                static_cast<int>(weights.stride),
+                1,
                 0,
-                static_cast<int>(weights.dilation));
+                conv.dilation);
             if (bias != nullptr) {
                 batch_output = ggml_add(build_ctx.ggml, batch_output, bias);
             }
@@ -675,53 +529,47 @@ core::TensorValue causal_conv1d(
         }
         return core::wrap_tensor(
             result,
-            core::TensorShape::from_dims({input.shape.dims[0], weights.out_channels, result->ne[0]}),
+            core::TensorShape::from_dims({input.shape.dims[0], out_channels, result->ne[0]}),
             GGML_TYPE_F32);
     } else {
-        return modules::Conv1dModule({
-            weights.in_channels,
-            weights.out_channels,
-            weights.kernel,
-            static_cast<int>(weights.stride),
-            0,
-            static_cast<int>(weights.dilation),
-            weights.use_bias,
-        }).build(build_ctx, padded_value, binding::conv1d_data(constants, weights.weight, weights.bias));
+        return modules::Conv1dModule({dims[1], out_channels, dims[2], 1, 0, conv.dilation, weights.bias.has_value()})
+            .build(build_ctx, padded_value, weights);
     }
 }
 
 core::TensorValue causal_conv_transpose1d(
     core::ModuleBuildContext & build_ctx,
     const core::TensorValue & input,
-    const ConvTranspose1dWeights & weights,
-    core::ConstantTensorCache & constants,
+    const CausalUpsample & upsample,
     DecoderStreamGraphState * stream = nullptr) {
-    const int64_t right_trim = weights.kernel - weights.stride;
+    const auto & weights = upsample.data;
+    const auto & dims = weights.weight.shape.dims;
+    const auto out_channels = dims[1];
+    const int64_t right_trim = dims[2] - upsample.stride;
     if (stream != nullptr) {
         if (right_trim < 0) throw std::runtime_error("Qwen3 stateful transposed convolution requires kernel >= stride");
         auto raw = modules::ConvTranspose1dModule({
-            weights.in_channels, weights.out_channels, weights.kernel,
-            static_cast<int>(weights.stride), 0, 1, false,
-        }).build(build_ctx, input, binding::conv_transpose1d_data(constants, weights.weight));
+            dims[0], out_channels, dims[2],
+            upsample.stride, 0, 1, false,
+        }).build(build_ctx, input, {weights.weight, std::nullopt});
         auto output = stream->transposed_convolution_output(
-            build_ctx, &weights, raw, input.shape.dims[2] * weights.stride, right_trim);
-        if (weights.use_bias) {
-            if (!weights.bias) throw std::runtime_error("Qwen3 transposed convolution requires bias");
+            build_ctx, &weights, raw, input.shape.dims[2] * upsample.stride, right_trim);
+        if (weights.bias.has_value()) {
             auto bias = core::reshape_tensor(build_ctx, *weights.bias,
-                core::TensorShape::from_dims({1, weights.out_channels, 1}));
+                core::TensorShape::from_dims({1, out_channels, 1}));
             output = modules::AddModule(false, true).build(build_ctx, output, bias);
         }
         return output;
     }
     auto output_bct = modules::ConvTranspose1dModule({
-        weights.in_channels,
-        weights.out_channels,
-        weights.kernel,
-        static_cast<int>(weights.stride),
+        dims[0],
+        out_channels,
+        dims[2],
+        upsample.stride,
         0,
         1,
-        weights.use_bias,
-    }).build(build_ctx, input, binding::conv_transpose1d_data(constants, weights.weight, weights.bias));
+        weights.bias.has_value(),
+    }).build(build_ctx, input, weights);
     if (right_trim <= 0) {
         return output_bct;
     }
@@ -733,12 +581,12 @@ core::TensorValue causal_conv_transpose1d(
                 build_ctx.ggml,
                 output_bct.tensor,
                 trimmed_frames,
-                weights.out_channels,
+                out_channels,
                 input.shape.dims[0],
                 output_bct.tensor->nb[1],
                 output_bct.tensor->nb[2],
                 0)),
-        core::TensorShape::from_dims({input.shape.dims[0], weights.out_channels, trimmed_frames}),
+        core::TensorShape::from_dims({input.shape.dims[0], out_channels, trimmed_frames}),
         GGML_TYPE_F32);
 }
 
@@ -817,11 +665,8 @@ core::TensorValue quantizer_decode(
             constants);
         semantic_sum = semantic_sum.valid() ? modules::AddModule{}.build(build_ctx, semantic_sum, decoded) : decoded;
     }
-    semantic_sum = modules::LinearModule(binding::linear_config(
-        weights.semantic_output_proj.input_dim,
-        weights.semantic_output_proj.output_dim,
-        weights.semantic_output_proj.use_bias))
-        .build(build_ctx, semantic_sum, binding::linear_data(constants, weights.semantic_output_proj.weight, weights.semantic_output_proj.bias));
+    semantic_sum = modules::LinearModule(binding::linear_config(split_dim, config.hidden_size, false))
+        .build(build_ctx, semantic_sum, weights.semantic_output_proj);
 
     core::TensorValue acoustic_sum;
     for (int64_t group = 0; group < config.num_quantizers - config.num_semantic_quantizers; ++group) {
@@ -842,11 +687,8 @@ core::TensorValue quantizer_decode(
             constants);
         acoustic_sum = acoustic_sum.valid() ? modules::AddModule{}.build(build_ctx, acoustic_sum, decoded) : decoded;
     }
-    acoustic_sum = modules::LinearModule(binding::linear_config(
-        weights.acoustic_output_proj.input_dim,
-        weights.acoustic_output_proj.output_dim,
-        weights.acoustic_output_proj.use_bias))
-        .build(build_ctx, acoustic_sum, binding::linear_data(constants, weights.acoustic_output_proj.weight, weights.acoustic_output_proj.bias));
+    acoustic_sum = modules::LinearModule(binding::linear_config(split_dim, config.hidden_size, false))
+        .build(build_ctx, acoustic_sum, weights.acoustic_output_proj);
     return modules::AddModule{}.build(build_ctx, semantic_sum, acoustic_sum);
 }
 
@@ -856,18 +698,18 @@ core::TensorValue attention(
     const core::TensorValue & input,
     ggml_tensor * positions,
     const core::TensorValue & attention_mask,
-    const AttentionWeights & weights,
+    const modules::AttentionWeights & weights,
     const Qwen3AudioTokenizerDecoderConfig & config,
-    core::ConstantTensorCache & constants,
     bool flash_attention,
     DecoderStreamGraphState * stream = nullptr) {
     const int64_t kv_repeat = config.num_heads / config.num_kv_heads;
-    auto q_value = modules::LinearModule(binding::linear_config(weights.q.input_dim, weights.q.output_dim, weights.q.use_bias))
-                       .build(build_ctx, input, binding::linear_data(constants, weights.q.weight, weights.q.bias));
-    auto k_value = modules::LinearModule(binding::linear_config(weights.k.input_dim, weights.k.output_dim, weights.k.use_bias))
-                       .build(build_ctx, input, binding::linear_data(constants, weights.k.weight, weights.k.bias));
-    auto v_value = modules::LinearModule(binding::linear_config(weights.v.input_dim, weights.v.output_dim, weights.v.use_bias))
-                       .build(build_ctx, input, binding::linear_data(constants, weights.v.weight, weights.v.bias));
+    const auto q_width = config.num_heads * config.head_dim;
+    const auto kv_width = config.num_kv_heads * config.head_dim;
+    const modules::LinearModule query(binding::linear_config(config.hidden_size, q_width, false));
+    const modules::LinearModule kv(binding::linear_config(config.hidden_size, kv_width, false));
+    auto q_value = query.build(build_ctx, input, {weights.q_weight, weights.q_bias});
+    auto k_value = kv.build(build_ctx, input, {weights.k_weight, weights.k_bias});
+    auto v_value = kv.build(build_ctx, input, {weights.v_weight, weights.v_bias});
     auto * q = q_value.tensor;
     auto * k = k_value.tensor;
     auto * v = v_value.tensor;
@@ -943,25 +785,9 @@ core::TensorValue attention(
         v_heads,
         attention_mask);
     context = core::ensure_backend_addressable_layout(build_ctx, context);
-    return modules::LinearModule(binding::linear_config(weights.o.input_dim, weights.o.output_dim, weights.o.use_bias))
-        .build(
-            build_ctx,
-            core::reshape_tensor(build_ctx, context, core::TensorShape::from_dims({batch, seq, config.num_heads * config.head_dim})),
-            binding::linear_data(constants, weights.o.weight, weights.o.bias));
-}
-
-core::TensorValue mlp(
-    core::ModuleBuildContext & build_ctx,
-    const core::TensorValue & input,
-    const MlpWeights & weights,
-    core::ConstantTensorCache & constants) {
-    auto gate_linear = modules::LinearModule(binding::linear_config(weights.gate.input_dim, weights.gate.output_dim, weights.gate.use_bias))
-                           .build(build_ctx, input, binding::linear_data(constants, weights.gate.weight, weights.gate.bias));
-    auto gate = modules::SiluModule{}.build(build_ctx, gate_linear);
-    auto up = modules::LinearModule(binding::linear_config(weights.up.input_dim, weights.up.output_dim, weights.up.use_bias))
-                  .build(build_ctx, input, binding::linear_data(constants, weights.up.weight, weights.up.bias));
-    return modules::LinearModule(binding::linear_config(weights.down.input_dim, weights.down.output_dim, weights.down.use_bias))
-        .build(build_ctx, modules::MulModule{}.build(build_ctx, gate, up), binding::linear_data(constants, weights.down.weight, weights.down.bias));
+    return modules::LinearModule(binding::linear_config(q_width, config.hidden_size, false))
+        .build(build_ctx, core::reshape_tensor(build_ctx, context, core::TensorShape::from_dims({batch, seq, q_width})),
+               {weights.out_weight, weights.out_bias});
 }
 
 core::TensorValue layer_scale(
@@ -984,15 +810,15 @@ core::TensorValue convnext(
     const ConvNeXtWeights & weights,
     core::ConstantTensorCache & constants,
     DecoderStreamGraphState * stream = nullptr) {
-    auto hidden = causal_conv1d(build_ctx, input_bct, weights.dwconv, constants, stream);
+    auto hidden = causal_conv1d(build_ctx, input_bct, weights.dwconv, stream);
     hidden = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(build_ctx, hidden);
     hidden = modules::LayerNormModule({static_cast<int64_t>(weights.norm.weight.size()), weights.norm.eps, true, true})
                  .build(build_ctx, hidden, binding::norm(constants, weights.norm.weight, weights.norm.bias));
-    hidden = modules::LinearModule(binding::linear_config(weights.pwconv1.input_dim, weights.pwconv1.output_dim, weights.pwconv1.use_bias))
-                 .build(build_ctx, hidden, binding::linear_data(constants, weights.pwconv1.weight, weights.pwconv1.bias));
+    hidden = modules::LinearModule(binding::linear_config(
+        weights.pwconv1.weight.shape.dims[1], weights.pwconv1.weight.shape.dims[0], true)).build(build_ctx, hidden, weights.pwconv1);
     hidden = modules::GeluModule({modules::GeluApproximation::ExactErf}).build(build_ctx, hidden);
-    hidden = modules::LinearModule(binding::linear_config(weights.pwconv2.input_dim, weights.pwconv2.output_dim, weights.pwconv2.use_bias))
-                 .build(build_ctx, hidden, binding::linear_data(constants, weights.pwconv2.weight, weights.pwconv2.bias));
+    hidden = modules::LinearModule(binding::linear_config(
+        weights.pwconv2.weight.shape.dims[1], weights.pwconv2.weight.shape.dims[0], true)).build(build_ctx, hidden, weights.pwconv2);
     hidden = core::wrap_tensor(
         ggml_mul(
             build_ctx.ggml,
@@ -1016,14 +842,14 @@ core::TensorValue residual_unit(
         constants,
         weights.act1_alpha,
         weights.act1_beta);
-    hidden = causal_conv1d(build_ctx, hidden, weights.conv1, constants, stream);
+    hidden = causal_conv1d(build_ctx, hidden, weights.conv1, stream);
     hidden = snake_beta(
         build_ctx,
         hidden,
         constants,
         weights.act2_alpha,
         weights.act2_beta);
-    hidden = causal_conv1d(build_ctx, hidden, weights.conv2, constants, stream);
+    hidden = causal_conv1d(build_ctx, hidden, weights.conv2, stream);
     return modules::AddModule{}.build(build_ctx, input, hidden);
 }
 
@@ -1057,7 +883,7 @@ public:
         : weights_(std::move(weights)),
           stream_state_(stream_state),
           code_frames_(code_frames),
-          backend_(execution_context.backend()),
+          plan_(execution_context, {"qwen3_tts.speech_decoder", graph_arena_bytes, static_cast<size_t>(graph_node_capacity(weights_->config))}),
           compute_threads_(std::max(1, execution_context.config().threads)),
           flash_attention_(flash_attention) {
         if (weights_ == nullptr) {
@@ -1065,9 +891,6 @@ public:
         }
         if (code_frames_ <= 0) {
             throw std::runtime_error("Qwen3 speech decoder graph requires positive frame count");
-        }
-        if (backend_ == nullptr) {
-            throw std::runtime_error("Qwen3 speech decoder backend is not initialized");
         }
         const auto & config = weights_->config;
         waveform_frames_ = code_frames_;
@@ -1078,72 +901,53 @@ public:
             waveform_frames_ *= factor;
         }
 
-        ggml_init_params params{
-            /*.mem_size   =*/ graph_arena_bytes,
-            /*.mem_buffer =*/ nullptr,
-            /*.no_alloc   =*/ true,
-        };
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize Qwen3 speech decoder ggml context");
-        }
-
+        auto & build_ctx = plan_.build_context();
         if (stream_state_ != nullptr) {
             stream_ = std::make_unique<DecoderStreamGraphState>(*stream_state_);
         }
         const int64_t context_frames = code_frames_ + (stream_state_ != nullptr ? config.sliding_window : 0);
-        codes_ = ggml_new_tensor_3d(ctx_.get(), GGML_TYPE_I32, code_frames_, config.num_quantizers, 1);
+        codes_ = ggml_new_tensor_3d(build_ctx.ggml, GGML_TYPE_I32, code_frames_, config.num_quantizers, 1);
         ggml_set_input(codes_);
-        positions_ = ggml_new_tensor_1d(ctx_.get(), GGML_TYPE_I32, code_frames_);
+        positions_ = ggml_new_tensor_1d(build_ctx.ggml, GGML_TYPE_I32, code_frames_);
         ggml_set_input(positions_);
         if (flash_attention_) {
-            mask_ = ggml_new_tensor_4d(ctx_.get(), GGML_TYPE_F16, context_frames, code_frames_, 1, 1);
+            mask_ = ggml_new_tensor_4d(build_ctx.ggml, GGML_TYPE_F16, context_frames, code_frames_, 1, 1);
         } else {
-            mask_ = ggml_new_tensor_2d(ctx_.get(), GGML_TYPE_F32, context_frames, code_frames_);
+            mask_ = ggml_new_tensor_2d(build_ctx.ggml, GGML_TYPE_F32, context_frames, code_frames_);
         }
         ggml_set_input(mask_);
 
-        core::ModuleBuildContext build_ctx{
-            ctx_.get(),
-            "qwen3_tts.speech_decoder",
-            execution_context.backend_type(),
-        };
         constants.begin_graph();
-        auto hidden = quantizer_decode(ctx_.get(), build_ctx, codes_, *weights_, constants);
+        auto hidden = quantizer_decode(build_ctx.ggml, build_ctx, codes_, *weights_, constants);
         hidden = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(build_ctx, hidden);
-        hidden = causal_conv1d(build_ctx, hidden, weights_->pre_conv, constants, stream_.get());
+        hidden = causal_conv1d(build_ctx, hidden, weights_->pre_conv, stream_.get());
         hidden = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(build_ctx, hidden);
-        hidden = modules::LinearModule(binding::linear_config(
-            weights_->transformer_input_proj.input_dim,
-            weights_->transformer_input_proj.output_dim,
-            weights_->transformer_input_proj.use_bias))
-            .build(build_ctx, hidden, binding::linear_data(constants, weights_->transformer_input_proj.weight, weights_->transformer_input_proj.bias));
+        hidden = modules::LinearModule(binding::linear_config(config.latent_dim, config.hidden_size, true))
+            .build(build_ctx, hidden, weights_->transformer_input_proj);
         for (const auto & layer : weights_->transformer_layers) {
             auto attn_in = modules::RMSNormModule({static_cast<int64_t>(layer.input_norm.weight.size()), layer.input_norm.eps, true, false})
                                .build(build_ctx, hidden, binding::norm(constants, layer.input_norm.weight));
             auto attention_mask = flash_attention_
                 ? core::wrap_tensor(mask_, core::TensorShape::from_dims({1, 1, code_frames_, context_frames}), GGML_TYPE_F16)
                 : core::wrap_tensor(mask_, core::TensorShape::from_dims({code_frames_, context_frames}), GGML_TYPE_F32);
-            auto attn_out = attention(ctx_.get(), build_ctx, attn_in, positions_, attention_mask, layer.attention, config, constants, flash_attention_, stream_.get());
+            auto attn_out = attention(build_ctx.ggml, build_ctx, attn_in, positions_, attention_mask, layer.attention, config, flash_attention_, stream_.get());
             hidden = modules::AddModule{}.build(build_ctx, hidden, layer_scale(build_ctx, attn_out, layer.attn_scale, constants));
             auto mlp_in = modules::RMSNormModule({static_cast<int64_t>(layer.post_norm.weight.size()), layer.post_norm.eps, true, false})
                               .build(build_ctx, hidden, binding::norm(constants, layer.post_norm.weight));
-            auto mlp_out = mlp(build_ctx, mlp_in, layer.mlp, constants);
+            auto mlp_out = modules::GatedFeedForwardModule({config.hidden_size, config.intermediate_size,
+                false, modules::GatedFeedForwardActivation::Silu}).build(build_ctx, mlp_in, layer.mlp);
             hidden = modules::AddModule{}.build(build_ctx, hidden, layer_scale(build_ctx, mlp_out, layer.mlp_scale, constants));
         }
         hidden = modules::RMSNormModule({static_cast<int64_t>(weights_->transformer_norm.weight.size()), weights_->transformer_norm.eps, true, false})
                      .build(build_ctx, hidden, binding::norm(constants, weights_->transformer_norm.weight));
-        hidden = modules::LinearModule(binding::linear_config(
-            weights_->transformer_output_proj.input_dim,
-            weights_->transformer_output_proj.output_dim,
-            weights_->transformer_output_proj.use_bias))
-            .build(build_ctx, hidden, binding::linear_data(constants, weights_->transformer_output_proj.weight, weights_->transformer_output_proj.bias));
+        hidden = modules::LinearModule(binding::linear_config(config.hidden_size, config.latent_dim, true))
+            .build(build_ctx, hidden, weights_->transformer_output_proj);
         hidden = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(build_ctx, hidden);
         for (const auto & stage : weights_->upsample_stages) {
-            hidden = causal_conv_transpose1d(build_ctx, hidden, stage.upconv, constants, stream_.get());
+            hidden = causal_conv_transpose1d(build_ctx, hidden, stage.upconv, stream_.get());
             hidden = convnext(build_ctx, hidden, stage.convnext, constants, stream_.get());
         }
-        hidden = causal_conv1d(build_ctx, hidden, weights_->decoder_input_conv, constants, stream_.get());
+        hidden = causal_conv1d(build_ctx, hidden, weights_->decoder_input_conv, stream_.get());
         for (const auto & block : weights_->decoder_blocks) {
             hidden = snake_beta(
                 build_ctx,
@@ -1151,7 +955,7 @@ public:
                 constants,
                 block.input_alpha,
                 block.input_beta);
-            hidden = causal_conv_transpose1d(build_ctx, hidden, block.upconv, constants, stream_.get());
+            hidden = causal_conv_transpose1d(build_ctx, hidden, block.upconv, stream_.get());
             for (const auto & unit : block.residual_units) {
                 hidden = residual_unit(build_ctx, hidden, unit, constants, stream_.get());
             }
@@ -1162,21 +966,17 @@ public:
             constants,
             weights_->output_alpha,
             weights_->output_beta);
-        output_ = ggml_clamp(ctx_.get(), causal_conv1d(build_ctx, hidden, weights_->output_conv, constants, stream_.get()).tensor, -1.0F, 1.0F);
+        output_ = ggml_clamp(build_ctx.ggml, causal_conv1d(build_ctx, hidden, weights_->output_conv, stream_.get()).tensor, -1.0F, 1.0F);
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_.get(), graph_node_capacity(config), false);
-        ggml_build_forward_expand(graph_, output_);
+        ggml_build_forward_expand(plan_.graph(), output_);
         if (stream_ != nullptr) {
-            stream_->expand(build_ctx, graph_);
-            stream_state_->allocate(backend_);
+            stream_->expand(build_ctx, plan_.graph());
+            stream_state_->allocate(execution_context.backend());
         }
         constants.finish_graph();
         constants.ensure_uploaded();
 
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
-        if (gallocr_ == nullptr || !ggml_gallocr_reserve(gallocr_, graph_) || !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            throw std::runtime_error("failed to allocate Qwen3 speech decoder graph");
-        }
+        plan_.allocate();
         positions_data_.resize(static_cast<size_t>(code_frames_));
         for (int64_t i = 0; i < code_frames_; ++i) {
             positions_data_[static_cast<size_t>(i)] = static_cast<int32_t>(i);
@@ -1195,20 +995,13 @@ public:
         upload_static_inputs();
     }
 
-    ~Qwen3SpeechTokenizerDecoderGraph() {
-        engine::core::release_backend_graph_resources(backend_, graph_);
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
-    }
-
     bool matches(
         const Qwen3SpeechTokenizerDecoderWeights & weights,
         int64_t code_frames,
         ggml_backend_t backend,
         int threads) const {
         const bool frame_match = code_frames_ == code_frames;
-        return weights_.get() == &weights && frame_match && backend_ == backend &&
+        return weights_.get() == &weights && frame_match && plan_.execution().backend() == backend &&
             compute_threads_ == std::max(1, threads);
     }
 
@@ -1252,12 +1045,8 @@ public:
         ggml_backend_tensor_set(codes_, tensor_codes.data(), 0, tensor_codes.size() * sizeof(int32_t));
         last_input_upload_ms_ = engine::debug::elapsed_ms(upload_start, Clock::now());
         const auto compute_start = Clock::now();
-        core::set_backend_threads(backend_, compute_threads_);
-        const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
+        plan_.compute();
         last_graph_compute_ms_ = engine::debug::elapsed_ms(compute_start, Clock::now());
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("Qwen3 speech decoder graph compute failed");
-        }
         const auto read_start = Clock::now();
         std::vector<float> audio(static_cast<size_t>(waveform_frames_), 0.0F);
         ggml_backend_tensor_get(output_, audio.data(), 0, audio.size() * sizeof(float));
@@ -1305,9 +1094,8 @@ private:
     std::unique_ptr<DecoderStreamGraphState> stream_;
     int64_t code_frames_ = 0;
     int64_t waveform_frames_ = 0;
-    ggml_backend_t backend_ = nullptr;
+    core::PreparedGraph plan_;
     int compute_threads_ = 1;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
     ggml_tensor * codes_ = nullptr;
     ggml_tensor * positions_ = nullptr;
     ggml_tensor * mask_ = nullptr;
@@ -1315,8 +1103,6 @@ private:
     std::vector<int32_t> positions_data_;
     std::vector<float> mask_f32_data_;
     std::vector<ggml_fp16_t> mask_f16_data_;
-    ggml_cgraph * graph_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
     bool flash_attention_ = false;
     double last_input_upload_ms_ = 0.0;
     double last_graph_compute_ms_ = 0.0;
@@ -1335,10 +1121,8 @@ Qwen3SpeechTokenizerDecoderRuntime::Qwen3SpeechTokenizerDecoderRuntime(
     bool stateful_stream)
     : execution_context_(&execution_context),
       graph_arena_bytes_(graph_arena_bytes),
-      flash_attention_(flash_attention) {
-    if (stateful_stream) {
-        stream_state_ = std::make_unique<Qwen3SpeechDecoderStreamState>(graph_arena_bytes_);
-    }
+      flash_attention_(flash_attention),
+      stateful_stream_(stateful_stream) {
     if (source == nullptr) {
         throw std::runtime_error("Qwen3 speech tokenizer decoder requires a tensor source");
     }
@@ -1458,7 +1242,8 @@ runtime::AudioBuffer Qwen3SpeechTokenizerDecoderRuntime::decode_stream_chunk(
         throw std::runtime_error("Qwen3 streaming speech decoder received invalid codec shape");
     }
     const auto begin = Clock::now();
-    if (stream_state_ != nullptr) {
+    if (stateful_stream_) {
+        if (!stream_state_) stream_state_ = std::make_unique<Qwen3SpeechDecoderStreamState>(graph_arena_bytes_);
         if (stream_graph_capacity_ != frames_per_chunk) {
             stateful_graphs_.clear();
             stream_graph_capacity_ = frames_per_chunk;
@@ -1521,6 +1306,23 @@ runtime::AudioBuffer Qwen3SpeechTokenizerDecoderRuntime::decode_stream_chunk(
     decoded.erase(decoded.begin(), decoded.begin() + context_frames * kDecodeSamplesPerCode);
     debug::timing_log_scalar("qwen3_tts.speech_decoder.total_ms", engine::debug::elapsed_ms(begin));
     return runtime::AudioBuffer{kSampleRate, 1, std::move(decoded)};
+}
+
+size_t Qwen3SpeechTokenizerDecoderRuntime::cached_graph_count() const noexcept {
+    size_t count = (graph_ != nullptr) + (stream_graph_ != nullptr) + (stream_initial_graph_ != nullptr);
+    for (const auto & graph : optimized_graphs_) count += graph != nullptr;
+    for (const auto & entry : stateful_graphs_) count += entry.second != nullptr;
+    return count;
+}
+
+void Qwen3SpeechTokenizerDecoderRuntime::release_runtime_graphs() {
+    graph_.reset();
+    stream_graph_.reset();
+    stream_initial_graph_.reset();
+    for (auto & graph : optimized_graphs_) graph.reset();
+    stateful_graphs_.clear();
+    stream_graph_capacity_ = 0;
+    stream_state_.reset();
 }
 
 void Qwen3SpeechTokenizerDecoderRuntime::reset_stream() const {

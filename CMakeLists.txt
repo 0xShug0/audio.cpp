@@ -2870,8 +2870,6 @@ audiocpp_add_model(vieneu_v3_turbo
     SOURCES
         src/community_models/vieneu_v3_turbo/assets.cpp
         src/community_models/vieneu_v3_turbo/tokenizer_text.cpp
-        src/community_models/vieneu_v3_turbo/tokenizer_speech_encoder.cpp
-        src/community_models/vieneu_v3_turbo/tokenizer_speech_decoder.cpp
         src/community_models/vieneu_v3_turbo/speaker_encoder.cpp
         src/community_models/vieneu_v3_turbo/talker.cpp
         src/community_models/vieneu_v3_turbo/prompt_tts_voice_clone.cpp
