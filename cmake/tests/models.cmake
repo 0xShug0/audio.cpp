@@ -811,6 +811,14 @@ if ("kitten_tts2" IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(kitten_tts2_session_probe tests/kitten_tts2/session_probe.cpp)
     audiocpp_use_utf8_codepage(kitten_tts2_session_probe)
     target_link_libraries(kitten_tts2_session_probe PRIVATE engine_runtime)
+    if (ENGINE_ENABLE_HIP)
+        set(AUDIOCPP_KITTEN_TTS2_Q4_TEST_MODEL
+            "${CMAKE_CURRENT_SOURCE_DIR}/models/KittenTTS2-GGUF/kitten-tts2-20261021-q4_0.gguf"
+            CACHE FILEPATH "Local Kitten TTS 2 Q4_0 GGUF for the HIP decode test")
+        add_engine_test(kitten_tts2_hip_q4_test
+            tests/kitten_tts2/hip_q4_test.cpp "${AUDIOCPP_KITTEN_TTS2_Q4_TEST_MODEL}")
+        set_tests_properties(kitten_tts2_hip_q4_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    endif()
 endif()
 
 # kale_tts
