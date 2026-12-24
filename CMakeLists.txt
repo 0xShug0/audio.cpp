@@ -1434,7 +1434,6 @@ audiocpp_add_model(inflect_v2
     SOURCES
         src/community_models/inflect_v2/assets.cpp
         src/community_models/inflect_v2/frontend.cpp
-        src/community_models/inflect_v2/runtime.cpp
         src/community_models/inflect_v2/rknn_decoder.cpp
         src/community_models/inflect_v2/session.cpp
     INCLUDES
@@ -1513,7 +1512,6 @@ audiocpp_add_model(piper_tts
     SOURCES
         src/community_models/piper_tts/assets.cpp
         src/community_models/piper_tts/frontend.cpp
-        src/community_models/piper_tts/vits_runtime.cpp
         src/community_models/piper_tts/rknn_decoder.cpp
         src/community_models/piper_tts/rknn_duration_encoder.cpp
         src/community_models/piper_tts/session.cpp
@@ -3773,6 +3771,10 @@ endforeach()
 
 if (kokoro_tts IN_LIST AUDIOCPP_LINKED_MODELS OR kitten_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_sources(engine_core PRIVATE src/framework/modules/speech_decoders/styletts2_runtime.cpp)
+endif()
+
+if (piper_tts IN_LIST AUDIOCPP_LINKED_MODELS OR inflect_v2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    target_sources(engine_core PRIVATE src/framework/modules/speech_decoders/vits_runtime.cpp)
 endif()
 
 message(STATUS "audio.cpp model composite: ${AUDIOCPP_MODEL_SET} selected [${AUDIOCPP_ENABLED_MODELS}] linked [${AUDIOCPP_LINKED_MODELS}]")

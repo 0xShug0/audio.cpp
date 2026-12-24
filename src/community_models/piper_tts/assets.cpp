@@ -18,6 +18,18 @@ PiperTtsConfig parse_config(const assets::ResourceBundle & resources) {
         throw std::runtime_error("Piper TTS requires piper_tts_inference_config_v1 config");
     }
     PiperTtsConfig out;
+    out.hidden_channels = out.inter_channels = 192;
+    out.filter_channels = 768;
+    out.attention_heads = 2;
+    out.encoder_layers = 6;
+    out.upsample_initial_channels = 256;
+    out.upsample_rates = {8, 8, 4};
+    out.upsample_kernel_sizes = {16, 16, 8};
+    out.resblock_kernel_sizes = {3, 5, 7};
+    out.resblock_dilations = {{1, 2}, {2, 6}, {3, 12}};
+    out.resblock_kind = modules::HifiGanResBlockKind::SingleConv;
+    out.stochastic_duration = modules::VitsStochasticDuration{{7, 5, 3}, {1, 3, 9}, 10};
+    out.cpu_pointwise_matmul = false;
     out.vocab_size = json::require_i64(root, "num_symbols");
     out.sample_rate = json::require_i64(root.require("audio"), "sample_rate");
     out.espeak_voice = json::require_string(root.require("espeak"), "voice");
@@ -47,6 +59,8 @@ std::shared_ptr<const PiperTtsAssets> load_piper_tts_assets(
     PiperTtsAssets out;
     out.config = parse_config(resources);
     out.weights = resources.open_tensor_source("weights");
+    out.config.stochastic_duration->affine_mean = out.weights->require_f32("dp.flows.0.m", {2, 1})[0];
+    out.config.stochastic_duration->affine_scale = out.weights->require_f32("/dp/flows.0/Exp_output_0", {2, 1})[0];
     out.resources = std::move(resources);
     if (out.weights->tensors().empty()) {
         throw std::runtime_error("Piper TTS weights are empty");

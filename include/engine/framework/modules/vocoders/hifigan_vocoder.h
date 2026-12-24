@@ -86,6 +86,12 @@ struct HifiGanVocoderWeights {
     int64_t parameter_count = 0;
 };
 
+// For embedding a vocoder in a larger graph. The caller owns the store and upload.
+void bind_hifigan_weights(HifiGanVocoderWeights & weights, core::BackendWeightStore & store,
+                          const assets::TensorSource & source);
+core::TensorValue build_hifigan_graph(core::ModuleBuildContext & ctx, const HifiGanVocoderWeights & weights,
+                                      const core::TensorValue & input);
+
 struct HifiGanVocoderOutput {
     std::vector<float> waveform;
     int64_t batch = 0;

@@ -1,5 +1,13 @@
 #include "app/cli/args.h"
 #include "lifecycle.h"
+#ifdef LIFECYCLE_PIPER_TTS
+#include "engine/community_models/piper_tts/assets.h"
+#include "engine/community_models/piper_tts/frontend.h"
+#endif
+#ifdef LIFECYCLE_INFLECT_V2
+#include "engine/community_models/inflect_v2/assets.h"
+#include "engine/community_models/inflect_v2/frontend.h"
+#endif
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/audio/mel_spectrogram_frontend.h"
 #include "engine/framework/audio/wav_reader.h"
@@ -495,7 +503,44 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
         if (input.sample_rate != 24000) throw std::runtime_error("MERT input must be 24 kHz");
         input.samples.resize(std::min(input.samples.size(), size_t{4 * 24000}));
     };
+#if defined(LIFECYCLE_PIPER_TTS) || defined(LIFECYCLE_INFLECT_V2)
+    const auto vits = [&](const auto & assets, const auto & frontend) {
+        using namespace engine::modules;
+        const auto make = [&] {
+            return std::make_unique<VitsRuntime>(*assets->weights, assets->config, execution, VitsExecutionPlan{}, name);
+        };
+        const auto run = [](auto & runtime, const auto & ids) {
+            auto samples = runtime.synthesize(ids, {}).samples;
+            if (runtime.cached_graph_count() < 2) throw std::runtime_error("Missing VITS graphs");
+            return samples;
+        };
+        const auto a = frontend.encode("Good morning.").token_ids;
+        auto b = a;
+        std::reverse(b.begin(), b.end());
+        const auto c = frontend.encode("Hi.").token_ids;
+        const auto larger = frontend.encode("The train arrives tomorrow morning.").token_ids;
+        suite.run(make, run, a, b, c, larger, [](auto & runtime) {
+            runtime.release_runtime_graphs();
+            if (runtime.cached_graph_count()) throw std::runtime_error("VITS graph retained after release");
+        }, assets->config.stochastic_duration ? "vits.duration_flow graph execution failed" :
+                                                "vits.decoder graph execution failed",
+           "vits.encoder graph execution failed");
+    };
+#endif
     const Registration runtimes[] = {
+#ifdef LIFECYCLE_PIPER_TTS
+        {"piper_tts", [&] {
+            using namespace engine::models::piper_tts;
+            const auto assets = load_piper_tts_assets(model);
+            vits(assets, PiperTtsFrontend({}, {}, assets->config.espeak_voice, assets->config.phoneme_id_map, 1000));
+        }},
+#endif
+#ifdef LIFECYCLE_INFLECT_V2
+        {"inflect_v2", [&] {
+            using namespace engine::models::inflect_v2;
+            vits(load_inflect_v2_assets(model), InflectV2Frontend());
+        }},
+#endif
 #ifdef LIFECYCLE_VIBEVOICE
         {"vibevoice", audio_case([&](const auto &, auto & audio, auto & b, auto & c, auto & larger) {
             using namespace engine::codecs;

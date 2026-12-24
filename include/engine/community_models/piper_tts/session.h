@@ -2,7 +2,7 @@
 
 #include "engine/community_models/piper_tts/assets.h"
 #include "engine/community_models/piper_tts/frontend.h"
-#include "engine/community_models/piper_tts/vits_runtime.h"
+#include "engine/framework/modules/speech_decoders/vits_runtime.h"
 #include "engine/framework/model_spec/metadata.h"
 #include "engine/framework/runtime/session_base.h"
 
@@ -30,14 +30,15 @@ public:
     runtime::TaskResult run(const runtime::TaskRequest & request) override;
 
 private:
-    PiperTtsGenerationOptions generation_options(
+    modules::VitsGenerationOptions generation_options(
         const runtime::TaskRequest & request) const;
 
     runtime::TaskSpec task_;
     std::shared_ptr<const PiperTtsAssets> assets_;
     std::shared_ptr<const engine::model_spec::ModelContract> contract_;
     std::unique_ptr<PiperTtsFrontend> frontend_;
-    std::unique_ptr<PiperVitsRuntime> runtime_;
+    std::unique_ptr<core::ExecutionContext> execution_;
+    std::unique_ptr<modules::VitsRuntime> runtime_;
 };
 
 }  // namespace engine::models::piper_tts
