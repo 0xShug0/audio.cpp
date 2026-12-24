@@ -292,7 +292,10 @@ jobs:
           repository: ${{ inputs.source_repository || github.repository }}
           ref: ${{ needs.get-version.outputs.source_sha }}
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake make
+        run: |
+          sudo apt-get update && sudo apt-get install -y build-essential cmake make gcc-14 g++-14
+          # the armv9.2 CPU variants need +sme, which the default gcc 13 rejects
+          printf 'CC=gcc-14\nCXX=g++-14\n' >> "$GITHUB_ENV"
       - name: Configure
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
