@@ -1,0 +1,190 @@
+# TinyASR
+
+Offline speech recognition with punctuation and capital letters for `en`, `ru` and `uk`, in one 63M-parameter
+model from [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (`en-ru-uk`). This port was
+written from the published weight files, their configuration, icefall's Zipformer2 (Apache-2.0) and the texts that the
+published recognizer writes; it contains no code of the TinyASR library, which is GPL.
+
+| Field | Value |
+|---|---|
+| Family | `tinyasr` |
+| Task | `asr` |
+| Mode | `offline` |
+| Languages | `en`, `ru`, `uk`; must be given, the model does not detect it |
+| Input | Any sample rate and channel count; recognized on 16 kHz mono |
+| Output | Text, utterance segments (`--segments-out`), word times (`--words-out` with `return_timestamps=true`) |
+| Status | Experimental |
+
+The pipeline: Silero VAD (weights included in the GGUF) finds speech, a Zipformer2 encoder with a language embedding
+reads each span as a whole, a TDT transducer writes the text, and an end-of-utterance head decides at every pause of
+0.48 s or more whether the utterance ends there. If not, the span grows to the next pause and is encoded again. With `ru`
+and `uk` it can also use the English part of the vocabulary.
+
+## License of the weights
+
+The weights are **GPL-3.0-or-later**, also after conversion to GGUF. They are not part of audio.cpp, and there is no
+download package here: convert them yourself. The Silero VAD weights are MIT. The converter writes both licenses, the
+revision and the SHA-256 of the source files into the GGUF.
+
+## Convert
+
+The model repository holds both input files. The port was written for revision
+`7a22af6ecb5b28aab96afb92be6b528b079a4d7d`; the converter warns about files with other contents.
+
+| File, unpacked | SHA-256 |
+|---|---|
+| `en-ru-uk.tzf` | `78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69` |
+| `silero_vad.onnx` | `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31` |
+
+The segmentation was matched to this Silero VAD file: with the VAD weights bundled in audio.cpp the cuts differ on most
+recordings.
+
+```bash
+pip install numpy gguf onnx huggingface_hub
+hf download TelegramMessenger/TinyASR --revision 7a22af6ecb5b28aab96afb92be6b528b079a4d7d --local-dir tinyasr \
+  models/en-ru-uk.tzf.gz models/silero_vad.onnx.gz
+gunzip tinyasr/models/*.gz
+python tools/gguf/tinyasr_convert.py --tzf tinyasr/models/en-ru-uk.tzf --vad tinyasr/models/silero_vad.onnx \
+  --type q4_0 --output models/TinyASR-GGUF/tinyasr-en-ru-uk-q4_0.gguf
+```
+
+| Type | Size | Contents |
+|---|---:|---|
+| `q4_0` | 42.7 MB | The published 4-bit values, repacked without another quantization; tensors that do not fit ggml's blocks are Q8_0 or F16 |
+| `q8_0` | 71.8 MB | The same values quantized again to 8 bits; gives no better texts than `q4_0`; with `--backend-impl optimized_v1` it was the fastest on the Xeon below |
+| `f16` | 129.8 MB | The same values as F16 |
+| `f32` | 254.4 MB | The same values as F32 |
+
+The conversion is reproducible. With the embedded model spec of this version the files have these SHA-256 hashes; a
+change to `model_specs/tinyasr.json` changes them:
+
+| Type | SHA-256 |
+|---|---|
+| `q4_0` | `2670982598615cc1aa64f8494ee2f5d5ea20691670edd084a706a17063d9c433` |
+| `q8_0` | `ee838c53bb74d1100e87c07f86402a4c90b63df32c60de666608dc93902f7f2b` |
+| `f16` | `c4fa777279caab83c2abc97abf9b38b6ed2d4ee0ac99ebdaaee9bb53e45e4392` |
+| `f32` | `33a31e6da87732187bcff1230fa0a0aaebffe67bd58e58b4e30841afe5800dc2` |
+
+`--checkpoint checkpoints/float32/en-ru-uk/model.safetensors` takes the published float32 checkpoint instead of the
+4-bit values. See the [accuracy](#accuracy) table before using it.
+
+## Run
+
+```bash
+audiocpp_cli --task asr --family tinyasr --model models/TinyASR-GGUF/tinyasr-en-ru-uk-q4_0.gguf \
+  --backend cpu --threads 4 --audio speech.wav --language ru
+```
+
+For the server, add the model to the configuration and send the language with each request:
+
+```json
+{ "id": "tinyasr", "family": "tinyasr", "path": "models/TinyASR-GGUF/tinyasr-en-ru-uk-q4_0.gguf", "task": "asr", "mode": "offline" }
+```
+
+```bash
+curl http://127.0.0.1:8080/v1/audio/transcriptions -F model=tinyasr -F language=uk -F file=@speech.wav
+```
+
+| Request option | Default | Meaning |
+|---|---|---|
+| `language` | required | `en`, `ru` or `uk`; region suffixes such as `uk-UA` are accepted |
+| `num_beams` | `4` | Beam width of the transducer search, 1 to 16; `1` is greedy decoding |
+| `return_timestamps` | `false` | Word times from the token frames, in steps of 40 ms |
+
+## Accuracy
+
+FLEURS test sets, WER in percent after Whisper text normalization with `ё` written as `е`. "Original" is the
+text of the published TinyASR recognizer for the same recordings, made with its beam size of 4.
+
+| Model file, beams | `en` (647 clips) | `ru` (775 clips) | `uk` (750 clips) |
+|---|---:|---:|---:|
+| Original, 4 | 7.54 | 5.89 | 6.64 |
+| `q4_0`, 4 (default) | 7.42 | 5.95 | 6.65 |
+| `q8_0`, 4 | 7.48 | 6.03 | 6.67 |
+| `f16`, 4 | 7.46 | 5.95 | 6.64 |
+| `f32`, 4 | 7.45 | 5.95 | 6.65 |
+| `f32` from `--checkpoint`, 4 | 7.97 | 5.98 | 6.85 |
+| `q4_0`, 1 | 7.83 | 6.15 | 7.04 |
+
+The segmentation rules and the kind of beam search were chosen on a part of these clips: 260 `en`, 321 `ru` and
+323 `uk` ones. On the other clips, which were not used to tune the port, `q4_0` with 4 beams compares like this:
+
+| Held-out clips, 4 beams | `en` (387) | `ru` (454) | `uk` (427) |
+|---|---:|---:|---:|
+| Original | 7.36 | 5.68 | 6.65 |
+| `q4_0` | 7.16 | 5.73 | 6.72 |
+| Difference, 95 % interval | [-0.59; +0.10] | [-0.17; +0.28] | [-0.13; +0.30] |
+
+On all clips the 95 % paired bootstrap intervals of the difference include zero in all three languages too:
+[-0.38; +0.09], [-0.11; +0.23] and [-0.16; +0.18]. 74 to 82 % of the texts are identical to the character.
+The files with the published 4-bit values are closer to the original than the float32 checkpoint, so there is little
+reason to use `--checkpoint`.
+
+Against a PyTorch implementation with the same weights, the `f32` file gives a relative error below 1.2e-6 in the
+encoder output and the same greedy text for 766 of the 775 Russian clips. The other 9 are longer than 20 s, where this
+port applies the length limit and the PyTorch code does not. With `q4_0` 94 % of the greedy texts are the same: ggml
+quantizes the activations too, which changes a word here and there without changing the WER.
+
+## Speed and memory
+
+CPU only: AMD Ryzen 9 5950X (AVX2), native Release build, server requests one after another, medians of three
+alternating rounds. The clips are 30 FLEURS recordings (344 s in total), the long file lasts 12 minutes. The machine
+is a virtual one on a shared host: the slowest round took up to 23 % longer than the fastest, so small differences
+between rows mean nothing.
+
+| Model file | Threads | RTF, 4 beams: clips / long file | RTF, 1 beam: clips / long file | Peak RSS |
+|---|---:|---:|---:|---:|
+| `q4_0` | 1 | 0.061 / 0.052 | 0.057 / 0.050 | 526 MB |
+| `q4_0` | 4 | 0.029 / 0.026 | 0.025 / 0.022 | 638 MB |
+| `q4_0` | 8 | 0.025 / 0.022 | 0.022 / 0.018 | 563 MB |
+| `q8_0` | 1 | 0.054 / 0.052 | 0.055 / 0.047 | 604 MB |
+| `q8_0` | 4 | 0.025 / 0.022 | 0.022 / 0.019 | 547 MB |
+| `q8_0` | 8 | 0.023 / 0.020 | 0.020 / 0.017 | 648 MB |
+| `f16` | 1 | 0.050 / 0.043 | 0.047 / 0.040 | 623 MB |
+| `f16` | 4 | 0.024 / 0.021 | 0.020 / 0.018 | 709 MB |
+| `f16` | 8 | 0.023 / 0.020 | 0.019 / 0.017 | 609 MB |
+| `f32` | 1 | 0.058 / 0.050 | 0.052 / 0.045 | 711 MB |
+| `f32` | 4 | 0.028 / 0.024 | 0.023 / 0.020 | 731 MB |
+| `f32` | 8 | 0.027 / 0.025 | 0.022 / 0.019 | 710 MB |
+
+On an Intel Xeon Gold 5412U (AVX-512 and AMX, a virtual machine with 16 threads) with 4 beams, 40 Russian clips (425 s):
+median RTF for the default CPU backend / `--backend-impl optimized_v1`. Rounds differed by up to 21 %.
+
+| Model file | 1 thread | 4 threads | 8 threads | 16 threads |
+|---|---:|---:|---:|---:|
+| `q4_0` | 0.070 / 0.061 | 0.030 / 0.027 | 0.025 / 0.022 | 0.022 / 0.020 |
+| `q8_0` | 0.066 / 0.043 | 0.030 / 0.024 | 0.024 / 0.020 | 0.023 / 0.018 |
+| `f16` | 0.066 / - | 0.031 / 0.029 | 0.025 / 0.024 | 0.023 / 0.021 |
+| `f32` | 0.065 / - | 0.037 / 0.035 | 0.031 / 0.030 | 0.029 / 0.027 |
+
+`optimized_v1` changes a word in 5 % of the texts with the quantized files and in 1 % or fewer with `f16` and `f32`; the
+WER stays the same. The VAD and the decoder run on one thread and limit the gain from more threads. One beam instead of
+four saves a quarter of the time with `q8_0` and `optimized_v1` on 8 threads.
+
+The peak RSS in the first table comes from the 12-minute file: the model encodes at most 20 s at once, but the server
+and the VAD hold copies of the whole waveform. A 25-minute file peaks at 690 to 830 MB.
+
+In one server session the encoder keeps the graphs of the last two input lengths and nothing else grows. Over 1500
+requests of mixed lengths the allocated memory moved between 181 and 300 MB without a trend; repeating one clip 1000
+times kept RSS at 133 MB. RSS of the mixed session reached 464 MB, because glibc keeps freed blocks in the arenas of the
+server's threads; with `MALLOC_ARENA_MAX=1` it stayed below 325 MB.
+
+A repeated request returns the same text, segments and word times, in any order of requests and with any number of
+threads. With `q4_0`, a change of one 16-bit step in the samples can already change a word in some recordings: ggml
+quantizes the activations too.
+
+CUDA, Vulkan and Metal have not been tested. There the encoder would run on the selected backend, and the VAD and the
+decoder always run on one CPU thread.
+
+## Known limits
+
+- No streaming.
+- A span is at most 20 s. Longer speech without an accepted end is cut at its longest pause, or at the quietest place if
+  there is none, and decoding goes on with the predictor state, so a sentence continues across the cut. The 20 s, and
+  the 3 s of silence that always end an utterance, come from using the published library through its API; its
+  documentation does not give them. The original's texts show the 20 s cut too, but not where exactly it falls. The 3 s
+  were not checked separately.
+- Where a span starts after an earlier utterance ended is also an assumption: 0.2 s before the next speech. Several
+  rules gave equally close texts.
+- Recordings shorter than 0.25 s are padded with silence.
+- Samples that are not finite or exceed 1000 (the normal range is [-1, 1]) are rejected as an invalid request.
