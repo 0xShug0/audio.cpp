@@ -119,7 +119,8 @@ private:
         if (!reference_ || reference_->first != prepared.samples) {
             if (!encoder_) encoder_ = std::make_unique<codecs::Qwen3SpeechTokenizerEncoderRuntime>(
                 assets_->codec, execution_context(), 16 * 1024 * 1024,
-                codec_storage_, codec_storage_, flash_);
+                codec_storage_, codec_storage_, flash_,
+                codecs::parse_qwen3_audio_tokenizer_encoder_config(assets_->resources.parse_json("codec_config")));
             auto codes = encoder_->encode(prepared);
             reference_ = std::make_pair(std::move(prepared.samples), std::move(codes));
         }

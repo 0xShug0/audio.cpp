@@ -35,7 +35,8 @@ int main(int argc, char ** argv) {
                 const std::string value(argv[++i]);
                 if (value == "cuda") backend.type = engine::core::BackendType::Cuda;
                 else if (value == "cpu") backend.type = engine::core::BackendType::Cpu;
-                else throw std::runtime_error("test backend must be cpu or cuda");
+                else if (value == "vulkan") backend.type = engine::core::BackendType::Vulkan;
+                else throw std::runtime_error("test backend must be cpu, cuda or vulkan");
             } else if (arg == "--log" && i + 1 < argc) {
                 logging.enabled = true;
                 logging.file_path = argv[++i];
@@ -89,6 +90,20 @@ int main(int argc, char ** argv) {
         if (samples_per_frame * codes.frames != reference.samples.size()) {
             throw std::runtime_error("offline decoder output is not frame aligned");
         }
+        auto first = codes;
+        first.frames = 4;
+        first.codes.resize(first.frames * first.code_groups);
+        const auto initial = decoder.decode_stream_chunk(first, 0, first.frames);
+        if (decoder.cached_graph_count() < 2) throw std::runtime_error("missing offline or streaming graph");
+        for (int i = 0; i < 2; ++i) {
+            decoder.release_runtime_graphs();
+            if (decoder.cached_graph_count() != 0) throw std::runtime_error("decoder graph retained after release");
+        }
+        if (decoder.decode(codes).samples != reference.samples ||
+            decoder.decode_stream_chunk(first, 0, first.frames).samples != initial.samples) {
+            throw std::runtime_error("decoder output changed after release and reprepare");
+        }
+
         for (const bool with_reference : {false, true}) {
             for (const int64_t cap : {1, 4, 12}) {
                 for (const bool grow : {false, true}) {
