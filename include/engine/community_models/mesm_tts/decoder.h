@@ -11,11 +11,12 @@
 
 namespace engine::community_models::mesm_tts {
 
-// mesm-tts decoder: the frame-level trunk (InstanceNorm + LeakyReLU convolution
-// stack over the length-regulated features and LSTM hidden state, two-upsample
-// with scalar F0-style heads, static-affine residual blocks and the widening
-// ConvNeXt source-filter head), pinned to the v2f FP32 export.
-// This component does not implement a TTS session or register a model family.
+// mesm-tts decoder: the frame-level stages between the text side and the
+// vocoder (frame expansion, trunk, 2x upsample with the scalar heads, ConvNeXt
+// head). One build serves v2f/v2f_lite, v2g and the Phonon voices: widths are
+// inferred from the weight shapes and the variant is selected by marker
+// weights. This component does not implement a TTS session or register a model
+// family.
 struct DecoderInput {
     // v2f: [frames, 512] / [frames, 192] row-major — the text side gathers to
     // frames and runs the length-regulator BiLSTM. v2g: token-level [tokens, 512]

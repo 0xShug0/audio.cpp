@@ -1,7 +1,6 @@
-// Parity test for the mesm-tts Phonon decoder front (scalars, position
-// encoding, content path, decoder WaveNet stack). Fixtures come from
-// tests/mesm_tts/voice_reference.py (onnxruntime, clean graph). The trunk and
-// head land with the next increment; this test validates the front's traces.
+// Parity test for the mesm-tts Phonon decoder (front scalars, position
+// encoding, content path, decoder WaveNet stack, trunk and head). Fixtures
+// come from tests/mesm_tts/voice_reference.py (onnxruntime, clean graph).
 #include "engine/community_models/mesm_tts/decoder.h"
 
 #include "engine/framework/io/json.h"

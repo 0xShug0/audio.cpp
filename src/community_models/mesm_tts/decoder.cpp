@@ -924,8 +924,7 @@ class Decoder::Impl {
     // the 2x-rate scalar heads folded back to frame resolution, the linear-phase
     // position encoding, the content path (token features gathered to frames,
     // concatenated with the timing/position/scalar channels) and the
-    // decoder-side WaveNet stack. The trunk and head land with the next
-    // increment; until then the front's outputs are the result's traces.
+    // decoder-side WaveNet stack; the trunk and head follow in run_phonon.
     // One trunk residual block: 1x1 skip plus norm/affine/leaky -> conv3 ->
     // norm/affine/leaky -> conv3, damped onto the skip.
     ggml_tensor * trunk_block(core::ModuleBuildContext & context, ggml_tensor * input,
@@ -1199,7 +1198,7 @@ class Decoder::Impl {
         result.energy = result.traces["energy"];
         result.trunk = result.traces["trunk_out"];
         if (!retain_traces_) {
-            // The trunk increment fills head/f0; keep only what exists.
+            // The result fields carry the vocoder inputs; drop the rest.
             for (auto it = result.traces.begin(); it != result.traces.end();)
                 it = result.traces.erase(it);
         }

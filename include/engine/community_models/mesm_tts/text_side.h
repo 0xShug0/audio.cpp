@@ -11,17 +11,13 @@
 
 namespace engine::community_models::mesm_tts {
 
-// mesm-tts text side: token embedding, three shared-weight transformer layers,
-// the MLP/projection split, the four-block WaveNet duration stack and the
-// length regulator. On v2f/v2f_lite the regulator gathers to frames and runs a
-// bidirectional LSTM; on v2g there is no LSTM and the decoder gathers the
-// token-level outputs itself. On the Phonon voices there is no MLP at all (the
-// decoder consumes the token-level pre-projection norm output), the duration
-// head is a scalar exp in HALF-frame units (the frame count is the number of
-// global token-boundary pairs, (sum(d)+1)/2), and the frame-level LSTM output
-// passes through an InstanceNorm + LeakyReLU. Widths are inferred from the
-// weight shapes, so one build serves every variant. This component does not
-// implement a TTS session or register a model family. This component does not implement a TTS
+// mesm-tts text side: token embedding, shared-weight transformer layers, the
+// projection split, the WaveNet duration stack and the length regulator. One
+// build serves every variant (widths inferred from the weight shapes): v2f and
+// v2f_lite gather to frames and run a BiLSTM, v2g lets the decoder gather the
+// token-level outputs itself, and the Phonon voices use a scalar exp duration
+// head in half-frame units with the regulator's frame index and timing
+// channels exposed to the decoder. This component does not implement a TTS
 // session or register a model family.
 struct TextSideInput {
     std::vector<int32_t> ids; // 0..177, zero at both ends; at most 512 entries.
