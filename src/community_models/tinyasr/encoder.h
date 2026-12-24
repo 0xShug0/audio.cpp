@@ -41,6 +41,9 @@ public:
     // features: [frames, 80] log-mel filterbanks. The graph is kept for the last length.
     EncoderOutput run(const std::vector<float> & features, int64_t language);
 
+    // The threads of the following passes on the CPU; a change rebuilds the graph.
+    void set_threads(int threads);
+
     // How many matrices are in a ggml extra buffer, such as CPU_REPACK or AMX.
     size_t repacked_matrices() const { return repacked_matrices_; }
 

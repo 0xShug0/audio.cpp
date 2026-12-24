@@ -3,6 +3,7 @@
 #include "assets.h"
 #include "decoder.h"
 #include "encoder.h"
+#include "pipeline.h"
 #include "segmentation.h"
 #include "text.h"
 
@@ -21,6 +22,8 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace engine::community_models::tinyasr {
@@ -33,7 +36,7 @@ constexpr int64_t kDefaultBeams = 4;
 constexpr int64_t kMaxBeams = 16;
 
 models::silero_vad::SileroVADConfig vad_config() {
-    // The first frame below the lower threshold ends a speech region; pauses are judged by segment_speech().
+    // The first frame below the lower threshold ends a speech region; pauses are judged by SpanPlanner.
     models::silero_vad::SileroVADConfig config;
     config.threshold = 0.5F;
     config.neg_threshold = 0.35F;
@@ -55,13 +58,22 @@ bool cpu_repack(const runtime::SessionOptions & options) {
                                       "tinyasr.cpu_repack");
 }
 
+bool pipeline(const runtime::SessionOptions & options, const core::ExecutionContext & execution) {
+    const auto policy = runtime::find_option(options.options, {"tinyasr.pipeline"}).value_or("auto");
+    if (policy != "auto" && policy != "off") {
+        throw std::invalid_argument("tinyasr.pipeline=" + policy + " is not auto or off");
+    }
+    // With fewer threads the encoder misses the one of the decoder more than it gains.
+    return policy == "auto" && execution.backend_type() == core::BackendType::Cpu && execution.config().threads >= 4;
+}
+
 class TinyAsrSession final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
 public:
     TinyAsrSession(runtime::TaskSpec task, const runtime::SessionOptions & options, std::shared_ptr<const Assets> assets,
                    std::shared_ptr<const model_spec::ModelContract> contract)
         : RuntimeSessionBase(options), task_(task), assets_(std::move(assets)), contract_(std::move(contract)),
           // The VAD and the decoder take one 32 ms or 40 ms step per graph: threads cost more than they save.
-          cpu_({core::BackendType::Cpu, 0, 1}),
+          cpu_({core::BackendType::Cpu, 0, 1}), pipeline_(pipeline(options, execution_context())),
           encoder_(*assets_, execution_context(), encoder_kernels(options, *contract_, execution_context()),
                    cpu_repack(options)),
           decoder_(*assets_, cpu_),
@@ -128,14 +140,22 @@ public:
         std::vector<runtime::TimeSpan> token_spans;
         std::optional<int64_t> utterance_start;
         decoder_.drop_state();
-        segment_speech(mono, speech, [&](const runtime::TimeSpan & span, SpanEnd end) {
-            auto start = std::chrono::steady_clock::now();
-            const auto encoded = encoder_.run(features(mono, span), language);
+        const auto encode = [&](const runtime::TimeSpan & span, bool alone) {
+            const auto start = std::chrono::steady_clock::now();
+            encoder_.set_threads(execution_context().config().threads - (alone ? 0 : 1));
+            auto encoded = encoder_.run(features(mono, span), language);
             encoder_ms += debug::elapsed_ms(start);
-            start = std::chrono::steady_clock::now();
-            const auto decoded = decoder_.decode(encoded, language, beams);
-            decoder_ms += debug::elapsed_ms(start);
             ++passes;
+            return encoded;
+        };
+        const auto decode = [&](const EncoderOutput & encoded) {
+            const auto start = std::chrono::steady_clock::now();
+            auto decoded = decoder_.decode(encoded, language, beams);
+            decoder_ms += debug::elapsed_ms(start);
+            return decoded;
+        };
+        const auto finish = [&](const Span & planned, const DecodedSegment & decoded) {
+            const auto & [span, end] = planned;
             if (end == SpanEnd::Pause && decoded.end_of_utterance <= 0.0F) {
                 return false;
             }
@@ -168,7 +188,9 @@ public:
             utterance_start.reset();
             decoder_.drop_state();
             return true;
-        });
+        };
+        // With one or two beams the decoder is so quick that the encoder can lose more by its thread than that saves.
+        process_spans(SpanPlanner(mono, speech), pipeline_ && beams > 2, encode, decode, finish);
         debug::timing_log_scalar("tinyasr.vad_ms", vad_ms);
         debug::timing_log_scalar("tinyasr.encoder_ms", encoder_ms);
         debug::timing_log_scalar("tinyasr.decoder_ms", decoder_ms);
@@ -205,6 +227,7 @@ private:
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     core::ExecutionContext cpu_;
+    const bool pipeline_;  // decode next to the encoder pass of the following span
     Encoder encoder_;
     Decoder decoder_;
     models::silero_vad::SileroRuntime vad_;

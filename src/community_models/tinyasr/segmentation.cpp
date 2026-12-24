@@ -49,57 +49,73 @@ void check_samples(const std::vector<float> & samples) {
     }
 }
 
-void segment_speech(const std::vector<float> & mono, const std::vector<runtime::TimeSpan> & speech,
-                    const DecodeSpan & decode) {
-    if (speech.empty()) {
-        return;
-    }
-    const auto total = static_cast<int64_t>(mono.size());
-    int64_t start = segment_start(speech.front().start_sample - kLeadIn);
-    size_t first = 0;  // first speech region of the open span
-    const auto pause_after = [&](size_t i) {
-        return i + 1 == speech.size() ? std::numeric_limits<int64_t>::max()
-                                      : speech[i + 1].start_sample - speech[i].end_sample;
-    };
-    const auto end_after = [&](size_t i) {
-        const int64_t end = std::min({speech[i].end_sample + kTail, start + kMaxSegment, total});
-        return i + 1 == speech.size() ? end : std::min(end, speech[i + 1].start_sample);
-    };
-    // Continue with region i; `end` is where the previous span ended.
-    const auto open = [&](size_t i, int64_t end) {
-        start = std::max(end, segment_start(speech[i].start_sample - kNextLeadIn));
-        first = i;
-    };
-    for (size_t i = 0; i < speech.size();) {
-        if (speech[i].end_sample - start > kMaxSegment) {
-            std::optional<size_t> best;
-            for (size_t k = first; k < i; ++k) {
-                if (speech[k].end_sample - start >= kMaxSegment / 2 && (!best || pause_after(k) > pause_after(*best))) {
-                    best = k;
+SpanPlanner::SpanPlanner(const std::vector<float> & mono, const std::vector<runtime::TimeSpan> & speech)
+    : mono_(&mono), speech_(&speech),
+      start_(speech.empty() ? 0 : segment_start(speech.front().start_sample - kLeadIn)) {}
+
+int64_t SpanPlanner::pause_after(size_t i) const {
+    const auto & speech = *speech_;
+    return i + 1 == speech.size() ? std::numeric_limits<int64_t>::max()
+                                  : speech[i + 1].start_sample - speech[i].end_sample;
+}
+
+int64_t SpanPlanner::end_after(size_t i) const {
+    const auto & speech = *speech_;
+    const int64_t end =
+        std::min({speech[i].end_sample + kTail, start_ + kMaxSegment, static_cast<int64_t>(mono_->size())});
+    return i + 1 == speech.size() ? end : std::min(end, speech[i + 1].start_sample);
+}
+
+void SpanPlanner::open(size_t i, int64_t end) {
+    start_ = std::max(end, segment_start((*speech_)[i].start_sample - kNextLeadIn));
+    first_ = i;
+}
+
+std::optional<Span> SpanPlanner::next() {
+    for (; region_ < speech_->size(); ++region_) {
+        const int64_t speech_end = (*speech_)[region_].end_sample;
+        if (speech_end - start_ > kMaxSegment) {
+            cut_.reset();
+            for (size_t k = first_; k < region_; ++k) {
+                if ((*speech_)[k].end_sample - start_ >= kMaxSegment / 2 &&
+                    (!cut_ || pause_after(k) > pause_after(*cut_))) {
+                    cut_ = k;
                 }
             }
-            const int64_t end = best ? end_after(*best) : quiet_cut(mono, start);
-            decode({start, end}, SpanEnd::Limit);
-            if (best) {
-                i = *best + 1;
-                open(i, end);
-            } else {
-                start = end;
-                first = i;
-            }
-            continue;
+            span_ = {{start_, cut_ ? end_after(*cut_) : quiet_cut(*mono_, start_)}, SpanEnd::Limit};
+            return span_;
         }
-        const int64_t pause = pause_after(i);
+        const int64_t pause = pause_after(region_);
         if (pause >= kMinPause) {
-            const int64_t end = end_after(i);
-            const bool final = pause >= kLongPause;
-            const bool accepted = decode({start, end}, final ? SpanEnd::Final : SpanEnd::Pause);
-            if ((final || accepted) && i + 1 < speech.size()) {
-                open(i + 1, end);
-            }
+            span_ = {{start_, end_after(region_)}, pause >= kLongPause ? SpanEnd::Final : SpanEnd::Pause};
+            return span_;
         }
-        ++i;
     }
+    return std::nullopt;
+}
+
+void SpanPlanner::report(bool accepted) {
+    const int64_t end = span_.samples.end_sample;
+    if (span_.end == SpanEnd::Limit) {
+        if (cut_) {
+            region_ = *cut_ + 1;
+            open(region_, end);
+        } else {
+            start_ = end;
+            first_ = region_;
+        }
+        return;
+    }
+    if ((span_.end == SpanEnd::Final || accepted) && region_ + 1 < speech_->size()) {
+        open(region_ + 1, end);
+    }
+    ++region_;
+}
+
+std::optional<Span> SpanPlanner::peek(bool accepted) const {
+    auto planner = *this;
+    planner.report(accepted);
+    return planner.next();
 }
 
 }  // namespace engine::community_models::tinyasr

@@ -67,6 +67,17 @@
         "description": "On the CPU, multiply the quantized matrices of the encoder with the kernels of ggml's CPU extra buffer types where those take the weight's type and shape: the repacked ones take Q4_0 on x86 with AVX2 and Q4_0 and Q8_0 on Arm; where ggml's AMX buffer is built, it comes first and also takes Q8_0. With the CPU implementation optimized_v1 on x86 with AVX-512 VNNI, Q8_0 is packed for its own kernels instead. Some of these kernels round differently, which can change words. Other backends ignore it.",
         "required": false,
         "default": true
+      },
+      {
+        "name": "pipeline",
+        "type": "enum",
+        "values": [
+          "auto",
+          "off"
+        ],
+        "required": false,
+        "default": "auto",
+        "description": "auto decodes a span on one of the session's CPU threads while the others encode the next one, on a CPU session with at least 4 threads and with num_beams of 3 or more; off does one after the other. The results are the same."
       }
     ],
     "load": []

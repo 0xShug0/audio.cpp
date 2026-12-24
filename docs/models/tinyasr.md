@@ -51,23 +51,23 @@ python tools/gguf/tinyasr_convert.py --tzf tinyasr/models/en-ru-uk.tzf --vad tin
 | Type | Size | Contents |
 |---|---:|---|
 | `q4_0` | 42.7 MB | The published 4-bit values, repacked without another quantization; tensors that do not fit ggml's blocks are Q8_0 or F16 |
-| `q8_0` | 71.8 MB | The same values quantized again to 8 bits; gives no better texts than `q4_0`; with `--backend-impl optimized_v1` it was the fastest on the Xeon below |
+| `q8_0` | 71.8 MB | The same values quantized again to 8 bits; gives no better texts than `q4_0`; slightly faster with `--backend-impl optimized_v1` on the Xeon below, slower on the Ryzen |
 | `f16` | 129.8 MB | The same values as F16 |
 | `f32` | 254.4 MB | The same values as F32 |
 
 A GGUF carries the model spec of the version that wrote it, and with it the list of session options. Files made before
-`tinyasr.cpu_repack` still load and use the repacked matrices, but reject the option as unknown: download or convert the
-file again to set it.
+`tinyasr.cpu_repack` and `tinyasr.pipeline` still load and use both by default, but reject the two options as unknown:
+download or convert the file again to set them.
 
 The conversion is reproducible. With the embedded model spec of this version the files have these SHA-256 hashes; a
 change to `model_specs/tinyasr.json` changes them:
 
 | Type | SHA-256 |
 |---|---|
-| `q4_0` | `3c4f1cb80a62c613b4fcfd8a2991935af90c68e4e013a0c9849f7c9139e08a44` |
-| `q8_0` | `4a5abeffab2f466ba4b7254ab67157a58b5e26702a177f0a685fafb6cbd17b36` |
-| `f16` | `5fa704b01c5ed2666715862c890475b1933f5c6c3f179537179e978bbad9b3b6` |
-| `f32` | `20f3c3b51847bf9fa1975a90183dd26a40e26bd283b1dd79d9b5ff5ad4c504c0` |
+| `q4_0` | `4f1438a9885e12068fcd92444637dcef3d3c4669048fec3bcb432b5be9b95741` |
+| `q8_0` | `c325b9634c5b86d10c6968011dd073a24e24426c717ff62c678db3d94ee7c8b8` |
+| `f16` | `81af386d161b35c61d5ba7d1c2ac8c34102b70551701d447084492c1d5d6a2b6` |
+| `f32` | `e242797e074309c41b9020ff8118e063fdd7d39ad7bd2af86c6558c7efaab1ac` |
 
 `--checkpoint checkpoints/float32/en-ru-uk/model.safetensors` takes the published float32 checkpoint instead of the
 4-bit values. See the [accuracy](#accuracy) table before using it.
@@ -99,6 +99,7 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions -F model=tinyasr -F language=
 |---|---|---|
 | `tinyasr.encoder_kernels` | `auto` | Fused CPU kernels of the encoder: `exact` gives the same bits as the ggml graph with the same `cpu_repack` on x86-64, `avx2` computes the activations approximately and is faster (see [accuracy](#accuracy)), `off` keeps the ggml graph. `auto` is `exact` on an x86-64 CPU, `avx2` there with `--backend-impl optimized_v1`, and `off` on ARM, macOS, other backends and in MSVC builds. A version that cannot run is an error |
 | `tinyasr.cpu_repack` | `true` | On the CPU, keeps the quantized matrices of the encoder in the layouts of faster kernels: ggml's `CPU_REPACK` buffer (`Q4_0` on x86 with AVX2, `Q4_0` and `Q8_0` on ARM), its AMX buffer (both types) where the build and the CPU have it, and for `Q8_0` with `--backend-impl optimized_v1` and AVX-512 VNNI the packing of that implementation. They round differently, see [accuracy](#accuracy); `false` gives the texts of the ordinary matrices |
+| `tinyasr.pipeline` | `auto` | `auto` decodes a span on one of the threads while the others encode the next one, on a CPU session with at least 4 threads, with `num_beams` of 3 or more and when the recording has more than one span; `off` does one after the other. The results are the same |
 
 ## Accuracy
 
@@ -174,38 +175,62 @@ English one only touches it: 7.83 to 7.91, [+0.00; +0.17].
 
 ## Speed and memory
 
-The tables of this section were measured with `tinyasr.cpu_repack=false`. With the repacked matrices and the fast mode
-`q4_0` needs 15 % less time on 1 thread of the AMD Ryzen and 36 % less on the Intel Xeon.
+15 Russian clips (170 s) and one file of 5 minutes, 4 beams where not noted, server requests one after another, medians of
+5 alternating rounds (3 on 1 thread and on the default backend). "Before" is the version of this port without
+`tinyasr.cpu_repack` and `tinyasr.pipeline`. RTF for the clips / the long file, before → now.
 
-With the fast mode (`--backend-impl optimized_v1`, where `auto` takes the `avx2` kernels) and 4 beams on an AMD Ryzen 9
-5950X: 15 Russian clips (170 s) and one file of 5 minutes, server requests one after another, medians of 5
-alternating rounds (3 on 1 thread). "Graph" is the same model without the kernels, before the encoder reused its graph.
+The fast mode, `--backend-impl optimized_v1`:
 
-| Model file | Threads | RTF: clips / long file | Peak RSS | Graph: clips / long file | Peak RSS |
-|---|---:|---:|---:|---:|---:|
-| `q4_0` | 1 | 0.046 / 0.039 | 197 MB | 0.058 / 0.048 | 437 MB |
-| `q4_0` | 4 | 0.019 / 0.017 | 208 MB | 0.025 / 0.021 | 442 MB |
-| `q4_0` | 8 | 0.018 / 0.015 | 208 MB | 0.024 / 0.021 | 553 MB |
-| `q8_0` | 1 | 0.042 / 0.037 | 223 MB | 0.054 / 0.048 | 459 MB |
-| `q8_0` | 4 | 0.019 / 0.016 | 223 MB | 0.025 / 0.021 | 464 MB |
-| `q8_0` | 8 | 0.017 / 0.015 | 235 MB | 0.023 / 0.020 | 486 MB |
+| Model file | Threads | AMD Ryzen 9 5950X (AVX2) | Intel Xeon Gold 5412U (AVX-512, AMX) |
+|---|---:|---:|---:|
+| `q4_0` | 1 | 0.043 / 0.037 → 0.037 / 0.031 | 0.053 / 0.045 → 0.033 / 0.029 |
+| `q4_0` | 4 | 0.019 / 0.016 → 0.017 / 0.013 | 0.024 / 0.021 → 0.019 / 0.014 |
+| `q4_0` | 8 | 0.018 / 0.015 → 0.016 / 0.011 | 0.020 / 0.017 → 0.017 / 0.011 |
+| `q8_0` | 1 | 0.040 / 0.034 → 0.040 / 0.035 | 0.034 / 0.029 → 0.033 / 0.028 |
+| `q8_0` | 4 | 0.018 / 0.016 → 0.019 / 0.015 | 0.020 / 0.017 → 0.019 / 0.013 |
+| `q8_0` | 8 | 0.017 / 0.015 → 0.017 / 0.011 | 0.017 / 0.014 → 0.016 / 0.011 |
 
-`exact` needs 7 to 19 % more time than `avx2` in this test. On the default CPU backend, where `auto` is `exact`, `q4_0` went
-from 0.058 / 0.048 to 0.053 / 0.045 on 1 thread, from 0.028 / 0.023 to 0.024 / 0.019 on 4 and from 0.025 / 0.021 to
-0.021 / 0.018 on 8 (3 rounds in another run).
+The default backend:
 
-The same recordings on an Intel Xeon Gold 5412U with
-`optimized_v1`, which uses AMX there, 4 beams, medians of 5 alternating rounds; RTF for the clips / the long file:
+| Model file | Threads | AMD Ryzen 9 5950X (AVX2) | Intel Xeon Gold 5412U (AVX-512, AMX) |
+|---|---:|---:|---:|
+| `q4_0` | 1 | 0.052 / 0.045 → 0.046 / 0.039 | 0.071 / 0.061 → 0.051 / 0.044 |
+| `q4_0` | 4 | 0.022 / 0.018 → 0.020 / 0.016 | 0.029 / 0.025 → 0.024 / 0.018 |
+| `q4_0` | 8 | 0.019 / 0.016 → 0.017 / 0.012 | 0.022 / 0.018 → 0.019 / 0.013 |
+| `q8_0` | 1 | 0.050 / 0.042 → 0.049 / 0.042 | 0.070 / 0.059 → 0.050 / 0.044 |
+| `q8_0` | 4 | 0.021 / 0.018 → 0.021 / 0.017 | 0.029 / 0.025 → 0.024 / 0.018 |
+| `q8_0` | 8 | 0.019 / 0.016 → 0.019 / 0.013 | 0.021 / 0.018 → 0.019 / 0.013 |
 
-| Model file | Threads | Graph | `exact` | `avx2` |
-|---|---:|---:|---:|---:|
-| `q4_0` | 1 | 0.069 / 0.059 | 0.064 / 0.055 | 0.053 / 0.046 |
-| `q4_0` | 8 | 0.024 / 0.020 | 0.021 / 0.018 | 0.019 / 0.016 |
-| `q8_0` | 1 | 0.051 / 0.042 | 0.045 / 0.039 | 0.035 / 0.029 |
-| `q8_0` | 8 | 0.022 / 0.019 | 0.019 / 0.016 | 0.017 / 0.014 |
+The fast mode with one beam:
+
+| Model file | Threads | AMD Ryzen 9 5950X (AVX2) | Intel Xeon Gold 5412U (AVX-512, AMX) |
+|---|---:|---:|---:|
+| `q4_0` | 1 | 0.040 / 0.034 → 0.033 / 0.029 | 0.049 / 0.042 → 0.029 / 0.025 |
+| `q4_0` | 4 | 0.016 / 0.014 → 0.014 / 0.012 | 0.019 / 0.017 → 0.015 / 0.013 |
+| `q4_0` | 8 | 0.015 / 0.012 → 0.013 / 0.011 | 0.014 / 0.012 → 0.012 / 0.010 |
+| `q8_0` | 1 | 0.037 / 0.032 → 0.037 / 0.032 | 0.030 / 0.025 → 0.028 / 0.024 |
+| `q8_0` | 4 | 0.015 / 0.013 → 0.015 / 0.013 | 0.015 / 0.013 → 0.014 / 0.012 |
+| `q8_0` | 8 | 0.014 / 0.011 → 0.014 / 0.012 | 0.012 / 0.010 → 0.011 / 0.010 |
+
+`q8_0` on the Ryzen gains only from the pipeline: its matrices are not repacked there. The peak RSS in these runs is 194
+to 235 MB with `q4_0` and 220 to 264 MB with `q8_0`.
+
+The pipeline lends a thread of the encoder to the decoder, so `tinyasr.pipeline=auto` uses it only from 4 threads and 3
+beams on. This is the change of the time with the pipeline forced on, against forced off, as the range over both CPUs,
+both backends and both model files:
+
+| Recording, beams | 2 threads | 3 | 4 | 5 | 6 | 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| 5 minutes, 4 beams | +8 to +46 % | -11 to +9 % | **-20 to -3 %** | **-24 to -10 %** | **-25 to -11 %** | **-25 to -18 %** |
+| 5 minutes, 1 beam | +35 to +62 % | +12 to +27 % | 0 to +13 % | -3 to +8 % | -6 to 0 % | -8 to -2 % |
+| Clips, 4 beams | +1 to +11 % | -2 to +5 % | **-2 to +1 %** | **-3 to +2 %** | **-5 to +1 %** | **-3 to +1 %** |
+| Clips, 1 beam | +9 to +14 % | +4 to +10 % | +3 to +8 % | 0 to +6 % | 0 to +8 % | -2 to +4 % |
+
+`auto` uses it in the bold cells. On 4 threads the range for the 5 minutes is -14 to +1 % with 3 beams and -8 to +7 %
+with 2. A clip has few spans, so there is little to overlap.
 
 An AVX-512 version of the activations was not measurably faster in the whole model, so there is none. The next two tables
-were measured before the kernels and show how the model files and the machines compare.
+were measured before the kernels, the repacked matrices and the pipeline and show how the model files compare.
 
 CPU only: AMD Ryzen 9 5950X (AVX2), native Release build, server requests one after another, medians of three
 alternating rounds. The clips are 30 FLEURS recordings (344 s in total), the long file lasts 12 minutes. The machine
@@ -242,11 +267,11 @@ WER stays the same. The VAD and the decoder run on one thread and limit the gain
 four saves a quarter of the time with `q8_0` and `optimized_v1` on 8 threads.
 
 The peak RSS depends on the length of the file: the model encodes at most 20 s at once, but the server and the VAD hold
-copies of the whole waveform. With the kernels and `q4_0` a 12-minute file peaks at 235 MB and a 25-minute file at 493 MB.
+copies of the whole waveform. With the kernels and `q4_0` a 12-minute file peaks at 234 MB and a 25-minute file at 494 MB.
 
 In one server session the encoder keeps one graph, which it rebuilds for a new input length, and nothing else grows. After
-files of 12, 25 and 10 minutes RSS was 170 MB; over the next 1500 requests of mixed lengths it reached 181 MB and stayed
-there for the last 600.
+files of 12, 25 and 10 minutes RSS was 175 MB; over the next 1500 requests of mixed lengths it reached 187 MB and stayed
+there for the last 500.
 
 A repeated request returns the same text, segments and word times, in any order of requests and with any number of
 threads. With `q4_0`, a change of one 16-bit step in the samples can already change a word in some recordings: ggml

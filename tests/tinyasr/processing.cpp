@@ -1,19 +1,27 @@
 // Input check, text clean-up, segmentation and decoder searches of the TinyASR family; no checkpoint needed.
 
 #include "../../src/community_models/tinyasr/decoder.h"
+#include "../../src/community_models/tinyasr/pipeline.h"
 #include "../../src/community_models/tinyasr/segmentation.h"
 #include "../../src/community_models/tinyasr/text.h"
 #include "memory_weights.h"
+#include "engine/framework/core/backend.h"
 #include "engine/framework/runtime/errors.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -42,12 +50,14 @@ std::vector<Call> segment(int64_t samples, const std::vector<TimeSpan> & speech,
                           std::vector<float> mono = {}) {
     std::vector<Call> calls;
     if (mono.empty()) mono.assign(static_cast<size_t>(samples), 0.1F);
-    ta::segment_speech(mono, speech, [&](const TimeSpan & span, ta::SpanEnd kind) {
-        calls.push_back({span.start_sample, span.end_sample, kind});
+    ta::SpanPlanner planner(mono, speech);
+    while (const auto next = planner.next()) {
+        const auto & span = next->samples;
+        calls.push_back({span.start_sample, span.end_sample, next->end});
         check(span.start_sample >= 0 && span.start_sample < span.end_sample && span.end_sample <= samples, "span bounds");
         check(span.end_sample - span.start_sample <= 20 * kSecond, "segment limit");
-        return head_accepts;
-    });
+        planner.report(head_accepts);
+    }
     return calls;
 }
 
@@ -105,7 +115,7 @@ void test_segmentation() {
         many.push_back({second * kSecond, (second + 3) * kSecond - (second % 15 == 12 ? 1024 : 512)});
     }
     calls = segment(60 * kSecond, many, false);
-    check(calls.size() == 4 && calls[0].end == 15 * kSecond && calls[3].end == 60 * kSecond &&
+    check(calls.size() == 4 && calls[0].end == 15 * kSecond && calls[1].start == 15 * kSecond && calls[3].end == 60 * kSecond &&
               calls[0].kind == ta::SpanEnd::Limit,
           "limit at a pause");
     // Continuous speech: cut at the quietest place, nothing lost and nothing repeated.
@@ -143,6 +153,91 @@ void test_samples() {
     for (const float bad : {kNan, kInfinity, -kInfinity, 3.0e38F, -32768.0F}) {
         check(throws<engine::runtime::InvalidRequestError>([&] { ta::check_samples({0.0F, bad, 0.0F}); }), "bad sample");
     }
+}
+
+// Decoding next to the encoder gives the calls and results of the sequential order, for any answers of the head.
+struct Injected : std::exception {};
+
+// With `ahead` every decoder that runs next to the encoder waits for it and the encoder for the decoder, so they always
+// overlap, whatever the scheduler does. A broken order ends in a failed check, at the latest after the time limit.
+void test_pipeline() {
+    constexpr auto kLimit = std::chrono::seconds(10);
+    std::mt19937 generator(3);
+    const auto random = [&](int64_t low, int64_t high) {
+        return std::uniform_int_distribution<int64_t>(low, high)(generator);
+    };
+    const auto cancellation = std::make_shared<engine::core::RunCancellationState>();
+    const auto scope = engine::core::enter_cancellable_run_scope(cancellation);
+    int64_t overlaps = 0;
+    for (int trial = 0; trial < 200; ++trial) {
+        std::vector<TimeSpan> speech;
+        int64_t end = 0;
+        for (int64_t i = random(1, 12); i > 0; --i) {
+            const int64_t start = end + 512 * (random(0, 9) == 0 ? random(94, 200) : random(1, 40));
+            end = start + 512 * (random(0, 9) == 0 ? random(400, 1500) : random(1, 200));
+            speech.push_back({start, end});
+        }
+        const std::vector<float> mono(static_cast<size_t>(end + random(0, 8000)), 0.1F);
+        const int64_t answers = trial % 4 == 0 ? 0 : trial % 4 == 1 ? 10 : 7;  // never, always or 7 of 10 times
+        const int64_t salt = random(0, 1000);
+        const auto run = [&](bool ahead, int64_t failing_encode, int64_t failing_decode) {
+            std::vector<std::vector<int64_t>> result;
+            const auto caller = std::this_thread::get_id();
+            std::mutex mutex;
+            std::condition_variable changed;
+            int64_t encodes = 0, decodes = 0, met = 0;
+            bool decoding = false;
+            const auto encode = [&](const TimeSpan & span, bool alone) {
+                std::unique_lock lock(mutex);
+                check(std::this_thread::get_id() == caller, "encoder on another thread");
+                if (alone) {
+                    check(!decoding, "encoder told to be alone next to a decoder");
+                } else {
+                    check(changed.wait_for(lock, kLimit, [&] { return decoding; }), "no decoder next to the encoder");
+                    ++met;
+                    changed.notify_all();
+                }
+                if (++encodes == failing_encode) throw Injected();
+                return std::vector<int64_t>{span.start_sample, span.end_sample};
+            };
+            const auto decode = [&](const std::vector<int64_t> & encoded) {
+                std::unique_lock lock(mutex);
+                check(!std::exchange(decoding, true), "two decoders at once");
+                const bool failing = ++decodes == failing_decode;
+                changed.notify_all();
+                check(engine::core::current_run_cancellation_state() == cancellation, "decoder outside of the run");
+                if (std::this_thread::get_id() != caller) {
+                    check(ahead, "decoder on another thread");
+                    check(changed.wait_for(lock, kLimit, [&, before = met] { return met > before; }),
+                          "no encoder next to the decoder");
+                }
+                decoding = false;
+                if (failing) throw Injected();
+                return std::vector<int64_t>{encoded[0], encoded[1], (encoded[0] + 7 * encoded[1] + salt) / 512 % 10};
+            };
+            ta::process_spans(ta::SpanPlanner(mono, speech), ahead, encode, decode,
+                              [&](const ta::Span & span, const std::vector<int64_t> & decoded) {
+                                  const std::lock_guard lock(mutex);
+                                  result.push_back(decoded);
+                                  check(!decoding && decodes == static_cast<int64_t>(result.size()),
+                                        "finish next to a decoder");
+                                  check(span.samples.start_sample == decoded[0] &&
+                                            span.samples.end_sample == decoded[1], "result of another span");
+                                  result.back().push_back(static_cast<int64_t>(span.end));
+                                  return decoded[2] < answers;
+                              });
+            overlaps += met;
+            return result;
+        };
+        const auto expected = run(false, 0, 0);
+        check(run(true, 0, 0) == expected, "pipeline");
+        for (const bool ahead : {false, true}) {
+            const auto failing = random(1, static_cast<int64_t>(expected.size()));
+            check(throws<Injected>([&] { run(ahead, failing, 0); }), "error of the encoder");
+            check(throws<Injected>([&] { run(ahead, 0, failing); }), "error of the decoder");
+        }
+    }
+    check(overlaps > 0, "nothing ran ahead");
 }
 
 void test_decoder() {
@@ -202,6 +297,7 @@ int main() {
         test_decoder();
         test_text();
         test_segmentation();
+        test_pipeline();
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
         return 1;

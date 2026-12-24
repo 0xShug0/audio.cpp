@@ -91,6 +91,14 @@ public:
         frames_ = frames;
     }
 
+    void set_threads(int threads) {
+        if (threads != threads_) {
+            core::set_backend_threads(graph_.execution().backend(), threads);
+            threads_ = threads;
+            frames_ = 0;  // the plan of the graph has the old number
+        }
+    }
+
     EncoderOutput run(const std::vector<float> & features, const std::vector<float> & language) {
         ggml_backend_tensor_set(features_.tensor, features.data(), 0, features.size() * sizeof(float));
         ggml_backend_tensor_set(language_.tensor, language.data(), 0, language.size() * sizeof(float));
@@ -410,6 +418,7 @@ private:
     std::vector<std::pair<ggml_tensor *, std::vector<float>>> constant_values_;
     std::deque<kernels::Im2col> im2col_shapes_;  // read by the graph
     int64_t frames_ = 0;
+    int threads_ = graph_.execution().config().threads;
     Tensor features_, language_, values_, projected_;
 };
 
@@ -459,6 +468,10 @@ Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution, kern
 }
 
 Encoder::~Encoder() = default;
+
+void Encoder::set_threads(int threads) {
+    graph_->set_threads(threads);
+}
 
 // The matrices of the encoder are only used whole, as the first operand of a product, which is all that the extra
 // buffers of ggml support.
