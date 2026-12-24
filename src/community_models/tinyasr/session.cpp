@@ -43,17 +43,25 @@ models::silero_vad::SileroVADConfig vad_config() {
     return config;
 }
 
+// Checks the session options before any weights are loaded.
+kernels::Isa encoder_kernels(const runtime::SessionOptions & options, const model_spec::ModelContract & contract,
+                             const core::ExecutionContext & execution) {
+    runtime::validate_spec_backed_session_options(options, contract, "tinyasr", "TinyASR");
+    return kernels::select(runtime::find_option(options.options, {"tinyasr.encoder_kernels"}).value_or("auto"), execution);
+}
+
 class TinyAsrSession final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
 public:
     TinyAsrSession(runtime::TaskSpec task, const runtime::SessionOptions & options, std::shared_ptr<const Assets> assets,
                    std::shared_ptr<const model_spec::ModelContract> contract)
         : RuntimeSessionBase(options), task_(task), assets_(std::move(assets)), contract_(std::move(contract)),
           // The VAD and the decoder take one 32 ms or 40 ms step per graph: threads cost more than they save.
-          cpu_({core::BackendType::Cpu, 0, 1}), encoder_(*assets_, execution_context()), decoder_(*assets_, cpu_),
+          cpu_({core::BackendType::Cpu, 0, 1}),
+          encoder_(*assets_, execution_context(), encoder_kernels(options, *contract_, execution_context())),
+          decoder_(*assets_, cpu_),
           vad_(std::make_shared<models::silero_vad::SileroWeights>(
                    models::silero_vad::SileroWeights{assets_->vad_weights}),
                cpu_, assets::TensorStorageType::F32) {
-        runtime::validate_spec_backed_session_options(options, *contract_, "tinyasr", "TinyASR");
         if (task.task != runtime::VoiceTaskKind::Asr || task.mode != runtime::RunMode::Offline) {
             throw runtime::InvalidRequestError("TinyASR supports offline speech recognition");
         }

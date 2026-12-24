@@ -39,6 +39,7 @@ if (tinyasr IN_LIST AUDIOCPP_LINKED_MODELS)
     # A search that does not end is one of the failures checked there.
     set_tests_properties(tinyasr_processing_test PROPERTIES TIMEOUT 60)
     add_engine_test(tinyasr_encoder_test tests/tinyasr/encoder.cpp)
+    add_engine_test(tinyasr_encoder_kernels_test tests/tinyasr/encoder_kernels.cpp)
 endif()
 
 # cancellation state

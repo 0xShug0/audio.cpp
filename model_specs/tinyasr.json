@@ -47,7 +47,20 @@
         "default": false
       }
     ],
-    "session": [],
+    "session": [
+      {
+        "name": "encoder_kernels",
+        "type": "enum",
+        "values": [
+          "auto",
+          "off",
+          "exact"
+        ],
+        "required": false,
+        "default": "auto",
+        "description": "Fused CPU kernels of the encoder instead of the ggml graph. auto uses them on an x86-64 CPU and keeps the graph elsewhere; off always keeps the graph; exact gives the same bits as the graph on x86-64 and is rejected on a non-CPU session."
+      }
+    ],
     "load": []
   },
   "runtime": {

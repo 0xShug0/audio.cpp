@@ -2002,11 +2002,18 @@ audiocpp_add_model(moss_voicegen
         moss
 )
 
+# The encoder kernels repeat the separate roundings of the ggml nodes they replace.
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # clang-cl ignores the option without the prefix.
+    set_source_files_properties(src/community_models/tinyasr/encoder_kernels.cpp
+        PROPERTIES COMPILE_OPTIONS "$<$<BOOL:${MSVC}>:/clang:>-ffp-contract=off")
+endif()
 audiocpp_add_model(tinyasr
     SOURCES
         src/community_models/tinyasr/assets.cpp
         src/community_models/tinyasr/decoder.cpp
         src/community_models/tinyasr/encoder.cpp
+        src/community_models/tinyasr/encoder_kernels.cpp
         src/community_models/tinyasr/segmentation.cpp
         src/community_models/tinyasr/session.cpp
         src/community_models/tinyasr/text.cpp

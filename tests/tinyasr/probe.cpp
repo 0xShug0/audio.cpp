@@ -25,9 +25,9 @@ void append(const std::filesystem::path & path, const std::vector<float> & value
 }  // namespace
 
 int main(int argc, char ** argv) {
-    if (argc != 9) {
+    if (argc != 9 && argc != 10) {
         std::cerr << "usage: tinyasr_probe model.gguf 16k.wav first_sample end_sample language_index "
-                     "cpu|cuda|vulkan|metal threads new_output_dir\n";
+                     "cpu|cuda|vulkan|metal threads new_output_dir [encoder_kernels]\n";
         return 2;
     }
     try {
@@ -45,7 +45,7 @@ int main(int argc, char ** argv) {
         engine::core::ExecutionContext execution(config);
         const engine::core::ExecutionContext cpu({engine::core::BackendType::Cpu, 0, 1});
         const auto assets = ta::load_assets(argv[1]);
-        ta::Encoder encoder(*assets, execution);
+        ta::Encoder encoder(*assets, execution, ta::kernels::select(argc == 10 ? argv[9] : "auto", execution));
         ta::Decoder decoder(*assets, cpu);
 
         const auto wav = engine::audio::read_wav_f32(std::filesystem::path(argv[2]));

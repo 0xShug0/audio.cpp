@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -52,8 +53,9 @@ bool is_host_value(std::string_view name) {
 // One graph for every length: rebuilding it for another number of frames keeps the scratch buffer.
 class Encoder::Graph {
 public:
-    Graph(const Config & config, const Params & params, const core::ExecutionContext & execution)
-        : config_(config), params_(params), graph_(execution, {"tinyasr.encoder", 16 * 1024 * 1024, kGraphNodes}),
+    Graph(const Config & config, const Params & params, const core::ExecutionContext & execution, kernels::Isa isa)
+        : config_(config), params_(params), isa_(isa),
+          graph_(execution, {"tinyasr.encoder", 16 * 1024 * 1024, kGraphNodes}),
           ctx_(graph_.build_context()) {
         constants_ = [this](const core::TensorShape & s, std::vector<float> values) {
             auto tensor = core::make_tensor(ctx_, GGML_TYPE_F32, s);
@@ -122,6 +124,27 @@ private:
             .build(ctx_, x, {weights.weight, weights.bias});
     }
 
+    // swoosh(linear(x))
+    Tensor linear_swoosh(const Tensor & x, const std::string & prefix, kernels::Swoosh kind) {
+        if (isa_ == kernels::Isa::Off) {
+            return swoosh(linear(x, prefix), {}, kind);
+        }
+        const auto weights = linear_weights(prefix);
+        const auto y = modules::LinearModule({x.shape.last_dim(), weights.weight.shape.dims[0], false})
+                           .build(ctx_, x, {weights.weight, std::nullopt});
+        return swoosh(y, weights.bias, kind);
+    }
+
+    // `x` must have no other consumer: the kernel works in place. The bias is only for the kernel.
+    Tensor swoosh(const Tensor & x, const Tensor & bias, kernels::Swoosh kind) {
+        if (isa_ == kernels::Isa::Off) {
+            return kind == kernels::Swoosh::Left ? modules::SwooshLModule().build(ctx_, x)
+                                                 : modules::SwooshRModule().build(ctx_, x);
+        }
+        const auto y = core::ensure_backend_addressable_layout(ctx_, x);
+        return core::wrap_tensor(kernels::swoosh(ctx_.ggml, y.tensor, bias.tensor, kind), y.shape, GGML_TYPE_F32);
+    }
+
     Tensor add_broadcast(const Tensor & x, const Tensor & y) {
         return modules::AddModule(false, true).build(ctx_, x, y);
     }
@@ -135,10 +158,12 @@ private:
     Tensor embed(const Tensor & features) {
         const auto conv = [&](const Tensor & x, modules::Conv2dConfig config, const std::string & name) {
             config.impl = modules::Conv2dImpl::ChannelFast;
+            config.use_bias = isa_ == kernels::Isa::Off;
             const auto weights = linear_weights(name);
             const auto y = modules::Conv2dModule(config).build(
-                ctx_, x, {weights.weight, weights.bias}, modules::Conv2dLayout::ChannelsLast);
-            return modules::SwooshRModule().build(ctx_, y);
+                ctx_, x, {weights.weight, config.use_bias ? std::optional(weights.bias) : std::nullopt},
+                modules::Conv2dLayout::ChannelsLast);
+            return swoosh(y, weights.bias, kernels::Swoosh::Right);
         };
         auto x = conv(features, {1, 8, 3, 3, 1, 1, 0, 1, 1, 1, true}, "encoder_embed.conv.0");
         x = conv(x, {8, 32, 3, 3, 2, 2, 0, 0, 1, 1, true}, "encoder_embed.conv.4");
@@ -151,8 +176,7 @@ private:
         auto y = modules::DepthwiseConv2dModule(depthwise)
                      .build(ctx_, x, {depthwise_weights.weight, depthwise_weights.bias},
                             modules::Conv2dLayout::ChannelsLast);
-        y = linear(y, "encoder_embed.convnext.pointwise_conv1");
-        y = modules::SwooshLModule().build(ctx_, y);
+        y = linear_swoosh(y, "encoder_embed.convnext.pointwise_conv1", kernels::Swoosh::Left);
         y = linear(y, "encoder_embed.convnext.pointwise_conv2");
         x = add(ctx_, x, y);
         // [1, time, bins, channels] -> [time, 1, channels * bins]
@@ -163,7 +187,7 @@ private:
     }
 
     Tensor feed_forward(const Tensor & x, const std::string & prefix) {
-        const auto y = modules::SwooshLModule().build(ctx_, linear(x, prefix + ".in_proj"));
+        const auto y = linear_swoosh(x, prefix + ".in_proj", kernels::Swoosh::Left);
         return add(ctx_, x, linear(y, prefix + ".out_proj"));
     }
 
@@ -320,6 +344,7 @@ private:
 
     const Config & config_;
     const Params & params_;
+    const kernels::Isa isa_;
     core::PreparedGraph graph_;
     core::ModuleBuildContext & ctx_;
     modules::ZipformerConstantFactory constants_;
@@ -328,7 +353,7 @@ private:
     Tensor features_, language_, values_, projected_;
 };
 
-Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution)
+Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution, kernels::Isa isa)
     : config_(assets.config),
       store_(execution.backend(), execution.backend_type(), "tinyasr.encoder.weights", 1024 * 1024) {
     const auto & source = *assets.weights;
@@ -359,7 +384,7 @@ Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution)
         const auto row = table.begin() + static_cast<std::ptrdiff_t>(i) * shape[1];
         language_embeddings_.emplace_back(row, row + shape[1]);
     }
-    graph_ = std::make_unique<Graph>(config_, params_, execution);
+    graph_ = std::make_unique<Graph>(config_, params_, execution, isa);
 }
 
 Encoder::~Encoder() = default;

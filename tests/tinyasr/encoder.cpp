@@ -1,4 +1,4 @@
-// A small TinyASR encoder with random weights: one graph for changing lengths.
+// A small TinyASR encoder with random weights: one graph for changing lengths, and the CPU kernels against the graph.
 
 #include "../../src/community_models/tinyasr/encoder.h"
 #include "memory_weights.h"
@@ -132,20 +132,40 @@ bool same(const std::vector<float> & a, const std::vector<float> & b) {
 }
 
 // The length returns after others and repeats; every output must be that of an encoder that has seen no other length.
-void test_changing_lengths(const ta::Assets & model) {
+void test_changing_lengths(const ta::Assets & model, ta::kernels::Isa isa, const std::string & name) {
     core::ExecutionContext execution({core::BackendType::Cpu, 0, 3});
-    ta::Encoder encoder(model, execution);
+    ta::Encoder encoder(model, execution, isa);
     for (const int64_t frames : {200, 25, 200, 200, 611, 26, 200, 25}) {
-        ta::Encoder fresh(model, execution);
-        check(same(run(encoder, frames), run(fresh, frames)), std::to_string(frames) + " frames");
+        ta::Encoder fresh(model, execution, isa);
+        check(same(run(encoder, frames), run(fresh, frames)), name + ", " + std::to_string(frames) + " frames");
     }
+}
+
+// The kernels give the bits of the graph for a whole encoder. With Apple's Accelerate the means differ, see
+// encoder_kernels.cpp.
+void test_kernels(const ta::Assets & model) {
+#ifndef __APPLE__
+    for (const int threads : {1, 8}) {
+        core::ExecutionContext execution({core::BackendType::Cpu, 0, threads});
+        ta::Encoder graph(model, execution, ta::kernels::Isa::Off), kernels(model, execution, ta::kernels::Isa::Exact);
+        for (int64_t frames = 25; frames < 60; ++frames) {
+            check(same(run(kernels, frames), run(graph, frames)), "kernels with " + std::to_string(frames) + " frames");
+        }
+        check(same(run(kernels, 611), run(graph, 611)), "kernels with 611 frames");
+    }
+#else
+    (void) model;
+#endif
 }
 
 }  // namespace
 
 int main() {
     try {
-        test_changing_lengths(small_model());
+        const auto model = small_model();
+        test_changing_lengths(model, ta::kernels::Isa::Off, "graph");
+        test_changing_lengths(model, ta::kernels::Isa::Exact, "kernels");
+        test_kernels(model);
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
         return 1;

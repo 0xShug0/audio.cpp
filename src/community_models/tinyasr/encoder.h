@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets.h"
+#include "encoder_kernels.h"
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/execution_context.h"
@@ -31,7 +32,7 @@ public:
     };
     using Params = std::unordered_map<std::string, Param>;
 
-    Encoder(const Assets & assets, core::ExecutionContext & execution);
+    Encoder(const Assets & assets, core::ExecutionContext & execution, kernels::Isa isa = kernels::Isa::Off);
     ~Encoder();
 
     // features: [frames, 80] log-mel filterbanks. The graph is kept for the last length.
