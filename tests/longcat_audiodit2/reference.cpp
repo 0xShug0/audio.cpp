@@ -2,7 +2,7 @@
 #include "engine/models/longcat_audiodit2/assets.h"
 #include "engine/models/longcat_audiodit2/frontend.h"
 #include "engine/models/longcat_audiodit2/denoiser.h"
-#include "engine/framework/codecs/wav_vae_runtime.h"
+#include "engine/framework/codecs/oobleck_audio_vae_runtime.h"
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/sampling/torch_random.h"
@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
             }
         }
         if (mode == "all" || mode == "codec") {
-            codecs::WavVaeRuntime codec(a->weights, execution, a->vae);
+            codecs::OobleckAudioVaeRuntime codec(a->weights, execution, a->vae, a->vae_options);
             const auto latent = get("latent");
             const auto shape = fixture->require_metadata("latent").shape;
             std::vector<float> planar(latent.size());
@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
                     planar[static_cast<size_t>(c * shape[1] + t)] = latent[static_cast<size_t>(t * shape[2] + c)];
             auto path = std::filesystem::path(reference);
             path.replace_extension(".wav");
-            compare("waveform", codec.decode(planar, shape[1]), audio::read_wav_f32(path).samples, .99999);
+            compare("waveform", codec.decode_planar(planar, 1, shape[1]), audio::read_wav_f32(path).samples, .99999);
         }
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
         std::cout << "LongCat reference comparison passed\n";

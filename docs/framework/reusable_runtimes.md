@@ -20,7 +20,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count`, `release_runtime_graphs` | Compatible mel → spectral head → ISTFT waveform |
 | [MimiEncoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `encode_prompt`, `encode`, `encode_streaming`, `reset_streaming`, `clear_runtime_cache` | Mono prompt → speaker conditioning, or audio → residual vector quantizer (RVQ) codes |
 | [MimiDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode_codes`, `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents or RVQ codes → mono audio |
-| [WavVaeRuntime](../../include/engine/framework/codecs/wav_vae_runtime.h) | `encode_moments`, `decode`, `release_runtime_graphs` | Mono waveform VAE with SnakeBeta blocks, averaging encoder shortcuts and duplicating decoder shortcuts |
+| [OobleckAudioVaeRuntime](../../include/engine/framework/codecs/oobleck_audio_vae_runtime.h) | `encode_planar`, `decode_planar`, `decode`, `release_runtime_graphs` | Waveform VAE with SnakeBeta residual blocks. LongCat enables the WavVAE resampling shortcuts. |
 | [VibeVoiceCodecRuntime](../../include/engine/framework/codecs/vibevoice_codec_runtime.h) | Acoustic and semantic encoding, acoustic decoding, streaming and batched streaming, graph release | VibeVoice TTS, VibeVoice ASR and Haru. ASR omits decoder weights. The session supplies the execution context and owns each stream’s convolution state. |
 | [SemanticDacVaeRuntime](../../include/engine/framework/codecs/semantic_dac_vae_runtime.h) | `encode`, `decode`, `set_encode_chunking`, `set_decode_chunking`, `release_runtime_graphs` | Semantic DACVAE waveform ↔ continuous frame-major posterior-mean latents |
 
@@ -85,15 +85,15 @@ Serialize calls. Its offline calls do not modify streaming state; reset streamin
 before changing stream block size. Releasing a graph is not the same as resetting
 all model generation state.
 
-WavVAE owns its weights and one graph per encoder/decoder phase, rebuilding only
-when that phase's input length changes. `release_inactive_buffers` releases the
-opposite phase's device buffers while retaining graph metadata; subsequent calls
-reallocate and rewrite inputs. `release_runtime_graphs()` discards both graphs
-but retains weights. The execution context must outlive the runtime. Encoding
-returns channel-major mean/log-variance moments; decoding accepts channel-major
-latents and applies the configured scale. Waveform lengths must be divisible by
-the product of the configured strides. Checkpoint-specific parsing stays with
-the caller.
+Oobleck owns its weights and caches one graph per phase. The execution context
+must outlive the runtime. `release_inactive_buffers` frees the opposite phase's
+buffers while retaining its graph. `release_runtime_graphs()` discards both
+graphs and keeps the weights. Loading is lazy unless `preload_weights` is enabled.
+
+LongCat's WavVAE sets `resampling_shortcuts` for averaging on encode and
+duplication on decode, including the latent projections. The encoder takes
+complete latent hops and returns channel-major mean and log-variance channels.
+The decoder applies `decoder_input_scale` before the input projection.
 
 Semantic DACVAE owns weights and one `PreparedGraph` per encode/decode phase.
 Each graph is reused at its current input length and replaced on shape changes;

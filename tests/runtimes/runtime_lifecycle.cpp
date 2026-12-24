@@ -40,7 +40,7 @@
 #include "engine/models/irodori_tts/assets.h"
 #endif
 #ifdef LIFECYCLE_LONGCAT_AUDIODIT2
-#include "engine/framework/codecs/wav_vae_runtime.h"
+#include "engine/framework/codecs/oobleck_audio_vae_runtime.h"
 #include "engine/models/longcat_audiodit2/assets.h"
 #endif
 #ifdef LIFECYCLE_POCKET_TTS_SMALL
@@ -306,13 +306,13 @@ void wav_vae(const RuntimeLifecycleSuite & suite, const std::string & model, con
     auto c = a;
     c.resize(samples / (2 * hop) * hop);
     const auto run = [&](auto & runtime, const auto & audio) {
-        auto moments = runtime.encode_moments(audio);
+        auto moments = runtime.encode_planar(audio, audio.size());
         const int64_t frames = static_cast<int64_t>(audio.size() / hop);
-        const auto mean_values = static_cast<size_t>(frames * assets->vae.latent_dim);
+        const auto mean_values = static_cast<size_t>(frames * assets->vae.decoder_latent_dim);
         if (moments.size() != 2 * mean_values)
             throw std::runtime_error("WavVAE encoder output shape mismatch");
         std::vector<float> mean(moments.begin(), moments.begin() + mean_values);
-        const auto decoded = runtime.decode(mean, frames);
+        const auto decoded = runtime.decode_planar(mean, 1, frames);
         if (decoded.size() != audio.size())
             throw std::runtime_error("WavVAE decoder output shape mismatch");
         moments.insert(moments.end(), decoded.begin(), decoded.end());
@@ -323,24 +323,24 @@ void wav_vae(const RuntimeLifecycleSuite & suite, const std::string & model, con
     auto larger = a;
     larger.insert(larger.end(), c.begin(), c.end());
     for (const bool release_inactive : {false, true}) {
-        engine::codecs::WavVaeRuntimeOptions options;
+        auto options = assets->vae_options;
         options.release_inactive_buffers = release_inactive;
         const auto make = [&] {
-            return std::make_unique<engine::codecs::WavVaeRuntime>(assets->weights, execution, assets->vae, options);
+            return std::make_unique<engine::codecs::OobleckAudioVaeRuntime>(assets->weights, execution, assets->vae, options);
         };
         std::cout << "release_inactive_buffers=" << release_inactive << std::endl;
         suite.run(make, run, a, b, c, larger, [](auto & runtime) { runtime.release_runtime_graphs(); },
-          "wav_vae.decode graph execution failed");
+          "framework.oobleck_audio_vae.decode graph execution failed");
         const auto reference = run(*make(), a);
         const int64_t frames = static_cast<int64_t>(a.size() / hop);
-        const auto mean_values = static_cast<size_t>(frames * assets->vae.latent_dim);
+        const auto mean_values = static_cast<size_t>(frames * assets->vae.decoder_latent_dim);
         const std::vector<float> mean(reference.begin(), reference.begin() + mean_values);
         auto decoder_first = make();
-        const auto decoded = decoder_first->decode(mean, frames);
+        const auto decoded = decoder_first->decode_planar(mean, 1, frames);
         if (decoded.size() != a.size() ||
             !std::equal(decoded.begin(), decoded.end(), reference.begin() + 2 * mean_values))
             throw std::runtime_error("fresh WavVAE decoder output changed");
-        const auto encoded = decoder_first->encode_moments(a);
+        const auto encoded = decoder_first->encode_planar(a, a.size());
         if (encoded.size() != 2 * mean_values ||
             !std::equal(encoded.begin(), encoded.end(), reference.begin()))
             throw std::runtime_error("WavVAE decode-to-encode output changed");

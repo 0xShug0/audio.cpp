@@ -2,7 +2,7 @@
 #include "engine/models/longcat_audiodit2/assets.h"
 #include "engine/models/longcat_audiodit2/frontend.h"
 #include "engine/models/longcat_audiodit2/denoiser.h"
-#include "engine/framework/codecs/wav_vae_runtime.h"
+#include "engine/framework/codecs/oobleck_audio_vae_runtime.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/errors.h"
@@ -23,7 +23,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
     assets::TensorStorageType storage_;
     std::unique_ptr<Frontend> frontend_;
     std::unique_ptr<Denoiser> denoiser_;
-    std::unique_ptr<codecs::WavVaeRuntime> codec_;
+    std::unique_ptr<codecs::OobleckAudioVaeRuntime> codec_;
 
   public:
     Session(runtime::TaskSpec task, const runtime::SessionOptions &options, std::shared_ptr<const Assets> assets,
@@ -44,9 +44,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             auto &e = execution_context();
             auto frontend = std::make_unique<Frontend>(e, assets_, storage_);
             auto denoiser = std::make_unique<Denoiser>(e, assets_, storage_);
-            codecs::WavVaeRuntimeOptions codec_options;
-            codec_options.release_inactive_buffers = true;
-            auto codec = std::make_unique<codecs::WavVaeRuntime>(assets_->weights, e, assets_->vae, codec_options);
+            auto codec = std::make_unique<codecs::OobleckAudioVaeRuntime>(assets_->weights, e, assets_->vae, assets_->vae_options);
             frontend_ = std::move(frontend);
             denoiser_ = std::move(denoiser);
             codec_ = std::move(codec);
@@ -120,7 +118,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
                 v = std::clamp(v * (std::pow(10.f, -6.f / 20.f) / (peak + 1e-8f)), -1.f, 1.f);
             const size_t hop = static_cast<size_t>(assets_->hop);
             mono.resize(mono.size() + (hop - mono.size() % hop) % hop + 3 * hop, 0);
-            const auto moments = codec_->encode_moments(mono);
+            const auto moments = codec_->encode_planar(mono, mono.size());
             const auto total = static_cast<int64_t>(moments.size()) / (2 * assets_->latent);
             prompt_frames = total - 3;
             if (prompt_frames <= 0)
@@ -128,8 +126,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             reference_seconds = prompt_frames * static_cast<double>(assets_->hop) / assets_->sample_rate;
             const auto random = noise(static_cast<size_t>(assets_->latent * total));
             prompt.resize(static_cast<size_t>(prompt_frames * assets_->latent));
-            const float scale =
-                static_cast<float>(assets_->config.require("synthesis").require("vae").require("scale").as_number());
+            const float scale = assets_->vae.decoder_input_scale;
             for (int64_t c = 0; c < assets_->latent; ++c)
                 for (int64_t t = 0; t < prompt_frames; ++t) {
                     const auto index = static_cast<size_t>(c * total + t);
@@ -203,7 +200,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
                         result[static_cast<size_t>((t + prompt_frames) * assets_->latent + c)];
             runtime::append_audio_buffer(
                 *output.audio_output,
-                runtime::AudioBuffer{assets_->sample_rate, 1, codec_->decode(planar, target_frames)});
+                runtime::AudioBuffer{assets_->sample_rate, 1, codec_->decode_planar(planar, 1, target_frames)});
             debug::timing_log_scalar("longcat_audiodit2.seed", static_cast<int64_t>(seed));
         }
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
