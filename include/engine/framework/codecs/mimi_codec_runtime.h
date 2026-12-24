@@ -25,6 +25,9 @@ namespace engine::core { class ExecutionContext; }
 
 namespace engine::codecs {
 
+struct MimiCodecWeights;
+struct MimiCodecConfig;
+
 struct MimiLatentDecoderConfig {
     int64_t latent_size = 0;
     int64_t hidden_size = 0;
@@ -60,16 +63,19 @@ struct MimiLatentDecoderExecutionConfig {
 };
 
 // Serial, session-owned runtime. ExecutionContext must outlive this object.
-// Inputs are denormalized, frame-major continuous latents; outputs are mono PCM.
+// Continuous checkpoints take frame-major latents. RVQ checkpoints take frame-major codes.
 // Offline calls never modify streaming state. Reset before changing stream block size.
-class MimiLatentDecoderRuntime {
+class MimiDecoderRuntime {
 public:
-    MimiLatentDecoderRuntime(const core::ExecutionContext & execution,
+    MimiDecoderRuntime(const core::ExecutionContext & execution,
         MimiLatentDecoderConfig config, MimiLatentDecoderWeights weights,
         MimiLatentDecoderExecutionConfig settings = {});
-    ~MimiLatentDecoderRuntime();
-    MimiLatentDecoderRuntime(const MimiLatentDecoderRuntime &) = delete;
-    MimiLatentDecoderRuntime & operator=(const MimiLatentDecoderRuntime &) = delete;
+    MimiDecoderRuntime(const core::ExecutionContext & execution,
+        std::shared_ptr<const MimiCodecWeights> weights, const MimiCodecConfig & config, size_t arena_bytes);
+    ~MimiDecoderRuntime();
+    runtime::AudioBuffer decode_codes(const std::vector<int32_t> & codes, int64_t frames, bool streaming);
+    MimiDecoderRuntime(const MimiDecoderRuntime &) = delete;
+    MimiDecoderRuntime & operator=(const MimiDecoderRuntime &) = delete;
 
     const MimiLatentDecoderConfig & config() const noexcept;
     std::vector<float> decode(const std::vector<float> & latents, int64_t frames, bool full_sequence);
@@ -96,29 +102,16 @@ struct MimiCodecConfig {
     int64_t codebooks = 8;
     int64_t total_codebooks = 32;
     int64_t codebook_size = 2048;
-    int64_t encoder_upsample_stride = 16;
-};
-
-struct MimiCodecTransformerLayerWeights {
-    modules::NormWeights norm1;
-    modules::AttentionWeights self_attn;
-    modules::LayerScaleWeights layer_scale1;
-    modules::NormWeights norm2;
-    modules::FeedForwardWeights feed_forward;
-    modules::LayerScaleWeights layer_scale2;
-};
-
-struct MimiCodecResidualWeights {
-    modules::StreamingConv1dWeights conv1;
-    modules::StreamingConv1dWeights conv2;
+    std::vector<int> stage_strides{4, 5, 6, 8};
+    int downsample_stride = 2;
 };
 
 struct MimiCodecEncoderWeights {
     modules::StreamingConv1dWeights input_projection;
-    std::vector<MimiCodecResidualWeights> residual_blocks;
+    std::vector<SEANetResidualWeights> residual_blocks;
     std::vector<modules::StreamingConv1dWeights> downsample_layers;
     modules::StreamingConv1dWeights output_projection;
-    std::vector<MimiCodecTransformerLayerWeights> transformer_layers;
+    std::vector<modules::TransformerEncoderBlockWeights> transformer_layers;
     modules::StreamingConv1dWeights downsample_conv;
 };
 
@@ -137,10 +130,9 @@ struct MimiCodecQuantizerWeights {
 };
 
 struct MimiCodecDecoderWeights {
-    std::vector<MimiCodecTransformerLayerWeights> transformer_layers;
+    std::vector<modules::TransformerEncoderBlockWeights> transformer_layers;
     modules::DepthwiseConvTranspose1dWeights upsample_conv;
     SEANetDecoderWeights seanet;
-    std::vector<std::vector<float>> seanet_upsample_bias_values;
 };
 
 struct MimiCodecWeights {
@@ -232,35 +224,29 @@ private:
     std::shared_ptr<const MimiCodecWeights> weights_;
 };
 
-class MimiDecoderRuntime {
-public:
-    MimiDecoderRuntime(
-        std::shared_ptr<const MimiCodecWeights> weights,
-        MimiCodecConfig config,
-        ggml_backend_t backend,
-        core::BackendType backend_type,
-        int threads,
-        size_t graph_arena_bytes);
-    ~MimiDecoderRuntime();
-
-    runtime::AudioBuffer decode(const std::vector<int32_t> & codes, int64_t frames);
-    void reset_streaming();
-    runtime::AudioBuffer decode_streaming(const std::vector<int32_t> & codes, int64_t frames);
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+struct MimiEncoderConfig {
+    int64_t num_heads;
+    int64_t intermediate_size;
+    int64_t context;
+    std::vector<int> stage_strides;
+    int downsample_stride;
+    modules::GeluApproximation gelu_approximation = modules::GeluApproximation::ExactErf;
 };
 
+// Continuous Mimi checkpoints store packed QKV and separate matrix/conv types.
+MimiCodecEncoderWeights load_mimi_encoder_weights(core::BackendWeightStore & store,
+    const assets::TensorSource & source, int64_t stages, int64_t layers,
+    assets::TensorStorageType matrix, assets::TensorStorageType conv);
+
+// Session owned. Execution and the bound encoder/projection tensors must outlive it.
 class MimiEncoderRuntime {
 public:
-    MimiEncoderRuntime(
-        std::shared_ptr<const MimiCodecWeights> weights,
-        MimiCodecConfig config,
-        ggml_backend_t backend,
-        core::BackendType backend_type,
-        int threads,
-        size_t graph_arena_bytes);
+    MimiEncoderRuntime(const core::ExecutionContext & execution, MimiEncoderConfig config,
+        MimiCodecEncoderWeights weights, core::TensorValue projection, size_t arena_bytes);
+    MimiEncoderRuntime(const core::ExecutionContext & execution,
+        std::shared_ptr<const MimiCodecWeights> weights, const MimiCodecConfig & config, size_t arena_bytes);
+    std::vector<float> encode_prompt(const std::vector<float> & mono);
+    void clear_runtime_cache();
     ~MimiEncoderRuntime();
 
     std::vector<int32_t> encode(const runtime::AudioBuffer & audio);

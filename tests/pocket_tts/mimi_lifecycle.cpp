@@ -39,7 +39,7 @@ int main(int argc, char ** argv) {
             c.mimi_context,{6,5,4},engine::modules::GeluApproximation::ExactErf};
         const engine::codecs::MimiLatentDecoderExecutionConfig settings{
             32ull<<20,96ull<<20,512ull<<20,1,90,900,"pocket_tts.mimi"};
-        engine::codecs::MimiLatentDecoderRuntime reused(execution,config,weights->mimi_decoder,settings);
+        engine::codecs::MimiDecoderRuntime reused(execution,config,weights->mimi_decoder,settings);
         auto decode = [&](auto & decoder, const std::vector<float> & input, int64_t frames) {
             auto latent = input;
             for (size_t i = 0; i < latent.size(); ++i)
@@ -49,7 +49,7 @@ int main(int argc, char ** argv) {
         for (const int64_t frames : {13,56,145,56}) {
             std::vector<float> input(static_cast<size_t>(frames*c.latent_dim));
             for (size_t i = 0; i < input.size(); ++i) input[i] = .3f*std::sin(static_cast<float>(i)*.173f);
-            engine::codecs::MimiLatentDecoderRuntime fresh(execution,config,weights->mimi_decoder,settings);
+            engine::codecs::MimiDecoderRuntime fresh(execution,config,weights->mimi_decoder,settings);
             const auto expected = decode(fresh,input,frames);
             if (expected.empty() || !std::all_of(expected.begin(),expected.end(),[](float v) { return std::isfinite(v); }))
                 throw std::runtime_error("Fresh decoder produced invalid samples");
@@ -68,7 +68,7 @@ int main(int argc, char ** argv) {
         }
         std::vector<std::vector<float>> expected_stream;
         std::vector<float> streaming_latents;
-        engine::codecs::MimiLatentDecoderRuntime streaming(execution,config,weights->mimi_decoder,settings);
+        engine::codecs::MimiDecoderRuntime streaming(execution,config,weights->mimi_decoder,settings);
         for (int cycle = 0; cycle < 3; ++cycle) {
             if (cycle == 2) streaming.clear_runtime_cache();
             streaming.reset_streaming();
@@ -93,7 +93,7 @@ int main(int argc, char ** argv) {
             std::vector<float> expected;
             for (const auto & audio : expected_stream) expected.insert(expected.end(),audio.begin(),audio.end());
             for (const size_t group : {size_t{2},size_t{5}}) {
-                engine::codecs::MimiLatentDecoderRuntime partitioned(execution,config,weights->mimi_decoder,settings);
+                engine::codecs::MimiDecoderRuntime partitioned(execution,config,weights->mimi_decoder,settings);
                 std::vector<float> actual;
                 const size_t block = group * static_cast<size_t>(c.latent_dim);
                 for (size_t i = 0; i < streaming_latents.size(); i += block) {

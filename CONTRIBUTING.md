@@ -121,7 +121,7 @@ Start with the [framework guides](docs/framework/README.md). Check that each com
 - **[Backend execution and teardown](include/engine/framework/core/backend.h)** — If a model submits graphs directly, use `core::compute_backend_graph`, `core::compute_backend_graph_async` or `core::compute_backend_sched_graph` as appropriate. Release model-owned backends with `core::free_backend`. Direct GGML calls bypass these shared control points for cancellation.
 - **[Runtimes](docs/framework/reusable_runtimes.md) and [neural modules](docs/framework/neural_modules.md)** — Check for an existing architecture runtime first. For custom blocks, compose shared modules before implementing equivalent GGML operations locally. **The following examples are not exhaustive.**
   - **Decoding and sampling** — `CausalDecoderRuntime`, `DitRuntime`, `FlowSamplerRuntime`, `DeviceDenoiserRuntime`.
-  - **Encoders and codecs** — `T5EncoderRuntime`, `ModernBertEncoderRuntime`, `Wav2Vec2EncoderRuntime`, `MimiDecoderRuntime`, `SemanticDacVaeRuntime`, `WavVaeRuntime`.
+  - **Encoders and codecs** — `T5EncoderRuntime`, `ModernBertEncoderRuntime`, `Wav2Vec2EncoderRuntime`, `MimiEncoderRuntime`, `MimiDecoderRuntime`, `SemanticDacVaeRuntime`, `WavVaeRuntime`.
   - **Attention and transformer blocks** — `ScaledDotProductAttentionModule`, `CrossAttentionModule`, `RoPEModule`, `FeedForwardModule`, `TransformerEncoderBlockModule`, `ConformerBlockModule`.
   - **Projections and convolutions** — `EmbeddingModule`, `LinearModule`, `Conv1dModule`, `PointwiseConv1dModule`, `DepthwiseConv1dModule`, `ConvTranspose1dModule`, `Conv2dModule`.
   - **Normalization, activations and arithmetic** — `LayerNormModule`, `RMSNormModule`, `GroupNormModule`, `GeluModule`, `MatMulModule`.

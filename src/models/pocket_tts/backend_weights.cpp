@@ -161,33 +161,6 @@ PocketTTSBackendFlowWeights load_backend_flow_weights(
     return weights;
 }
 
-PocketTTSBackendMimiEncoderWeights load_backend_mimi_encoder_weights(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const PocketTTSModelConfig & config,
-    assets::TensorStorageType matmul_storage_type,
-    assets::TensorStorageType conv_storage_type) {
-    PocketTTSBackendMimiEncoderWeights weights;
-    weights.input_conv = binding::conv1d_from_named_source(store, source, "mimi.encoder.model.0.conv.weight", "mimi.encoder.model.0.conv.bias", conv_storage_type);
-    weights.block0 = load_backend_residual_block(store, source, "mimi.encoder.model.1.block", conv_storage_type);
-    weights.downsample0 = binding::conv1d_from_named_source(store, source, "mimi.encoder.model.3.conv.weight", "mimi.encoder.model.3.conv.bias", conv_storage_type);
-    weights.block1 = load_backend_residual_block(store, source, "mimi.encoder.model.4.block", conv_storage_type);
-    weights.downsample1 = binding::conv1d_from_named_source(store, source, "mimi.encoder.model.6.conv.weight", "mimi.encoder.model.6.conv.bias", conv_storage_type);
-    weights.block2 = load_backend_residual_block(store, source, "mimi.encoder.model.7.block", conv_storage_type);
-    weights.downsample2 = binding::conv1d_from_named_source(store, source, "mimi.encoder.model.9.conv.weight", "mimi.encoder.model.9.conv.bias", conv_storage_type);
-    weights.output_conv = binding::conv1d_from_named_source(store, source, "mimi.encoder.model.11.conv.weight", "mimi.encoder.model.11.conv.bias", conv_storage_type);
-    weights.transformer_layers.reserve(static_cast<size_t>(config.mimi_layers));
-    for (int64_t layer = 0; layer < config.mimi_layers; ++layer) {
-        const std::string prefix = "mimi.encoder_transformer.transformer.layers." + std::to_string(layer) + ".";
-        weights.transformer_layers.push_back(load_backend_transformer_layer(store, source, prefix, matmul_storage_type));
-    }
-    weights.downsample_conv = modules::StreamingConv1dWeights{
-        binding::tensor_from_named_source(store, source, "mimi.downsample.conv.conv.weight", conv_storage_type),
-        std::nullopt,
-    };
-    return weights;
-}
-
 codecs::MimiLatentDecoderWeights load_backend_mimi_decoder_weights(
     core::BackendWeightStore & store,
     const assets::TensorSource & source,
@@ -292,13 +265,8 @@ std::shared_ptr<const PocketTTSBackendWeights> load_pocket_tts_backend_weights(
             backend_type,
             "PocketTTS.mimi_encoder.weights",
             mimi_encoder_context_bytes);
-        weights->mimi_encoder =
-            load_backend_mimi_encoder_weights(
-                *weights->mimi_encoder_store,
-                *manifest.model_weights,
-                manifest.model_config,
-                matmul_storage_type,
-                conv_storage_type);
+        weights->mimi_encoder = codecs::load_mimi_encoder_weights(*weights->mimi_encoder_store,
+            *manifest.model_weights, 3, manifest.model_config.mimi_layers, matmul_storage_type, conv_storage_type);
         weights->mimi_encoder_store->upload();
     }
 

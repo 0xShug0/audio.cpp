@@ -551,8 +551,7 @@ FlowLMState PocketTTSSession::resolve_prepared_voice_state(const VoiceConditioni
             plan,
             manifest,
             *weights_,
-            execution_context().backend(),
-            options().backend.threads,
+            execution_context(),
             graph_capacity_.mimi_encoder_graph_context_bytes,
             graph_capacity_.flow_weights_view_context_bytes,
             graph_capacity_.flow_step_graph_context_bytes);

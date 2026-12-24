@@ -1,6 +1,7 @@
 #include "engine/framework/codecs/mimi_codec_runtime.h"
 
-#include "engine/framework/core/prepared_graph.h"
+#include "mimi_transformer.h"
+#include "engine/framework/modules/lookup_modules.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
@@ -20,26 +21,94 @@ namespace {
 using core::TensorValue;
 using core::TensorShape;
 
-// Representation binding is local to the owning graph metadata. Keep three
-// independent projections, even when the package stores one packed QKV matrix.
-modules::TransformerEncoderBlockWeights bind_layer(core::ModuleBuildContext & ctx,
-    modules::TransformerEncoderBlockWeights w, int64_t hidden) {
-    auto & a = w.self_attention;
-    if (!a.q_weight.valid() || !a.k_weight.valid() || !a.v_weight.valid()) {
-        if (!a.qkv_weight) throw std::invalid_argument("Mimi attention requires Q/K/V or packed QKV");
-        core::validate_shape(*a.qkv_weight, TensorShape::from_dims({3 * hidden, hidden}), "Mimi QKV");
-        auto * packed = a.qkv_weight->tensor;
-        const size_t row = packed->nb[1];
-        const auto shape = TensorShape::from_dims({hidden, hidden});
-        if (!a.q_weight.valid()) a.q_weight = core::wrap_tensor(
-            ggml_view_2d(ctx.ggml, packed, hidden, hidden, row, 0), shape, packed->type);
-        if (!a.k_weight.valid()) a.k_weight = core::wrap_tensor(
-            ggml_view_2d(ctx.ggml, packed, hidden, hidden, row, hidden * row), shape, packed->type);
-        if (!a.v_weight.valid()) a.v_weight = core::wrap_tensor(
-            ggml_view_2d(ctx.ggml, packed, hidden, hidden, row, 2 * hidden * row), shape, packed->type);
-    }
-    return w;
+core::TensorValue codebook_decode(
+    core::ModuleBuildContext & ctx,
+    ggml_tensor * codes_t_q_b,
+    const MimiCodecCodebookWeights & codebook,
+    const MimiCodecConfig & config,
+    int64_t codebook_index) {
+    auto * code_slice = ggml_view_2d(
+        ctx.ggml,
+        codes_t_q_b,
+        codes_t_q_b->ne[0],
+        codes_t_q_b->ne[2],
+        codes_t_q_b->nb[2],
+        static_cast<size_t>(codebook_index) * codes_t_q_b->nb[1]);
+    auto indices = core::wrap_tensor(
+        code_slice,
+        core::TensorShape::from_dims({code_slice->ne[1], code_slice->ne[0]}),
+        GGML_TYPE_I32);
+    indices = core::ensure_backend_addressable_layout(ctx, indices);
+    return modules::CodebookLookupModule({config.codebook_size, config.latent_size}).build(
+        ctx,
+        indices,
+        codebook.embedding);
 }
+
+core::TensorValue project_quantized_latent(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & quantized_btd,
+    const modules::Conv1dWeights & weights,
+    const MimiCodecConfig & config) {
+    // A singleton time axis needs no permutation. CPU im2col requires unit stride even for T=1.
+    auto bct = quantized_btd.shape.dims[1] == 1
+        ? core::reshape_tensor(ctx, quantized_btd, TensorShape::from_dims({1, config.latent_size, 1}))
+        : modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, quantized_btd);
+    return modules::Conv1dModule({
+        config.latent_size,
+        config.hidden_size,
+        1,
+        1,
+        0,
+        1,
+        false,
+    }).build(ctx, bct, weights);
+}
+
+core::TensorValue quantizer_decode(
+    core::ModuleBuildContext & ctx,
+    ggml_tensor * codes_t_q_b,
+    const MimiCodecWeights & weights,
+    const MimiCodecConfig & config) {
+    auto semantic = codebook_decode(
+        ctx,
+        codes_t_q_b,
+        weights.quantizer.semantic_codebooks.front(),
+        config,
+        0);
+    semantic = project_quantized_latent(ctx, semantic, weights.quantizer.semantic_output_proj, config);
+
+    if (config.codebooks == 1) return semantic;
+    core::TensorValue acoustic;
+    for (int64_t codebook = 1; codebook < config.codebooks; ++codebook) {
+        auto decoded = codebook_decode(
+            ctx,
+            codes_t_q_b,
+            weights.quantizer.acoustic_codebooks.at(codebook - 1),
+            config,
+            codebook);
+        acoustic = acoustic.valid() ? modules::AddModule{}.build(ctx, acoustic, decoded) : decoded;
+    }
+    acoustic = project_quantized_latent(ctx, acoustic, weights.quantizer.acoustic_output_proj, config);
+    return modules::AddModule{}.build(ctx, semantic, acoustic);
+}
+
+struct QuantizerGraph {
+    core::PreparedGraph graph;
+    ggml_tensor * input;
+    TensorValue output;
+    QuantizerGraph(const core::ExecutionContext & execution, const MimiCodecWeights & weights,
+                   const MimiCodecConfig & c, size_t arena, int64_t frames)
+        : graph(execution, {"mimi.quantizer", arena, 32768}) {
+        auto & ctx = graph.build_context();
+        input = ggml_new_tensor_3d(ctx.ggml, GGML_TYPE_I32, frames, c.codebooks, 1);
+        ggml_set_input(input);
+        output = core::ensure_backend_addressable_layout(ctx, quantizer_decode(ctx, input, weights, c));
+        ggml_set_output(output.tensor);
+        ggml_build_forward_expand(graph.graph(), output.tensor);
+        graph.allocate();
+    }
+};
 
 // Full sequence keeps uncropped transposed-convolution tails between stages,
 // exactly as the established single graph; only the final PCM is cropped.
@@ -71,11 +140,12 @@ TensorValue build_full_tail(core::ModuleBuildContext & ctx, TensorValue x,
 // Default blocks execute the complete decoder in one graph. Host full-sequence
 // decoding uses a front graph and two bounded tail stages. All streaming history
 // and KV live in persistent backend storage; only final PCM is read back.
-enum class DecoderGraphMode { Full, Block, Front, TailPrefix, TailFinal };
+enum class DecoderGraphMode { Full, Block, ProjectedBlock, Front, TailPrefix, TailFinal };
 
 struct DecoderGraph {
     core::PreparedGraph graph;
     TensorValue input, output, positions, mask;
+    std::optional<mimi::RingAttention> ring;
     std::vector<TensorValue> keys, values;
     int64_t frames, prefix, context, hidden, end = 0, kept = 0, mask_kept = -1, host_mask_kept = -1;
     std::vector<int32_t> position_values;
@@ -94,7 +164,8 @@ struct DecoderGraph {
           prefix(std::max<int64_t>(0, c.context - (mode == DecoderGraphMode::Full ? n : 1))),
           context(c.context), hidden(c.hidden_size), full_sequence(mode == DecoderGraphMode::Full),
           transformer_stage(mode != DecoderGraphMode::TailPrefix && mode != DecoderGraphMode::TailFinal) {
-        if (transformer_stage) {
+        if (mode == DecoderGraphMode::ProjectedBlock) ring.emplace();
+        if (transformer_stage && !ring) {
             position_values.resize(static_cast<size_t>(n));
             mask_values.resize(static_cast<size_t>(n * (prefix + n)));
         }
@@ -107,7 +178,11 @@ struct DecoderGraph {
             : TensorShape::from_dims({1, input_channels, n}));
         ggml_set_input(input.tensor);
         auto x = input;
-        if (latent_input) {
+        if (ring) {
+            // Discrete codes have already been projected to the hidden dimension.
+            x = upsample(ctx, x, {w.encoder_upsample_weight, std::nullopt},
+                         static_cast<int>(c.encoder_upsample_stride));
+        } else if (latent_input) {
             x = modules::Conv1dModule({c.latent_size, hidden, 1, 1, 0, 1, false})
                 .build(ctx, x, {w.quantizer_output_proj_weight, std::nullopt});
             if (full_sequence) {
@@ -117,12 +192,13 @@ struct DecoderGraph {
                 x = modules::SliceModule({2, 0, n}).build(ctx, x);
             } else {
                 x = upsample(ctx, x, {w.encoder_upsample_weight, std::nullopt},
-                    static_cast<int>(c.encoder_upsample_stride), true, execution.uses_host_graph_plan());
+                    static_cast<int>(c.encoder_upsample_stride));
             }
         }
-        if (transformer_stage) output = build(ctx, x, c, w, !full_sequence);
+        if (ring) output = ring->build(graph, x, w.transformer_layers, c.num_heads, c.intermediate_size, c.context);
+        else if (transformer_stage) output = build(ctx, x, c, w, !full_sequence);
         else output = x;
-        if (mode == DecoderGraphMode::Block)
+        if (ring || mode == DecoderGraphMode::Block)
             output = build_tail(ctx, output, c, w.seanet, 0, w.seanet.stages.size(), true, true);
         else if (mode == DecoderGraphMode::TailPrefix)
             output = build_tail(ctx, output, c, w.seanet, 0, w.seanet.stages.size() - 1, true, false);
@@ -142,6 +218,7 @@ struct DecoderGraph {
             ggml_build_forward_expand(graph.graph(), ggml_cpy(ctx.ggml, next_keys[i].tensor, keys[i].tensor));
             ggml_build_forward_expand(graph.graph(), ggml_cpy(ctx.ggml, next_values[i].tensor, values[i].tensor));
         }
+        if (ring) for (auto * update : ring->updates) ggml_build_forward_expand(graph.graph(), update);
         for (const auto & update : state_updates)
             ggml_build_forward_expand(graph.graph(), ggml_cpy(ctx.ggml, update.second.tensor, update.first.tensor));
         allocate();
@@ -166,13 +243,15 @@ struct DecoderGraph {
         return modules::Conv1dModule({d[1], d[0], d[2], 1, 0, 1, w.bias.has_value()}).build(ctx, x, w);
     }
     TensorValue upsample(core::ModuleBuildContext & ctx, const TensorValue & x,
-        const modules::ConvTranspose1dWeights & w, int stride, bool depthwise = false, bool host = false) {
+        const modules::ConvTranspose1dWeights & w, int stride) {
         const auto & shape = w.weight.shape;
+        // The depthwise FIR is bound as [channels, 1, 1, taps]. Dense kernels have rank three.
+        const bool depthwise = shape.rank == 4;
         const int64_t ci = shape.dims[0], co = depthwise ? ci : shape.dims[1];
         const int64_t kernel = shape.dims[shape.rank - 1];
         const int64_t count = x.shape.dims[2] * stride;
         TensorValue raw;
-        if (depthwise && host) {
+        if (depthwise) {
             raw = modules::DepthwiseConvTranspose1dModule({ci, kernel,
                 x.shape.dims[2] == 1 ? 1 : stride, false}).build(ctx, x, {w.weight, std::nullopt});
         } else {
@@ -241,7 +320,7 @@ struct DecoderGraph {
             modules::TransformerEncoderBlockConfig tc{hidden, c.num_heads, c.intermediate_size, 1.e-5F, false};
             tc.gelu_approximation = c.gelu_approximation;
             auto result = modules::StreamingTransformerEncoderBlockModule(tc).build(
-                ctx, y, positions, bind_layer(ctx, layer, hidden), k, v, mask);
+                ctx, y, positions, mimi::bind_layer(ctx, layer, hidden), k, v, mask);
             y = result.output;
             if (prefix && update) {
                 next_keys.push_back(modules::SliceModule({1, frames, prefix}).build(ctx,
@@ -265,6 +344,7 @@ struct DecoderGraph {
     }
     void reset() {
         end = kept = 0;
+        if (ring) ring->end = 0;
         if (!full_sequence) {
             mask_kept = -1;
             if (graph.allocated()) graph.clear_persistent();
@@ -290,20 +370,25 @@ struct DecoderGraph {
     }
     std::vector<float> run(const std::vector<float> & x) {
         core::write_tensor_f32(input, x);
-        if (!full_sequence && transformer_stage) prepare_inputs();
+        if (ring) ring->prepare();
+        else if (!full_sequence && transformer_stage) prepare_inputs();
         graph.compute();
-        if (!full_sequence && transformer_stage) { end += frames; kept = std::min(prefix, kept + frames); }
+        if (ring) ring->end += frames;
+        else if (!full_sequence && transformer_stage) { end += frames; kept = std::min(prefix, kept + frames); }
         return core::read_tensor_f32(output.tensor);
     }
 };
 
 } // namespace
 
-struct MimiLatentDecoderRuntime::Impl {
+struct MimiDecoderRuntime::Impl {
     const core::ExecutionContext & execution;
     MimiLatentDecoderConfig config;
     MimiLatentDecoderWeights weights;
     MimiLatentDecoderExecutionConfig settings;
+    std::shared_ptr<const MimiCodecWeights> codec;
+    MimiCodecConfig format;
+    std::unique_ptr<QuantizerGraph> quantizer;
     std::unique_ptr<DecoderGraph> full_graph;
     std::unique_ptr<DecoderGraph> offline_block_graph, streaming_block_graph;
     int64_t full_frames = 0;
@@ -312,8 +397,9 @@ struct MimiLatentDecoderRuntime::Impl {
     int64_t stream_block = 0;
 
     Impl(const core::ExecutionContext & e, MimiLatentDecoderConfig c,
-        MimiLatentDecoderWeights w, MimiLatentDecoderExecutionConfig s)
-        : execution(e), config(std::move(c)), weights(std::move(w)), settings(std::move(s)) {
+        MimiLatentDecoderWeights w, MimiLatentDecoderExecutionConfig s,
+        std::shared_ptr<const MimiCodecWeights> discrete = {})
+        : execution(e), config(std::move(c)), weights(std::move(w)), settings(std::move(s)), codec(std::move(discrete)) {
         if (config.latent_size <= 0 || config.hidden_size <= 0 || config.num_heads <= 0 ||
             config.hidden_size % config.num_heads || config.intermediate_size <= 0 ||
             config.transformer_layers <= 0 || config.encoder_upsample_stride <= 0 || config.context <= 0)
@@ -325,10 +411,10 @@ struct MimiLatentDecoderRuntime::Impl {
             !settings.transformer_graph_context_bytes || !settings.tail_graph_context_bytes ||
             settings.offline_block_frames <= 0 || settings.tail_chunk_frames <= 0 || settings.final_stage_chunk_frames <= 0)
             throw std::invalid_argument("Invalid Mimi latent decoder execution configuration");
-        core::validate_shape(weights.quantizer_output_proj_weight,
+        if (!codec) core::validate_shape(weights.quantizer_output_proj_weight,
             TensorShape::from_dims({config.hidden_size, config.latent_size, 1}), "Mimi continuous projection");
         core::validate_shape(weights.encoder_upsample_weight,
-            execution.uses_host_graph_plan()
+            (codec || execution.uses_host_graph_plan())
                 ? TensorShape::from_dims({config.hidden_size, 1, 1, config.encoder_upsample_stride * 2})
                 : TensorShape::from_dims({config.hidden_size, config.hidden_size, config.encoder_upsample_stride * 2}),
             "Mimi encoder upsample");
@@ -359,6 +445,7 @@ struct MimiLatentDecoderRuntime::Impl {
     }
 
     std::vector<float> pack(const std::vector<float> & x, int64_t frames) const {
+        if (codec) throw std::logic_error("Discrete Mimi decoder requires codes");
         if (frames <= 0 || static_cast<uint64_t>(frames) > std::numeric_limits<size_t>::max() /
                 static_cast<uint64_t>(config.latent_size) ||
             x.size() != static_cast<size_t>(frames) * static_cast<size_t>(config.latent_size))
@@ -458,19 +545,65 @@ struct MimiLatentDecoderRuntime::Impl {
     }
 };
 
-MimiLatentDecoderRuntime::MimiLatentDecoderRuntime(const core::ExecutionContext & execution,
+MimiDecoderRuntime::MimiDecoderRuntime(const core::ExecutionContext & execution,
     MimiLatentDecoderConfig config, MimiLatentDecoderWeights weights, MimiLatentDecoderExecutionConfig settings)
     : impl_(std::make_unique<Impl>(execution, std::move(config), std::move(weights), std::move(settings))) {}
-MimiLatentDecoderRuntime::~MimiLatentDecoderRuntime() = default;
-const MimiLatentDecoderConfig & MimiLatentDecoderRuntime::config() const noexcept { return impl_->config; }
-std::vector<float> MimiLatentDecoderRuntime::decode(const std::vector<float> & latents, int64_t frames, bool full) {
+MimiDecoderRuntime::MimiDecoderRuntime(const core::ExecutionContext & execution,
+    std::shared_ptr<const MimiCodecWeights> weights, const MimiCodecConfig & c, size_t arena) {
+    MimiLatentDecoderConfig config{c.hidden_size, c.hidden_size, c.num_heads, c.intermediate_size,
+        c.transformer_layers, c.downsample_stride, c.context, {c.stage_strides.rbegin(), c.stage_strides.rend()}};
+    MimiLatentDecoderWeights bound{weights->store, weights->decoder.transformer_layers, {},
+        weights->decoder.upsample_conv.weight, weights->decoder.seanet};
+    impl_ = std::make_unique<Impl>(execution, std::move(config), std::move(bound),
+        MimiLatentDecoderExecutionConfig{arena, arena, arena}, std::move(weights));
+    impl_->format = c;
+}
+
+runtime::AudioBuffer MimiDecoderRuntime::decode_codes(const std::vector<int32_t> & codes,
+    int64_t frames, bool streaming) {
+    auto & r = *impl_;
+    const auto & c = r.format;
+    if (!r.codec || frames <= 0 || codes.size() != static_cast<size_t>(frames) * c.codebooks)
+        throw std::invalid_argument("Mimi decoder expects complete code frames");
+    const auto arena = r.settings.conv_graph_context_bytes;
+    if (!r.quantizer || r.quantizer->input->ne[0] != frames) {
+        r.quantizer.reset();
+        r.quantizer = std::make_unique<QuantizerGraph>(r.execution, *r.codec, c, arena, frames);
+    }
+    std::vector<int32_t> packed(codes.size());
+    for (int64_t t = 0; t < frames; ++t)
+        for (int64_t q = 0; q < c.codebooks; ++q)
+            packed[q * frames + t] = codes[t * c.codebooks + q];
+    ggml_backend_tensor_set(r.quantizer->input, packed.data(), 0, packed.size() * sizeof(int32_t));
+    r.quantizer->graph.compute();
+    const auto latent = core::read_tensor_f32(r.quantizer->output.tensor);
+    auto & block = streaming ? r.streaming_block_graph : r.offline_block_graph;
+    if (!block) block = std::make_unique<DecoderGraph>(r.execution, r.config, r.weights, arena,
+        "mimi.projected", r.config.encoder_upsample_stride, DecoderGraphMode::ProjectedBlock);
+    if (!streaming || !r.stream_block) block->reset();
+    if (streaming) r.stream_block = 1;
+    std::vector<float> input(c.hidden_size), pcm;
+    for (int64_t t = 0; t < frames; ++t) {
+        for (int64_t i = 0; i < c.hidden_size; ++i) input[i] = latent[i * frames + t];
+        auto samples = block->run(input);
+        if (!t) pcm.reserve(samples.size() * frames);
+        pcm.insert(pcm.end(), samples.begin(), samples.end());
+    }
+    return {c.sample_rate, static_cast<int>(c.channels), std::move(pcm)};
+}
+
+MimiDecoderRuntime::~MimiDecoderRuntime() = default;
+const MimiLatentDecoderConfig & MimiDecoderRuntime::config() const noexcept { return impl_->config; }
+std::vector<float> MimiDecoderRuntime::decode(const std::vector<float> & latents, int64_t frames, bool full) {
     const auto start = std::chrono::steady_clock::now();
+    if (impl_->codec) throw std::logic_error("RVQ decoder requires discrete codes");
     auto result = impl_->decode(latents, frames, full);
     debug::timing_log_scalar(impl_->settings.log_prefix + ".decoder_ms", debug::elapsed_ms(start));
     return result;
 }
-std::vector<float> MimiLatentDecoderRuntime::decode_streaming(const std::vector<float> & latents) {
+std::vector<float> MimiDecoderRuntime::decode_streaming(const std::vector<float> & latents) {
     const auto start = std::chrono::steady_clock::now();
+    if (impl_->codec) throw std::logic_error("RVQ decoder requires discrete codes");
     const int64_t frames = static_cast<int64_t>(latents.size() / impl_->config.latent_size);
     auto packed = impl_->pack(latents, frames);
     if (impl_->stream_block && impl_->stream_block != frames)
@@ -487,11 +620,12 @@ std::vector<float> MimiLatentDecoderRuntime::decode_streaming(const std::vector<
     debug::timing_log_scalar(impl_->settings.log_prefix + ".streaming_decoder_step_ms", debug::elapsed_ms(start));
     return result;
 }
-void MimiLatentDecoderRuntime::reset_streaming() {
+void MimiDecoderRuntime::reset_streaming() {
     impl_->stream_block = 0;
     // The next first block resets KV once, after selecting its graph shape.
 }
-void MimiLatentDecoderRuntime::clear_runtime_cache() {
+void MimiDecoderRuntime::clear_runtime_cache() {
+    impl_->quantizer.reset();
     impl_->full_graph.reset(); impl_->full_frames = 0;
     impl_->offline_block_graph.reset(); impl_->streaming_block_graph.reset();
     impl_->full_front.reset(); impl_->full_front_frames = 0;

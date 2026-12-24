@@ -789,7 +789,7 @@ add_library(engine_core OBJECT
     src/framework/codecs/mel_latent_vae44k_runtime.cpp
     src/framework/codecs/spectrostream_codec_runtime.cpp
     src/framework/codecs/mimi_codec_runtime.cpp
-    src/framework/codecs/mimi_latent_decoder_runtime.cpp
+    src/framework/codecs/mimi_decoder_runtime.cpp
     src/framework/codecs/moss_audio_tokenizer_codec_runtime.cpp
     src/framework/codecs/neural_audio.cpp
     src/framework/codecs/oobleck_audio_vae_runtime.cpp
@@ -1866,7 +1866,6 @@ audiocpp_add_model(pocket_tts
         src/models/pocket_tts/backend_weights.cpp
         src/models/pocket_tts/acoustic_model.cpp
         src/models/pocket_tts/flow_lm.cpp
-        src/models/pocket_tts/mimi_encoder.cpp
         src/models/pocket_tts/text_conditioner.cpp
         src/models/pocket_tts/voice_state_assets.cpp
         src/models/pocket_tts/voice_conditioner.cpp
@@ -1887,7 +1886,6 @@ audiocpp_add_model(pocket_tts_small
         src/models/pocket_tts_small/assets.cpp
         src/models/pocket_tts_small/conditioning.cpp
         src/models/pocket_tts_small/flow_lm.cpp
-        src/models/pocket_tts_small/mimi_encoder.cpp
         src/models/pocket_tts_small/session.cpp
     INCLUDES
         engine/models/pocket_tts_small/session.h

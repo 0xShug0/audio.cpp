@@ -164,6 +164,19 @@ batch-size-one runtime; C++ callers use the batch interface to group requests.
 
 ## Performance controls
 
+**Experimental FlowLM graph reuse** is enabled by default for GGML inference.
+To avoid rebuilding prompt and decode graphs when switching voices, the session
+can reuse a larger graph for a shorter reference. The extra positions are masked,
+but the change in attention shape can affect floating-point rounding. After
+switching from voice A to a longer reference B and back to A, the same text and
+seed can therefore produce a different waveform. For reproducible comparisons,
+start each run in a fresh session with the same reference.
+
+In CUDA tests with PocketTTS Small English 18M, Whisper transcribed the same
+words before and after the switch in both offline and streaming modes.
+WeSpeaker and ReDimNet both scored speaker similarity above 0.99 between
+the two A outputs. These checks did not assess naturalness.
+
 `pocket_tts_small.attention` (`auto`, `eager`, or `flash`) and
 `pocket_tts_small.kv_cache_type` (`f32` or `f16`) independently control acoustic
 attention and KV storage. Defaults are automatic attention selection and F32 KV storage.

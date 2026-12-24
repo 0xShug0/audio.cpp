@@ -18,7 +18,7 @@ private:
     codecs::MimiCodecComponent codec_;
     std::shared_ptr<core::BackendWeightStore> projection_store_;
     std::unique_ptr<codecs::MimiEncoderRuntime> encoder_;
-    std::unique_ptr<codecs::MimiLatentDecoderRuntime> decoder_;
+    std::unique_ptr<codecs::MimiDecoderRuntime> decoder_;
     float acoustic_scale_ = 1;
 };
 
