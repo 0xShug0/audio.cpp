@@ -24,6 +24,28 @@ struct Qwen3SpeechCodes {
     int64_t code_groups = 0;
 };
 
+// Qwen3 encodes one semantic code and the remaining active acoustic codes.
+// Checkpoints can contain more acoustic codebooks than the decoder consumes.
+struct Qwen3AudioTokenizerEncoderConfig {
+    int64_t sample_rate = 24000;
+    int64_t filters = 64;
+    int64_t kernel_size = 7;
+    int64_t last_kernel_size = 3;
+    int64_t residual_kernel_size = 3;
+    int64_t compress = 2;
+    std::vector<int64_t> strides{4, 5, 6, 8};
+    int64_t hidden_size = 512;
+    int64_t intermediate_size = 2048;
+    int64_t num_layers = 8;
+    int64_t num_heads = 8;
+    float norm_eps = 1.e-5F;
+    int64_t codebook_dim = 256;
+    int64_t codebook_size = 2048;
+    int64_t active_quantizers = 16;
+};
+
+Qwen3AudioTokenizerEncoderConfig parse_qwen3_audio_tokenizer_encoder_config(const io::json::Value & root);
+
 struct Qwen3AudioTokenizerDecoderConfig {
     int64_t codebook_size = 0;
     int64_t codebook_dim = 0;
@@ -58,7 +80,8 @@ public:
         size_t graph_arena_bytes,
         engine::assets::TensorStorageType linear_weight_storage_type,
         engine::assets::TensorStorageType conv_weight_storage_type,
-        bool flash_attention);
+        bool flash_attention,
+        Qwen3AudioTokenizerEncoderConfig config = {});
     ~Qwen3SpeechTokenizerEncoderRuntime();
 
     void release_runtime_graph();
@@ -106,6 +129,9 @@ public:
 
     // Clear stateful convolution and attention history between utterances.
     void reset_stream() const;
+    // Drop all decoder workspaces and history between utterances, keeping weights.
+    void release_runtime_graphs();
+    size_t cached_graph_count() const noexcept;
 
 private:
     core::ExecutionContext * execution_context_ = nullptr;
@@ -113,7 +139,8 @@ private:
     size_t graph_arena_bytes_ = 0;
     bool flash_attention_ = false;
     std::unique_ptr<core::ConstantTensorCache> constants_;
-    std::unique_ptr<Qwen3SpeechDecoderStreamState> stream_state_;
+    bool stateful_stream_ = false;
+    mutable std::unique_ptr<Qwen3SpeechDecoderStreamState> stream_state_;
     mutable int64_t stream_graph_capacity_ = 0;
     mutable std::map<int64_t, std::unique_ptr<Qwen3SpeechTokenizerDecoderGraph>> stateful_graphs_;
     mutable std::unique_ptr<Qwen3SpeechTokenizerDecoderGraph> graph_;

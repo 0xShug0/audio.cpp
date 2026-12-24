@@ -467,8 +467,8 @@ Qwen3TTSSession::Qwen3TTSSession(
         talker_weights_,
         assets_->config.talker.max_position_embeddings,
         assets_->config.max_new_tokens);
-    const auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(
-        assets_->resources.parse_json("speech_tokenizer_config"));
+    const auto tokenizer_config = assets_->resources.parse_json("speech_tokenizer_config");
+    const auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(tokenizer_config);
     speech_decoder_code_groups_ = decoder_config.num_quantizers;
     if (decoder_plan.impl == "rknn") {
         if (perf.stateful_decoder) {
@@ -506,7 +506,8 @@ Qwen3TTSSession::Qwen3TTSSession(
             speech_encoder_weight_storage_type_,
             conv_weight_storage_type_,
             core::resolve_flash_attention(voice_prompt_context_.backend(), 64,
-                perf.attention.value_or(core::AttentionPreference::Eager)));
+                perf.attention.value_or(core::AttentionPreference::Eager)),
+            codecs::parse_qwen3_audio_tokenizer_encoder_config(tokenizer_config));
         speaker_encoder_ = std::make_unique<Qwen3TTSEcapaTdnnEncoderRuntime>(
             assets_,
             voice_prompt_context_,

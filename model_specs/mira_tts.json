@@ -110,6 +110,21 @@
     ],
     "session": [
       {
+        "name": "vae_tile_frames",
+        "type": "int",
+        "description": "Maximum new latent frames per decoder tile. Context is added automatically. Zero disables tiling.",
+        "required": false,
+        "default": 0,
+        "min": 0
+      },
+      {
+        "name": "vae_tile_overlap_frames",
+        "type": "int",
+        "description": "Decoder context in latent frames per required side. Omit for the convolution minimum. Requires positive vae_tile_frames.",
+        "required": false,
+        "min": 0
+      },
+      {
         "name": "reference_cache_slots",
         "type": "int",
         "description": "Encoded reference-voice cache slots; default 1. Set to 0 to disable reuse.",

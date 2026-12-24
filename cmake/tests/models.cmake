@@ -38,6 +38,15 @@ if (AUDIOCPP_CHOTU_ORT_ROOT)
     endif()
 endif()
 
+if (neutts_mini IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(neutts_mini_voice_test tests/neutts_mini/test_voice.cpp)
+    target_sources(neutts_mini_voice_test PRIVATE
+        src/models/neutts_mini/assets.cpp
+        src/models/neutts_mini/codec.cpp
+        src/models/neutts_mini/frontend.cpp
+        src/models/neutts_mini/generator.cpp)
+endif()
+
 if (voxtream3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(voxtream3_test tests/voxtream3/test_voxtream3.cpp)
     target_include_directories(voxtream3_test PRIVATE external/utf8proc)
@@ -62,7 +71,7 @@ endif()
 add_engine_test_target(framework_encoder_lifecycle_test tests/runtimes/runtime_lifecycle.cpp)
 target_sources(framework_encoder_lifecycle_test PRIVATE app/cli/args.cpp)
 target_include_directories(framework_encoder_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-foreach(adapter IN ITEMS piper_tts inflect_v2 vibevoice neutts irodori_tts pocket_tts_small longcat_audiodit2)
+foreach(adapter IN ITEMS piper_tts inflect_v2 vibevoice neutts irodori_tts pocket_tts_small longcat_audiodit2 voxcpm1 voxcpm2 mira_tts)
     if (adapter IN_LIST AUDIOCPP_LINKED_MODELS)
         string(TOUPPER "${adapter}" adapter_name)
         target_compile_definitions(framework_encoder_lifecycle_test PRIVATE "LIFECYCLE_${adapter_name}")
@@ -811,6 +820,14 @@ if ("kitten_tts2" IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(kitten_tts2_session_probe tests/kitten_tts2/session_probe.cpp)
     audiocpp_use_utf8_codepage(kitten_tts2_session_probe)
     target_link_libraries(kitten_tts2_session_probe PRIVATE engine_runtime)
+    if (ENGINE_ENABLE_HIP)
+        set(AUDIOCPP_KITTEN_TTS2_Q4_TEST_MODEL
+            "${CMAKE_CURRENT_SOURCE_DIR}/models/KittenTTS2-GGUF/kitten-tts2-20261021-q4_0.gguf"
+            CACHE FILEPATH "Local Kitten TTS 2 Q4_0 GGUF for the HIP decode test")
+        add_engine_test(kitten_tts2_hip_q4_test
+            tests/kitten_tts2/hip_q4_test.cpp "${AUDIOCPP_KITTEN_TTS2_Q4_TEST_MODEL}")
+        set_tests_properties(kitten_tts2_hip_q4_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    endif()
 endif()
 
 # kale_tts

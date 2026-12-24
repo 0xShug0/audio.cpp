@@ -119,6 +119,20 @@ bool cpu_backend_has_feature(ggml_backend_t backend, const char * feature);
 // weight_buft_supported probe.
 bool buffer_type_supports_matmul_weight(
     ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type, int64_t ne0, int64_t ne1);
+
+enum class EmbeddingUsage { Lookup, TiedOutput };
+
+struct EmbeddingProbeConfig {
+    int64_t width = 0;  // Zero selects one block of the weight type.
+    int64_t vocab_size = 1;
+    int64_t tokens = 1;
+    EmbeddingUsage usage = EmbeddingUsage::Lookup;
+};
+
+// Metadata-only GET_ROWS check. TiedOutput also checks an F32-input projection
+// with the same weight. Supply the actual shape to check backend size limits.
+bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeConfig config = {});
+
 BackendType backend_type(ggml_backend_t backend);
 // Whether `buffer` lives on a device owned by the HIP (ROCm) registry.
 bool is_hip_buffer(ggml_backend_buffer_t buffer);

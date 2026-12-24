@@ -45,7 +45,6 @@ using lfm2_blocks::GgmlContextDeleter;
 using lfm2_blocks::GgmlGallocrDeleter;
 using lfm2_blocks::LayerWeights;
 using lfm2_blocks::attention_layer_config;
-using lfm2_blocks::backend_gathers;
 using lfm2_blocks::contiguous;
 using lfm2_blocks::conv_kernel;
 using lfm2_blocks::feed_forward;
@@ -100,7 +99,7 @@ BackboneWeights load_weights(
     // ggml's CUDA get_rows has no K-quant kernels, and Liquid's Q4_0 packages
     // store token_embd as Q6_K, so there the lookup reads an F16 copy. (llama.cpp
     // keeps its input embedding on the CPU instead.)
-    out.token_lookup = backend_gathers(execution.backend(), out.token_embedding.tensor->type)
+    out.token_lookup = core::supports_embedding(execution.backend(), out.token_embedding.tensor->type)
         ? out.token_embedding
         : store.load_tensor(source, "token_embd.weight", assets::TensorStorageType::F16, {config.vocab_size, d});
     // The text head is tied to the token embedding, which the lookup gathers

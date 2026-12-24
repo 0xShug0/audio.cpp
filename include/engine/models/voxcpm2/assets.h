@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/framework/assets/resource_bundle.h"
+#include "engine/framework/codecs/dac_autoencoder_runtime.h"
 #include "engine/framework/assets/tensor_source.h"
 
 #include <cstdint>
@@ -59,17 +60,6 @@ struct VoxCPM2DiTConfig : VoxCPM2LocalTransformerConfig {
     VoxCPM2CFMConfig cfm;
 };
 
-struct VoxCPM2AudioVAEConfig {
-    int64_t encoder_dim = 0;
-    std::vector<int64_t> encoder_rates;
-    int64_t latent_dim = 0;
-    int64_t decoder_dim = 0;
-    std::vector<int64_t> decoder_rates;
-    std::vector<int64_t> sample_rate_bin_boundaries;
-    int sample_rate = 0;
-    int output_sample_rate = 0;
-};
-
 struct VoxCPM2Config {
     std::string architecture;
     VoxCPM2MiniCPMConfig lm;
@@ -81,7 +71,7 @@ struct VoxCPM2Config {
     int64_t scalar_quantization_scale = 9;
     VoxCPM2LocalTransformerConfig encoder;
     VoxCPM2DiTConfig dit;
-    VoxCPM2AudioVAEConfig audio_vae;
+    codecs::DacAutoencoderConfig audio_vae;
     int64_t max_length = 8192;
     std::string device = "cuda";
     std::string dtype = "bfloat16";

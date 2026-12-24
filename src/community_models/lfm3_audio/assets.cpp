@@ -1,6 +1,7 @@
 #include "engine/community_models/lfm3_audio/assets.h"
 
 #include "engine/framework/assets/gguf_metadata.h"
+#include "engine/framework/core/backend.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/io/filesystem.h"
@@ -352,7 +353,7 @@ ggml_type stored_type(const assets::TensorSource & source, const std::string & n
 
 TensorValue lookup_of(Lfm3Weights & stores, ggml_backend_t backend, const assets::TensorSource & source, const std::string & name,
                       const TensorValue & table) {
-    if (lfm3_backend_gathers(backend, table.tensor->type)) {
+    if (core::supports_embedding(backend, table.tensor->type)) {
         return table;
     }
     return stores.plain().load_tensor(source, name, assets::TensorStorageType::F16, {table.shape.dims[0], table.shape.dims[1]});
@@ -860,7 +861,7 @@ Lfm3DepthWeights load_lfm3_depth_weights(const Lfm3AudioAssets & assets, core::E
     // These tables serve both embedding lookup and tied logits heads.
     const auto table_type = stored_type(source, table_name);
     auto table_storage = lfm3_storage_type(backend, table_type, options);
-    if (table_storage == assets::TensorStorageType::Native && !lfm3_backend_gathers(backend, table_type)) {
+    if (table_storage == assets::TensorStorageType::Native && !core::supports_embedding(backend, table_type)) {
         table_storage = assets::TensorStorageType::F16;
     }
     if (gguf) {

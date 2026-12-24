@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/modules/speaker_encoders/ecapa_tdnn_runtime.h"
+
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/audio/dsp.h"
@@ -12,9 +14,6 @@
 #include <vector>
 
 namespace engine::models::vieneu_v3_turbo {
-
-class VieNeuSpeakerEncoderGraph;
-struct VieNeuSpeakerEncoderWeights;
 
 struct VieNeuSpeakerFeatures {
     std::vector<float> values;
@@ -38,11 +37,9 @@ public:
     VieNeuSpeakerEmbedding encode_features(const VieNeuSpeakerFeatures & features) const;
 
 private:
-    std::shared_ptr<const VieNeuTTSAssets> assets_;
-    std::shared_ptr<const VieNeuSpeakerEncoderWeights> weights_;
-    core::ExecutionContext * execution_context_ = nullptr;
-    size_t graph_arena_bytes_ = 0;
-    mutable std::unique_ptr<VieNeuSpeakerEncoderGraph> graph_;
+    core::ExecutionContext & execution_;
+    std::unique_ptr<modules::ecapa_tdnn::EcapaRuntime> encoder_;
+    int64_t embedding_dim_ = 0;
 };
 
 }  // namespace engine::models::vieneu_v3_turbo

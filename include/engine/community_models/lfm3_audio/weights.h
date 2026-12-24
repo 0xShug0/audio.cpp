@@ -57,8 +57,6 @@ private:
 // F32 also selects F32 KV caches and explicit (non-flash) attention: the "reference" mode used by parity tests.
 assets::TensorStorageType lfm3_storage_type(ggml_backend_t backend, ggml_type stored, const Lfm3WeightOptions & options);
 bool lfm3_reference_precision(const Lfm3WeightOptions & options);
-// Whether `backend` can get_rows from a table of `type` (CUDA has no K-quant get_rows).
-bool lfm3_backend_gathers(ggml_backend_t backend, ggml_type type);
 
 inline constexpr ggml_prec kLfm3MatmulPrecision = GGML_PREC_F32;
 inline constexpr int64_t kLfm3KvAlignment = 256;

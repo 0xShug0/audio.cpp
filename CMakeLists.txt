@@ -788,6 +788,7 @@ add_library(engine_core OBJECT
     src/framework/codecs/fish_dac_codec_runtime.cpp
     src/framework/codecs/mel_latent_vae44k_runtime.cpp
     src/framework/codecs/spectrostream_codec_runtime.cpp
+    src/framework/codecs/dac_autoencoder_runtime.cpp
     src/framework/codecs/mimi_codec_runtime.cpp
     src/framework/codecs/mimi_decoder_runtime.cpp
     src/framework/codecs/moss_audio_tokenizer_codec_runtime.cpp
@@ -1813,6 +1814,19 @@ audiocpp_add_model(neutts
         engine::models::neutts::make_neutts_loader
 )
 
+audiocpp_add_model(neutts_mini
+    SOURCES
+        src/models/neutts_mini/assets.cpp
+        src/models/neutts_mini/codec.cpp
+        src/models/neutts_mini/frontend.cpp
+        src/models/neutts_mini/generator.cpp
+        src/models/neutts_mini/session.cpp
+    INCLUDES
+        engine/models/neutts_mini/session.h
+    LOADERS
+        engine::models::neutts_mini::make_neutts_mini_loader
+)
+
 audiocpp_add_model(moss_soundeffect
     SOURCES
         src/models/moss_soundeffect/assets.cpp
@@ -2120,7 +2134,6 @@ audiocpp_add_model(muscriptor
 audiocpp_add_model(voxcpm2
     SOURCES
         src/models/voxcpm2/assets.cpp
-        src/models/voxcpm2/audiovae.cpp
         src/models/voxcpm2/generator.cpp
         src/models/voxcpm2/loader.cpp
         src/models/voxcpm2/minicpm.cpp
@@ -2135,7 +2148,6 @@ audiocpp_add_model(voxcpm2
 audiocpp_add_model(voxcpm1
     SOURCES
         src/community_models/voxcpm1/assets.cpp
-        src/community_models/voxcpm1/audiovae.cpp
         src/community_models/voxcpm1/generator.cpp
         src/community_models/voxcpm1/minicpm.cpp
         src/community_models/voxcpm1/session.cpp
@@ -2882,8 +2894,6 @@ audiocpp_add_model(vieneu_v3_turbo
     SOURCES
         src/community_models/vieneu_v3_turbo/assets.cpp
         src/community_models/vieneu_v3_turbo/tokenizer_text.cpp
-        src/community_models/vieneu_v3_turbo/tokenizer_speech_encoder.cpp
-        src/community_models/vieneu_v3_turbo/tokenizer_speech_decoder.cpp
         src/community_models/vieneu_v3_turbo/speaker_encoder.cpp
         src/community_models/vieneu_v3_turbo/talker.cpp
         src/community_models/vieneu_v3_turbo/prompt_tts_voice_clone.cpp
@@ -3410,7 +3420,6 @@ audiocpp_add_model(m5_tts
 audiocpp_add_model(mira_tts
     SOURCES
         src/community_models/mira_tts/assets.cpp
-        src/community_models/mira_tts/decoder.cpp
         src/community_models/mira_tts/generator.cpp
         src/community_models/mira_tts/processor.cpp
         src/community_models/mira_tts/prompt.cpp

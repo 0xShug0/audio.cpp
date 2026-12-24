@@ -28,7 +28,7 @@ inside the entry. Use C to trigger a real shape change if the runtime pads audio
 
 Pass a release callback for retained graphs or `nullptr` when there is no
 applicable release operation. MusicGen style releases its graphs during inference. Output comparisons check
-recovery, but cannot prove graph or plan reuse. VITS, Vocos, VibeVoice and Qwen3 also check cache size after inference and each release.
+recovery, but cannot prove graph or plan reuse. ECAPA, VITS, Vocos, VibeVoice and Qwen3 also check cache size after inference and each release.
 
 Every registration supplies the exact CPU abort error. An optional second error
 covers an earlier stage. If the runtime owns a different execution context,
@@ -54,6 +54,7 @@ Run `framework_encoder_lifecycle_test` with `--model`, `--component`, the inputs
 
 | Component | Compatible checkpoint | Prefix | Additional arguments |
 |---|---|---|---|
+| `ecapa` | Qwen3-TTS Base GGUF | `model_weights` | Checks fixed-size embeddings across reference length changes |
 | `qwen3` | M5-TTS GGUF | `codec` | `--attention eager` or `--attention flash` |
 | `s3` | Chatterbox GGUF | `s3gen` | `--construction factory` or `--construction weights` |
 | `wav2vec2` | ControlFoley GGUF | `mert` | Uses the published MERT configuration with graph retention enabled |
@@ -94,6 +95,7 @@ framework runtime directly. No prefix is needed.
 | `fsq` | `neutts` | Generated valid codes, raw decoder head |
 | `modernbert` | `irodori_tts` | ModernBERT checkpoint, generated tokens, mask refill, invalid inputs and weight ownership |
 | `semantic_dac_vae` | `irodori_tts` | At least four seconds of mono audio at the codec rate, chunk transitions, callbacks and separate graph and weight release |
+| `dac_voxcpm1`, `dac_voxcpm2`, `dac_mira_tts` | `voxcpm1`, `voxcpm2`, `mira_tts` respectively | Model package, generated latents, tiled vs full waveform, causal stream reset and reprepare |
 | `wav_vae` | `longcat_audiodit2` | Mono audio at the checkpoint rate, retained and inactive-buffer policies, decoder-first execution |
 | `mimi` | `pocket_tts_small` | Prompt encoding, generated latents, streaming reset, history saturation, interleaved offline decode and tail partitions |
 

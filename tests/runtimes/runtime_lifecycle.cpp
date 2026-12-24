@@ -1,5 +1,14 @@
 #include "app/cli/args.h"
 #include "lifecycle.h"
+#if defined(LIFECYCLE_VOXCPM1)
+#include "engine/community_models/voxcpm1/assets.h"
+#endif
+#if defined(LIFECYCLE_VOXCPM2)
+#include "engine/models/voxcpm2/assets.h"
+#endif
+#if defined(LIFECYCLE_MIRA_TTS)
+#include "engine/community_models/mira_tts/assets.h"
+#endif
 #ifdef LIFECYCLE_PIPER_TTS
 #include "engine/community_models/piper_tts/assets.h"
 #include "engine/community_models/piper_tts/frontend.h"
@@ -16,6 +25,7 @@
 #include "engine/framework/conditioners/clap_audio_conditioner_runtime.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/modules/speaker_encoders/ecapa_tdnn_runtime.h"
 #include "engine/framework/modules/speech_encoders/s3_tokenizer.h"
 #include "engine/framework/modules/vocoders/vocos_vocoder.h"
 
@@ -527,7 +537,106 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
            "vits.encoder graph execution failed");
     };
 #endif
+#if defined(LIFECYCLE_VOXCPM1) || defined(LIFECYCLE_VOXCPM2) || defined(LIFECYCLE_MIRA_TTS)
+    const auto dac = [&](const auto & source, const engine::codecs::DacAutoencoderConfig & cfg, int64_t patch,
+                         engine::assets::TensorStorageType storage) {
+        using namespace engine::codecs;
+        DacAutoencoderOptions opts;
+        opts.weight_storage_type = storage;
+        opts.frame_alignment = patch;
+        opts.tile_frames = 17;
+        const auto make = [&] { return std::make_unique<DacAutoencoderRuntime>(source, execution, cfg, opts); };
+        const auto latent = [&](int frames, float phase) {
+            std::vector<float> values(frames * cfg.latent_dim);
+            for (size_t i = 0; i < values.size(); ++i)
+                values[i] = .3F * std::sin(static_cast<float>(i) * .173F + phase);
+            return values;
+        };
+        auto a = latent(24, 0), b = latent(24, 1), c = latent(8, 0), d = latent(80, 1);
+        const auto decode = [&](auto & runtime, const auto & input) {
+            return runtime.decode(input, input.size() / cfg.latent_dim).samples;
+        };
+        const auto release = [](auto & runtime) {
+            runtime.release_runtime_graphs();
+            if (runtime.cached_graph_count()) throw std::runtime_error("DAC retained released graphs");
+        };
+        const auto compare = [](const char * label, const auto & expected, const auto & actual) {
+            if (expected.size() != actual.size()) throw std::runtime_error("DAC tile length mismatch");
+            double signal = 0, error = 0;
+            for (size_t i = 0; i < expected.size(); ++i) {
+                signal += expected[i] * expected[i];
+                error += (expected[i] - actual[i]) * (expected[i] - actual[i]);
+            }
+            std::cout << label << " tile_relative_rms=" << std::sqrt(error / signal) << std::endl;
+            if (!(signal > 0 && error < signal * 1e-4)) throw std::runtime_error("DAC tile error exceeds -40 dB");
+        };
+        if (!cfg.encoder_rates.empty()) {
+            int64_t stride = 1;
+            for (auto rate : cfg.encoder_rates) stride *= rate;
+            std::vector<float> samples(91 * stride - 23);
+            for (size_t i = 0; i < samples.size(); ++i)
+                samples[i] = .3F * std::sin(.03F * i) + .2F * std::cos(.001F * i * i);
+            auto encoder_options = opts;
+            const auto make_encoder = [&] {
+                return std::make_unique<DacAutoencoderRuntime>(source, execution, cfg, encoder_options);
+            };
+            auto reference = make_encoder();
+            encoder_options.encode_tile_frames = 17;
+            auto encoder = make_encoder();
+            for (bool left : {false, true}) {
+                const auto expected = reference->encode(samples, left);
+                compare(left ? "prompt" : "reference", expected, encoder->encode(samples, left));
+                encoder->release_encoder_graph();
+                if (encoder->cached_graph_count()) throw std::runtime_error("DAC encoder graph retained");
+            }
+            encoder_options.encode_tile_overlap_frames = 32;
+            compare("explicit overlap", reference->encode(samples, true), make_encoder()->encode(samples, true));
+            encoder_options.encode_tile_overlap_frames = 0;
+            bool rejected = false;
+            try { make_encoder(); } catch (const std::invalid_argument &) { rejected = true; }
+            if (!rejected) throw std::runtime_error("DAC accepted insufficient encoder context");
+        }
+        suite.run(make, decode, a, b, c, d, release, "framework.dac.decoder graph execution failed");
+        auto runtime = make();
+        const auto tiled = decode(*runtime, d);
+        if (runtime->cached_graph_count() != 1) throw std::runtime_error("Expected a single DAC tile graph");
+        opts.tile_frames = 0;
+        const auto full = decode(*make(), d);
+        compare("decode", full, tiled);
+        if (cfg.padding == DacPadding::Causal) {
+            a.resize(patch * cfg.latent_dim);
+            b.resize(a.size());
+            const auto first = runtime->decode_step(a).samples;
+            const auto next = runtime->decode_step(b).samples;
+            runtime->reset_stream();
+            if (runtime->decode_step(a).samples != first || runtime->decode_step(b).samples != next)
+                throw std::runtime_error("DAC stream history survived reset");
+            release(*runtime);
+            if (runtime->decode_step(a).samples != first) throw std::runtime_error("DAC stream reprepare failed");
+        }
+    };
+#endif
     const Registration runtimes[] = {
+#ifdef LIFECYCLE_VOXCPM1
+        {"dac_voxcpm1", [&] {
+            const auto assets = engine::community_models::voxcpm1::load_voxcpm1_assets(model);
+            dac(*assets->audiovae_weights, assets->config.audio_vae, assets->config.patch_size,
+                engine::assets::TensorStorageType::F32);
+        }},
+#endif
+#ifdef LIFECYCLE_VOXCPM2
+        {"dac_voxcpm2", [&] {
+            const auto assets = engine::models::voxcpm2::load_voxcpm2_assets(model);
+            dac(*assets->audiovae_weights, assets->config.audio_vae, assets->config.patch_size,
+                engine::assets::TensorStorageType::Native);
+        }},
+#endif
+#ifdef LIFECYCLE_MIRA_TTS
+        {"dac_mira_tts", [&] {
+            const auto assets = engine::community_models::mira_tts::load_mira_tts_assets(model);
+            dac(*assets->decoder_weights, assets->decoder, 1, engine::assets::TensorStorageType::F32);
+        }},
+#endif
 #ifdef LIFECYCLE_PIPER_TTS
         {"piper_tts", [&] {
             using namespace engine::models::piper_tts;
@@ -639,6 +748,38 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
 #ifdef LIFECYCLE_POCKET_TTS_SMALL
         {"mimi", [&] { mimi(suite, model, audio_path); }},
 #endif
+        {"ecapa", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
+            using namespace engine::modules::ecapa_tdnn;
+            EcapaConfig config;
+            EcapaOptions options;
+            options.prefix = "speaker_encoder.";
+            config.embedding_dim = source->require_metadata(options.prefix + "fc.weight").shape.at(0);
+            engine::audio::MelSpectrogramFrontendConfig mel;
+            mel.sample_rate = 24000;
+            mel.n_fft = mel.win_length = 1024;
+            mel.hop_length = 256;
+            mel.n_mels = config.feature_dim;
+            mel.mel_fmax = 12000.0f;
+            mel.magnitude_epsilon = 1e-9f;
+            mel.waveform_padding = engine::audio::MelWaveformPadding::ReflectOrRepeatSingleton;
+            mel.filterbank_projection = engine::audio::MelFilterbankProjection::DenseLongDouble;
+            mel.resample_mode = engine::audio::MelResampleMode::Linear;
+            const engine::audio::MelSpectrogramFrontend frontend(mel);
+            const auto features = [&](const auto & input) {
+                return frontend.extract_audio(input.samples, input.sample_rate, 1, 8).values;
+            };
+            const auto make = [&] { return std::make_unique<EcapaRuntime>(*source, execution, config, options); };
+            const auto run = [&](auto & runtime, const auto & input) {
+                auto result = runtime.embed_features(input, input.size() / config.feature_dim);
+                if (runtime.cached_graph_count() != 1 || result.size() != static_cast<size_t>(config.embedding_dim))
+                    throw std::runtime_error("Unexpected ECAPA graph count or embedding size");
+                return result;
+            };
+            suite.run<true>(make, run, features(audio), features(b), features(c), features(larger), [](auto & runtime) {
+                runtime.release_runtime_graphs();
+                if (runtime.cached_graph_count() != 0) throw std::runtime_error("ECAPA graph retained after release");
+            }, "ecapa graph execution failed");
+        })},
         {"vocos", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
             engine::modules::VocosVocoderConfig cfg;
             if (minitts::cli::has_arg(argc, argv, "--soulx")) cfg = {128, 1920, 480, false};
@@ -688,7 +829,7 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
             suite.run(make, encode, audio, b, c, larger, [](auto & runtime) {
                 runtime.release_runtime_graph();
                 if (runtime.cached_graph_count() != 0) throw std::runtime_error("Qwen3 encoder graph retained after release");
-            }, "Qwen3 speech tokenizer graph compute failed");
+            }, "qwen3_tts.speech_tokenizer_encoder graph execution failed");
         })},
         {"s3", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
             const auto construction = find_arg(argc, argv, "--construction").value_or("factory");

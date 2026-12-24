@@ -345,13 +345,11 @@ private:
             layer.mlp.gate_proj = {load_projection(*store_,source,p+".mlp.gate_proj.weight",type,intermediate,hidden),std::nullopt};
             layer.mlp.up_proj = {load_projection(*store_,source,p+".mlp.up_proj.weight",type,intermediate,hidden),std::nullopt};
             const auto down_name = p + ".mlp.down_proj.weight";
-            // The folded model's large SwiGLU activations can overflow CUDA's
-            // Q4 activation-sum intermediates. Keep only these down projections
-            // in BF16 on CUDA; their ternary values remain exact. CPU retains Q4.
-            const bool q4_down = type == assets::TensorStorageType::Q4_0 ||
-                (type == assets::TensorStorageType::Native &&
-                 assets::tensor_storage_type_for_dtype(source.require_metadata(down_name).dtype) == assets::TensorStorageType::Q4_0);
-            const auto down_type = q4_down && execution_context().backend_type() == core::BackendType::Cuda
+            // CUDA and HIP share a Q4_0 kernel whose FP16 block sums can overflow
+            // on Kitten's large SwiGLU activations. BF16 preserves the ternary weights exactly.
+            const bool q4_down = assets::resolve_tensor_storage_type(source, down_name, type)
+                == assets::TensorStorageType::Q4_0;
+            const auto down_type = q4_down && core::uses_ggml_cuda_or_hip_backend(execution_context().backend_type())
                 ? assets::TensorStorageType::BF16 : type;
             layer.mlp.down_proj = {load_projection(*store_,source,down_name,down_type,hidden,intermediate),std::nullopt};
             weights.stack.layers.push_back(std::move(layer));

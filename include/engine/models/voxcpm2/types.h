@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/models/voxcpm/prompt_audio.h"
+
 #include "engine/framework/runtime/session.h"
 
 #include <cstdint>
@@ -39,13 +41,7 @@ struct VoxCPM2PromptAudio {
   std::string text;
 };
 
-struct VoxCPM2EncodedPrompt {
-  std::string prompt_text;
-  std::vector<float> prompt_features;
-  int64_t prompt_patches = 0;
-  std::vector<float> reference_features;
-  int64_t reference_patches = 0;
-};
+using VoxCPM2EncodedPrompt = engine::models::voxcpm::EncodedPrompt;
 
 struct VoxCPM2Request {
   std::string text;

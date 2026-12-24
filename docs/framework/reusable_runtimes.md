@@ -18,6 +18,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
 | [VitsRuntime](../../include/engine/framework/modules/speech_decoders/vits_runtime.h) | `synthesize`, `cached_graph_count`, `release_runtime_graphs` | Token IDs → relative attention encoder → deterministic or stochastic duration → inverse flow → HiFi-GAN waveform |
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count`, `release_runtime_graphs` | Compatible mel → spectral head → ISTFT waveform |
+| [DacAutoencoderRuntime](../../include/engine/framework/codecs/dac_autoencoder_runtime.h) | `encode`, `decode`, `reset_stream`, `decode_step`, `release_encoder_graph`, `release_runtime_graphs` | DAC residual stages, optional mean encoder, causal or centered waveform decoding, optional sample-rate conditioning and latent tiling |
 | [MimiEncoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `encode_prompt`, `encode`, `encode_streaming`, `reset_streaming`, `clear_runtime_cache` | Mono prompt → speaker conditioning, or audio → residual vector quantizer (RVQ) codes |
 | [MimiDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode_codes`, `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents or RVQ codes → mono audio |
 | [OobleckAudioVaeRuntime](../../include/engine/framework/codecs/oobleck_audio_vae_runtime.h) | `encode_planar`, `decode_planar`, `decode`, `release_runtime_graphs` | Waveform VAE with SnakeBeta residual blocks. LongCat enables the WavVAE resampling shortcuts. |
@@ -153,3 +154,36 @@ T5; [SoulX-Singer](../../src/models/soulx_singer) uses Vocos. Compare component
 outputs on controlled inputs, A→B→A reuse and release/reprepare; measure warmed
 end-to-end cost when migrating an optimized caller. Preserve existing event
 counts, first-audio timing and chunk state in streaming codec migrations.
+
+## DAC autoencoder
+
+VoxCPM1 and VoxCPM2 use the causal encoder and decoder. MiraTTS binds only
+the centered decoder and applies FlashSR after decoding. The session supplies
+the tensor source, execution context, checkpoint prefixes, channel counts,
+strides, padding convention and optional conditioning table.
+The execution context must outlive the runtime. Serialize access to each instance.
+
+- `encode` accepts mono samples at the configured input rate and returns
+  frame-major mean latents. VoxCPM pads prompts on the left and references
+  on the right. Resampling and silence trimming happen before encoding.
+- `decode` accepts frame-major or channel-major latents. The session option
+  `<family>.vae_tile_frames` maps to `DacAutoencoderOptions::tile_frames`.
+  Zero decodes the full input. Positive sizes bound the new frames per tile
+  plus automatically derived convolution context and any graph reservation.
+  The decoder reuses one graph across tiles and copies each output interval once.
+  Smaller tiles trade extra computation for less activation memory.
+- VoxCPM1 and VoxCPM2 also support `vae_encode_tile_frames`. Zero keeps
+  the full encoder. Positive sizes count retained latent frames. The reference
+  length limit still applies. Alignment padding is applied once per utterance.
+  Tiling can reduce encoder workspace at the cost of recomputing context.
+  Small rounding differences in prompt latents can change subsequent sampling
+  and utterance length even with a fixed seed. Keep encoder tiling disabled
+  to reproduce untiled results.
+- `vae_tile_overlap_frames` and `vae_encode_tile_overlap_frames` override
+  the context of the corresponding active tile. Omit them for the computed
+  minimum. Smaller values are rejected. Causal paths use left context only.
+  Centered decoding uses the specified context on both sides.
+- For incremental causal decoding, call `reset_stream` before each utterance
+  and pass one frame-aligned patch per `decode_step`. The streaming graph owns
+  convolution history independently of the full decoder and encoder.
+  Releasing all graphs clears that history and keeps the bound weights.

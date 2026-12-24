@@ -107,8 +107,11 @@ VoxCPM2DiTConfig parse_dit_config(const json::Value & value) {
     return config;
 }
 
-VoxCPM2AudioVAEConfig parse_audio_vae_config(const json::Value & value) {
-    VoxCPM2AudioVAEConfig config;
+codecs::DacAutoencoderConfig parse_audio_vae_config(const json::Value & value) {
+    codecs::DacAutoencoderConfig config;
+    config.padding = codecs::DacPadding::Causal;
+    config.depthwise = true;
+    config.conditioning_prefix = "decoder.sr_cond_model";
     config.encoder_dim = json::require_i64(value, "encoder_dim");
     config.encoder_rates = json::require_i64_array(value, "encoder_rates");
     config.latent_dim = json::require_i64(value, "latent_dim");

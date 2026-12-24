@@ -8,8 +8,6 @@
 #include "engine/community_models/vieneu_v3_turbo/text_frontend.h"
 #include "engine/community_models/vieneu_v3_turbo/speaker_encoder.h"
 #include "engine/community_models/vieneu_v3_turbo/talker.h"
-#include "engine/community_models/vieneu_v3_turbo/tokenizer_speech_decoder.h"
-#include "engine/community_models/vieneu_v3_turbo/tokenizer_speech_encoder.h"
 #include "engine/community_models/vieneu_v3_turbo/tokenizer_text.h"
 
 #include "engine/framework/codecs/moss_audio_tokenizer_codec_runtime.h"

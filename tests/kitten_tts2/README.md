@@ -55,6 +55,20 @@ Metal, pass `metal` with the same NEON vocoder plan.
 The probe checks invalid execution plans, seeded repeats, voice switching,
 long-form chunks, and unknown-voice rejection.
 
+### HIP Q4_0 decode regression
+
+Configure with `-DENGINE_ENABLE_HIP=ON -DENGINE_BUILD_MODEL_TESTS=ON`. The test
+uses the `kitten_tts2_20261021_q4_0` package under `models/` by default. For a
+different location, set `-DAUDIOCPP_KITTEN_TTS2_Q4_TEST_MODEL=/path/to/model.gguf`.
+
+```sh
+cmake --build build-kitten2 --target kitten_tts2_hip_q4_test
+ctest --test-dir build-kitten2 -R '^kitten_tts2_hip_q4_test$' --output-on-failure
+```
+
+The test checks for finite, non-silent output in fresh HIP sessions using
+`native` and explicit `q4_0` weights. It skips if the GGUF or HIP device is missing.
+
 ### Updated BF16, Q8 and hybrid Q4
 
 Build `kitten_tts2_session_probe` with `-DENGINE_BUILD_MODEL_TESTS=ON` in both

@@ -460,8 +460,10 @@ struct FlowGraph {
         ggml_build_forward_expand(graph, guided_velocity.tensor);
         auto optimization = runtime::graph_optimization_options_for_backend(execution.backend_type() == core::BackendType::Cpu
             ? runtime::GraphOptimizationBackend::Cpu : runtime::GraphOptimizationBackend::Gpu);
-        // Metal MUL requires its left input to have the output shape.
-        if (execution.backend_type() == core::BackendType::Metal) {
+        // Metal MUL requires its left input to have the output shape. Vulkan
+        // computes without an error but returns wrong velocities.
+        if (execution.backend_type() == core::BackendType::Metal ||
+            execution.backend_type() == core::BackendType::Vulkan) {
             optimization.fold_two_sided_broadcast_repeats = false;
         }
         // Identity folding updates src edges but not view_src. Keep copies

@@ -43,6 +43,11 @@ std::shared_ptr<const MiraTTSAssets> load_mira_tts_assets(
     out->resources = engine::model_spec::load_resource_bundle(
         model_path, engine::model_spec::default_spec_path(kFamily));
     out->config = parse_config(out->resources);
+    out->decoder.decoder_prefix = "model";
+    out->decoder.latent_dim = 1024;
+    out->decoder.decoder_dim = 1536;
+    out->decoder.decoder_rates = {8, 5, 4, 2};
+    out->decoder.output_sample_rate = out->config.sample_rate;
     out->language_model_weights = out->resources.open_tensor_source("language_model");
     out->speaker_encoder_weights = out->resources.open_tensor_source("speaker_encoder");
     out->processor_weights = out->resources.open_tensor_source("processor");

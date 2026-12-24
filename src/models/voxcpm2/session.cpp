@@ -1,4 +1,5 @@
 #include "engine/models/voxcpm2/session.h"
+#include "engine/models/voxcpm/prompt_audio.h"
 
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/io/filesystem.h"
@@ -254,6 +255,10 @@ void validate_session_options(
         key == "voxcpm2.audiovae_graph_arena_mb" ||
         key == "voxcpm2.audiovae_encoder_graph_context_mb" ||
         key == "voxcpm2.audiovae_encoder_graph_arena_mb" ||
+        key == "voxcpm2.vae_tile_frames" ||
+        key == "voxcpm2.vae_tile_overlap_frames" ||
+        key == "voxcpm2.vae_encode_tile_frames" ||
+        key == "voxcpm2.vae_encode_tile_overlap_frames" ||
         key == "voxcpm2.audiovae_latent_capacity" ||
         key == "voxcpm2.audiovae_tile_frames" ||
         key == "voxcpm2.exec_plan" ||
@@ -343,28 +348,37 @@ VoxCPM2SessionBase::VoxCPM2SessionBase(runtime::TaskSpec task,
   }
   generator_config_.optimized = perf_mode == "cuda_perf";
   debug::trace_log_scalar("voxcpm2.perf_mode", perf_mode);
-  decoder_config_.weight_context_bytes = runtime::parse_size_mb_option(
+  codecs::DacAutoencoderOptions codec;
+  codec.trace_name = "voxcpm2.audiovae";
+  codec.frame_alignment = assets_->config.patch_size;
+  codec.weight_context_bytes = runtime::parse_size_mb_option(
       options.options, {"voxcpm2.audiovae_weight_context_mb"},
-      decoder_config_.weight_context_bytes);
-  decoder_config_.graph_context_bytes = runtime::parse_size_mb_option(
+      codec.weight_context_bytes);
+  codec.graph_context_bytes = runtime::parse_size_mb_option(
       options.options, {"voxcpm2.audiovae_graph_arena_mb", "voxcpm2.audiovae_graph_context_mb"},
-      decoder_config_.graph_context_bytes);
-  decoder_config_.encoder_graph_context_bytes = runtime::parse_size_mb_option(
+      codec.graph_context_bytes);
+  codec.encoder_graph_context_bytes = runtime::parse_size_mb_option(
       options.options, {"voxcpm2.audiovae_encoder_graph_arena_mb", "voxcpm2.audiovae_encoder_graph_context_mb"},
-      decoder_config_.encoder_graph_context_bytes);
-  decoder_config_.latent_frame_capacity = runtime::parse_positive_i64_option(
+      codec.encoder_graph_context_bytes);
+  codec.latent_frame_capacity = runtime::parse_positive_i64_option(
       options.options, {"voxcpm2.audiovae_latent_capacity"},
-      decoder_config_.latent_frame_capacity);
-  decoder_config_.tile_frames = runtime::parse_i64_option(
-      options.options, {"voxcpm2.audiovae_tile_frames"})
-      .value_or(decoder_config_.tile_frames);
-  decoder_config_.encoder_sample_capacity = runtime::parse_positive_i64_option(
+      codec.latent_frame_capacity);
+  codec.tile_frames = runtime::parse_i64_option(
+      options.options, {"voxcpm2.vae_tile_frames", "voxcpm2.audiovae_tile_frames"})
+      .value_or(codec.tile_frames);
+  codec.tile_overlap_frames = runtime::parse_i64_option(
+      options.options, {"voxcpm2.vae_tile_overlap_frames"});
+  codec.encode_tile_frames = runtime::parse_i64_option(
+      options.options, {"voxcpm2.vae_encode_tile_frames"}).value_or(0);
+  codec.encode_tile_overlap_frames = runtime::parse_i64_option(
+      options.options, {"voxcpm2.vae_encode_tile_overlap_frames"});
+  codec.encoder_sample_capacity = runtime::parse_positive_i64_option(
       options.options, {"voxcpm2.audiovae_encoder_sample_capacity"},
-      decoder_config_.encoder_sample_capacity);
+      codec.encoder_sample_capacity);
   parse_weight_type(options.options, "voxcpm2.weight_type",
                     generator_config_.weight_storage_type);
   parse_weight_type(options.options, "voxcpm2.audiovae_weight_type",
-                    decoder_config_.weight_storage_type);
+                    codec.weight_storage_type);
   if (const auto mem_saver =
           runtime::find_option(options.options, {"voxcpm2.mem_saver"})) {
     generator_config_.mem_saver =
@@ -401,11 +415,11 @@ VoxCPM2SessionBase::VoxCPM2SessionBase(runtime::TaskSpec task,
 
   generator_ = std::make_unique<VoxCPM2FeatureGeneratorRuntime>(
       assets_, execution_context(), generator_config_);
-  decoder_ = std::make_unique<VoxCPM2AudioVAEDecoderRuntime>(
-      assets_,
+  decoder_ = std::make_unique<codecs::DacAutoencoderRuntime>(
+      *assets_->audiovae_weights,
       decoder_execution_context_ ? *decoder_execution_context_
                                  : execution_context(),
-      decoder_config_);
+      assets_->config.audio_vae, codec);
 }
 
 VoxCPM2SessionBase::~VoxCPM2SessionBase() = default;
@@ -474,8 +488,8 @@ runtime::TaskResult VoxCPM2SessionBase::run_offline_request(const runtime::TaskR
     generator_ms += engine::debug::elapsed_ms(generator_start, Clock::now());
 
     const auto decoder_start = Clock::now();
-    auto audio = decoder_->decode_features(generated.decode_features,
-                                           generated.decode_patches);
+    auto audio = decoder_->decode(generated.decode_features,
+                                  generated.decode_patches * assets_->config.patch_size);
     if (generated.decode_trim_patches > 0) {
       const int64_t trim_samples =
           generated.decode_trim_patches * assets_->config.patch_size *
@@ -585,9 +599,9 @@ VoxCPM2SessionBase::run_streaming_request(
     ++emitted_chunks;
   };
   auto decode = [&](const runtime::StreamingAudioWindow<float> &window) {
-    auto audio = decoder_->decode_features(
+    auto audio = decoder_->decode(
         std::vector<float>(window.data, window.data + window.frames() * window.frame_width),
-        static_cast<int64_t>(window.frames()));
+        static_cast<int64_t>(window.frames()) * assets_->config.patch_size);
     const size_t context_samples = window.left_frames * samples_per_patch;
     if (context_samples > audio.samples.size()) {
       throw std::runtime_error("VoxCPM2 streaming context trim exceeds chunk audio length");
@@ -742,7 +756,7 @@ void VoxCPM2SessionBase::release_request_runtime_memory() {
     return;
   }
   generator_->release_runtime_memory();
-  decoder_->release_runtime_memory();
+  decoder_->release_runtime_graphs();
 }
 
 const std::optional<runtime::AudioBuffer> &
@@ -793,8 +807,8 @@ const VoxCPM2EncodedPrompt *VoxCPM2SessionBase::encoded_prompt_for_request(
 
   const auto encode_start = Clock::now();
   EncodedPromptCacheEntry entry;
-  entry.encoded =
-      decoder_->encode_prompt_audio(prompt_audio, prompt_text, reference_audio);
+  entry.encoded = voxcpm::encode_prompt(*decoder_, assets_->config.audio_vae, assets_->config.patch_size,
+      prompt_audio, prompt_text, reference_audio);
   const double encode_ms = engine::debug::elapsed_ms(encode_start);
   if (encoded_prompt_cache_.capacity() == 0) {
     uncached_encoded_prompt_ = std::move(entry);
