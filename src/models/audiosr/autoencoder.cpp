@@ -267,6 +267,10 @@ core::TensorValue vae_attention(
     const int64_t tokens = height * width;
     q = modules::ReshapeModule({core::TensorShape::from_dims({batch, channels, tokens})}).build(ctx, q);
     q = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, q);
+    // CPU mul_mat requires a unit stride along the query channel dimension.
+    if (ctx.backend_type == core::BackendType::Cpu) {
+        q = core::ensure_backend_addressable_layout(ctx, q);
+    }
     k = modules::ReshapeModule({core::TensorShape::from_dims({batch, channels, tokens})}).build(ctx, k);
     v = modules::ReshapeModule({core::TensorShape::from_dims({batch, channels, tokens})}).build(ctx, v);
     auto scores = modules::MatMulModule().build(ctx, q, k);

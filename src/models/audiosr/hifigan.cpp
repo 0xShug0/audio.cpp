@@ -51,7 +51,8 @@ AudioSRHiFiGanRuntime::AudioSRHiFiGanRuntime(
         throw std::runtime_error("AudioSR HiFi-GAN requires tensor source");
     }
     auto config = make_hifigan_config(assets->config, weight_type);
-    config.lower_padded_conv_transpose_as_crop = execution.backend_type() == core::BackendType::Vulkan;
+    config.lower_padded_conv_transpose_as_crop = execution.backend_type() == core::BackendType::Cpu ||
+                                                 execution.backend_type() == core::BackendType::Vulkan;
     impl_ = std::make_unique<Impl>(engine::modules::HifiGanVocoderComponent::load_from_tensor_source(
         assets->weights,
         execution.config(),
