@@ -467,7 +467,7 @@ Qwen3TTSSession::Qwen3TTSSession(
         talker_weights_,
         assets_->config.talker.max_position_embeddings,
         assets_->config.max_new_tokens);
-    const auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(
+    auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(
         assets_->resources.parse_json("speech_tokenizer_config"));
     speech_decoder_code_groups_ = decoder_config.num_quantizers;
     if (decoder_plan.impl == "rknn") {
@@ -479,6 +479,8 @@ Qwen3TTSSession::Qwen3TTSSession(
             decoder_config.num_quantizers, decoder_config.head_dim,
             decoder_config.sliding_window, decoder_config.rope_theta);
     } else {
+        decoder_config.prefer_hip_sgemm = task_.mode == runtime::RunMode::Offline &&
+            conv_weight_storage_type_ == engine::assets::TensorStorageType::F32;
         speech_decoder_ = std::make_unique<codecs::Qwen3SpeechTokenizerDecoderRuntime>(
             assets_->speech_tokenizer_weights, decoder_config, execution_context(),
             speech_decoder_graph_arena_bytes_, speech_decoder_constant_context_bytes_,

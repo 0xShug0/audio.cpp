@@ -1,4 +1,5 @@
 #include "engine/framework/codecs/qwen3_audio_tokenizer_runtime.h"
+#include "qwen3_decoder_lowering.h"
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
@@ -1053,7 +1054,8 @@ public:
         core::ConstantTensorCache & constants,
         size_t graph_arena_bytes,
         bool flash_attention,
-        Qwen3SpeechDecoderStreamState * stream_state = nullptr)
+        Qwen3SpeechDecoderStreamState * stream_state = nullptr,
+        bool prefer_hip_sgemm = false)
         : weights_(std::move(weights)),
           stream_state_(stream_state),
           code_frames_(code_frames),
@@ -1143,6 +1145,7 @@ public:
             hidden = causal_conv_transpose1d(build_ctx, hidden, stage.upconv, constants, stream_.get());
             hidden = convnext(build_ctx, hidden, stage.convnext, constants, stream_.get());
         }
+        const auto * waveform_input = hidden.tensor;
         hidden = causal_conv1d(build_ctx, hidden, weights_->decoder_input_conv, constants, stream_.get());
         for (const auto & block : weights_->decoder_blocks) {
             hidden = snake_beta(
@@ -1166,6 +1169,8 @@ public:
         ggml_set_output(output_);
         graph_ = ggml_new_graph_custom(ctx_.get(), graph_node_capacity(config), false);
         ggml_build_forward_expand(graph_, output_);
+        apply_qwen3_decoder_lowering(
+            graph_, waveform_input, execution_context.backend_type(), execution_context.config().impl, prefer_hip_sgemm);
         if (stream_ != nullptr) {
             stream_->expand(build_ctx, graph_);
             stream_state_->allocate(backend_);
@@ -1415,7 +1420,9 @@ runtime::AudioBuffer Qwen3SpeechTokenizerDecoderRuntime::decode(const Qwen3Speec
                 *execution_context_,
                 *constants_,
                 graph_arena_bytes_,
-                flash_attention_);
+                flash_attention_,
+                nullptr,
+                weights_->config.prefer_hip_sgemm);
             graph_build_ms += engine::debug::elapsed_ms(build_start, Clock::now());
             graph = std::move(replacement);
             ++graph_rebuilds;

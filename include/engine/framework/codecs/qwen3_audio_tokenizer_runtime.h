@@ -42,6 +42,8 @@ struct Qwen3AudioTokenizerDecoderConfig {
     float rms_norm_eps = 1.0e-5F;
     std::vector<int64_t> upsample_rates;
     std::vector<int64_t> upsampling_ratios;
+    // Model opt-in for large F32 matmuls in decode(), not streaming graphs.
+    bool prefer_hip_sgemm = false;
 };
 
 Qwen3AudioTokenizerDecoderConfig parse_qwen3_audio_tokenizer_decoder_config(const io::json::Value & root);

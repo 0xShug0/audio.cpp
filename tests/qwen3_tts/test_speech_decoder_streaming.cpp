@@ -4,7 +4,9 @@
 #include "engine/framework/debug/profiler.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 
@@ -16,6 +18,7 @@ int main(int argc, char ** argv) {
     try {
         std::string model, text;
         bool native = false;
+        bool compare_hip_sgemm = false;
         auto conv_storage = engine::assets::TensorStorageType::F32;
         engine::core::BackendConfig backend;
         backend.threads = 8;
@@ -25,6 +28,7 @@ int main(int argc, char ** argv) {
             if (arg == "--model" && i + 1 < argc) model = argv[++i];
             else if (arg == "--text" && i + 1 < argc) text = argv[++i];
             else if (arg == "--native") native = true;
+            else if (arg == "--compare-hip-sgemm") compare_hip_sgemm = true;
             else if (arg == "--conv-type" && i + 1 < argc) {
                 const std::string value(argv[++i]);
                 if (value == "f32") conv_storage = engine::assets::TensorStorageType::F32;
@@ -34,14 +38,19 @@ int main(int argc, char ** argv) {
             else if (arg == "--backend" && i + 1 < argc) {
                 const std::string value(argv[++i]);
                 if (value == "cuda") backend.type = engine::core::BackendType::Cuda;
+                else if (value == "hip") backend.type = engine::core::BackendType::Hip;
                 else if (value == "cpu") backend.type = engine::core::BackendType::Cpu;
-                else throw std::runtime_error("test backend must be cpu or cuda");
+                else throw std::runtime_error("test backend must be cpu, cuda or hip");
             } else if (arg == "--log" && i + 1 < argc) {
                 logging.enabled = true;
                 logging.file_path = argv[++i];
             } else throw std::runtime_error("unknown test argument: " + arg);
         }
         if (model.empty()) throw std::runtime_error("--model GGUF is required");
+        if (compare_hip_sgemm &&
+            (backend.type != engine::core::BackendType::Hip || conv_storage != engine::assets::TensorStorageType::F32)) {
+            throw std::runtime_error("--compare-hip-sgemm requires --backend hip --conv-type f32");
+        }
         engine::debug::configure_logging(logging);
         namespace qwen = engine::models::qwen3_tts;
         auto assets = qwen::load_qwen3_tts_assets(model);
@@ -80,10 +89,42 @@ int main(int argc, char ** argv) {
             codes = step->generate(prompt_builder.build_prefill(request), request.generation).generated_codes;
             if (codes.frames <= 23) throw std::runtime_error("test text generated too few speech frames");
         }
+        auto config = engine::codecs::parse_qwen3_audio_tokenizer_decoder_config(
+            assets->resources.parse_json("speech_tokenizer_config"));
+        if (compare_hip_sgemm) {
+            // Use identical codes and warm both graphs. Timing is diagnostic, not a pass criterion.
+            auto decode = [&](bool prefer_sgemm) {
+                config.prefer_hip_sgemm = prefer_sgemm;
+                engine::codecs::Qwen3SpeechTokenizerDecoderRuntime decoder(
+                    assets->speech_tokenizer_weights, config, execution, arena, arena, storage, conv_storage, false);
+                decoder.decode(codes);
+                const auto start = std::chrono::steady_clock::now();
+                auto audio = decoder.decode(codes);
+                const auto elapsed_ms = engine::debug::elapsed_ms(start);
+                std::cout << "frames=" << codes.frames << " prefer_hip_sgemm=" << prefer_sgemm
+                          << " decode_ms=" << elapsed_ms << '\n';
+                return audio;
+            };
+            const auto reference = decode(false);
+            const auto result = decode(true);
+            if (reference.samples.empty() || result.samples.size() != reference.samples.size()) {
+                throw std::runtime_error("missing audio or decoder length mismatch");
+            }
+            double error = 0, energy = 0;
+            for (size_t i = 0; i < reference.samples.size(); ++i) {
+                const double expected = reference.samples[i];
+                const double delta = result.samples[i] - expected;
+                error += delta * delta;
+                energy += expected * expected;
+            }
+            if (!(energy > 0)) throw std::runtime_error("invalid reference audio");
+            const double relative = std::sqrt(error / energy);
+            std::cout << "relative_l2=" << std::scientific << std::setprecision(6) << relative << '\n';
+            if (!std::isfinite(relative) || relative > 1e-4) throw std::runtime_error("HIP SGEMM decoder mismatch");
+            return 0;
+        }
         engine::codecs::Qwen3SpeechTokenizerDecoderRuntime decoder(
-            assets->speech_tokenizer_weights,
-            engine::codecs::parse_qwen3_audio_tokenizer_decoder_config(assets->resources.parse_json("speech_tokenizer_config")),
-            execution, arena, arena, storage, conv_storage, false, true);
+            assets->speech_tokenizer_weights, config, execution, arena, arena, storage, conv_storage, false, true);
         const auto reference = decoder.decode(codes);
         const size_t samples_per_frame = reference.samples.size() / static_cast<size_t>(codes.frames);
         if (samples_per_frame * codes.frames != reference.samples.size()) {
