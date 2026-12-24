@@ -501,16 +501,23 @@ struct DacAutoencoderRuntime::Impl {
             tile = frames;
         runtime::AudioBuffer audio{config.output_sample_rate, 1, {}};
         std::vector<float> planar;
-        // Shift boundary windows inwards so all tiles share one graph. Centered
-        // convolutions must see the true signal ends, including the partial tail.
-        auto & graph = prepare_decoder(window, incremental);
+        auto * active = &prepare_decoder(window, incremental);
         // Odd strides with symmetric cropping shorten only the final tile.
-        const auto tail = config.padding == DacPadding::SymmetricCrop ? window * decoder_stride - graph.output->ne[0] : 0;
+        const bool crop = config.padding == DacPadding::SymmetricCrop;
+        const auto tail = crop ? window * decoder_stride - active->output->ne[0] : 0;
         audio.samples.resize(frames * decoder_stride - tail);
         for (int64_t first = 0; first < frames; first += tile) {
             const auto end = std::min(first + tile, frames);
-            const auto left = std::clamp<int64_t>(first - halo, 0, frames - window);
-            const auto right = left + window;
+            // Reuse the full graph for interior tiles. A cropped final tile only
+            // needs its left context. Drop the full workspace before downsizing.
+            const auto width = crop && end == frames ? std::min(window, frames - first + halo) : window;
+            if (width < window) {
+                decoder.reset();
+                active = &prepare_decoder(width, false);
+            }
+            auto & graph = *active;
+            const auto left = std::clamp<int64_t>(first - halo, 0, frames - width);
+            const auto right = left + width;
             if (layout == DacLatentLayout::ChannelMajor && window == frames && graph.capacity == frames) {
                 graph.compute(data.data());
             } else {

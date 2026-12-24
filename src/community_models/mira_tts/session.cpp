@@ -308,6 +308,8 @@ runtime::AudioBuffer MiraTTSOfflineSession::synthesize_text(
     const auto decoder_start = Clock::now();
     const auto decoded = decoder_->decode(latents, static_cast<int64_t>(speech_codes.size()),
                                           codecs::DacLatentLayout::ChannelMajor);
+    // FlashSR consumes host samples and no longer needs the DAC workspace.
+    decoder_->release_runtime_graphs();
     const auto upsample_start = Clock::now();
     auto enhanced = upsampler_.super_resolve_mono_16k(decoded.samples);
     debug::timing_log_scalar("mira_tts.decoder.flashsr_ms", debug::elapsed_ms(upsample_start));
