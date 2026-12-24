@@ -50,6 +50,11 @@ kernels::Isa encoder_kernels(const runtime::SessionOptions & options, const mode
     return kernels::select(runtime::find_option(options.options, {"tinyasr.encoder_kernels"}).value_or("auto"), execution);
 }
 
+bool cpu_repack(const runtime::SessionOptions & options) {
+    return runtime::parse_bool_option(runtime::find_option(options.options, {"tinyasr.cpu_repack"}).value_or("true"),
+                                      "tinyasr.cpu_repack");
+}
+
 class TinyAsrSession final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
 public:
     TinyAsrSession(runtime::TaskSpec task, const runtime::SessionOptions & options, std::shared_ptr<const Assets> assets,
@@ -57,7 +62,8 @@ public:
         : RuntimeSessionBase(options), task_(task), assets_(std::move(assets)), contract_(std::move(contract)),
           // The VAD and the decoder take one 32 ms or 40 ms step per graph: threads cost more than they save.
           cpu_({core::BackendType::Cpu, 0, 1}),
-          encoder_(*assets_, execution_context(), encoder_kernels(options, *contract_, execution_context())),
+          encoder_(*assets_, execution_context(), encoder_kernels(options, *contract_, execution_context()),
+                   cpu_repack(options)),
           decoder_(*assets_, cpu_),
           vad_(std::make_shared<models::silero_vad::SileroWeights>(
                    models::silero_vad::SileroWeights{assets_->vad_weights}),

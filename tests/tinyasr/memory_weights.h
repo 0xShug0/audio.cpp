@@ -2,6 +2,8 @@
 
 #include "engine/framework/assets/tensor_source.h"
 
+#include <ggml.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -16,7 +18,7 @@
 
 namespace engine::community_models::tinyasr {
 
-// F32 tensors held in memory; zeros unless values are given.
+// Tensors held in memory; zeros unless values are given.
 class MemoryWeights final : public assets::TensorSource {
 public:
     void add(const std::string & name, const std::vector<int64_t> & shape, std::vector<float> values = {}) {
@@ -29,10 +31,16 @@ public:
         add(name + ".weight", {out, in});
         add(name + ".bias", {out}, std::move(bias));
     }
+    // Serves the matrices whose rows fill whole blocks in this type.
+    void quantize(ggml_type type) { type_ = type; }
     const std::filesystem::path & source_path() const noexcept override { return path_; }
     bool has_tensor(std::string_view name) const noexcept override { return tensors_.count(std::string(name)) != 0; }
     assets::TensorMetadata require_metadata(std::string_view name) const override {
-        return {std::string(name), "F32", tensors_.at(std::string(name)).first};
+        const auto & shape = tensors_.at(std::string(name)).first;
+        if (!ggml_is_quantized(type_) || shape.size() != 2 || shape[1] % ggml_blck_size(type_) != 0) {
+            return {std::string(name), "F32", shape};
+        }
+        return {std::string(name), type_ == GGML_TYPE_Q4_0 ? "Q4_0" : "Q8_0", shape};
     }
     std::vector<assets::TensorMetadata> tensors() const override {
         std::vector<assets::TensorMetadata> result;
@@ -42,7 +50,13 @@ public:
     assets::RawTensorData require_tensor_data(std::string_view name) const override {
         const auto & values = tensors_.at(std::string(name)).second;
         assets::RawTensorData data{require_metadata(name), std::vector<std::byte>(values.size() * sizeof(float))};
-        std::memcpy(data.bytes.data(), values.data(), data.bytes.size());
+        if (data.metadata.dtype == "F32") {
+            std::memcpy(data.bytes.data(), values.data(), data.bytes.size());
+        } else {
+            const auto & shape = data.metadata.shape;
+            data.bytes.resize(static_cast<size_t>(shape[0]) * ggml_row_size(type_, shape[1]));
+            ggml_quantize_chunk(type_, values.data(), data.bytes.data(), 0, shape[0], shape[1], nullptr);
+        }
         return data;
     }
     std::vector<float> require_f32(std::string_view name, const std::optional<std::vector<int64_t>> & shape) const override {
@@ -58,6 +72,7 @@ public:
 
 private:
     std::filesystem::path path_;
+    ggml_type type_ = GGML_TYPE_F32;
     std::map<std::string, std::pair<std::vector<int64_t>, std::vector<float>>> tensors_;
 };
 

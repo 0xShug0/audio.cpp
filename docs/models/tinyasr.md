@@ -55,15 +55,19 @@ python tools/gguf/tinyasr_convert.py --tzf tinyasr/models/en-ru-uk.tzf --vad tin
 | `f16` | 129.8 MB | The same values as F16 |
 | `f32` | 254.4 MB | The same values as F32 |
 
+A GGUF carries the model spec of the version that wrote it, and with it the list of session options. Files made before
+`tinyasr.cpu_repack` still load and use the repacked matrices, but reject the option as unknown: download or convert the
+file again to set it.
+
 The conversion is reproducible. With the embedded model spec of this version the files have these SHA-256 hashes; a
 change to `model_specs/tinyasr.json` changes them:
 
 | Type | SHA-256 |
 |---|---|
-| `q4_0` | `3bcbfc0fc904a95758fbb513051df5841ee19a54241ace4561150364aa2f4188` |
-| `q8_0` | `09ebcd00a69e6c6fe40787802af58747fc8db0d1447a7ed8c0d34756778fcac4` |
-| `f16` | `9e8d56ceed2c40f8c9b6fd55686205067a66ad54e0e98ac07178e1b9e304ada1` |
-| `f32` | `ab4907edceb8e79ccc3f5c4fd82624a190ebcc430c695f7bfa8a27e47a0452ee` |
+| `q4_0` | `3c4f1cb80a62c613b4fcfd8a2991935af90c68e4e013a0c9849f7c9139e08a44` |
+| `q8_0` | `4a5abeffab2f466ba4b7254ab67157a58b5e26702a177f0a685fafb6cbd17b36` |
+| `f16` | `5fa704b01c5ed2666715862c890475b1933f5c6c3f179537179e978bbad9b3b6` |
+| `f32` | `20f3c3b51847bf9fa1975a90183dd26a40e26bd283b1dd79d9b5ff5ad4c504c0` |
 
 `--checkpoint checkpoints/float32/en-ru-uk/model.safetensors` takes the published float32 checkpoint instead of the
 4-bit values. See the [accuracy](#accuracy) table before using it.
@@ -93,7 +97,8 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions -F model=tinyasr -F language=
 
 | Session option | Default | Meaning |
 |---|---|---|
-| `tinyasr.encoder_kernels` | `auto` | Fused CPU kernels of the encoder: `exact` gives the same bits as the ggml graph on x86-64, `avx2` computes the activations approximately and is faster (see [accuracy](#accuracy)), `off` keeps the ggml graph. `auto` is `exact` on an x86-64 CPU, `avx2` there with `--backend-impl optimized_v1`, and `off` on ARM, macOS, other backends and in MSVC builds. A version that cannot run is an error |
+| `tinyasr.encoder_kernels` | `auto` | Fused CPU kernels of the encoder: `exact` gives the same bits as the ggml graph with the same `cpu_repack` on x86-64, `avx2` computes the activations approximately and is faster (see [accuracy](#accuracy)), `off` keeps the ggml graph. `auto` is `exact` on an x86-64 CPU, `avx2` there with `--backend-impl optimized_v1`, and `off` on ARM, macOS, other backends and in MSVC builds. A version that cannot run is an error |
+| `tinyasr.cpu_repack` | `true` | On the CPU, keeps the quantized matrices of the encoder in the layouts of faster kernels: ggml's `CPU_REPACK` buffer (`Q4_0` on x86 with AVX2, `Q4_0` and `Q8_0` on ARM), its AMX buffer (both types) where the build and the CPU have it, and for `Q8_0` with `--backend-impl optimized_v1` and AVX-512 VNNI the packing of that implementation. They round differently, see [accuracy](#accuracy); `false` gives the texts of the ordinary matrices |
 
 ## Accuracy
 
@@ -103,12 +108,14 @@ text of the published TinyASR recognizer for the same recordings, made with its 
 | Model file, beams | `en` (647 clips) | `ru` (775 clips) | `uk` (750 clips) |
 |---|---:|---:|---:|
 | Original, 4 | 7.54 | 5.89 | 6.64 |
-| `q4_0`, 4 (default) | 7.42 | 5.95 | 6.65 |
+| `q4_0`, 4 (default) | 7.46 | 5.97 | 6.69 |
+| `q4_0`, 4, `cpu_repack=false` | 7.42 | 5.95 | 6.65 |
 | `q8_0`, 4 | 7.48 | 6.03 | 6.67 |
 | `f16`, 4 | 7.46 | 5.95 | 6.64 |
 | `f32`, 4 | 7.45 | 5.95 | 6.65 |
 | `f32` from `--checkpoint`, 4 | 7.97 | 5.98 | 6.85 |
-| `q4_0`, 1 | 7.83 | 6.15 | 7.04 |
+| `q4_0`, 1 | 7.79 | 6.21 | 7.01 |
+| `q4_0`, 1, `cpu_repack=false` | 7.83 | 6.15 | 7.04 |
 
 The segmentation rules and the kind of beam search were chosen on a part of these clips: 260 `en`, 321 `ru` and
 323 `uk` ones. On the other clips, which were not used to tune the port, `q4_0` with 4 beams compares like this:
@@ -116,39 +123,59 @@ The segmentation rules and the kind of beam search were chosen on a part of thes
 | Held-out clips, 4 beams | `en` (387) | `ru` (454) | `uk` (427) |
 |---|---:|---:|---:|
 | Original | 7.36 | 5.68 | 6.65 |
-| `q4_0` | 7.16 | 5.73 | 6.72 |
-| Difference, 95 % interval | [-0.59; +0.10] | [-0.17; +0.28] | [-0.13; +0.30] |
+| `q4_0` | 7.26 | 5.77 | 6.78 |
+| Difference, 95 % interval | [-0.45; +0.19] | [-0.13; +0.31] | [-0.06; +0.35] |
 
 On all clips the 95 % paired bootstrap intervals of the difference include zero in all three languages too:
-[-0.38; +0.09], [-0.11; +0.23] and [-0.16; +0.18]. 74 to 82 % of the texts are identical to the character.
+[-0.31; +0.11], [-0.07; +0.25] and [-0.12; +0.21]. 74 to 82 % of the texts are identical to the character.
 The files with the published 4-bit values are closer to the original than the float32 checkpoint, so there is little
 reason to use `--checkpoint`.
 
 Against a PyTorch implementation with the same weights, the `f32` file gives a relative error below 1.2e-6 in the
 encoder output and the same greedy text for 766 of the 775 Russian clips. The other 9 are longer than 20 s, where this
-port applies the length limit and the PyTorch code does not. With `q4_0` 94 % of the greedy texts are the same: ggml
-quantizes the activations too, which changes a word here and there without changing the WER.
+port applies the length limit and the PyTorch code does not. With `q4_0` and the ordinary matrices 94 % of the greedy
+texts are the same: ggml quantizes the activations too, which changes a word here and there without changing the WER.
 
-These tables were made with the default CPU backend and the ggml graph; the default `tinyasr.encoder_kernels=auto`
-gives the same texts there. On ARM and macOS `exact` may differ from the graph in the last bits: a ggml with Apple's
+These tables were made with the default CPU backend on a CPU with AVX2, where `tinyasr.encoder_kernels=auto` gives the
+texts of the ggml graph. On ARM and macOS `exact` may differ from the graph in the last bits: a ggml with Apple's
 Accelerate sums the means in single precision.
 
-The fast mode, `--backend-impl optimized_v1` with its `avx2` kernels, does not give identical results. With the `f32`
-file the kernels alone change none of the 2172 greedy texts. With `q4_0` and `q8_0` ggml quantizes the activations too, so
-a last bit grows: encoder values change by up to 2.5 % and the end-of-utterance score by up to 15 %, which can also move
-the end of an utterance to another pause. 5 to 11 % of the texts change, the WER does not get measurably worse:
+Two things change the rounding, and with quantized files ggml quantizes the activations after it, so a last bit grows
+into other words in 4 to 11 % of the texts: the repacked matrices, which are on by default, and the `avx2` kernels, which
+are on with `--backend-impl optimized_v1` (the fast mode). With `tinyasr.cpu_repack=false` and
+`tinyasr.encoder_kernels=exact` the texts are those of the plain ggml graph. With the `f32` file the `avx2` kernels alone
+change none of the 2172 greedy texts.
 
-| `q4_0`, 4 beams | `en` | `ru` | `uk` |
+| `q4_0`, 4 beams: ordinary / repacked matrices | `en` | `ru` | `uk` |
 |---|---:|---:|---:|
-| Default backend, graph or `exact` | 7.42 | 5.95 | 6.65 |
-| Default backend, `avx2` | 7.41 | 5.99 | 6.61 |
-| `optimized_v1`, graph | 7.47 | 5.98 | 6.65 |
-| `optimized_v1`, `avx2` (fast mode) | 7.41 | 5.94 | 6.64 |
+| Default backend, graph or `exact` | 7.42 / 7.46 | 5.95 / 5.97 | 6.65 / 6.69 |
+| Default backend, `avx2` | 7.41 / 7.44 | 5.99 / 5.98 | 6.61 / 6.65 |
+| `optimized_v1`, graph | 7.47 / 7.43 | 5.98 / 5.95 | 6.65 / 6.73 |
+| `optimized_v1`, `avx2` (fast mode) | 7.41 / 7.47 | 5.94 / 5.99 | 6.64 / 6.67 |
+| Default backend on a Xeon with AMX | 7.45 / 7.45 | 5.95 / 5.91 | 6.71 / 6.67 |
+| `optimized_v1` on a Xeon with AMX (fast mode) | 7.47 / 7.48 | 5.97 / 5.97 | 6.64 / 6.67 |
 
-The 95 % intervals of the differences between graph and `avx2` include zero, but with one beam the English one only
-touches it: 7.83 to 7.91, [+0.00; +0.17].
+In the default and in the fast mode, on both CPUs, the 95 % paired bootstrap intervals of the difference between ordinary
+and repacked matrices include zero for each language; so do those with one beam on the first CPU. The sum over all three
+languages was not planned: it was added after seeing that more of these differences go up than down. One of its five
+intervals leaves out zero, by a hair:
+
+| `q4_0`, all 2172 clips: repacked minus ordinary matrices | WER, points | 95 % interval |
+|---|---:|---:|
+| Fast mode, 4 beams | +0.05 | [+0.005; +0.095] |
+| Default backend, 4 beams | +0.03 | [-0.02; +0.09] |
+| Fast mode, 1 beam | +0.01 | [-0.04; +0.06] |
+| Default backend, 1 beam | -0.01 | [-0.05; +0.04] |
+| Fast mode on the Xeon with AMX, 4 beams | +0.02 | [-0.04; +0.07] |
+
+The fast mode with repacked matrices and 4 beams differs from the original by +0.02 [-0.09; +0.13] on the same clips.
+Between the graph and the `avx2` kernels the intervals include zero too, but with ordinary matrices and one beam the
+English one only touches it: 7.83 to 7.91, [+0.00; +0.17].
 
 ## Speed and memory
+
+The tables of this section were measured with `tinyasr.cpu_repack=false`. With the repacked matrices and the fast mode
+`q4_0` needs 15 % less time on 1 thread of the AMD Ryzen and 36 % less on the Intel Xeon.
 
 With the fast mode (`--backend-impl optimized_v1`, where `auto` takes the `avx2` kernels) and 4 beams on an AMD Ryzen 9
 5950X: 15 Russian clips (170 s) and one file of 5 minutes, server requests one after another, medians of 5
@@ -225,8 +252,9 @@ A repeated request returns the same text, segments and word times, in any order 
 threads. With `q4_0`, a change of one 16-bit step in the samples can already change a word in some recordings: ggml
 quantizes the activations too.
 
-CUDA, Vulkan and Metal have not been tested. There the encoder would run on the selected backend, and the VAD and the
-decoder always run on one CPU thread.
+Not measured, neither speed nor accuracy: ARM, where the repacked matrices are on by default too, macOS, and the GPU
+backends CUDA, Vulkan and Metal. On a GPU the encoder would run on the selected backend, and the VAD and the decoder
+always run on one CPU thread.
 
 ## Known limits
 

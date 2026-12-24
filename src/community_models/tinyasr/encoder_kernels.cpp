@@ -126,8 +126,22 @@ const float * floats(const ggml_tensor * tensor) {
     return static_cast<const float *>(tensor->data);
 }
 
+// Every kernel starts with this. GCC 13 makes ggml's repacked Q4_0 products for AVX2 return with the upper halves of
+// the registers in use: a function that takes a 256-bit argument leaves vzeroupper to its caller, and here the caller
+// ends in a tail call. Clang 18 emits it. SSE code, such as the exact rows in a build for any x86-64, is several times
+// slower until something clears them.
+#ifdef TINYASR_KERNELS_X86
+__attribute__((target("avx"))) void zero_upper() { _mm256_zeroupper(); }
+void clear_upper_halves() {
+    if (__builtin_cpu_supports("avx")) zero_upper();
+}
+#else
+void clear_upper_halves() {}
+#endif
+
 template <SwooshRow Row>
 void swoosh_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    clear_upper_halves();
     const auto & shape = *static_cast<const SwooshShape *>(userdata);
     const float * bias = dst->src[1] != nullptr ? floats(dst->src[1]) : nullptr;
     auto * values = static_cast<float *>(dst->data);
@@ -152,6 +166,7 @@ void bypass_row(const float * original, const float * x, const float * scale, fl
 }
 
 void bypass_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    clear_upper_halves();
     const auto factor = static_cast<int64_t>(reinterpret_cast<std::intptr_t>(userdata));
     const auto [begin, end] = thread_range(ggml_nrows(dst), 1, ith, nth);
     for (int64_t i = begin; i < end; ++i) {
@@ -161,6 +176,7 @@ void bypass_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
 }
 
 void bias_norm_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    clear_upper_halves();
     const float scale = std::exp(*static_cast<const float *>(userdata));
     const float * bias = floats(dst->src[1]);
     const int64_t width = dst->ne[0];
@@ -185,6 +201,7 @@ void bias_norm_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
 
 template <SwooshRow Row>
 void convolution_output_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    clear_upper_halves();
     constexpr int64_t kBlock = 16;
     const auto & edges = *static_cast<const std::vector<float> *>(userdata);
     const int64_t channels = dst->ne[0];
@@ -217,6 +234,7 @@ void convolution_output_op(ggml_tensor * dst, int ith, int nth, void * userdata)
 }
 
 void im2col_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    clear_upper_halves();
     const auto & shape = *static_cast<const Im2col *>(userdata);
     const auto * x = dst->src[0];
     const int64_t width = x->ne[0], height = x->ne[1], channels = x->ne[2];

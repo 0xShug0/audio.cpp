@@ -1,6 +1,8 @@
-// A small TinyASR encoder with random weights: one graph for changing lengths, and the CPU kernels against the graph.
+// A small TinyASR encoder with random weights: one graph for changing lengths, the CPU kernels against the graph, and
+// the repacked matrices against the ordinary ones.
 
 #include "../../src/community_models/tinyasr/encoder.h"
+#include "engine/framework/core/backend.h"
 #include "memory_weights.h"
 
 #include <cmath>
@@ -10,6 +12,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace core = engine::core;
@@ -45,7 +48,7 @@ private:
     std::mt19937 generator_{7};
 };
 
-ta::Assets small_model() {
+ta::Assets small_model(std::vector<int64_t> dims, ggml_type type) {
     ta::Assets model;
     auto & config = model.config;
     config.languages = {"en", "ru"};
@@ -53,7 +56,7 @@ ta::Assets small_model() {
     config.pos_dim = 48;
     config.num_encoder_layers = {1, 2, 1};
     config.downsampling_factors = {1, 2, 4};
-    config.encoder_dims = {32, 40, 24};
+    config.encoder_dims = std::move(dims);
     config.num_heads = {4, 4, 2};
     config.query_head_dims = {8, 8, 8};
     config.value_head_dims = {6, 6, 6};
@@ -109,18 +112,19 @@ ta::Assets small_model() {
     w.add("encoder.downsample_output.bias", {2}, 0.3F);
     w.add_layer("joiner.encoder_proj", {config.joiner_dim, config.encoder_dim()});
     w.add("lang_embed.weight", {2, config.encoder_dims[0]}, 0.5F);
+    w.weights->quantize(type);
     model.weights = w.weights;
     return model;
 }
 
-std::vector<float> run(ta::Encoder & encoder, int64_t frames) {
+std::vector<float> run(ta::Encoder & encoder, const ta::Assets & model, int64_t frames) {
     std::mt19937 generator(static_cast<uint32_t>(frames));
     std::normal_distribution<float> normal(0.0F, 3.0F);
     std::vector<float> features(static_cast<size_t>(frames * 80));
     for (auto & value : features) value = normal(generator);
     auto output = encoder.run(features, frames % 2);
-    check(output.frames > 0 && output.values.size() == static_cast<size_t>(output.frames * 40) &&
-              output.projected.size() == static_cast<size_t>(output.frames * 24),
+    check(output.frames > 0 && output.values.size() == static_cast<size_t>(output.frames * model.config.encoder_dim()) &&
+              output.projected.size() == static_cast<size_t>(output.frames * model.config.joiner_dim),
           "output size");
     output.values.insert(output.values.end(), output.projected.begin(), output.projected.end());
     for (const float value : output.values) check(std::isfinite(value), "non-finite output");
@@ -137,7 +141,7 @@ void test_changing_lengths(const ta::Assets & model, ta::kernels::Isa isa, const
     ta::Encoder encoder(model, execution, isa);
     for (const int64_t frames : {200, 25, 200, 200, 611, 26, 200, 25}) {
         ta::Encoder fresh(model, execution, isa);
-        check(same(run(encoder, frames), run(fresh, frames)), name + ", " + std::to_string(frames) + " frames");
+        check(same(run(encoder, model, frames), run(fresh, model, frames)), name + ", " + std::to_string(frames) + " frames");
     }
 }
 
@@ -149,23 +153,70 @@ void test_kernels(const ta::Assets & model) {
         core::ExecutionContext execution({core::BackendType::Cpu, 0, threads});
         ta::Encoder graph(model, execution, ta::kernels::Isa::Off), kernels(model, execution, ta::kernels::Isa::Exact);
         for (int64_t frames = 25; frames < 60; ++frames) {
-            check(same(run(kernels, frames), run(graph, frames)), "kernels with " + std::to_string(frames) + " frames");
+            check(same(run(kernels, model, frames), run(graph, model, frames)), "kernels, " + std::to_string(frames) + " frames");
         }
-        check(same(run(kernels, 611), run(graph, 611)), "kernels with 611 frames");
+        check(same(run(kernels, model, 611), run(graph, model, 611)), "kernels with 611 frames");
     }
 #else
     (void) model;
 #endif
 }
 
+double distance(const std::vector<float> & a, const std::vector<float> & b) {
+    check(a.size() == b.size(), "output size");
+    double difference = 0.0, norm = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        difference += std::pow(static_cast<double>(a[i]) - b[i], 2);
+        norm += std::pow(static_cast<double>(b[i]), 2);
+    }
+    return std::sqrt(difference / norm);
+}
+
+// The repacked matrices round differently, by less than the quantization itself, and the same with any number of
+// threads.
+void test_repack(ggml_type type) {
+    const auto full = small_model({64, 96, 32}, GGML_TYPE_F32), quantized = small_model({64, 96, 32}, type);
+    const core::ExecutionContext cpu({core::BackendType::Cpu, 0, 1});
+    const auto * implementations = ggml_backend_dev_get_impls(ggml_backend_get_device(cpu.backend()));
+    for (; *implementations != nullptr; ++implementations) {
+        const std::string implementation = *implementations;
+        core::ExecutionContext one({core::BackendType::Cpu, 0, 1, implementation});
+        core::ExecutionContext many({core::BackendType::Cpu, 0, 5, implementation});
+        ta::Encoder reference(full, many), plain(quantized, many);
+        ta::Encoder repacked(quantized, one, ta::kernels::Isa::Off, true),
+            threads(quantized, many, ta::kernels::Isa::Off, true);
+        const auto name = std::string(ggml_type_name(type)) + " on " + implementation;
+        bool expected = false;
+        for (auto * buffer_type : core::cpu_extra_buffer_types(one.backend())) {
+            expected = expected || (type == GGML_TYPE_Q4_0 &&
+                                    core::buffer_type_supports_matmul_weight(one.backend(), buffer_type, type, 64, 64));
+        }
+        check(!expected || repacked.repacked_matrices() > 0, name + ": nothing was repacked");
+        check(plain.repacked_matrices() == 0, name + ": repacked without the option");
+        // The number of rows of the activations takes every remainder modulo the blocks of the kernels.
+        for (int64_t frames = 25; frames < 58; ++frames) {
+            const auto values = run(repacked, quantized, frames);
+            check(same(run(threads, quantized, frames), values), name + ": differs between threads");
+            const auto ordinary = run(plain, quantized, frames);
+            const double rounding = distance(values, ordinary);
+            const double quantization = distance(ordinary, run(reference, full, frames));
+            check(rounding < quantization, name + ": " + std::to_string(rounding) + " from the ordinary matrices, " +
+                                                     std::to_string(quantization) + " from F32");
+        }
+        check(same(run(threads, quantized, 611), run(repacked, quantized, 611)), name + ": 611 frames");
+    }
+}
+
 }  // namespace
 
 int main() {
     try {
-        const auto model = small_model();
+        const auto model = small_model({32, 40, 24}, GGML_TYPE_F32);
         test_changing_lengths(model, ta::kernels::Isa::Off, "graph");
         test_changing_lengths(model, ta::kernels::Isa::Exact, "kernels");
         test_kernels(model);
+        test_repack(GGML_TYPE_Q4_0);
+        test_repack(GGML_TYPE_Q8_0);
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
         return 1;

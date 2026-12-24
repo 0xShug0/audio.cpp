@@ -4,6 +4,7 @@
 #include "../../src/community_models/tinyasr/encoder.h"
 #include "engine/community_models/kroko_asr/frontend.h"
 #include "engine/framework/audio/wav_reader.h"
+#include "engine/framework/runtime/options.h"
 
 #include <filesystem>
 #include <fstream>
@@ -25,9 +26,9 @@ void append(const std::filesystem::path & path, const std::vector<float> & value
 }  // namespace
 
 int main(int argc, char ** argv) {
-    if (argc != 9 && argc != 10) {
+    if (argc < 9 || argc > 11) {
         std::cerr << "usage: tinyasr_probe model.gguf 16k.wav first_sample end_sample language_index "
-                     "cpu|cuda|vulkan|metal threads new_output_dir [encoder_kernels]\n";
+                     "cpu|cuda|vulkan|metal threads new_output_dir [encoder_kernels [cpu_repack]]\n";
         return 2;
     }
     try {
@@ -45,7 +46,8 @@ int main(int argc, char ** argv) {
         engine::core::ExecutionContext execution(config);
         const engine::core::ExecutionContext cpu({engine::core::BackendType::Cpu, 0, 1});
         const auto assets = ta::load_assets(argv[1]);
-        ta::Encoder encoder(*assets, execution, ta::kernels::select(argc == 10 ? argv[9] : "auto", execution));
+        ta::Encoder encoder(*assets, execution, ta::kernels::select(argc > 9 ? argv[9] : "auto", execution),
+                            argc < 11 || engine::runtime::parse_bool_option(argv[10], "cpu_repack"));
         ta::Decoder decoder(*assets, cpu);
 
         const auto wav = engine::audio::read_wav_f32(std::filesystem::path(argv[2]));

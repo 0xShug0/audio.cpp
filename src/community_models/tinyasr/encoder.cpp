@@ -1,5 +1,6 @@
 #include "encoder.h"
 
+#include "engine/framework/core/backend.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/conv_modules.h"
@@ -84,6 +85,8 @@ public:
             ggml_set_output(output.tensor);
             ggml_build_forward_expand(graph_.graph(), output.tensor);
         }
+        core::validate_backend_graph_with_cpu_extra_buffers(graph_.execution().backend(), graph_.graph(),
+                                                            "tinyasr.encoder");
         graph_.allocate();
         frames_ = frames;
     }
@@ -410,10 +413,11 @@ private:
     Tensor features_, language_, values_, projected_;
 };
 
-Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution, kernels::Isa isa)
+Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution, kernels::Isa isa, bool cpu_repack)
     : config_(assets.config),
       store_(execution.backend(), execution.backend_type(), "tinyasr.encoder.weights", 1024 * 1024) {
     const auto & source = *assets.weights;
+    core::BackendWeightStore::MatmulWeights matrices;
     for (const auto & info : source.tensors()) {
         const auto & name = info.name;
         if (name.rfind("encoder.", 0) != 0 && name.rfind("encoder_embed.", 0) != 0 &&
@@ -424,13 +428,23 @@ Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution, kern
         if (is_host_value(name)) {
             value.host = source.require_f32(name, info.shape);
         } else if (info.shape.size() == 2) {
-            value.tensor = store_.load_tensor(source, name, assets::TensorStorageType::Native, info.shape);
+            auto & store = cpu_repack ? matrix_store(execution, info) : store_;
+            value.tensor = store.load_tensor(source, name, assets::TensorStorageType::Native, info.shape);
+            ggml_set_name(value.tensor.tensor, name.c_str());
+            if (&store != &store_) {
+                ++repacked_matrices_;
+            } else if (cpu_repack) {
+                matrices.push_back(value.tensor.tensor);
+            }
         } else {
             value.tensor = store_.load_f32_tensor(source, name, info.shape);
         }
         params_.emplace(name, std::move(value));
     }
-    store_.upload();
+    store_.upload(matrices);
+    for (auto & [buffer_type, store] : extra_stores_) {
+        store->upload();
+    }
     const auto shape = source.require_metadata("lang_embed.weight").shape;
     const auto table = source.require_f32("lang_embed.weight", shape);
     if (shape.size() != 2 || shape[0] < static_cast<int64_t>(config_.languages.size()) ||
@@ -445,6 +459,38 @@ Encoder::Encoder(const Assets & assets, core::ExecutionContext & execution, kern
 }
 
 Encoder::~Encoder() = default;
+
+// The matrices of the encoder are only used whole, as the first operand of a product, which is all that the extra
+// buffers of ggml support.
+core::BackendWeightStore & Encoder::matrix_store(const core::ExecutionContext & execution,
+                                                 const assets::TensorMetadata & info) {
+    const auto type = assets::ggml_type_for_tensor_storage(assets::tensor_storage_type_for_dtype(info.dtype));
+    if (!ggml_is_quantized(type)) {
+        return store_;
+    }
+    const bool optimized = std::string_view(ggml_backend_get_impl(execution.backend())) == "optimized_v1";
+    for (auto * buffer_type : core::cpu_extra_buffer_types(execution.backend())) {
+        const std::string name = ggml_backend_buft_name(buffer_type);
+        // optimized_v1 packs Q8_0 for its own kernels, see BackendWeightStore::upload(). They are faster than these.
+        if (optimized && type == GGML_TYPE_Q8_0 && name == "AMX") {
+            continue;
+        }
+        if (!core::buffer_type_supports_matmul_weight(execution.backend(), buffer_type, type, info.shape[1],
+                                                      info.shape[0])) {
+            continue;
+        }
+        for (auto & [known, store] : extra_stores_) {
+            if (known == buffer_type) {
+                return *store;
+            }
+        }
+        extra_stores_.emplace_back(buffer_type, std::make_unique<core::BackendWeightStore>(
+                                                    execution.backend(), execution.backend_type(),
+                                                    "tinyasr.encoder.weights." + name, 1024 * 1024, buffer_type));
+        return *extra_stores_.back().second;
+    }
+    return store_;
+}
 
 EncoderOutput Encoder::run(const std::vector<float> & features, int64_t language) {
     const auto frames = static_cast<int64_t>(features.size()) / kMels;

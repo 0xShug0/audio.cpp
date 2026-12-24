@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace engine::community_models::tinyasr {
@@ -32,17 +33,27 @@ public:
     };
     using Params = std::unordered_map<std::string, Param>;
 
-    Encoder(const Assets & assets, core::ExecutionContext & execution, kernels::Isa isa = kernels::Isa::Off);
+    // cpu_repack: on the CPU, keep the quantized matrices in the layouts of ggml's faster matrix kernels.
+    Encoder(const Assets & assets, core::ExecutionContext & execution, kernels::Isa isa = kernels::Isa::Off,
+            bool cpu_repack = false);
     ~Encoder();
 
     // features: [frames, 80] log-mel filterbanks. The graph is kept for the last length.
     EncoderOutput run(const std::vector<float> & features, int64_t language);
 
+    // How many matrices are in a ggml extra buffer, such as CPU_REPACK or AMX.
+    size_t repacked_matrices() const { return repacked_matrices_; }
+
 private:
     class Graph;
 
+    core::BackendWeightStore & matrix_store(const core::ExecutionContext & execution,
+                                            const assets::TensorMetadata & info);
+
     const Config & config_;
     core::BackendWeightStore store_;
+    std::vector<std::pair<ggml_backend_buffer_type_t, std::unique_ptr<core::BackendWeightStore>>> extra_stores_;
+    size_t repacked_matrices_ = 0;
     Params params_;
     std::vector<std::vector<float>> language_embeddings_;
     std::unique_ptr<Graph> graph_;
