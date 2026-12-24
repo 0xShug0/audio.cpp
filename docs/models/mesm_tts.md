@@ -367,7 +367,12 @@ against the `*_noint8` graphs — is untouched.
   than q8_0 with no quality gain. Quantizing the packed convolutions would need
   a framework-level policy change and is future work.
 
-Verified (whisper large-v3-turbo, seed 42): all six quantized packages
+The Phonon voices carry q8_0 packages too (16.3 MB vs 23.8 MB fp32;
+edwin 18.8 vs 31.2 — the rank-3 packed convolutions stay f32, same cap);
+their check sentences match the fp32 frame counts 8/9 (hugh flips one
+frame, the same perturbation class as Heart) and transcribe clean.
+
+Verified (whisper large-v3-turbo, seed 42): all six Heart quantized packages
 (3 variants x f16/q8_0) are statistically indistinguishable from their fp32
 references — lighthouse passage 0–1.96% WER (fp32: 0%), stress sentences
 13.5–15.4% (fp32: 15.4%; the residual words are the known espeak/whisper
