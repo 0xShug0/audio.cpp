@@ -10126,6 +10126,30 @@ struct test_optimized_snake : test_snake_fuse {
     }
 };
 
+struct test_snake_sine_boundary : test_optimized_snake {
+    using test_optimized_snake::test_optimized_snake;
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_optimized_snake::initialize_tensors(ctx);
+        // Unit alpha makes these the exact sine arguments. Exercise mixed lanes,
+        // all-vector and all-scalar groups, then a partial vector.
+        const float below = std::nextafter(0.75f, 0.f);
+        const float above = std::nextafter(0.75f, 1.f);
+        const float inputs[] = {
+            below, 0.75f, above, -below, -0.75f, -above, 0.5f, -3.f,
+            0.f, -0.f, 0.125f, -0.125f, 0.25f, -0.25f, below, -below,
+            1.f, -1.f, 3.f, -3.f, 32.f, -32.f, 100.f, -100.f,
+            -below, above, -0.75f,
+        };
+        for (const char * name : {"a", "inv_b"}) {
+            if (auto * t = ggml_get_tensor(ctx, name)) init_tensor_uniform(t, 1.f, 1.f);
+        }
+        auto * x = ggml_get_tensor(ctx, "x");
+        for (size_t offset = 0; offset < ggml_nbytes(x); offset += sizeof(inputs))
+            ggml_backend_tensor_set(x, inputs, offset, std::min(sizeof(inputs), ggml_nbytes(x) - offset));
+    }
+};
+
 struct test_optimized_unary : test_unary {
     bool inplace;
     float range;
@@ -10300,6 +10324,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_optimized_v1(bool
     for (auto shape : {dims{2048, 2, 1, 1}, dims{1025, 4, 1, 1}, dims{2048, 5, 1, 1}})
         cases.emplace_back(new test_optimized_probe<test_optimized_unary>(
             vector_math && shape[1] <= 4, GGML_UNARY_OP_GELU, shape, 0, true));
+    // Seven values stay scalar, eight fill one vector, 27 include a three-value tail.
+    for (int width : {7, 8, 27})
+        cases.emplace_back(new test_optimized_probe<test_snake_sine_boundary>(true, dims{1, width, 128, 1}, GGML_OP_MUL));
+    cases.emplace_back(new test_optimized_probe<test_snake_sine_boundary>(true, dims{27, 32, 1, 1}, GGML_OP_DIV));
     // Channels-last activation, vector tail and a second batch.
     cases.emplace_back(new test_optimized_probe<test_optimized_snake>(true, dims{1, 32, 1920, 1}, GGML_OP_MUL));
     cases.emplace_back(new test_optimized_probe<test_optimized_snake>(true, dims{1, 67, 97, 2}, GGML_OP_DIV));

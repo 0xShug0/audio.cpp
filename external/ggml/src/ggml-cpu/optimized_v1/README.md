@@ -100,7 +100,9 @@ Hadamard-hinted products retain their native implementation.
   `OPTIMIZED_LIBMVEC` when the build includes it.
 - Eligible primitive Snake sequences share one cache-blocked execution using
   existing GGML vector functions. Division and inverse multiplication remain
-  distinct, and sine is unchanged. Broadcast parameters, in-place output and
+  distinct. On AVX-512, spans of eight or more values use vectorized sine
+  for |x| < 0.75. Larger arguments and tails use scalar `sinf`. Broadcast
+  parameters, in-place output and
   parameter/output aliases are supported. GGML subgraph checks protect requested
   intermediates and other consumers.
 
