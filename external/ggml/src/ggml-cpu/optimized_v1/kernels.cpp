@@ -1,4 +1,8 @@
 #include "kernels.h"
+#ifdef GGML_USE_CPU_REPACK
+#include "ggml-backend-impl.h"
+#include "ggml-cpp.h"
+#endif
 #include "ggml-cpu-impl.h"
 #include "ggml-impl.h"
 #include "ggml-quants.h"
@@ -436,6 +440,191 @@ static void gemv_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
         }
     }
 }
+
+#ifdef GGML_USE_CPU_REPACK
+// An upload-time layout for 32 output channels. It has exactly the original
+// Q8_0 byte size; set_tensor repacks each upload, so weight updates stay coherent.
+namespace packed_q8 {
+    struct packed_block { ggml_half d[32]; uint8_t qs[8][128]; };
+    struct column_scale { float d; int32_t correction; };
+    // VNNI multiplies unsigned bytes by signed bytes. Add 128 to each
+    // weight at upload and subtract 128 * sum(input) once per block.
+    static_assert(sizeof(packed_block) == 32 * sizeof(block_q8_0), "Q8_0 panel size");
+
+    template<int N>
+    __attribute__((target("avx512f,avx512bw,avx512vnni,fma,f16c"))) static void tile(const packed_block * weights, const block_q8_0 * inputs,
+                                     const column_scale * scales, int64_t blocks, int64_t column,
+                                     char * dst, size_t stride, int64_t row) {
+        __m512 sums[N][2];
+        for (int c = 0; c < N; ++c) {
+            sums[c][0] = sums[c][1] = _mm512_setzero_ps();
+        }
+        for (int64_t k = 0; k < blocks; ++k) {
+            __m512i dots[N][2];
+            for (int c = 0; c < N; ++c)
+                dots[c][0] = dots[c][1] = _mm512_set1_epi32(scales[(column + c) * blocks + k].correction);
+            #pragma GCC unroll 8
+            for (int group = 0; group < 8; ++group) {
+                const auto left = _mm512_loadu_si512(weights[k].qs[group]);
+                const auto right = _mm512_loadu_si512(weights[k].qs[group] + 64);
+                #pragma GCC unroll 6
+                for (int c = 0; c < N; ++c) {
+                    int32_t value;
+                    memcpy(&value, inputs[(column + c) * blocks + k].qs + group * 4, sizeof(value));
+                    const auto x = _mm512_set1_epi32(value);
+                    dots[c][0] = _mm512_dpbusd_epi32(dots[c][0], left, x);
+                    dots[c][1] = _mm512_dpbusd_epi32(dots[c][1], right, x);
+                }
+            }
+            const auto d0 = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *) weights[k].d));
+            const auto d1 = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *) (weights[k].d + 16)));
+            for (int c = 0; c < N; ++c) {
+                const auto d = _mm512_set1_ps(scales[(column + c) * blocks + k].d);
+                const __m512 scales[2] = {_mm512_mul_ps(d0, d), _mm512_mul_ps(d1, d)};
+                for (int half = 0; half < 2; ++half) {
+                    sums[c][half] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(dots[c][half]), scales[half], sums[c][half]);
+                }
+            }
+        }
+        for (int c = 0; c < N; ++c) {
+            auto * out = (float *) (dst + (column + c) * stride) + row;
+            _mm512_storeu_ps(out, sums[c][0]);
+            _mm512_storeu_ps(out + 16, sums[c][1]);
+        }
+    }
+
+    static size_t input_stride(const ggml_tensor * b) {
+        const size_t count = ggml_nelements(b) / QK8_0;
+        return GGML_PAD(GGML_PAD(count * sizeof(block_q8_0), 64) + count * sizeof(column_scale), 64);
+    }
+
+    static void compute(ggml_tensor * op, int ith, int nth, void * data) {
+        auto & state = *static_cast<kernel *>(data);
+        if (ith == 0) state.executions->fetch_add(1, std::memory_order_relaxed);
+        const auto * a = op->src[0];
+        const auto * b = op->src[1];
+        const int64_t blocks = a->ne[0] / QK8_0, columns = ggml_nrows(b), panels = a->ne[1] / 32;
+        // Small decode batches are cheaper to quantize independently than to
+        // synchronize all workers. Larger batches keep shared quantization.
+        const bool private_inputs = columns <= 6;
+        auto * inputs = reinterpret_cast<block_q8_0 *>(state.quantized_inputs->data() +
+            (private_inputs ? ith * input_stride(b) : 0));
+        auto * scales = (column_scale *) ((char *) inputs + GGML_PAD(columns * blocks * sizeof(block_q8_0), 64));
+        const auto quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
+        for (int64_t col = private_inputs ? 0 : ith; col < columns;
+             col += private_inputs ? 1 : nth) {
+            const int64_t i1 = col % b->ne[1], i2 = col / b->ne[1] % b->ne[2], i3 = col / (b->ne[1] * b->ne[2]);
+            const auto * x = (const float *) ((const char *) b->data + i1 * b->nb[1] + i2 * b->nb[2] + i3 * b->nb[3]);
+            quantize(x, inputs + col * blocks, a->ne[0]);
+            for (int64_t k = 0; k < blocks; ++k) {
+                const auto & block = inputs[col * blocks + k];
+                int sum = 0;
+                for (int i = 0; i < QK8_0; ++i) sum += block.qs[i];
+                scales[col * blocks + k] = {GGML_FP16_TO_FP32(block.d), -128 * sum};
+            }
+        }
+        if (!private_inputs) ggml_barrier(state.pool);
+        // Broadcast only the weight matrix; each activation batch retains its strides.
+        const int64_t chunks = (b->ne[1] + 5) / 6;
+        const int64_t jobs = panels * chunks * b->ne[2] * b->ne[3];
+        for (int64_t job = ith; job < jobs; job += nth) {
+            const int64_t panel = job % panels, chunk = job / panels % chunks;
+            const int64_t batch = job / (panels * chunks), col = chunk * 6;
+            const int64_t i2 = batch % b->ne[2], i3 = batch / b->ne[2];
+            auto * out = (char *) op->data + i2 * op->nb[2] + i3 * op->nb[3];
+            const auto * w = (const packed_block *) a->data + panel * blocks;
+            const auto * x = inputs + batch * b->ne[1] * blocks;
+            const auto * s = scales + batch * b->ne[1] * blocks;
+            switch (std::min<int64_t>(6, b->ne[1] - col)) {
+#define Q8_TILE(N) case N: tile<N>(w, x, s, blocks, col, out, op->nb[1], panel * 32); break;
+                Q8_TILE(1) Q8_TILE(2) Q8_TILE(3) Q8_TILE(4) Q8_TILE(5) Q8_TILE(6)
+#undef Q8_TILE
+            }
+        }
+    }
+
+    static void upload(ggml_backend_buffer_t, ggml_tensor * tensor, const void * data, size_t offset, size_t data_size) {
+        GGML_ASSERT(offset == 0);
+        GGML_ASSERT(data_size == ggml_nbytes(tensor));
+        const auto * original = (const block_q8_0 *) data;
+        auto * packed = (packed_block *) tensor->data;
+        const int64_t blocks = tensor->ne[0] / QK8_0;
+        for (int64_t panel = 0; panel < tensor->ne[1] / 32; ++panel) {
+            for (int64_t k = 0; k < blocks; ++k) {
+                auto & out = packed[panel * blocks + k];
+                for (int row = 0; row < 32; ++row) {
+                    const auto & in = original[(panel * 32 + row) * blocks + k];
+                    out.d[row] = in.d;
+                    for (int group = 0; group < 8; ++group)
+                        for (int j = 0; j < 4; ++j)
+                            out.qs[group][row * 4 + j] = (uint8_t) in.qs[group * 4 + j] ^ 0x80;
+                }
+            }
+        }
+    }
+} // namespace packed_q8
+
+// Private to optimized_v1. Never advertise this layout through the CPU
+// extra-buffer list, which is probed by models using ordinary repacking.
+static ggml_backend_buffer_type_t packed_q8_type() {
+    static auto type = [] {
+        auto t = *ggml_backend_cpu_buffer_type();
+        t.iface.get_name = [](ggml_backend_buffer_type_t) { return "CPU_V1_Q8"; };
+        t.iface.is_host = nullptr;
+        return t;
+    }();
+    return &type;
+}
+
+bool is_packed_q8(const ggml_tensor * w) {
+    return w->buffer && w->buffer->buft == packed_q8_type();
+}
+
+void prepare_packed_q8(ggml_tensor * node, kernel & state, int threads, std::vector<uint8_t> & scratch) {
+    const auto * b = node->src[1];
+    GGML_ASSERT(node->op == GGML_OP_MUL_MAT && b->type == GGML_TYPE_F32 && b->nb[0] == sizeof(float));
+    const size_t copies = ggml_nrows(b) <= 6 ? threads : 1;
+    scratch.resize(std::max(scratch.size(), copies * packed_q8::input_stride(b)));
+    state.quantized_inputs = &scratch;
+    const ggml_custom_op_params params{packed_q8::compute, GGML_N_TASKS_MAX, &state};
+    node->op = GGML_OP_CUSTOM;
+    std::memcpy(node->op_params, &params, sizeof(params));
+}
+
+// The context allocator skips tensors that already have storage.
+ggml_backend_buffer_t alloc_weights(ggml_backend_t backend, ggml_context * ctx,
+                                    ggml_tensor * const * weights, size_t count) {
+    auto * type = packed_q8_type();
+    const auto alignment = ggml_backend_buft_get_alignment(type);
+    std::vector<ggml_tensor *> packed;
+    size_t bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto * w = weights[i];
+        if (w->type != GGML_TYPE_Q8_0 || ggml_n_dims(w) != 2 || w->ne[1] % 32 ||
+            w->view_src || !ggml_is_contiguous(w)) continue;
+        packed.push_back(w);
+        bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(type, w), alignment);
+    }
+    if (packed.empty()) return ggml_backend_alloc_ctx_tensors(ctx, backend);
+
+    ggml_backend_buffer_ptr buffer(ggml_backend_buft_alloc_buffer(type, bytes));
+    if (!buffer) return nullptr;
+    buffer->iface.set_tensor = packed_q8::upload;
+    buffer->iface.get_tensor = nullptr;
+    buffer->iface.cpy_tensor = nullptr;
+    auto alloc = ggml_tallocr_new(buffer.get());
+    for (auto * w : packed) {
+        if (ggml_tallocr_alloc(&alloc, w) != GGML_STATUS_SUCCESS) return nullptr;
+        w->extra = type;
+    }
+    if (!ggml_backend_alloc_ctx_tensors_from_buft_size(ctx, ggml_backend_get_default_buffer_type(backend)))
+        return buffer.release();
+    auto * plain = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    if (!plain) return nullptr;
+    ggml_backend_buffer_t buffers[] = {plain, buffer.release()};
+    return ggml_backend_multi_buffer_alloc_buffer(buffers, 2);
+}
+#endif
 
 // Blocked Q8 matrix products: each integer accumulator lane owns one output
 // channel. Sum one quantization block in integers before applying its scales.

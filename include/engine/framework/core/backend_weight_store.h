@@ -233,6 +233,22 @@ public:
         return value;
     }
 
+    // Pass only whole matmul weights. Shared embeddings, views and weights
+    // read back by the host must retain their ordinary layout.
+    using MatmulWeights = std::vector<ggml_tensor *>;
+
+    void upload(const MatmulWeights & weights) {
+        if (backend_type_ != BackendType::Cpu || buffer_type_ || weights.empty()) return upload();
+        using Allocate = ggml_backend_buffer_t (*)(ggml_backend_t, ggml_context *, ggml_tensor * const *, size_t);
+        auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_));
+        auto allocate = reinterpret_cast<Allocate>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_alloc_matmul_weights"));
+        if (!allocate) return upload();
+        if (uploaded()) throw std::runtime_error(name_ + " weights were already uploaded");
+        buffer_ = allocate(backend_, ctx_.get(), weights.data(), weights.size());
+        upload_pending();
+    }
+
     void upload() {
         if (buffer_ != nullptr) {
             throw std::runtime_error(name_ + " weights were already uploaded");
@@ -240,6 +256,29 @@ public:
         buffer_ = buffer_type_ != nullptr
             ? ggml_backend_alloc_ctx_tensors_from_buft(ctx_.get(), buffer_type_)
             : ggml_backend_alloc_ctx_tensors(ctx_.get(), backend_);
+        upload_pending();
+    }
+
+    // Retained recipes borrow TensorSource objects, which must outlive this store.
+    // Release graph plans/captures and dependent views before releasing weights.
+    bool uploaded() const noexcept { return buffer_ != nullptr; }
+
+    void release_buffer() {
+        if (retention_ != UploadRetention::Retain)
+            throw std::logic_error(name_ + " buffer release requires retained upload recipes");
+        ggml_backend_synchronize(backend_);
+        for (auto * tensor = ggml_get_first_tensor(ctx_.get()); tensor;
+             tensor = ggml_get_next_tensor(ctx_.get(), tensor)) {
+            tensor->data = nullptr;
+            tensor->buffer = nullptr;
+            tensor->extra = nullptr;
+        }
+        if (buffer_) ggml_backend_buffer_free(buffer_);
+        buffer_ = nullptr;
+    }
+
+private:
+    void upload_pending() {
         if (buffer_ == nullptr) {
             throw std::runtime_error("failed to allocate " + name_ + " backend weight buffer");
         }
@@ -285,25 +324,6 @@ public:
         }
     }
 
-    // Retained recipes borrow TensorSource objects, which must outlive this store.
-    // Release graph plans/captures and dependent views before releasing weights.
-    bool uploaded() const noexcept { return buffer_ != nullptr; }
-
-    void release_buffer() {
-        if (retention_ != UploadRetention::Retain)
-            throw std::logic_error(name_ + " buffer release requires retained upload recipes");
-        ggml_backend_synchronize(backend_);
-        for (auto * tensor = ggml_get_first_tensor(ctx_.get()); tensor;
-             tensor = ggml_get_next_tensor(ctx_.get(), tensor)) {
-            tensor->data = nullptr;
-            tensor->buffer = nullptr;
-            tensor->extra = nullptr;
-        }
-        if (buffer_) ggml_backend_buffer_free(buffer_);
-        buffer_ = nullptr;
-    }
-
-private:
     struct GgmlContextDeleter {
         void operator()(ggml_context * ctx) const noexcept {
             if (ctx != nullptr) {

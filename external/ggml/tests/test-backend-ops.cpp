@@ -10562,14 +10562,25 @@ static bool test_optimized_amx_bitwise(ggml_backend_dev_t dev, int threads) {
 }
 
 static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = GGML_TYPE_F32, bool bias_activation = false,
-                                  ggml_unary_op unary = GGML_UNARY_OP_COUNT, bool panels = false) {
+                                  ggml_unary_op unary = GGML_UNARY_OP_COUNT, bool panels = false, bool repacked = false, int64_t k = 128, int64_t columns = 35) {
     // Real pointwise dimensions, independent scalar reference. Five executions
     // cover repeat, changed input, changed/rebound weights, and return to A.
-    constexpr int64_t k = 128;
-    const int64_t m = panels ? 128 : 132;
-    const int64_t n = panels || type == GGML_TYPE_Q8_0 ? 35 : 31;
+    const int64_t m = panels || repacked ? 128 : 132;
+    const int64_t n = repacked ? columns : panels || type == GGML_TYPE_Q8_0 ? 35 : 31;
     ggml_context_ptr ctx(ggml_init({2 * 1024 * 1024, nullptr, true}));
-    auto * a = ggml_new_tensor_2d(ctx.get(), type, k, m);
+    ggml_context_ptr weight_ctx;
+    ggml_backend_buffer_ptr packed_buffer;
+    if (repacked) weight_ctx.reset(ggml_init({1024 * 1024, nullptr, true}));
+    auto * a = ggml_new_tensor_2d(repacked ? weight_ctx.get() : ctx.get(), type, k, m);
+    if (repacked) {
+        auto * dev = ggml_backend_get_device(backend);
+        using Allocate = ggml_backend_buffer_t (*)(ggml_backend_t, ggml_context *, ggml_tensor * const *, size_t);
+        auto allocate = reinterpret_cast<Allocate>(ggml_backend_reg_get_proc_address(
+            ggml_backend_dev_backend_reg(dev), "ggml_backend_cpu_alloc_matmul_weights"));
+        if (!allocate) return false;
+        packed_buffer.reset(allocate(backend, weight_ctx.get(), &a, 1));
+        if (!packed_buffer || !a->extra) return false;
+    }
     auto * b = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, n);
     auto * out = ggml_mul_mat(ctx.get(), a, b);
     ggml_tensor * bias = nullptr;
@@ -10581,6 +10592,10 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
     auto * small = ggml_mul_mat(ctx.get(), a, ggml_view_2d(ctx.get(), b, k, 1, b->nb[1], 0));
     auto * graph = ggml_new_graph(ctx.get()); ggml_build_forward_expand(graph, out);
     auto * small_graph = ggml_new_graph(ctx.get()); ggml_build_forward_expand(small_graph, small);
+    auto * plain = repacked ? ggml_new_tensor_2d(ctx.get(), type, k, m) : nullptr;
+    auto * plain_out = repacked ? ggml_mul_mat(ctx.get(), plain, b) : nullptr;
+    auto * plain_graph = repacked ? ggml_new_graph(ctx.get()) : nullptr;
+    if (repacked) ggml_build_forward_expand(plain_graph, plain_out);
     ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(ctx.get(), backend));
     if (!buffer) return false;
     ggml_backend_t native = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
@@ -10598,6 +10613,8 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
         ggml_backend_reg_get_proc_address(reg, "ggml_backend_optimized_executions"));
     const uint64_t before = executions ? executions(backend, GGML_OP_UNARY) : 0;
     bool ok = true;
+    double fp32_rounding_max = 0;
+    float native_max = 0;
     for (int step = 0; ok && step < 5; ++step) {
         for (size_t i = 0; i < av.size(); ++i) av[i] = 0.1f * std::sin(float(i + (step == 3 ? 73 : 0)));
         for (size_t i = 0; i < bv.size(); ++i) bv[i] = 0.1f * std::cos(float(i + (step == 2 ? 29 : 0)));
@@ -10613,10 +10630,10 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
             ggml_get_type_traits(type)->to_float(bq.data(), reference_b.data(), k * n);
         }
         a->data = original_a;
-        if (step != 3) ggml_backend_tensor_set(a,
+        if (step != 3 || repacked) ggml_backend_tensor_set(a,
             type == GGML_TYPE_F32 ? static_cast<void *>(av.data()) : static_cast<void *>(aq.data()), 0, ggml_nbytes(a));
         ggml_backend_tensor_set(b, bv.data(), 0, bv.size() * sizeof(float));
-        if (step == 3) a->data = type == GGML_TYPE_F32 ? static_cast<void *>(av.data()) : static_cast<void *>(aq.data()); // Rebinding is legal for a fixed-layout CPU plan.
+        if (step == 3 && !repacked) a->data = type == GGML_TYPE_F32 ? static_cast<void *>(av.data()) : static_cast<void *>(aq.data()); // Rebinding is legal for a fixed-layout CPU plan.
         if (step == 2) {
             ok = ggml_backend_graph_compute(backend, small_graph) == GGML_STATUS_SUCCESS;
             if (!ok) break;
@@ -10629,6 +10646,29 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
             for (int64_t row = 0; ok && row < m; ++row) {
                 double sum = 0;
                 for (int64_t p = 0; p < k; ++p) sum += double(av[row * k + p]) * reference_b[col * k + p];
+                if (repacked) {
+                    // Independent scalar Q8 block dot + FP32 FMA, the reference
+                    // implementation's accumulation contract. FP64 drift is a
+                    // diagnostic, not an accidental requirement for compensation.
+                    const int64_t block = ggml_blck_size(type);
+                    const size_t bytes = ggml_type_size(type);
+                    float rounded = 0;
+                    for (int64_t q = 0; q < k / block; ++q) {
+                        const auto * pa = aq.data() + (row * (k / block) + q) * bytes;
+                        const auto * pb = bq.data() + (col * (k / block) + q) * bytes;
+                        ggml_fp16_t da, db;
+                        std::memcpy(&da, pa, sizeof(da));
+                        std::memcpy(&db, pb, sizeof(db));
+                        const auto * ia = reinterpret_cast<const int8_t *>(pa + sizeof(da));
+                        const auto * ib = reinterpret_cast<const int8_t *>(pb + sizeof(db));
+                        int dot = 0;
+                        for (int j = 0; j < block; ++j) dot += int(ia[j]) * ib[j];
+                        const float scale = ggml_fp16_to_fp32(da) * ggml_fp16_to_fp32(db);
+                        rounded = std::fma(static_cast<float>(dot), scale, rounded);
+                    }
+                    fp32_rounding_max = std::max(fp32_rounding_max, std::abs(sum - rounded));
+                    sum = rounded;
+                }
                 if (bias_activation) {
                     const float z = static_cast<float>(sum) + bias_values[row];
                     sum = z / (1.0 + std::exp(-double(z)));
@@ -10636,13 +10676,38 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
                 if (unary == GGML_UNARY_OP_TANH) sum = std::tanh(static_cast<float>(sum));
                 if (unary == GGML_UNARY_OP_SIGMOID) sum = 1.f / (1.f + std::exp(-static_cast<float>(sum)));
                 ok = std::isfinite(values[col * m + row]) && std::abs(values[col * m + row] - sum) < 1e-6;
+                if (!ok) printf("plan_reuse step=%d row=%lld col=%lld actual=%.9g reference=%.9g error=%.9g\n", step, (long long) row, (long long) col, values[col * m + row], sum, std::abs(values[col * m + row] - sum));
             }
-        // Compare every execution with native CPU using the same inputs and weights.
-        if (ggml_backend_graph_compute(native, graph) != GGML_STATUS_SUCCESS) { ok = false; break; }
+        // Ordinary weights run through native CPU. A packed matrix requires
+        // optimized_v1, so compare plan reuse against a fresh plan in addition
+        // to the independent scalar block-dot check above.
+        if (repacked) {
+            auto * fresh = ggml_backend_graph_plan_create(backend, graph);
+            if (!fresh) { ok = false; break; }
+            ok = ok && ggml_backend_graph_plan_compute(backend, fresh) == GGML_STATUS_SUCCESS;
+            ggml_backend_graph_plan_free(backend, fresh);
+        } else if (ggml_backend_graph_compute(native, graph) != GGML_STATUS_SUCCESS) {
+            ok = false;
+            break;
+        }
         std::vector<float> native_values(values.size());
         ggml_backend_tensor_get(out, native_values.data(), 0, native_values.size() * sizeof(float));
         for (size_t i = 0; ok && i < values.size(); ++i)
             ok = std::isfinite(native_values[i]) && std::abs(values[i] - native_values[i]) < 1e-6f;
+        if (repacked && ok) {
+            ggml_backend_tensor_set(plain, aq.data(), 0, aq.size());
+            if (ggml_backend_graph_compute(native, plain_graph) != GGML_STATUS_SUCCESS) { ok = false; break; }
+            ggml_backend_tensor_get(plain_out, native_values.data(), 0, native_values.size() * sizeof(float));
+            // Same peak-relative Q8 criterion as test_cpu_extra_buffers.
+            float peak = 0, diff = 0;
+            for (size_t i = 0; i < values.size(); ++i) {
+                ok = ok && std::isfinite(native_values[i]);
+                peak = std::max(peak, std::abs(native_values[i]));
+                diff = std::max(diff, std::abs(values[i] - native_values[i]));
+            }
+            native_max = std::max(native_max, diff);
+            ok = ok && peak > 0 && diff <= 1e-5f * peak;
+        }
         if (step == 0) initial = values;
         if (step == 1 || step == 4) ok = ok && initial == values;
     }
@@ -10654,9 +10719,10 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
     a->data = original_a;
     ggml_backend_graph_plan_free(backend, plan);
     ggml_backend_free(native);
-    const char * suffix = unary == GGML_UNARY_OP_TANH ? ".tanh" :
+    const char * suffix = repacked ? ".repacked" : unary == GGML_UNARY_OP_TANH ? ".tanh" :
         unary == GGML_UNARY_OP_SIGMOID ? ".sigmoid" : bias_activation ? ".bias_unary" : panels ? ".panels" : "";
-    printf("optimized_v1.plan_reuse.%s%s=%s (repeat/input/weight-rebind/shape/return)\n", ggml_type_name(type), suffix, ok ? "OK" : "FAIL");
+    if (repacked) printf("optimized_v1.q8_repack.fp32_rounding_max_abs %.9g native_max_abs %.9g\n", fp32_rounding_max, native_max);
+    printf("optimized_v1.plan_reuse.%s%s k=%lld n=%lld %s (repeat/input/weight-update/shape/return)\n", ggml_type_name(type), suffix, (long long) k, (long long) n, ok ? "OK" : "FAIL");
     return ok;
 }
 
@@ -10762,6 +10828,13 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
             reuse_ok &= test_optimized_plan_reuse(backend);
             reuse_ok &= test_optimized_plan_reuse(backend, GGML_TYPE_F32, false, GGML_UNARY_OP_COUNT, true);
             reuse_ok &= test_optimized_plan_reuse(backend, GGML_TYPE_Q8_0);
+            if (vnni_isa && backend_has_feature(backend, "REPACK") &&
+                strcmp(ggml_backend_get_impl(backend), "optimized_v1") == 0) {
+                for (int64_t depth : {128, 512, 2048})
+                    for (int64_t columns : {1, 2, 3, 4, 5, 6, 7, 35})
+                        reuse_ok &= test_optimized_plan_reuse(backend, GGML_TYPE_Q8_0, false,
+                            GGML_UNARY_OP_COUNT, false, true, depth, columns);
+            }
             reuse_ok &= test_optimized_plan_reuse(backend, GGML_TYPE_F32, true);
             reuse_ok &= test_optimized_plan_reuse(backend, GGML_TYPE_F32, false, GGML_UNARY_OP_TANH);
             reuse_ok &= test_optimized_plan_reuse(backend, GGML_TYPE_F32, false, GGML_UNARY_OP_SIGMOID);
