@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -72,6 +73,7 @@ public:
         frames_ = 0;  // stays so if building fails
         constant_values_.clear();
         graph_.reset();
+        im2col_shapes_.clear();
         features_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape({1, frames, kMels, 1}));
         language_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape({1, 1, config_.encoder_dims.front()}));
         ggml_set_input(features_.tensor);
@@ -141,7 +143,7 @@ private:
             return kind == kernels::Swoosh::Left ? modules::SwooshLModule().build(ctx_, x)
                                                  : modules::SwooshRModule().build(ctx_, x);
         }
-        const auto y = core::ensure_backend_addressable_layout(ctx_, x);
+        const auto y = kernel_input(x);
         return core::wrap_tensor(kernels::swoosh(ctx_.ggml, y.tensor, bias.tensor, kind), y.shape, GGML_TYPE_F32);
     }
 
@@ -149,7 +151,17 @@ private:
         return modules::AddModule(false, true).build(ctx_, x, y);
     }
 
+    Tensor kernel_input(const Tensor & x) {
+        return core::ensure_backend_addressable_layout(ctx_, x);
+    }
+
     Tensor bias_norm(const Tensor & x, const std::string & prefix) {
+        if (isa_ != kernels::Isa::Off) {
+            return core::wrap_tensor(
+                kernels::bias_norm(ctx_.ggml, kernel_input(x).tensor, param(prefix + ".bias").tensor.tensor,
+                                   &param(prefix + ".log_scale").host.at(0)),
+                x.shape, GGML_TYPE_F32);
+        }
         return modules::BiasNormModule({x.shape.last_dim()})
             .build(ctx_, x, {param(prefix + ".bias").tensor, param(prefix + ".log_scale").host.at(0)});
     }
@@ -158,11 +170,11 @@ private:
     Tensor embed(const Tensor & features) {
         const auto conv = [&](const Tensor & x, modules::Conv2dConfig config, const std::string & name) {
             config.impl = modules::Conv2dImpl::ChannelFast;
-            config.use_bias = isa_ == kernels::Isa::Off;
             const auto weights = linear_weights(name);
-            const auto y = modules::Conv2dModule(config).build(
-                ctx_, x, {weights.weight, config.use_bias ? std::optional(weights.bias) : std::nullopt},
-                modules::Conv2dLayout::ChannelsLast);
+            const auto y = isa_ != kernels::Isa::Off
+                ? kernels::convolution2d(ctx_, x, config, weights.weight, im2col_shapes_)
+                : modules::Conv2dModule(config).build(ctx_, x, {weights.weight, weights.bias},
+                                                      modules::Conv2dLayout::ChannelsLast);
             return swoosh(y, weights.bias, kernels::Swoosh::Right);
         };
         auto x = conv(features, {1, 8, 3, 3, 1, 1, 0, 1, 1, 1, true}, "encoder_embed.conv.0");
@@ -210,6 +222,9 @@ private:
         if (static_cast<int64_t>(edges.size()) != 2 * channels * kernel) {
             throw std::runtime_error("TinyASR tensor " + prefix + ".chunkwise_conv_scale has an unexpected size");
         }
+        if (isa_ != kernels::Isa::Off) {
+            return add(ctx_, x, linear(convolution_kernel(x, prefix, kernel, edges), prefix + ".out_proj"));
+        }
         const auto middle = edges.begin() + static_cast<std::ptrdiff_t>(channels * kernel);
         const auto conv = [&](const std::string & name) {
             return modules::DepthwiseConv1dWeights{param(prefix + name + ".weight").tensor,
@@ -227,8 +242,42 @@ private:
                                 .build(ctx_, constants_, x, left_context, weights).output);
     }
 
-    Tensor bypass(const Tensor & original, const Tensor & x, const std::string & name) {
-        return modules::ScaledBypassModule().build(ctx_, original, x, param(name + ".bypass_scale").tensor);
+    // ZipformerConvolutionModule up to its output projection.
+    Tensor convolution_kernel(const Tensor & x, const std::string & prefix, int64_t kernel,
+                              const std::vector<float> & edges) {
+        const int64_t channels = x.shape.last_dim();
+        const auto projected = linear(x, prefix + ".in_proj");
+        const auto gate = modules::SigmoidModule().build(
+            ctx_, modules::SliceModule({2, channels, channels}).build(ctx_, projected));
+        auto value = modules::SliceModule({2, 0, channels}).build(ctx_, projected);
+        value = modules::MulModule().build(ctx_, value, gate);
+        value = kernel_input(modules::TransposeModule({{1, 2, 0, 3}, 3}).build(ctx_, value));
+        const int64_t left = kernel / 2;
+        const auto zeros = constants_(shape({1, channels, left}),
+                                      std::vector<float>(static_cast<size_t>(channels * left), 0.0F));
+        const auto causal =
+            modules::DepthwiseConv1dModule({channels, left + 1, 1, 0, 1, false})
+                .build(ctx_, modules::ConcatModule({2}).build(ctx_, zeros, value),
+                       {param(prefix + ".causal_conv.weight").tensor, std::nullopt});
+        const auto chunk = modules::DepthwiseConv1dModule({channels, kernel, 1, static_cast<int>(left), 1, false})
+                               .build(ctx_, value, {param(prefix + ".chunkwise_conv.weight").tensor, std::nullopt});
+        return core::wrap_tensor(
+            kernels::convolution_output(ctx_.ggml, kernel_input(causal).tensor,
+                                        param(prefix + ".causal_conv.bias").tensor.tensor, kernel_input(chunk).tensor,
+                                        param(prefix + ".chunkwise_conv.bias").tensor.tensor, &edges),
+            x.shape, GGML_TYPE_F32);
+    }
+
+    Tensor bypass(const Tensor & original, const Tensor & x, const std::string & name, int64_t factor = 1) {
+        if (isa_ != kernels::Isa::Off) {
+            return core::wrap_tensor(
+                kernels::bypass(ctx_.ggml, kernel_input(original).tensor, kernel_input(x).tensor,
+                                param(name + ".bypass_scale").tensor.tensor, factor),
+                original.shape, GGML_TYPE_F32);
+        }
+        return modules::ScaledBypassModule().build(ctx_, original,
+                                                   factor > 1 ? upsample(x, factor, original.shape.dims[0]) : x,
+                                                   param(name + ".bypass_scale").tensor);
     }
 
     // Zipformer2EncoderLayer in evaluation mode.
@@ -254,6 +303,13 @@ private:
         x = self_attention(x, attention.batched_weights, prefix + ".self_attn2");
         x = convolution(x, prefix + ".conv_module2", kernel);
         x = feed_forward(x, prefix + ".feed_forward3");
+        if (isa_ != kernels::Isa::Off) {
+            return core::wrap_tensor(
+                kernels::bias_norm(ctx_.ggml, kernel_input(x).tensor, param(prefix + ".norm.bias").tensor.tensor,
+                                   &param(prefix + ".norm.log_scale").host.at(0), kernel_input(input).tensor,
+                                   param(prefix + ".bypass.bypass_scale").tensor.tensor),
+                input.shape, GGML_TYPE_F32);
+        }
         return bypass(input, bias_norm(x, prefix + ".norm"), prefix + ".bypass");
     }
 
@@ -325,7 +381,7 @@ private:
                 x = layer(x, stack, prefix + ".layer." + std::to_string(i));
             }
             if (factor > 1) {
-                x = bypass(input, upsample(x, factor, input.shape.dims[0]), prefix + ".out_combiner");
+                x = bypass(input, x, prefix + ".out_combiner", factor);
             }
             outputs.push_back(x);
         }
@@ -349,6 +405,7 @@ private:
     core::ModuleBuildContext & ctx_;
     modules::ZipformerConstantFactory constants_;
     std::vector<std::pair<ggml_tensor *, std::vector<float>>> constant_values_;
+    std::deque<kernels::Im2col> im2col_shapes_;  // read by the graph
     int64_t frames_ = 0;
     Tensor features_, language_, values_, projected_;
 };
