@@ -1541,8 +1541,35 @@ static void attention_prefill(ggml_tensor * dst, kernel & state, int ith, int nt
 }
 #endif
 
+#ifdef OPTIMIZED_V1_X86
+// Match glibc's FMA sinf polynomial and rounding on the interval that needs
+// no range reduction. libmvec sinf has different rounding on these inputs.
+AVX512 static void snake_sin_f32(float * values, int n) {
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m512d x = _mm512_cvtps_pd(_mm256_loadu_ps(values + i));
+        const __mmask8 small = _mm512_cmp_pd_mask(_mm512_abs_pd(x), _mm512_set1_pd(0.75), _CMP_LT_OQ);
+        const __m512d t = _mm512_maskz_mov_pd(small, x);
+        const __m512d t2 = _mm512_mul_pd(t, t);
+        const __m512d t3 = _mm512_mul_pd(t2, t);
+        const __m512d t5 = _mm512_mul_pd(t3, t2);
+        const __m512d lo = _mm512_fmadd_pd(t3, _mm512_set1_pd(-0x1.555545995a603p-3), t);
+        const __m512d hi = _mm512_fmadd_pd(t2, _mm512_set1_pd(-0x1.994eb3774cf24p-13),
+                                               _mm512_set1_pd(0x1.1107605230bc4p-7));
+        _mm256_storeu_ps(values + i, _mm512_cvtpd_ps(_mm512_mask_mov_pd(x, small, _mm512_fmadd_pd(t5, hi, lo))));
+        unsigned remaining = 0xffu ^ small;
+        while (remaining) {
+            const int lane = __builtin_ctz(remaining);
+            values[i + lane] = sinf(values[i + lane]);
+            remaining &= remaining - 1;
+        }
+    }
+    ggml_vec_sin_f32(n - i, values + i, values + i);
+}
+#endif
+
 // Execute the existing primitive arithmetic on cache-sized spans. Parameter
-// indexing follows GGML repeat broadcasting; sine and division stay unchanged.
+// indexing follows GGML repeat broadcasting.
 static void snake(ggml_tensor * dst, kernel & state, int ith, int nth) {
     const auto * x = state.snake_input;
     ggml_tensor alpha_copy = *state.snake_alpha, scale_copy = *state.snake_scale;
@@ -1595,7 +1622,11 @@ static void snake(ggml_tensor * dst, kernel & state, int ith, int nth) {
                 std::memcpy(values, input, count * sizeof(float));
                 ggml_vec_scale_f32(count, values, a[0]);
             } else ggml_vec_mul_f32(count, values, input, a + pos % alpha->ne[0]);
-            ggml_vec_sin_f32(count, values, values);
+#ifdef OPTIMIZED_V1_X86
+            if (state.avx512 && count >= 8) snake_sin_f32(values, count);
+            else
+#endif
+                ggml_vec_sin_f32(count, values, values);
             ggml_vec_mul_f32(count, values, values, values);
             const auto * factor = b + pos % scale->ne[0];
             if (scale->ne[0] == 1) { ggml_vec_set_f32(count, repeated, b[0]); factor = repeated; }
