@@ -60,10 +60,10 @@ change to `model_specs/tinyasr.json` changes them:
 
 | Type | SHA-256 |
 |---|---|
-| `q4_0` | `2670982598615cc1aa64f8494ee2f5d5ea20691670edd084a706a17063d9c433` |
-| `q8_0` | `ee838c53bb74d1100e87c07f86402a4c90b63df32c60de666608dc93902f7f2b` |
-| `f16` | `c4fa777279caab83c2abc97abf9b38b6ed2d4ee0ac99ebdaaee9bb53e45e4392` |
-| `f32` | `33a31e6da87732187bcff1230fa0a0aaebffe67bd58e58b4e30841afe5800dc2` |
+| `q4_0` | `3bcbfc0fc904a95758fbb513051df5841ee19a54241ace4561150364aa2f4188` |
+| `q8_0` | `09ebcd00a69e6c6fe40787802af58747fc8db0d1447a7ed8c0d34756778fcac4` |
+| `f16` | `9e8d56ceed2c40f8c9b6fd55686205067a66ad54e0e98ac07178e1b9e304ada1` |
+| `f32` | `ab4907edceb8e79ccc3f5c4fd82624a190ebcc430c695f7bfa8a27e47a0452ee` |
 
 `--checkpoint checkpoints/float32/en-ru-uk/model.safetensors` takes the published float32 checkpoint instead of the
 4-bit values. See the [accuracy](#accuracy) table before using it.
@@ -90,6 +90,10 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions -F model=tinyasr -F language=
 | `language` | required | `en`, `ru` or `uk`; region suffixes such as `uk-UA` are accepted |
 | `num_beams` | `4` | Beam width of the transducer search, 1 to 16; `1` is greedy decoding |
 | `return_timestamps` | `false` | Word times from the token frames, in steps of 40 ms |
+
+| Session option | Default | Meaning |
+|---|---|---|
+| `tinyasr.encoder_kernels` | `auto` | Fused CPU kernels of the encoder: `exact` gives the same bits as the ggml graph on x86-64, `avx2` computes the activations approximately and is faster (see [accuracy](#accuracy)), `off` keeps the ggml graph. `auto` is `exact` on an x86-64 CPU, `avx2` there with `--backend-impl optimized_v1`, and `off` on ARM, macOS, other backends and in MSVC builds. A version that cannot run is an error |
 
 ## Accuracy
 
@@ -125,7 +129,56 @@ encoder output and the same greedy text for 766 of the 775 Russian clips. The ot
 port applies the length limit and the PyTorch code does not. With `q4_0` 94 % of the greedy texts are the same: ggml
 quantizes the activations too, which changes a word here and there without changing the WER.
 
+These tables were made with the default CPU backend and the ggml graph; the default `tinyasr.encoder_kernels=auto`
+gives the same texts there. On ARM and macOS `exact` may differ from the graph in the last bits: a ggml with Apple's
+Accelerate sums the means in single precision.
+
+The fast mode, `--backend-impl optimized_v1` with its `avx2` kernels, does not give identical results. With the `f32`
+file the kernels alone change none of the 2172 greedy texts. With `q4_0` and `q8_0` ggml quantizes the activations too, so
+a last bit grows: encoder values change by up to 2.5 % and the end-of-utterance score by up to 15 %, which can also move
+the end of an utterance to another pause. 5 to 11 % of the texts change, the WER does not get measurably worse:
+
+| `q4_0`, 4 beams | `en` | `ru` | `uk` |
+|---|---:|---:|---:|
+| Default backend, graph or `exact` | 7.42 | 5.95 | 6.65 |
+| Default backend, `avx2` | 7.41 | 5.99 | 6.61 |
+| `optimized_v1`, graph | 7.47 | 5.98 | 6.65 |
+| `optimized_v1`, `avx2` (fast mode) | 7.41 | 5.94 | 6.64 |
+
+The 95 % intervals of the differences between graph and `avx2` include zero, but with one beam the English one only
+touches it: 7.83 to 7.91, [+0.00; +0.17].
+
 ## Speed and memory
+
+With the fast mode (`--backend-impl optimized_v1`, where `auto` takes the `avx2` kernels) and 4 beams on an AMD Ryzen 9
+5950X: 15 Russian clips (170 s) and one file of 5 minutes, server requests one after another, medians of 5
+alternating rounds (3 on 1 thread). "Graph" is the same model without the kernels, before the encoder reused its graph.
+
+| Model file | Threads | RTF: clips / long file | Peak RSS | Graph: clips / long file | Peak RSS |
+|---|---:|---:|---:|---:|---:|
+| `q4_0` | 1 | 0.046 / 0.039 | 197 MB | 0.058 / 0.048 | 437 MB |
+| `q4_0` | 4 | 0.019 / 0.017 | 208 MB | 0.025 / 0.021 | 442 MB |
+| `q4_0` | 8 | 0.018 / 0.015 | 208 MB | 0.024 / 0.021 | 553 MB |
+| `q8_0` | 1 | 0.042 / 0.037 | 223 MB | 0.054 / 0.048 | 459 MB |
+| `q8_0` | 4 | 0.019 / 0.016 | 223 MB | 0.025 / 0.021 | 464 MB |
+| `q8_0` | 8 | 0.017 / 0.015 | 235 MB | 0.023 / 0.020 | 486 MB |
+
+`exact` needs 7 to 19 % more time than `avx2` in this test. On the default CPU backend, where `auto` is `exact`, `q4_0` went
+from 0.058 / 0.048 to 0.053 / 0.045 on 1 thread, from 0.028 / 0.023 to 0.024 / 0.019 on 4 and from 0.025 / 0.021 to
+0.021 / 0.018 on 8 (3 rounds in another run).
+
+The same recordings on an Intel Xeon Gold 5412U with
+`optimized_v1`, which uses AMX there, 4 beams, medians of 5 alternating rounds; RTF for the clips / the long file:
+
+| Model file | Threads | Graph | `exact` | `avx2` |
+|---|---:|---:|---:|---:|
+| `q4_0` | 1 | 0.069 / 0.059 | 0.064 / 0.055 | 0.053 / 0.046 |
+| `q4_0` | 8 | 0.024 / 0.020 | 0.021 / 0.018 | 0.019 / 0.016 |
+| `q8_0` | 1 | 0.051 / 0.042 | 0.045 / 0.039 | 0.035 / 0.029 |
+| `q8_0` | 8 | 0.022 / 0.019 | 0.019 / 0.016 | 0.017 / 0.014 |
+
+An AVX-512 version of the activations was not measurably faster in the whole model, so there is none. The next two tables
+were measured before the kernels and show how the model files and the machines compare.
 
 CPU only: AMD Ryzen 9 5950X (AVX2), native Release build, server requests one after another, medians of three
 alternating rounds. The clips are 30 FLEURS recordings (344 s in total), the long file lasts 12 minutes. The machine
@@ -161,13 +214,12 @@ median RTF for the default CPU backend / `--backend-impl optimized_v1`. Rounds d
 WER stays the same. The VAD and the decoder run on one thread and limit the gain from more threads. One beam instead of
 four saves a quarter of the time with `q8_0` and `optimized_v1` on 8 threads.
 
-The peak RSS in the first table comes from the 12-minute file: the model encodes at most 20 s at once, but the server
-and the VAD hold copies of the whole waveform. A 25-minute file peaks at 690 to 830 MB.
+The peak RSS depends on the length of the file: the model encodes at most 20 s at once, but the server and the VAD hold
+copies of the whole waveform. With the kernels and `q4_0` a 12-minute file peaks at 235 MB and a 25-minute file at 493 MB.
 
-In one server session the encoder keeps the graphs of the last two input lengths and nothing else grows. Over 1500
-requests of mixed lengths the allocated memory moved between 181 and 300 MB without a trend; repeating one clip 1000
-times kept RSS at 133 MB. RSS of the mixed session reached 464 MB, because glibc keeps freed blocks in the arenas of the
-server's threads; with `MALLOC_ARENA_MAX=1` it stayed below 325 MB.
+In one server session the encoder keeps one graph, which it rebuilds for a new input length, and nothing else grows. After
+files of 12, 25 and 10 minutes RSS was 170 MB; over the next 1500 requests of mixed lengths it reached 181 MB and stayed
+there for the last 600.
 
 A repeated request returns the same text, segments and word times, in any order of requests and with any number of
 threads. With `q4_0`, a change of one 16-bit step in the samples can already change a word in some recordings: ggml
