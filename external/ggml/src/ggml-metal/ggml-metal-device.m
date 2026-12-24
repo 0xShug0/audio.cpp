@@ -1295,9 +1295,13 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
             }
             return has_simdgroup_reduction && op->src[0]->type != GGML_TYPE_NVFP4;
         case GGML_OP_SNAKE_1D:
-            // fused snake activation: elementwise F32, nothing exotic required
+            // fused snake activation: elementwise F32, channel alpha on i0 or i1
             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
-                   op->type == GGML_TYPE_F32;
+                   op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
+                   ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) &&
+                   op->src[1]->ne[2] == 1 && op->src[1]->ne[3] == 1 &&
+                   ((op->src[1]->ne[0] == op->src[0]->ne[0] && op->src[1]->ne[1] == 1) ||
+                    (op->src[1]->ne[0] == 1 && op->src[1]->ne[1] == op->src[0]->ne[1]));
         case GGML_OP_MUL_MAT_ACC:
             // accumulate-in-place matmul: mirrors the has_simdgroup_mm branch of mul_mat
             // (the encode always takes the mm kernel), contiguous F32 x F32 -> F32

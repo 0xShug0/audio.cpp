@@ -142,8 +142,10 @@ core::TensorValue residual_unit(core::ModuleBuildContext &ctx,
                                 const core::TensorValue &input,
                                 const ResidualUnitWeights &weights,
                                 int64_t channels, int64_t dilation) {
-  auto hidden =
-      modules::Snake1dModule({channels}).build(ctx, input, weights.snake0);
+  auto hidden = modules::Snake1dModule({channels})
+                    .build(ctx, input, weights.snake0,
+                           modules::Conv1dLayout::ChannelsFirst,
+                           /*allow_fused_metal=*/true);
   hidden = modules::Conv1dModule({
                                      channels,
                                      channels,
@@ -154,8 +156,10 @@ core::TensorValue residual_unit(core::ModuleBuildContext &ctx,
                                      weights.conv0.bias.has_value(),
                                  })
                .build(ctx, hidden, weights.conv0);
-  hidden =
-      modules::Snake1dModule({channels}).build(ctx, hidden, weights.snake1);
+  hidden = modules::Snake1dModule({channels})
+               .build(ctx, hidden, weights.snake1,
+                      modules::Conv1dLayout::ChannelsFirst,
+                      /*allow_fused_metal=*/true);
   hidden = modules::Conv1dModule({
                                      channels,
                                      channels,
@@ -174,8 +178,10 @@ core::TensorValue decoder_block(core::ModuleBuildContext &ctx,
                                 const DecoderBlockWeights &weights,
                                 int64_t in_channels, int64_t out_channels,
                                 int64_t stride) {
-  auto hidden =
-      modules::Snake1dModule({in_channels}).build(ctx, input, weights.up_snake);
+  auto hidden = modules::Snake1dModule({in_channels})
+                    .build(ctx, input, weights.up_snake,
+                           modules::Conv1dLayout::ChannelsFirst,
+                           /*allow_fused_metal=*/true);
   const int64_t padding = (stride + 1) / 2;
   const bool crop_backend_output =
       ctx.backend_type == core::BackendType::Cpu ||
@@ -214,7 +220,9 @@ core::TensorValue encoder_block(core::ModuleBuildContext &ctx,
   hidden = residual_unit(ctx, hidden, weights.residual_1, in_channels, 3);
   hidden = residual_unit(ctx, hidden, weights.residual_2, in_channels, 9);
   hidden = modules::Snake1dModule({in_channels})
-               .build(ctx, hidden, weights.down_snake);
+               .build(ctx, hidden, weights.down_snake,
+                      modules::Conv1dLayout::ChannelsFirst,
+                      /*allow_fused_metal=*/true);
   return modules::Conv1dModule({
                                    in_channels,
                                    out_channels,
@@ -312,7 +320,9 @@ core::TensorValue build_semantic_dac_vae_decode(
     in_channels = out_channels;
   }
   hidden = modules::Snake1dModule({in_channels})
-               .build(ctx, hidden, weights.watermark_passthrough.snake);
+               .build(ctx, hidden, weights.watermark_passthrough.snake,
+                      modules::Conv1dLayout::ChannelsFirst,
+                      /*allow_fused_metal=*/true);
   hidden = modules::Conv1dModule(
                {
                    in_channels,
@@ -350,7 +360,9 @@ core::TensorValue build_semantic_dac_vae_encode(
     in_channels = out_channels;
   }
   hidden = modules::Snake1dModule({in_channels})
-               .build(ctx, hidden, weights.encoder_output_snake);
+               .build(ctx, hidden, weights.encoder_output_snake,
+                      modules::Conv1dLayout::ChannelsFirst,
+                      /*allow_fused_metal=*/true);
   hidden = modules::Conv1dModule({
                                      in_channels,
                                      config.latent_dim,

@@ -700,50 +700,6 @@ core::TensorValue build_window_transformer(
     return modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
 }
 
-// Snake activation with alpha broadcast along frames. ChannelsFirst runs through
-// Snake1dModule; ChannelsLast applies the identical operation with the [channels]
-// broadcast on the innermost axis, matching the audio8 codec.
-core::TensorValue apply_snake1d(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const modules::Snake1dWeights & weights,
-    int64_t channels,
-    modules::Conv1dLayout layout) {
-    if (layout == modules::Conv1dLayout::ChannelsFirst) {
-        return modules::Snake1dModule({channels}).build(ctx, input, weights);
-    }
-    const auto contiguous = core::ensure_backend_addressable_layout(ctx, input);
-    const auto x = contiguous.type == GGML_TYPE_F32 ? contiguous
-        : core::wrap_tensor(ggml_cast(ctx.ggml, contiguous.tensor, GGML_TYPE_F32), contiguous.shape, GGML_TYPE_F32);
-    const auto alpha_tensor = [&](const core::TensorValue & value) -> ggml_tensor * {
-        if (value.shape.num_elements() != channels) {
-            throw std::runtime_error("Fish DAC Snake1d alpha must contain one value per channel");
-        }
-        auto * tensor = value.type == GGML_TYPE_F32 ? value.tensor
-            : ggml_cast(ctx.ggml, value.tensor, GGML_TYPE_F32);
-        if (!ggml_is_contiguous(tensor)) {
-            tensor = ggml_cont(ctx.ggml, tensor);
-        }
-        return ggml_reshape_3d(ctx.ggml, tensor, channels, 1, 1);
-    };
-    auto * alpha_broadcast = alpha_tensor(weights.alpha);
-    if (ctx.backend_type == core::BackendType::Metal &&
-        !weights.inverse_alpha &&
-        x.tensor->ne[2] == 1 && x.tensor->ne[3] == 1) {
-        return core::wrap_tensor(ggml_snake_1d(ctx.ggml, x.tensor, alpha_broadcast), input.shape, GGML_TYPE_F32);
-    }
-    auto * ax = ggml_mul(ctx.ggml, x.tensor, alpha_broadcast);
-    auto * s = ggml_sin(ctx.ggml, ax);
-    if (weights.inverse_alpha) {
-        auto * squared = ggml_sqr(ctx.ggml, s);
-        auto * fraction = ggml_mul(ctx.ggml, squared, alpha_tensor(*weights.inverse_alpha));
-        return core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, fraction), input.shape, GGML_TYPE_F32);
-    }
-    auto * squared = ggml_mul(ctx.ggml, s, s);
-    auto * fraction = ggml_div(ctx.ggml, squared, alpha_broadcast);
-    return core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, fraction), input.shape, GGML_TYPE_F32);
-}
-
 core::TensorValue build_residual_unit(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -754,10 +710,12 @@ core::TensorValue build_residual_unit(
     bool bf16_compute = false,
     modules::Conv1dLayout layout = modules::Conv1dLayout::ChannelsFirst) {
     const int frame_axis = layout == modules::Conv1dLayout::ChannelsLast ? 1 : 2;
-    auto y = apply_snake1d(ctx, input, weights.snake1, channels, layout);
+    auto y = modules::Snake1dModule({channels}).build(
+        ctx, input, weights.snake1, layout, /*allow_fused_metal=*/true);
     if (bf16_compute) y = core::wrap_tensor(ggml_round_bf16(ctx.ggml, y.tensor), y.shape, GGML_TYPE_F32);
     y = causal_conv1d(ctx, y, weights.conv1, channels, channels, 7, 1, dilation, true, stream, bf16_compute, layout);
-    y = apply_snake1d(ctx, y, weights.snake2, channels, layout);
+    y = modules::Snake1dModule({channels}).build(
+        ctx, y, weights.snake2, layout, /*allow_fused_metal=*/true);
     if (bf16_compute) y = core::wrap_tensor(ggml_round_bf16(ctx.ggml, y.tensor), y.shape, GGML_TYPE_F32);
     y = causal_conv1d(ctx, y, weights.conv2, channels, channels, 1, 1, 1, true, nullptr, bf16_compute, layout);
     core::TensorValue x = input;
@@ -928,14 +886,16 @@ core::TensorValue build_decoder(
     const int strides[] = {8, 8, 4, 2};
     for (size_t index = 0; index < weights.decoder_blocks.size(); ++index) {
         const auto & block = weights.decoder_blocks[index];
-        x = apply_snake1d(ctx, x, block.snake, channels, layout);
+        x = modules::Snake1dModule({channels}).build(
+            ctx, x, block.snake, layout, /*allow_fused_metal=*/true);
         x = causal_conv_transpose1d(ctx, x, block.conv, channels, channels / 2, 2 * strides[index], strides[index], true, stream, layout);
         channels /= 2;
         x = build_residual_unit(ctx, x, block.residual1, channels, 1, stream, false, layout);
         x = build_residual_unit(ctx, x, block.residual3, channels, 3, stream, false, layout);
         x = build_residual_unit(ctx, x, block.residual9, channels, 9, stream, false, layout);
     }
-    x = apply_snake1d(ctx, x, weights.decoder_final_snake, channels, layout);
+    x = modules::Snake1dModule({channels}).build(
+        ctx, x, weights.decoder_final_snake, layout, /*allow_fused_metal=*/true);
     x = causal_conv1d(ctx, x, weights.decoder_final, channels, 1, 7, 1, 1, true, stream, false, layout);
     if (channels_last) {
         x = core::ensure_backend_addressable_layout(ctx,

@@ -229,13 +229,16 @@ core::TensorValue build_unary(
     return core::wrap_tensor(fn(ctx.ggml, contiguous.tensor), input.shape, GGML_TYPE_F32);
 }
 
-core::TensorShape make_snake_alpha_shape(const core::TensorShape & input, int64_t hidden_size) {
+core::TensorShape make_snake_alpha_shape(
+    const core::TensorShape & input,
+    int64_t hidden_size,
+    Conv1dLayout layout = Conv1dLayout::ChannelsFirst) {
     core::TensorShape shape = {};
     shape.rank = input.rank;
     for (size_t i = 0; i < shape.rank; ++i) {
         shape.dims[i] = 1;
     }
-    shape.dims[shape.rank - 2] = hidden_size;
+    shape.dims[layout == Conv1dLayout::ChannelsLast ? shape.rank - 1 : shape.rank - 2] = hidden_size;
     return shape;
 }
 
@@ -662,42 +665,60 @@ core::TensorValue Snake1dModule::build(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const Snake1dWeights & weights) const {
-    if (ctx.ggml == nullptr) {
-        throw std::runtime_error("ModuleBuildContext.ggml is null");
+    return build(ctx, input, weights, Conv1dLayout::ChannelsFirst, false);
+}
+
+core::TensorValue Snake1dModule::build(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input,
+    const Snake1dWeights & weights,
+    Conv1dLayout layout,
+    bool allow_fused_metal) const {
+    if (ctx.ggml == nullptr) throw std::runtime_error("ModuleBuildContext.ggml is null");
+    if (layout != Conv1dLayout::ChannelsFirst && layout != Conv1dLayout::ChannelsLast) {
+        throw std::runtime_error("Invalid Snake1d layout");
     }
     core::validate_rank_between(input, 2, core::kMaxTensorRank, "input");
-    if (input.shape.dims[input.shape.rank - 2] != config_.hidden_size) {
+    const size_t channel_axis = layout == Conv1dLayout::ChannelsLast ? input.shape.rank - 1 : input.shape.rank - 2;
+    if (input.shape.dims[channel_axis] != config_.hidden_size) {
         throw std::runtime_error("Snake1d input hidden dimension mismatch");
     }
-
     const auto contiguous = core::ensure_backend_addressable_layout(ctx, input);
     const auto input_f32 = ensure_f32(ctx, contiguous);
-    core::TensorValue alpha_broadcast = {};
-    const auto alpha_shape = make_snake_alpha_shape(input.shape, config_.hidden_size);
-    if (same_shape(weights.alpha.shape, input.shape) || same_shape(weights.alpha.shape, alpha_shape)) {
-        alpha_broadcast = ensure_f32(ctx, weights.alpha);
-    } else {
-        core::validate_shape(weights.alpha, core::TensorShape::from_dims({config_.hidden_size}), "alpha");
-        alpha_broadcast = core::reshape_tensor(ctx, ensure_f32(ctx, weights.alpha), alpha_shape);
+    const auto alpha_shape = make_snake_alpha_shape(input.shape, config_.hidden_size, layout);
+    const auto prepare_alpha = [&](const core::TensorValue & value, const char * name) -> core::TensorValue {
+        if (layout == Conv1dLayout::ChannelsFirst) {
+            if (same_shape(value.shape, input.shape) || same_shape(value.shape, alpha_shape)) return ensure_f32(ctx, value);
+            core::validate_shape(value, core::TensorShape::from_dims({config_.hidden_size}), name);
+            return core::reshape_tensor(ctx, ensure_f32(ctx, value), alpha_shape);
+        }
+        if (value.shape.num_elements() != config_.hidden_size) {
+            throw std::runtime_error(std::string(name) + " must contain one value per channel");
+        }
+        return core::reshape_tensor(
+            ctx, ensure_backend_addressable_layout(ctx, ensure_f32(ctx, value)), alpha_shape);
+    };
+    const auto alpha_broadcast = prepare_alpha(weights.alpha, "alpha");
+    auto * input_tensor = input_f32.tensor;
+    auto * alpha_tensor = alpha_broadcast.tensor;
+    if (allow_fused_metal && ctx.backend_type == core::BackendType::Metal && !weights.inverse_alpha &&
+        input_f32.type == GGML_TYPE_F32 && alpha_broadcast.type == GGML_TYPE_F32 &&
+        ggml_is_contiguous(input_tensor) && ggml_is_contiguous(alpha_tensor) &&
+        alpha_tensor->ne[2] == 1 && alpha_tensor->ne[3] == 1 &&
+        ((alpha_tensor->ne[0] == input_tensor->ne[0] && alpha_tensor->ne[1] == 1) ||
+         (alpha_tensor->ne[0] == 1 && alpha_tensor->ne[1] == input_tensor->ne[1]))) {
+        return core::wrap_tensor(ggml_snake_1d(ctx.ggml, input_tensor, alpha_tensor), input_f32.shape, GGML_TYPE_F32);
     }
-    const auto ax = core::wrap_tensor(ggml_mul(ctx.ggml, input_f32.tensor, alpha_broadcast.tensor), input_f32.shape, GGML_TYPE_F32);
+    const auto ax = core::wrap_tensor(ggml_mul(ctx.ggml, input_tensor, alpha_tensor), input_f32.shape, GGML_TYPE_F32);
     const auto s = core::wrap_tensor(ggml_sin(ctx.ggml, ax.tensor), input_f32.shape, GGML_TYPE_F32);
     if (weights.inverse_alpha) {
-        core::TensorValue inverse;
-        if (same_shape(weights.inverse_alpha->shape, alpha_shape)) {
-            inverse = ensure_f32(ctx, *weights.inverse_alpha);
-        } else {
-            core::validate_shape(*weights.inverse_alpha,
-                core::TensorShape::from_dims({config_.hidden_size}), "inverse_alpha");
-            inverse = core::reshape_tensor(ctx, ensure_f32(ctx, *weights.inverse_alpha), alpha_shape);
-        }
-        const auto squared = ggml_sqr(ctx.ggml, s.tensor);
-        const auto fraction = ggml_mul(ctx.ggml, squared, inverse.tensor);
-        return core::wrap_tensor(ggml_add(ctx.ggml, input_f32.tensor, fraction), input.shape, GGML_TYPE_F32);
+        const auto inverse = prepare_alpha(*weights.inverse_alpha, "inverse_alpha");
+        const auto fraction = ggml_mul(ctx.ggml, ggml_sqr(ctx.ggml, s.tensor), inverse.tensor);
+        return core::wrap_tensor(ggml_add(ctx.ggml, input_tensor, fraction), input_f32.shape, GGML_TYPE_F32);
     }
     const auto s2 = core::wrap_tensor(ggml_mul(ctx.ggml, s.tensor, s.tensor), input_f32.shape, GGML_TYPE_F32);
-    const auto frac = core::wrap_tensor(ggml_div(ctx.ggml, s2.tensor, alpha_broadcast.tensor), input_f32.shape, GGML_TYPE_F32);
-    return core::wrap_tensor(ggml_add(ctx.ggml, input_f32.tensor, frac.tensor), input_f32.shape, GGML_TYPE_F32);
+    const auto frac = core::wrap_tensor(ggml_div(ctx.ggml, s2.tensor, alpha_tensor), input_f32.shape, GGML_TYPE_F32);
+    return core::wrap_tensor(ggml_add(ctx.ggml, input_tensor, frac.tensor), input_f32.shape, GGML_TYPE_F32);
 }
 
 PReluModule::PReluModule(PReluConfig config) : config_(config) {}
