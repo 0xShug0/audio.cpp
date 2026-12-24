@@ -1,66 +1,72 @@
 #include "engine/models/dialogue_sidon2/runtime.h"
+#include "engine/framework/codecs/dac_autoencoder_runtime.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
-#include "engine/framework/modules/conv_modules.h"
+#include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
+
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <stdexcept>
 
 namespace engine::models::dialogue_sidon2 {
 using core::TensorShape;
 using core::TensorValue;
 
+namespace {
+codecs::DacAutoencoderConfig decoder_config(const Config & model) {
+    codecs::DacAutoencoderConfig config;
+    config.latent_dim = model.latent;
+    config.decoder_dim = 1536;
+    config.decoder_rates = model.decoder_rates;
+    config.output_sample_rate = 24000;
+    config.padding = codecs::DacPadding::SymmetricCrop;
+    config.reciprocal_snake = true;
+    config.decoder_batch = 2;
+    return config;
+}
+
+codecs::DacAutoencoderOptions decoder_options(core::BackendType backend) {
+    codecs::DacAutoencoderOptions options;
+    options.trace_name = "dialogue_sidon2";
+    options.pointwise_as_linear = true;
+    options.decoder_conv = codecs::DacConvImpl::ImplicitGemm;
+    options.prepack_col2im = core::uses_ggml_cuda_or_hip_backend(backend) ||
+        backend == core::BackendType::Vulkan || backend == core::BackendType::Metal;
+    if (backend == core::BackendType::Cuda)
+        options.temporal_weight_storage = assets::TensorStorageType::F16;
+    return options;
+}
+} // namespace
+
 struct Runtime::State {
     core::ExecutionContext & execution;
     Config config;
     std::shared_ptr<const assets::TensorSource> source;
     core::BackendWeightStore store;
-    std::map<std::string, TensorValue> weights;
+    modules::LinearWeights projection, head_in, head_out;
+    TensorValue scale, mean;
     modules::Wav2Vec2BertEncoderComponent encoder;
-    std::vector<modules::ConvTranspose1dWeights> upsample;
+    codecs::DacAutoencoderRuntime decoder;
     std::unique_ptr<core::PreparedGraph> graph;
     TensorValue input, output;
     int64_t frames = 0;
 
     State(std::shared_ptr<const assets::TensorSource> tensors, core::ExecutionContext & context, Config c)
         : execution(context), config(std::move(c)), source(std::move(tensors)),
-          store(context.backend(), context.backend_type(), "dialogue_sidon2.decoder.weights", 4 * 1024 * 1024) {
-        for (const auto & tensor : source->tensors()) {
-            if (tensor.name.rfind("decoder.", 0) == 0 || tensor.name.rfind("readout.", 0) == 0 ||
-                tensor.name == "latent_mean" || tensor.name == "latent_scale") {
-                if (tensor.name.find(".alpha") != std::string::npos || tensor.name.find(".inv_alpha") != std::string::npos) {
-                    auto values = source->require_f32(tensor.name, tensor.shape);
-                    auto batched = values;
-                    batched.insert(batched.end(), values.begin(), values.end());
-                    weights.emplace(tensor.name, store.make_f32(
-                        TensorShape::from_dims({1, 2 * tensor.shape[1], 1}), std::move(batched)));
-                    continue;
-                }
-                auto storage = assets::TensorStorageType::Native;
-                if (tensor.name.size() >= 5 && tensor.name.compare(tensor.name.size() - 5, 5, ".bias") == 0)
-                    storage = assets::TensorStorageType::F32;
-                const bool transpose = tensor.name.find(".block.1.weight") != std::string::npos &&
-                    tensor.name.find(".block.", tensor.name.find(".block.") + 1) == std::string::npos;
-                if (transpose) continue;
-                if (context.backend_type() == core::BackendType::Cuda &&
-                    tensor.shape.size() == 3 && tensor.shape[2] > 1)
-                    storage = assets::TensorStorageType::F16;
-                weights.emplace(tensor.name, store.load_tensor(*source, tensor.name, storage, tensor.shape));
-            }
-        }
-        const bool prepack = core::uses_ggml_cuda_or_hip_backend(context.backend_type()) ||
-            context.backend_type() == core::BackendType::Vulkan || context.backend_type() == core::BackendType::Metal;
-        for (size_t stage = 0; stage < config.decoder_rates.size(); ++stage) {
-            const auto prefix = "decoder.model." + std::to_string(stage + 1) + ".block.1";
-            upsample.push_back(modules::binding::conv_transpose1d_from_named_source(store, *source,
-                prefix + ".weight", prefix + ".bias", assets::TensorStorageType::Native, prepack));
-        }
+          store(context.backend(), context.backend_type(), "dialogue_sidon2.readout", 4 * 1024 * 1024),
+          decoder(*source, context, decoder_config(config), decoder_options(context.backend_type())) {
+        using namespace modules::binding;
+        constexpr auto native = assets::TensorStorageType::Native;
+        projection = linear_from_named_source(store, *source, "readout.projection.weight", "readout.projection.bias", native);
+        head_in = linear_from_named_source(store, *source, "readout.head.0.weight", "readout.head.0.bias", native);
+        head_out = linear_from_named_source(store, *source, "readout.head.2.weight", "readout.head.2.bias", native);
+        scale = tensor_from_named_source(store, *source, "latent_scale", native);
+        mean = tensor_from_named_source(store, *source, "latent_mean", native);
         store.upload();
         modules::Wav2Vec2BertEncoderConfig ec;
         ec.hidden_size = config.hidden;
@@ -89,82 +95,18 @@ struct Runtime::State {
         auto & ctx = next->build_context();
         auto next_input = core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({1, length, config.hidden}));
         ggml_set_input(next_input.tensor);
-        const auto linear = [&](TensorValue x, const std::string & name) {
-            const auto & w = weights.at(name + ".weight");
-            return modules::LinearModule({w.shape.dims[1], w.shape.dims[0], true})
-                .build(ctx, x, {w, weights.at(name + ".bias")});
+        const auto linear = [&](TensorValue x, const modules::LinearWeights & weights) {
+            const auto & dims = weights.weight.shape.dims;
+            return modules::LinearModule({dims[1], dims[0], true}).build(ctx, x, weights);
         };
-        auto x = linear(next_input, "readout.projection");
-        x = modules::GeluModule().build(ctx, linear(x, "readout.head.0"));
-        x = linear(x, "readout.head.2");
+        auto x = linear(next_input, projection);
+        x = modules::GeluModule().build(ctx, linear(x, head_in));
+        x = linear(x, head_out);
         x = core::reshape_tensor(ctx, x, TensorShape::from_dims({length, 2, config.latent}));
         x = modules::TransposeModule({{1, 2, 0, 3}, 3}).build(ctx, x);
-        x = modules::MulModule(true).build(ctx, x, weights.at("latent_scale"));
-        x = modules::AddModule(false, true).build(ctx, x, weights.at("latent_mean"));
-        const auto conv = [&](TensorValue value, const std::string & name, int dilation) {
-            const auto & w = weights.at(name + ".weight");
-            const auto & d = w.shape.dims;
-            if (d[2] == 1) {
-                value = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, value);
-                auto matrix = core::reshape_tensor(ctx, w, TensorShape::from_dims({d[0], d[1]}));
-                value = modules::LinearModule({d[1], d[0], true}).build(ctx, value,
-                    {matrix, weights.at(name + ".bias")});
-                return modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, value);
-            }
-            const int padding = int(d[2] / 2) * dilation;
-            modules::Conv2dConfig convolution{d[1], d[0], 1, d[2]};
-            convolution.padding_width = padding;
-            convolution.dilation_width = dilation;
-            convolution.implicit_gemm = true;
-            const modules::Conv2dModule conv2d(convolution);
-            if (conv2d.uses_implicit_gemm(ctx.backend_type, value.type, w.type)) {
-                // A height of one preserves the two speaker lanes and the temporal dilation.
-                const auto batch = value.shape.dims[0], time = value.shape.dims[2];
-                value = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, value),
-                    TensorShape::from_dims({batch, d[1], 1, time}));
-                auto matrix = core::reshape_tensor(ctx, w, TensorShape::from_dims({d[0], d[1], 1, d[2]}));
-                value = conv2d.build(ctx, value, {matrix, weights.at(name + ".bias")});
-                return core::reshape_tensor(ctx, value, TensorShape::from_dims({batch, d[0], time}));
-            }
-            const auto result = modules::Conv1dModule({d[1], d[0], d[2], 1, padding, dilation, false})
-                .build(ctx, value, {w, std::nullopt});
-            const auto bias = core::reshape_tensor(ctx, weights.at(name + ".bias"), TensorShape::from_dims({1, d[0], 1}));
-            return modules::AddModule(false, true).build(ctx, result, bias);
-        };
-        const auto snake = [&](TensorValue value, const std::string & name) {
-            const auto channels = value.shape.dims[1], time = value.shape.dims[2];
-            // Speakers are independent lanes. Flatten their batch into channels so the
-            // existing two-dimensional CUDA Snake fusion can consume the same math.
-            value = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, value),
-                TensorShape::from_dims({1, 2 * channels, time}));
-            value = modules::Snake1dModule({2 * channels}).build(ctx, value,
-                {weights.at(name + ".alpha"), weights.at(name + ".inv_alpha")});
-            return core::reshape_tensor(ctx, value, TensorShape::from_dims({2, channels, time}));
-        };
-        x = conv(x, "decoder.model.0", 1);
-        for (size_t stage = 0; stage < config.decoder_rates.size(); ++stage) {
-            const auto prefix = "decoder.model." + std::to_string(stage + 1) + ".block.";
-            x = snake(x, prefix + "0");
-            const auto & w = upsample[stage].weight;
-            const auto & d = w.shape.dims;
-            const int stride = static_cast<int>(config.decoder_rates[stage]);
-            const int padding = (stride + 1) / 2;
-            modules::ConvTranspose1dConfig up{d[0], d[1], d[2], stride, padding, 1, true};
-            const bool crop = !modules::is_conv_transpose1d_col2im_fast_path_eligible(ctx, up);
-            if (crop) up.padding = 0;
-            x = modules::ConvTranspose1dModule(up).build(ctx, x, upsample[stage]);
-            if (crop) x = modules::SliceModule({2, padding, x.shape.dims[2] - 2 * padding}).build(ctx, x);
-            int unit = 2;
-            for (int dilation : {1, 3, 9}) {
-                const auto block = prefix + std::to_string(unit++) + ".block.";
-                auto residual = conv(snake(x, block + "0"), block + "1", dilation);
-                residual = conv(snake(residual, block + "2"), block + "3", 1);
-                x = modules::AddModule().build(ctx, x, residual);
-            }
-        }
-        const auto final = "decoder.model." + std::to_string(config.decoder_rates.size() + 1);
-        x = modules::TanhModule().build(ctx, conv(snake(x, final),
-            "decoder.model." + std::to_string(config.decoder_rates.size() + 2), 1));
+        x = modules::MulModule(true).build(ctx, x, scale);
+        x = modules::AddModule(false, true).build(ctx, x, mean);
+        x = decoder.build_decoder(ctx, x);
         ggml_set_output(x.tensor);
         ggml_build_forward_expand(next->graph(), x.tensor);
         next->allocate();

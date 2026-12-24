@@ -2,6 +2,7 @@
 
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/codecs/dac_autoencoder_runtime.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -32,6 +33,7 @@ struct MiraTTSConfig {
 struct MiraTTSAssets {
     assets::ResourceBundle resources;
     MiraTTSConfig config;
+    codecs::DacAutoencoderConfig decoder;
     std::shared_ptr<const assets::TensorSource> language_model_weights;
     std::shared_ptr<const assets::TensorSource> speaker_encoder_weights;
     std::shared_ptr<const assets::TensorSource> processor_weights;
