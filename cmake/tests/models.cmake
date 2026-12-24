@@ -38,6 +38,15 @@ if (AUDIOCPP_CHOTU_ORT_ROOT)
     endif()
 endif()
 
+if (neutts_mini IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(neutts_mini_voice_test tests/neutts_mini/test_voice.cpp)
+    target_sources(neutts_mini_voice_test PRIVATE
+        src/models/neutts_mini/assets.cpp
+        src/models/neutts_mini/codec.cpp
+        src/models/neutts_mini/frontend.cpp
+        src/models/neutts_mini/generator.cpp)
+endif()
+
 if (voxtream3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(voxtream3_test tests/voxtream3/test_voxtream3.cpp)
     target_include_directories(voxtream3_test PRIVATE external/utf8proc)

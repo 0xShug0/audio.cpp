@@ -1803,6 +1803,19 @@ audiocpp_add_model(neutts
         engine::models::neutts::make_neutts_loader
 )
 
+audiocpp_add_model(neutts_mini
+    SOURCES
+        src/models/neutts_mini/assets.cpp
+        src/models/neutts_mini/codec.cpp
+        src/models/neutts_mini/frontend.cpp
+        src/models/neutts_mini/generator.cpp
+        src/models/neutts_mini/session.cpp
+    INCLUDES
+        engine/models/neutts_mini/session.h
+    LOADERS
+        engine::models::neutts_mini::make_neutts_mini_loader
+)
+
 audiocpp_add_model(moss_soundeffect
     SOURCES
         src/models/moss_soundeffect/assets.cpp
