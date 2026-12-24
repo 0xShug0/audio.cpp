@@ -353,11 +353,13 @@ types only change weight *storage*: the session loads tensors through
 `require_f32`, which dequantizes at load, so the session math — and its parity
 against the `*_noint8` graphs — is untouched.
 
-- **f16** (v2f 8.7 MB vs 17.4 MB): every tensor converted **except
-  `voc.bin75_0`/`voc.bin76_2`**, which carry the sine-bank angular frequencies
-  in rad/s (up to ~75 400, past f16's finite maximum 65 504). Converting them
-  yields infinities that saturate the waveform; the converter keeps them f32
-  and rejects any other out-of-range tensor up front.
+- **f16** (v2f 8.7 MB vs 17.4 MB; Phonon 12.0 MB vs 23.8 MB): every tensor
+  converted **except the band-bin tensors carrying the sine-bank angular
+  frequencies in rad/s** (up to ~75 400, past f16's finite maximum 65 504) —
+  `voc.bin75_0`/`voc.bin76_2` for Heart, and four of Phonon's differently
+  split bins (`voc.bin76_0`, `voc.bin75_4/8/9`). Converting them yields
+  infinities that saturate the waveform; the converter keeps them f32 and
+  rejects any other out-of-range tensor up front.
 - **q8_0** (v2f 10.3 MB): the framework quantizes rank-2 `*.weight` tensors
   whose rows divide the block size — the linear stack (transformer, MLP,
   WaveNet FFNs, ConvNeXt pointwise). The rank-3 packed convolutions and the
@@ -367,10 +369,11 @@ against the `*_noint8` graphs — is untouched.
   than q8_0 with no quality gain. Quantizing the packed convolutions would need
   a framework-level policy change and is future work.
 
-The Phonon voices carry q8_0 packages too (16.3 MB vs 23.8 MB fp32;
-edwin 18.8 vs 31.2 — the rank-3 packed convolutions stay f32, same cap);
-their check sentences match the fp32 frame counts 8/9 (hugh flips one
-frame, the same perturbation class as Heart) and transcribe clean.
+The Phonon voices carry q8_0 and f16 packages too (q8_0: 16.3 MB vs 23.8 MB
+fp32, edwin 18.8 vs 31.2 — the rank-3 packed convolutions stay f32, same
+cap; f16: 12.0 MB, edwin 15.7). Their check sentences transcribe clean for
+both types, with fp32-matching frame counts everywhere except hugh's q8_0,
+which flips one frame — the same perturbation class as Heart.
 
 Verified (whisper large-v3-turbo, seed 42): all six Heart quantized packages
 (3 variants x f16/q8_0) are statistically indistinguishable from their fp32

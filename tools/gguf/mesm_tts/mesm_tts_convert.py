@@ -260,10 +260,13 @@ KEEP_PREFIXES = ("nz_", "i8_")
 # (and its parity against the noint8 graphs) is unchanged; only storage differs.
 WEIGHT_TYPES = ("orig", "f16", "q8_0")
 
-# voc.bin75_0/voc.bin76_2 carry the sine-bank angular frequencies in rad/s: up
-# to ~75400, past f16's finite maximum (65504). Converting them to f16 yields
-# infinities that saturate the waveform, so every f16 package keeps them f32.
+# The voc.bin* band-bin tensors carry the sine-bank angular frequencies in
+# rad/s: up to ~75400, past f16's finite maximum (65504). Converting them to
+# f16 yields infinities that saturate the waveform, so every f16 package keeps
+# the out-of-range ones f32 (measured per family: Heart needs two, Phonon's
+# different band split puts four over the line).
 F16_KEEP_F32 = ("voc.bin75_0", "voc.bin76_2")
+PHONON_F16_KEEP_F32 = F16_KEEP_F32 + ("voc.bin76_0", "voc.bin75_4", "voc.bin75_8", "voc.bin75_9")
 F16_MAX_ABS = 65504.0
 
 
@@ -314,8 +317,9 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         # The f16 storage must stay finite; see F16_KEEP_F32 above. Check up
         # front so the failure names the tensors instead of shipping saturated
         # audio.
+        f16_keep = PHONON_F16_KEEP_F32 if match in PHONON_META else F16_KEEP_F32
         for name, value in tensors.items():
-            if name in F16_KEEP_F32:
+            if name in f16_keep:
                 continue
             extent = float(np.abs(value).max()) if value.size else 0.0
             if extent > F16_MAX_ABS:
@@ -345,8 +349,8 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
                       "--sidecar", f"{root / 'mesm_runtime.json'}=mesm_runtime.json"]
         subprocess.run([str(converter.resolve()), "--input", str(root / "model.safetensors"),
                         "--root", str(root), "--family", "mesm_tts", "--type", weight_type,
-                        *(arg for name in F16_KEEP_F32 if weight_type == "f16"
-                          for arg in ("--keep-type", f"{name}=f32")),
+                        *(arg for name in (PHONON_F16_KEEP_F32 if match in PHONON_META else F16_KEEP_F32)
+                          if weight_type == "f16" for arg in ("--keep-type", f"{name}=f32")),
                         *extra, "--output", str(output),
                         "--sidecar", f"{root / 'mesm_conversion.json'}=mesm_conversion.json",
                         "--overwrite"], check=True)
