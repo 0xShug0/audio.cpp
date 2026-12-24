@@ -28,7 +28,7 @@ inside the entry. Use C to trigger a real shape change if the runtime pads audio
 
 Pass a release callback for retained graphs or `nullptr` when there is no
 applicable release operation. MusicGen style releases its graphs during inference. Output comparisons check
-recovery, but cannot prove graph or plan reuse. Vocos, VibeVoice and Qwen3 also check cache size after inference and each release.
+recovery, but cannot prove graph or plan reuse. VITS, Vocos, VibeVoice and Qwen3 also check cache size after inference and each release.
 
 Every registration supplies the exact CPU abort error. An optional second error
 covers an earlier stage. If the runtime owns a different execution context,
@@ -88,6 +88,8 @@ framework runtime directly. No prefix is needed.
 
 | Component | Linked model | Inputs and additional checks |
 |---|---|---|
+| `piper_tts` | `piper_tts` | Lessac medium GGUF, stochastic duration, cache release and retry |
+| `inflect_v2` | `inflect_v2` | Inflect Micro v2 GGUF, deterministic duration, cache release and retry |
 | `vibevoice` | `vibevoice` | VibeVoice 1.5B GGUF and mono 24 kHz speech (`assets/resources/a.wav`). Checks encoder-only loading, independent offline encoder release, decoder recreation and interleaved acoustic and semantic streams across graph release. |
 | `fsq` | `neutts` | Generated valid codes, raw decoder head |
 | `modernbert` | `irodori_tts` | ModernBERT checkpoint, generated tokens, mask refill, invalid inputs and weight ownership |

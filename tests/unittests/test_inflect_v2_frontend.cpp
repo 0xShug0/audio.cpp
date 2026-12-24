@@ -1,5 +1,5 @@
 #include "engine/community_models/inflect_v2/frontend.h"
-#include "engine/community_models/inflect_v2/runtime.h"
+#include "engine/framework/modules/speech_decoders/vits_runtime.h"
 #include "engine/community_models/inflect_v2/session.h"
 
 #include "test_assert.h"
@@ -13,7 +13,7 @@
 
 int main() try {
     using engine::models::inflect_v2::InflectV2Frontend;
-    using engine::models::inflect_v2::apply_inflect_v2_edge_fade;
+    using engine::modules::apply_vits_edge_fade;
 
     engine::test::require_eq(
         InflectV2Frontend::normalize("When the train arrived... everyone on the platform began to cheer."),
@@ -184,7 +184,7 @@ int main() try {
     }
 
     std::vector<float> samples(480, 1.0F);
-    apply_inflect_v2_edge_fade(samples, 24000);
+    apply_vits_edge_fade(samples, 24000);
     engine::test::require_eq(samples.front(), 0.0F, "fade-in starts at zero");
     engine::test::require_eq(samples[119], 1.0F, "fade-in reaches unity");
     engine::test::require_eq(samples[360], 1.0F, "fade-out starts at unity");

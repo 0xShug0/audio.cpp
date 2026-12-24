@@ -33,6 +33,8 @@ InflectV2Config parse_config(const assets::ResourceBundle & resources) {
     const auto & model = root.require("model");
 
     InflectV2Config out;
+    out.vocab_size = 178;
+    out.duration_channels = 256;
     out.sample_rate = json::require_i64(data, "sampling_rate");
     out.hop_length = json::require_i64(data, "hop_length");
     out.inter_channels = json::require_i64(model, "inter_channels");

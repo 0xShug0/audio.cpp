@@ -16,6 +16,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [Qwen3AudioEncoderRuntime](../../include/engine/framework/modules/speech_encoders/qwen3_audio_encoder_runtime.h) | `encode(Qwen3AudioFeatures)` | Qwen3 audio tower/projector, not arbitrary mel encoders |
 | [RopeTransformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h) | `prepare`, `input`, `attention_mask`, `output`, `run`, `release_workspace` | RoPE encoder math with optional model-owned graph head |
 | [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
+| [VitsRuntime](../../include/engine/framework/modules/speech_decoders/vits_runtime.h) | `synthesize`, `cached_graph_count`, `release_runtime_graphs` | Token IDs → relative attention encoder → deterministic or stochastic duration → inverse flow → HiFi-GAN waveform |
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count`, `release_runtime_graphs` | Compatible mel → spectral head → ISTFT waveform |
 | [MimiEncoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `encode_prompt`, `encode`, `encode_streaming`, `reset_streaming`, `clear_runtime_cache` | Mono prompt → speaker conditioning, or audio → residual vector quantizer (RVQ) codes |
 | [MimiDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode_codes`, `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents or RVQ codes → mono audio |
@@ -66,6 +67,12 @@ CLAP caches its log-mel frontend and encoder in one `PreparedGraph` per active
 batch size. The host converts log-mel features to images between the two
 serial graphs, so they can reuse the same scratch allocation. A batch change
 or `release_runtime_graphs()` drops both graphs while retaining the weights.
+
+VITS borrows the session execution context and caches encoders by token count
+and decoders by latent frame count. Set `VitsConfig::stochastic_duration` for
+a spline duration predictor. Its inverse flow list controls both weight selection
+and execution order. Omit it for deterministic prediction. `VitsWeightBinding`
+sets the four checkpoint prefixes. Adapters read export-specific affine values.
 
 Vocos borrows the caller's `ExecutionContext` and owns its weights, one
 `PreparedGraph` and a host ISTFT workspace. A frame-count change or

@@ -204,6 +204,21 @@ core::TensorValue crop_time_to(
     return SliceModule({2, 0, frames}).build(ctx, input);
 }
 
+// Broadcast channel bias directly for embedded graphs. A repeated [C,T]
+// bias costs a full activation buffer and prevents CPU bias/activation fusion.
+template<bool BroadcastBias>
+core::TensorValue hifigan_conv(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+                               const Conv1dWeights & weights, Conv1dConfig config) {
+    if constexpr (BroadcastBias) {
+        config.use_bias = false;
+        auto x = Conv1dModule(config).build(ctx, input, weights);
+        auto bias = core::reshape_tensor(ctx, weights.bias.value(), core::TensorShape::from_dims({1, config.out_channels, 1}));
+        return AddModule(false, true).build(ctx, x, bias);
+    }
+    return Conv1dModule(config).build(ctx, input, weights);
+}
+
+template<bool BroadcastBias>
 core::TensorValue hifigan_resblock(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -220,26 +235,24 @@ core::TensorValue hifigan_resblock(
     }
     for (size_t layer = 0; layer < dilations.size(); ++layer) {
         auto xt = LeakyReluModule({slope}).build(ctx, x);
-        xt = Conv1dModule({
+        xt = hifigan_conv<BroadcastBias>(ctx, xt, weights.convs1[layer], {
                 channels,
                 channels,
                 kernel,
                 1,
                 static_cast<int>((kernel * dilations[layer] - dilations[layer]) / 2),
                 static_cast<int>(dilations[layer]),
-                true})
-                 .build(ctx, xt, weights.convs1[layer]);
+                true});
         if (kind == HifiGanResBlockKind::PairedConv) {
             xt = LeakyReluModule({slope}).build(ctx, xt);
-            xt = Conv1dModule({
+            xt = hifigan_conv<BroadcastBias>(ctx, xt, weights.convs2[layer], {
                     channels,
                     channels,
                     kernel,
                     1,
                     static_cast<int>((kernel - 1) / 2),
                     1,
-                    true})
-                     .build(ctx, xt, weights.convs2[layer]);
+                    true});
         }
         x = AddModule().build(ctx, xt, x);
     }
@@ -263,6 +276,7 @@ core::TensorValue align_conditioning_frames(
     throw std::runtime_error("HiFi-GAN global conditioning frame count mismatch");
 }
 
+template<bool BroadcastBias = false>
 core::TensorValue hifigan_graph(
     core::ModuleBuildContext & ctx,
     const HifiGanVocoderWeights & weights,
@@ -270,8 +284,8 @@ core::TensorValue hifigan_graph(
     const core::TensorValue * source,
     const core::TensorValue * conditioning) {
     const auto & config = weights.config;
-    auto x = Conv1dModule({config.num_mels, config.upsample_initial_channel, 7, 1, 3, 1, true})
-                 .build(ctx, mel, weights.conv_pre);
+    auto x = hifigan_conv<BroadcastBias>(ctx, mel, weights.conv_pre,
+        {config.num_mels, config.upsample_initial_channel, 7, 1, 3, 1, true});
     if (conditioning != nullptr) {
         if (!weights.cond.has_value()) {
             throw std::runtime_error("HiFi-GAN conditioning input provided without conditioning weights");
@@ -304,7 +318,7 @@ core::TensorValue hifigan_graph(
                 static_cast<int>(rate),
                 static_cast<int>(module_padding),
                 1,
-                true})
+                !BroadcastBias})
                 .build(ctx, x, weights.ups[static_cast<size_t>(up)]);
         if (config.lower_padded_conv_transpose_as_crop && padding > 0) {
             const int64_t cropped_frames = x.shape.dims[2] - 2 * padding;
@@ -312,6 +326,11 @@ core::TensorValue hifigan_graph(
                 throw std::runtime_error("HiFi-GAN padded ConvTranspose1d crop would produce empty output");
             }
             x = SliceModule({2, padding, cropped_frames}).build(ctx, x);
+        }
+        if constexpr (BroadcastBias) {
+            const auto & bias = weights.ups[static_cast<size_t>(up)].bias.value();
+            x = AddModule(false, true).build(ctx, core::ensure_backend_addressable_layout(ctx, x),
+                core::reshape_tensor(ctx, bias, core::TensorShape::from_dims({1, out_channels, 1})));
         }
         if (source != nullptr) {
             auto x_source = Conv1dModule({
@@ -344,7 +363,7 @@ core::TensorValue hifigan_graph(
         core::TensorValue sum;
         for (int64_t kernel_index = 0; kernel_index < num_kernels; ++kernel_index) {
             const int64_t block_index = up * num_kernels + kernel_index;
-            auto block = hifigan_resblock(
+            auto block = hifigan_resblock<BroadcastBias>(
                 ctx,
                 x,
                 weights.resblocks[static_cast<size_t>(block_index)],
@@ -685,6 +704,102 @@ private:
 
 }  // namespace
 
+void bind_hifigan_weights(HifiGanVocoderWeights & weights, core::BackendWeightStore & store,
+                          const assets::TensorSource & source) {
+    weights.conv_pre = load_conv1d(
+        store,
+        source,
+        weights.config,
+        "conv_pre",
+        weights.config.upsample_initial_channel,
+        weights.config.num_mels,
+        7);
+    if (weights.config.global_conditioning.channels > 0) {
+        weights.cond = load_conv1d(
+            store,
+            source,
+            weights.config,
+            weights.config.global_conditioning.prefix,
+            weights.config.upsample_initial_channel,
+            weights.config.global_conditioning.channels,
+            1,
+            weights.config.global_conditioning.use_bias);
+    }
+    const int64_t upsample_count = static_cast<int64_t>(weights.config.upsample_rates.size());
+    const int64_t num_kernels = static_cast<int64_t>(weights.config.resblock_kernel_sizes.size());
+    weights.ups.reserve(static_cast<size_t>(upsample_count));
+    weights.resblocks.reserve(static_cast<size_t>(upsample_count * num_kernels));
+    if (weights.config.source.enabled) {
+        weights.noise_convs.reserve(static_cast<size_t>(upsample_count));
+    }
+    for (int64_t up = 0; up < upsample_count; ++up) {
+        const int64_t in_channels = weights.config.upsample_initial_channel / (int64_t{1} << up);
+        const int64_t out_channels = weights.config.upsample_initial_channel / (int64_t{1} << (up + 1));
+        const int64_t kernel = weights.config.upsample_kernel_sizes[static_cast<size_t>(up)];
+        weights.ups.push_back(load_conv_transpose1d(
+            store,
+            source,
+            weights.config,
+            "ups." + std::to_string(up),
+            in_channels,
+            out_channels,
+            kernel));
+        if (weights.config.source.enabled) {
+            const int64_t stride_f0 = up + 1 < upsample_count
+                ? std::accumulate(
+                      weights.config.upsample_rates.begin() + static_cast<std::ptrdiff_t>(up + 1),
+                      weights.config.upsample_rates.end(),
+                      int64_t{1},
+                      std::multiplies<int64_t>{})
+                : 1;
+            weights.noise_convs.push_back(load_conv1d(
+                store,
+                source,
+                weights.config,
+                weights.config.source.noise_conv_prefix + "." + std::to_string(up),
+                out_channels,
+                1,
+                up + 1 < upsample_count ? stride_f0 * 2 : 1));
+        }
+        for (int64_t kernel_index = 0; kernel_index < num_kernels; ++kernel_index) {
+            const int64_t block_index = up * num_kernels + kernel_index;
+            weights.resblocks.push_back(load_resblock(
+                store,
+                source,
+                weights.config,
+                "resblocks." + std::to_string(block_index),
+                out_channels,
+                weights.config.resblock_kernel_sizes[static_cast<size_t>(kernel_index)],
+                weights.config.resblock_dilation_sizes[static_cast<size_t>(kernel_index)]));
+        }
+    }
+    const int64_t post_channels = weights.config.upsample_initial_channel / (int64_t{1} << upsample_count);
+    weights.conv_post = load_conv1d(
+        store,
+        source,
+        weights.config,
+        "conv_post",
+        weights.config.output_channels,
+        post_channels,
+        7,
+        weights.config.conv_post_use_bias);
+    if (weights.config.source.enabled) {
+        weights.source_linear = load_linear(
+            store,
+            source,
+            weights.config,
+            weights.config.source.linear_prefix,
+            1,
+            weights.config.source.harmonic_num + 1,
+            true);
+    }
+}
+
+core::TensorValue build_hifigan_graph(core::ModuleBuildContext & ctx, const HifiGanVocoderWeights & weights,
+                                      const core::TensorValue & input) {
+    return hifigan_graph<true>(ctx, weights, input, nullptr, nullptr);
+}
+
 struct HifiGanVocoderComponent::State {
     std::unique_ptr<HifiGanRunner> runner;
 };
@@ -715,94 +830,7 @@ HifiGanVocoderComponent HifiGanVocoderComponent::load_from_tensor_source(
         ++weights->loaded_tensor_count;
     }
 
-    weights->conv_pre = load_conv1d(
-        *weights->store,
-        *source,
-        weights->config,
-        "conv_pre",
-        weights->config.upsample_initial_channel,
-        weights->config.num_mels,
-        7);
-    if (weights->config.global_conditioning.channels > 0) {
-        weights->cond = load_conv1d(
-            *weights->store,
-            *source,
-            weights->config,
-            weights->config.global_conditioning.prefix,
-            weights->config.upsample_initial_channel,
-            weights->config.global_conditioning.channels,
-            1,
-            weights->config.global_conditioning.use_bias);
-    }
-    const int64_t upsample_count = static_cast<int64_t>(weights->config.upsample_rates.size());
-    const int64_t num_kernels = static_cast<int64_t>(weights->config.resblock_kernel_sizes.size());
-    weights->ups.reserve(static_cast<size_t>(upsample_count));
-    weights->resblocks.reserve(static_cast<size_t>(upsample_count * num_kernels));
-    if (weights->config.source.enabled) {
-        weights->noise_convs.reserve(static_cast<size_t>(upsample_count));
-    }
-    for (int64_t up = 0; up < upsample_count; ++up) {
-        const int64_t in_channels = weights->config.upsample_initial_channel / (int64_t{1} << up);
-        const int64_t out_channels = weights->config.upsample_initial_channel / (int64_t{1} << (up + 1));
-        const int64_t kernel = weights->config.upsample_kernel_sizes[static_cast<size_t>(up)];
-        weights->ups.push_back(load_conv_transpose1d(
-            *weights->store,
-            *source,
-            weights->config,
-            "ups." + std::to_string(up),
-            in_channels,
-            out_channels,
-            kernel));
-        if (weights->config.source.enabled) {
-            const int64_t stride_f0 = up + 1 < upsample_count
-                ? std::accumulate(
-                      weights->config.upsample_rates.begin() + static_cast<std::ptrdiff_t>(up + 1),
-                      weights->config.upsample_rates.end(),
-                      int64_t{1},
-                      std::multiplies<int64_t>{})
-                : 1;
-            weights->noise_convs.push_back(load_conv1d(
-                *weights->store,
-                *source,
-                weights->config,
-                weights->config.source.noise_conv_prefix + "." + std::to_string(up),
-                out_channels,
-                1,
-                up + 1 < upsample_count ? stride_f0 * 2 : 1));
-        }
-        for (int64_t kernel_index = 0; kernel_index < num_kernels; ++kernel_index) {
-            const int64_t block_index = up * num_kernels + kernel_index;
-            weights->resblocks.push_back(load_resblock(
-                *weights->store,
-                *source,
-                weights->config,
-                "resblocks." + std::to_string(block_index),
-                out_channels,
-                weights->config.resblock_kernel_sizes[static_cast<size_t>(kernel_index)],
-                weights->config.resblock_dilation_sizes[static_cast<size_t>(kernel_index)]));
-        }
-    }
-    const int64_t post_channels = weights->config.upsample_initial_channel / (int64_t{1} << upsample_count);
-    weights->conv_post = load_conv1d(
-        *weights->store,
-        *source,
-        weights->config,
-        "conv_post",
-        weights->config.output_channels,
-        post_channels,
-        7,
-        weights->config.conv_post_use_bias);
-    if (weights->config.source.enabled) {
-        weights->source_linear = load_linear(
-            *weights->store,
-            *source,
-            weights->config,
-            weights->config.source.linear_prefix,
-            1,
-            weights->config.source.harmonic_num + 1,
-            true);
-    }
-
+    bind_hifigan_weights(*weights, *weights->store, *source);
     weights->store->upload();
     if (weights->config.release_source_storage_after_load) {
         source->release_storage();
