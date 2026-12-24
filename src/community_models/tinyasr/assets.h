@@ -13,6 +13,8 @@ namespace engine::community_models::tinyasr {
 
 struct Config {
     std::vector<std::string> languages;
+    float vad_on = 0.5F;  // speech probabilities at which a region starts and ends
+    float vad_off = 0.35F;
     int64_t vocab_size = 0;
     int64_t shared_tokens = 0;
     int64_t tokens_per_language = 0;

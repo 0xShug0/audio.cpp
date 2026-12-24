@@ -1,8 +1,8 @@
 # TinyASR
 
-Offline speech recognition with punctuation and capital letters for `en`, `ru` and `uk`, in one 63M-parameter
-model from [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (`en-ru-uk`). This port was
-written from the published weight files, their configuration, icefall's Zipformer2 (Apache-2.0) and the texts that the
+Offline speech recognition with punctuation and capital letters for 23 languages, in 12 separate models ("packs") of 1 to
+4 languages and 63M parameters each, from
+[TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). This port was written from the published weight files, their configuration, icefall's Zipformer2 (Apache-2.0) and the texts that the
 published recognizer writes; it contains no code of the TinyASR library, which is GPL.
 
 | Field | Value |
@@ -10,15 +10,40 @@ published recognizer writes; it contains no code of the TinyASR library, which i
 | Family | `tinyasr` |
 | Task | `asr` |
 | Mode | `offline` |
-| Languages | `en`, `ru`, `uk`; must be given, the model does not detect it |
+| Languages | `ar`, `az`, `cs`, `de`, `en`, `es`, `fa`, `fr`, `hi`, `id`, `it`, `km`, `mr`, `ms`, `pl`, `pt`, `ru`, `sk`, `tr`, `uk`, `ur`, `uz`, `zh`, see [packs](#packs); must be given, the model does not detect it |
 | Input | Any sample rate and channel count; recognized on 16 kHz mono |
 | Output | Text, utterance segments (`--segments-out`), word times (`--words-out` with `return_timestamps=true`) |
 | Status | Experimental |
 
 The pipeline: Silero VAD (weights included in the GGUF) finds speech, a Zipformer2 encoder with a language embedding
-reads each span as a whole, a TDT transducer writes the text, and an end-of-utterance head decides at every pause of
-0.48 s or more whether the utterance ends there. If not, the span grows to the next pause and is encoded again. With `ru`
-and `uk` it can also use the English part of the vocabulary.
+reads each span as a whole, and a transducer writes the text. In the packs `en-ru-uk` and `en-es-it-pt` an
+end-of-utterance head decides at every pause of 0.48 s or more whether the utterance ends there. If not, the span grows
+to the next pause and is encoded again. The other packs have no such head, and only a pause of 3 s ends an utterance. In
+the packs with `en` the other languages can also use the English part of the vocabulary.
+
+## Packs
+
+| Pack | Languages (`language`) | `q4_0` | Decoder |
+|---|---|---:|---|
+| `ar` | `ar`; also `ar-EG`, `ar-Levantine`, `ar-Gulf`, `ar-IQ`, `ar-MA`, `ar-DZ`, `ar-TN`, `ar-LY`, `ar-SD`, `ar-YE`, `ar-MR` | 52.7 MB | LSTM, durations, language vector |
+| `en-es-it-pt` | `en`, `es`, `it`, `pt` | 41.3 MB | end-of-utterance head |
+| `en-fa` | `en`, `fa` | 38.9 MB | |
+| `en-km` | `en`, `km` | 38.9 MB | |
+| `en-ru-uk` | `en`, `ru`, `uk` | 42.7 MB | LSTM, durations, end-of-utterance head |
+| `fr-de` | `fr`, `de` | 41.4 MB | LSTM, durations |
+| `hi-mr-ur` | `hi`, `mr` (English words may come in Latin letters), `hi-Deva`, `mr-Deva` (Devanagari only), `ur` | 47.7 MB | LSTM, durations, language vector |
+| `id-ms` | `id`, `ms` | 41.4 MB | LSTM, durations, language vector |
+| `pl-cs-sk` | `pl`, `cs`, `sk` | 44.3 MB | LSTM, durations, language vector |
+| `tr-az` | `tr`, `az` | 41.4 MB | LSTM, durations, language vector |
+| `uz` | `uz` (`uz-Latn`), `uz-Latin-Russian`, `uz-Cyrl`, `en` | 43.7 MB | LSTM, durations |
+| `zh` | `zh` (`zh-Hans`), `zh-Hant` | 55.0 MB | LSTM, durations, language vector |
+
+A pack without durations is a plain transducer: a token stays at its frame, a blank moves on by one.
+
+**Not supported:** the 26 other packs of the repository. They have another encoder, Zapformer, which this port does not
+implement: `am`, `be`, `bg-sr-hr-bs-sl-mk`, `bn`, `el`, `fa`, `gu-bn-pa-si-or-as`, `he`, `hu-fi-et`, `ja`, `ka-hy`,
+`kk-ky`, `ko`, `ku`, `lt-lv`, `mn`, `my`, `nl-sv-no-da-is-af`, `ro-sq`, `ta-te-kn-ml`, `tg`, `th-lo`, `tk`, `tt-ba`, `vi`,
+`yue`. The language detector (`tinylid`) and the punctuation model (`tinypar`) of the repository are not used either.
 
 ## License of the weights
 
@@ -28,8 +53,9 @@ revision and the SHA-256 of the source files into the GGUF.
 
 ## Convert
 
-The model repository holds both input files. The port was written for revision
-`7a22af6ecb5b28aab96afb92be6b528b079a4d7d`; the converter warns about files with other contents.
+The model repository holds the input files of every pack: `models/<pack>.tzf.gz` and the common Silero VAD. The port was written for revision
+`7a22af6ecb5b28aab96afb92be6b528b079a4d7d`; the converter knows the SHA-256 sums of the 12 packs and warns about files with
+other contents.
 
 | File, unpacked | SHA-256 |
 |---|---|
@@ -48,6 +74,8 @@ python tools/gguf/tinyasr_convert.py --tzf tinyasr/models/en-ru-uk.tzf --vad tin
   --type q4_0 --output models/TinyASR-GGUF/tinyasr-en-ru-uk-q4_0.gguf
 ```
 
+The types, with the sizes of `en-ru-uk`:
+
 | Type | Size | Contents |
 |---|---:|---|
 | `q4_0` | 42.7 MB | The published 4-bit values, repacked without another quantization; tensors that do not fit ggml's blocks are Q8_0 or F16 |
@@ -59,15 +87,15 @@ A GGUF carries the model spec of the version that wrote it, and with it the list
 `tinyasr.cpu_repack` and `tinyasr.pipeline` still load and use both by default, but reject the two options as unknown:
 download or convert the file again to set them.
 
-The conversion is reproducible. With the embedded model spec of this version the files have these SHA-256 hashes; a
+The conversion is reproducible. With the embedded model spec of this version the `en-ru-uk` files have these SHA-256 hashes; a
 change to `model_specs/tinyasr.json` changes them:
 
 | Type | SHA-256 |
 |---|---|
-| `q4_0` | `4f1438a9885e12068fcd92444637dcef3d3c4669048fec3bcb432b5be9b95741` |
-| `q8_0` | `c325b9634c5b86d10c6968011dd073a24e24426c717ff62c678db3d94ee7c8b8` |
-| `f16` | `81af386d161b35c61d5ba7d1c2ac8c34102b70551701d447084492c1d5d6a2b6` |
-| `f32` | `e242797e074309c41b9020ff8118e063fdd7d39ad7bd2af86c6558c7efaab1ac` |
+| `q4_0` | `c36a270d57608fafadebaf9c30d4726b22e396f72ede962b5b5a5fe8c040e3c5` |
+| `q8_0` | `d49f4e8b7e52eabd98e9f258788e48a4e0f66effd8053ea91dcd55c10d046d27` |
+| `f16` | `282977b1f23e465bbf3a8752c690e368837fa28ef2e2788585465cf8d1cac6b0` |
+| `f32` | `548591d805539ce2a6c918921eba1c9c9286de558004696e1cfde46da637d7da` |
 
 `--checkpoint checkpoints/float32/en-ru-uk/model.safetensors` takes the published float32 checkpoint instead of the
 4-bit values. See the [accuracy](#accuracy) table before using it.
@@ -91,7 +119,7 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions -F model=tinyasr -F language=
 
 | Request option | Default | Meaning |
 |---|---|---|
-| `language` | required | `en`, `ru` or `uk`; region suffixes such as `uk-UA` are accepted |
+| `language` | required | A language of the [pack](#packs); region suffixes such as `uk-UA` are accepted |
 | `num_beams` | `4` | Beam width of the transducer search, 1 to 16; `1` is greedy decoding |
 | `return_timestamps` | `false` | Word times from the token frames, in steps of 40 ms |
 
@@ -102,6 +130,57 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions -F model=tinyasr -F language=
 | `tinyasr.pipeline` | `auto` | `auto` decodes a span on one of the threads while the others encode the next one, on a CPU session with at least 4 threads, with `num_beams` of 3 or more and when the recording has more than one span; `off` does one after the other. The results are the same |
 
 ## Accuracy
+
+### All packs
+
+FLEURS test sets against the published TinyASR recognizer on the same recordings, 4 beams on both sides, WER in percent
+(CER for `km` and `zh`). Text normalization: NFKC, lower case, no punctuation, no Arabic vowel marks; `uz` is compared in the
+new alphabet. `ar`, `hi`, `mr`, `ur` and `km` are the full test sets, the others 120 random clips, so the absolute values
+of those are rough and only the two columns are to be compared:
+
+| Pack | Language | Clips | Original | This port, `q4_0` | Difference, 95 % interval | Same text |
+|---|---|---:|---:|---:|---:|---:|
+| `ar` | `ar` | 428 | 5.73 | 5.93 | [-0.01; +0.41] | 81 % |
+| `en-es-it-pt` | `es` | 120 | 4.81 | 4.61 | [-0.44; +0.00] | 77 % |
+| `en-es-it-pt` | `it` | 120 | 4.20 | 4.10 | [-0.35; +0.18] | 75 % |
+| `en-es-it-pt` | `pt` | 120 | 7.75 | 7.68 | [-0.55; +0.42] | 75 % |
+| `en-fa` | `fa` | 120 | 9.43 | 9.39 | [-0.33; +0.23] | 71 % |
+| `en-km` | `km` (CER) | 771 | 8.37 | 8.45 | [-0.02; +0.18] | 56 % |
+| `fr-de` | `fr` | 120 | 9.41 | 9.41 | [-0.36; +0.37] | 70 % |
+| `fr-de` | `de` | 120 | 7.00 | 7.11 | [-0.24; +0.46] | 78 % |
+| `hi-mr-ur` | `hi` | 418 | 12.33 | 12.12 | [-0.82; +0.31] | 67 % |
+| `hi-mr-ur` | `mr` | 1015 | 20.34 | 20.58 | [-0.12; +0.58] | 60 % |
+| `hi-mr-ur` | `ur` | 299 | 13.83 | 14.00 | [+0.00; +0.36] | 78 % |
+| `id-ms` | `id` | 120 | 6.22 | 6.60 | [-0.17; +0.95] | 78 % |
+| `id-ms` | `ms` | 120 | 9.57 | 9.22 | [-1.61; +0.52] | 66 % |
+| `pl-cs-sk` | `pl` | 120 | 7.28 | 7.73 | [+0.00; +0.97] | 80 % |
+| `pl-cs-sk` | `cs` | 120 | 7.78 | 8.03 | [-0.22; +0.83] | 71 % |
+| `pl-cs-sk` | `sk` | 120 | 5.52 | 5.48 | [-0.36; +0.26] | 86 % |
+| `tr-az` | `tr` | 120 | 7.67 | 7.95 | [-0.27; +0.99] | 75 % |
+| `tr-az` | `az` | 120 | 10.23 | 9.50 | [-2.12; +0.13] | 75 % |
+| `uz` | `uz` | 120 | 11.41 | 11.23 | [-0.56; +0.19] | 66 % |
+| `zh` | `zh` (CER) | 120 | 6.95 | 6.88 | [-0.30; +0.13] | 74 % |
+
+No interval leaves out zero; those of `es`, `pl` and `ur` touch it. The regional codes `ar-EG`, `hi-Deva`, `mr-Deva`, `uz-Cyrl`,
+`uz-Latin-Russian` and `zh-Hant` were compared on 30 clips each: the texts are 99 % the same, letter by letter. The other
+`ar-...` codes were not checked.
+
+### Against Whisper
+
+60 random FLEURS clips per language, the same for both models, WER in percent with the normalization above. Whisper large-v3
+ran in audio.cpp too (`crisperwhisper`, an AMX build, language given, default options):
+
+| | `ar` | `hi` | `mr` | `ur` |
+|---|---:|---:|---:|---:|
+| Whisper large-v3, `q8_0` (1.7 GB) | 9.59 | 25.47 | 79.12 | 20.90 |
+| TinyASR, `q4_0` (48 to 53 MB) | 5.65 | 11.51 | 20.34 | 13.75 |
+| Difference, 95 % interval | [-5.69; -2.27] | [-16.54; -11.22] | [-63.89; -53.53] | [-8.99; -5.29] |
+
+This does not hold everywhere: in the TinyASR authors' own
+[benchmark](https://dkaraush.github.io/tinyasr/benchmark.html) Whisper large is more accurate for the large European
+languages, for example 4.1 against 7.8 for `en`, 3.9 against 7.7 for `de` and 3.4 against 5.1 for `ru`.
+
+### `en-ru-uk`
 
 FLEURS test sets, WER in percent after Whisper text normalization with `ё` written as `е`. "Original" is the
 text of the published TinyASR recognizer for the same recordings, made with its beam size of 4.
@@ -277,9 +356,35 @@ A repeated request returns the same text, segments and word times, in any order 
 threads. With `q4_0`, a change of one 16-bit step in the samples can already change a word in some recordings: ggml
 quantizes the activations too.
 
-Not measured, neither speed nor accuracy: ARM, where the repacked matrices are on by default too, macOS, and the GPU
-backends CUDA, Vulkan and Metal. On a GPU the encoder would run on the selected backend, and the VAD and the decoder
-always run on one CPU thread.
+### GPU and macOS
+
+CUDA: RTX 5060 Ti with a Core i7-10700K, `q4_0`, default CPU backend, 5-minute Russian file, medians of three runs. The
+encoder runs on the GPU, the VAD and the decoder on one CPU thread, which limits the gain:
+
+| Backend | RTF, 4 beams | RTF, 1 beam |
+|---|---:|---:|
+| CPU, 1 thread | 0.0546 | |
+| CPU, 8 threads | 0.0185 | |
+| CUDA | 0.0150 | 0.0111 |
+
+On 200 Russian FLEURS clips the WER is 5.08 on that CPU and 5.01 with CUDA, 10 texts differ. The model takes about 330 MB of
+video memory. For one short file in a new process CUDA is slower than the CPU.
+
+Metal: Apple M1 with 16 GB, macOS 15.8, built with `-DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF -DGGML_METAL=ON`, the same
+file:
+
+| Backend | RTF, 4 beams | RTF, 1 beam |
+|---|---:|---:|
+| CPU, 1 thread | 0.0315 | |
+| CPU, 4 threads | 0.0145 | |
+| CPU, 8 threads | 0.0200 | |
+| Metal | 0.0159 | 0.0141 |
+
+The texts of 15 clips are the same with Metal and on the CPU, in the long file one dash differs. On this Mac 4 CPU threads are
+the fastest choice, and `tinyasr.cpu_repack` saves 15 to 18 % of the time on 1 and 4 threads.
+
+These runs used the `en-ru-uk` pack. With CUDA, 12 `hi` and 12 `km` clips were run too: 23 of the 24 texts are the same as on
+the CPU. Not measured: Vulkan, other ARM CPUs, and the other packs on a GPU.
 
 ## Known limits
 
@@ -288,7 +393,7 @@ always run on one CPU thread.
   there is none, and decoding goes on with the predictor state, so a sentence continues across the cut. The 20 s, and
   the 3 s of silence that always end an utterance, come from using the published library through its API; its
   documentation does not give them. The original's texts show the 20 s cut too, but not where exactly it falls. The 3 s
-  were not checked separately.
+  were checked with recordings joined by silences of different lengths.
 - Where a span starts after an earlier utterance ended is also an assumption: 0.2 s before the next speech. Several
   rules gave equally close texts.
 - Recordings shorter than 0.25 s are padded with silence.

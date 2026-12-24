@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Convert the published TinyASR `en-ru-uk` weights to a standalone GGUF for the audio.cpp `tinyasr` family.
+"""Convert a published TinyASR Zipformer2 pack to a standalone GGUF for the audio.cpp `tinyasr` family.
 
 Inputs:
 
-    --tzf        en-ru-uk.tzf, unpacked from models/en-ru-uk.tzf.gz
+    --tzf        <pack>.tzf, unpacked from models/<pack>.tzf.gz; the packs are the ones in PACKS below. The other packs of
+                 the repository have a Zapformer encoder, which this port does not run
     --vad        silero_vad.onnx, unpacked from models/silero_vad.onnx.gz. The segmentation was matched to this file;
                  other Silero releases cut the audio differently.
-    --checkpoint optional checkpoints/float32/en-ru-uk/model.safetensors: use its float32 tensors instead of the
+    --checkpoint optional checkpoints/float32/<pack>/model.safetensors: use its float32 tensors instead of the
                  4/8-bit values of the .tzf (tensors that only the .tzf holds still come from there)
 
 All three are in https://huggingface.co/TelegramMessenger/TinyASR. The converter was written for revision
-7a22af6ecb5b28aab96afb92be6b528b079a4d7d; it warns about files with other SHA-256 sums than those in SHA256 below.
+7a22af6ecb5b28aab96afb92be6b528b079a4d7d; it warns about files with other SHA-256 sums than those in PACKS and SHA256 below.
 
 Output types:
 
@@ -51,9 +52,22 @@ Q4_0, Q8_0 = gguf.GGMLQuantizationType.Q4_0, gguf.GGMLQuantizationType.Q8_0
 MODEL_URL = "https://huggingface.co/TelegramMessenger/TinyASR"
 MODEL_REVISION = "7a22af6ecb5b28aab96afb92be6b528b079a4d7d"
 SHA256 = {
-    "tzf": "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69",
     "vad": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
-    "checkpoint": "e5c47d158af0c31fe0dde7471876b967f6b0cadb99964caa9e2e3108dc72f461",
+    "checkpoint": "e5c47d158af0c31fe0dde7471876b967f6b0cadb99964caa9e2e3108dc72f461",  # of en-ru-uk
+}
+PACKS = {
+    "9d7104277ee5cb5e6e2b66ad135ea1eea841ea43b1eb4108227e1ad47bcfaf41": "ar",
+    "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3": "en-es-it-pt",
+    "35464d05b0f542c898a1194fb7d5abcb99f2743760abcf4dc48934e08a0583c8": "en-fa",
+    "5ab914b9d8e694ebfbb97483e732b0988ba2921baf4d36ce65f75182ca8d92d1": "en-km",
+    "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69": "en-ru-uk",
+    "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc": "fr-de",
+    "8b936c34c4aa1857425c016e5e304db87419129d3509835fd539ade5ddd4a133": "hi-mr-ur",
+    "6cf71c6dff66da4e56b82cba4aa1b2042674cd3da3ba599e84e9fdf9b3533b3b": "id-ms",
+    "85fe86f3c4dd21c290d8e564def1b3c0b45c92590a39f17baf3205d16189ca84": "pl-cs-sk",
+    "7026d94521e77c9a85daa14a24a5b255cb27fce9455de2bb4d1c92a3ff2cd3e6": "tr-az",
+    "1d792a998e99f902e9fb5222efcbf9c0672bcd933f7b547f796dc5e29586058a": "uz",
+    "77e634e6b16298862169df056b9f279dc9d4fd13f982eccc4f690c86a35e1bdd": "zh",
 }
 STACK_KEYS = {
     "num_encoder_layers": "num_encoder_layers",
@@ -98,6 +112,9 @@ class Tzf:
         if self.data[:3] != b"TZF":
             raise ValueError(f"{path} is not a .tzf file")
         self.ints = {self.text(): self.unpack("<I") for _ in range(self.unpack("<I"))}
+        if self.ints.get("arch"):
+            supported = ", ".join(sorted(PACKS.values()))
+            raise ValueError(f"{path} has no Zipformer2 encoder; supported packs: {supported}")
         self.strings = {self.text(): self.text() for _ in range(self.unpack("<I"))}
         self.tensors = dict(self.tensor() for _ in range(self.unpack("<I")))
         self.vocab = [self.text() for _ in range(self.unpack("<I"))]
@@ -246,8 +263,10 @@ def main() -> None:
         parser.error(f"{args.output} exists")
     inputs = {"tzf": args.tzf, "vad": args.vad, "checkpoint": args.checkpoint}
     digests = {key: hashlib.sha256(path.read_bytes()).hexdigest() for key, path in inputs.items() if path}
+    pack = PACKS.get(digests["tzf"], args.tzf.stem)
+    known = {**SHA256, "tzf": digests["tzf"] if digests["tzf"] in PACKS else None}
     for key, digest in digests.items():
-        if digest != SHA256[key]:
+        if digest != known[key]:
             print(f"warning: {inputs[key]} is not the file of revision {MODEL_REVISION[:8]} this converter was written for")
 
     model = Tzf(args.tzf)
@@ -264,6 +283,7 @@ def main() -> None:
     config = {
         "model_type": "tinyasr_zipformer2_tdt",
         "languages": [model.strings[f"lang.{i}"] for i in range(ints["n_langs"])],
+        **{key: float(model.strings[key]) for key in ("vad_on", "vad_off") if key in model.strings},
         "vocab_size": ints["vocab"],
         "shared_tokens": ints["shared"],
         "tokens_per_language": ints["lang_size"],
@@ -275,14 +295,14 @@ def main() -> None:
         **{key: [ints[f"{source}.{i}"] for i in range(ints["n_stacks"])] for key, source in STACK_KEYS.items()},
     }
     origin = {
-        "model": f"{MODEL_URL} (en-ru-uk), GPL-3.0-or-later",
+        "model": f"{MODEL_URL} ({pack}), GPL-3.0-or-later",
         "model_sha256": digests["tzf"],
         "vad": "https://github.com/snakers4/silero-vad, MIT",
         "vad_sha256": digests["vad"],
     }
     if args.checkpoint:
         origin["checkpoint_sha256"] = digests["checkpoint"]
-    if all(digest == SHA256[key] for key, digest in digests.items()):
+    if all(digest == known[key] for key, digest in digests.items()):
         origin["model_revision"] = MODEL_REVISION
     files = {"config.json": config, "tokens.json": model.vocab, "origin.json": origin}
     files = {name: json.dumps(value, ensure_ascii=False).encode() for name, value in files.items()}
@@ -300,12 +320,12 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     partial = args.output.with_name(args.output.name + ".part")
     writer = gguf.GGUFWriter(str(partial), "audiocpp")
-    writer.add_name("TinyASR en-ru-uk")
+    writer.add_name(f"TinyASR {pack}")
     writer.add_license("GPL-3.0-or-later")
     writer.add_license_link("https://www.gnu.org/licenses/gpl-3.0.html")
     writer.add_source_url(MODEL_URL)
     writer.add_languages(config["languages"])
-    writer.add_description("TinyASR en-ru-uk speech recognition weights (GPL-3.0-or-later) with Silero VAD weights (MIT)")
+    writer.add_description(f"TinyASR {pack} speech recognition weights (GPL-3.0-or-later) with Silero VAD weights (MIT)")
     spec = args.model_spec.read_text(encoding="utf-8")
     writer.add_uint32("audiocpp.model_spec.version", 1)
     writer.add_string("audiocpp.model_spec.family", json.loads(spec)["family"])

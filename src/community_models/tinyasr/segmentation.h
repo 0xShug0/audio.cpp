@@ -30,7 +30,9 @@ struct Span {
 class SpanPlanner {
 public:
     // Keeps references to both.
-    SpanPlanner(const std::vector<float> & mono, const std::vector<runtime::TimeSpan> & speech);
+    // Only the end-of-utterance head can tell whether a short pause ends an utterance: without it pass false.
+    SpanPlanner(const std::vector<float> & mono, const std::vector<runtime::TimeSpan> & speech,
+                bool split_at_pauses = true);
 
     // The next span to decode; report() must follow. Empty at the end of the recording.
     std::optional<Span> next();
@@ -46,6 +48,7 @@ private:
 
     const std::vector<float> * mono_;
     const std::vector<runtime::TimeSpan> * speech_;
+    bool split_at_pauses_ = true;
     int64_t start_ = 0;          // of the open span
     size_t first_ = 0;           // its first speech region
     size_t region_ = 0;          // its last one so far

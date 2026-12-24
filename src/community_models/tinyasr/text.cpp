@@ -7,6 +7,7 @@
 #include <utf8proc.h>
 
 #include <algorithm>
+#include <optional>
 #include <string_view>
 
 namespace engine::community_models::tinyasr {
@@ -84,7 +85,7 @@ std::vector<TokenWord> split_words(const std::vector<std::string> & vocabulary, 
     return words;
 }
 
-std::string finish_segment(std::string text) {
+std::string finish_segment(std::string text, bool add_full_stop) {
     static const std::vector<std::string> kTrailing{" ", ",", ":", ";", "\xE2\x80\x94", "-"};
     static const text::normalization::TerminalPunctuation kTerminal{".", {".", "?", "!", "\xE2\x80\xA6"}};
     erase_all(text, "\"");
@@ -108,7 +109,8 @@ std::string finish_segment(std::string text) {
     }
     return text::normalization::prepare_text(
         text, {text::normalization::UnicodeForm::Preserve, text::normalization::Whitespace::Preserve,
-               text::normalization::LetterCase::UppercaseFirstChar, text::normalization::Quotes::Preserve, kTerminal});
+               text::normalization::LetterCase::UppercaseFirstChar, text::normalization::Quotes::Preserve,
+               add_full_stop ? std::optional(kTerminal) : std::nullopt});
 }
 
 }  // namespace engine::community_models::tinyasr

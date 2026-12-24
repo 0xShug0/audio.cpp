@@ -47,10 +47,10 @@ struct Call {
 };
 
 std::vector<Call> segment(int64_t samples, const std::vector<TimeSpan> & speech, bool head_accepts,
-                          std::vector<float> mono = {}) {
+                          std::vector<float> mono = {}, bool split_at_pauses = true) {
     std::vector<Call> calls;
     if (mono.empty()) mono.assign(static_cast<size_t>(samples), 0.1F);
-    ta::SpanPlanner planner(mono, speech);
+    ta::SpanPlanner planner(mono, speech, split_at_pauses);
     while (const auto next = planner.next()) {
         const auto & span = next->samples;
         calls.push_back({span.start_sample, span.end_sample, next->end});
@@ -84,6 +84,7 @@ void test_text() {
     check_text("ну… - ", "Ну…");
     check_text(" ,.- ", "");
     check_text("", "");
+    check(ta::finish_segment("да,", false) == "Да", "no full stop added");
 }
 
 void test_segmentation() {
@@ -106,6 +107,9 @@ void test_segmentation() {
     calls = segment(5 * kSecond, apart, false);
     check(calls.size() == 2 && calls[1].start == 0 && calls[1].kind == ta::SpanEnd::Final, "declined pause");
     // Three seconds of silence close the segment without the head.
+    check(segment(5 * kSecond, apart, true, {}, false).size() == 1, "pause without the head");
+    calls = segment(10 * kSecond, {{0, 16384}, {16384 + 94 * 512, 5 * kSecond}}, true, {}, false);
+    check(calls.size() == 2, "long pause without the head");
     calls = segment(10 * kSecond, {{0, 16384}, {16384 + 94 * 512, 5 * kSecond}}, false);
     check(calls.size() == 2 && calls[0].kind == ta::SpanEnd::Final && calls[1].start > calls[0].end, "long pause");
 

@@ -42,7 +42,7 @@ For Qwen3-ASR adapter loading and merged GGUF export, see the [LoRA guide](lora.
 | Qwen3 ASR | `qwen3_asr` | offline, streaming | [Qwen3 ASR](#qwen3-asr) |
 | SAMSONE | `samsone` | offline | [SAMSONE](models/samsone.md) |
 | SenseVoice-Small | `sense_asr` | offline, streaming | [SenseVoice-Small](#sensevoice-small) |
-| TinyASR en-ru-uk (experimental) | `tinyasr` | offline | [TinyASR](models/tinyasr.md) |
+| TinyASR (experimental) | `tinyasr` | offline | [TinyASR](models/tinyasr.md) |
 | Underdog Bark 3 | `underdog_bark3` | offline, streaming | [Underdog Bark 3](models/underdog_bark3.md) |
 | VibeASR | `vibeasr` | offline | [VibeASR](models/vibeasr.md) |
 | VibeVoice ASR | `vibevoice_asr` | offline | [VibeVoice ASR](models/vibevoice_asr.md#vibevoice-asr) |

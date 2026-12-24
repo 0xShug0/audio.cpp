@@ -35,11 +35,11 @@ constexpr int64_t kSamplesPerFrame = 640;
 constexpr int64_t kDefaultBeams = 4;
 constexpr int64_t kMaxBeams = 16;
 
-models::silero_vad::SileroVADConfig vad_config() {
+models::silero_vad::SileroVADConfig vad_config(const Config & model) {
     // The first frame below the lower threshold ends a speech region; pauses are judged by SpanPlanner.
     models::silero_vad::SileroVADConfig config;
-    config.threshold = 0.5F;
-    config.neg_threshold = 0.35F;
+    config.threshold = model.vad_on;
+    config.neg_threshold = model.vad_off;
     config.min_speech_duration_ms = 0;
     config.min_silence_duration_ms = 0;
     config.speech_pad_ms = 0;
@@ -124,7 +124,7 @@ public:
         };
 
         std::vector<runtime::TimeSpan> speech;
-        for (const auto & region : vad_.run_offline(mono_audio, vad_config()).speech_segments) {
+        for (const auto & region : vad_.run_offline(mono_audio, vad_config(assets_->config)).speech_segments) {
             speech.push_back(region.span);
         }
         const double vad_ms = debug::elapsed_ms(wall_start);
@@ -170,7 +170,7 @@ public:
                 decoder_.keep_state();
                 return true;
             }
-            const auto text = finish_segment(decode_tokens(assets_->tokens, tokens));
+            const auto text = finish_segment(decode_tokens(assets_->tokens, tokens), decoder_.has_end_of_utterance());
             if (!text.empty()) {
                 auto & transcript = result.text_output->text;
                 transcript += (transcript.empty() ? "" : " ") + text;
@@ -190,7 +190,8 @@ public:
             return true;
         };
         // With one or two beams the decoder is so quick that the encoder can lose more by its thread than that saves.
-        process_spans(SpanPlanner(mono, speech), pipeline_ && beams > 2, encode, decode, finish);
+        process_spans(SpanPlanner(mono, speech, decoder_.has_end_of_utterance()), pipeline_ && beams > 2, encode, decode,
+                      finish);
         debug::timing_log_scalar("tinyasr.vad_ms", vad_ms);
         debug::timing_log_scalar("tinyasr.encoder_ms", encoder_ms);
         debug::timing_log_scalar("tinyasr.decoder_ms", decoder_ms);
@@ -203,8 +204,20 @@ private:
     int64_t request_language(const runtime::TaskRequest & request) const {
         std::string requested = request.text_input ? request.text_input->language : std::string();
         requested = runtime::find_option(request.options, {"language"}).value_or(requested);
-        const auto key = io::lowercase_ascii(text::base_language(requested));
-        const int index = text::language_index(assets_->config.languages, key);
+        // Some packs have regional variants such as ar-EG. Otherwise the region does not matter, and uz stands for the
+        // first uz-... of the pack.
+        const auto find = [&](std::string_view wanted, bool base) {
+            const auto & known = assets_->config.languages;
+            const auto found = std::find_if(known.begin(), known.end(), [&](const std::string & language) {
+                const std::string_view key = base ? text::base_language(language) : std::string_view(language);
+                return io::lowercase_ascii(std::string(key)) == io::lowercase_ascii(std::string(wanted));
+            });
+            return found == known.end() ? int64_t{-1} : static_cast<int64_t>(found - known.begin());
+        };
+        int64_t index = find(requested, false);
+        if (index < 0) {
+            index = find(text::base_language(requested), true);
+        }
         if (index < 0) {
             std::string known;
             for (const auto & language : assets_->config.languages) {

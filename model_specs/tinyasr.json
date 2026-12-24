@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "family": "tinyasr",
-  "display_name": "TinyASR en-ru-uk",
-  "description": "Offline en, ru and uk speech recognition with punctuation: a 63M-parameter Zipformer2 encoder with a TDT transducer, Silero VAD segmentation and an end-of-utterance head.",
+  "display_name": "TinyASR",
+  "description": "Offline speech recognition with punctuation for 23 languages in 12 packs of 1 to 4 languages each: a 63M-parameter Zipformer2 encoder with a transducer and Silero VAD segmentation.",
   "category": "asr",
   "status": "experimental",
   "tasks": [
@@ -12,9 +12,29 @@
     "offline"
   ],
   "languages": [
+    "ar",
+    "az",
+    "cs",
+    "de",
     "en",
+    "es",
+    "fa",
+    "fr",
+    "hi",
+    "id",
+    "it",
+    "km",
+    "mr",
+    "ms",
+    "pl",
+    "pt",
     "ru",
-    "uk"
+    "sk",
+    "tr",
+    "uk",
+    "ur",
+    "uz",
+    "zh"
   ],
   "capabilities": {
     "asr": [
@@ -27,7 +47,7 @@
       {
         "name": "language",
         "type": "string",
-        "description": "Spoken language: en, ru or uk (region suffixes such as uk-UA are accepted). The model does not detect it.",
+        "description": "Spoken language, one of those of the loaded pack; region suffixes such as uk-UA are accepted. The model does not detect it.",
         "required": true
       },
       {

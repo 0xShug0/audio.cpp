@@ -16,6 +16,11 @@ Config parse_config(const io::json::Value & root) {
     }
     Config config;
     config.languages = io::json::optional_string_array(root, "languages");
+    config.vad_on = io::json::optional_f32(root, "vad_on", config.vad_on);
+    config.vad_off = io::json::optional_f32(root, "vad_off", config.vad_off);
+    if (!(config.vad_off > 0.0F && config.vad_off <= config.vad_on && config.vad_on < 1.0F)) {
+        throw std::runtime_error("TinyASR VAD thresholds are inconsistent");
+    }
     const auto integer = [&](const char * key) { return io::json::require_i64(root, key); };
     config.vocab_size = integer("vocab_size");
     config.shared_tokens = integer("shared_tokens");

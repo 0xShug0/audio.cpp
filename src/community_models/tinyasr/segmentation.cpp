@@ -18,7 +18,7 @@ constexpr int64_t kLeadIn = 16000;        // audio kept before the first speech
 constexpr int64_t kTail = 3840;           // audio kept after the last speech of a segment, 0.24 s
 constexpr int64_t kStartGrid = 640;       // segments start on a 40 ms grid
 constexpr int64_t kMinPause = 15 * 512;   // 0.48 s in VAD frames
-constexpr int64_t kLongPause = 94 * 512;  // 3 s in VAD frames; seen when using the published library, not verified
+constexpr int64_t kLongPause = 94 * 512;  // 3 s in VAD frames
 // Assumption: where a segment starts after an earlier one closed is not known. Several rules give equally close texts.
 constexpr int64_t kNextLeadIn = 3200;
 // The limit comes from using the published library through its API and from its texts, not from its documentation. Where
@@ -49,8 +49,9 @@ void check_samples(const std::vector<float> & samples) {
     }
 }
 
-SpanPlanner::SpanPlanner(const std::vector<float> & mono, const std::vector<runtime::TimeSpan> & speech)
-    : mono_(&mono), speech_(&speech),
+SpanPlanner::SpanPlanner(const std::vector<float> & mono, const std::vector<runtime::TimeSpan> & speech,
+                         bool split_at_pauses)
+    : mono_(&mono), speech_(&speech), split_at_pauses_(split_at_pauses),
       start_(speech.empty() ? 0 : segment_start(speech.front().start_sample - kLeadIn)) {}
 
 int64_t SpanPlanner::pause_after(size_t i) const {
@@ -86,7 +87,7 @@ std::optional<Span> SpanPlanner::next() {
             return span_;
         }
         const int64_t pause = pause_after(region_);
-        if (pause >= kMinPause) {
+        if (pause >= (split_at_pauses_ ? kMinPause : kLongPause)) {
             span_ = {{start_, end_after(region_)}, pause >= kLongPause ? SpanEnd::Final : SpanEnd::Pause};
             return span_;
         }

@@ -37,6 +37,8 @@ public:
     void keep_state() { carried_ = state_; }
     void drop_state() { carried_.reset(); }
 
+    [[nodiscard]] bool has_end_of_utterance() const { return has_end_; }
+
     // Parity probes: called with "predictor" after every predictor step and "joint" after every joiner step.
     using Observer = std::function<void(const char * name, const std::vector<float> & values)>;
     void observe(Observer observer) { observer_ = std::move(observer); }
@@ -53,7 +55,8 @@ private:
     // The joiner of one language: only the rows of the tokens allowed for it.
     struct Joiner {
         core::PreparedGraph::GraphId graph = 0;
-        core::TensorValue encoder, predictor, durations;
+        core::TensorValue encoder, predictor;
+        std::optional<core::TensorValue> durations;
         std::vector<std::pair<int64_t, core::TensorValue>> tokens;  // first token of the range, its scores
     };
 
@@ -65,6 +68,7 @@ private:
     void restore_state(const decoders::TdtPredictorStateSnapshot & snapshot) override;
 
     void build_predictor(const Assets & assets);
+    void build_recurrent_branch(const assets::TensorSource & source);
     void build_joiners(const Assets & assets);
     void build_end_of_utterance(const Assets & assets);
     core::TensorValue input(std::initializer_list<int64_t> dims);
@@ -80,9 +84,14 @@ private:
     std::vector<bool> banned_;
     std::vector<float> embedding_;
     std::vector<float> context_kernel_;
+    bool recurrent_ = false;
+    std::vector<int32_t> durations_;
+    std::vector<float> language_embedding_;  // decoder_dim values per language; empty when the pack has none
+    int64_t language_ = 0;
     core::BackendWeightStore weights_;
     core::PreparedGraph graph_;
     std::vector<Joiner> joiners_;  // one per language
+    bool has_end_ = false;
     core::PreparedGraph::GraphId end_ = 0;
 
     core::TensorValue embedded_in_, context_in_, hidden_in_, cell_in_;

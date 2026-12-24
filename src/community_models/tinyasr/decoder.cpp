@@ -26,7 +26,6 @@ constexpr int64_t kEndFrames = 50;  // two seconds
 constexpr int64_t kEndHidden = 192;
 constexpr int64_t kEndPredicted = 96;
 constexpr int64_t kMaxSymbolsPerFrame = 10;
-const std::vector<int32_t> kDurations{0, 1, 2, 3, 4};
 constexpr auto kNative = assets::TensorStorageType::Native;
 
 core::TensorShape shape(std::initializer_list<int64_t> dims) {
@@ -44,6 +43,14 @@ void write(const core::TensorValue & tensor, const std::vector<float> & values) 
 void read(const core::TensorValue & tensor, std::vector<float> & values) {
     values.resize(static_cast<size_t>(ggml_nelements(tensor.tensor)));
     ggml_backend_tensor_get(tensor.tensor, values.data(), 0, values.size() * sizeof(float));
+}
+
+// A pack may leave the vocabulary block of a language empty: that language then uses the pieces of the first one.
+bool has_tokens(const Assets & assets, size_t language) {
+    const auto count = static_cast<std::ptrdiff_t>(assets.config.tokens_per_language);
+    const auto begin = assets.tokens.begin() + static_cast<std::ptrdiff_t>(assets.config.shared_tokens) +
+                       static_cast<std::ptrdiff_t>(language) * count;
+    return std::any_of(begin, begin + count, [](const std::string & token) { return token != "<unused>"; });
 }
 
 uint64_t extend_hash(uint64_t hash, int32_t token) {
@@ -73,15 +80,33 @@ Decoder::Decoder(const Assets & assets, const core::ExecutionContext & cpu)
       context_kernel_(assets.weights->require_f32(
           "decoder.conv.weight",
           std::vector<int64_t>{config_.decoder_dim, config_.decoder_dim / kContextGroups, 2})),
+      recurrent_(assets.weights->has_tensor("decoder.lstm.weight_ih_l0")),
       weights_(cpu.backend(), cpu.backend_type(), "tinyasr.decoder.weights", 256 * 1024),
       graph_(cpu, {"tinyasr.decoder", 1024 * 1024, 128}) {
     for (const auto & token : assets.tokens) {
         // The published recognizer never prints straight double quotes.
         banned_.push_back(token_text(token) == "\"");
     }
+    // Without a duration layer the model is a plain transducer: a token stays at its frame, a blank leaves it.
+    durations_ = {0};
+    if (assets.weights->has_tensor("joiner.duration_linear.weight")) {
+        durations_ = {0, 1, 2, 3, 4};
+    }
+    duration_scores_.assign(durations_.size(), 0.0F);
+    if (assets.weights->has_tensor("lang_dec.weight")) {
+        const auto table_shape = assets.weights->require_metadata("lang_dec.weight").shape;
+        if (table_shape.size() != 2 || table_shape[0] < static_cast<int64_t>(config_.languages.size()) ||
+            table_shape[1] != config_.decoder_dim) {
+            throw std::runtime_error("TinyASR decoder language embedding has an unexpected shape");
+        }
+        language_embedding_ = assets.weights->require_f32("lang_dec.weight", table_shape);
+    }
     build_predictor(assets);
     build_joiners(assets);
-    build_end_of_utterance(assets);
+    has_end_ = assets.weights->has_tensor("eou_head.pos");
+    if (has_end_) {
+        build_end_of_utterance(assets);
+    }
     weights_.upload();
     graph_.allocate();
 }
@@ -101,8 +126,24 @@ void Decoder::build_predictor(const Assets & assets) {
     auto & ctx = graph_.build_context();
     const auto & source = *assets.weights;
     const int64_t dim = config_.decoder_dim;
-    embedded_in_ = input({1, dim});
     context_in_ = input({1, dim});
+    predicted_out_ = context_in_;
+    if (recurrent_) {
+        build_recurrent_branch(source);
+    }
+    projected_out_ = modules::LinearModule({dim, config_.joiner_dim, true}).build(
+        ctx, predicted_out_,
+        modules::binding::linear_from_source(
+            weights_, source, "joiner.decoder_proj", kNative, config_.joiner_dim, dim, true));
+    for (const auto & tensor : {predicted_out_, projected_out_}) {
+        output(0, tensor);
+    }
+}
+
+void Decoder::build_recurrent_branch(const assets::TensorSource & source) {
+    auto & ctx = graph_.build_context();
+    const int64_t dim = config_.decoder_dim;
+    embedded_in_ = input({1, dim});
     hidden_in_ = input({1, dim});
     cell_in_ = input({1, dim});
     const modules::LSTMCellWeights lstm{
@@ -118,11 +159,7 @@ void Decoder::build_predictor(const Assets & assets) {
     const float gate = source.require_f32("decoder.lstm_gate_m.g", std::nullopt).at(0);
     predicted_out_ = modules::AddModule().build(
         ctx, context_in_, core::wrap_tensor(ggml_scale(ctx.ggml, branch.tensor, gate), branch.shape, GGML_TYPE_F32));
-    projected_out_ = modules::LinearModule({dim, config_.joiner_dim, true}).build(
-        ctx, predicted_out_,
-        modules::binding::linear_from_source(
-            weights_, source, "joiner.decoder_proj", kNative, config_.joiner_dim, dim, true));
-    for (const auto & tensor : {hidden_out_, cell_out_, predicted_out_, projected_out_}) {
+    for (const auto & tensor : {hidden_out_, cell_out_}) {
         output(0, tensor);
     }
 }
@@ -134,12 +171,17 @@ void Decoder::build_joiners(const Assets & assets) {
         return modules::binding::linear_from_source(weights_, *assets.weights, name, kNative, out, dim, true);
     };
     const auto tokens = weights("joiner.output_linear", config_.vocab_size);
-    const auto durations = weights("joiner.duration_linear", static_cast<int64_t>(kDurations.size()));
+    std::optional<modules::LinearWeights> durations;
+    if (durations_.size() > 1) {
+        durations = weights("joiner.duration_linear", static_cast<int64_t>(durations_.size()));
+    }
     for (size_t language = 0; language < config_.languages.size(); ++language) {
-        // English words may appear in ru and uk speech, so the English tokens stay allowed.
+        // A language without pieces of its own uses those of the first one. English words may appear in the speech of
+        // the other languages of a pack, so the English tokens stay allowed.
+        const size_t own = has_tokens(assets, language) ? language : 0;
         std::vector<std::pair<int64_t, int64_t>> ranges{{0, config_.shared_tokens}};
         for (size_t index = 0; index < config_.languages.size(); ++index) {
-            if (index != language && config_.languages[index] != "en") {
+            if (index != own && config_.languages[index] != "en") {
                 continue;
             }
             const int64_t begin = config_.shared_tokens + static_cast<int64_t>(index) * config_.tokens_per_language;
@@ -166,9 +208,11 @@ void Decoder::build_joiners(const Assets & assets) {
             output(joiner.graph, scores);
             joiner.tokens.emplace_back(begin, scores);
         }
-        joiner.durations = modules::LinearModule({dim, static_cast<int64_t>(kDurations.size()), true})
-                               .build(ctx, joined, durations);
-        output(joiner.graph, joiner.durations);
+        if (durations) {
+            joiner.durations = modules::LinearModule({dim, static_cast<int64_t>(durations_.size()), true})
+                                   .build(ctx, joined, *durations);
+            output(joiner.graph, *joiner.durations);
+        }
         joiners_.push_back(std::move(joiner));
     }
 }
@@ -232,14 +276,22 @@ void Decoder::predict_token(int32_t token_id) {
         }
         context[static_cast<size_t>(out)] = std::max(sum, 0.0F);
     }
-    write(embedded_in_, current, static_cast<size_t>(dim));
+    if (!language_embedding_.empty()) {
+        const float * language = language_embedding_.data() + language_ * dim;
+        std::transform(context.begin(), context.end(), language, context.begin(), std::plus<>());
+    }
     write(context_in_, context);
-    write(hidden_in_, state_.hidden);
-    write(cell_in_, state_.cell);
+    if (recurrent_) {
+        write(embedded_in_, current, static_cast<size_t>(dim));
+        write(hidden_in_, state_.hidden);
+        write(cell_in_, state_.cell);
+    }
     graph_.compute();
     state_.token = token_id;
-    read(hidden_out_, state_.hidden);
-    read(cell_out_, state_.cell);
+    if (recurrent_) {
+        read(hidden_out_, state_.hidden);
+        read(cell_out_, state_.cell);
+    }
     read(predicted_out_, state_.predicted);
     read(projected_out_, state_.projected);
     if (observer_) {
@@ -251,7 +303,9 @@ void Decoder::joint(const float * encoder_frame, const std::vector<float> & pred
     write(joiner_->encoder, encoder_frame, static_cast<size_t>(config_.joiner_dim));
     write(joiner_->predictor, predicted);
     graph_.compute(joiner_->graph);
-    read(joiner_->durations, duration_scores_);
+    if (joiner_->durations) {
+        read(*joiner_->durations, duration_scores_);
+    }
     // The searches compare scores: with a NaN among them the beam never shrinks, and greedy decoding drops text.
     const auto finite = [](float score) { return std::isfinite(score); };
     bool valid = std::all_of(duration_scores_.begin(), duration_scores_.end(), finite);
@@ -415,15 +469,15 @@ DecodedSegment Decoder::decode_beam(const EncoderOutput & encoded, int64_t beams
                 const auto prediction = token->second == blank ? hypothesis.prediction
                                                                : std::make_shared<Prediction>(Prediction{
                                                                      hypothesis.prediction, token->second, std::nullopt});
-                for (size_t i = 0; i < kDurations.size(); ++i) {
+                for (size_t i = 0; i < durations_.size(); ++i) {
                     Hypothesis candidate = hypothesis;
                     candidate.score += token->first - token_total + duration_scores_[i] - duration_total;
-                    int64_t step = kDurations[i];
+                    int64_t step = durations_[i];
                     if (token->second == blank) {
                         step = std::max<int64_t>(step, 1);
                     } else {
                         candidate.last = std::make_shared<Token>(
-                            Token{token->second, static_cast<int32_t>(frame), kDurations[i], hypothesis.last});
+                            Token{token->second, static_cast<int32_t>(frame), durations_[i], hypothesis.last});
                         candidate.text_hash = extend_hash(hypothesis.text_hash, token->second);
                         candidate.prediction = prediction;
                         if (step == 0 && hypothesis.symbols + 1 == kMaxSymbolsPerFrame) {
@@ -455,15 +509,18 @@ DecodedSegment Decoder::decode_beam(const EncoderOutput & encoded, int64_t beams
 DecodedSegment Decoder::decode_greedy(const EncoderOutput & encoded) {
     auto result = decoders::run_tdt_decoder(decoders::TdtDecoderAlgorithm::GreedyDurationLoop, *this, encoded.projected,
                                             encoded.frames, config_.joiner_dim, static_cast<int32_t>(config_.blank_id),
-                                            kDurations, kMaxSymbolsPerFrame);
+                                            durations_, kMaxSymbolsPerFrame);
     return {std::move(result.token_ids), std::move(result.token_timestamps), std::move(result.token_durations)};
 }
 
 DecodedSegment Decoder::decode(const EncoderOutput & encoded, int64_t language, int64_t beams) {
     joiner_ = &joiners_.at(static_cast<size_t>(language));
+    language_ = language;
     token_scores_.assign(static_cast<size_t>(config_.vocab_size), -std::numeric_limits<float>::infinity());
     auto result = beams > 1 ? decode_beam(encoded, beams) : decode_greedy(encoded);
-    result.end_of_utterance = end_of_utterance(encoded);
+    if (has_end_) {
+        result.end_of_utterance = end_of_utterance(encoded);
+    }
     return result;
 }
 
