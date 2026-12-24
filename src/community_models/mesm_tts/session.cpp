@@ -40,6 +40,28 @@ constexpr audio::EspeakOptions kMesmEspeakOptions{
 // Offline TTS session: prephonemized sentences through the text side, decoder
 // trunk and the harmonic/noise vocoder. One waveform per sentence, concatenated
 // in order; the vocoder noise draws from a seeded RNG.
+//
+// The Phonon voices share the frontend/tokenizer but differ at the decoder and
+// vocoder boundary (the carved program takes head + head_scalar + energy + trunk
+// and four Gaussian noise streams instead of head + f0 + one uniform noise), and
+// the upstream package specifies a per-voice gain plus a soft-knee level rule.
+// The inter-sentence join rule is deliberately NOT applied yet: the upstream
+// reference (web/pv/flow.mjs) is unavailable and its silence threshold cannot
+// be reconstructed, so Phonon sentences concatenate exactly as Heart's.
+namespace {
+
+// gain_db first, then the upstream soft knee: above |0.9| the waveform bends
+// toward 1.0 via 0.9 + 0.1*tanh((|y|-0.9)/0.1), preserving the sign.
+void apply_level_rule(std::vector<float> & waveform, float gain_db) {
+    const float gain = std::pow(10.0F, gain_db / 20.0F);
+    for (auto & sample : waveform) {
+        const float y = sample * gain;
+        const float magnitude = std::fabs(y);
+        sample = magnitude > 0.9F ? std::copysign(0.9F + 0.1F * std::tanh((magnitude - 0.9F) / 0.1F), y) : y;
+    }
+}
+
+}  // namespace
 class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
   public:
     Session(runtime::TaskSpec task, const runtime::SessionOptions & options,
@@ -109,6 +131,12 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
 
         std::mt19937 rng(seed);
         std::uniform_real_distribution<float> noise_dist(0.0F, 1.0F);
+        std::normal_distribution<float> gaussian_dist(0.0F, 1.0F);
+        auto draw_gaussian = [&](size_t count) {
+            std::vector<float> values(count);
+            for (auto & sample : values) sample = gaussian_dist(rng);
+            return values;
+        };
         std::vector<float> waveform;
         for (const auto & sentence : sentences) {
             std::vector<int32_t> ids;
@@ -118,20 +146,48 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
                 continue;  // A chunk with no vocabulary symbols adds nothing.
             }
             const TextSideResult text = text_side_->run(TextSideInput{ids, speed});
-            const DecoderResult decoded = decoder_->run(DecoderInput{
-                text.features, text.hidden, text.hidden_pre, text.durations, {}, {}, text.frames});
-            const int64_t frames = decoded.frames;
-            std::vector<float> noise(static_cast<size_t>(2) * 75 * (4 * frames + 1));
-            for (auto & sample : noise) sample = noise_dist(rng);
-            VocoderInput vocoder_input;
-            vocoder_input.frames = frames;
-            vocoder_input.tensors = {
-                VocoderTensor{"head", std::move(decoded.head)},
-                VocoderTensor{"f0", std::move(decoded.f0)},
-                VocoderTensor{"noise", std::move(noise)},
-            };
-            const VocoderResult vocoded = vocoder_->run(std::move(vocoder_input));
-            waveform.insert(waveform.end(), vocoded.waveform.begin(), vocoded.waveform.end());
+            std::vector<float> sentence_waveform;
+            if (assets_->phonon) {
+                // Phonon: the content path consumes the token-level features and
+                // the regulator's frame index + timing channels; the carved
+                // vocoder takes the trunk boundary plus four Gaussian streams.
+                const DecoderResult decoded = decoder_->run(DecoderInput{
+                    text.features, text.hidden, text.hidden_pre, {}, text.frame_index, text.timing,
+                    text.frames});
+                const int64_t frames = decoded.frames;
+                const int64_t stft = 4 * frames + 1;
+                VocoderInput vocoder_input;
+                vocoder_input.frames = frames;
+                vocoder_input.tensors = {
+                    VocoderTensor{"head", std::move(decoded.head)},
+                    VocoderTensor{"head_scalar", std::move(decoded.head_scalar)},
+                    VocoderTensor{"energy", std::move(decoded.energy)},
+                    VocoderTensor{"trunk", std::move(decoded.trunk)},
+                    VocoderTensor{"noise_content", draw_gaussian(static_cast<size_t>(2) * 2 * 38 * (8 * frames + 1))},
+                    VocoderTensor{"noise_sample", draw_gaussian(static_cast<size_t>(600) * frames)},
+                    VocoderTensor{"noise_band76", draw_gaussian(static_cast<size_t>(2) * 76 * stft)},
+                    VocoderTensor{"noise_band75", draw_gaussian(static_cast<size_t>(2) * 75 * stft)},
+                };
+                const VocoderResult vocoded = vocoder_->run(std::move(vocoder_input));
+                sentence_waveform = std::move(vocoded.waveform);
+                apply_level_rule(sentence_waveform, assets_->gain_db);
+            } else {
+                const DecoderResult decoded = decoder_->run(DecoderInput{
+                    text.features, text.hidden, text.hidden_pre, text.durations, {}, {}, text.frames});
+                const int64_t frames = decoded.frames;
+                std::vector<float> noise(static_cast<size_t>(2) * 75 * (4 * frames + 1));
+                for (auto & sample : noise) sample = noise_dist(rng);
+                VocoderInput vocoder_input;
+                vocoder_input.frames = frames;
+                vocoder_input.tensors = {
+                    VocoderTensor{"head", std::move(decoded.head)},
+                    VocoderTensor{"f0", std::move(decoded.f0)},
+                    VocoderTensor{"noise", std::move(noise)},
+                };
+                const VocoderResult vocoded = vocoder_->run(std::move(vocoder_input));
+                sentence_waveform = std::move(vocoded.waveform);
+            }
+            waveform.insert(waveform.end(), sentence_waveform.begin(), sentence_waveform.end());
         }
         if (waveform.empty())
             throw runtime::InvalidRequestError("mesm_tts input produced no synthesizable phonemes");

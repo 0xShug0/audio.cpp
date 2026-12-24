@@ -1197,6 +1197,7 @@ class Decoder::Impl {
         result.head = result.traces["head_out"];
         result.head_scalar = result.traces["head_scalar"];
         result.energy = result.traces["energy"];
+        result.trunk = result.traces["trunk_out"];
         if (!retain_traces_) {
             // The trunk increment fills head/f0; keep only what exists.
             for (auto it = result.traces.begin(); it != result.traces.end();)

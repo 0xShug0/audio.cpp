@@ -47,6 +47,9 @@ struct DecoderResult {
     // vocoder consumes.
     std::vector<float> head_scalar;
     std::vector<float> energy;
+    // Phonon only: the trunk output ([128, 2*frames] row-major, channel-first,
+    // the carved vocoder consumes it as a boundary tensor).
+    std::vector<float> trunk;
     int64_t frames = 0;
     // Intermediate activations, for parity validation.
     std::map<std::string, std::vector<float>> traces;
