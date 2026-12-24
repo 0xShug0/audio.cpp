@@ -37,11 +37,7 @@ namespace modules = engine::modules;
 using Clock = std::chrono::steady_clock;
 
 constexpr float kLayerNormEps = 1.0e-5F;
-constexpr int64_t kSpeakerHidden = 512;
-constexpr int64_t kSpeakerScale = 8;
-constexpr int64_t kSpeakerWidth = kSpeakerHidden / kSpeakerScale;
 constexpr int64_t kInitialDecodeSemanticCapacity = 256;
-constexpr float kStatsEps = 1.0e-12F;
 
 struct GgmlContextDeleter {
     void operator()(ggml_context * ctx) const noexcept {
@@ -50,68 +46,6 @@ struct GgmlContextDeleter {
         }
     }
 };
-
-ConfuciusT2SConvWeights load_speaker_conv(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t out_channels,
-    int64_t in_channels,
-    int64_t kernel,
-    int64_t dilation = 1) {
-    ConfuciusT2SConvWeights conv;
-    conv.in_channels = in_channels;
-    conv.out_channels = out_channels;
-    conv.kernel = kernel;
-    conv.dilation = dilation;
-    conv.weights = binding::conv1d_from_source(
-        store,
-        source,
-        prefix,
-        storage_type,
-        out_channels,
-        in_channels,
-        kernel,
-        true);
-    return conv;
-}
-
-ConfuciusT2SSpeakerWeights load_speaker_weights(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    assets::TensorStorageType conv_storage_type,
-    int64_t input_dim,
-    int64_t output_dim) {
-    ConfuciusT2SSpeakerWeights weights;
-    weights.block0 = load_speaker_conv(store, source, "speaker_encoder.blocks.0.conv", conv_storage_type, kSpeakerHidden, input_dim, 5);
-    for (int64_t block = 1; block <= 3; ++block) {
-        ConfuciusT2SSERes2NetWeights layer;
-        const int64_t dilation = block + 1;
-        const std::string prefix = "speaker_encoder.blocks." + std::to_string(block);
-        layer.tdnn1 = load_speaker_conv(store, source, prefix + ".tdnn1.conv", conv_storage_type, kSpeakerHidden, kSpeakerHidden, 1);
-        for (int64_t i = 0; i < kSpeakerScale - 1; ++i) {
-            layer.res2net.push_back(load_speaker_conv(
-                store,
-                source,
-                prefix + ".res2net_block.blocks." + std::to_string(i) + ".conv",
-                conv_storage_type,
-                kSpeakerWidth,
-                kSpeakerWidth,
-                3,
-                dilation));
-        }
-        layer.tdnn2 = load_speaker_conv(store, source, prefix + ".tdnn2.conv", conv_storage_type, kSpeakerHidden, kSpeakerHidden, 1);
-        layer.se_conv1 = load_speaker_conv(store, source, prefix + ".se_block.conv1", conv_storage_type, 128, kSpeakerHidden, 1);
-        layer.se_conv2 = load_speaker_conv(store, source, prefix + ".se_block.conv2", conv_storage_type, kSpeakerHidden, 128, 1);
-        weights.blocks.push_back(std::move(layer));
-    }
-    weights.mfa = load_speaker_conv(store, source, "speaker_encoder.mfa.conv", conv_storage_type, 1536, 1536, 1);
-    weights.asp_tdnn = load_speaker_conv(store, source, "speaker_encoder.asp.tdnn.conv", conv_storage_type, 128, 4608, 1);
-    weights.asp_conv = load_speaker_conv(store, source, "speaker_encoder.asp.conv", conv_storage_type, 1536, 128, 1);
-    weights.fc = load_speaker_conv(store, source, "speaker_encoder.fc", conv_storage_type, output_dim, 3072, 1);
-    return weights;
-}
 
 core::TensorValue build_linear(
     core::ModuleBuildContext & ctx,
@@ -129,112 +63,6 @@ core::TensorValue build_linear(
     auto matrix = core::reshape_tensor(ctx, projected, matrix_shape);
     matrix = core::wrap_tensor(ggml_add(ctx.ggml, matrix.tensor, weights.bias->tensor), matrix_shape, GGML_TYPE_F32);
     return core::reshape_tensor(ctx, matrix, input.shape.with_last_dim(out_features));
-}
-
-core::TensorValue conv1d_same(
-    core::ModuleBuildContext & ctx,
-    core::TensorValue input,
-    const ConfuciusT2SConvWeights & conv) {
-    const int64_t padding = conv.dilation * (conv.kernel - 1) / 2;
-    if (padding > 0) {
-        input = modules::ReflectPad1dModule({padding, padding}).build(ctx, input);
-    }
-    return modules::Conv1dModule({
-        conv.in_channels,
-        conv.out_channels,
-        conv.kernel,
-        1,
-        0,
-        static_cast<int>(conv.dilation),
-        true,
-    }).build(ctx, input, conv.weights);
-}
-
-core::TensorValue tdnn(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const ConfuciusT2SConvWeights & conv) {
-    return modules::ReluModule{}.build(ctx, conv1d_same(ctx, input, conv));
-}
-
-core::TensorValue se_res2net(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const ConfuciusT2SSERes2NetWeights & weights) {
-    auto hidden = tdnn(ctx, input, weights.tdnn1);
-    core::TensorValue merged;
-    core::TensorValue previous;
-    for (int64_t i = 0; i < kSpeakerScale; ++i) {
-        auto chunk = modules::SliceModule({1, i * kSpeakerWidth, kSpeakerWidth}).build(ctx, hidden);
-        core::TensorValue out;
-        if (i == 0) {
-            out = chunk;
-        } else if (i == 1) {
-            out = tdnn(ctx, chunk, weights.res2net[0]);
-        } else {
-            out = tdnn(ctx, modules::AddModule{}.build(ctx, chunk, previous), weights.res2net[static_cast<size_t>(i - 1)]);
-        }
-        previous = out;
-        merged = merged.valid() ? modules::ConcatModule({1}).build(ctx, merged, out) : out;
-    }
-    hidden = tdnn(ctx, merged, weights.tdnn2);
-    hidden = modules::SqueezeExcite1dModule({kSpeakerHidden, 128, true}).build(
-        ctx,
-        hidden,
-        {weights.se_conv1.weights, weights.se_conv2.weights});
-    return modules::AddModule{}.build(ctx, hidden, input);
-}
-
-core::TensorValue attentive_statistics_pool(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const ConfuciusT2SConvWeights & tdnn_conv,
-    const ConfuciusT2SConvWeights & attention_conv,
-    const core::TensorValue & eps) {
-    auto mean = modules::ReduceMeanModule({2}).build(ctx, input);
-    auto mean_rep = modules::RepeatModule({input.shape}).build(ctx, mean);
-    auto centered = core::wrap_tensor(ggml_sub(ctx.ggml, input.tensor, mean_rep.tensor), input.shape, GGML_TYPE_F32);
-    auto variance = modules::ReduceMeanModule({2}).build(ctx, modules::MulModule{}.build(ctx, centered, centered));
-    auto eps_stats = modules::RepeatModule({variance.shape}).build(ctx, eps);
-    auto std = modules::SqrtModule{}.build(ctx, modules::AddModule{}.build(ctx, variance, eps_stats));
-    auto std_rep = modules::RepeatModule({input.shape}).build(ctx, std);
-    auto attention = modules::ConcatModule({1}).build(ctx, modules::ConcatModule({1}).build(ctx, input, mean_rep), std_rep);
-    attention = tdnn(ctx, attention, tdnn_conv);
-    attention = modules::TanhModule{}.build(ctx, attention);
-    attention = conv1d_same(ctx, attention, attention_conv);
-    auto weights = modules::SoftmaxModule{}.build(ctx, attention);
-    auto weighted = modules::MulModule{}.build(ctx, input, weights);
-    auto mean_att = modules::ReduceSumModule({2}).build(ctx, weighted);
-    auto mean_att_rep = modules::RepeatModule({input.shape}).build(ctx, mean_att);
-    auto diff = core::wrap_tensor(ggml_sub(ctx.ggml, input.tensor, mean_att_rep.tensor), input.shape, GGML_TYPE_F32);
-    auto var_att = modules::ReduceSumModule({2}).build(ctx, modules::MulModule{}.build(ctx, modules::MulModule{}.build(ctx, diff, diff), weights));
-    eps_stats = modules::RepeatModule({var_att.shape}).build(ctx, eps);
-    auto std_att = modules::SqrtModule{}.build(ctx, modules::AddModule{}.build(ctx, var_att, eps_stats));
-    return modules::ConcatModule({1}).build(ctx, mean_att, std_att);
-}
-
-core::TensorValue speaker_encoder(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & semantic,
-    const ConfuciusT2SSpeakerWeights & weights,
-    const core::TensorValue & eps) {
-    auto hidden = tdnn(ctx, semantic, weights.block0);
-    std::vector<core::TensorValue> layer_outputs;
-    for (const auto & block : weights.blocks) {
-        hidden = se_res2net(ctx, hidden, block);
-        layer_outputs.push_back(hidden);
-    }
-    hidden = modules::ConcatModule({1}).build(
-        ctx,
-        modules::ConcatModule({1}).build(ctx, layer_outputs[0], layer_outputs[1]),
-        layer_outputs[2]);
-    hidden = tdnn(ctx, hidden, weights.mfa);
-    hidden = attentive_statistics_pool(ctx, hidden, weights.asp_tdnn, weights.asp_conv, eps);
-    hidden = conv1d_same(ctx, hidden, weights.fc);
-    return core::reshape_tensor(
-        ctx,
-        core::ensure_backend_addressable_layout(ctx, hidden),
-        core::TensorShape::from_dims({1, 1, hidden.shape.dims[1]}));
 }
 
 core::TensorValue reshape_heads(
@@ -590,7 +418,6 @@ std::shared_ptr<const ConfuciusT2SWeights> load_confucius_t2s_weights(
     ggml_backend_t backend,
     core::BackendType backend_type,
     assets::TensorStorageType matmul_storage_type,
-    assets::TensorStorageType conv_storage_type,
     size_t weight_context_bytes) {
     auto weights = std::make_shared<ConfuciusT2SWeights>();
     weights->store = std::make_shared<core::BackendWeightStore>(
@@ -697,146 +524,10 @@ std::shared_ptr<const ConfuciusT2SWeights> load_confucius_t2s_weights(
         config.semantic_vocab_size,
         config.model_dim,
         true);
-    weights->speaker = load_speaker_weights(
-        store,
-        source,
-        conv_storage_type,
-        config.speaker_embedding_dim,
-        config.model_dim);
     store.upload();
     assets.t2s_weights->release_storage();
     return weights;
 }
-
-class ConfuciusT2SRuntime::SpeakerConditionGraph {
-public:
-    SpeakerConditionGraph(
-        core::ExecutionContext & execution,
-        std::shared_ptr<const ConfuciusT2SWeights> weights,
-        const ConfuciusT2SConfig & config,
-        int64_t frames,
-        size_t graph_arena_bytes)
-        : execution_(execution),
-          weights_(std::move(weights)),
-          frames_(frames) {
-        if (weights_ == nullptr || frames_ <= 0) {
-            throw std::runtime_error("Confucius4-TTS T2S speaker condition graph requires weights and frames");
-        }
-        const auto build_start = Clock::now();
-        ggml_init_params params{graph_arena_bytes, nullptr, true};
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize Confucius4-TTS T2S speaker condition graph context");
-        }
-        ggml_init_params input_params{32ull * 1024ull * 1024ull, nullptr, true};
-        input_ctx_.reset(ggml_init(input_params));
-        if (input_ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize Confucius4-TTS T2S speaker condition input context");
-        }
-        core::ModuleBuildContext ctx{ctx_.get(), "confucius4_tts.t2s.speaker", execution_.backend_type()};
-        core::ModuleBuildContext input_ctx{input_ctx_.get(), "confucius4_tts.t2s.speaker.inputs", execution_.backend_type()};
-        semantic_ = core::make_tensor(
-                        input_ctx,
-                        GGML_TYPE_F32,
-                        core::TensorShape::from_dims({1, config.speaker_embedding_dim, frames_}))
-                        .tensor;
-        eps_ = core::make_tensor(input_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, 1})).tensor;
-        ggml_set_input(semantic_);
-        ggml_set_input(eps_);
-        auto semantic = core::wrap_tensor(
-            semantic_,
-            core::TensorShape::from_dims({1, config.speaker_embedding_dim, frames_}),
-            GGML_TYPE_F32);
-        auto eps = core::wrap_tensor(eps_, core::TensorShape::from_dims({1, 1, 1}), GGML_TYPE_F32);
-        auto output = speaker_encoder(ctx, semantic, weights_->speaker, eps);
-        output_ = core::ensure_backend_addressable_layout(ctx, output).tensor;
-        ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_.get(), 65536, false);
-        ggml_build_forward_expand(graph_, output_);
-        debug::trace_log_scalar("confucius4_tts.t2s.speaker.graph_nodes", ggml_graph_n_nodes(graph_));
-        input_buffer_ = ggml_backend_alloc_ctx_tensors(input_ctx_.get(), execution_.backend());
-        if (input_buffer_ == nullptr) {
-            throw std::runtime_error("failed to allocate Confucius4-TTS T2S speaker input buffer");
-        }
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend()));
-        if (gallocr_ == nullptr ||
-            !ggml_gallocr_reserve(gallocr_, graph_) ||
-            !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            clear_graph();
-            throw std::runtime_error("failed to allocate Confucius4-TTS T2S speaker graph");
-        }
-        debug::timing_log_scalar("confucius4_tts.t2s.speaker.graph.build_ms", debug::elapsed_ms(build_start));
-    }
-
-    ~SpeakerConditionGraph() {
-        clear_graph();
-    }
-
-    bool matches(int64_t frames) const noexcept {
-        return frames_ == frames;
-    }
-
-    std::vector<float> run(const ConfuciusSemanticEmbedding & semantic) {
-        if (semantic.frames != frames_ ||
-            semantic.dims != weights_->speaker.block0.in_channels ||
-            static_cast<int64_t>(semantic.values.size()) != frames_ * semantic.dims) {
-            throw std::runtime_error("Confucius4-TTS T2S speaker semantic shape mismatch");
-        }
-        std::vector<float> bct(static_cast<size_t>(semantic.dims * frames_));
-        for (int64_t t = 0; t < frames_; ++t) {
-            for (int64_t c = 0; c < semantic.dims; ++c) {
-                bct[static_cast<size_t>(c * frames_ + t)] =
-                    semantic.values[static_cast<size_t>(t * semantic.dims + c)];
-            }
-        }
-        auto start = Clock::now();
-        ggml_backend_tensor_set(semantic_, bct.data(), 0, bct.size() * sizeof(float));
-        const float eps = kStatsEps;
-        ggml_backend_tensor_set(eps_, &eps, 0, sizeof(float));
-        debug::timing_log_scalar("confucius4_tts.t2s.speaker.input_upload_ms", debug::elapsed_ms(start));
-        core::set_backend_threads(execution_.backend(), execution_.config().threads);
-        start = Clock::now();
-        const ggml_status status = core::compute_backend_graph(execution_.backend(), graph_);
-        ggml_backend_synchronize(execution_.backend());
-        debug::timing_log_scalar("confucius4_tts.t2s.speaker.graph.compute_ms", debug::elapsed_ms(start));
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("Confucius4-TTS T2S speaker graph compute failed");
-        }
-        std::vector<float> output(static_cast<size_t>(weights_->semantic_head.weight.shape.dims[1]));
-        start = Clock::now();
-        ggml_backend_tensor_get(output_, output.data(), 0, output.size() * sizeof(float));
-        debug::timing_log_scalar("confucius4_tts.t2s.speaker.output_read_ms", debug::elapsed_ms(start));
-        return output;
-    }
-
-private:
-    void clear_graph() {
-        if (graph_ != nullptr) {
-            core::release_backend_graph_resources(execution_.backend(), graph_);
-            graph_ = nullptr;
-        }
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-            gallocr_ = nullptr;
-        }
-        if (input_buffer_ != nullptr) {
-            ggml_backend_buffer_free(input_buffer_);
-            input_buffer_ = nullptr;
-        }
-    }
-
-    core::ExecutionContext & execution_;
-    std::shared_ptr<const ConfuciusT2SWeights> weights_;
-    int64_t frames_ = 0;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> input_ctx_;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
-    ggml_tensor * semantic_ = nullptr;
-    ggml_tensor * eps_ = nullptr;
-    ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
-    ggml_backend_buffer_t input_buffer_ = nullptr;
-};
 
 struct T2SPrefillOutput {
     std::vector<float> logits;
@@ -1730,12 +1421,20 @@ ConfuciusT2SRuntime::ConfuciusT2SRuntime(
     if (assets_ == nullptr || graph_arena_bytes_ == 0) {
         throw std::runtime_error("Confucius4-TTS T2S runtime requires assets and graph arena");
     }
+    modules::ecapa_tdnn::EcapaConfig config;
+    config.feature_dim = assets_->config.t2s.speaker_embedding_dim;
+    config.embedding_dim = assets_->config.t2s.model_dim;
+    modules::ecapa_tdnn::EcapaOptions options;
+    options.label = "confucius4_tts.t2s.speaker";
+    options.prefix = "speaker_encoder.";
+    options.conv_type = conv_storage_type;
+    options.graph_context_bytes = graph_arena_bytes;
+    speaker_ = std::make_unique<modules::ecapa_tdnn::EcapaRuntime>(*assets_->t2s_weights, execution, config, options);
     weights_ = load_confucius_t2s_weights(
         *assets_,
         execution.backend(),
         execution.backend_type(),
         matmul_storage_type,
-        conv_storage_type,
         weight_context_bytes);
 }
 
@@ -1793,17 +1492,9 @@ ConfuciusT2SSemanticGeneration ConfuciusT2SRuntime::generate(const ConfuciusT2SG
         request.semantic_condition.dims != assets_->config.t2s.speaker_embedding_dim) {
         throw std::runtime_error("Confucius4-TTS T2S generation input shape mismatch");
     }
-    if (speaker_graph_ == nullptr || !speaker_graph_->matches(request.semantic_condition.frames)) {
-        speaker_graph_.reset();
-        speaker_graph_ = std::make_unique<SpeakerConditionGraph>(
-            *execution_,
-            weights_,
-            assets_->config.t2s,
-            request.semantic_condition.frames,
-            graph_arena_bytes_);
-    }
     auto timing_start = Clock::now();
-    const auto condition = speaker_graph_->run(request.semantic_condition);
+    const auto condition = speaker_->embed_features(request.semantic_condition.values,
+        request.semantic_condition.frames, modules::ecapa_tdnn::FeatureLayout::TimeFirst);
     debug::timing_log_scalar("confucius4_tts.t2s.speaker.total_ms", debug::elapsed_ms(timing_start));
     const int beam_count = std::max(1, request.options.num_beams);
     const int64_t text_tokens = static_cast<int64_t>(request.text_tokens.size());
@@ -2086,7 +1777,7 @@ ConfuciusT2SSemanticGeneration ConfuciusT2SRuntime::generate(const ConfuciusT2SG
 }
 
 void ConfuciusT2SRuntime::release_graphs() {
-    speaker_graph_.reset();
+    speaker_->release_runtime_graphs();
     prefill_graph_.reset();
     decode_graph_.reset();
     forward_graph_.reset();

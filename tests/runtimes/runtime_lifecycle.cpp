@@ -16,6 +16,7 @@
 #include "engine/framework/conditioners/clap_audio_conditioner_runtime.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/modules/speaker_encoders/ecapa_tdnn_runtime.h"
 #include "engine/framework/modules/speech_encoders/s3_tokenizer.h"
 #include "engine/framework/modules/vocoders/vocos_vocoder.h"
 
@@ -639,6 +640,38 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
 #ifdef LIFECYCLE_POCKET_TTS_SMALL
         {"mimi", [&] { mimi(suite, model, audio_path); }},
 #endif
+        {"ecapa", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
+            using namespace engine::modules::ecapa_tdnn;
+            EcapaConfig config;
+            EcapaOptions options;
+            options.prefix = "speaker_encoder.";
+            config.embedding_dim = source->require_metadata(options.prefix + "fc.weight").shape.at(0);
+            engine::audio::MelSpectrogramFrontendConfig mel;
+            mel.sample_rate = 24000;
+            mel.n_fft = mel.win_length = 1024;
+            mel.hop_length = 256;
+            mel.n_mels = config.feature_dim;
+            mel.mel_fmax = 12000.0f;
+            mel.magnitude_epsilon = 1e-9f;
+            mel.waveform_padding = engine::audio::MelWaveformPadding::ReflectOrRepeatSingleton;
+            mel.filterbank_projection = engine::audio::MelFilterbankProjection::DenseLongDouble;
+            mel.resample_mode = engine::audio::MelResampleMode::Linear;
+            const engine::audio::MelSpectrogramFrontend frontend(mel);
+            const auto features = [&](const auto & input) {
+                return frontend.extract_audio(input.samples, input.sample_rate, 1, 8).values;
+            };
+            const auto make = [&] { return std::make_unique<EcapaRuntime>(*source, execution, config, options); };
+            const auto run = [&](auto & runtime, const auto & input) {
+                auto result = runtime.embed_features(input, input.size() / config.feature_dim);
+                if (runtime.cached_graph_count() != 1 || result.size() != static_cast<size_t>(config.embedding_dim))
+                    throw std::runtime_error("Unexpected ECAPA graph count or embedding size");
+                return result;
+            };
+            suite.run<true>(make, run, features(audio), features(b), features(c), features(larger), [](auto & runtime) {
+                runtime.release_runtime_graphs();
+                if (runtime.cached_graph_count() != 0) throw std::runtime_error("ECAPA graph retained after release");
+            }, "ecapa graph execution failed");
+        })},
         {"vocos", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
             engine::modules::VocosVocoderConfig cfg;
             if (minitts::cli::has_arg(argc, argv, "--soulx")) cfg = {128, 1920, 480, false};

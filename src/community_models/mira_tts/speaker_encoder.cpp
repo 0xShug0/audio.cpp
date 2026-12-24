@@ -1,3 +1,5 @@
+#include "engine/framework/modules/speaker_encoders/ecapa_tdnn_runtime.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/community_models/mira_tts/speaker_encoder.h"
 
 #include "engine/framework/audio/conversion.h"
@@ -35,41 +37,12 @@ namespace binding = modules::binding;
 constexpr int kSampleRate = 16000;
 constexpr int64_t kReferenceSamples = 96000;
 constexpr int64_t kMelBins = 128;
-constexpr int64_t kEcapaChannels = 512;
-constexpr int64_t kRes2Width = 64;
 constexpr int64_t kPerceiverDim = 128;
 constexpr int64_t kPerceiverLatents = 32;
 constexpr int64_t kPerceiverHeads = 8;
 constexpr int64_t kPerceiverInner = 512;
-constexpr float kBatchNormEps = 1.0e-5F;
 
-struct ContextDeleter {
-    void operator()(ggml_context * context) const noexcept {
-        if (context != nullptr) ggml_free(context);
-    }
-};
-
-struct ConvWeights {
-    modules::Conv1dWeights value;
-    int64_t in_channels = 0;
-    int64_t out_channels = 0;
-    int64_t kernel = 1;
-    int64_t padding = 0;
-    int64_t dilation = 1;
-};
-
-struct TdnnWeights {
-    ConvWeights conv;
-    modules::BatchNorm1dEvalWeights norm;
-};
-
-struct SeRes2Weights {
-    TdnnWeights first;
-    std::vector<TdnnWeights> res2;
-    TdnnWeights second;
-    modules::LinearWeights se_first;
-    modules::LinearWeights se_second;
-};
+namespace ecapa = modules::ecapa_tdnn;
 
 struct PerceiverLayerWeights {
     modules::LinearWeights q;
@@ -81,99 +54,13 @@ struct PerceiverLayerWeights {
 
 struct SpeakerWeights {
     std::shared_ptr<core::BackendWeightStore> store;
-    TdnnWeights input;
-    std::vector<SeRes2Weights> blocks;
-    ConvWeights mfa;
+    std::unique_ptr<ecapa::EcapaRuntime> encoder;
     modules::LinearWeights project_context;
     core::TensorValue latents;
     std::vector<PerceiverLayerWeights> perceiver;
     core::TensorValue norm_gamma;
     modules::LinearWeights quant_project;
 };
-
-std::vector<float> require_values(
-    const assets::TensorSource & source,
-    const std::string & name,
-    int64_t size) {
-    auto tensor = source.require_f32_tensor(name);
-    if (static_cast<int64_t>(tensor.values.size()) != size) {
-        throw std::runtime_error("MiraTTS tensor size mismatch: " + name);
-    }
-    return std::move(tensor.values);
-}
-
-modules::BatchNorm1dEvalWeights load_batch_norm(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t channels) {
-    const auto gamma = require_values(source, prefix + ".weight", channels);
-    const auto beta = require_values(source, prefix + ".bias", channels);
-    const auto mean = require_values(source, prefix + ".running_mean", channels);
-    const auto variance = require_values(source, prefix + ".running_var", channels);
-    std::vector<float> scale(static_cast<size_t>(channels));
-    std::vector<float> bias(static_cast<size_t>(channels));
-    for (int64_t i = 0; i < channels; ++i) {
-        scale[static_cast<size_t>(i)] = gamma[static_cast<size_t>(i)] /
-            std::sqrt(variance[static_cast<size_t>(i)] + kBatchNormEps);
-        bias[static_cast<size_t>(i)] = beta[static_cast<size_t>(i)] -
-            mean[static_cast<size_t>(i)] * scale[static_cast<size_t>(i)];
-    }
-    return {
-        store.make_f32(core::TensorShape::from_dims({channels}), scale),
-        store.make_f32(core::TensorShape::from_dims({channels}), bias)};
-}
-
-ConvWeights load_conv(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t out_channels,
-    int64_t in_channels,
-    int64_t kernel,
-    int64_t padding,
-    int64_t dilation) {
-    ConvWeights out;
-    out.in_channels = in_channels;
-    out.out_channels = out_channels;
-    out.kernel = kernel;
-    out.padding = padding;
-    out.dilation = dilation;
-    out.value.weight = store.load_tensor(
-        source, prefix + ".weight", storage_type,
-        {out_channels, in_channels, kernel});
-    out.value.bias = store.load_f32_tensor(source, prefix + ".bias", {out_channels});
-    return out;
-}
-
-TdnnWeights load_tdnn(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t out_channels,
-    int64_t in_channels,
-    int64_t kernel,
-    int64_t padding,
-    int64_t dilation) {
-    return {
-        load_conv(store, source, prefix + ".conv", storage_type,
-                  out_channels, in_channels, kernel, padding, dilation),
-        load_batch_norm(store, source, prefix + ".bn", out_channels)};
-}
-
-modules::LinearWeights load_linear(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t out_features,
-    int64_t in_features,
-    bool bias) {
-    return binding::linear_from_source(
-        store, source, prefix, storage_type, out_features, in_features, bias);
-}
 
 SpeakerWeights load_weights(
     const MiraTTSAssets & assets,
@@ -186,40 +73,17 @@ SpeakerWeights load_weights(
         execution.backend(), execution.backend_type(),
         "mira_tts.speaker_encoder.weights", context_bytes);
     const auto & source = *assets.speaker_encoder_weights;
-    const std::string root = "speaker_encoder.speaker_encoder.";
-    out.input = load_tdnn(
-        *out.store, source, root + "layer1", conv_type,
-        kEcapaChannels, kMelBins, 5, 2, 1);
-    for (int layer = 2; layer <= 4; ++layer) {
-        const std::string prefix = root + "layer" + std::to_string(layer) + ".se_res2block.";
-        SeRes2Weights block;
-        block.first = load_tdnn(
-            *out.store, source, prefix + "0", conv_type,
-            kEcapaChannels, kEcapaChannels, 1, 0, 1);
-        const int64_t dilation = layer;
-        for (int branch = 0; branch < 7; ++branch) {
-            TdnnWeights branch_weights;
-            branch_weights.conv = load_conv(
-                *out.store, source,
-                prefix + "1.convs." + std::to_string(branch), conv_type,
-                kRes2Width, kRes2Width, 3, dilation, dilation);
-            branch_weights.norm = load_batch_norm(
-                *out.store, source,
-                prefix + "1.bns." + std::to_string(branch), kRes2Width);
-            block.res2.push_back(std::move(branch_weights));
-        }
-        block.second = load_tdnn(
-            *out.store, source, prefix + "2", conv_type,
-            kEcapaChannels, kEcapaChannels, 1, 0, 1);
-        block.se_first = load_linear(
-            *out.store, source, prefix + "3.linear1", linear_type, 128, 512, true);
-        block.se_second = load_linear(
-            *out.store, source, prefix + "3.linear2", linear_type, 512, 128, true);
-        out.blocks.push_back(std::move(block));
-    }
-    out.mfa = load_conv(
-        *out.store, source, root + "conv", conv_type,
-        1536, 1536, 1, 0, 1);
+    ecapa::EcapaConfig config;
+    config.feature_dim = kMelBins;
+    config.pooling = ecapa::Pooling::None;
+    ecapa::EcapaOptions options;
+    options.label = "mira_tts.ecapa";
+    options.layout = ecapa::CheckpointLayout::SequentialLayers;
+    options.prefix = "speaker_encoder.speaker_encoder.";
+    options.conv_type = conv_type;
+    options.linear_type = linear_type;
+    options.weight_context_bytes = context_bytes;
+    out.encoder = std::make_unique<ecapa::EcapaRuntime>(source, execution, config, options);
     out.project_context.weight = out.store->load_tensor(
         source, "perceiver.proj_context.weight", linear_type, {128, 1536});
     out.project_context.bias = out.store->load_f32_tensor(
@@ -231,9 +95,9 @@ SpeakerWeights load_weights(
         const std::string bias_prefix = "speaker_encoder.perceiver_sampler.layers." +
             std::to_string(layer) + ".1.";
         PerceiverLayerWeights item;
-        item.q = load_linear(*out.store, source, prefix + ".attn.q", linear_type, 512, 128, false);
-        item.kv = load_linear(*out.store, source, prefix + ".attn.kv", linear_type, 1024, 128, false);
-        item.out = load_linear(*out.store, source, prefix + ".attn.out", linear_type, 128, 512, false);
+        item.q = binding::linear_from_source(*out.store, source, prefix + ".attn.q", linear_type, 512, 128, false);
+        item.kv = binding::linear_from_source(*out.store, source, prefix + ".attn.kv", linear_type, 1024, 128, false);
+        item.out = binding::linear_from_source(*out.store, source, prefix + ".attn.out", linear_type, 128, 512, false);
         item.ff_in.weight = out.store->load_tensor(
             source, prefix + ".ff.in.weight", linear_type, {682, 128});
         item.ff_in.bias = out.store->load_f32_tensor(source, bias_prefix + "0.bias", {682});
@@ -250,68 +114,6 @@ SpeakerWeights load_weights(
         source, "speaker_encoder.quantizer.project_in.bias", {6});
     out.store->upload();
     return out;
-}
-
-core::TensorValue conv1d(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const ConvWeights & weights) {
-    return modules::FastConv1dModule({
-        weights.in_channels, weights.out_channels, weights.kernel, 1,
-        static_cast<int>(weights.padding), static_cast<int>(weights.dilation), true},
-        modules::FastConv1dKind::MinittsFast1dIm2col)
-        .build(ctx, input, weights.value);
-}
-
-core::TensorValue tdnn(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const TdnnWeights & weights) {
-    auto x = conv1d(ctx, input, weights.conv);
-    x = modules::ReluModule{}.build(ctx, x);
-    return modules::BatchNorm1dEvalModule({weights.conv.out_channels})
-        .build(ctx, x, weights.norm);
-}
-
-core::TensorValue se_res2(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const SeRes2Weights & weights) {
-    auto x = tdnn(ctx, input, weights.first);
-    core::TensorValue merged;
-    core::TensorValue previous;
-    for (int branch = 0; branch < 8; ++branch) {
-        auto chunk = modules::SliceModule({1, branch * kRes2Width, kRes2Width})
-            .build(ctx, x);
-        core::TensorValue current;
-        if (branch == 7) {
-            current = chunk;
-        } else {
-            if (branch > 0) {
-                chunk = modules::AddModule{}.build(ctx, chunk, previous);
-            }
-            current = tdnn(ctx, chunk, weights.res2[static_cast<size_t>(branch)]);
-            previous = current;
-        }
-        merged = merged.valid()
-            ? modules::ConcatModule({1}).build(ctx, merged, current)
-            : current;
-    }
-    x = tdnn(ctx, merged, weights.second);
-    auto pooled = modules::ReduceMeanModule({2}).build(ctx, x);
-    pooled = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, pooled);
-    auto gate = modules::LinearModule({512, 128, true}).build(ctx, pooled, weights.se_first);
-    gate = modules::ReluModule{}.build(ctx, gate);
-    gate = modules::LinearModule({128, 512, true}).build(ctx, gate, weights.se_second);
-    gate = modules::SigmoidModule{}.build(ctx, gate);
-    // [B, 1, C] -> [B, C, 1]. The singleton-axis transpose is only a
-    // strided view whose ggml dim 0 has a non-unit stride. CPU repeat requires
-    // dim 0 to be contiguous, so reshape the already contiguous values instead.
-    gate = core::reshape_tensor(
-        ctx, gate, core::TensorShape::from_dims({1, kEcapaChannels, 1}));
-    gate = modules::RepeatModule({x.shape}).build(ctx, gate);
-    return modules::AddModule{}.build(
-        ctx, input, modules::MulModule{}.build(ctx, x, gate));
 }
 
 core::TensorValue reshape_heads(
@@ -384,15 +186,7 @@ core::TensorValue build_graph(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const SpeakerWeights & weights) {
-    auto x = tdnn(ctx, input, weights.input);
-    std::vector<core::TensorValue> outputs;
-    for (const auto & block : weights.blocks) {
-        x = se_res2(ctx, x, block);
-        outputs.push_back(x);
-    }
-    x = modules::ConcatModule({1}).build(ctx, outputs[0], outputs[1]);
-    x = modules::ConcatModule({1}).build(ctx, x, outputs[2]);
-    x = modules::ReluModule{}.build(ctx, conv1d(ctx, x, weights.mfa));
+    auto x = weights.encoder->build_features(ctx, input);
     x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
     x = modules::LinearModule({1536, 128, true})
         .build(ctx, x, weights.project_context);
@@ -488,36 +282,20 @@ struct MiraEcapaPerceiverEncoder::Impl {
               assets, execution, weight_context_bytes, linear_type, conv_type)),
           graph_context_bytes(graph_context_bytes) {}
 
-    ~Impl() {
-        if (gallocr != nullptr) ggml_gallocr_free(gallocr);
-    }
-
     void ensure_graph(int64_t frames) {
-        if (ctx != nullptr && frames == graph_frames) return;
-        if (gallocr != nullptr) {
-            ggml_gallocr_free(gallocr);
-            gallocr = nullptr;
-        }
-        ctx.reset();
-        ggml_init_params params{graph_context_bytes, nullptr, true};
-        ctx.reset(ggml_init(params));
-        if (!ctx) throw std::runtime_error("MiraTTS failed to initialize speaker graph");
-        core::ModuleBuildContext build_ctx{
-            ctx.get(), "mira_tts.speaker_encoder", execution.backend_type()};
-        auto input = core::make_tensor(
-            build_ctx, GGML_TYPE_F32,
-            core::TensorShape::from_dims({1, 128, frames}));
+        if (graph && frames == graph_frames) return;
+        graph.reset();
+        auto plan = std::make_unique<core::PreparedGraph>(execution,
+            core::PreparedGraphConfig{"mira_tts.speaker_encoder", graph_context_bytes, 65536});
+        auto & ctx = plan->build_context();
+        auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, kMelBins, frames}));
         input_tensor = input.tensor;
-        output_tensor = build_graph(build_ctx, input, weights).tensor;
+        ggml_set_input(input_tensor);
+        output_tensor = build_graph(ctx, input, weights).tensor;
         ggml_set_output(output_tensor);
-        graph = ggml_new_graph_custom(ctx.get(), 65536, false);
-        ggml_build_forward_expand(graph, output_tensor);
-        gallocr = ggml_gallocr_new(
-            ggml_backend_get_default_buffer_type(execution.backend()));
-        if (gallocr == nullptr || !ggml_gallocr_reserve(gallocr, graph) ||
-            !ggml_gallocr_alloc_graph(gallocr, graph)) {
-            throw std::runtime_error("MiraTTS failed to allocate speaker graph");
-        }
+        ggml_build_forward_expand(plan->graph(), output_tensor);
+        plan->allocate();
+        graph = std::move(plan);
         graph_frames = frames;
     }
 
@@ -531,9 +309,7 @@ struct MiraEcapaPerceiverEncoder::Impl {
         ensure_graph(frames);
         ggml_backend_tensor_set(
             input_tensor, mel.data(), 0, mel.size() * sizeof(float));
-        if (core::compute_backend_graph(execution.backend(), graph) != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("MiraTTS speaker graph execution failed");
-        }
+        graph->compute();
         std::vector<float> projected(32 * 6);
         ggml_backend_tensor_get(
             output_tensor, projected.data(), 0,
@@ -559,9 +335,7 @@ struct MiraEcapaPerceiverEncoder::Impl {
     SpeakerWeights weights;
     size_t graph_context_bytes = 0;
     int64_t graph_frames = 0;
-    std::unique_ptr<ggml_context, ContextDeleter> ctx;
-    ggml_cgraph * graph = nullptr;
-    ggml_gallocr_t gallocr = nullptr;
+    std::unique_ptr<core::PreparedGraph> graph;
     ggml_tensor * input_tensor = nullptr;
     ggml_tensor * output_tensor = nullptr;
 };
