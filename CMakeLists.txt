@@ -963,6 +963,17 @@ audiocpp_add_model(pulsevad
         engine::models::pulsevad::make_pulsevad_loader
 )
 
+audiocpp_add_model(mt_sidon
+    SOURCES
+        src/community_models/mt_sidon/attention.cpp
+        src/community_models/mt_sidon/session.cpp
+    INCLUDES
+        engine/community_models/mt_sidon/session.h
+    LOADERS
+        engine::community_models::mt_sidon::make_mt_sidon_loader
+    DEPENDS dialogue_sidon2 nemotron_3_diar
+)
+
 # Earshot VAD: plain C++ ports with bundled weights. earshot_vad is Earshot 1.2.2
 # (assets/framework/models/earshot_vad), earshot2_vad is Earshot 2.0.0
 # (assets/framework/models/earshot2_vad); they share the loader and session.

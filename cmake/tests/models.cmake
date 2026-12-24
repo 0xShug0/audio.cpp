@@ -2107,6 +2107,11 @@ if (TARGET fish_drama3_codepoint_frontend_probe)
     target_compile_definitions(fish_drama3_codepoint_frontend_probe PRIVATE UTF8PROC_STATIC)
 endif()
 
+if (mt_sidon IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(mt_sidon_resident tests/mt_sidon/resident.cpp)
+    add_engine_test_target(mt_sidon_attention tests/mt_sidon/attention.cpp)
+endif()
+
 # dialogue_sidon2
 if (dialogue_sidon2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(dialogue_sidon2_lifecycle tests/dialogue_sidon2/lifecycle.cpp app/cli/args.cpp)

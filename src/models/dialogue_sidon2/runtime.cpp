@@ -19,6 +19,7 @@ using core::TensorValue;
 struct Runtime::State {
     core::ExecutionContext & execution;
     Config config;
+    const int64_t lanes = config.activity_kernels.empty() ? 2 : 1;
     std::shared_ptr<const assets::TensorSource> source;
     core::BackendWeightStore store;
     std::map<std::string, TensorValue> weights;
@@ -36,10 +37,12 @@ struct Runtime::State {
                 tensor.name == "latent_mean" || tensor.name == "latent_scale") {
                 if (tensor.name.find(".alpha") != std::string::npos || tensor.name.find(".inv_alpha") != std::string::npos) {
                     auto values = source->require_f32(tensor.name, tensor.shape);
-                    auto batched = values;
-                    batched.insert(batched.end(), values.begin(), values.end());
-                    weights.emplace(tensor.name, store.make_f32(
-                        TensorShape::from_dims({1, 2 * tensor.shape[1], 1}), std::move(batched)));
+                    const auto shape = TensorShape::from_dims({1, lanes * tensor.shape.at(1), 1});
+                    if (lanes == 2) {
+                        auto copy = values;
+                        values.insert(values.end(), copy.begin(), copy.end());
+                    }
+                    weights.emplace(tensor.name, store.make_f32(shape, std::move(values)));
                     continue;
                 }
                 auto storage = assets::TensorStorageType::Native;
@@ -72,13 +75,16 @@ struct Runtime::State {
         ec.project_relative_keys_first = true;
         ec.pointwise_conv_as_linear = true;
         ec.projection_precision = GGML_PREC_DEFAULT;
-        if (context.backend_type() == core::BackendType::Cuda)
+        if (context.backend_type() == core::BackendType::Cuda) {
             ec.relative_bias_layout = modules::Wav2Vec2BertRelativeBiasLayout::Shifted;
+            ec.shifted_attention = config.cuda_attention;
+        }
         modules::Wav2Vec2BertEncoderWeightBinding binding;
+        binding.activity_kernels = config.activity_kernels;
         binding.matmul_storage_type = assets::TensorStorageType::Native;
         binding.conv_storage_type = assets::TensorStorageType::Native;
         encoder = modules::Wav2Vec2BertEncoderComponent::load_from_tensor_source(
-            source, nullptr, execution, 16 * 1024 * 1024, 8 * 1024 * 1024, ec, binding);
+            source, nullptr, execution, 16 * 1024 * 1024, (ec.shifted_attention ? 24 : 8) * 1024 * 1024, ec, binding);
     }
 
     void prepare(int64_t length) {
@@ -97,7 +103,7 @@ struct Runtime::State {
         auto x = linear(next_input, "readout.projection");
         x = modules::GeluModule().build(ctx, linear(x, "readout.head.0"));
         x = linear(x, "readout.head.2");
-        x = core::reshape_tensor(ctx, x, TensorShape::from_dims({length, 2, config.latent}));
+        x = core::reshape_tensor(ctx, x, TensorShape::from_dims({length, lanes, config.latent}));
         x = modules::TransposeModule({{1, 2, 0, 3}, 3}).build(ctx, x);
         x = modules::MulModule(true).build(ctx, x, weights.at("latent_scale"));
         x = modules::AddModule(false, true).build(ctx, x, weights.at("latent_mean"));
@@ -136,10 +142,10 @@ struct Runtime::State {
             // Speakers are independent lanes. Flatten their batch into channels so the
             // existing two-dimensional CUDA Snake fusion can consume the same math.
             value = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, value),
-                TensorShape::from_dims({1, 2 * channels, time}));
-            value = modules::Snake1dModule({2 * channels}).build(ctx, value,
+                TensorShape::from_dims({1, lanes * channels, time}));
+            value = modules::Snake1dModule({lanes * channels}).build(ctx, value,
                 {weights.at(name + ".alpha"), weights.at(name + ".inv_alpha")});
-            return core::reshape_tensor(ctx, value, TensorShape::from_dims({2, channels, time}));
+            return core::reshape_tensor(ctx, value, TensorShape::from_dims({lanes, channels, time}));
         };
         x = conv(x, "decoder.model.0", 1);
         for (size_t stage = 0; stage < config.decoder_rates.size(); ++stage) {
@@ -185,6 +191,33 @@ std::array<std::vector<float>, 2> Runtime::separate(const std::vector<float> & a
     return decode(encoded, audio24.size());
 }
 
+std::vector<float> Runtime::restore(const modules::Wav2Vec2BertEncoderInput & input, size_t samples) {
+    auto & s = *state_;
+    if (s.config.activity_kernels.empty()) throw std::logic_error("restore requires a conditioned checkpoint");
+    s.encoder.prepare(input.frames);
+    const auto encoded = s.encoder.encode(input);
+    // Bound the DAC activation buffers independently of the transformer window.
+    // 16 frames of real context on either side cover the convolutional receptive field.
+    constexpr int64_t block = 256, margin = 16, hop = 480;
+    if (encoded.frames <= block) return std::move(decode(encoded, samples)[0]);
+    std::vector<float> result;
+    result.reserve(samples);
+    modules::Wav2Vec2BertEncoderOutput slice;
+    slice.frames = block;
+    slice.dims = encoded.dims;
+    for (int64_t cursor = 0; cursor < encoded.frames;) {
+        const auto start = std::clamp(cursor - margin, int64_t{0}, encoded.frames - block);
+        const auto end = start + block == encoded.frames ? encoded.frames : start + block - margin;
+        const auto begin = encoded.values.begin() + start * slice.dims;
+        slice.values.assign(begin, begin + block * slice.dims);
+        auto audio = decode(slice, block * hop);
+        result.insert(result.end(), audio[0].begin() + (cursor - start) * hop, audio[0].begin() + (end - start) * hop);
+        cursor = end;
+    }
+    result.resize(samples);
+    return result;
+}
+
 std::array<std::vector<float>, 2> Runtime::decode(const modules::Wav2Vec2BertEncoderOutput & encoded, size_t samples) {
     auto & s = *state_;
     if (encoded.frames <= 0 || encoded.dims != s.config.hidden ||
@@ -197,11 +230,11 @@ std::array<std::vector<float>, 2> Runtime::decode(const modules::Wav2Vec2BertEnc
         s.graph->compute();
         values = core::read_tensor_f32(s.output.tensor);
     }));
-    const size_t count = values.size() / 2;
+    const size_t count = values.size() / s.lanes;
     if (std::abs(static_cast<int64_t>(count) - static_cast<int64_t>(samples)) > 480)
         throw std::runtime_error("DialogueSidon2 decoder frame count disagrees with audio duration");
     std::array<std::vector<float>, 2> result;
-    for (size_t speaker = 0; speaker < 2; ++speaker) {
+    for (size_t speaker = 0; speaker < static_cast<size_t>(s.lanes); ++speaker) {
         const size_t copied = std::min(count, samples);
         result[speaker].assign(values.begin() + speaker * count, values.begin() + speaker * count + copied);
         result[speaker].resize(samples, 0.f);

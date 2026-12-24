@@ -39,6 +39,9 @@ public:
         const std::vector<runtime::TaskRequest> & requests,
         const runtime::IBatchedOfflineVoiceTaskSession::ResultCallback & on_result) override;
 
+    // Row-major 10 ms probabilities for speaker-conditioned enhancement.
+    std::vector<float> speaker_probabilities(const runtime::AudioBuffer & audio);
+
     runtime::StreamingPolicy streaming_policy() const override;
     void start_stream(const runtime::TaskRequest & request) override;
     void set_stream_event_sink(runtime::StreamEventCallback sink) override;
@@ -47,6 +50,9 @@ public:
     runtime::TaskResult finalize() override;
 
 private:
+    void run_batch_impl(const std::vector<runtime::TaskRequest> & requests,
+        const runtime::IBatchedOfflineVoiceTaskSession::ResultCallback & on_result,
+        std::vector<float> * single_timeline);
     struct DecodeConfig {
         float threshold = 0.5F;
         int64_t min_frames = 0;

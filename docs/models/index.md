@@ -18,7 +18,7 @@ Auto-generated from `model_specs/*.json`.
 - [Music generation](#music-generation) (15)
 - [Sound effects](#sound-effects) (9)
 - [Sound design](#sound-design) (11)
-- [Source separation](#source-separation) (9)
+- [Source separation](#source-separation) (10)
 - [Audio editing](#audio-editing) (5)
 - [MIDI](#midi) (5)
 - [Audio classification](#audio-classification) (4)
@@ -3460,6 +3460,12 @@ Meta FAIR DeFormer latent-based music source separation. Separates a 44.1 kHz st
 - **DeFormer-S BF16 GGUF**: [`DeFormer-GGUF/deformer-s-bf16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/DeFormer-GGUF/deformer-s-bf16.gguf)
 
 </details>
+
+### MT-Sidon (`mt_sidon`) - experimental
+
+Multi-speaker separation with Sortformer activity masks and 24 kHz output.
+
+No downloadable packages in the spec.
 
 ## Audio editing
 
