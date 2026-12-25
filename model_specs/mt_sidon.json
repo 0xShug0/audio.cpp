@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "family": "mt_sidon",
+  "display_name": "MT-Sidon",
+  "description": "Multi-speaker separation with Sortformer activity masks and 24 kHz output.",
+  "category": "audio_tools",
+  "status": "experimental",
+  "tasks": [
+    "sep"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "sep": [
+      "stems"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "audio_chunk_duration_sec",
+        "type": "float",
+        "description": "Maximum separation window in seconds. Longer inputs use overlapping windows.",
+        "min": 1,
+        "max": 120,
+        "default": 30,
+        "required": false
+      },
+      {
+        "name": "speakers",
+        "type": "int",
+        "description": "Speaker count, or zero to detect up to four speakers.",
+        "min": 0,
+        "max": 8,
+        "default": 0,
+        "required": false
+      }
+    ],
+    "session": [
+      {
+        "name": "diarizer",
+        "type": "path",
+        "description": "Local Nemotron 3 Diarization GGUF path.",
+        "required": true
+      }
+    ],
+    "load": []
+  },
+  "packages": [],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/mt_sidon.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:mt_sidon.json"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "weights"
+        }
+      }
+    }
+  ]
+}

@@ -473,6 +473,35 @@ std::vector<runtime::TaskResult> Session::run_batch(
 void Session::run_batch(
     const std::vector<runtime::TaskRequest> & requests,
     const runtime::IBatchedOfflineVoiceTaskSession::ResultCallback & on_result) {
+    run_batch_impl(requests, on_result, nullptr);
+}
+
+std::vector<float> Session::speaker_probabilities(const runtime::AudioBuffer & audio) {
+    require_prepared("Nemotron 3 diarization speaker_probabilities()");
+    if (task_.mode != runtime::RunMode::Offline || audio.channels != 1 || audio.sample_rate != kSampleRate ||
+        audio.samples.size() < kOutputHopSamples)
+        throw runtime::InvalidRequestError("Expected at least 10 ms of offline mono 16 kHz audio");
+    // Match MT-Sidon's full-context Sortformer for a single window. For longer
+    // recordings use the existing streaming speaker cache to retain global IDs.
+    if (audio.samples.size() <= 120 * kSampleRate) {
+        const auto features = compute_features({audio}, *assets_, execution_context().config().threads);
+        auto p = encode(pre_encode(features), 1, features.encoder_frames, features.valid_encoder_frames);
+        const size_t count = audio.samples.size() / kOutputHopSamples * assets_->model_config.num_speakers;
+        if (p.size() < count) throw std::runtime_error("Incomplete Sortformer timeline");
+        p.resize(count);
+        return p;
+    }
+    runtime::TaskRequest request;
+    request.audio_input = audio;
+    std::vector<float> timeline;
+    run_batch_impl({std::move(request)}, {}, &timeline);
+    return timeline;
+}
+
+void Session::run_batch_impl(
+    const std::vector<runtime::TaskRequest> & requests,
+    const runtime::IBatchedOfflineVoiceTaskSession::ResultCallback & on_result,
+    std::vector<float> * single_timeline) {
     const auto wall_start = std::chrono::steady_clock::now();
     require_prepared("Nemotron 3 diarization run_batch()");
     if (task_.mode != runtime::RunMode::Offline) {
@@ -531,6 +560,11 @@ void Session::run_batch(
             expected_frames, static_cast<int64_t>(probabilities[row].size() / speakers));
         probabilities[row].resize(static_cast<size_t>(frames * speakers));
         runtime::TaskResult result;
+        if (single_timeline) {
+            *single_timeline = std::move(probabilities[row]);
+            completed[row] = true;
+            return;
+        }
         result.speaker_turns = decode_turns(probabilities[row], frames, decoding[row], true);
         if (wants_frame_probabilities(requests[row].options)) {
             result.output_artifacts.push_back(frame_probability_artifact(
