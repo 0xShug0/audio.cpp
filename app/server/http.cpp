@@ -786,6 +786,9 @@ public:
         if (data.empty()) {
             return;
         }
+        if (broken_) {
+            throw std::runtime_error("response stream already failed");
+        }
         char header[32];
         const auto [ptr, ec] = std::to_chars(header, header + sizeof(header) - 2, data.size(), 16);
         if (ec != std::errc{}) {
@@ -793,18 +796,52 @@ public:
         }
         ptr[0] = '\r';
         ptr[1] = '\n';
+        broken_ = true;
         send_all(socket_, std::string_view(header, static_cast<size_t>((ptr + 2) - header)));
         send_all(socket_, data);
         send_all(socket_, "\r\n");
+        broken_ = false;
+    }
+
+    // A failed send can leave a partial chunk, so nothing more can be framed.
+    bool broken() const noexcept {
+        return broken_;
     }
 
     void finish() {
-        send_all(socket_, "0\r\n\r\n");
+        if (!broken_) {
+            send_all(socket_, "0\r\n\r\n");
+        }
     }
 
 private:
     SocketHandle socket_;
+    bool broken_ = false;
 };
+
+// Handles its own errors: once the headers are out, an error response would land inside the body.
+void send_stream_response(SocketHandle socket, const HttpResponse & response) {
+    try {
+        send_all(socket, serialize_stream_headers(response));
+        ChunkedHttpStreamWriter writer(socket);
+        try {
+            response.stream_body(writer);
+        } catch (const std::exception & ex) {
+            if (!writer.broken() && response.content_type.rfind("text/event-stream", 0) == 0) {
+                const std::string data =
+                    "data: {\"type\":\"error\",\"error\":{\"message\":" +
+                    json_quote(ex.what()) +
+                    "}}\n\n";
+                writer.write(data);
+            } else {
+                std::cerr << "audiocpp_server streaming response failed: " << ex.what() << "\n";
+            }
+        }
+        writer.finish();
+    } catch (const std::exception & ex) {
+        std::cerr << "audiocpp_server streaming response failed: " << ex.what() << "\n";
+    }
+}
 
 UniqueSocket bind_listen_socket(const std::string & host, int port) {
     UniqueSocket socket_handle(socket(AF_INET, SOCK_STREAM, 0));
@@ -894,22 +931,7 @@ void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t
         }
         const auto response = handler.handle(request);
         if (response.stream_body) {
-            send_all(socket.get(), serialize_stream_headers(response));
-            ChunkedHttpStreamWriter writer(socket.get());
-            try {
-                response.stream_body(writer);
-            } catch (const std::exception & ex) {
-                if (response.content_type.rfind("text/event-stream", 0) == 0) {
-                    const std::string data =
-                        "data: {\"type\":\"error\",\"error\":{\"message\":" +
-                        json_quote(ex.what()) +
-                        "}}\n\n";
-                    writer.write(data);
-                } else {
-                    std::cerr << "audiocpp_server streaming response failed: " << ex.what() << "\n";
-                }
-            }
-            writer.finish();
+            send_stream_response(socket.get(), response);
         } else if (response.status == 499) {
             // The handler gave up because the client left. Only one that half-closed
             // can still read this, so a failed send is expected and not worth logging.
