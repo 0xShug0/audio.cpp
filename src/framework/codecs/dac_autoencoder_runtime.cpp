@@ -44,46 +44,106 @@ struct Stage {
 
 struct Weights {
     Conv1dWeights encoder_in, mean, decoder_in, projection, output;
-    modules::Snake1dWeights final_alpha;
+    modules::Snake1dWeights encoder_alpha, final_alpha;
     std::vector<Stage> encoder, decoder;
 };
+
+using ResidualKeys = std::array<DacDecoderStageKeys::Unit, dilations.size()>;
+
+ResidualKeys residual_keys(const std::string & prefix, size_t offset, bool named) {
+    ResidualKeys keys;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (named) {
+            const auto p = prefix + "residuals." + std::to_string(i) + ".";
+            keys[i] = {p + "activation1", p + "conv1", p + "activation2", p + "conv2"};
+        } else {
+            const auto p = prefix + std::to_string(i + offset) + ".block.";
+            keys[i] = {p + "0", p + "1", p + "2", p + "3"};
+        }
+    }
+    return keys;
+}
+
+DacDecoderBinding standard_decoder_binding(const DacAutoencoderConfig & cfg) {
+    DacDecoderBinding keys;
+    const auto root = cfg.decoder_prefix + ".";
+    const bool named = cfg.decoder_keys == DacDecoderKeys::NamedStages;
+    keys.input = root + (named ? "input" : "0");
+    size_t index = cfg.depthwise ? 2 : 1;
+    keys.stages.resize(cfg.decoder_rates.size());
+    for (auto & stage : keys.stages) {
+        const auto prefix = named ? root + "stages." + std::to_string(index - 1) + "."
+                                  : root + std::to_string(index) + ".block.";
+        ++index;
+        stage.activation = prefix + (named ? "activation" : "0");
+        stage.upsample = prefix + (named ? "upsample" : "1");
+        stage.residuals = residual_keys(prefix, 2, named);
+    }
+    keys.output_activation = root + (named ? "output_activation" : std::to_string(index));
+    keys.output = root + (named ? "output" : std::to_string(index + 1));
+    return keys;
+}
 
 Weights bind_weights(core::BackendWeightStore & store, const assets::TensorSource & source,
                      const DacAutoencoderConfig & cfg, const DacAutoencoderOptions & options) {
     const auto storage = options.weight_storage_type;
     Weights w;
     bool decoding = false;
+    const auto standard = cfg.decoder_binding ? DacDecoderBinding{} : standard_decoder_binding(cfg);
+    const auto & keys = cfg.decoder_binding ? *cfg.decoder_binding : standard;
+    if (keys.stages.size() != cfg.decoder_rates.size())
+        throw std::invalid_argument("DAC decoder bindings must match the upsampling stages");
+    const auto compact_vector = [&](const std::string & name, int64_t channels) {
+        const auto shape = channels == 1 ? std::vector<int64_t>{1} : std::vector<int64_t>{channels, 1};
+        return source.require_f32(name, shape);
+    };
     const auto conv = [&](const std::string & key, int64_t out, int64_t in, int kernel) {
         const auto type = decoding && kernel > 1 ? options.temporal_weight_storage.value_or(storage) : storage;
+        if (decoding && keys.compact_vectors) {
+            Conv1dWeights result;
+            result.weight = out == 1
+                ? store.load_tensor_as_shape(source, key + ".weight", type, {in, kernel}, TensorShape::from_dims({1, in, kernel}))
+                : store.load_tensor(source, key + ".weight", type, {out, in, kernel});
+            result.bias = store.make_f32(TensorShape::from_dims({out}), compact_vector(key + ".bias", out));
+            return result;
+        }
         return binding::conv1d_from_source_resolving_weight_norm(store, source, key, type, out, in, kernel, true);
     };
     const auto alpha = [&](const std::string & key, int64_t channels) {
+        const bool reciprocal = cfg.reciprocal_snake || cfg.precompute_inverse_alpha;
         const auto read = [&](const char * suffix) {
-            auto values = source.require_f32(key + suffix, {1, channels, 1});
-            const auto batch = decoding && cfg.reciprocal_snake ? cfg.decoder_batch : 1;
+            if (decoding && keys.compact_vectors) return compact_vector(key + suffix, channels);
+            return source.require_f32(key + suffix, {1, channels, 1});
+        };
+        const auto bind = [&](std::vector<float> values) {
+            if (!reciprocal)
+                return store.make_f32(TensorShape::from_dims({channels}), std::move(values));
+            // Bind broadcast-ready tensors so reshapes cannot split the CUDA Snake fusion.
+            const auto batch = decoding ? cfg.decoder_batch : 1;
             values.resize(batch * channels);
             for (int64_t i = 1; i < batch; ++i)
                 std::copy_n(values.begin(), channels, values.begin() + i * channels);
-            // Bind broadcast-ready tensors so reshapes cannot split the CUDA Snake fusion.
-            if (cfg.reciprocal_snake)
-                return store.make_f32(TensorShape::from_dims({1, batch * channels, 1}), std::move(values));
-            return store.make_f32(TensorShape::from_dims({channels}), std::move(values));
+            return store.make_f32(TensorShape::from_dims({1, batch * channels, 1}), std::move(values));
         };
-        modules::Snake1dWeights weights{read(".alpha")};
-        if (cfg.reciprocal_snake) weights.inverse_alpha = read(".inv_alpha");
+        if (cfg.precompute_inverse_alpha) {
+            auto values = read(".alpha");
+            modules::Snake1dWeights weights{bind(values)};
+            for (auto & a : values) a = 1.0f / (a + 1.0e-9f);
+            weights.inverse_alpha = bind(std::move(values));
+            return weights;
+        }
+        modules::Snake1dWeights weights{bind(read(".alpha"))};
+        if (cfg.reciprocal_snake) weights.inverse_alpha = bind(read(".inv_alpha"));
         return weights;
     };
-    const bool named = cfg.decoder_keys == DacDecoderKeys::NamedStages;
-    const auto residuals = [&](Stage & stage, const std::string & prefix, size_t offset, int64_t channels) {
+    const auto residuals = [&](Stage & stage, const ResidualKeys & units, int64_t channels) {
         for (size_t i = 0; i < stage.units.size(); ++i) {
             auto & unit = stage.units[i];
-            const bool label = decoding && named;
-            const auto p = label ? prefix + "residuals." + std::to_string(i) + "."
-                                 : prefix + std::to_string(i + offset) + ".block.";
-            unit.alpha1 = alpha(p + (label ? "activation1" : "0"), channels);
-            unit.dilated = conv(p + (label ? "conv1" : "1"), channels, cfg.depthwise ? 1 : channels, 7);
-            unit.alpha2 = alpha(p + (label ? "activation2" : "2"), channels);
-            unit.pointwise = conv(p + (label ? "conv2" : "3"), channels, channels, 1);
+            const auto & names = units[i];
+            unit.alpha1 = alpha(names.activation1, channels);
+            unit.dilated = conv(names.conv1, channels, cfg.depthwise ? 1 : channels, 7);
+            unit.alpha2 = alpha(names.activation2, channels);
+            unit.pointwise = conv(names.conv2, channels, channels, 1);
         }
     };
     if (!cfg.encoder_rates.empty()) {
@@ -94,25 +154,29 @@ Weights bind_weights(core::BackendWeightStore & store, const assets::TensorSourc
             const auto p = root + std::to_string(w.encoder.size() + 1) + ".block.";
             auto & stage = w.encoder.emplace_back();
             stage.stride = static_cast<int>(rate);
-            residuals(stage, p, 0, channels);
+            residuals(stage, residual_keys(p, 0, false), channels);
             stage.alpha = alpha(p + "3", channels);
             stage.down = conv(p + "4", 2 * channels, channels, 2 * stage.stride);
             channels *= 2;
         }
-        w.mean = conv(cfg.encoder_prefix + ".fc_mu", cfg.latent_dim, channels, 3);
+        if (cfg.encoder_final_snake) {
+            w.encoder_alpha = alpha(root + std::to_string(w.encoder.size() + 1), channels);
+            w.mean = conv(root + std::to_string(w.encoder.size() + 2), cfg.latent_dim, channels, 3);
+        } else {
+            w.mean = conv(cfg.encoder_prefix + ".fc_mu", cfg.latent_dim, channels, 3);
+        }
     }
 
     decoding = true;
-    const auto root = cfg.decoder_prefix + ".";
     auto channels = cfg.decoder_dim;
-    w.decoder_in =
-        conv(root + (named ? "input" : "0"), cfg.depthwise ? cfg.latent_dim : channels, cfg.depthwise ? 1 : cfg.latent_dim, 7);
+    w.decoder_in = conv(keys.input, cfg.depthwise ? cfg.latent_dim : channels, cfg.depthwise ? 1 : cfg.latent_dim, 7);
     if (cfg.depthwise)
-        w.projection = conv(root + "1", channels, cfg.latent_dim, 1);
+        w.projection = conv(cfg.decoder_prefix + ".1", channels, cfg.latent_dim, 1);
     const auto & bins = cfg.sample_rate_bin_boundaries;
     const auto bucket = std::lower_bound(bins.begin(), bins.end(), cfg.output_sample_rate) - bins.begin();
     size_t index = cfg.depthwise ? 2 : 1;
     for (auto rate : cfg.decoder_rates) {
+        const auto & names = keys.stages[w.decoder.size()];
         auto & stage = w.decoder.emplace_back();
         stage.stride = static_cast<int>(rate);
         if (!cfg.conditioning_prefix.empty()) {
@@ -126,25 +190,27 @@ Weights bind_weights(core::BackendWeightStore & store, const assets::TensorSourc
             };
             stage.condition = {read("scale_embed"), read("bias_embed")};
         }
-        const auto p = named ? root + "stages." + std::to_string(index - 1) + "."
-                             : root + std::to_string(index) + ".block.";
         ++index;
-        stage.alpha = alpha(p + (named ? "activation" : "0"), channels);
-        const auto up = p + (named ? "upsample" : "1");
+        stage.alpha = alpha(names.activation, channels);
+        const auto & up = names.upsample;
         const int kernel = 2 * stage.stride + (cfg.padding == DacPadding::Centered ? stage.stride % 2 : 0);
-        if (options.prepack_col2im) {
-            stage.up = binding::conv_transpose1d_from_named_source(store, source, up + ".weight",
-                                                                   up + ".bias", storage, true);
+        if (options.prepack_col2im || keys.compact_vectors) {
+            std::optional<std::string> bias;
+            if (!keys.compact_vectors) bias = up + ".bias";
+            stage.up = binding::conv_transpose1d_from_named_source(
+                store, source, up + ".weight", bias, storage, options.prepack_col2im);
+            if (keys.compact_vectors)
+                stage.up.bias = store.make_f32(TensorShape::from_dims({channels / 2}), compact_vector(up + ".bias", channels / 2));
             core::validate_shape(stage.up.weight, TensorShape::from_dims({channels, channels / 2, kernel}), up.c_str());
         } else {
             stage.up = binding::conv_transpose1d_from_source_resolving_weight_norm(
                 store, source, up, storage, channels, channels / 2, kernel, true);
         }
         channels /= 2;
-        residuals(stage, p, 2, channels);
+        residuals(stage, names.residuals, channels);
     }
-    w.final_alpha = alpha(root + (named ? "output_activation" : std::to_string(index)), channels);
-    w.output = conv(root + (named ? "output" : std::to_string(index + 1)), 1, channels, 7);
+    w.final_alpha = alpha(keys.output_activation, channels);
+    w.output = conv(keys.output, 1, channels, 7);
     store.upload();
     return w;
 }
@@ -269,6 +335,8 @@ struct Builder {
         int padding = 0;
         if (config.padding != DacPadding::Causal) {
             padding = static_cast<int>(extent / 2);
+            if (!decoder && config.padding == DacPadding::SymmetricCrop)
+                padding = static_cast<int>((extent + 1) / 2);
         } else if (extent > 0) {
             const auto left = extent + (config.round_encoder_padding_up ? extent % 2 : 0);
             if (stream) {
@@ -554,12 +622,17 @@ std::vector<float> DacAutoencoderRuntime::encode(const std::vector<float> & mono
     const auto limit = p.options.encoder_sample_capacity / p.encoder_stride;
     const auto tile = p.options.encode_tile_frames ? std::min(limit, p.options.encode_tile_frames) : limit;
     const auto window = tile + std::min(limit - tile, p.encoder_overlap);
-    const auto capacity = window * p.encoder_stride;
     const auto alignment = p.options.frame_alignment * p.encoder_stride;
     const auto samples = static_cast<int64_t>(mono.size());
     const auto padded = (samples + alignment - 1) / alignment * alignment;
     if (padded > p.options.encoder_sample_capacity)
         throw std::invalid_argument("DAC encoder sample capacity exceeded");
+    auto capacity = window * p.encoder_stride;
+    if (p.config.padding != DacPadding::Causal) {
+        // Centered filters see the right edge. Extra zero frames change the reference codes.
+        capacity = padded;
+        if (p.encoder && p.encoder->capacity != capacity) p.encoder.reset();
+    }
     if (!p.encoder) {
         auto graph = std::make_unique<Graph>(p.execution, p.options.trace_name + ".encoder",
                                              p.options.encoder_graph_context_bytes);
@@ -570,6 +643,7 @@ std::vector<float> DacAutoencoderRuntime::encode(const std::vector<float> & mono
             x = builder.residuals(x, stage);
             x = builder.conv(builder.snake(x, stage.alpha), stage.down, stage.stride);
         }
+        if (p.config.encoder_final_snake) x = builder.snake(x, w.encoder_alpha);
         graph->finish(builder.conv(x, w.mean));
         p.encoder = std::move(graph);
     }
