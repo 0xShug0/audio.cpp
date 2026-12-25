@@ -692,7 +692,7 @@ add_library(engine_core OBJECT
     src/framework/modules/speech_decoders/ming_flow_runtime.cpp
     src/framework/modules/speech_encoders/whisper_frontend.cpp
     src/framework/modules/speaker_encoders/campplus_encoder.cpp
-    src/framework/modules/speech_encoders/s3_tokenizer.cpp
+    src/framework/modules/speech_encoders/s3_tokenizer_runtime.cpp
     src/framework/codecs/nemo_nano_codec_runtime.cpp
     src/framework/modules/pitch_extractors/rmvpe_pitch_extractor.cpp
     src/framework/modules/vocoders/bigvgan_vocoder.cpp
@@ -3280,7 +3280,6 @@ audiocpp_add_model(chatterbox
         src/models/chatterbox/component_weights.cpp
         src/models/chatterbox/conditionals.cpp
         src/models/chatterbox/loader.cpp
-        src/models/chatterbox/s3_tokenizer_impl.cpp
         src/models/chatterbox/session.cpp
         src/models/chatterbox/t3_component.cpp
         src/models/chatterbox/t3_weights.cpp

@@ -10,7 +10,7 @@ namespace engine::community_models::kitten_tts2 {
 // repeats short references to six seconds, then uses at most ten seconds.
 inline models::chatterbox::EmbedReferenceOutputs prepare_decoder_reference(
     runtime::AudioBuffer wav24,
-    const models::chatterbox::S3TokenizerComponent & tokenizer,
+    const modules::S3TokenizerRuntime & tokenizer,
     const models::chatterbox::CAMPPlusEncoderComponent & camp) {
     if (wav24.sample_rate != 24000 || wav24.channels != 1 || wav24.samples.empty())
         throw std::runtime_error("Kitten decoder reference must be non-empty mono 24 kHz audio");
@@ -21,7 +21,7 @@ inline models::chatterbox::EmbedReferenceOutputs prepare_decoder_reference(
     for (size_t i = original; i < length; ++i) wav24.samples[i] = wav24.samples[i % original];
     runtime::AudioBuffer decoder16{16000, 1, audio::resample_mono_torchaudio_sinc_hann(
         wav24.samples, 24000, 16000, audio::torchaudio_sinc_hann_float32_options())};
-    return tokenizer.embed_reference_from_wavs(camp, wav24, decoder16);
+    return models::chatterbox::prepare_s3_reference(tokenizer, camp, wav24, decoder16);
 }
 
 } // namespace engine::community_models::kitten_tts2

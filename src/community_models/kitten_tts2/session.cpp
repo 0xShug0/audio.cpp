@@ -258,8 +258,9 @@ private:
         if (!speaker_) {
             auto source = assets_->resources.open_tensor_source("s3gen");
             auto speaker = std::make_unique<SpeakerEncoder>(*assets_->resources.open_tensor_source("speaker"), *assets_->lm, execution_context());
-            auto tokenizer = std::make_unique<models::chatterbox::S3TokenizerComponent>(
-                models::chatterbox::S3TokenizerComponent::load_from_source(*source, execution_context(), assets::TensorStorageType::F32));
+            modules::S3TokenizerConfig tokenizer_config;
+            tokenizer_config.weight_storage_type = assets::TensorStorageType::F32;
+            auto tokenizer = std::make_unique<modules::S3TokenizerRuntime>(execution_context(), *source, tokenizer_config);
             auto camp = std::make_unique<models::chatterbox::CAMPPlusEncoderComponent>(
                 models::chatterbox::CAMPPlusEncoderComponent::load_from_source(source, execution_context(), assets::TensorStorageType::F32));
             speaker_ = std::move(speaker);
@@ -277,7 +278,7 @@ private:
         voice->transcript = transcript;
         const auto identity = speaker_->embed(wav16.samples);
         voice->speaker = speaker_->project(identity);
-        voice->reference_codes = tokenizer_->tokenize(wav16, std::nullopt).tokens;
+        voice->reference_codes = tokenizer_->tokenize(wav16).tokens;
         runtime::AudioBuffer wav24{24000,1,resample(24000)};
         auto conditioning = prepare_decoder_reference(std::move(wav24), *tokenizer_, *camp_);
         voice->prompt_tokens.assign(conditioning.prompt_tokens.begin(), conditioning.prompt_tokens.end());
@@ -509,7 +510,7 @@ private:
     std::unordered_map<std::string,Voice> voices_;
     std::unique_ptr<WaveformDecoder> waveform_;
     std::unique_ptr<SpeakerEncoder> speaker_;
-    std::unique_ptr<models::chatterbox::S3TokenizerComponent> tokenizer_;
+    std::unique_ptr<modules::S3TokenizerRuntime> tokenizer_;
     std::unique_ptr<models::chatterbox::CAMPPlusEncoderComponent> camp_;
     std::unique_ptr<Voice> clone_;
     runtime::AudioBuffer reference_cache_;

@@ -88,7 +88,7 @@ public:
         std::shared_ptr<const T3InferenceWeights> t3_weights,
         std::shared_ptr<const ChatterboxEnglishTokenizerModel> tokenizer,
         engine::models::chatterbox::VoiceEncoderComponent voice_encoder,
-        engine::models::chatterbox::S3TokenizerComponent tokenizer_component,
+        modules::S3TokenizerRuntime tokenizer_component,
         engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder,
         std::unique_ptr<engine::codecs::s3gen::S3GenRuntime> s3gen,
         ChatterboxPromptPrepConfig prompt_prep_config,

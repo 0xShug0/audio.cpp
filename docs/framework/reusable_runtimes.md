@@ -15,6 +15,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [T5EncoderRuntime](../../include/engine/framework/modules/text_encoders/t5_encoder_runtime.h) | `encode`, `encode_batch`, `release_graphs`, `release_weights` | T5 Base or T5Gemma text encoder, optional output projection |
 | [Qwen3AudioEncoderRuntime](../../include/engine/framework/modules/speech_encoders/qwen3_audio_encoder_runtime.h) | `encode(Qwen3AudioFeatures)` | Qwen3 audio tower/projector, not arbitrary mel encoders |
 | [RopeTransformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h) | `prepare`, `input`, `attention_mask`, `output`, `run`, `release_workspace` | RoPE encoder math with optional model-owned graph head |
+| [S3TokenizerRuntime](../../include/engine/framework/modules/speech_encoders/s3_tokenizer_runtime.h) | `tokenize`, `release_graphs` | S3 V2/V3 speech tokens for Chatterbox, KittenTTS2 and CosyVoice3 |
 | [ZipformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h) | `encode`, `reset`, `release_graphs` | Offline and streaming Zipformer2 speech encoders with per-stack configuration |
 | [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
 | [VitsRuntime](../../include/engine/framework/modules/speech_decoders/vits_runtime.h) | `synthesize`, `cached_graph_count`, `release_runtime_graphs` | Token IDs → relative attention encoder → deterministic or stochastic duration → inverse flow → HiFi-GAN waveform |
@@ -64,6 +65,13 @@ The execution context must outlive the runtime. Tokenization, normalization and
 checkpoint configuration parsing stay with the caller. To preserve a fused pipeline,
 use `ModernBertEncoderModule` directly inside the caller's session-owned graph with
 the same weight bindings.
+
+S3 accepts mono audio and computes the 16 kHz log-mel features before applying
+an optional token limit. The runtime binds consecutive encoder blocks from the
+checkpoint and keeps one graph for the current mel length. Set the tensor prefix,
+storage and architecture through `S3TokenizerConfig`. Call `release_graphs()`
+to reclaim the graph and retain the weights. Reference trimming, speaker
+conditioning and prompt alignment belong to the caller.
 
 Zipformer keeps separate subsampling and encoder graphs. Pass the output of
 `zipformer_fbank` to `encode`. For streaming checkpoints, advance the offset by

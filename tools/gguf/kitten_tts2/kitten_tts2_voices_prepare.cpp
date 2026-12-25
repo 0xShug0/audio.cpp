@@ -48,7 +48,9 @@ int main(int argc, char ** argv) {
         auto speaker_source = assets::open_tensor_source(model / "speaker/model.safetensors");
         auto source = assets::open_tensor_source(argv[2]);
         kitten::SpeakerEncoder speaker(*speaker_source, *lm, execution);
-        auto tokenizer = s3::S3TokenizerComponent::load_from_source(*source, execution, assets::TensorStorageType::F32);
+        engine::modules::S3TokenizerConfig tokenizer_config;
+        tokenizer_config.weight_storage_type = assets::TensorStorageType::F32;
+        engine::modules::S3TokenizerRuntime tokenizer(execution, *source, tokenizer_config);
         auto camp = s3::CAMPPlusEncoderComponent::load_from_source(source, execution, assets::TensorStorageType::F32);
         json::Value::Object voices;
         const auto manifest = json::parse_file(argv[3]);
