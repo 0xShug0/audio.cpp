@@ -510,17 +510,34 @@ core::TensorValue pointwise_conv1d(
     const core::TensorValue & input,
     const core::TensorValue & weight,
     const core::TensorValue & bias) {
-    auto y = modules::Conv1dModule({
-        input.shape.dims[1],
-        weight.shape.dims[0],
-        1,
-        1,
-        0,
-        1,
-        false,
-    }).build(ctx, input, {weight, std::nullopt});
+    auto y = modules::PointwiseConv1dModule({input.shape.dims[1], weight.shape.dims[0], false}).build(ctx, input, {weight, std::nullopt});
     const auto bias_view = core::reshape_tensor(ctx, bias, core::TensorShape::from_dims({1, bias.shape.num_elements(), 1}));
     return modules::AddModule(false, true).build(ctx, y, bias_view);
+}
+
+// Whether the pointwise pair of a ConvNeXt block runs as linears in [B, T, C]. Quantized kernels are stored squeezed as
+// [out, in], which only the linear takes. On CPU F32/F16 kernels run as linears too: ggml_conv_1d puts the frames in the
+// result rows, and the llamafile kernels accept that only when the frame count is a multiple of 4.
+bool pointwise_as_linear(core::BackendType backend, const core::TensorValue & pw1, const core::TensorValue & pw2) {
+    const auto cpu_float = [backend](const core::TensorValue & weight) {
+        return backend == core::BackendType::Cpu && (weight.type == GGML_TYPE_F32 || weight.type == GGML_TYPE_F16);
+    };
+    return pw1.shape.rank == 2 || pw2.shape.rank == 2 || (cpu_float(pw1) && cpu_float(pw2));
+}
+
+// Pointwise projection of [B, T, C] activations with an [out, in] or [out, in, 1] kernel.
+core::TensorValue pointwise_linear(
+    core::ModuleBuildContext & ctx,
+    const core::TensorValue & input_btc,
+    const core::TensorValue & weight,
+    const std::optional<core::TensorValue> & bias) {
+    return modules::PointwiseConv1dModule({
+        input_btc.shape.last_dim(),
+        weight.shape.dims[0],
+        bias.has_value(),
+        modules::PointwiseConv1dImpl::Linear,
+        modules::Conv1dLayout::ChannelsLast,
+    }).build(ctx, input_btc, {weight, bias});
 }
 
 struct SupertonicVocoderBlockWeights {
@@ -639,14 +656,11 @@ core::TensorValue vocoder_block(
     x = depthwise_conv1d(ctx, x, weights.dw_weight, weights.dw_bias, dilation);
     x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
     x = modules::LayerNormModule({x.shape.last_dim(), 1.0e-6F, true, true}).build(ctx, x, {weights.norm_weight, weights.norm_bias});
-    if (weights.pw1_weight.shape.rank == 2 && weights.pw2_weight.shape.rank == 2) {
-        // A quantized GGUF stores the pw kernels squeezed as [out, in]: run them as linears over channels in the
-        // [B, T, C] layout the norm already produced (same math as the k=1 convs below).
-        x = modules::LinearModule({x.shape.last_dim(), weights.pw1_weight.shape.dims[0], true}).build(
-            ctx, core::ensure_backend_addressable_layout(ctx, x), {weights.pw1_weight, weights.pw1_bias});
+    if (pointwise_as_linear(ctx.backend_type, weights.pw1_weight, weights.pw2_weight)) {
+        // Stay in the [B, T, C] layout the norm already produced (same math as the k=1 convs below).
+        x = pointwise_linear(ctx, x, weights.pw1_weight, weights.pw1_bias);
         x = modules::GeluModule({convnext_gelu(ctx.backend_type)}).build(ctx, x);
-        x = modules::LinearModule({x.shape.last_dim(), weights.pw2_weight.shape.dims[0], true}).build(
-            ctx, core::ensure_backend_addressable_layout(ctx, x), {weights.pw2_weight, weights.pw2_bias});
+        x = pointwise_linear(ctx, x, weights.pw2_weight, weights.pw2_bias);
         // gamma scales channels, the innermost axis here: ggml broadcasts it along the rows without a copy
         const auto gamma = core::reshape_tensor(ctx, weights.gamma, core::TensorShape::from_dims({weights.gamma.shape.num_elements()}));
         x = core::wrap_tensor(ggml_mul(ctx.ggml, x.tensor, gamma.tensor), x.shape, GGML_TYPE_F32);
@@ -1046,15 +1060,7 @@ private:
         auto latent_pair = modules::ConcatModule({0}).build(ctx_, noisy_latent, noisy_latent);
         const auto & proj_in_weight = weight("vector_estimator.vector_estimator.tts.ttl.vector_field.proj_in.net.weight");
         auto latent_pair_btc = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, latent_pair);
-        latent_pair_btc = core::ensure_backend_addressable_layout(ctx_, latent_pair_btc);
-        const auto proj_in_weight_2d = core::reshape_tensor(
-            ctx_,
-            proj_in_weight,
-            core::TensorShape::from_dims({proj_in_weight.shape.dims[0], proj_in_weight.shape.dims[1]}));
-        auto x = modules::LinearModule({latent_pair.shape.dims[1], proj_in_weight.shape.dims[0], false}).build(
-            ctx_,
-            latent_pair_btc,
-            {proj_in_weight_2d, std::nullopt});
+        auto x = pointwise_linear(ctx_, latent_pair_btc, proj_in_weight, std::nullopt);
         x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, x);
         x = mul(x, state.mask_pair);
         for (int group = 0; group < 4; ++group) {
@@ -1069,15 +1075,7 @@ private:
         x = vector_estimator_convnext(x, "vector_estimator.vector_estimator.tts.ttl.vector_field.last_convnext", {1, 1, 1, 1}, state.mask_pair);
         const auto & proj_out_weight = weight("vector_estimator.vector_estimator.tts.ttl.vector_field.proj_out.net.weight");
         auto x_btc = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, x);
-        x_btc = core::ensure_backend_addressable_layout(ctx_, x_btc);
-        const auto proj_out_weight_2d = core::reshape_tensor(
-            ctx_,
-            proj_out_weight,
-            core::TensorShape::from_dims({proj_out_weight.shape.dims[0], proj_out_weight.shape.dims[1]}));
-        x = modules::LinearModule({x.shape.dims[1], proj_out_weight.shape.dims[0], false}).build(
-            ctx_,
-            x_btc,
-            {proj_out_weight_2d, std::nullopt});
+        x = pointwise_linear(ctx_, x_btc, proj_out_weight, std::nullopt);
         x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, x);
         x = mul(x, state.mask_pair);
         auto conditional = modules::SliceModule({0, 0, 1}).build(ctx_, x);
@@ -1413,22 +1411,12 @@ private:
             y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y);
             const auto & pw1_weight = weight(p + ".pwconv1.weight");
             auto y_btc = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y);
-            y_btc = core::ensure_backend_addressable_layout(ctx_, y_btc);
-            const auto pw1_weight_2d = core::reshape_tensor(ctx_, pw1_weight, core::TensorShape::from_dims({pw1_weight.shape.dims[0], pw1_weight.shape.dims[1]}));
-            y_btc = modules::LinearModule({y.shape.dims[1], pw1_weight.shape.dims[0], true}).build(
-                ctx_,
-                y_btc,
-                {pw1_weight_2d, weight(p + ".pwconv1.bias")});
+            y_btc = pointwise_linear(ctx_, y_btc, pw1_weight, weight(p + ".pwconv1.bias"));
             y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y_btc);
             y = gelu(y);
             const auto & pw2_weight = weight(p + ".pwconv2.weight");
             y_btc = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y);
-            y_btc = core::ensure_backend_addressable_layout(ctx_, y_btc);
-            const auto pw2_weight_2d = core::reshape_tensor(ctx_, pw2_weight, core::TensorShape::from_dims({pw2_weight.shape.dims[0], pw2_weight.shape.dims[1]}));
-            y_btc = modules::LinearModule({y.shape.dims[1], pw2_weight.shape.dims[0], true}).build(
-                ctx_,
-                y_btc,
-                {pw2_weight_2d, weight(p + ".pwconv2.bias")});
+            y_btc = pointwise_linear(ctx_, y_btc, pw2_weight, weight(p + ".pwconv2.bias"));
             y = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx_, y_btc);
             y = mul(y, weight(p + ".gamma"));
             x = add(x, y);
@@ -1441,8 +1429,7 @@ private:
         const std::string & prefix,
         const std::vector<int> & dilations,
         const core::TensorValue & mask) {
-        // A quantized GGUF stores pw kernels squeezed as [out, in]: run them as linears (same math as a k=1 conv).
-        if (weight(prefix + ".convnext.0.pwconv1.weight").shape.rank == 2) {
+        if (pointwise_as_linear(ctx_.backend_type, weight(prefix + ".convnext.0.pwconv1.weight"), weight(prefix + ".convnext.0.pwconv2.weight"))) {
             return vector_estimator_convnext_btc_pointwise(x, prefix, dilations, mask);
         }
         for (size_t i = 0; i < dilations.size(); ++i) {
@@ -1484,18 +1471,10 @@ private:
                 y_btc,
                 {weight(p + ".norm.norm.weight"), weight(p + ".norm.norm.bias")});
             const auto & pw1_weight = weight(p + ".pwconv1.weight");
-            const auto pw1_weight_2d = core::reshape_tensor(ctx_, pw1_weight, core::TensorShape::from_dims({pw1_weight.shape.dims[0], pw1_weight.shape.dims[1]}));
-            y_btc = modules::LinearModule({y_btc.shape.last_dim(), pw1_weight.shape.dims[0], true}).build(
-                ctx_,
-                core::ensure_backend_addressable_layout(ctx_, y_btc),
-                {pw1_weight_2d, weight(p + ".pwconv1.bias")});
+            y_btc = pointwise_linear(ctx_, y_btc, pw1_weight, weight(p + ".pwconv1.bias"));
             y_btc = gelu(y_btc);
             const auto & pw2_weight = weight(p + ".pwconv2.weight");
-            const auto pw2_weight_2d = core::reshape_tensor(ctx_, pw2_weight, core::TensorShape::from_dims({pw2_weight.shape.dims[0], pw2_weight.shape.dims[1]}));
-            y_btc = modules::LinearModule({y_btc.shape.last_dim(), pw2_weight.shape.dims[0], true}).build(
-                ctx_,
-                core::ensure_backend_addressable_layout(ctx_, y_btc),
-                {pw2_weight_2d, weight(p + ".pwconv2.bias")});
+            y_btc = pointwise_linear(ctx_, y_btc, pw2_weight, weight(p + ".pwconv2.bias"));
             // gamma scales channels, the innermost axis of [B, T, C]: broadcast along rows, then back to [B, C, T]
             const auto & gamma = weight(p + ".gamma");
             y_btc = mul(y_btc, core::reshape_tensor(ctx_, gamma, core::TensorShape::from_dims({gamma.shape.num_elements()})));
