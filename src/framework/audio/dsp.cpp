@@ -256,6 +256,44 @@ std::vector<int64_t> sparse_mel_ends(const AudioTensor & filterbank) {
     return ends;
 }
 
+// Projects one mel band. Bins are added in ascending order, as in a per-frame
+// loop, but each spectrum row is read across a block of frames at a time.
+// skip_zeros leaves out the zero weights at both ends of the band.
+void project_mel_band(
+    const float * spectrum,
+    const float * weights,
+    int64_t freq_bins,
+    int64_t frames,
+    bool skip_zeros,
+    float * output) {
+    int64_t begin = 0;
+    int64_t end = freq_bins;
+    if (skip_zeros) {
+        while (begin < end && weights[begin] == 0.0f) {
+            ++begin;
+        }
+        while (end > begin && weights[end - 1] == 0.0f) {
+            --end;
+        }
+    }
+    constexpr int64_t kBlockFrames = 256;
+    MelAccumulator sums[kBlockFrames];
+    for (int64_t start = 0; start < frames; start += kBlockFrames) {
+        const int64_t count = std::min(kBlockFrames, frames - start);
+        std::fill_n(sums, count, MelAccumulator(0));
+        for (int64_t f = begin; f < end; ++f) {
+            const float * row = spectrum + f * frames + start;
+            const auto weight = static_cast<MelAccumulator>(weights[f]);
+            for (int64_t t = 0; t < count; ++t) {
+                sums[t] += weight * static_cast<MelAccumulator>(row[t]);
+            }
+        }
+        for (int64_t t = 0; t < count; ++t) {
+            output[start + t] = static_cast<float>(sums[t]);
+        }
+    }
+}
+
 FeatureNormalizeOutput normalize_batch_impl(
     const std::vector<float> & features,
     const std::vector<int64_t> & seq_len,
@@ -642,19 +680,24 @@ AudioTensor MelFilterbank::compute_custom(
     AudioTensor result;
     result.shape = {batch, n_mels, frames};
     result.values.assign(static_cast<size_t>(checked_product({batch, n_mels, frames})), 0.0f);
+    // A zero weight still turns an infinite bin into NaN, so it can be skipped only in a finite spectrum.
+    bool finite = true;
+    for (const float value : power_spec) {
+        finite &= std::isfinite(value);
+    }
 #ifdef _OPENMP
-    #pragma omp parallel for collapse(3) if(batch * n_mels * frames >= 4096)
+    // High bands span more bins than low ones, so neighboring bands go to different threads.
+    #pragma omp parallel for collapse(2) schedule(static, 1) if(batch * n_mels * frames >= 4096)
 #endif
     for (int64_t b = 0; b < batch; ++b) {
         for (int64_t m = 0; m < n_mels; ++m) {
-            for (int64_t t = 0; t < frames; ++t) {
-                MelAccumulator sum = 0.0;
-                for (int64_t f = 0; f < freq_bins; ++f) {
-                    sum += static_cast<MelAccumulator>(filterbank.values[static_cast<size_t>(m * freq_bins + f)]) *
-                           static_cast<MelAccumulator>(power_spec[static_cast<size_t>(((b * freq_bins) + f) * frames + t)]);
-                }
-                result.values[static_cast<size_t>(((b * n_mels) + m) * frames + t)] = static_cast<float>(sum);
-            }
+            project_mel_band(
+                power_spec.data() + b * freq_bins * frames,
+                filterbank.values.data() + m * freq_bins,
+                freq_bins,
+                frames,
+                finite,
+                result.values.data() + (b * n_mels + m) * frames);
         }
     }
     return result;
