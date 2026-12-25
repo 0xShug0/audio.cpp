@@ -342,3 +342,25 @@ export function base64AudioBlob(data: string): Blob {
 export function base64AudioUrl(data: string): string {
   return URL.createObjectURL(base64AudioBlob(data));
 }
+
+export async function supportsMp3(): Promise<boolean> {
+  try {
+    const formats = await jsonRequest<{ formats: string[] }>('/v1/audio/formats');
+    return formats.formats.includes('mp3');
+  } catch {
+    return false; // Older servers and builds without the optional encoder.
+  }
+}
+
+export async function encodeMp3(wav: Blob, options: Record<string, string | number>): Promise<Blob> {
+  const response = await fetch(apiUrl('/v1/audio/encode'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'audio/wav', 'X-MP3-Options': JSON.stringify(options) },
+    body: wav
+  });
+  if (!response.ok) throw await errorFrom(response);
+  if (!response.headers.get('content-type')?.startsWith('audio/mpeg')) {
+    throw new Error('The server did not return MP3 audio.');
+  }
+  return response.blob();
+}

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { browser } from '$app/environment';
+  import AudioExport from '$lib/AudioExport.svelte';
+  import { supportsMp3, encodeMp3 } from '$lib/api';
   import { onDestroy, onMount } from 'svelte';
   import { AudioLines, Code, FileText, FolderOpen, MessageSquare, Mic, Play, RefreshCw, SlidersHorizontal, Square, Trash2, User, Users, Video } from '@lucide/svelte';
   import { browserDecodeToWav, concatenateAudioBlobs } from '$lib/audio';
@@ -147,6 +149,43 @@
   let advancedValues: Record<string, unknown> = {};
   let paramSpecs: ParamSpec[] = [];
   let outputAudio: AudioOutput[] = [];
+  let mp3Available = false;
+  let exporting = false;
+  let exportFormat: 'wav' | 'mp3' = 'wav';
+  let mp3Mode: 'cbr' | 'vbr' = 'cbr';
+  let mp3Bitrate = 320;
+  let mp3Quality = 2;
+  const exportKey = 'audiocpp.ui.audioExport';
+
+  $: if (mp3Available) {
+    localStorage.setItem(exportKey, JSON.stringify({ exportFormat, mp3Mode, mp3Bitrate, mp3Quality }));
+  }
+
+  function exportMp3(blob: Blob) {
+    return encodeMp3(blob, mp3Mode === 'cbr'
+      ? { mp3_mode: mp3Mode, mp3_bitrate: mp3Bitrate }
+      : { mp3_mode: mp3Mode, mp3_quality: mp3Quality });
+  }
+
+  async function downloadMp3(output: AudioOutput,
+    filename = `${outputModelId}-${selectedGenerationId || 'output'}-${output.id}.mp3`) {
+    exporting = true;
+    autoSaveWarning = '';
+    try {
+      const wav = output.blob ?? (output.url.startsWith('blob:')
+        ? await (await fetch(output.url)).blob() : dataUrlToBlob(output.url, 'audio/wav'));
+      if (!wav) throw new Error('Original audio unavailable.');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await exportMp3(wav));
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (error) {
+      autoSaveWarning = `MP3 export failed: ${error instanceof Error ? error.message : error}`;
+    } finally {
+      exporting = false;
+    }
+  }
   let outputArtifacts: Array<{ id: string; url: string; extension: string; mime: string; blob?: Blob }> = [];
   let outputText = '';
   let outputJson = '';
@@ -394,6 +433,12 @@
   ] as const;
 
   type WorkflowId = typeof workflowTabs[number]['id'];
+
+  // Include cloning, singing conversion and speech-to-speech before the first auto-save.
+  const audioExportTasks = new Set<string>(workflowTabs
+    .filter(tab => tab.id !== 'asr' && tab.id !== 'analysis')
+    .flatMap(tab => [...tab.tasks]));
+  audioExportTasks.add('enh');
 
   interface ModelGroup {
     family: string;
@@ -2237,8 +2282,8 @@
         const blob = item.blob ?? dataUrlToBlob(item.url, 'audio/wav');
         if (!blob) throw new Error(`Audio output "${item.id}" is unavailable for auto-save.`);
         files.push({
-          filename: `${stem}-${sanitizeFilenameSegment(item.id, 'audio')}.wav`,
-          blob
+          filename: `${stem}-${sanitizeFilenameSegment(item.id, 'audio')}.${exportFormat}`,
+          blob: exportFormat === 'mp3' ? await exportMp3(blob) : blob
         });
       }
       for (const artifact of params.artifacts) {
@@ -3012,6 +3057,17 @@
   }
 
   onMount(async () => {
+    void supportsMp3().then((available) => {
+      if (!available) return;
+      try {
+        const saved = JSON.parse(localStorage.getItem(exportKey) || '{}');
+        if (saved.exportFormat === 'mp3') exportFormat = 'mp3';
+        if (saved.mp3Mode === 'vbr') mp3Mode = 'vbr';
+        if ([64,96,128,160,192,224,256,320].includes(saved.mp3Bitrate)) mp3Bitrate = saved.mp3Bitrate;
+        if (Number.isInteger(saved.mp3Quality) && saved.mp3Quality >= 0 && saved.mp3Quality <= 9) mp3Quality = saved.mp3Quality;
+      } catch { /* Ignore invalid preferences. */ }
+      mp3Available = true;
+    });
     try {
       loadUiConfiguration();
     } catch (error) {
@@ -3294,6 +3350,10 @@
         {:else if modelStudioPanel}
           <svelte:component
               this={modelStudioPanel}
+              saveReplyMp3={exportFormat === 'mp3'
+                ? (url: string, name: string) => downloadMp3({ url, id: name }, name + '.mp3')
+                : undefined}
+              {exporting}
               task={selected.task}
               bind:lyrics
               bind:seed
@@ -3617,6 +3677,10 @@
           </details>
         {/if}
 
+        {#if mp3Available && (audioExportTasks.has(selected.task) || outputAudio.length)}
+          <AudioExport bind:format={exportFormat} bind:mode={mp3Mode} bind:bitrate={mp3Bitrate}
+            bind:quality={mp3Quality} disabled={running || exporting} />
+        {/if}
         {#if !usesPanelRequest || selected.task !== 'asr'}
           <div class="studio-request-actions studio-playback-controls">
             {#if !usesPanelRequest && canStreamOutput}
@@ -3689,7 +3753,14 @@
           <div class="audio-list">
             {#each outputAudio as output}
               <article>
-                <div><strong>{output.id}</strong><a href={output.url} download={`${outputModelId}-${selectedGenerationId || 'output'}-${output.id}.wav`}>{tr('result.saveWav')}</a></div>
+                <div>
+                  <strong>{output.id}</strong>
+                  {#if exportFormat === 'mp3'}
+                    <button type="button" disabled={exporting} on:click={() => downloadMp3(output)}>Save MP3</button>
+                  {:else}
+                    <a href={output.url} download={`${outputModelId}-${selectedGenerationId || 'output'}-${output.id}.wav`}>{tr('result.saveWav')}</a>
+                  {/if}
+                </div>
                 <audio controls src={output.url}></audio>
               </article>
             {/each}
