@@ -5,8 +5,10 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace engine::sampling {
 
@@ -111,12 +113,8 @@ float torch_cpu_exponential_float(TorchCpuMt19937 & rng) {
 
 int32_t sample_torch_cpu_multinomial(
     const std::vector<float> & scores,
-    uint64_t seed,
-    uint64_t call_index,
+    TorchCpuMt19937 & rng,
     std::string_view context) {
-    TorchCpuMt19937 rng(seed);
-    rng.discard_exponential_draws(call_index * static_cast<uint64_t>(scores.size()));
-
     float max_score = -std::numeric_limits<float>::infinity();
     for (const float score : scores) {
         if (std::isfinite(score)) {
@@ -147,6 +145,17 @@ int32_t sample_torch_cpu_multinomial(
 }
 
 }  // namespace
+
+struct HfTorchCpuStream::State {
+    explicit State(uint64_t seed) : seed(seed), rng(seed) {}
+
+    uint64_t seed;
+    uint64_t draws = 0;
+    TorchCpuMt19937 rng;
+};
+
+HfTorchCpuStream::HfTorchCpuStream() = default;
+HfTorchCpuStream::~HfTorchCpuStream() = default;
 
 void HfSamplerScratch::reserve_vocab(size_t vocab_size) {
     scores_.reserve(vocab_size);
@@ -472,7 +481,23 @@ int32_t HfTokenSampler::sample_from_processed_scores(
         return best_token;
     }
     if (torch_state != nullptr) {
-        return sample_torch_cpu_multinomial(scores, torch_state->seed, torch_state->call_index, context);
+        const uint64_t first_draw = torch_state->call_index * static_cast<uint64_t>(scores.size());
+        if (torch_state->cpu_stream == nullptr) {
+            TorchCpuMt19937 rng(torch_state->seed);
+            rng.discard_exponential_draws(first_draw);
+            return sample_torch_cpu_multinomial(scores, rng, context);
+        }
+        // Taken out of the stream while sampling, so an exception leaves it empty.
+        auto state = std::move(torch_state->cpu_stream->state_);
+        if (state == nullptr || state->seed != torch_state->seed || state->draws > first_draw) {
+            state = std::make_unique<HfTorchCpuStream::State>(torch_state->seed);
+            ++torch_state->cpu_stream->rebuilds_;
+        }
+        state->rng.discard_exponential_draws(first_draw - state->draws);
+        const int32_t token = sample_torch_cpu_multinomial(scores, state->rng, context);
+        state->draws = first_draw + static_cast<uint64_t>(scores.size());
+        torch_state->cpu_stream->state_ = std::move(state);
+        return token;
     }
     HfLogitsProcessor::build_candidates(scores, scratch, context);
     std::discrete_distribution<size_t> distribution(scratch.weights_.begin(), scratch.weights_.end());
