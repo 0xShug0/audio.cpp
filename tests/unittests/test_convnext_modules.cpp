@@ -1,6 +1,7 @@
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/convnext_modules.h"
+#include "engine/framework/modules/streaming_conv_modules.h"
 #include "test_assert.h"
 
 #include <chrono>
@@ -11,6 +12,82 @@
 #include <vector>
 
 using namespace engine;
+
+void check_pointwise(modules::Conv1dLayout layout, modules::PointwiseConv1dImpl impl, bool squeezed, bool bias) {
+    constexpr int frames = 7, channels = 2, out = 3;
+    const bool last = layout == modules::Conv1dLayout::ChannelsLast;
+    core::ExecutionContext execution({core::BackendType::Cpu, 0, 2});
+    core::PreparedGraph graph(execution, {"test.pointwise", 1024 * 1024, 128});
+    auto &ctx = graph.build_context();
+    using Shape = core::TensorShape;
+    auto x = core::make_tensor(ctx, GGML_TYPE_F32,
+        last ? Shape::from_dims({1, frames, channels}) : Shape::from_dims({1, channels, frames}));
+    auto w = core::make_tensor(ctx, GGML_TYPE_F32,
+        squeezed ? Shape::from_dims({out, channels}) : Shape::from_dims({out, channels, 1}));
+    ggml_set_input(x.tensor);
+    ggml_set_input(w.tensor);
+    modules::PointwiseConv1dWeights weights{w, std::nullopt};
+    if (bias) {
+        weights.bias = core::make_tensor(ctx, GGML_TYPE_F32, Shape::from_dims({out}));
+        ggml_set_input(weights.bias->tensor);
+    }
+    auto y = modules::PointwiseConv1dModule({channels, out, bias, impl, layout}).build(ctx, x, weights);
+    y = core::ensure_backend_addressable_layout(ctx, y);
+    ggml_set_output(y.tensor);
+    ggml_build_forward_expand(graph.graph(), y.tensor);
+    if (last && impl == modules::PointwiseConv1dImpl::Linear) {
+        for (int i = 0; i < ggml_graph_n_nodes(graph.graph()); ++i) {
+            const auto op = ggml_graph_node(graph.graph(), i)->op;
+            test::require(op != GGML_OP_IM2COL && op != GGML_OP_PERMUTE && op != GGML_OP_CONT,
+                          "channels-last projection must not lower to convolution or copy activations");
+        }
+    }
+    graph.allocate();
+    std::vector<float> input(frames * channels);
+    for (int t = 0; t < frames; ++t) {
+        input[last ? 2 * t : t] = float(t);
+        input[last ? 2 * t + 1 : frames + t] = float(2 * t - 1);
+    }
+    core::write_tensor_f32(x, input);
+    core::write_tensor_f32(w, {1, 0, 0, 1, 1, -1});
+    if (bias) core::write_tensor_f32(*weights.bias, {1, 2, 3});
+    graph.compute();
+    auto actual = core::read_tensor_f32(y.tensor);
+    for (int t = 0; t < frames; ++t) {
+        const int expected[] = {t, 2 * t - 1, 1 - t};
+        for (int c = 0; c < out; ++c)
+            test::require(actual[last ? t * out + c : c * frames + t] == expected[c] + (bias ? c + 1 : 0),
+                          "pointwise channel projection");
+    }
+}
+
+void check_single_frame_pointwise() {
+    core::ExecutionContext execution({core::BackendType::Cpu, 0, 2});
+    core::PreparedGraph graph(execution, {"test.pointwise.single_frame", 1024 * 1024, 128});
+    auto &ctx = graph.build_context();
+    const auto x = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, 64}));
+    const auto w = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({32, 64, 1}));
+    ggml_set_input(x.tensor);
+    ggml_set_input(w.tensor);
+    const modules::PointwiseConv1dModule conv({64, 32, false, modules::PointwiseConv1dImpl::Conv1d,
+                                               modules::Conv1dLayout::ChannelsLast});
+    const auto y = conv.build(ctx, x, {w, std::nullopt});
+    ggml_set_output(y.tensor);
+    ggml_build_forward_expand(graph.graph(), y.tensor);
+    graph.allocate();
+
+    std::vector<float> input(64), kernel(32 * 64), expected(32);
+    for (int i = 0; i < 64; ++i) input[i] = float(i);
+    for (int c = 0; c < 32; ++c) {
+        kernel[c * 64 + c] = 1;
+        kernel[c * 64 + 63 - c] = -1;
+        expected[c] = input[c] - input[63 - c];
+    }
+    core::write_tensor_f32(x, input);
+    core::write_tensor_f32(w, kernel);
+    graph.compute();
+    test::require(core::read_tensor_f32(y.tensor) == expected, "single-frame channels-last convolution");
+}
 
 void check(bool grn, modules::ConvNeXtActivation activation = modules::ConvNeXtActivation::Gelu) {
     constexpr int batches = 2, frames = 5, channels = 2, hidden = 3;
@@ -113,6 +190,12 @@ int main(int argc, char **argv) {
     debug::configure_logging({true, argv[2]});
     const auto started = std::chrono::steady_clock::now();
     try {
+        for (auto layout : {modules::Conv1dLayout::ChannelsFirst, modules::Conv1dLayout::ChannelsLast}) {
+            check_pointwise(layout, modules::PointwiseConv1dImpl::Conv1d, false, true);
+            check_pointwise(layout, modules::PointwiseConv1dImpl::Linear, false, true);
+            check_pointwise(layout, modules::PointwiseConv1dImpl::Linear, true, false);
+        }
+        check_single_frame_pointwise();
         check(false);
         check(true);
         check(true, modules::ConvNeXtActivation::Silu);

@@ -72,6 +72,8 @@ SDPA's default `scale` is `1/sqrt(head_dim)`. For zero-padded head widths, set `
 
 `Conv1dModule` and `ConvTranspose1dModule` accept `Conv1dLayout::ChannelsLast` as the fourth argument to `build()` for [batch, frames, channels] input and output. The default is [batch, channels, frames]. Weight layouts stay the same. For pre-padded, stride-one convolutions, `Conv1dConfig::per_tap` lets consecutive layers keep channels contiguous. Eligible transposed convolutions consume channels-last input directly in the COL2IM path.
 
+`PointwiseConv1dConfig` defaults to convolution and channels-first activations. Select `PointwiseConv1dImpl::Linear` for a per-frame projection with [out, in] or [out, in, 1] weights. This replaces the former `quant` flag. The caller selects execution independently of weight precision. Set `layout` to `Conv1dLayout::ChannelsLast` when the preceding layer already produces [batch, frames, channels] to avoid transposing around the projection.
+
 `Conv2dLayout::ChannelsLast` means BHWC activation layout; it does not change the weight layout. `Conv2dImpl::ChannelFast` chooses an alternative implementation for that layout where supported. An activation layout and a kernel-lowering choice are separate decisions.
 
 CPU-only direct convolution: [`conv1d_direct`](../../include/engine/framework/modules/optimizations/conv1d_direct.h) is a
