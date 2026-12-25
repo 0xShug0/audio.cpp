@@ -1744,6 +1744,8 @@ private:
     public:
         explicit FastGraph(std::shared_ptr<const FishDualARWeightsRuntime> runtime)
             : runtime_(std::move(runtime)) {
+            // Release everything acquired so far if initialization throws part-way.
+            ReleaseGuard guard(this);
             ggml_init_params state_params{8ull * 1024ull * 1024ull, nullptr, true};
             state_ctx_.reset(ggml_init(state_params));
             if (state_ctx_ == nullptr) {
@@ -1786,7 +1788,7 @@ private:
                     core::TensorShape::from_dims({1, config.num_codebooks, config.n_local_heads, config.head_dim}),
                     cache_type));
             }
-            state_buffer_ = ggml_backend_alloc_ctx_tensors(state_ctx_.get(), runtime_->backend());
+            state_buffer_.reset(ggml_backend_alloc_ctx_tensors(state_ctx_.get(), runtime_->backend()));
             if (state_buffer_ == nullptr) {
                 throw std::runtime_error("failed to allocate Fish Audio fast AR state tensors");
             }
@@ -1859,21 +1861,17 @@ private:
             ggml_build_forward_expand(graph_, logits_);
             constants.finish_graph();
             constants.ensure_uploaded();
-            gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend()));
+            gallocr_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend())));
             if (gallocr_ == nullptr ||
-                !ggml_gallocr_reserve(gallocr_, graph_) ||
-                !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
+                !ggml_gallocr_reserve(gallocr_.get(), graph_) ||
+                !ggml_gallocr_alloc_graph(gallocr_.get(), graph_)) {
                 throw std::runtime_error("failed to allocate Fish Audio fast AR graph");
             }
             if (metal_cache_only_init) {
-                init_gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend()));
+                init_gallocr_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend())));
                 if (init_gallocr_ == nullptr ||
-                    !ggml_gallocr_reserve(init_gallocr_, init_graph_) ||
-                    !ggml_gallocr_alloc_graph(init_gallocr_, init_graph_)) {
-                    if (init_gallocr_ != nullptr) {
-                        ggml_gallocr_free(init_gallocr_);
-                        init_gallocr_ = nullptr;
-                    }
+                    !ggml_gallocr_reserve(init_gallocr_.get(), init_graph_) ||
+                    !ggml_gallocr_alloc_graph(init_gallocr_.get(), init_graph_)) {
                     throw std::runtime_error("failed to allocate Fish Audio fast AR init graph");
                 }
             }
@@ -1884,25 +1882,10 @@ private:
                 upload_fast_embeddings(hip_sampler_, *runtime_);
             }
 #endif
+            guard.dismiss();
         }
 
-        ~FastGraph() {
-#ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
-            detail::hip_fast_sampler_destroy(hip_sampler_);
-            hip_sampler_ = nullptr;
-#endif
-            core::release_backend_graph_resources(runtime_->backend(), graph_);
-            core::release_backend_graph_resources(runtime_->backend(), init_graph_);
-            if (gallocr_ != nullptr) {
-                ggml_gallocr_free(gallocr_);
-            }
-            if (init_gallocr_ != nullptr) {
-                ggml_gallocr_free(init_gallocr_);
-            }
-            if (state_buffer_ != nullptr) {
-                ggml_backend_buffer_free(state_buffer_);
-            }
-        }
+        ~FastGraph() { release_resources(); }
 
         void run_initial_step(const std::vector<float> & input, FishARProfile & profile) {
             const auto & config = runtime_->assets().config.fast;
@@ -2067,12 +2050,38 @@ private:
         std::vector<ggml_fp16_t> mask_scratch_;
         ggml_cgraph * graph_ = nullptr;
         ggml_cgraph * init_graph_ = nullptr;
-        ggml_gallocr_t gallocr_ = nullptr;
-        ggml_gallocr_t init_gallocr_ = nullptr;
-        ggml_backend_buffer_t state_buffer_ = nullptr;
+        ggml_backend_buffer_ptr state_buffer_;
+        ggml_gallocr_ptr gallocr_;
+        ggml_gallocr_ptr init_gallocr_;
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
         void * hip_sampler_ = nullptr;
 #endif
+
+        struct ReleaseGuard {
+            explicit ReleaseGuard(FastGraph * graph) noexcept : graph_(graph) {}
+            ~ReleaseGuard() {
+                if (graph_ != nullptr) {
+                    graph_->release_resources();
+                }
+            }
+            void dismiss() noexcept { graph_ = nullptr; }
+
+            FastGraph * graph_ = nullptr;
+        };
+
+        void release_resources() noexcept {
+#ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
+            if (hip_sampler_ != nullptr) {
+                detail::hip_fast_sampler_destroy(hip_sampler_);
+                hip_sampler_ = nullptr;
+            }
+#endif
+            core::release_backend_graph_resources(runtime_->backend(), graph_);
+            core::release_backend_graph_resources(runtime_->backend(), init_graph_);
+            init_gallocr_.reset();
+            gallocr_.reset();
+            state_buffer_.reset();
+        }
     };
 
 
