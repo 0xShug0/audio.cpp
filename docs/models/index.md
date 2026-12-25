@@ -4,8 +4,8 @@ Auto-generated from `model_specs/*.json`.
 
 ## Contents
 
-- [Text-to-speech](#text-to-speech) (72)
-- [Voice cloning](#voice-cloning) (48)
+- [Text-to-speech](#text-to-speech) (73)
+- [Voice cloning](#voice-cloning) (49)
 - [Singing voice conversion](#singing-voice-conversion) (3)
 - [Speech recognition (ASR)](#speech-recognition-asr) (45)
 - [Diarization](#diarization) (3)
@@ -222,6 +222,17 @@ NeuTTS is an English text-to-speech family from Neuphonic. The current 2E packag
 <summary>1 package</summary>
 
 - **NeuTTS 2E Original-Precision GGUF** **(default)**: [`NeuTTS-2E-GGUF/neutts-2e-orig.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/NeuTTS-2E-GGUF/neutts-2e-orig.gguf)
+
+</details>
+
+### NeuTTS Mini 1 (`neutts_mini`) - supported
+
+Multilingual autoregressive speech synthesis with 24 kHz streaming audio.
+
+<details>
+<summary>1 package</summary>
+
+- **NeuTTS Mini 1 Q8_0** **(default)**: [`NeuTTS-Mini-1-GGUF/neutts-mini-1-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/NeuTTS-Mini-1-GGUF/neutts-mini-1-q8_0.gguf)
 
 </details>
 
@@ -1175,6 +1186,17 @@ Compact deployment-first MOSS-TTS model for real-time multilingual speech genera
 
 - **MOSS-TTS-Nano 100M Q8_0 GGUF** **(default)**: [`MOSS-TTS-Nano-100M-GGUF/moss-tts-nano-100m-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/MOSS-TTS-Nano-100M-GGUF/moss-tts-nano-100m-q8_0.gguf)
 - **MOSS-TTS-Nano 100M BF16 GGUF**: [`MOSS-TTS-Nano-100M-GGUF/moss-tts-nano-100m-bf16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/MOSS-TTS-Nano-100M-GGUF/moss-tts-nano-100m-bf16.gguf)
+
+</details>
+
+### NeuTTS Mini 1 (`neutts_mini`) - supported
+
+Multilingual autoregressive speech synthesis with 24 kHz streaming audio.
+
+<details>
+<summary>1 package</summary>
+
+- **NeuTTS Mini 1 Q8_0** **(default)**: [`NeuTTS-Mini-1-GGUF/neutts-mini-1-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/NeuTTS-Mini-1-GGUF/neutts-mini-1-q8_0.gguf)
 
 </details>
 
