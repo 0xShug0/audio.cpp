@@ -201,7 +201,8 @@ The execution context must outlive the runtime. Serialize access to each instanc
   Centered decoding uses the specified context on both sides.
 - Use `build_decoder` for device-resident inputs. The calling graph owns
   workspace and must be destroyed before the runtime. Zonos2 and OuteTTS
-  feed their quantizer outputs directly into the decoder. For nonstandard
+  feed their quantizer outputs directly into the decoder. MiniMax Music3
+  projects stereo lanes before decoding them as a batch. For nonstandard
   checkpoint names, supply stage and residual prefixes via `decoder_binding`.
 - For incremental causal decoding, call `reset_stream` before each utterance
   and pass one frame-aligned patch per `decode_step`. The streaming graph owns

@@ -7,8 +7,6 @@
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/runtime/options.h"
 
-#include <algorithm>
-#include <array>
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
@@ -26,26 +24,25 @@ constexpr const char * kFamily = "minimax_music3";
 constexpr size_t kDefaultGraphArenaBytes = 32ull * 1024ull * 1024ull;
 constexpr size_t kDefaultWeightContextBytes = 32ull * 1024ull * 1024ull;
 
-struct PerfPreset {
-    std::string_view name;
-    MiniMaxMusic3PerfOptions settings;
-};
-
-constexpr std::array<PerfPreset, 2> kPerfPresets{{
-    {"off", {}},
-    {"cuda_perf", {256}},
-}};
-
-MiniMaxMusic3PerfOptions perf_options_from_session(const runtime::SessionOptions & options) {
+MiniMaxMusic3PerfOptions perf_options_from_session(
+    const runtime::SessionOptions & options, core::BackendType backend, int64_t context_length) {
     const auto name = runtime::find_option(options.options, {"minimax_music3.perf_mode"}).value_or("off");
-    const auto preset = std::find_if(kPerfPresets.begin(), kPerfPresets.end(),
-        [&](const auto & entry) { return entry.name == name; });
-    if (preset == kPerfPresets.end()) {
+    MiniMaxMusic3PerfOptions settings;
+    if (name == "cuda_perf") {
+        settings.implicit_gemm = true;
+        if (core::uses_ggml_cuda_or_hip_backend(backend) || backend == core::BackendType::Vulkan) {
+            settings.kv_cache_alignment = 256;
+        } else if (backend == core::BackendType::Metal) {
+            settings.kv_cache_alignment = 64;
+        }
+    } else if (name != "off") {
         throw std::runtime_error("Invalid minimax_music3.perf_mode: " + name);
     }
-    auto settings = preset->settings;
     settings.kv_cache_alignment = runtime::parse_positive_i64_option(
         options.options, {"minimax_music3.kv_cache_alignment"}, settings.kv_cache_alignment);
+    if (settings.kv_cache_alignment > context_length) {
+        throw runtime::InvalidRequestError("minimax_music3.kv_cache_alignment exceeds the AR context length");
+    }
     debug::trace_log_scalar("minimax_music3.perf_mode", name);
     debug::trace_log_scalar("minimax_music3.kv_cache_alignment", settings.kv_cache_alignment);
     return settings;
@@ -178,8 +175,8 @@ runtime::ModelCliInterface minimax_music3_cli_interface() {
         {"minimax_music3.weight_context_mb", "int", "Weight context size in MiB.", false, "32", "1"},
         {"minimax_music3.mem_saver", "bool", "Load large generation stages only while they are needed to reduce peak VRAM.", false, "true"},
         {"minimax_music3.pipeline_overlap", "bool", "Overlap AR decoding with per-chunk condition/flow/vocoder work on a second backend stream. Requires mem_saver=false; combining with mem_saver=true is an error. Long requests and nondefault chunk hops use the sequential pipeline.", false, "false"},
-        {"minimax_music3.perf_mode", "off|cuda_perf", "Performance preset; cuda_perf selects attention-prefix buckets of 256 rows. Explicit controls override the preset.", false, "off"},
-        {"minimax_music3.kv_cache_alignment", "int", "Attention-prefix bucket size; 1 preserves full-capacity attention. All valid history is retained. Graph shapes may change sampled output. Explicit values override the preset.", false, std::nullopt, "1"},
+        {"minimax_music3.perf_mode", "off|cuda_perf", "cuda_perf requests backend-specific KV alignment, implicit GEMM where supported and F16 temporal DAC filters with native storage on any backend. Explicit settings take precedence.", false, "off"},
+        {"minimax_music3.kv_cache_alignment", "int", "AR KV capacity and attention prefix alignment in tokens. Defaults to 1 (disabled). With cuda_perf, CUDA, MUSA, HIP and Vulkan use 256, Metal uses 64 and other backends keep 1. Explicit values override the preset. Alignment can change sampled tokens.", false, std::nullopt, "1"},
     };
     return out;
 }
@@ -243,7 +240,7 @@ MiniMaxMusic3Session::MiniMaxMusic3Session(
         weight_type,
         memory_saver,
         pipeline_overlap,
-        perf_options_from_session(this->options()));
+        perf_options_from_session(this->options(), execution_context().backend_type(), assets_->config.qwen.max_position_embeddings));
 }
 
 MiniMaxMusic3Session::~MiniMaxMusic3Session() = default;

@@ -185,14 +185,14 @@
         "name": "perf_mode",
         "type": "enum",
         "values": ["off", "cuda_perf"],
-        "description": "Performance preset. cuda_perf selects attention-prefix buckets of 256 rows. Explicit controls override preset values.",
+        "description": "cuda_perf requests backend-specific KV alignment, implicit GEMM where supported and F16 temporal DAC filters with native storage on any backend. Explicit settings take precedence.",
         "required": false,
         "default": "off"
       },
       {
         "name": "kv_cache_alignment",
         "type": "int",
-        "description": "Attention-prefix bucket size. 1 preserves full-capacity attention; cuda_perf selects 256. Retains all valid history, but graph shapes may change sampled output. Explicit values override the preset.",
+        "description": "AR KV capacity and attention prefix alignment in tokens. Defaults to 1 (disabled). With cuda_perf, CUDA, MUSA, HIP and Vulkan use 256, Metal uses 64 and other backends keep 1. Explicit values override the preset. Alignment can change sampled tokens.",
         "required": false,
         "min": 1
       },

@@ -17,7 +17,8 @@ public:
         size_t graph_arena_bytes,
         size_t weight_context_bytes,
         assets::TensorStorageType storage_type,
-        bool evict_cuda_graph_cache_on_release = false);
+        bool evict_cuda_graph_cache_on_release = false,
+        MiniMaxMusic3PerfOptions perf = {});
     ~MiniMaxMusic3VocoderRuntime();
 
     runtime::AudioBuffer decode(const std::vector<float> & latents, int64_t latent_frames);
