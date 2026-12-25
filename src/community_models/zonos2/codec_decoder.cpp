@@ -3,9 +3,7 @@
 #include "engine/framework/assets/gguf_metadata.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
-#include "engine/framework/modules/activation_modules.h"
-#include "engine/framework/modules/conv_modules.h"
-#include "engine/framework/modules/structural_modules.h"
+#include "engine/framework/codecs/dac_autoencoder_runtime.h"
 
 #include <ggml-backend.h>
 
@@ -26,23 +24,7 @@ constexpr int kGraphNodes = 4096;
 // Each cached graph keeps its own scratch (about 1.8 MB per frame on the CPU, dominated by the im2col patches of the
 // last block), so only the two most recent window sizes stay prepared.
 constexpr size_t kGraphCache = 2;
-constexpr std::array<int, 3> kDilations = {1, 3, 9};
-
 using core::TensorValue;
-
-struct ResidualUnit {
-    modules::Snake1dWeights snake1, snake2;
-    modules::Conv1dWeights conv1, conv2;
-    int dilation = 1;
-};
-
-struct Block {
-    int stride = 0;
-    int64_t in_channels = 0;
-    modules::Snake1dWeights snake;
-    modules::ConvTranspose1dWeights convt;
-    std::array<ResidualUnit, 3> residuals;
-};
 
 struct DecodeGraph {
     int frames = 0;
@@ -91,75 +73,61 @@ private:
     void load_weights() {
         const auto & s = *source_;
         const assets::GgufMetadata meta(s.source_path());
+        codecs::DacAutoencoderConfig config;
+        std::set<std::string> consumed;
         for (const auto rate : meta.require_int_array("dac.decoder_rates")) {
             if (rate <= 0 || rate % 2 != 0 || rate > 64) throw std::runtime_error("zonos2: dac.decoder_rates must be even 2..64");
-            rates_.push_back(static_cast<int>(rate));
+            config.decoder_rates.push_back(rate);
+            samples_per_frame_ *= static_cast<int>(rate);
         }
-        samples_per_frame_ = 1;
-        for (const int rate : rates_) samples_per_frame_ *= rate;
-        latent_ = static_cast<int64_t>(meta.require_int("dac.latent_dim", 1, 65536));
+        const auto latent = static_cast<int64_t>(meta.require_int("dac.latent_dim", 1, 65536));
         const int64_t width = static_cast<int64_t>(meta.require_int("dac.decoder_dim", 1, 65536));
         store_ = std::make_unique<core::BackendWeightStore>(execution_.backend(), execution_.backend_type(),
                                                             "zonos2.decoder.weights", 4 * 1024 * 1024);
-        // Biases and snake alphas are stored ne [1, C]; GGUF drops trailing unit dimensions, so C = 1 reads as [1].
-        auto vector = [&](const std::string & name, int64_t channels) {
-            consumed_.insert(name);
-            const std::vector<int64_t> shape = channels == 1 ? std::vector<int64_t>{1} : std::vector<int64_t>{channels, 1};
-            return store_->make_f32(core::TensorShape::from_dims({channels}), s.require_f32(name, shape));
-        };
-        auto snake = [&](const std::string & prefix, int64_t channels) {
-            modules::Snake1dWeights w;
-            w.alpha = vector(prefix + ".alpha", channels);
-            w.inverse_alpha = vector(prefix + ".inv_alpha", channels);
-            return w;
-        };
-        auto conv = [&](const std::string & prefix, int64_t out, int64_t in, int64_t kernel) {
-            consumed_.insert(prefix + ".weight");
-            modules::Conv1dWeights w;
-            const auto shape = core::TensorShape::from_dims({out, in, kernel});
-            w.weight = out == 1 ? store_->load_tensor_as_shape(s, prefix + ".weight", assets::TensorStorageType::F32, {in, kernel}, shape)
-                                : store_->load_tensor(s, prefix + ".weight", assets::TensorStorageType::F32, {out, in, kernel});
-            w.bias = vector(prefix + ".bias", out);
-            return w;
-        };
         for (int c = 0; c < kCodebooks; ++c) {
             const std::string name = "quant." + std::to_string(c) + ".table";
-            consumed_.insert(name);
-            tables_.push_back(store_->load_tensor(s, name, assets::TensorStorageType::F32, {kCodebookSize, latent_}));
+            consumed.insert(name);
+            tables_.push_back(store_->load_tensor(s, name, assets::TensorStorageType::F32, {kCodebookSize, latent}));
         }
-        consumed_.insert("quant.bias");
-        quant_bias_ = store_->load_f32_tensor(s, "quant.bias", {latent_});
-        conv_in_ = conv("dec.conv_in", width, latent_, 7);
-        int64_t channels = width;
-        for (size_t b = 0; b < rates_.size(); ++b) {
-            const std::string p = "dec.b" + std::to_string(b);
-            const int stride = rates_[b];
-            const int64_t out = channels / 2;
-            Block block;
-            block.stride = stride;
-            block.in_channels = channels;
-            block.snake = snake(p + ".snake", channels);
-            consumed_.insert(p + ".convt.weight");
-            block.convt.weight = store_->load_tensor(s, p + ".convt.weight", assets::TensorStorageType::F32,
-                                                     {channels, out, 2 * stride});
-            block.convt.bias = vector(p + ".convt.bias", out);
-            for (size_t r = 0; r < kDilations.size(); ++r) {
-                const std::string q = p + ".res" + std::to_string(r);
-                auto & unit = block.residuals[r];
-                unit.dilation = kDilations[r];
-                unit.snake1 = snake(q + ".snake1", out);
-                unit.conv1 = conv(q + ".conv1", out, out, 7);
-                unit.snake2 = snake(q + ".snake2", out);
-                unit.conv2 = conv(q + ".conv2", out, out, 1);
+        consumed.insert("quant.bias");
+        quant_bias_ = store_->load_f32_tensor(s, "quant.bias", {latent});
+        config.latent_dim = latent;
+        config.decoder_dim = width;
+        config.padding = codecs::DacPadding::SymmetricCrop;
+        config.reciprocal_snake = true;
+        // The official converter folds the weight norm and stores the vectors as [C,1].
+        auto & keys = config.decoder_binding.emplace();
+        keys.compact_vectors = true;
+        const auto conv = [&](const std::string & name) {
+            consumed.insert(name + ".weight");
+            consumed.insert(name + ".bias");
+            return name;
+        };
+        const auto snake = [&](const std::string & name) {
+            consumed.insert(name + ".alpha");
+            consumed.insert(name + ".inv_alpha");
+            return name;
+        };
+        keys.input = conv("dec.conv_in");
+        keys.output_activation = snake("dec.snake_out");
+        keys.output = conv("dec.conv_out");
+        for (size_t i = 0; i < config.decoder_rates.size(); ++i) {
+            const auto prefix = "dec.b" + std::to_string(i);
+            auto & stage = keys.stages.emplace_back();
+            stage.activation = snake(prefix + ".snake");
+            stage.upsample = conv(prefix + ".convt");
+            for (size_t j = 0; j < stage.residuals.size(); ++j) {
+                const auto unit = prefix + ".res" + std::to_string(j);
+                stage.residuals[j] = {snake(unit + ".snake1"), conv(unit + ".conv1"),
+                                      snake(unit + ".snake2"), conv(unit + ".conv2")};
             }
-            blocks_.push_back(std::move(block));
-            channels = out;
         }
-        out_channels_ = channels;
-        snake_out_ = snake("dec.snake_out", channels);
-        conv_out_ = conv("dec.conv_out", 1, channels, 7);
+        codecs::DacAutoencoderOptions options;
+        options.trace_name = "zonos2.dac";
+        options.weight_storage_type = assets::TensorStorageType::F32;
+        decoder_ = std::make_unique<codecs::DacAutoencoderRuntime>(s, execution_, std::move(config), options);
         for (const auto & tensor : s.tensors()) {
-            if (!consumed_.count(tensor.name)) throw std::runtime_error("zonos2: decoder GGUF: unmapped tensor '" + tensor.name + "'");
+            if (!consumed.count(tensor.name)) throw std::runtime_error("zonos2: decoder GGUF: unmapped tensor '" + tensor.name + "'");
         }
         store_->upload();
         source_->release_storage();
@@ -209,29 +177,7 @@ private:
         }
         z = ggml_add(g, z, quant_bias_.tensor);  // [latent, T]
         auto x = channels_first(ggml_cont(g, ggml_transpose(g, z)));  // {1, latent, T}
-        x = modules::Conv1dModule({latent_, conv_in_.weight.shape.dims[0], 7, 1, 3, 1, true}).build(ctx, x, conv_in_);
-        for (const auto & block : blocks_) {
-            const int64_t out_channels = block.in_channels / 2;
-            const int crop = block.stride / 2;
-            x = modules::Snake1dModule({block.in_channels}).build(ctx, x, block.snake);
-            modules::ConvTranspose1dConfig config{block.in_channels, out_channels, 2 * block.stride, block.stride, crop, 1, true};
-            // ConvTranspose1d padding = stride / 2 on the col2im fast path; elsewhere unpadded, then cropped.
-            const bool crop_after = !modules::is_conv_transpose1d_col2im_fast_path_eligible(ctx, config);
-            if (crop_after) config.padding = 0;
-            x = modules::ConvTranspose1dModule(config).build(ctx, x, block.convt);
-            if (crop_after) x = modules::SliceModule({2, crop, x.shape.dims[2] - 2 * crop}).build(ctx, x);
-            for (const auto & unit : block.residuals) {
-                auto y = modules::Snake1dModule({out_channels}).build(ctx, x, unit.snake1);
-                y = modules::Conv1dModule({out_channels, out_channels, 7, 1, 3 * unit.dilation, unit.dilation, true})
-                        .build(ctx, y, unit.conv1);
-                y = modules::Snake1dModule({out_channels}).build(ctx, y, unit.snake2);
-                y = modules::Conv1dModule({out_channels, out_channels, 1, 1, 0, 1, true}).build(ctx, y, unit.conv2);
-                x = core::wrap_tensor(ggml_add(g, x.tensor, y.tensor), x.shape, GGML_TYPE_F32);
-            }
-        }
-        x = modules::Snake1dModule({out_channels_}).build(ctx, x, snake_out_);
-        x = modules::Conv1dModule({out_channels_, 1, 7, 1, 3, 1, true}).build(ctx, x, conv_out_);
-        x = modules::TanhModule().build(ctx, x);
+        x = decoder_->build_decoder(ctx, x);
         if (x.shape.dims[2] != static_cast<int64_t>(frames) * samples_per_frame_) {
             throw std::runtime_error("zonos2: decoder graph produced an unexpected sample count");
         }
@@ -245,16 +191,10 @@ private:
     std::shared_ptr<const assets::TensorSource> source_;
     core::ExecutionContext & execution_;
     std::unique_ptr<core::BackendWeightStore> store_;
-    std::set<std::string> consumed_;
-    std::vector<int> rates_;
-    int samples_per_frame_ = 0;
-    int64_t latent_ = 0;
-    int64_t out_channels_ = 0;
+    int samples_per_frame_ = 1;
     std::vector<TensorValue> tables_;
     TensorValue quant_bias_;
-    modules::Conv1dWeights conv_in_, conv_out_;
-    std::vector<Block> blocks_;
-    modules::Snake1dWeights snake_out_;
+    std::unique_ptr<codecs::DacAutoencoderRuntime> decoder_;
     std::vector<std::unique_ptr<DecodeGraph>> graphs_;
     uint64_t clock_ = 0;
 };

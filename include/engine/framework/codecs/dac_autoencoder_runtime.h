@@ -5,6 +5,7 @@
 #include "engine/framework/runtime/session.h"
 #include "engine/framework/core/module.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -18,6 +19,22 @@ enum class DacPadding { Centered, Causal, SymmetricCrop };
 enum class DacDecoderKeys { Sequential, NamedStages };
 enum class DacConvImpl { Default, ImplicitGemm };
 enum class DacLatentLayout { FrameMajor, ChannelMajor };
+
+// Explicit checkpoint prefixes for decoders outside the standard sequential and named layouts.
+struct DacDecoderStageKeys {
+    struct Unit {
+        std::string activation1, conv1, activation2, conv2;
+    };
+    std::string activation, upsample;
+    std::array<Unit, 3> residuals;
+};
+
+struct DacDecoderBinding {
+    std::string input, output_activation, output;
+    std::vector<DacDecoderStageKeys> stages;
+    // Folded GGUFs can store [C,1] vectors and omit the leading singleton of the mono filter.
+    bool compact_vectors = false;
+};
 
 struct DacAutoencoderConfig {
     int64_t latent_dim = 0;
@@ -40,6 +57,11 @@ struct DacAutoencoderConfig {
     // Precomputed inverse alpha uses multiplication instead of stabilized division.
     bool reciprocal_snake = false;
     int64_t decoder_batch = 1;
+    std::optional<DacDecoderBinding> decoder_binding;
+    // Standard DAC ends the encoder with Snake + projection instead of a VAE mean head.
+    bool encoder_final_snake = false;
+    // Compute 1 / (alpha + 1e-9) once when the checkpoint supplies only alpha.
+    bool precompute_inverse_alpha = false;
 };
 
 struct DacAutoencoderOptions {

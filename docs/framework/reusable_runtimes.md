@@ -20,7 +20,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
 | [VitsRuntime](../../include/engine/framework/modules/speech_decoders/vits_runtime.h) | `synthesize`, `cached_graph_count`, `release_runtime_graphs` | Token IDs → relative attention encoder → deterministic or stochastic duration → inverse flow → HiFi-GAN waveform |
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count`, `release_runtime_graphs` | Compatible mel → spectral head → ISTFT waveform |
-| [DacAutoencoderRuntime](../../include/engine/framework/codecs/dac_autoencoder_runtime.h) | `encode`, `decode`, `reset_stream`, `decode_step`, `release_encoder_graph`, `release_runtime_graphs` | DAC residual stages, optional mean encoder, causal or centered waveform decoding, optional sample-rate conditioning and latent tiling |
+| [DacAutoencoderRuntime](../../include/engine/framework/codecs/dac_autoencoder_runtime.h) | `encode`, `decode`, `reset_stream`, `decode_step`, `release_encoder_graph`, `release_runtime_graphs` | DAC residual stages, optional waveform encoder, causal or centered waveform decoding, optional sample-rate conditioning and latent tiling |
 | [MimiEncoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `encode_prompt`, `encode`, `encode_streaming`, `reset_streaming`, `clear_runtime_cache` | Mono prompt → speaker conditioning, or audio → residual vector quantizer (RVQ) codes |
 | [MimiDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode_codes`, `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents or RVQ codes → mono audio |
 | [OobleckAudioVaeRuntime](../../include/engine/framework/codecs/oobleck_audio_vae_runtime.h) | `encode_planar`, `decode_planar`, `decode`, `release_runtime_graphs` | Waveform VAE with SnakeBeta residual blocks. LongCat enables the WavVAE resampling shortcuts. |
@@ -179,7 +179,8 @@ strides, padding convention and optional conditioning table.
 The execution context must outlive the runtime. Serialize access to each instance.
 
 - `encode` accepts mono samples at the configured input rate and returns
-  frame-major mean latents. VoxCPM pads prompts on the left and references
+  frame-major latents. OuteTTS uses the standard DAC final Snake and projection
+  with symmetric padding. VoxCPM pads prompts on the left and references
   on the right. Resampling and silence trimming happen before encoding.
 - `decode` accepts frame-major or channel-major latents. The session option
   `<family>.vae_tile_frames` maps to `DacAutoencoderOptions::tile_frames`.
@@ -198,6 +199,10 @@ The execution context must outlive the runtime. Serialize access to each instanc
   the context of the corresponding active tile. Omit them for the computed
   minimum. Smaller values are rejected. Causal paths use left context only.
   Centered decoding uses the specified context on both sides.
+- Use `build_decoder` for device-resident inputs. The calling graph owns
+  workspace and must be destroyed before the runtime. Zonos2 and OuteTTS
+  feed their quantizer outputs directly into the decoder. For nonstandard
+  checkpoint names, supply stage and residual prefixes via `decoder_binding`.
 - For incremental causal decoding, call `reset_stream` before each utterance
   and pass one frame-aligned patch per `decode_step`. The streaming graph owns
   convolution history independently of the full decoder and encoder.
