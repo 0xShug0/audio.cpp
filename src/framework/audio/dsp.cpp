@@ -619,25 +619,7 @@ AudioTensor MelFilterbank::compute(
     if (filterbank.shape[1] != freq_bins) {
         throw std::runtime_error("MelFilterbank freq_bins mismatch");
     }
-    AudioTensor result;
-    result.shape = {batch, config.n_mels, frames};
-    result.values.assign(static_cast<size_t>(checked_product({batch, config.n_mels, frames})), 0.0f);
-#ifdef _OPENMP
-    #pragma omp parallel for collapse(3) if(batch * config.n_mels * frames >= 4096)
-#endif
-    for (int64_t b = 0; b < batch; ++b) {
-        for (int64_t m = 0; m < config.n_mels; ++m) {
-            for (int64_t t = 0; t < frames; ++t) {
-                MelAccumulator sum = 0.0;
-                for (int64_t f = 0; f < freq_bins; ++f) {
-                    sum += static_cast<MelAccumulator>(filterbank.values[static_cast<size_t>(m * freq_bins + f)]) *
-                           static_cast<MelAccumulator>(power_spec[static_cast<size_t>(((b * freq_bins) + f) * frames + t)]);
-                }
-                result.values[static_cast<size_t>(((b * config.n_mels) + m) * frames + t)] = static_cast<float>(sum);
-            }
-        }
-    }
-    return result;
+    return compute_custom(power_spec, batch, freq_bins, frames, filterbank);
 }
 
 AudioTensor MelFilterbank::compute_custom(
