@@ -5,6 +5,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/modules/zipformer_modules.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/primitive_modules.h"
@@ -327,28 +328,6 @@ core::TensorValue graph_dense_encoder(
         "dense_encoder.dense_conv_2.2.weight");
 }
 
-std::vector<float> compact_rel_pos(int64_t seq_len) {
-    constexpr float kPi = 3.14159265358979323846f;
-    const int64_t length = 2 * seq_len - 1;
-    std::vector<float> pe(static_cast<size_t>(length * kPosDim), 0.0f);
-    const float compression_length = std::sqrt(static_cast<float>(kPosDim));
-    const float length_scale = static_cast<float>(kPosDim) / (2.0f * kPi);
-    for (int64_t i = 0; i < length; ++i) {
-        const float x = static_cast<float>(i - (seq_len - 1));
-        const float x_abs = std::fabs(x);
-        const float tmp = std::log(x_abs + compression_length) - std::log(compression_length);
-        const float x_compressed = compression_length * (x < 0.0f ? -1.0f : (x > 0.0f ? 1.0f : 0.0f)) * tmp;
-        const float x_atan = std::atan(x_compressed / length_scale);
-        for (int64_t j = 0; j < kPosDim / 2; ++j) {
-            const float freq = static_cast<float>(j + 1);
-            pe[static_cast<size_t>(i * kPosDim + 2 * j)] = std::cos(x_atan * freq);
-            pe[static_cast<size_t>(i * kPosDim + 2 * j + 1)] = std::sin(x_atan * freq);
-        }
-        pe[static_cast<size_t>(i * kPosDim + kPosDim - 1)] = 1.0f;
-    }
-    return pe;
-}
-
 struct GraphConstant {
     ggml_tensor * tensor = nullptr;
     int64_t seq = 0;
@@ -554,58 +533,6 @@ std::vector<core::TensorValue> graph_attention_weights(
     return heads;
 }
 
-core::TensorValue graph_self_attention(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & x,
-    const std::vector<core::TensorValue> & attn,
-    const std::unordered_map<std::string, Param> & params,
-    const std::string & prefix,
-    const std::string & which) {
-    const std::string base = prefix + "." + which;
-    auto v = graph_linear(ctx, x, params, base + ".in_proj", kHeads * kValueHeadDim);
-    std::vector<core::TensorValue> pieces;
-    pieces.reserve(kHeads);
-    for (int64_t h = 0; h < kHeads; ++h) {
-        auto vh = modules::SliceModule({2, h * kValueHeadDim, kValueHeadDim}).build(ctx, v);
-        vh = graph_transpose(ctx, vh, {{1, 0, 2, 3}}, 3);
-        auto out = modules::MatMulModule().build(ctx, attn[static_cast<size_t>(h)], vh);
-        pieces.push_back(graph_transpose(ctx, out, {{1, 0, 2, 3}}, 3));
-    }
-    auto ctx_value = graph_concat_all(ctx, pieces, 2);
-    return graph_linear(ctx, ctx_value, params, base + ".out_proj", kDense);
-}
-
-core::TensorValue graph_feed_forward(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & x,
-    const std::unordered_map<std::string, Param> & params,
-    const std::string & prefix,
-    const std::string & which,
-    int64_t hidden) {
-    const std::string base = prefix + "." + which;
-    auto y = graph_linear(ctx, x, params, base + ".in_proj", hidden);
-    y = modules::SwooshLModule().build(ctx, y);
-    return graph_linear(ctx, y, params, base + ".out_proj", kDense);
-}
-
-core::TensorValue graph_nonlin_attention(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & x,
-    const core::TensorValue & attn,
-    const std::unordered_map<std::string, Param> & params,
-    const std::string & prefix) {
-    const std::string base = prefix + ".nonlin_attention";
-    auto p = graph_linear(ctx, x, params, base + ".in_proj", 144);
-    auto lhs = modules::SliceModule({2, 0, 48}).build(ctx, p);
-    auto rhs = modules::SliceModule({2, 48, 48}).build(ctx, p);
-    auto gate = modules::SliceModule({2, 96, 48}).build(ctx, p);
-    auto gated = graph_mul(ctx, rhs, modules::TanhModule().build(ctx, lhs));
-    auto gated_bt = graph_transpose(ctx, gated, {{1, 0, 2, 3}}, 3);
-    auto mixed = modules::MatMulModule().build(ctx, attn, gated_bt);
-    mixed = graph_transpose(ctx, mixed, {{1, 0, 2, 3}}, 3);
-    return graph_linear(ctx, graph_mul(ctx, mixed, gate), params, base + ".out_proj", kDense);
-}
-
 core::TensorValue graph_depthwise_conv1d(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -672,16 +599,29 @@ core::TensorValue graph_zipformer_layer(
     const std::unordered_map<std::string, Param> & params,
     const std::string & prefix) {
     const auto orig = input;
-    auto attn = graph_attention_weights(ctx, constants, input, params, prefix);
-    auto x = graph_add(ctx, input, graph_feed_forward(ctx, input, params, prefix, "feed_forward1", 192));
-    x = graph_add(ctx, x, graph_nonlin_attention(ctx, x, attn.front(), params, prefix));
-    x = graph_add(ctx, x, graph_self_attention(ctx, x, attn, params, prefix, "self_attn1"));
-    x = graph_add(ctx, x, graph_conv_module(ctx, x, params, prefix, "conv_module1"));
-    x = graph_add(ctx, x, graph_feed_forward(ctx, x, params, prefix, "feed_forward2", 256));
-    x = graph_bypass(ctx, orig, x, require_param(params, prefix + ".bypass_mid.bypass_scale"));
-    x = graph_add(ctx, x, graph_self_attention(ctx, x, attn, params, prefix, "self_attn2"));
-    x = graph_add(ctx, x, graph_conv_module(ctx, x, params, prefix, "conv_module2"));
-    x = graph_add(ctx, x, graph_feed_forward(ctx, x, params, prefix, "feed_forward3", 320));
+    modules::ZipformerRelativeAttentionOutputs attn;
+    attn.weights = graph_attention_weights(ctx, constants, input, params, prefix);
+    const auto projection = [&](const std::string & key) {
+        return modules::ZipformerLinearWeights{require_param(params, key + ".weight").tensor,
+                                               require_param(params, key + ".bias").tensor};
+    };
+    const auto projections = [&](const std::string & name) {
+        const auto base = prefix + "." + name;
+        return modules::ZipformerProjectionPair{projection(base + ".in_proj"), projection(base + ".out_proj")};
+    };
+    const auto na = projections("nonlin_attention");
+    auto x = graph_add(ctx, input, modules::ZipformerFeedForwardModule().build(ctx, input, projections("feed_forward1")).output);
+    x = graph_add(ctx, x, modules::ZipformerNonlinearAttentionModule().build(
+        ctx, x, attn.weights.front(), {}, {na.in_proj, na.out_proj}).output);
+    for (int stage = 1; stage <= 2; ++stage) {
+        const auto suffix = std::to_string(stage);
+        x = graph_add(ctx, x, modules::ZipformerSelfAttentionModule().build(
+            ctx, x, attn, {}, projections("self_attn" + suffix), kHeads, kValueHeadDim).output);
+        x = graph_add(ctx, x, graph_conv_module(ctx, x, params, prefix, "conv_module" + suffix));
+        x = graph_add(ctx, x, modules::ZipformerFeedForwardModule().build(
+            ctx, x, projections("feed_forward" + std::to_string(stage + 1))).output);
+        if (stage == 1) x = graph_bypass(ctx, orig, x, require_param(params, prefix + ".bypass_mid.bypass_scale"));
+    }
     x = graph_bias_norm(ctx, x, params, prefix);
     return graph_bypass(ctx, orig, x, require_param(params, prefix + ".bypass.bypass_scale"));
 }
@@ -941,7 +881,7 @@ public:
             }
             if (constant.seq != cached_seq) {
                 cached_seq = constant.seq;
-                cached_pos_emb = compact_rel_pos(cached_seq);
+                cached_pos_emb = modules::zipformer_relative_positions(cached_seq, 0, kPosDim);
             }
             auto values = precompute_relative_projection(
                 constant.seq,

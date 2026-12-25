@@ -686,6 +686,8 @@ add_library(engine_core OBJECT
     src/framework/modules/asr_helpers.cpp
     src/framework/modules/conv_modules.cpp
     src/framework/modules/zipformer_modules.cpp
+    src/framework/modules/speech_encoders/zipformer_encoder_runtime.cpp
+    src/framework/modules/speech_encoders/zipformer_fbank.cpp
     src/framework/modules/speech_encoders/whisper_embedding.cpp
     src/framework/modules/speech_decoders/ming_flow_runtime.cpp
     src/framework/modules/speech_encoders/whisper_frontend.cpp
@@ -1231,11 +1233,8 @@ audiocpp_add_model(kroko_asr
     SOURCES
         src/community_models/kroko_asr/assets.cpp
         src/community_models/kroko_asr/decoder.cpp
-        src/community_models/kroko_asr/encoder.cpp
-        src/community_models/kroko_asr/frontend.cpp
         src/community_models/kroko_asr/session.cpp
         src/community_models/kroko_asr/tokenizer.cpp
-        src/community_models/kroko_asr/zipformer.cpp
     INCLUDES
         engine/community_models/kroko_asr/session.h
     LOADERS
@@ -1274,12 +1273,9 @@ endif()
 audiocpp_add_model(sherpa_kws
     SOURCES
         src/models/sherpa_kws/assets.cpp
-        src/models/sherpa_kws/encoder.cpp
-        src/models/sherpa_kws/frontend.cpp
         src/models/sherpa_kws/keyword_decoder.cpp
         src/models/sherpa_kws/session.cpp
         src/models/sherpa_kws/transducer.cpp
-        src/models/sherpa_kws/zipformer.cpp
     INCLUDES
         engine/models/sherpa_kws/session.h
     LOADERS

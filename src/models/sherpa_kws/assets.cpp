@@ -14,27 +14,20 @@ namespace {
 SherpaKwsConfig parse_config(const assets::ResourceBundle & resources) {
     const auto root = resources.parse_json("config");
     SherpaKwsConfig config;
+    config.encoder = modules::ZipformerEncoderConfig::from_json(root, true);
+    config.encoder.attention = modules::ZipformerAttentionImpl::Default;
+    config.encoder.subsampling_layout = modules::Conv2dLayout::ChannelsFirst;
     config.family = json::optional_string(root, "audiocpp_family", config.family);
     config.model_type = json::optional_string(root, "model_type", config.model_type);
     config.variant = json::optional_string(root, "variant", config.variant);
     config.sample_rate = json::optional_i64(root, "sample_rate", config.sample_rate);
     config.feature_dim = json::optional_i64(root, "feature_dim", config.feature_dim);
-    config.chunk_size = json::optional_i64(root, "chunk_size", config.chunk_size);
-    config.chunk_shift = json::optional_i64(root, "chunk_shift", config.chunk_shift);
     config.subsampling_factor = json::optional_i64(root, "subsampling_factor", config.subsampling_factor);
     config.vocab_size = json::require_i64(root, "vocab_size");
     config.context_size = json::optional_i64(root, "context_size", config.context_size);
     config.blank_id = json::optional_i64(root, "blank_id", config.blank_id);
     config.unk_id = json::optional_i64(root, "unk_id", config.unk_id);
     config.decoder_dim = json::optional_i64(root, "decoder_dim", config.decoder_dim);
-    config.encoder_dims = json::require_i64_array(root, "encoder_dims");
-    config.query_head_dims = json::require_i64_array(root, "query_head_dims");
-    config.value_head_dims = json::require_i64_array(root, "value_head_dims");
-    config.num_heads = json::require_i64_array(root, "num_heads");
-    config.num_encoder_layers = json::require_i64_array(root, "num_encoder_layers");
-    config.cnn_module_kernels = json::require_i64_array(root, "cnn_module_kernels");
-    config.left_context_len = json::require_i64_array(root, "left_context_len");
-    config.downsampling_factors = json::require_i64_array(root, "downsampling_factors");
     if (const auto * language = root.find("language"); language != nullptr && language->is_object()) {
         config.language = json::optional_string(*language, "iso", config.language);
     }
@@ -48,34 +41,7 @@ void validate_config(const SherpaKwsConfig & config) {
     if (config.sample_rate != 16000 || config.feature_dim != 80) {
         throw std::runtime_error("Sherpa KWS currently expects 16 kHz audio and 80-bin filterbanks");
     }
-    if (config.chunk_size <= config.chunk_shift ||
-        config.chunk_size != config.chunk_shift + 13 ||
-        config.chunk_shift <= 0 ||
-        config.chunk_shift % 4 != 0 ||
-        config.subsampling_factor != 4) {
-        throw std::runtime_error("Sherpa KWS streaming chunk metadata is invalid");
-    }
-    const size_t stacks = config.encoder_dims.size();
-    if (stacks == 0 ||
-        config.query_head_dims.size() != stacks ||
-        config.value_head_dims.size() != stacks ||
-        config.num_heads.size() != stacks ||
-        config.num_encoder_layers.size() != stacks ||
-        config.cnn_module_kernels.size() != stacks ||
-        config.left_context_len.size() != stacks ||
-        config.downsampling_factors.size() != stacks) {
-        throw std::runtime_error("Sherpa KWS Zipformer2 stack metadata has inconsistent lengths");
-    }
-    if (config.downsampling_factors.front() != 1) {
-        throw std::runtime_error("Sherpa KWS first Zipformer2 stack must run at the base frame rate");
-    }
-    for (size_t stack = 0; stack < stacks; ++stack) {
-        if (config.downsampling_factors[stack] <= 0 ||
-            config.left_context_len[stack] * config.downsampling_factors[stack] !=
-                config.left_context_len.front()) {
-            throw std::runtime_error("Sherpa KWS Zipformer2 downsampling metadata is inconsistent");
-        }
-    }
+    if (config.subsampling_factor != 4) throw std::runtime_error("Sherpa KWS requires 4x subsampling");
     if (config.context_size != 2 || config.blank_id != 0 || config.vocab_size <= 3 ||
         config.decoder_dim <= 0 || config.decoder_dim % 4 != 0) {
         throw std::runtime_error("Sherpa KWS currently expects a context-2 stateless predictor with blank id 0");

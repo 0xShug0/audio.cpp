@@ -1,5 +1,7 @@
 #include "app/cli/args.h"
 #include "lifecycle.h"
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
+#include "engine/framework/model_spec/package.h"
 #if defined(LIFECYCLE_VOXCPM1)
 #include "engine/community_models/voxcpm1/assets.h"
 #endif
@@ -616,7 +618,48 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
         }
     };
 #endif
+    const auto zipformer = [&](const char * family, bool kws) {
+        using namespace engine::modules;
+        const auto bundle = engine::model_spec::load_resource_bundle_for_family(model, family);
+        const auto source = bundle.open_tensor_source("weights");
+        const auto root = bundle.parse_json("config");
+        auto config = ZipformerEncoderConfig::from_json(root, engine::io::json::optional_bool(root, "streaming", true));
+        if (kws) {
+            config.attention = ZipformerAttentionImpl::Default;
+            config.subsampling_layout = Conv2dLayout::ChannelsFirst;
+        }
+        const auto make = [&] {
+            return std::make_unique<ZipformerEncoderRuntime>(execution, *source, config, "zipformer");
+        };
+        const auto wav = engine::audio::read_wav_f32(std::filesystem::path(audio_path));
+        const auto a = zipformer_fbank({wav.sample_rate, wav.channels, wav.samples});
+        auto b = a;
+        std::reverse(b.values.begin(), b.values.end());
+        auto c = a;
+        c.frames /= 2;
+        c.values.resize(c.frames * c.channels);
+        auto larger = a;
+        larger.frames += c.frames;
+        larger.values.insert(larger.values.end(), c.values.begin(), c.values.end());
+        const auto run = [&](auto & runtime, const auto & input) {
+            runtime.reset();
+            std::vector<float> output;
+            const auto shift = config.streaming ? config.chunk_shift : input.frames;
+            for (int64_t offset = 0; offset < input.frames; offset += shift) {
+                const auto chunk = runtime.encode(input, offset);
+                output.insert(output.end(), chunk.values.begin(), chunk.values.end());
+            }
+            if (runtime.cached_graph_count() != 2) throw std::runtime_error("Missing Zipformer graphs");
+            return output;
+        };
+        suite.run(make, run, a, b, c, larger, [](auto & runtime) {
+            runtime.release_graphs();
+            if (runtime.cached_graph_count()) throw std::runtime_error("Zipformer graphs retained after release");
+        }, "zipformer.zipformer graph execution failed", "zipformer.subsampling graph execution failed");
+    };
     const Registration runtimes[] = {
+        {"zipformer_asr", [&] { zipformer("kroko_asr", false); }},
+        {"zipformer_kws", [&] { zipformer("sherpa_kws", true); }},
 #ifdef LIFECYCLE_VOXCPM1
         {"dac_voxcpm1", [&] {
             const auto assets = engine::community_models::voxcpm1::load_voxcpm1_assets(model);
