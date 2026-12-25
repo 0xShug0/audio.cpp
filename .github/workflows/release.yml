@@ -446,12 +446,12 @@ jobs:
 
 
   linux-cuda-colab:
-    name: Ubuntu x64 (CUDA 12.8, Colab T4)
+    name: Ubuntu x64 (CUDA 13.0, Colab T4)
     needs: [check-release, get-version]
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     continue-on-error: true
-    container: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    container: nvidia/cuda:13.0.3-devel-ubuntu22.04
     env:
       CC: gcc-13
       CXX: g++-13
@@ -513,7 +513,7 @@ jobs:
           sha256sum dist/audiocpp_server > dist/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: audio-${{ needs.get-version.outputs.tag }}-bin-ubuntu-x64-cuda12.8-colab
+          name: audio-${{ needs.get-version.outputs.tag }}-bin-ubuntu-x64-cuda13.0-colab
           path: dist/*
 
   windows-cpu:
