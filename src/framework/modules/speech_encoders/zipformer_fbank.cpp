@@ -1,4 +1,5 @@
-#include "engine/models/sherpa_kws/frontend.h"
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
+#include "engine/framework/runtime/session.h"
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/dsp.h"
@@ -7,11 +8,11 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <mutex>
+#include <utility>
 #include <stdexcept>
 #include <vector>
 
-namespace engine::models::sherpa_kws {
+namespace engine::modules {
 namespace {
 
 constexpr int64_t kSampleRate = 16000;
@@ -66,10 +67,10 @@ const engine::audio::SparseMelFilterbank & filterbank() {
 
 }  // namespace
 
-SherpaFbankFeatures compute_sherpa_fbank(
+ZipformerChunk zipformer_fbank(
     const runtime::AudioBuffer & audio) {
     if (audio.sample_rate <= 0 || audio.channels <= 0 || audio.samples.empty()) {
-        throw std::runtime_error("Sherpa KWS requires non-empty audio");
+        throw std::runtime_error("Zipformer requires non-empty audio");
     }
     const auto waveform =
         engine::audio::convert_interleaved_audio_to_mono_linear_resampled(
@@ -78,7 +79,7 @@ SherpaFbankFeatures compute_sherpa_fbank(
             audio.channels,
             static_cast<int>(kSampleRate));
     if (waveform.empty()) {
-        throw std::runtime_error("Sherpa KWS resampling produced empty audio");
+        throw std::runtime_error("Zipformer resampling produced empty audio");
     }
 
     // Kaldi snip_edges=false: round sample_count / frame_shift to nearest.
@@ -129,12 +130,12 @@ SherpaFbankFeatures compute_sherpa_fbank(
         magnitude.shape[0] != frames ||
         magnitude.shape[1] != kNfft / 2 + 1 ||
         magnitude.shape[2] != 1) {
-        throw std::runtime_error("Sherpa KWS STFT returned an unexpected shape");
+        throw std::runtime_error("Zipformer STFT returned an unexpected shape");
     }
 
-    SherpaFbankFeatures result;
+    ZipformerChunk result;
     result.frames = frames;
-    result.feature_dim = kMels;
+    result.channels = kMels;
     result.values.assign(static_cast<size_t>(frames * kMels), 0.0F);
     const auto & banks = filterbank();
     for (int64_t frame = 0; frame < frames; ++frame) {
@@ -156,4 +157,4 @@ SherpaFbankFeatures compute_sherpa_fbank(
     return result;
 }
 
-}  // namespace engine::models::sherpa_kws
+}  // namespace engine::modules

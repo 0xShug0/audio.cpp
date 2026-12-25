@@ -61,6 +61,8 @@ Run `framework_encoder_lifecycle_test` with `--model`, `--component`, the inputs
 | `musicgen_style` | ControlFoley GGUF | `mert` | `--aux-prefix musicgen_style` |
 | `vocos` | VoxMel-TTS, ZipVoice or SoulX-Singer GGUF | `vocos` | Use `--checkpoint` for the ZipVoice path constructor or `--soulx` for 128-bin mel and untrimmed output |
 | `clap` | ControlFoley GGUF | `clap` | Uses batches two and three for C and D because waveform length is padded to a fixed graph size |
+| `zipformer_asr` | Kroko Community or XL Offline GGUF | — | `--audio` with multiple chunks for streaming or varying frame counts for offline |
+| `zipformer_kws` | Sherpa KWS Zipformer GGUF | — | `--audio resources/wakeword/sherpa/en_0.wav` exercises cross-chunk history |
 
 Use `--prefix` where listed. For audio inputs, pass `--audio` with a mono speech recording such as `assets/resources/b.wav`. MERT expects
 24 kHz audio; the tests use up to four seconds for A and six seconds for D. The `weights` S3 construction path exercises its public constructor

@@ -2,7 +2,6 @@
 #include "engine/framework/io/text.h"
 #include "engine/framework/text/language.h"
 
-#include "engine/community_models/kroko_asr/frontend.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/options.h"
@@ -187,20 +186,14 @@ KrokoASRSession::KrokoASRSession(
           static_cast<int32_t>(assets_->config.blank_id),
           static_cast<int32_t>(assets_->config.unk_id)),
       decoder_(assets_, execution_context().config().threads),
-      subsampling_(assets_, execution_context()),
-      zipformer_(assets_, execution_context()),
-      chunk_scratch_(
-          static_cast<size_t>(
-              assets_->config.streaming ? assets_->config.chunk_size *
-              assets_->config.feature_dim : 0),
-          0.0F) {
+      encoder_(execution_context(), *assets_->weights, assets_->config.encoder, "kroko_asr") {
     if (task_.task != runtime::VoiceTaskKind::Asr ||
         (task_.mode != runtime::RunMode::Offline &&
          task_.mode != runtime::RunMode::Streaming)) {
         throw std::runtime_error(
             "Kroko ASR supports offline and streaming ASR sessions");
     }
-    if (!assets_->config.streaming && task_.mode == runtime::RunMode::Streaming)
+    if (!assets_->config.encoder.streaming && task_.mode == runtime::RunMode::Streaming)
         throw std::runtime_error("This Kroko package supports offline ASR only");
     for (const auto & [key, value] : options.options) {
         (void)value;
@@ -481,51 +474,30 @@ runtime::TaskResult KrokoASRSession::run(
     const std::string language = request_language(request);
     configure_request(request);
     input_sample_rate_ = request.audio_input->sample_rate;
-    subsampling_.reset();
-    zipformer_.reset();
+    encoder_.reset();
     const auto start = Clock::now();
-    const auto padded_audio = assets_->config.streaming
+    const auto padded_audio = assets_->config.encoder.streaming
         ? with_tail_padding(*request.audio_input) : *request.audio_input;
     const auto features =
-        compute_kroko_fbank(padded_audio);
+        engine::modules::zipformer_fbank(padded_audio);
     if (features.frames <= 0) {
         throw std::runtime_error(
             "Kroko ASR frontend produced no frames");
     }
-    const int64_t chunk_size = assets_->config.chunk_size;
-    const int64_t chunk_shift = assets_->config.chunk_shift;
-    const int64_t dimension = assets_->config.feature_dim;
+    const int64_t chunk_shift = assets_->config.encoder.chunk_shift;
     int64_t encoder_frames = 0;
-    if (!assets_->config.streaming) {
-        const auto embedded = subsampling_.encode_subsampled_chunk(features.values);
-        const auto encoded = zipformer_.encode_chunk(embedded.values);
+    if (!assets_->config.encoder.streaming) {
+        const auto encoded = encoder_.encode(features);
         decoder_.append(encoded.values, encoded.frames, encoded.channels);
         encoder_frames = encoded.frames;
     }
     for (int64_t offset = 0;
-         assets_->config.streaming && offset < features.frames;
+         assets_->config.encoder.streaming && offset < features.frames;
          offset += chunk_shift) {
-        std::fill(
-            chunk_scratch_.begin(),
-            chunk_scratch_.end(),
-            0.0F);
-        const int64_t available = std::min(
-            chunk_size, features.frames - offset);
-        std::copy_n(
-            features.values.data() + offset * dimension,
-            available * dimension,
-            chunk_scratch_.data());
-        const auto embedded =
-            subsampling_.encode_subsampled_chunk(chunk_scratch_);
-        const auto encoded =
-            zipformer_.encode_chunk(embedded.values);
-        const int64_t consumed = std::min(
-            chunk_shift, features.frames - offset);
-        const int64_t valid_frames = std::min<int64_t>(
-            encoded.frames, (consumed + 3) / 4);
+        const auto encoded = encoder_.encode(features, offset);
         decoder_.append(
-            encoded.values, valid_frames, encoded.channels);
-        encoder_frames += valid_frames;
+            encoded.values, encoded.frames, encoded.channels);
+        encoder_frames += encoded.frames;
         if (endpoint_detected()) {
             (void)close_endpoint_segment(
                 normalized_audio_samples(
@@ -594,8 +566,7 @@ void KrokoASRSession::reset_stream_state() {
     streaming_source_channels_ = 0;
     input_sample_rate_ = 16000;
     streaming_received_audio_ = false;
-    subsampling_.reset();
-    zipformer_.reset();
+    encoder_.reset();
     decoder_.reset();
 }
 
@@ -770,10 +741,9 @@ void KrokoASRSession::process_streaming_audio(
     }
     const auto frontend_audio =
         final ? with_tail_padding(streaming_audio_) : streaming_audio_;
-    const auto features = compute_kroko_fbank(frontend_audio);
-    const int64_t chunk_size = assets_->config.chunk_size;
-    const int64_t chunk_shift = assets_->config.chunk_shift;
-    const int64_t dimension = assets_->config.feature_dim;
+    const auto features = engine::modules::zipformer_fbank(frontend_audio);
+    const int64_t chunk_size = assets_->config.encoder.chunk_size;
+    const int64_t chunk_shift = assets_->config.encoder.chunk_shift;
     bool processed = false;
     while (processed_feature_offset_ < features.frames) {
         if (!final &&
@@ -781,29 +751,9 @@ void KrokoASRSession::process_streaming_audio(
                 features.frames) {
             break;
         }
-        std::fill(
-            chunk_scratch_.begin(),
-            chunk_scratch_.end(),
-            0.0F);
-        const int64_t available = std::min(
-            chunk_size,
-            features.frames - processed_feature_offset_);
-        std::copy_n(
-            features.values.data() +
-                processed_feature_offset_ * dimension,
-            available * dimension,
-            chunk_scratch_.data());
-        const auto embedded =
-            subsampling_.encode_subsampled_chunk(chunk_scratch_);
-        const auto encoded =
-            zipformer_.encode_chunk(embedded.values);
-        const int64_t consumed = std::min(
-            chunk_shift,
-            features.frames - processed_feature_offset_);
-        const int64_t valid_frames = std::min<int64_t>(
-            encoded.frames, (consumed + 3) / 4);
+        const auto encoded = encoder_.encode(features, processed_feature_offset_);
         decoder_.append(
-            encoded.values, valid_frames, encoded.channels);
+            encoded.values, encoded.frames, encoded.channels);
         processed_feature_offset_ += chunk_shift;
         ++streaming_encoder_chunks_;
         processed = true;

@@ -73,7 +73,9 @@ core::TensorValue transpose(
         input.type);
 }
 
-std::vector<float> compact_relative_position(
+}  // namespace
+
+std::vector<float> zipformer_relative_positions(
     int64_t seq,
     int64_t left_context,
     int64_t position_dim) {
@@ -108,7 +110,44 @@ std::vector<float> compact_relative_position(
     return result;
 }
 
-}  // namespace
+ZipformerFeedForwardOutputs ZipformerFeedForwardModule::build(
+    core::ModuleBuildContext & ctx, const core::TensorValue & input, const ZipformerProjectionPair & weights) const {
+    const auto projected = linear(ctx, input, weights.in_proj, "Zipformer feedforward input");
+    const auto activated = SwooshLModule().build(ctx, projected);
+    return {linear(ctx, activated, weights.out_proj, "Zipformer feedforward output"), projected, activated};
+}
+
+ZipformerStatefulOutputs ZipformerSelfAttentionModule::build(
+    core::ModuleBuildContext & ctx, const core::TensorValue & input,
+    const ZipformerRelativeAttentionOutputs & attention, const core::TensorValue & cached_value,
+    const ZipformerProjectionPair & weights, int64_t heads, int64_t value_dim) const {
+    auto values = linear(ctx, input, weights.in_proj, "Zipformer attention input");
+    const int64_t seq = values.shape.dims[0];
+    core::TensorValue state;
+    if (cached_value.valid()) {
+        values = ConcatModule({0}).build(ctx, cached_value, values);
+        state = SliceModule({0, seq, cached_value.shape.dims[0]}).build(ctx, values);
+    }
+    core::TensorValue joined;
+    if (attention.batched_weights.valid()) {
+        values = core::reshape_tensor(ctx, contiguous(ctx, values),
+            core::TensorShape::from_dims({values.shape.dims[0], heads, value_dim}));
+        values = TransposeModule({{1, 0, 2, 3}, 3}).build(ctx, values);
+        joined = MatMulModule().build(ctx, attention.batched_weights, values);
+        joined = TransposeModule({{1, 0, 2, 3}, 3}).build(ctx, joined);
+        joined = core::reshape_tensor(ctx, contiguous(ctx, joined),
+            core::TensorShape::from_dims({seq, 1, heads * value_dim}));
+    } else {
+        for (int64_t h = 0; h < heads; ++h) {
+            auto head = SliceModule({2, h * value_dim, value_dim}).build(ctx, values);
+            head = transpose(ctx, head, {1, 0, 2, 3});
+            head = MatMulModule().build(ctx, attention.weights.at(h), head);
+            head = transpose(ctx, head, {1, 0, 2, 3});
+            joined = h ? ConcatModule({2}).build(ctx, joined, head) : head;
+        }
+    }
+    return {linear(ctx, joined, weights.out_proj, "Zipformer attention output"), state};
+}
 
 ZipformerRelativeAttentionModule::ZipformerRelativeAttentionModule(
     ZipformerRelativeAttentionConfig config)
@@ -169,7 +208,7 @@ ZipformerRelativeAttentionOutputs ZipformerRelativeAttentionModule::build_batche
         SliceModule({0, seq, left_context}).build(ctx, all_keys);
 
     const auto position =
-        compact_relative_position(
+        zipformer_relative_positions(
             seq,
             left_context,
             config_.position_dim);
@@ -292,7 +331,7 @@ ZipformerRelativeAttentionOutputs ZipformerRelativeAttentionModule::build_defaul
         SliceModule({0, seq, left_context}).build(ctx, all_keys);
 
     const auto position =
-        compact_relative_position(
+        zipformer_relative_positions(
             seq,
             left_context,
             config_.position_dim);

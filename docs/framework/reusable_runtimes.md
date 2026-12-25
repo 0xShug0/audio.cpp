@@ -15,6 +15,7 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [T5EncoderRuntime](../../include/engine/framework/modules/text_encoders/t5_encoder_runtime.h) | `encode`, `encode_batch`, `release_graphs`, `release_weights` | T5 Base or T5Gemma text encoder, optional output projection |
 | [Qwen3AudioEncoderRuntime](../../include/engine/framework/modules/speech_encoders/qwen3_audio_encoder_runtime.h) | `encode(Qwen3AudioFeatures)` | Qwen3 audio tower/projector, not arbitrary mel encoders |
 | [RopeTransformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h) | `prepare`, `input`, `attention_mask`, `output`, `run`, `release_workspace` | RoPE encoder math with optional model-owned graph head |
+| [ZipformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h) | `encode`, `reset`, `release_graphs` | Offline and streaming Zipformer2 speech encoders with per-stack configuration |
 | [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
 | [VitsRuntime](../../include/engine/framework/modules/speech_decoders/vits_runtime.h) | `synthesize`, `cached_graph_count`, `release_runtime_graphs` | Token IDs → relative attention encoder → deterministic or stochastic duration → inverse flow → HiFi-GAN waveform |
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count`, `release_runtime_graphs` | Compatible mel → spectral head → ISTFT waveform |
@@ -63,6 +64,12 @@ The execution context must outlive the runtime. Tokenization, normalization and
 checkpoint configuration parsing stay with the caller. To preserve a fused pipeline,
 use `ModernBertEncoderModule` directly inside the caller's session-owned graph with
 the same weight bindings.
+
+Zipformer keeps separate subsampling and encoder graphs. Pass the output of
+`zipformer_fbank` to `encode`. For streaming checkpoints, advance the offset by
+`chunk_shift` feature frames. Call `reset` before a new utterance to clear history
+while keeping the graphs. Offline checkpoints reuse matching frame counts.
+`release_graphs` drops both graphs and their state while retaining the weights.
 
 CLAP caches its log-mel frontend and encoder in one `PreparedGraph` per active
 batch size. The host converts log-mel features to images between the two

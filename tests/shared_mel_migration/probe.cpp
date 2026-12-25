@@ -1,6 +1,7 @@
 #include "engine/community_models/glm_tts/frontend.h"
 #include "engine/community_models/mira_tts/speaker_encoder.h"
-#include "engine/community_models/kroko_asr/frontend.h"
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
+#include "engine/framework/runtime/session.h"
 #include "components/component_weights.h"
 #include "engine/models/seed_vc/whisper_content.h"
 #include "engine/framework/debug/trace.h"
@@ -147,9 +148,9 @@ int main(int argc, char ** argv) try {
         const auto glm_camp = engine::models::glm_tts::compute_glm_tts_campplus_fbank(audio);
         write(out / ("glm_tts_campplus_" + suffix), glm_camp.values,
               glm_camp.frames, glm_camp.dims);
-        const auto kroko = engine::models::kroko_asr::compute_kroko_fbank(audio);
+        const auto kroko = engine::modules::zipformer_fbank(audio);
         write(out / ("kroko_asr_fbank_" + suffix), kroko.values,
-              kroko.frames, kroko.feature_dim);
+              kroko.frames, kroko.channels);
 
         const auto niagara = niagara_frontend.extract(audio);
         write(out / ("niagara_asr_" + suffix), niagara.values,

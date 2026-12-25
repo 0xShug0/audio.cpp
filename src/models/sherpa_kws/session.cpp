@@ -1,10 +1,8 @@
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
 #include "engine/models/sherpa_kws/session.h"
 
 #include "engine/models/sherpa_kws/assets.h"
-#include "engine/models/sherpa_kws/encoder.h"
-#include "engine/models/sherpa_kws/frontend.h"
 #include "engine/models/sherpa_kws/keyword_decoder.h"
-#include "engine/models/sherpa_kws/zipformer.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/runtime/options.h"
@@ -84,8 +82,7 @@ public:
             std::shared_ptr<const Assets> assets,
             std::shared_ptr<const model_spec::ModelContract> contract)
         : RuntimeSessionBase(options), task_(task), assets_(std::move(assets)), contract_(std::move(contract)),
-          decoder_(assets_), subsampling_(assets_, execution_context()), zipformer_(assets_, execution_context()),
-          chunk_(static_cast<size_t>(assets_->config.chunk_size * assets_->config.feature_dim), 0.0F) {
+          decoder_(assets_), encoder_(execution_context(), *assets_->weights, assets_->config.encoder, assets_->config.family) {
         if (task_.task != runtime::VoiceTaskKind::WakeWord) {
             throw std::runtime_error("sherpa KWS supports the wake-word task");
         }
@@ -176,8 +173,7 @@ private:
 
     void reset_runtime() {
         decoder_.reset();
-        subsampling_.reset();
-        zipformer_.reset();
+        encoder_.reset();
         audio_ = {16000, 1, {}};
         detections_.clear();
         processed_features_ = 0;
@@ -189,22 +185,15 @@ private:
         if (audio_.samples.empty()) return;
         const auto input = final ? with_tail_padding(audio_) : audio_;
         const auto frontend_started = std::chrono::steady_clock::now();
-        const auto features = compute_sherpa_fbank(input);
+        const auto features = engine::modules::zipformer_fbank(input);
         debug::timing_log_scalar("sherpa_kws.frontend_ms", debug::elapsed_ms(frontend_started));
-        const int64_t chunk_size = assets_->config.chunk_size;
-        const int64_t shift = assets_->config.chunk_shift;
-        const int64_t dim = assets_->config.feature_dim;
+        const int64_t chunk_size = assets_->config.encoder.chunk_size;
+        const int64_t shift = assets_->config.encoder.chunk_shift;
         while (processed_features_ < features.frames) {
             if (!final && processed_features_ + chunk_size + 1 > features.frames) break;
-            std::fill(chunk_.begin(), chunk_.end(), 0.0F);
-            const int64_t available = std::min(chunk_size, features.frames - processed_features_);
-            std::copy_n(features.values.data() + processed_features_ * dim, available * dim, chunk_.data());
-            const auto embedded = subsampling_.encode_subsampled_chunk(chunk_);
-            const auto encoded = zipformer_.encode_chunk(embedded.values);
-            const int64_t consumed = std::min(shift, features.frames - processed_features_);
-            const int64_t valid = std::min<int64_t>(encoded.frames, (consumed + 3) / 4);
+            const auto encoded = encoder_.encode(features, processed_features_);
             const auto decoder_started = std::chrono::steady_clock::now();
-            const auto detections = decoder_.append(encoded.values, valid, encoded.channels);
+            const auto detections = decoder_.append(encoded.values, encoded.frames, encoded.channels);
             debug::timing_log_scalar("sherpa_kws.decoder_ms", debug::elapsed_ms(decoder_started));
             for (const auto & detection : detections) {
                 runtime::SpeechSegment segment;
@@ -222,9 +211,7 @@ private:
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     KeywordDecoder decoder_;
-    SherpaEncoderRuntime subsampling_;
-    SherpaZipformerRuntime zipformer_;
-    std::vector<float> chunk_;
+    modules::ZipformerEncoderRuntime encoder_;
     runtime::AudioBuffer audio_{16000, 1, {}};
     std::vector<runtime::SpeechSegment> detections_;
     int64_t processed_features_ = 0;
