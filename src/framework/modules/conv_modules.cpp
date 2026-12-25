@@ -602,7 +602,12 @@ core::TensorValue Conv1dModule::build(core::ModuleBuildContext & ctx,
     core::validate_rank_between(input, 3, 3, "input");
     core::validate_last_dim(input, config_.in_channels, "input");
     if (!config_.per_tap) {
-        return swap_conv1d_axes(ctx, build(ctx, swap_conv1d_axes(ctx, input), weights));
+        auto x = swap_conv1d_axes(ctx, input);
+        // CPU im2col requires a unit frame stride even when GGML treats a singleton axis as contiguous.
+        if (ctx.backend_type == core::BackendType::Cpu && x.tensor->nb[0] != ggml_type_size(x.type)) {
+            x = core::wrap_tensor(ggml_cont(ctx.ggml, x.tensor), x.shape, x.type);
+        }
+        return swap_conv1d_axes(ctx, build(ctx, x, weights));
     }
     core::validate_shape(weights.weight, core::TensorShape::from_dims(
         {config_.out_channels, config_.in_channels, config_.kernel_size}), "weight");

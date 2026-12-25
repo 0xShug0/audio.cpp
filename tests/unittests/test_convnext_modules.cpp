@@ -61,6 +61,34 @@ void check_pointwise(modules::Conv1dLayout layout, modules::PointwiseConv1dImpl 
     }
 }
 
+void check_single_frame_pointwise() {
+    core::ExecutionContext execution({core::BackendType::Cpu, 0, 2});
+    core::PreparedGraph graph(execution, {"test.pointwise.single_frame", 1024 * 1024, 128});
+    auto &ctx = graph.build_context();
+    const auto x = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, 64}));
+    const auto w = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({32, 64, 1}));
+    ggml_set_input(x.tensor);
+    ggml_set_input(w.tensor);
+    const modules::PointwiseConv1dModule conv({64, 32, false, modules::PointwiseConv1dImpl::Conv1d,
+                                               modules::Conv1dLayout::ChannelsLast});
+    const auto y = conv.build(ctx, x, {w, std::nullopt});
+    ggml_set_output(y.tensor);
+    ggml_build_forward_expand(graph.graph(), y.tensor);
+    graph.allocate();
+
+    std::vector<float> input(64), kernel(32 * 64), expected(32);
+    for (int i = 0; i < 64; ++i) input[i] = float(i);
+    for (int c = 0; c < 32; ++c) {
+        kernel[c * 64 + c] = 1;
+        kernel[c * 64 + 63 - c] = -1;
+        expected[c] = input[c] - input[63 - c];
+    }
+    core::write_tensor_f32(x, input);
+    core::write_tensor_f32(w, kernel);
+    graph.compute();
+    test::require(core::read_tensor_f32(y.tensor) == expected, "single-frame channels-last convolution");
+}
+
 void check(bool grn, modules::ConvNeXtActivation activation = modules::ConvNeXtActivation::Gelu) {
     constexpr int batches = 2, frames = 5, channels = 2, hidden = 3;
     const std::vector<float> dw{.1f, .4f, -.1f, -.2f, .5f, .3f}, db{.05f, -.02f};
@@ -167,6 +195,7 @@ int main(int argc, char **argv) {
             check_pointwise(layout, modules::PointwiseConv1dImpl::Linear, false, true);
             check_pointwise(layout, modules::PointwiseConv1dImpl::Linear, true, false);
         }
+        check_single_frame_pointwise();
         check(false);
         check(true);
         check(true, modules::ConvNeXtActivation::Silu);
