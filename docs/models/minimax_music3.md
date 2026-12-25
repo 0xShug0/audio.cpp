@@ -147,6 +147,11 @@ this does not select a faster conditional-only path. Zero is rejected.
 
 ## Performance options
 
+CUDA and Vulkan reuse batched AR decode scratch buffers and run pointwise DAC
+convolutions as linear projections. Vulkan also uses Flash Attention in the flow
+transformer. These paths are active with either performance preset. Floating-point
+rounding can change the waveform.
+
 Attention buckets retain all valid history, but numerical differences can change
 sampled songs. The preset does not change weight precision, flow steps,
 `mem_saver`, pipeline overlap, CFG reuse or chunk hops.
@@ -162,8 +167,7 @@ no checkpoint conversion is required.
 Explicit `minimax_music3.kv_cache_alignment=1` restores normal attention even
 when the preset is selected.
 
-Everything below is opt-in; the defaults reproduce the reference trajectory
-exactly. The two cheapest wins that need no extra GGUFs are
+The following controls are opt-in. The two cheapest wins that need no extra GGUFs are
 `flow_uncond_interval=3` and `flow_chunk_hop_frames=150`.
 
 Request options:

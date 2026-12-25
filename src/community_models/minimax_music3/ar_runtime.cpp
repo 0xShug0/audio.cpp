@@ -336,6 +336,8 @@ struct MiniMaxMusic3ArRuntime::Impl {
             graph_arena_bytes);
         qwen_config.evict_cuda_graph_cache_on_release = evict_cuda_graph_cache_on_release;
         qwen_config.batched_attention_alignment = perf.kv_cache_alignment > 1 ? perf.kv_cache_alignment : 0;
+        qwen_config.reuse_batched_decode_scratch =
+            execution.backend_type() == core::BackendType::Cuda || execution.backend_type() == core::BackendType::Vulkan;
         qwen_config.return_hidden = true;
         if (global_weights.lm_head_layout == MiniMaxMusic3LmHeadLayout::FullVocab) {
             qwen_config.logits_readback_token_ids = semantic_logits_readback_token_ids(MiniMaxMusic3Prompt{});

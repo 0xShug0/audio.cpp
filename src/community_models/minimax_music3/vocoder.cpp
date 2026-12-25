@@ -88,6 +88,8 @@ struct MiniMaxMusic3VocoderRuntime::Impl {
         options.trace_name = "minimax_music3.vocoder";
         options.weight_context_bytes = weight_context_bytes;
         options.weight_storage_type = storage_type;
+        const auto backend = execution.backend_type();
+        options.pointwise_as_linear = backend == core::BackendType::Cuda || backend == core::BackendType::Vulkan;
         decoder = std::make_unique<codecs::DacAutoencoderRuntime>(source, execution, decoder_config(*assets), options);
         source.release_storage();
     }
