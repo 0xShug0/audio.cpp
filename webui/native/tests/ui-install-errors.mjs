@@ -220,6 +220,34 @@ try {
     console.log('PASS gated/error size notes and synchronous install start errors display actual reasons');
     await context.close();
   }
+
+  // An up-to-date selection must not hide an update for another package.
+  {
+    const { context, page, errors } = await openModelsPage({
+      packageSizes: [
+        { id: 'yue2_main_q8_0', installed: true, state: 'ok', version_state: 'up_to_date' },
+        { id: 'yue2_main_q4_0', installed: true, state: 'ok', version_state: 'update_available' }
+      ]
+    });
+    const filter = page.getByLabel('Installation status');
+    const row = page.locator('.model-row').filter({ hasText: 'Yue2 3B' });
+    const variants = row.locator('select');
+    await variants.selectOption('yue2_main_q8_0');
+    await filter.selectOption('updates');
+    await row.getByText('Update available', { exact: true }).waitFor();
+    assert.equal(await page.locator('.model-row').count(), 1);
+    assert.equal(await variants.inputValue(), 'yue2_main_q4_0');
+    assert.equal(await variants.locator('option').count(), 1);
+    await row.locator('summary').click();
+    assert.ok(await row.getByRole('button', { name: 'Update', exact: true }).isVisible());
+    await page.locator('.filters input').fill('no-such-model');
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    assert.equal(await filter.inputValue(), 'all');
+    assert.equal(await variants.inputValue(), 'yue2_main_q8_0');
+    assert.deepEqual(errors, []);
+    console.log('PASS update filter finds outdated variants and restores the previous selection');
+    await context.close();
+  }
 } finally {
   await browser.close();
 }
