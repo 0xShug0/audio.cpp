@@ -72,7 +72,8 @@ struct MiniMaxMusic3VocoderRuntime::Impl {
         size_t input_graph_arena_bytes,
         size_t weight_context_bytes,
         assets::TensorStorageType storage_type,
-        bool input_evict_cuda_graph_cache_on_release)
+        bool input_evict_cuda_graph_cache_on_release,
+        MiniMaxMusic3PerfOptions perf)
         : assets(std::move(input_assets)),
           execution(input_execution),
           graph_arena_bytes(input_graph_arena_bytes),
@@ -90,6 +91,11 @@ struct MiniMaxMusic3VocoderRuntime::Impl {
         options.weight_storage_type = storage_type;
         const auto backend = execution.backend_type();
         options.pointwise_as_linear = backend == core::BackendType::Cuda || backend == core::BackendType::Vulkan;
+        if (perf.implicit_gemm) {
+            options.decoder_conv = codecs::DacConvImpl::ImplicitGemm;
+            if (storage_type == assets::TensorStorageType::Native)
+                options.temporal_weight_storage = assets::TensorStorageType::F16;
+        }
         decoder = std::make_unique<codecs::DacAutoencoderRuntime>(source, execution, decoder_config(*assets), options);
         source.release_storage();
     }
@@ -183,14 +189,16 @@ MiniMaxMusic3VocoderRuntime::MiniMaxMusic3VocoderRuntime(
     size_t graph_arena_bytes,
     size_t weight_context_bytes,
     assets::TensorStorageType storage_type,
-    bool evict_cuda_graph_cache_on_release)
+    bool evict_cuda_graph_cache_on_release,
+    MiniMaxMusic3PerfOptions perf)
     : impl_(std::make_unique<Impl>(
           std::move(assets),
           execution,
           graph_arena_bytes,
           weight_context_bytes,
           storage_type,
-          evict_cuda_graph_cache_on_release)) {}
+          evict_cuda_graph_cache_on_release,
+          perf)) {}
 
 MiniMaxMusic3VocoderRuntime::~MiniMaxMusic3VocoderRuntime() = default;
 

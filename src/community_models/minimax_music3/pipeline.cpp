@@ -673,7 +673,8 @@ struct MiniMaxMusic3PipelineRuntime::Impl {
             graph_arena_bytes,
             weight_context_bytes,
             storage_type,
-            memory_saver);
+            memory_saver,
+            perf);
     }
 
     core::ExecutionContext & execution;

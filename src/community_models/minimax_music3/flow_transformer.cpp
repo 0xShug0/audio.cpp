@@ -295,7 +295,8 @@ struct MiniMaxMusic3FlowTransformerRuntime::Impl {
             k = modules::TransposeModule({{0, 2, 1, 3}, k.shape.rank}).build(ctx, k);
             v = modules::TransposeModule({{0, 2, 1, 3}, v.shape.rank}).build(ctx, v);
             const bool flash_ok = core::uses_ggml_cuda_or_hip_backend(execution.backend_type()) ||
-                                  execution.backend_type() == core::BackendType::Vulkan;
+                                  execution.backend_type() == core::BackendType::Vulkan ||
+                                  execution.backend_type() == core::BackendType::Metal;
             auto attn = modules::ScaledDotProductAttentionModule({
                 config.head_dim,
                 flash_ok
