@@ -69,9 +69,8 @@
     if (!sizes[choice.id]) return sizeState === 'failed' ? 'Status unavailable' : 'Checking';
     return 'Not installed';
   }
-  function selectedChoice(entry: CatalogEntry, selections: Record<string, string>, sizes: Record<string, ModelPackageSize>) {
-    const packages = entry.install_packages || [];
-    return packages.find((p) => p.id === selections[entry.id]) || packages.find((p) => sizes[p.id]?.installed) || packages[0];
+  function hasUpdate(size?: ModelPackageSize) {
+    return size?.installed && size.version_state === 'update_available';
   }
   function installedCount(entries: CatalogEntry[], sizes: Record<string, ModelPackageSize>) {
     return new Set(entries.flatMap((e) => (e.install_packages || []).filter((p) => sizes[p.id]?.installed).map((p) => p.id))).size;
@@ -79,9 +78,12 @@
   $: filteredGroups = groups.map((group) => ({ ...group, entries: group.entries.filter((entry) => {
     const tagText = entry.added_date ? `${entry.added_date} ${entry.first_tag || 'unreleased'}` : '';
     const matches = `${group.label} ${entry.display_name} ${entry.family} ${tagText}`.toLowerCase().includes(search.trim().toLowerCase());
+    if (!matches || (task && workflowForEntry(entry) !== task)) return false;
+    if (installation === 'all') return true;
+    if (installation === 'updates') return entry.install_packages?.some((p) => hasUpdate(packageSizes[p.id]));
     const installed = installedCount([entry], packageSizes) > 0;
     const known = !!entry.install_packages?.length && entry.install_packages.every((p) => !!packageSizes[p.id]);
-    return matches && (!task || workflowForEntry(entry) === task) && (installation === 'all' || (installation === 'installed' ? installed : known && !installed));
+    return installation === 'installed' ? installed : known && !installed;
   }) })).filter((g) => g.entries.length);
   $: visibleGroups = sortModelGroups(filteredGroups, sort);
   function packageSizeNote(size: ModelPackageSize | undefined) {
@@ -139,7 +141,7 @@
   <div class="filters">
     <input type="search" aria-label="Search models" placeholder="Search models, families, or release tags" bind:value={search} />
     <select aria-label="Task" bind:value={task}><option value="">All tasks</option>{#each workflows as w}<option value={w.id}>{w.label}</option>{/each}</select>
-    <select aria-label="Installation status" bind:value={installation}><option value="all">All models</option><option value="installed">Installed</option><option value="missing">Not installed</option></select>
+    <select aria-label="Installation status" bind:value={installation}><option value="all">All models</option><option value="installed">Installed</option><option value="missing">Not installed</option><option value="updates">Update available</option></select>
     <select aria-label="Sort models" bind:value={sort}>{#each MODEL_LIBRARY_SORT_OPTIONS as option}<option value={option.id}>{option.label}</option>{/each}</select>
   </div>
   <div class="result-count">{visibleGroups.reduce((n, g) => n + g.entries.length, 0)} models · {sortModeLabel(sort)}</div>
@@ -166,7 +168,10 @@
       {#if group.entries.length > 1}<header><h2>{group.label}</h2><span class:installed={installedCount(group.entries, packageSizes) > 0}>{installedCount(group.entries, packageSizes) ? `${installedCount(group.entries, packageSizes)} package${installedCount(group.entries, packageSizes) === 1 ? '' : 's'} installed` : group.entries.every((e) => !e.install_packages?.length) ? 'Manual setup' : group.entries.some((e) => e.install_packages?.some((p) => !packageSizes[p.id])) ? 'Status pending' : 'Not installed'}</span></header>{/if}
       {#each group.entries as entry (entry.id)}
         {@const packageCount = new Set((entry.install_packages || []).map((p) => p.id)).size}
-        {@const choice = selectedChoice(entry, choices, packageSizes)}
+        {@const packages = installation === 'updates'
+          ? entry.install_packages?.filter((p) => hasUpdate(packageSizes[p.id])) || []
+          : entry.install_packages || []}
+        {@const choice = packages.find((p) => p.id === choices[entry.id]) || packages.find((p) => packageSizes[p.id]?.installed) || packages[0]}
         {@const job = choice ? installJobs[choice.id] : undefined}
         {@const installed = choice && packageSizes[choice.id]?.installed}
         {@const busy = group.entries.some((e) => e.install_packages?.some((p) => active(installJobs[p.id])))}
@@ -174,10 +179,10 @@
         <div class="model-row">
           <div class="identity"><strong>{entry.display_name}</strong><span>{taskLabel(entry)}</span>{#if addedBadge}<span class="added-meta">{addedBadge}</span>{/if}{#if packageCount && entry.install_packages?.every((p) => !!packageSizes[p.id])}<span>{installedCount([entry], packageSizes)} of {packageCount} packages installed</span>{/if}</div>
           {#if choice}
-            <div class="package"><label for={`package-${entry.id}`}>Package ({packageCount})</label><select id={`package-${entry.id}`} value={choice.id} on:change={(event) => choices = { ...choices, [entry.id]: event.currentTarget.value }}>
-              {#each entry.install_packages || [] as p}<option value={p.id}>{p.label} · {packageStatus(p, packageSizes, installJobs, packageSizeState)}</option>{/each}
+            <div class="package"><label for={`package-${entry.id}`}>Package ({installation === 'updates' ? packages.length : packageCount})</label><select id={`package-${entry.id}`} value={choice.id} on:change={(event) => choices = { ...choices, [entry.id]: event.currentTarget.value }}>
+              {#each packages as p}<option value={p.id}>{p.label} · {packageStatus(p, packageSizes, installJobs, packageSizeState)}</option>{/each}
             </select><span class:size-warning={packageSizes[choice.id]?.state === 'gated' || packageSizes[choice.id]?.state === 'error'}>{packageSizeNote(packageSizes[choice.id])}</span></div>
-            <div class="state" class:installed><strong>{installed ? '✓ Installed' : packageStatus(choice, packageSizes, installJobs, packageSizeState)}</strong>{#if installed && packageSizes[choice.id]?.version_state === 'update_available'}<span>Update available</span>{/if}</div>
+            <div class="state" class:installed><strong>{installed ? '✓ Installed' : packageStatus(choice, packageSizes, installJobs, packageSizeState)}</strong>{#if hasUpdate(packageSizes[choice.id])}<span>Update available</span>{/if}</div>
             <div class="actions"><button class="primary" disabled={!installed && (active(job) || !packageSizes[choice.id])} on:click={() => installed ? openModel(entry, choice) : installPackage(entry, choice)}>{installed ? 'Open in Studio' : 'Download'}</button>
               {#if installed}<details class="manage"><summary aria-label={`Manage ${entry.display_name}`}>Manage</summary><div>{#if packageSizes[choice.id]?.version_state === 'update_available'}<button disabled={busy} on:click={() => installPackage(entry, choice, true)}>Update</button>{/if}<button disabled={busy} on:click={() => removePackage(entry, choice)}>Remove</button></div></details>{/if}
             </div>
