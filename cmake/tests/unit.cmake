@@ -233,6 +233,11 @@ add_engine_test(mel_spectrogram_frontend_test tests/unittests/test_mel_spectrogr
 # midi_file
 add_engine_test(midi_file_test tests/unittests/test_midi_file.cpp)
 
+# musicgen delay pattern, sinusoidal positions and sampling (header-only components)
+if (musicgen IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(musicgen_pattern_test tests/musicgen/test_pattern.cpp)
+endif()
+
 # Framework model-family routing contracts
 add_engine_test(model_routing_test
     tests/unittests/test_model_routing.cpp

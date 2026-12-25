@@ -1156,6 +1156,11 @@ target_include_directories(mms_text_processor_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/external/llama_tokenizer)
 add_engine_test(mms_wav2vec2_positional_conv_test tests/unittests/test_mms_wav2vec2_positional_conv.cpp)
 
+# musicgen (greedy parity probe; checkpoint-dependent, run manually with a GGUF)
+if (musicgen IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(musicgen_parity_probe tests/musicgen/parity_probe.cpp)
+endif()
+
 # moonshine_asr
 if (ENGINE_ENABLE_NEON AND moonshine_asr IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(moonshine_neon_decoder_test tests/unittests/test_moonshine_neon_decoder.cpp

@@ -3369,6 +3369,18 @@ audiocpp_add_model(soulx_singer
     LOADERS engine::models::soulx_singer::make_soulx_singer_loader
 )
 
+audiocpp_add_model(musicgen
+    SOURCES
+        src/community_models/musicgen/assets.cpp
+        src/community_models/musicgen/codec.cpp
+        src/community_models/musicgen/pipeline.cpp
+        src/community_models/musicgen/session.cpp
+    INCLUDES
+        engine/community_models/musicgen/pipeline.h
+    LOADERS
+        engine::community_models::musicgen::make_musicgen_loader
+)
+
 audiocpp_add_model(soprano_tts
     SOURCES
         src/community_models/soprano_tts/assets.cpp
