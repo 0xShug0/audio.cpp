@@ -591,7 +591,7 @@ void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
     ggml_build_forward_expand(graph->graph, graph->output.tensor);
 
     // Elides redundant nodes (broadcast repeats folded into the consuming op,
-    // reshape/view no-ops, etc.) from the graph once at build time, before
+    // identity copies) from the graph once at build time, before
     // allocation — the cached graph is reused across every subsequent encode()
     // call at this input length, so this cost is amortized to ~zero and every
     // reused call benefits from the smaller node count.

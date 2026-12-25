@@ -206,14 +206,15 @@ GraphOptimizationOptions graph_optimization_options_for_backend(
 
     switch (backend) {
         case GraphOptimizationBackend::Cpu:
-            // Pure graph rewrites plus CPU direct-execution schedule pruning.
+            // Views stay in the graph. ggml_gallocr counts them from the nodes it is given, and without
+            // them it reuses their storage too early or never. The CPU executor skips them anyway.
             options.fold_broadcast_repeats = true;
             options.fold_commutative_lhs_repeats = true;
             options.fold_two_sided_broadcast_repeats = true;
             options.fold_unary_broadcast_repeats = true;
             options.fold_identity_materializations = true;
-            options.elide_noop_nodes = true;
-            options.elide_metadata_only_ops = true;
+            options.elide_noop_nodes = false;
+            options.elide_metadata_only_ops = false;
             break;
 
         case GraphOptimizationBackend::Gpu:
