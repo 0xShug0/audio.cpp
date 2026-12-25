@@ -50,9 +50,46 @@ runtime::AudioBuffer resample_mono_audio(
 
 }  // namespace
 
+EmbedReferenceOutputs prepare_s3_reference(
+    const modules::S3TokenizerRuntime & tokenizer,
+    const CAMPPlusEncoderComponent & speaker_encoder,
+    const runtime::AudioBuffer & audio_24k,
+    const runtime::AudioBuffer & audio_16k) {
+    EmbedReferenceOutputs result;
+    const auto prompt_mel_start = std::chrono::steady_clock::now();
+    auto prompt_mel = components::compute_s3_prompt_mel(audio_24k);
+    result.prompt_mel_ms = engine::debug::elapsed_ms(prompt_mel_start);
+    const auto speaker_start = std::chrono::steady_clock::now();
+    auto speaker_embedding = speaker_encoder.embed_from_audio(audio_16k);
+    result.speaker_ms = engine::debug::elapsed_ms(speaker_start);
+    const auto gen_tokenizer_start = std::chrono::steady_clock::now();
+    auto gen_prompt_tokens = tokenizer.tokenize(audio_16k);
+    result.tokenizer_ms = engine::debug::elapsed_ms(gen_tokenizer_start);
+    const int64_t expected_token_count = prompt_mel.frames / 2;
+    if (gen_prompt_tokens.token_count != expected_token_count) {
+        const int64_t keep = std::min(gen_prompt_tokens.token_count, expected_token_count);
+        gen_prompt_tokens.tokens.resize(static_cast<size_t>(keep));
+        gen_prompt_tokens.token_count = keep;
+    }
+    result.prompt_tokens = std::move(gen_prompt_tokens.tokens);
+    result.prompt_token_count = gen_prompt_tokens.token_count;
+    result.prompt_feat.assign(static_cast<size_t>(prompt_mel.frames * prompt_mel.n_mels), 0.0f);
+    for (int64_t mel_bin = 0; mel_bin < prompt_mel.n_mels; ++mel_bin) {
+        for (int64_t frame = 0; frame < prompt_mel.frames; ++frame) {
+            result.prompt_feat[static_cast<size_t>(frame * prompt_mel.n_mels + mel_bin)] =
+                prompt_mel.mel[static_cast<size_t>(mel_bin * prompt_mel.frames + frame)];
+        }
+    }
+    result.prompt_feat_frames = prompt_mel.frames;
+    result.prompt_feat_dims = prompt_mel.n_mels;
+    result.embedding = std::move(speaker_embedding.embedding);
+    result.embedding_size = speaker_embedding.embedding_size;
+    return result;
+}
+
 ChatterboxConditionalsComponent::ChatterboxConditionalsComponent(
     engine::models::chatterbox::VoiceEncoderComponent voice_encoder,
-    engine::models::chatterbox::S3TokenizerComponent tokenizer,
+    modules::S3TokenizerRuntime tokenizer,
     engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder,
     ChatterboxPromptPrepConfig config)
     : voice_encoder_(std::move(voice_encoder)),
@@ -91,34 +128,7 @@ ChatterboxConditionalsOutputs ChatterboxConditionalsComponent::prepare(
 
     ChatterboxConditionalsOutputs outputs;
     const auto gen_start = std::chrono::steady_clock::now();
-    const auto prompt_mel_start = std::chrono::steady_clock::now();
-    auto prompt_mel = components::compute_s3_prompt_mel(generator_audio);
-    outputs.gen.prompt_mel_ms = engine::debug::elapsed_ms(prompt_mel_start);
-    const auto speaker_start = std::chrono::steady_clock::now();
-    auto speaker_embedding = speaker_encoder_.embed_from_audio(generator_audio_16k);
-    outputs.gen.speaker_ms = engine::debug::elapsed_ms(speaker_start);
-    const auto gen_tokenizer_start = std::chrono::steady_clock::now();
-    auto gen_prompt_tokens = tokenizer_.tokenize(generator_audio_16k, std::nullopt);
-    outputs.gen.tokenizer_ms = engine::debug::elapsed_ms(gen_tokenizer_start);
-    const int64_t expected_token_count = prompt_mel.frames / 2;
-    if (gen_prompt_tokens.token_count != expected_token_count) {
-        const int64_t keep = std::min(gen_prompt_tokens.token_count, expected_token_count);
-        gen_prompt_tokens.tokens.resize(static_cast<size_t>(keep));
-        gen_prompt_tokens.token_count = keep;
-    }
-    outputs.gen.prompt_tokens = std::move(gen_prompt_tokens.tokens);
-    outputs.gen.prompt_token_count = gen_prompt_tokens.token_count;
-    outputs.gen.prompt_feat.assign(static_cast<size_t>(prompt_mel.frames * prompt_mel.n_mels), 0.0f);
-    for (int64_t mel_bin = 0; mel_bin < prompt_mel.n_mels; ++mel_bin) {
-        for (int64_t frame = 0; frame < prompt_mel.frames; ++frame) {
-            outputs.gen.prompt_feat[static_cast<size_t>(frame * prompt_mel.n_mels + mel_bin)] =
-                prompt_mel.mel[static_cast<size_t>(mel_bin * prompt_mel.frames + frame)];
-        }
-    }
-    outputs.gen.prompt_feat_frames = prompt_mel.frames;
-    outputs.gen.prompt_feat_dims = prompt_mel.n_mels;
-    outputs.gen.embedding = std::move(speaker_embedding.embedding);
-    outputs.gen.embedding_size = speaker_embedding.embedding_size;
+    outputs.gen = prepare_s3_reference(tokenizer_, speaker_encoder_, generator_audio, generator_audio_16k);
     outputs.gen_ms = engine::debug::elapsed_ms(gen_start);
     engine::debug::timing_log_scalar("chatterbox.voice_clone.prepare.gen.total_ms", outputs.gen_ms);
     engine::debug::timing_log_scalar("chatterbox.voice_clone.prepare.gen.prompt_mel_ms", outputs.gen.prompt_mel_ms);
@@ -131,7 +141,7 @@ ChatterboxConditionalsOutputs ChatterboxConditionalsComponent::prepare(
     outputs.t3.speaker_embedding_size = static_cast<int64_t>(outputs.t3.speaker_embedding.size());
     engine::debug::timing_log_scalar("chatterbox.voice_clone.prepare.voice_encoder_ms", outputs.voice_encoder_ms);
 
-    TokenizerOutputs prompt_tokens;
+    modules::S3TokenizerOutputs prompt_tokens;
     if (config_.t3_speech_cond_prompt_len > 0) {
         const auto prompt_tokenizer_start = std::chrono::steady_clock::now();
         prompt_tokens = tokenizer_.tokenize(tokenizer_audio, config_.t3_speech_cond_prompt_len);

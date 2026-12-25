@@ -35,7 +35,7 @@ struct ChatterboxVoiceConversionOutputs {
 class ChatterboxVCComponent {
 public:
     ChatterboxVCComponent(
-        engine::models::chatterbox::S3TokenizerComponent tokenizer_component,
+        modules::S3TokenizerRuntime tokenizer_component,
         engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder,
         std::unique_ptr<engine::codecs::s3gen::S3GenRuntime> s3gen,
         ChatterboxPromptPrepConfig prompt_prep_config,
@@ -61,7 +61,7 @@ public:
         const ChatterboxVoiceConversionConfig & config = {}) const;
 
 private:
-    engine::models::chatterbox::S3TokenizerComponent tokenizer_;
+    modules::S3TokenizerRuntime tokenizer_;
     engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder_;
     std::unique_ptr<engine::codecs::s3gen::S3GenRuntime> s3gen_;
     ChatterboxPromptPrepConfig prompt_prep_config_;

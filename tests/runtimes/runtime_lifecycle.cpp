@@ -28,7 +28,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/speaker_encoders/ecapa_tdnn_runtime.h"
-#include "engine/framework/modules/speech_encoders/s3_tokenizer.h"
+#include "engine/framework/modules/speech_encoders/s3_tokenizer_runtime.h"
 #include "engine/framework/modules/vocoders/vocos_vocoder.h"
 
 #include <algorithm>
@@ -875,22 +875,20 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
             }, "qwen3_tts.speech_tokenizer_encoder graph execution failed");
         })},
         {"s3", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
-            const auto construction = find_arg(argc, argv, "--construction").value_or("factory");
-            if (construction != "factory" && construction != "weights") throw std::runtime_error("expected factory or weights construction");
-            std::shared_ptr<const engine::modules::S3TokenizerWeights> weights;
-            if (construction == "weights") {
-                auto loaded = engine::modules::S3TokenizerComponent::load_from_source(source, execution);
-                weights = loaded.weights();
-                std::cout << "public_weights_constructor valid_loaded_weights=1" << std::endl;
-            }
+            engine::modules::S3TokenizerConfig config;
+            if (minitts::cli::has_arg(argc, argv, "--f32")) config.weight_storage_type = engine::assets::TensorStorageType::F32;
             const auto make = [&] {
-                if (weights) return std::make_unique<engine::modules::S3TokenizerComponent>(weights, execution);
-                return std::make_unique<engine::modules::S3TokenizerComponent>(
-                    engine::modules::S3TokenizerComponent::load_from_source(source, execution));
+                return std::make_unique<engine::modules::S3TokenizerRuntime>(execution, *source, config);
             };
-            const auto encode = [](auto & runtime, const auto & input) { return runtime.tokenize(input, std::nullopt).tokens; };
-            suite.run(make, encode, audio, b, c, larger, [](auto & runtime) { runtime.release_runtime_cache(); },
-                      "ggml_backend_graph_compute failed for S3 tokenizer");
+            const auto encode = [](auto & runtime, const auto & input) {
+                auto result = runtime.tokenize(input);
+                if (runtime.cached_graph_count() != 1) throw std::runtime_error("Missing S3 tokenizer graph");
+                return std::move(result.tokens);
+            };
+            suite.run(make, encode, audio, b, c, larger, [](auto & runtime) {
+                runtime.release_graphs();
+                if (runtime.cached_graph_count() != 0) throw std::runtime_error("S3 tokenizer graph retained after release");
+            }, "s3_tokenizer graph execution failed");
         })},
         {"wav2vec2", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
             auto config = engine::conditioners::MusicGenStyleConfig::mert_default().mert;

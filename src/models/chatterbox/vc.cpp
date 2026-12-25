@@ -77,7 +77,7 @@ runtime::AudioBuffer normalize_chatterbox_vc_audio_mono(
 }
 
 ChatterboxVCComponent::ChatterboxVCComponent(
-    engine::models::chatterbox::S3TokenizerComponent tokenizer_component,
+    modules::S3TokenizerRuntime tokenizer_component,
     engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder,
     std::unique_ptr<engine::codecs::s3gen::S3GenRuntime> s3gen,
     ChatterboxPromptPrepConfig prompt_prep_config,
@@ -116,7 +116,7 @@ EmbedReferenceOutputs ChatterboxVCComponent::prepare_target(const runtime::Audio
         normalize_chatterbox_vc_audio_mono(target_voice, 24000),
         prompt_prep_config_.decoder_condition_samples);
     const auto target_16k = normalize_chatterbox_vc_audio_mono(target_24k, 16000);
-    return tokenizer_.embed_reference_from_wavs(speaker_encoder_, target_24k, target_16k);
+    return prepare_s3_reference(tokenizer_, speaker_encoder_, target_24k, target_16k);
 }
 
 ChatterboxVoiceConversionOutputs ChatterboxVCComponent::convert(
@@ -129,7 +129,7 @@ ChatterboxVoiceConversionOutputs ChatterboxVCComponent::convert(
     const auto source_16k = normalize_chatterbox_vc_audio_mono(source_audio, 16000);
 
     const auto source_tokenizer_start = std::chrono::steady_clock::now();
-    auto source_tokens = tokenizer_.tokenize(source_16k, std::nullopt);
+    auto source_tokens = tokenizer_.tokenize(source_16k);
     outputs.source_tokenizer_ms = engine::debug::elapsed_ms(source_tokenizer_start);
     outputs.source_speech_token_count = source_tokens.token_count;
     outputs.source_speech_tokens = source_tokens.tokens;

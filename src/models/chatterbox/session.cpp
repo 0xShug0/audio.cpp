@@ -197,10 +197,9 @@ std::unique_ptr<ChatterboxTTSComponent> make_chatterbox_component_for_language(
               multilingual_text_resources(assets))
         : load_chatterbox_english_tokenizer(assets.resources.require_file("english_tokenizer"));
     auto voice_encoder = VoiceEncoderComponent::load_from_source(*assets.voice_encoder_weights, options.backend);
-    auto s3_tokenizer = S3TokenizerComponent::load_from_source(
-        *assets.s3gen_weights,
-        execution_context,
-        component_weight_storage_type);
+    modules::S3TokenizerConfig tokenizer_config;
+    tokenizer_config.weight_storage_type = component_weight_storage_type;
+    modules::S3TokenizerRuntime s3_tokenizer(execution_context, *assets.s3gen_weights, tokenizer_config);
     engine::codecs::s3gen::S3GenConfig s3gen_config;
     auto s3gen = std::make_unique<engine::codecs::s3gen::S3GenRuntime>(
         assets.s3gen_weights, execution_context, s3gen_config,
@@ -228,10 +227,9 @@ std::unique_ptr<ChatterboxVCComponent> make_chatterbox_vc_component(
     const engine::core::ExecutionContext & execution_context,
     engine::assets::TensorStorageType component_weight_storage_type,
     bool mem_saver) {
-    auto s3_tokenizer = S3TokenizerComponent::load_from_source(
-        *assets.s3gen_weights,
-        execution_context,
-        component_weight_storage_type);
+    modules::S3TokenizerConfig tokenizer_config;
+    tokenizer_config.weight_storage_type = component_weight_storage_type;
+    modules::S3TokenizerRuntime s3_tokenizer(execution_context, *assets.s3gen_weights, tokenizer_config);
     engine::codecs::s3gen::S3GenConfig s3gen_config;
     auto s3gen = std::make_unique<engine::codecs::s3gen::S3GenRuntime>(
         assets.s3gen_weights, execution_context, s3gen_config,

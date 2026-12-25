@@ -38,7 +38,7 @@ class ChatterboxConditionalsComponent {
 public:
     ChatterboxConditionalsComponent(
         engine::models::chatterbox::VoiceEncoderComponent voice_encoder,
-        engine::models::chatterbox::S3TokenizerComponent tokenizer,
+        modules::S3TokenizerRuntime tokenizer,
         engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder,
         ChatterboxPromptPrepConfig config = {});
 
@@ -50,7 +50,7 @@ public:
 
 private:
     engine::models::chatterbox::VoiceEncoderComponent voice_encoder_;
-    engine::models::chatterbox::S3TokenizerComponent tokenizer_;
+    modules::S3TokenizerRuntime tokenizer_;
     engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder_;
     ChatterboxPromptPrepConfig config_;
 };

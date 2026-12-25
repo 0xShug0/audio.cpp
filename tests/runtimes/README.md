@@ -28,7 +28,7 @@ inside the entry. Use C to trigger a real shape change if the runtime pads audio
 
 Pass a release callback for retained graphs or `nullptr` when there is no
 applicable release operation. MusicGen style releases its graphs during inference. Output comparisons check
-recovery, but cannot prove graph or plan reuse. ECAPA, VITS, Vocos, VibeVoice and Qwen3 also check cache size after inference and each release.
+recovery, but cannot prove graph or plan reuse. ECAPA, VITS, Vocos, VibeVoice, S3 and Qwen3 also check cache size after inference and each release.
 
 Every registration supplies the exact CPU abort error. An optional second error
 covers an earlier stage. If the runtime owns a different execution context,
@@ -56,7 +56,8 @@ Run `framework_encoder_lifecycle_test` with `--model`, `--component`, the inputs
 |---|---|---|---|
 | `ecapa` | Qwen3-TTS Base GGUF | `model_weights` | Checks fixed-size embeddings across reference length changes |
 | `qwen3` | M5-TTS GGUF | `codec` | `--attention eager` or `--attention flash` |
-| `s3` | Chatterbox GGUF | `s3gen` | `--construction factory` or `--construction weights` |
+| `s3` | Chatterbox GGUF or KittenTTS2 GGUF (add `--f32` for KittenTTS2) | `s3gen` | Mono speech |
+| `s3` | CosyVoice3 GGUF | `speech_tokenizer` | Mono speech |
 | `wav2vec2` | ControlFoley GGUF | `mert` | Uses the published MERT configuration with graph retention enabled |
 | `musicgen_style` | ControlFoley GGUF | `mert` | `--aux-prefix musicgen_style` |
 | `vocos` | VoxMel-TTS, ZipVoice or SoulX-Singer GGUF | `vocos` | Use `--checkpoint` for the ZipVoice path constructor or `--soulx` for 128-bin mel and untrimmed output |
@@ -65,8 +66,7 @@ Run `framework_encoder_lifecycle_test` with `--model`, `--component`, the inputs
 | `zipformer_kws` | Sherpa KWS Zipformer GGUF | — | `--audio resources/wakeword/sherpa/en_0.wav` exercises cross-chunk history |
 
 Use `--prefix` where listed. For audio inputs, pass `--audio` with a mono speech recording such as `assets/resources/b.wav`. MERT expects
-24 kHz audio; the tests use up to four seconds for A and six seconds for D. The `weights` S3 construction path exercises its public constructor
-with valid weights loaded through the factory.
+24 kHz audio; the tests use up to four seconds for A and six seconds for D.
 
 Run each registration on CPU and each target GPU, sequentially. Every run
 executes the common sequence and automatically adds the backend-specific checks.
