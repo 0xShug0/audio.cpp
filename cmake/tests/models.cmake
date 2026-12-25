@@ -1604,6 +1604,11 @@ if (rosvot IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(rosvot_components tests/rosvot/components.cpp)
 endif()
 
+# sam_audio
+if (sam_audio IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(sam_audio_vision_embedding_test tests/sam_audio/test_vision_embedding.cpp)
+endif()
+
 # sanotts
 if (sanotts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(sanotts_neon_istft_test tests/unittests/test_sanotts_neon_istft.cpp)
