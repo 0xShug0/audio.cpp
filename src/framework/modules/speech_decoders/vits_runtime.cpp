@@ -102,7 +102,7 @@ core::TensorValue conv1d(core::ModuleBuildContext & ctx, const Weights & weights
     // and restore contiguous time samples before adding the channel bias.
     auto x = kernel == 1 && (weights.cpu_pointwise_matmul || ctx.backend_type != core::BackendType::Cpu)
                  ? core::ensure_backend_addressable_layout(
-                       ctx, PointwiseConv1dModule({in, channels, false, true}).build(ctx, input, conv))
+                       ctx, PointwiseConv1dModule({in, channels, false, PointwiseConv1dImpl::Linear}).build(ctx, input, conv))
                  : Conv1dModule({in, channels, kernel, 1, padding, dilation, false}).build(ctx, input, conv);
     auto bias = core::reshape_tensor(ctx, conv.bias.value(), core::TensorShape::from_dims({1, channels, 1}));
     return AddModule(false, true).build(ctx, x, bias);

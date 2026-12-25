@@ -793,7 +793,7 @@ struct GeneratorBuilder {
             input->ne[2] == 1) {
             const auto x = core::wrap_tensor(input, core::TensorShape::from_dims({1, conv.in_channels, input->ne[0]}),
                                              GGML_TYPE_F32);
-            auto projected = PointwiseConv1dModule({conv.in_channels, conv.out_channels, conv.use_bias, true})
+            auto projected = PointwiseConv1dModule({conv.in_channels, conv.out_channels, conv.use_bias, PointwiseConv1dImpl::Linear})
                                  .build(build_ctx, x, conv);
             return core::ensure_backend_addressable_layout(build_ctx, projected).tensor;
         }

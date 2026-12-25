@@ -64,9 +64,8 @@ TensorValue pointwise(ModuleBuildContext & ctx, const TensorValue & x, const Con
     const auto out = weights.weight.shape.at(0);
     auto input = reshape_tensor(ctx, x, TensorShape::from_dims({batch, in, freq * time}));
     auto kernel = reshape_tensor(ctx, weights.weight, TensorShape::from_dims({out, in}));
-    PointwiseConv1dConfig config{in, out};
-    config.quant = true;  // Select the matrix projection path. Weights and activations stay FP32.
-    auto y = PointwiseConv1dModule(config).build(ctx, input, {kernel, weights.bias});
+    auto y = PointwiseConv1dModule({in, out, true, PointwiseConv1dImpl::Linear})
+        .build(ctx, input, {kernel, weights.bias});
     return reshape_tensor(ctx, ensure_backend_addressable_layout(ctx, y), TensorShape::from_dims({batch, out, freq, time}));
 }
 
