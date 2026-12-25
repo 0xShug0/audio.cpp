@@ -907,10 +907,10 @@ void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t
         const LiveIngestLimits limits =
             incremental_body ? handler.live_ingest_limits(request) : LiveIngestLimits{};
         if (incremental_body && limits.send_timeout_ms > 0) {
-            // Scoped to this endpoint: it is the only one whose response is written
-            // while a model lock is held, so it is the only one where a client that
-            // stops reading can pin a model. Applying it server-wide would risk
-            // truncating a large ordinary response to a merely slow client.
+            // Set before the handler runs, because the live routes can write while the
+            // body is still arriving. Other streamed responses get their limit below.
+            // Ordinary responses have none: they are written after the model lock is
+            // released, and it would risk truncating a large one to a merely slow client.
             set_send_timeout(socket.get(), limits.send_timeout_ms);
         }
         // Constructed unconditionally so it outlives the handler call, but only
@@ -931,6 +931,9 @@ void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t
         }
         const auto response = handler.handle(request);
         if (response.stream_body) {
+            if (!incremental_body && handler.stream_send_timeout_ms() > 0) {
+                set_send_timeout(socket.get(), handler.stream_send_timeout_ms());
+            }
             send_stream_response(socket.get(), response);
         } else if (response.status == 499) {
             // The handler gave up because the client left. Only one that half-closed
