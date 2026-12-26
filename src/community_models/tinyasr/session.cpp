@@ -7,10 +7,10 @@
 #include "segmentation.h"
 #include "text.h"
 
-#include "engine/community_models/kroko_asr/frontend.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
@@ -233,7 +233,7 @@ private:
         std::vector<float> samples(mono.begin() + span.start_sample, mono.begin() + span.end_sample);
         // Recordings shorter than a quarter of a second are padded with silence.
         samples.resize(std::max<size_t>(samples.size(), Encoder::kMinFeatureFrames * kSamplesPerFeature), 0.0F);
-        return models::kroko_asr::compute_kroko_fbank({kSampleRate, 1, std::move(samples)}).values;
+        return modules::zipformer_fbank({kSampleRate, 1, std::move(samples)}).values;
     }
 
     runtime::TaskSpec task_;

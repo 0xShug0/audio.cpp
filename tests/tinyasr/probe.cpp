@@ -2,9 +2,10 @@
 
 #include "../../src/community_models/tinyasr/decoder.h"
 #include "../../src/community_models/tinyasr/encoder.h"
-#include "engine/community_models/kroko_asr/frontend.h"
 #include "engine/framework/audio/wav_reader.h"
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
 #include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/session.h"
 
 #include <filesystem>
 #include <fstream>
@@ -57,7 +58,7 @@ int main(int argc, char ** argv) {
             end > static_cast<long long>(wav.samples.size())) {
             throw std::invalid_argument("expected a span of a 16 kHz mono recording");
         }
-        const auto features = engine::models::kroko_asr::compute_kroko_fbank(
+        const auto features = engine::modules::zipformer_fbank(
             {16000, 1, {wav.samples.begin() + first, wav.samples.begin() + end}});
         append(directory / "fbank.f32", features.values);
         const auto language = std::stoll(argv[5]);
