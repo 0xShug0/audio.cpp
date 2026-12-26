@@ -69,11 +69,11 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             std::shared_ptr<const model_spec::ModelContract> contract)
         : RuntimeSessionBase(options), task_(task), assets_(std::move(assets)), contract_(std::move(contract)) {
         runtime::validate_spec_backed_session_options(options, *contract_, "mesm_tts", "mesm-tts");
-        // The text side and decoder are backend-agnostic ggml graphs; the vocoder
-        // interpreter and espeak-ng frontend run on the CPU regardless of backend.
+        // The text side, decoder and vocoder are backend-agnostic ggml graphs;
+        // the espeak-ng frontend runs on the CPU regardless of backend.
         text_side_ = std::make_unique<TextSide>(*assets_->weights, execution_context(), false);
         decoder_ = std::make_unique<Decoder>(*assets_->weights, execution_context(), false);
-        vocoder_ = std::make_unique<Vocoder>(*assets_->weights);
+        vocoder_ = std::make_unique<Vocoder>(*assets_->weights, execution_context());
         phonemizer_ = std::make_unique<audio::EspeakPhonemizer>(
             environment_path("AUDIOCPP_ESPEAK_LIBRARY"), environment_path("AUDIOCPP_ESPEAK_DATA"),
             std::vector<std::string>{"en-us"});

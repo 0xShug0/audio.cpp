@@ -1,8 +1,14 @@
 #include "engine/community_models/mesm_tts/vocoder.h"
 
-#include "vocoder_program.h"
+#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/execution_context.h"
+#include "engine/framework/core/prepared_graph.h"
+#include "vocoder_values.h"
 
-#include <algorithm>
+#include <ggml.h>
+#include <ggml-alloc.h>
+
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -10,149 +16,107 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <vector>
+#include <cstdio>
+#include <fstream>
 
 namespace engine::community_models::mesm_tts {
+
 namespace {
 
-// One dataflow value. Every quantity in the export is exactly representable as
-// a double (f32 values, f64 math, and integer dims/indices well below 2^53), so
-// a single numeric storage avoids per-dtype vector mismatches.
-struct VocValue {
-    VocDType type = kVocF32;
-    std::vector<int64_t> shape;
-    std::vector<double> data;
-
-    static VocValue make(VocDType type, std::vector<int64_t> shape) {
-        VocValue value;
-        value.type = type;
-        value.shape = std::move(shape);
-        int64_t count = 1;
-        for (auto dim : value.shape) count *= dim;
-        value.data.assign(static_cast<size_t>(count), 0.0);
-        return value;
-    }
-
-    int64_t count() const { return static_cast<int64_t>(data.size()); }
-    double at(int64_t index) const { return data[static_cast<size_t>(index)]; }
-    void store(int64_t index, double value) { data[static_cast<size_t>(index)] = value; }
-    int64_t ival(int64_t index) const { return static_cast<int64_t>(std::llround(data[static_cast<size_t>(index)])); }
+// Tensor roles after the fold/classify passes.
+enum class VocRole : uint8_t {
+    kConst,   // value known at build time (folded); materialized once per graph build
+    kInput,   // boundary input; set per run
+    kPrefix,  // host-executed node over boundary inputs; output set per run
+    kGGML,    // emitted ggml node
 };
 
-// INT64_MIN/MAX sentinels (ONNX Slice bounds) are not exactly representable as
-// doubles; clamp them to a magnitude far beyond any real extent so Slice
-// clamping still selects the full range.
-double i64_to_double(int64_t value) {
-    constexpr int64_t kLimit = int64_t{1} << 62;
-    if (value > kLimit) return static_cast<double>(kLimit);
-    if (value < -kLimit) return static_cast<double>(-kLimit);
-    return static_cast<double>(value);
-}
-
-VocDType promote(VocDType a, VocDType b) {
-    const int order[] = {kVocBool, kVocI32, kVocI64, kVocF32, kVocF64};
-    auto level = [](VocDType t, const int (*values)[5]) {
-        for (int i = 0; i < 5; ++i)
-            if ((*values)[i] == t) return i;
-        return 0;
-    };
-    return level(a, &order) >= level(b, &order) ? a : b;
-}
-
-int64_t broadcast_index(const std::vector<int64_t> & out_shape, const std::vector<int64_t> & operand_shape,
-                        int64_t flat) {
-    // Maps a flat index into the broadcast output to the operand's flat index,
-    // treating missing leading dims and extent-1 dims as stride 0.
-    int64_t remaining = flat;
-    int64_t index = 0;
-    int64_t stride = 1;
-    for (size_t d = out_shape.size(); d-- > 0;) {
-        const int64_t coord = remaining % out_shape[d];
-        remaining /= out_shape[d];
-        const size_t od = d - (out_shape.size() - operand_shape.size());
-        const int64_t extent = od < operand_shape.size() ? operand_shape[od] : 1;
-        index += (extent == 1 ? 0 : coord) * stride;
-        stride *= extent == 1 && od >= operand_shape.size() ? 1 : extent;
+struct VocNodePlan {
+    VocRole role = VocRole::kGGML;
+    std::vector<int64_t> shape;  // logical shape (numpy order), valid for every role
+    VocDType type = kVocF32;
+    bool has_value = false;  // folded value (kConst only)
+    std::vector<double> values;
+    int64_t count() const {
+        int64_t total = 1;
+        for (auto dim : shape) total *= dim;
+        return total;
     }
-    return index;
+};
+
+// ggml's 4-D view of a logical shape (numpy order -> fastest-first).
+std::array<int64_t, 4> to_ne(const std::vector<int64_t> & shape) {
+    if (shape.size() > 4) throw std::runtime_error("mesm-tts vocoder ggml: tensor rank above 4");
+    std::array<int64_t, 4> ne{1, 1, 1, 1};
+    for (size_t d = 0; d < shape.size(); ++d) ne[d] = shape[shape.size() - 1 - d];
+    return ne;
 }
 
-double fn_sin(double x) { return std::sin(x); }
-double fn_cos(double x) { return std::cos(x); }
-double fn_exp(double x) { return std::exp(x); }
-double fn_sqrt(double x) { return std::sqrt(x); }
-double fn_floor(double x) { return std::floor(x); }
-double fn_tanh(double x) { return std::tanh(x); }
-// ONNX Round is half-to-even; nearbyint follows the default FE_TONEAREST mode.
-double fn_round(double x) { return std::nearbyint(x); }
-
-VocValue unary(const VocValue & a, double (*fn)(double)) {
-    VocValue out = VocValue::make(a.type, a.shape);
-    for (int64_t i = 0; i < a.count(); ++i) out.store(i, fn(a.at(i)));
-    return out;
+bool same_ne(const ggml_tensor * t, const std::vector<int64_t> & shape) {
+    if (t == nullptr) return false;
+    const auto ne = to_ne(shape);
+    for (int d = 0; d < 4; ++d)
+        if (t->ne[d] != ne[static_cast<size_t>(d)]) return false;
+    return true;
 }
 
-VocValue matmul(const VocValue & a, const VocValue & b) {
-    const VocDType type = promote(a.type, b.type);
-    // numpy semantics: broadcast the leading dims, multiply the last two.
-    if (a.shape.size() < 2 || b.shape.size() < 2)
-        throw std::runtime_error("mesm-tts vocoder: unexpected MatMul rank");
-    const int64_t m = a.shape[a.shape.size() - 2];
-    const int64_t k = a.shape[a.shape.size() - 1];
-    const int64_t k2 = b.shape[b.shape.size() - 2];
-    const int64_t n = b.shape[b.shape.size() - 1];
-    if (k != k2) throw std::runtime_error("mesm-tts vocoder: MatMul inner dimension mismatch");
-    std::vector<int64_t> a_batch(a.shape.begin(), a.shape.end() - 2);
-    std::vector<int64_t> b_batch(b.shape.begin(), b.shape.end() - 2);
-    std::vector<int64_t> batch;
-    {
-        const size_t rank = std::max(a_batch.size(), b_batch.size());
-        batch.assign(rank, 1);
-        for (size_t d = 0; d < a_batch.size(); ++d)
-            batch[rank - a_batch.size() + d] = a_batch[d];
-        for (size_t d = 0; d < b_batch.size(); ++d) {
-            const size_t slot = rank - b_batch.size() + d;
-            if (batch[slot] != 1 && batch[slot] != b_batch[d] && b_batch[d] != 1)
-                throw std::runtime_error("mesm-tts vocoder: MatMul batch mismatch");
-            if (b_batch[d] != 1) batch[slot] = b_batch[d];
-        }
+// numpy bool tensors travel as f32 0/1 masks inside ggml.
+bool is_f32_like(VocDType type) { return type == kVocF32 || type == kVocBool; }
+
+// The data-path i64/i32 tensors of these exports carry raw f32 values (the
+// reference semantics store everything in doubles and only round integer
+// reads, which are structural and fold at build time), so ggml may treat them
+// as f32 numerics. f64 tensors never qualify: their precision is
+// load-bearing.
+// ggml dim holding numpy axis `axis` of a rank-`rank` tensor.
+int ggml_dim_of(int rank, int axis) { return rank - 1 - axis; }
+
+// Permutation bringing ggml dim `gdim` to position 0, plus its inverse.
+void rotate_to_front(int rank, int gdim, std::array<int, 4> & perm, std::array<int, 4> & inv) {
+    perm = {0, 1, 2, 3};
+    inv = {0, 1, 2, 3};
+    std::vector<int> order;
+    order.push_back(gdim);
+    for (int d = 0; d < rank; ++d)
+        if (d != gdim) order.push_back(d);
+    for (size_t d = 0; d < order.size() && d < 4; ++d) {
+        perm[d] = order[d];
+        inv[static_cast<size_t>(order[d])] = static_cast<int>(d);
     }
-    std::vector<int64_t> out_shape = batch;
-    out_shape.push_back(m);
-    out_shape.push_back(n);
-    VocValue out = VocValue::make(type, out_shape);
-    const int64_t batch_count = out.count() / (m * n);
-    for (int64_t bi = 0; bi < batch_count; ++bi) {
-        const int64_t a_base = broadcast_index(batch, a_batch, bi) * m * k;
-        const int64_t b_base = broadcast_index(batch, b_batch, bi) * k * n;
-        const int64_t out_base = bi * m * n;
-        for (int64_t i = 0; i < m; ++i)
-            for (int64_t t = 0; t < k; ++t) {
-                const double x = a.at(a_base + i * k + t);
-                if (x == 0.0) continue;
-                for (int64_t j = 0; j < n; ++j)
-                    out.store(out_base + i * n + j, out.at(out_base + i * n + j) + x * b.at(b_base + t * n + j));
-            }
-    }
-    return out;
+}
+
+// Product of the dims before `axis` (the outer gather loop extent).
+int64_t stdaccumulate_prefix(const std::vector<int64_t> & shape, int64_t axis) {
+    int64_t total = 1;
+    for (int64_t d = 0; d < axis; ++d) total *= shape[static_cast<size_t>(d)];
+    return total;
+}
+
+bool is_numeric(VocDType type) {
+    return is_f32_like(type) || type == kVocI32 || type == kVocI64;
+}
+
+const VocProgram *select_program(const assets::TensorSource & source) {
+    // Phonon carries the content-noise modulation matrices; v2g is the
+    // variant whose GGUF carries the gup front projection.
+    if (source.has_tensor("dec.content.mod.weight")) return &prog_phonon::kProgram;
+    if (source.has_tensor("dec.gfront.weight")) return &prog_v2g::kProgram;
+    return &prog_v2f::kProgram;
 }
 
 }  // namespace
 
 class Vocoder::Impl {
   public:
-    explicit Impl(const assets::TensorSource & source) {
-        // Phonon carries the content-noise modulation matrices; v2g is the
-        // variant whose GGUF carries the gup front projection. Each is a
-        // separate carved program over differently-named boundary tensors.
-        const VocProgram * program;
-        if (source.has_tensor("dec.content.mod.weight"))
-            program = &prog_phonon::kProgram;
-        else if (source.has_tensor("dec.gfront.weight"))
-            program = &prog_v2g::kProgram;
-        else
-            program = &prog_v2f::kProgram;
-        for (int entry_index = 0; entry_index < program->const_count; ++entry_index) {
-            const auto & entry = program->consts[entry_index];
+    Impl(const assets::TensorSource & source, const core::ExecutionContext & execution)
+        : weights_(execution.backend(), execution.backend_type(), "mesm_tts.vocoder.weights", 8 * 1024 * 1024),
+          graph_(execution, core::PreparedGraphConfig{"mesm_tts.vocoder", 64 * 1024 * 1024, 65536}) {
+        program_ = select_program(source);
+        for (int i = 0; i < program_->input_count; ++i)
+            input_ids_[program_->input_names[i]] = program_->input_ids[i];
+        for (int entry_index = 0; entry_index < program_->const_count; ++entry_index) {
+            const auto & entry = program_->consts[entry_index];
             VocValue value;
             if (entry.gguf != nullptr) {
                 auto tensor = source.require_f32_tensor(entry.gguf);
@@ -163,8 +127,6 @@ class Vocoder::Impl {
                     value.shape.push_back(tensor.shape.dims[d]);
             } else {
                 value.type = entry.type;
-                // The export's one-element constants are sometimes scalars and
-                // sometimes rank-1 vectors; the generator records the true rank.
                 value.shape.assign(entry.dims, entry.dims + entry.rank);
                 value.data.assign(static_cast<size_t>(entry.count), 0.0);
                 switch (entry.type) {
@@ -190,629 +152,1053 @@ class Vocoder::Impl {
                     }
                 }
             }
-            constants_[entry.id] = std::move(value);
+            constants_[static_cast<size_t>(entry.id)] = std::move(value);
         }
-        program_ = program;
     }
 
-    VocoderResult run(const VocoderInput & input) const {
-        std::unordered_map<std::string, const VocoderTensor *> by_name;
-        for (const auto & tensor : input.tensors) by_name[tensor.name] = &tensor;
-        std::unordered_map<std::string, int> id_of;
-        for (int i = 0; i < program_->input_count; ++i)
-            id_of[program_->input_names[i]] = program_->input_ids[i];
-
-        // v2f/v2g take an f0 curve; Phonon takes energy + head_scalar instead.
-        const bool is_v2 = id_of.count("f0") != 0;
-
-        int64_t frames = input.frames;
-        if (frames == 0) {
-            auto it = by_name.find(is_v2 ? "f0" : "energy");
-            if (it == by_name.end() || it->second->data.empty() || it->second->data.size() % 2 != 0)
-                throw std::invalid_argument("mesm-tts vocoder: cannot derive the frame count");
-            frames = static_cast<int64_t>(it->second->data.size()) / 2;
-        }
-        if (frames < 1) throw std::invalid_argument("mesm-tts vocoder: invalid frame count");
-
+    VocoderResult run(const VocoderInput & input) {
+        auto resolved = resolve_input(input);
+        const int64_t frames = resolved.frames;
+        if (frames_ != frames) build(frames);
+        // Host prefix: the boundary-only control cone (f64 time base, integer
+        // clamps, the ops ggml cannot represent) evaluated with the reference
+        // semantics over the real boundary values.
         std::vector<VocValue> env(static_cast<size_t>(program_->tensor_count));
-        for (const auto & [id, value] : constants_) env[static_cast<size_t>(id)] = value;
-
-        auto bind = [&](const char * name, std::vector<int64_t> shape) {
-            auto it = by_name.find(name);
-            if (it == by_name.end())
-                throw std::invalid_argument(std::string("mesm-tts vocoder: missing boundary input '") + name + "'");
-            int64_t count = 1;
-            for (int64_t d : shape) count *= d;
-            if (static_cast<int64_t>(it->second->data.size()) != count)
-                throw std::invalid_argument(std::string("mesm-tts vocoder: input '") + name + "' size mismatch");
-            VocValue value = VocValue::make(kVocF32, std::move(shape));
+        for (size_t id = 0; id < plan_.size(); ++id) {
+            const auto & plan = plan_[id];
+            if (plan.role == VocRole::kConst && plan.has_value) env[id] = VocValue{plan.type, plan.shape, plan.values};
+        }
+        for (const auto & [name, id] : input_ids_) {
+            auto it = resolved.by_name.find(name);
+            if (it == resolved.by_name.end()) continue;
+            VocValue value = VocValue::make(kVocF32, plan_[static_cast<size_t>(id)].shape);
             const std::vector<float> & src = it->second->data;
-            for (size_t i = 0; i < src.size(); ++i) value.data[i] = src[i];
-            env[static_cast<size_t>(id_of.at(name))] = std::move(value);
-        };
-
-        const int64_t stft_frames = 4 * frames + 1;
-        if (is_v2) {
-            bind("head", {1, 4 * frames, 321});
-            bind("f0", {1, 2 * frames});
-            bind("noise", {2 * 75 * stft_frames});
-        } else {
-            bind("head", {1, 2 * frames, 962});
-            bind("head_scalar", {1, 2 * frames, 96});
-            bind("energy", {1, 2 * frames});
-            bind("trunk", {1, 128, 2 * frames});
-            bind("noise_content", {2, 2, 38, 8 * frames + 1});
-            bind("noise_sample", {600 * frames});
-            bind("noise_band76", {2, 76, stft_frames});
-            bind("noise_band75", {2, 75, stft_frames});
+            std::copy(src.begin(), src.end(), value.data.begin());
+            env[id] = std::move(value);
         }
-        if (id_of.count("len") != 0) {  // v2f/v2g synthesize the output length
-            VocValue len = VocValue::make(kVocI64, {1});
-            len.store(0, static_cast<double>(600 * frames + 150));
-            env[static_cast<size_t>(id_of["len"])] = std::move(len);
-        }
-
-        for (size_t node_index = 0; node_index < static_cast<size_t>(program_->node_count); ++node_index) {
-            const auto & node = program_->nodes[node_index];
-            const auto & attrs = node.attrs;
+        for (int node_index : prefix_nodes_) {
+            const auto & node = program_->nodes[static_cast<size_t>(node_index)];
             try {
-                auto input_of = [&](uint16_t i) -> const VocValue * {
-                    return node.inputs[i] == 65535 ? nullptr : &env[node.inputs[i]];
-                };
-                const auto & in0 = env[node.inputs[0]];
-                VocValue out;
-                switch (node.op) {
-                    case VocOp::Add: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x + y; }); break;
-                    case VocOp::Sub: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x - y; }); break;
-                    case VocOp::Mul: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x * y; }); break;
-                    case VocOp::Div: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x / y; }); break;
-                    case VocOp::Min: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return std::min(x, y); }); break;
-                    case VocOp::Sin: out = unary(in0, fn_sin); break;
-                    case VocOp::Cos: out = unary(in0, fn_cos); break;
-                    case VocOp::Exp: out = unary(in0, fn_exp); break;
-                    case VocOp::Sqrt: out = unary(in0, fn_sqrt); break;
-                    case VocOp::Floor: out = unary(in0, fn_floor); break;
-                    case VocOp::Round: out = unary(in0, fn_round); break;
-                    case VocOp::Tanh: out = unary(in0, fn_tanh); break;
-                    case VocOp::Equal: out = compare(in0, env[node.inputs[1]], 0); break;
-                    case VocOp::Less: out = compare(in0, env[node.inputs[1]], 1); break;
-                    case VocOp::Greater: out = compare(in0, env[node.inputs[1]], 2); break;
-                    case VocOp::Cast: out = cast(in0, attrs.v[0]); break;
-                    case VocOp::Clip: out = clip(in0, input_of(1), input_of(2)); break;
-                    case VocOp::Where: out = where(in0, env[node.inputs[1]], env[node.inputs[2]]); break;
-                    case VocOp::MatMul: out = matmul(in0, env[node.inputs[1]]); break;
-                    case VocOp::Concat: out = concat(node, env); break;
-                    case VocOp::Transpose: out = transpose(in0, attrs); break;
-                    case VocOp::Reshape: out = reshape(in0, env[node.inputs[1]]); break;
-                    case VocOp::Unsqueeze: out = unsqueeze_squeeze(in0, env[node.inputs[1]], true); break;
-                    case VocOp::Gather: out = gather(in0, env[node.inputs[1]], attrs.v[0]); break;
-                    case VocOp::Slice: out = slice(in0, env, node, attrs); break;
-                    case VocOp::Expand: out = expand(in0, env[node.inputs[1]]); break;
-                    case VocOp::Pad: out = pad(in0, env[node.inputs[1]], attrs.v[0]); break;
-                    case VocOp::Range:
-                        out = range({env[node.inputs[0]], env[node.inputs[1]], env[node.inputs[2]]});
-                        break;
-                    case VocOp::CumSum: out = cumsum(in0, input_of(1), attrs.v[0]); break;
-                    case VocOp::ReduceProd:
-                        out = reduce(in0, input_of(1), true, attrs.kind == 7 ? attrs.v[0] != 0 : true);
-                        break;
-                    case VocOp::ReduceSum:
-                        out = reduce(in0, input_of(1), false, attrs.kind == 7 ? attrs.v[0] != 0 : true);
-                        break;
-                    case VocOp::Shape: out = shape_of(in0); break;
-                    case VocOp::ConstantOfShape: out = constant_of_shape(env[node.inputs[0]], attrs); break;
-                    default: throw std::runtime_error("mesm-tts vocoder: unimplemented op");
-                }
-                // The export is an f32 graph: ORT rounds every f32 node output
-                // to float32. Emulate that boundary so the native run tracks the
-                // reference instead of drifting through f64 intermediates.
-                // Genuine f64 tensors keep full precision.
-                if (out.type == kVocF32)
-                    for (auto & x : out.data) x = static_cast<double>(static_cast<float>(x));
-                env[node.output] = std::move(out);
+                env[node.output] = eval_node(node, env);
             } catch (const std::exception & error) {
-                std::string info;
-                for (uint16_t i = 0; i < node.n_in; ++i) {
-                    if (node.inputs[i] == 65535) { info += " <>"; continue; }
-                    const auto & v = env[node.inputs[i]];
-                    info += " (";
-                    for (auto d : v.shape) info += std::to_string(d) + ",";
-                    info += ")";
-                }
-                throw std::runtime_error(std::string("node ") + std::to_string(node_index) + " op " +
-                                         std::to_string((int)node.op) + " ins" + info + ": " + error.what());
+                throw std::runtime_error(std::string("prefix node ") + std::to_string(node_index) + " op " +
+                                         std::to_string((int)node.op) + " ins" + node_error_context(node, env) +
+                                         ": " + error.what());
             }
         }
 
-        const auto & waveform = env[static_cast<size_t>(program_->out_waveform)];
+        for (const auto & [name, id] : input_ids_) {
+            auto it = resolved.by_name.find(name);
+            if (it == resolved.by_name.end()) continue;
+            auto * tensor = input_tensors_[static_cast<size_t>(id)];
+            if (tensor == nullptr) continue;  // prefix-only boundary input
+            ggml_backend_tensor_set(tensor, it->second->data.data(), 0, ggml_nbytes(tensor));
+        }
+        for (const auto & item : prefix_outputs_) {
+            const auto & value = env[item.first];
+            std::vector<float> staged(static_cast<size_t>(value.count()));
+            for (size_t i = 0; i < staged.size(); ++i) staged[i] = static_cast<float>(value.data[i]);
+            ggml_backend_tensor_set(item.second, staged.data(), 0, ggml_nbytes(item.second));
+        }
+
+
+
+
+        graph_.compute();
+
+
+
         VocoderResult result;
         result.frames = frames;
-        result.waveform.assign(static_cast<size_t>(waveform.count()), 0.0F);
-        for (int64_t i = 0; i < waveform.count(); ++i)
-            result.waveform[static_cast<size_t>(i)] = static_cast<float>(waveform.at(i));
+        result.waveform.resize(ggml_nelements(out_tensor_));
+        ggml_backend_tensor_get(out_tensor_, result.waveform.data(), 0, ggml_nbytes(out_tensor_));
         return result;
     }
 
   private:
-    static VocValue cast(const VocValue & in, int to) {
-        VocDType type = kVocF32;
-        if (to == 1) type = kVocF32;
-        else if (to == 6) type = kVocI32;
-        else if (to == 7) type = kVocI64;
-        else if (to == 11) type = kVocF64;
-        else throw std::runtime_error("mesm-tts vocoder: unsupported Cast target");
-        VocValue out = VocValue::make(type, in.shape);
-        for (int64_t i = 0; i < in.count(); ++i) out.store(i, in.at(i));
-        return out;
-    }
+    struct ResolvedInput {
+        int64_t frames = 0;
+        std::unordered_map<std::string, const VocoderTensor *> by_name;
+    };
 
-    static VocValue clip(const VocValue & in, const VocValue * lo, const VocValue * hi) {
-        const double lo_value = lo ? lo->at(0) : -std::numeric_limits<double>::infinity();
-        const double hi_value = hi ? hi->at(0) : std::numeric_limits<double>::infinity();
-        VocValue out = VocValue::make(in.type, in.shape);
-        for (int64_t i = 0; i < in.count(); ++i)
-            out.store(i, std::min(std::max(in.at(i), lo_value), hi_value));
-        return out;
-    }
-
-    static VocValue where(const VocValue & cond, const VocValue & x, const VocValue & y) {
-        const VocDType type = promote(x.type, y.type);
-        std::vector<int64_t> shape = broadcast_shape(cond.shape, broadcast_shape(x.shape, y.shape));
-        VocValue out = VocValue::make(type, shape);
-        for (int64_t i = 0; i < out.count(); ++i) {
-            const double c = cond.at(broadcast_index(shape, cond.shape, i));
-            out.store(i, c != 0.0 ? x.at(broadcast_index(shape, x.shape, i))
-                                  : y.at(broadcast_index(shape, y.shape, i)));
+    ResolvedInput resolve_input(const VocoderInput & input) {
+        ResolvedInput resolved;
+        for (const auto & tensor : input.tensors) resolved.by_name[tensor.name] = &tensor;
+        const bool is_v2 = input_ids_.count("f0") != 0;
+        int64_t frames = input.frames;
+        if (frames == 0) {
+            auto it = resolved.by_name.find(is_v2 ? "f0" : "energy");
+            if (it == resolved.by_name.end() || it->second->data.empty() || it->second->data.size() % 2 != 0)
+                throw std::invalid_argument("mesm-tts vocoder: cannot derive the frame count");
+            frames = static_cast<int64_t>(it->second->data.size()) / 2;
         }
-        return out;
+        if (frames < 1) throw std::invalid_argument("mesm-tts vocoder: invalid frame count");
+        resolved.frames = frames;
+        return resolved;
     }
 
-    static VocValue compare(const VocValue & a, const VocValue & b, int kind) {
-        std::vector<int64_t> shape = broadcast_shape(a.shape, b.shape);
-        VocValue out = VocValue::make(kVocBool, shape);
-        for (int64_t i = 0; i < out.count(); ++i) {
-            const double x = a.at(broadcast_index(shape, a.shape, i));
-            const double y = b.at(broadcast_index(shape, b.shape, i));
-            const bool result = kind == 0 ? x == y : kind == 1 ? x < y : x > y;
-            out.store(i, result ? 1.0 : 0.0);
-        }
-        return out;
-    }
+    // ---- fold + classify + emit -------------------------------------------------
 
-    static VocValue elementwise(const VocValue & a, const VocValue & b, double (*fn)(double, double)) {
-        const VocDType type = promote(a.type, b.type);
-        std::vector<int64_t> shape = broadcast_shape(a.shape, b.shape);
-        VocValue out = VocValue::make(type, shape);
-        for (int64_t i = 0; i < out.count(); ++i) {
-            const double x = a.at(broadcast_index(shape, a.shape, i));
-            const double y = b.at(broadcast_index(shape, b.shape, i));
-            out.store(i, fn(x, y));
-        }
-        return out;
-    }
+    void build(int64_t frames) {
+        graph_.reset();
+        frames_ = frames;
+        plan_.assign(static_cast<size_t>(program_->tensor_count), VocNodePlan{});
 
-    static std::vector<int64_t> broadcast_shape(const std::vector<int64_t> & a, const std::vector<int64_t> & b) {
-        const size_t rank = std::max(a.size(), b.size());
-        std::vector<int64_t> shape(rank, 1);
-        for (size_t d = 0; d < a.size(); ++d) shape[rank - a.size() + d] = a[d];
-        for (size_t d = 0; d < b.size(); ++d) {
-            const size_t slot = rank - b.size() + d;
-            if (shape[slot] != 1 && shape[slot] != b[d] && b[d] != 1)
-                throw std::runtime_error("mesm-tts vocoder: incompatible broadcast shapes");
-            if (b[d] != 1) shape[slot] = b[d];
-        }
-        return shape;
-    }
-
-    static VocValue concat(const VocNode & node, const std::vector<VocValue> & env) {
-        const auto & first = env[node.inputs[0]];
-        int axis = node.attrs.v[0];
-        if (axis < 0) axis += static_cast<int>(first.shape.size());
-        std::vector<int64_t> shape = first.shape;
-        int64_t total = 0;
-        for (uint16_t i = 0; i < node.n_in; ++i) {
-            const auto & part = env[node.inputs[i]];
-            if (static_cast<int>(part.shape.size()) != static_cast<int>(shape.size()))
-                throw std::runtime_error("mesm-tts vocoder: concat rank mismatch");
-            total += part.shape[static_cast<size_t>(axis)];
-        }
-        shape[static_cast<size_t>(axis)] = total;
-        VocValue out = VocValue::make(promote(first.type, env[node.inputs[node.n_in - 1]].type), shape);
-        int64_t offset = 0;
-        for (uint16_t i = 0; i < node.n_in; ++i) {
-            const auto & part = env[node.inputs[i]];
-            const int64_t extent = part.shape[static_cast<size_t>(axis)];
-            copy_span(out, part, offset, extent, axis);
-            offset += extent;
-        }
-        return out;
-    }
-
-    // Copies `extent` slices along `axis` from part into out starting at offset.
-    static void copy_span(VocValue & out, const VocValue & part, int64_t offset, int64_t extent, int axis) {
-        const size_t rank = part.shape.size();
-        std::vector<int64_t> out_strides(rank, 1);
-        for (size_t d = rank; d-- > 0;)
-            if (d + 1 < rank) out_strides[d] = out_strides[d + 1] * out.shape[d + 1];
-        std::vector<int64_t> coord(rank, 0);
-        for (int64_t i = 0; i < part.count(); ++i) {
-            int64_t remaining = i;
-            for (size_t d = rank; d-- > 0;) {
-                coord[d] = remaining % part.shape[d];
-                remaining /= part.shape[d];
-            }
-            int64_t dest = 0;
-            for (size_t d = 0; d < rank; ++d) {
-                const int64_t c = static_cast<size_t>(d) == static_cast<size_t>(axis) ? coord[d] + offset : coord[d];
-                dest += c * out_strides[d];
-            }
-            out.store(dest, part.at(i));
-        }
-    }
-
-    static VocValue transpose(const VocValue & in, const VocNodeAttrs & attrs) {
-        std::vector<int64_t> perm;
-        if (attrs.kind == 1) {
-            perm.assign(attrs.v, attrs.v + in.shape.size());
+        // Boundary layouts, exactly as the reference semantics bind them.
+        const int64_t stft_frames = 4 * frames + 1;
+        const bool is_v2 = input_ids_.count("f0") != 0;
+        auto set_input_shape = [&](const char * name, std::vector<int64_t> shape) {
+            auto it = input_ids_.find(name);
+            if (it == input_ids_.end()) return;
+            auto & plan = plan_[static_cast<size_t>(it->second)];
+            plan.role = VocRole::kInput;
+            plan.shape = std::move(shape);
+            plan.type = kVocF32;
+        };
+        if (is_v2) {
+            set_input_shape("head", {1, 4 * frames, 321});
+            set_input_shape("f0", {1, 2 * frames});
+            set_input_shape("noise", {2 * 75 * stft_frames});
         } else {
-            perm.resize(in.shape.size());
-            std::iota(perm.begin(), perm.end(), 0);
-            std::reverse(perm.begin(), perm.end());
+            set_input_shape("head", {1, 2 * frames, 962});
+            set_input_shape("head_scalar", {1, 2 * frames, 96});
+            set_input_shape("energy", {1, 2 * frames});
+            set_input_shape("trunk", {1, 128, 2 * frames});
+            set_input_shape("noise_content", {2, 2, 38, 8 * frames + 1});
+            set_input_shape("noise_sample", {600 * frames});
+            set_input_shape("noise_band76", {2, 76, stft_frames});
+            set_input_shape("noise_band75", {2, 75, stft_frames});
         }
-        std::vector<int64_t> shape(in.shape.size());
-        for (size_t d = 0; d < perm.size(); ++d) shape[d] = in.shape[static_cast<size_t>(perm[d])];
-        VocValue out = VocValue::make(in.type, shape);
-        std::vector<int64_t> in_strides(in.shape.size(), 1);
-        for (size_t d = in.shape.size(); d-- > 0;)
-            if (d + 1 < in.shape.size()) in_strides[d] = in_strides[d + 1] * in.shape[d + 1];
-        std::vector<int64_t> coord(in.shape.size(), 0);
-        for (int64_t i = 0; i < out.count(); ++i) {
-            int64_t remaining = i;
-            for (size_t d = shape.size(); d-- > 0;) {
-                coord[d] = remaining % shape[d];
-                remaining /= shape[d];
-            }
-            int64_t source = 0;
-            for (size_t d = 0; d < perm.size(); ++d) source += coord[d] * in_strides[static_cast<size_t>(perm[d])];
-            out.store(i, in.at(source));
+        if (input_ids_.count("len") != 0) {  // v2f/v2g synthesize the output length
+            auto & plan = plan_[static_cast<size_t>(input_ids_["len"])];
+            plan.role = VocRole::kConst;
+            plan.shape = {1};
+            plan.type = kVocI64;
+            plan.has_value = true;
+            plan.values = {static_cast<double>(600 * frames + 150)};
         }
-        return out;
+
+
+        fold();
+        classify();
+        emit();
     }
 
-    static VocValue reshape(const VocValue & in, const VocValue & shape_tensor) {
-        std::vector<int64_t> shape(shape_tensor.data.size(), 0);
-        int64_t inferred = -1;
-        int64_t known = 1;
-        for (size_t d = 0; d < shape_tensor.data.size(); ++d) {
-            int64_t dim = shape_tensor.ival(static_cast<int64_t>(d));
-            // onnxruntime's allow_zero: a 0 shape dim copies the input's dim at
-            // the same (left-aligned) position. The Phonon export leans on this
-            // (e.g. [0, -1] keeps the input's batch dim and flattens the rest).
-            if (dim == 0 && d < in.shape.size()) dim = in.shape[d];
-            shape[d] = dim;
-            if (dim == -1) inferred = static_cast<int64_t>(d);
-            else known *= dim;
-        }
-        if (inferred >= 0) {
-            if (known == 0)
-                throw std::runtime_error("mesm-tts vocoder: reshape cannot infer through a zero extent");
-            shape[static_cast<size_t>(inferred)] = in.count() / known;
-        }
-        int64_t product = 1;
-        for (auto dim : shape) product *= dim;
-        if (product != in.count())
-            throw std::runtime_error("mesm-tts vocoder: reshape size mismatch");
-        VocValue out = VocValue::make(in.type, shape);
-        std::copy(in.data.begin(), in.data.end(), out.data.begin());
-        return out;
-    }
-
-    static VocValue unsqueeze_squeeze(const VocValue & in, const VocValue & axes_tensor, bool unsqueeze) {
-        std::vector<bool> marked(static_cast<size_t>(in.shape.size()) + 8, false);
-        for (int64_t i = 0; i < axes_tensor.count(); ++i) {
-            int64_t axis = axes_tensor.ival(i);
-            const int64_t rank = static_cast<int64_t>(in.shape.size()) + (unsqueeze ? 1 : -1);
-            if (axis < 0) axis += rank;
-            marked[static_cast<size_t>(axis)] = true;
-        }
-        std::vector<int64_t> shape;
-        if (unsqueeze) {
-            for (int64_t d = -1; d < static_cast<int64_t>(in.shape.size()) + 1; ++d) {
-                if (d >= 0 && marked[static_cast<size_t>(d)]) shape.push_back(1);
-                if (d >= 0 && d < static_cast<int64_t>(in.shape.size()))
-                    shape.push_back(in.shape[static_cast<size_t>(d)]);
-            }
-        } else {
-            for (size_t d = 0; d < in.shape.size(); ++d)
-                if (!marked[d]) shape.push_back(in.shape[d]);
-        }
-        VocValue out = VocValue::make(in.type, shape);
-        std::copy(in.data.begin(), in.data.end(), out.data.begin());
-        return out;
-    }
-
-    static VocValue gather(const VocValue & data, const VocValue & indices, int axis) {
-        const int64_t norm_axis = axis < 0 ? axis + static_cast<int64_t>(data.shape.size()) : axis;
-        std::vector<int64_t> shape;
-        for (int64_t d = 0; d < norm_axis; ++d) shape.push_back(data.shape[static_cast<size_t>(d)]);
-        for (auto dim : indices.shape) shape.push_back(dim);
-        for (size_t d = static_cast<size_t>(norm_axis) + 1; d < data.shape.size(); ++d)
-            shape.push_back(data.shape[d]);
-        VocValue out = VocValue::make(data.type, shape);
-        const int64_t outer = std::accumulate(shape.begin(), shape.begin() + norm_axis, int64_t{1},
-                                              [](int64_t a, int64_t b) { return a * b; });
-        const int64_t index_count = indices.count();
-        const int64_t tail = std::accumulate(data.shape.begin() + norm_axis + 1, data.shape.end(), int64_t{1},
-                                             [](int64_t a, int64_t b) { return a * b; });
-        for (int64_t o = 0; o < outer; ++o)
-            for (int64_t t = 0; t < tail; ++t)
-                for (int64_t c = 0; c < index_count; ++c) {
-                    int64_t idx = indices.ival(c);
-                    if (idx < 0) idx += data.shape[static_cast<size_t>(norm_axis)];
-                    out.store((o * index_count + c) * tail + t,
-                              data.at((o * data.shape[static_cast<size_t>(norm_axis)] + idx) * tail + t));
-                }
-        return out;
-    }
-
-    static VocValue slice(const VocValue & data, const std::vector<VocValue> & env, const VocNode & node,
-                          const VocNodeAttrs & attrs) {
-        (void)attrs;
-        const auto & starts = env[node.inputs[1]];
-        const auto & ends = env[node.inputs[2]];
-        const int64_t rank = static_cast<int64_t>(data.shape.size());
-        std::vector<int64_t> axes, steps;
-        const auto axes_value = node.n_in > 3 && node.inputs[3] != 65535 ? &env[node.inputs[3]] : nullptr;
-        const auto steps_value = node.n_in > 4 && node.inputs[4] != 65535 ? &env[node.inputs[4]] : nullptr;
-        if (axes_value != nullptr)
-            for (int64_t i = 0; i < axes_value->count(); ++i) axes.push_back(axes_value->ival(i));
-        else
-            for (int64_t d = 0; d < starts.count(); ++d) axes.push_back(d);
-        if (steps_value != nullptr)
-            for (int64_t i = 0; i < steps_value->count(); ++i) steps.push_back(steps_value->ival(i));
-        else
-            steps.assign(starts.count(), 1);
-
-        std::vector<int64_t> lo(starts.count()), hi(starts.count());
-        for (int64_t i = 0; i < starts.count(); ++i) {
-            const int64_t extent = data.shape[static_cast<size_t>(axes[static_cast<size_t>(i)])];
-            int64_t s = starts.ival(i);
-            if (s < 0) s += extent;
-            s = steps[static_cast<size_t>(i)] > 0 ? std::min(std::max(s, int64_t{0}), extent)
-                                                  : std::min(std::max(s, int64_t{-1}), extent - 1);
-            int64_t e = ends.ival(i);
-            if (e < 0) e += extent;
-            e = steps[static_cast<size_t>(i)] > 0 ? std::min(std::max(e, int64_t{0}), extent)
-                                                  : std::min(std::max(e, int64_t{-1}), extent - 1);
-            lo[static_cast<size_t>(i)] = s;
-            hi[static_cast<size_t>(i)] = e;
-        }
-        // Walk the dims in order; sliced dims take their stepped extent, the
-        // rest pass through.
-        std::vector<int64_t> shape;
-        std::vector<std::pair<int64_t, int64_t>> ranges;
-        const int64_t n_axes = static_cast<int64_t>(axes.size());
-        for (int64_t d = 0; d < rank; ++d) {
-            bool sliced = false;
-            for (int64_t i = 0; i < n_axes; ++i)
-                if (axes[static_cast<size_t>(i)] == d) {
-                    const int64_t step = steps[static_cast<size_t>(i)];
-                    const int64_t count = step > 0
-                                              ? (hi[static_cast<size_t>(i)] - lo[static_cast<size_t>(i)] + step - 1) / step
-                                              : (lo[static_cast<size_t>(i)] - hi[static_cast<size_t>(i)] - step - 1) / -step;
-                    shape.push_back(std::max(count, int64_t{0}));
-                    ranges.emplace_back(lo[static_cast<size_t>(i)], step);
-                    sliced = true;
-                    break;
-                }
-            if (!sliced) {
-                shape.push_back(data.shape[static_cast<size_t>(d)]);
-                ranges.emplace_back(0, 1);
+    // Evaluates every node with the reference semantics. Constant-only chains
+    // fold to values; the remaining nodes only get their shape/type resolved
+    // (data-driven tensors are evaluated over zero placeholders, which is safe
+    // because no shape in these exports depends on a data value).
+    void fold() {
+        std::vector<VocValue> env(static_cast<size_t>(program_->tensor_count));
+        producer_.assign(static_cast<size_t>(program_->tensor_count), -1);
+        for (const auto & [id, value] : constants_) {
+            env[id] = value;
+            auto & plan = plan_[id];
+            if (plan.role != VocRole::kConst) {  // synthesized constants (len) win
+                plan.role = VocRole::kConst;
+                plan.shape = value.shape;
+                plan.type = value.type;
+                plan.has_value = true;
+                plan.values = value.data;
+            } else {
+                env[id] = plan.values.empty() ? value : VocValue{plan.type, plan.shape, plan.values};
             }
         }
-        VocValue out = VocValue::make(data.type, shape);
-        std::vector<int64_t> in_strides(static_cast<size_t>(rank), 1);
-        for (int64_t d = rank; d-- > 0;)
-            if (d + 1 < rank) in_strides[static_cast<size_t>(d)] = in_strides[static_cast<size_t>(d + 1)] * data.shape[static_cast<size_t>(d + 1)];
-        std::vector<int64_t> coord(static_cast<size_t>(rank), 0);
-        for (int64_t i = 0; i < out.count(); ++i) {
-            int64_t remaining = i;
-            int64_t source = 0;
-            for (int64_t d = rank - 1; d >= 0; --d) {
-                coord[static_cast<size_t>(d)] = remaining % shape[static_cast<size_t>(d)];
-                remaining /= shape[static_cast<size_t>(d)];
-                source += (ranges[static_cast<size_t>(d)].first + coord[static_cast<size_t>(d)] * ranges[static_cast<size_t>(d)].second) *
-                          in_strides[static_cast<size_t>(d)];
+        for (size_t id = 0; id < plan_.size(); ++id) {
+            auto & plan = plan_[id];
+            if (plan.role == VocRole::kInput) env[id] = VocValue::make(kVocF32, plan.shape);
+            if (plan.role == VocRole::kConst && plan.has_value && env[id].data.empty()) {
+                // Synthesized constants (the len boundary) live only in plan_.
+                env[id] = VocValue{plan.type, plan.shape, plan.values};
             }
-            out.store(i, data.at(source));
         }
-        return out;
+        for (int node_index = 0; node_index < program_->node_count; ++node_index) {
+            const auto & node = program_->nodes[static_cast<size_t>(node_index)];
+
+            producer_[node.output] = node_index;
+            VocValue out;
+            try {
+                out = eval_node(node, env);
+            } catch (const std::exception & error) {
+                throw std::runtime_error(std::string("fold node ") + std::to_string(node_index) + " op " +
+                                         std::to_string((int)node.op) + " ins" + node_error_context(node, env) +
+                                         ": " + error.what());
+            }
+            auto & plan = plan_[node.output];
+            plan.shape = out.shape;
+            plan.type = out.type;
+            bool all_const = true;
+            for (uint16_t i = 0; i < node.n_in; ++i) {
+                if (node.inputs[i] == 65535) continue;
+                if (plan_[node.inputs[i]].role != VocRole::kConst) all_const = false;
+            }
+            if (node.op == VocOp::Shape) all_const = true;  // shapes are always known
+            if (all_const) {
+                plan.role = VocRole::kConst;
+                plan.has_value = true;
+                plan.values = out.data;
+            }
+            env[node.output] = std::move(out);
+        }
     }
 
-    static VocValue expand(const VocValue & in, const VocValue & target) {
-        // The Expand shape operand is a 1-D vector whose VALUES are the target
-        // dims. ORT is lenient here: extents where the source is larger than the
-        // target keep the source extent (max-broadcast), which the export relies on.
-        const size_t rank = std::max(in.shape.size(), static_cast<size_t>(target.count()));
-        std::vector<int64_t> src(rank, 1), tgt(rank, 1);
-        for (size_t d = 0; d < in.shape.size(); ++d) src[rank - in.shape.size() + d] = in.shape[d];
-        for (size_t d = 0; d < target.count(); ++d) tgt[rank - target.count() + d] = target.ival(static_cast<int64_t>(d));
-        std::vector<int64_t> shape(rank);
-        std::vector<int64_t> src_strides(rank, 1);
-        for (size_t d = rank; d-- > 0;) {
-            if (src[d] != 1 && tgt[d] != 1 && src[d] != tgt[d])
-                throw std::runtime_error("mesm-tts vocoder: incompatible Expand shapes");
-            shape[d] = std::max(src[d], tgt[d]);
-            if (d + 1 < rank) src_strides[d] = src_strides[d + 1] * src[d + 1];
-        }
-        VocValue out = VocValue::make(in.type, shape);
-        std::vector<int64_t> coord(rank, 0);
-        for (int64_t i = 0; i < out.count(); ++i) {
-            int64_t remaining = i;
-            int64_t source_index = 0;
-            for (size_t d = rank; d-- > 0;) {
-                coord[d] = remaining % shape[d];
-                remaining /= shape[d];
-                source_index += (src[d] == 1 ? 0 : coord[d]) * src_strides[d];
+    // Whether one node can be represented in ggml given operand/output types.
+    // The ggml CPU kernels here are f32-only for elementwise/unary work; the
+    // export-specific f64/integer cones fall back to the host prefix.
+    static bool emit_ok(const VocNode & node, const std::vector<VocNodePlan> & plan) {
+        auto type_of = [&](uint16_t i) {
+            return node.inputs[i] == 65535 ? VocDType::kVocF32 : plan[static_cast<size_t>(node.inputs[i])].type;
+        };
+        const auto out_type = plan[static_cast<size_t>(node.output)].type;
+        auto all_numeric = [&]() {
+            for (uint16_t i = 0; i < node.n_in; ++i)
+                if (!is_numeric(type_of(i))) return false;
+            return true;
+        };
+        switch (node.op) {
+            case VocOp::Add:
+            case VocOp::Sub:
+            case VocOp::Mul:
+            case VocOp::Div:
+            case VocOp::Min:
+            case VocOp::Sin:
+            case VocOp::Cos:
+            case VocOp::Exp:
+            case VocOp::Sqrt:
+            case VocOp::Floor:
+            case VocOp::Round:
+            case VocOp::Tanh:
+            case VocOp::Equal:
+            case VocOp::Less:
+            case VocOp::Greater:
+            case VocOp::Clip:
+            case VocOp::Where:
+            case VocOp::Concat:
+            case VocOp::MatMul:
+                return all_numeric() && is_numeric(out_type);
+            case VocOp::Cast: {
+                // f64 casts stay in the prefix; the rest map to identity or
+                // ggml_cast (f32 <-> i32).
+                return is_numeric(type_of(0)) && is_numeric(out_type);
             }
-            out.store(i, in.at(source_index));
+            case VocOp::Transpose:
+                return is_numeric(type_of(0));
+            case VocOp::Reshape:
+            case VocOp::Unsqueeze:
+            case VocOp::Expand:
+                // The trailing operands are build-time shape/index vectors;
+                // only the data operand reaches ggml.
+                return is_numeric(type_of(0));
+            case VocOp::Gather: {
+                // Only constant-index gathers lower to ggml; data-dependent
+                // indices (the f0 table lookups) stay in the host prefix.
+                if (node.n_in < 2 || node.inputs[1] == 65535) return false;
+                if (!plan[static_cast<size_t>(node.inputs[1])].has_value) return false;
+                return is_numeric(type_of(0));
+            }
+            case VocOp::Slice:
+            case VocOp::Pad:
+                return is_numeric(type_of(0));
+            case VocOp::ReduceSum:
+                // f32 sums lower to sum_rows over a permuted reduction axis;
+                // the axes operand is a build-time constant.
+                return is_numeric(type_of(0));
+            default:
+                return false;  // CumSum/Reduce*/Shape/Range/ConstantOfShape fold or stay in the prefix
         }
-        return out;
     }
 
-    static VocValue pad(const VocValue & in, const VocValue & pads_tensor, int mode) {
-        const size_t rank = in.shape.size();
-        if (pads_tensor.count() < 2 * static_cast<int64_t>(rank))
-            throw std::runtime_error("mesm-tts vocoder: pad operand shorter than 2*rank");
-        std::vector<int64_t> lp(rank), rp(rank);
-        for (size_t d = 0; d < rank; ++d) lp[d] = pads_tensor.ival(static_cast<int64_t>(d));
-        for (size_t d = 0; d < rank; ++d) rp[d] = pads_tensor.ival(static_cast<int64_t>(rank + d));
-        std::vector<int64_t> shape(rank);
-        for (size_t d = 0; d < rank; ++d) shape[d] = in.shape[d] + lp[d] + rp[d];
-        VocValue out = VocValue::make(in.type, shape);
-        std::vector<int64_t> strides(rank, 1);
-        for (size_t d = rank; d-- > 0;)
-            if (d + 1 < rank) strides[d] = strides[d + 1] * in.shape[d + 1];
-        std::vector<int64_t> coord(rank, 0);
-        for (int64_t i = 0; i < out.count(); ++i) {
-            int64_t remaining = i;
-            int64_t source_index = 0;
-            bool constant_zero = false;
-            for (size_t d = rank; d-- > 0;) {
-                coord[d] = remaining % shape[d];
-                remaining /= shape[d];
+    // Marks the nodes ggml cannot represent as host-prefix nodes, then checks
+    // the prefix stays over boundary inputs and constants only, and that its
+    // non-f32 outputs never feed the ggml body.
+    void classify() {
+        std::vector<bool> is_prefix(static_cast<size_t>(program_->node_count), false);
+        for (int node_index = 0; node_index < program_->node_count; ++node_index) {
+            const auto & node = program_->nodes[static_cast<size_t>(node_index)];
+            if (plan_[node.output].role == VocRole::kConst) continue;
+            const bool ok = emit_ok(node, plan_);
+            if (!ok) {
+
+                is_prefix[static_cast<size_t>(node_index)] = true;
+                plan_[node.output].role = VocRole::kPrefix;
             }
-            for (size_t d = 0; d < rank; ++d) {
-                {
-                int64_t s = coord[d] - lp[d];
-                if (s < 0 || s >= in.shape[d]) {
-                    if (mode == 1) {  // reflect
-                        const int64_t extent = in.shape[d];
-                        if (extent == 1) s = 0;
-                        else {
-                            s = std::abs(s);
-                            while (s >= extent) s = std::abs(2 * (extent - 1) - s);
-                            while (s < 0) s = std::abs(s);
-                        }
-                    } else if (mode == 2) {  // edge
-                        s = std::min(std::max(s, int64_t{0}), in.shape[d] - 1);
-                    } else {
-                        constant_zero = true;
+        }
+        // Closure, two rules:
+        //  - a ggml node consuming a non-f32 prefix output cannot run in ggml
+        //    either (no f64 tensors there), so it joins the prefix;
+        //  - a node feeding a prefix node must be host-visible too (the prefix
+        //    runs mid-graph, where ggml values are not readable), so the whole
+        //    producer cone of a prefix's data inputs joins as well.
+        std::vector<std::vector<int>> consumers(static_cast<size_t>(program_->tensor_count));
+        for (int node_index = 0; node_index < program_->node_count; ++node_index) {
+            const auto & node = program_->nodes[static_cast<size_t>(node_index)];
+            for (uint16_t i = 0; i < node.n_in; ++i) {
+                if (node.inputs[i] == 65535) continue;
+                consumers[static_cast<size_t>(node.inputs[i])].push_back(node_index);
+            }
+        }
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (int node_index = 0; node_index < program_->node_count; ++node_index) {
+                if (is_prefix[static_cast<size_t>(node_index)]) continue;
+                const auto & node = program_->nodes[static_cast<size_t>(node_index)];
+                if (plan_[node.output].role == VocRole::kConst) continue;
+                bool bad = false;
+                for (int consumer : consumers[static_cast<size_t>(node.output)]) {
+                    if (is_prefix[static_cast<size_t>(consumer)]) {
+                        bad = true;
                         break;
                     }
+                    const auto & consumer_node = program_->nodes[static_cast<size_t>(consumer)];
+                    for (uint16_t i = 0; i < consumer_node.n_in && !bad; ++i) {
+                        if (consumer_node.inputs[i] == 65535) continue;
+                        const auto & in = plan_[static_cast<size_t>(consumer_node.inputs[i])];
+                        if (in.role == VocRole::kPrefix && in.type == kVocF64) bad = true;
+                    }
                 }
-                source_index += s * strides[d];
+                if (bad) {
+                    is_prefix[static_cast<size_t>(node_index)] = true;
+                    plan_[node.output].role = VocRole::kPrefix;
+                    changed = true;
                 }
             }
-            if (!constant_zero) out.store(i, in.at(source_index));
         }
-        return out;
+        prefix_nodes_.clear();
+        for (int node_index = 0; node_index < program_->node_count; ++node_index) {
+            if (!is_prefix[static_cast<size_t>(node_index)]) continue;
+            const auto & node = program_->nodes[static_cast<size_t>(node_index)];
+            for (uint16_t i = 0; i < node.n_in; ++i) {
+                if (node.inputs[i] == 65535) continue;
+                if (plan_[static_cast<size_t>(node.inputs[i])].role == VocRole::kGGML)
+                    throw std::runtime_error("mesm-tts vocoder ggml: prefix node " + std::to_string(node_index) +
+                                             " consumes a ggml tensor (t" + std::to_string(node.inputs[i]) + ")");
+            }
+            prefix_nodes_.push_back(node_index);
+        }
     }
 
-    static VocValue range(const std::vector<VocValue> & env) {
-        const VocValue & start = env[0];
-        const double lo = start.at(0), hi = env[1].at(0), delta = env[2].at(0);
-        const int64_t n = static_cast<int64_t>(std::ceil((hi - lo) / delta));
-        VocValue out = VocValue::make(start.type, {n});
-        for (int64_t i = 0; i < n; ++i) out.store(i, lo + delta * static_cast<double>(i));
-        return out;
+    void emit() {
+        auto context = graph_.build_context();
+        ctx_ = context.ggml;
+        emitted_.assign(static_cast<size_t>(program_->tensor_count), nullptr);
+        input_tensors_.assign(static_cast<size_t>(program_->tensor_count), nullptr);
+        const_tensors_.assign(static_cast<size_t>(program_->tensor_count), nullptr);
+        matmul_weights_.clear();
+        scalar_cache_.clear();
+        pending_sets_.clear();
+        prefix_outputs_.clear();
+
+        // Prefix outputs only need a ggml tensor when the ggml body consumes
+        // them; prefix-internal tensors stay host-side.
+        // Boundary inputs and prefix outputs only need a ggml tensor when the
+        // ggml body consumes them; host-only values stay out of the graph.
+        std::vector<bool> prefix_fed(static_cast<size_t>(program_->tensor_count), false);
+        for (int node_index = 0; node_index < program_->node_count; ++node_index) {
+            if (std::binary_search(prefix_nodes_.begin(), prefix_nodes_.end(), node_index)) continue;
+            const auto & node = program_->nodes[static_cast<size_t>(node_index)];
+            if (plan_[node.output].role == VocRole::kConst) continue;  // folded; consumes nothing at runtime
+            for (uint16_t i = 0; i < node.n_in; ++i) {
+                if (node.inputs[i] == 65535) continue;
+                const auto role = plan_[static_cast<size_t>(node.inputs[i])].role;
+                if (role == VocRole::kPrefix || role == VocRole::kInput)
+                    prefix_fed[static_cast<size_t>(node.inputs[i])] = true;
+            }
+        }
+        for (size_t id = 0; id < plan_.size(); ++id) {
+            auto & plan = plan_[id];
+            if (plan.role == VocRole::kInput) {
+                if (!prefix_fed[id]) continue;  // prefix-only boundary input
+                const auto ne = to_ne(plan.shape);
+                auto * tensor = ggml_new_tensor_4d(ctx_, GGML_TYPE_F32, ne[0], ne[1], ne[2], ne[3]);
+                ggml_set_input(tensor);
+                input_tensors_[id] = tensor;
+                continue;
+            }
+            if (plan.role != VocRole::kPrefix || !prefix_fed[id]) continue;
+            if (!is_numeric(plan.type))
+                throw std::runtime_error("mesm-tts vocoder ggml: prefix output t" + std::to_string(id) +
+                                         " feeds ggml with a non-numeric type");
+            const auto ne = to_ne(plan.shape);
+            auto * tensor = ggml_new_tensor_4d(ctx_, GGML_TYPE_F32, ne[0], ne[1], ne[2], ne[3]);
+            ggml_set_input(tensor);
+            ggml_set_output(tensor);  // keep the staged value stable across compute
+            input_tensors_[id] = tensor;
+            prefix_outputs_.emplace_back(id, tensor);
+        }
+
+        std::vector<bool> in_prefix(static_cast<size_t>(program_->node_count), false);
+        for (int node_index : prefix_nodes_) in_prefix[static_cast<size_t>(node_index)] = true;
+        for (int node_index = 0; node_index < program_->node_count; ++node_index) {
+            if (in_prefix[static_cast<size_t>(node_index)]) continue;
+            const auto & node = program_->nodes[static_cast<size_t>(node_index)];
+            if (plan_[node.output].role == VocRole::kConst) continue;
+            debug_node_index = node_index;
+            emitted_[node.output] = emit_node(node);
+            if (emitted_[node.output] != nullptr && !same_ne(emitted_[node.output], plan_[node.output].shape))
+                throw std::runtime_error("mesm-tts vocoder ggml: internal shape mismatch for t" +
+                                         std::to_string(node.output) + " at node " + std::to_string(node_index));
+        }
+
+        out_tensor_ = emitted_[static_cast<size_t>(program_->out_waveform)];
+        if (out_tensor_ == nullptr)
+            throw std::runtime_error("mesm-tts vocoder ggml: waveform output folded away");
+        ggml_set_output(out_tensor_);
+        ggml_build_forward_expand(graph_.graph(), out_tensor_);
+        graph_.allocate();
+        for (const auto & item : pending_sets_) {
+
+            if (item.integer) {
+                std::vector<int32_t> staged(item.values.size());
+                for (size_t i = 0; i < staged.size(); ++i)
+                    staged[i] = static_cast<int32_t>(std::llround(item.values[i]));
+                ggml_backend_tensor_set(item.tensor, staged.data(), 0, ggml_nbytes(item.tensor));
+            } else {
+                std::vector<float> staged(item.values.size());
+                for (size_t i = 0; i < staged.size(); ++i) staged[i] = static_cast<float>(item.values[i]);
+                ggml_backend_tensor_set(item.tensor, staged.data(), 0, ggml_nbytes(item.tensor));
+            }
+        }
     }
 
-    static VocValue cumsum(const VocValue & in, const VocValue * axis_tensor, int axis_attr) {
-        const int64_t axis = axis_tensor ? axis_tensor->ival(0) : axis_attr;
-        const int64_t rank = static_cast<int64_t>(in.shape.size());
-        const int64_t norm = axis < 0 ? axis + rank : axis;
-        VocValue out = VocValue::make(in.type, in.shape);
-        const int64_t outer = std::accumulate(in.shape.begin(), in.shape.begin() + norm, int64_t{1},
-                                              [](int64_t a, int64_t b) { return a * b; });
-        const int64_t extent = in.shape[static_cast<size_t>(norm)];
-        const int64_t inner = std::accumulate(in.shape.begin() + norm + 1, in.shape.end(), int64_t{1},
-                                              [](int64_t a, int64_t b) { return a * b; });
-        // ORT/numpy accumulate f32 cumsums with a float32 rounding per step;
-        // a f64 running sum drifts from the reference over long axes. Genuine
-        // f64 tensors (the export keeps some constants in double) stay exact.
-        const bool round_f32 = in.type == kVocF32;
-        for (int64_t o = 0; o < outer; ++o)
-            for (int64_t t = 0; t < inner; ++t) {
-                double running = 0.0;
-                for (int64_t e = 0; e < extent; ++e) {
-                    running += in.at((o * extent + e) * inner + t);
-                    if (round_f32) running = static_cast<double>(static_cast<float>(running));
-                    out.store((o * extent + e) * inner + t, running);
+    // ---- operand materialization -------------------------------------------------
+
+    // A folded constant as a ggml f32 (or i32, for gather indices) tensor.
+    ggml_tensor * const_tensor(size_t id) {
+        auto & cached = const_tensors_[id];
+        if (cached != nullptr) return cached;
+        const auto & plan = plan_[id];
+        if (!plan.has_value)
+            throw std::runtime_error("mesm-tts vocoder ggml: constant t" + std::to_string(id) + " has no value");
+        const bool as_i32 = plan.type == kVocI32;
+        const auto ne = to_ne(plan.shape);
+        auto * tensor = ggml_new_tensor_4d(ctx_, as_i32 ? GGML_TYPE_I32 : GGML_TYPE_F32, ne[0], ne[1], ne[2], ne[3]);
+        pending_sets_.push_back(PendingSet{tensor, plan.values, as_i32});
+        cached = tensor;
+        return tensor;
+    }
+
+    ggml_tensor * operand(int64_t id) {
+        switch (plan_[static_cast<size_t>(id)].role) {
+            case VocRole::kConst: return const_tensor(static_cast<size_t>(id));
+            case VocRole::kInput:
+            case VocRole::kPrefix: return input_tensors_[static_cast<size_t>(id)];
+            default: return emitted_[static_cast<size_t>(id)];
+        }
+    }
+
+    ggml_tensor * reshaped_to(ggml_tensor * tensor, const std::vector<int64_t> & shape) {
+        if (same_ne(tensor, shape)) return tensor;
+        if (!ggml_is_contiguous(tensor)) tensor = ggml_cont(ctx_, tensor);  // reshape requires contiguity
+        const auto ne = to_ne(shape);
+        switch (shape.size()) {
+            case 1: return ggml_reshape_1d(ctx_, tensor, ne[0]);
+            case 2: return ggml_reshape_2d(ctx_, tensor, ne[0], ne[1]);
+            case 3: return ggml_reshape_3d(ctx_, tensor, ne[0], ne[1], ne[2]);
+            default: return ggml_reshape_4d(ctx_, tensor, ne[0], ne[1], ne[2], ne[3]);
+        }
+    }
+
+    // Materializes `tensor` at the logical output shape when ggml would not
+    // derive it from src0 (binary ops take the output shape from src0).
+    ggml_tensor * fit(ggml_tensor * tensor, const std::vector<int64_t> & shape) {
+        if (same_ne(tensor, shape)) return tensor;
+        // ggml tensors are always 4-D; extent-1 dims repeat straight up.
+        const auto ne = to_ne(shape);
+        return ggml_repeat_4d(ctx_, tensor, ne[0], ne[1], ne[2], ne[3]);
+    }
+
+    // Unary kernels require contiguous rows; strided views (slices, gathered
+    // slabs) are materialized first.
+    ggml_tensor * contig(ggml_tensor * tensor) {
+        if (tensor == nullptr || ggml_is_contiguous_rows(tensor)) return tensor;
+        return ggml_cont(ctx_, tensor);
+    }
+
+    ggml_tensor * scalar_tensor(double value) {
+        for (const auto & item : scalar_cache_)
+            if (item.first == value) return item.second;
+        auto * tensor = ggml_new_tensor_4d(ctx_, GGML_TYPE_F32, 1, 1, 1, 1);
+        pending_sets_.push_back(PendingSet{tensor, std::vector<double>{value}, false});
+        scalar_cache_.emplace_back(value, tensor);
+        return tensor;
+    }
+
+    ggml_tensor * binary(int kind, ggml_tensor * a, ggml_tensor * b, const std::vector<int64_t> & shape) {
+        // ggml takes the output shape from src0 and only broadcasts operands
+        // that are smaller in every dim; a true outer broadcast (e.g. [1, 76]
+        // x [689]) materializes both sides at the output shape instead.
+        auto all_ones = [](const ggml_tensor * t) {
+            return t->ne[0] == 1 && t->ne[1] == 1 && t->ne[2] == 1 && t->ne[3] == 1;
+        };
+        if (!same_ne(a, shape)) a = fit(a, shape);
+        if (b != nullptr && !all_ones(b) && !same_ne(b, shape)) b = fit(b, shape);
+        // Strided views (transposed slices, gathered slabs) are not safe to
+        // feed into elementwise kernels directly; materialize when needed.
+        a = contig(a);
+        if (b != nullptr && !all_ones(b)) b = contig(b);
+        switch (kind) {
+            case 0: return ggml_add(ctx_, a, b);
+            case 1: return ggml_sub(ctx_, a, b);
+            case 2: return ggml_mul(ctx_, a, b);
+            default: return ggml_div(ctx_, a, b);
+        }
+    }
+
+    // The compare node's f32 0/1 mask, exactly matching the reference
+    // predicate: f32 subtraction of distinct f32 values never rounds to zero,
+    // and step(0) == 0 keeps the comparisons strict.
+    ggml_tensor * mask_of(const VocNode & node) {
+        ggml_tensor * a = contig(reshaped_to(operand(static_cast<int64_t>(node.inputs[0])),
+                                              plan_[static_cast<size_t>(node.inputs[0])].shape));
+        ggml_tensor * b = nullptr;
+        if (node.n_in > 1 && node.inputs[1] != 65535)
+            b = contig(reshaped_to(operand(static_cast<int64_t>(node.inputs[1])),
+                                    plan_[static_cast<size_t>(node.inputs[1])].shape));
+        const auto & out_shape = plan_[static_cast<size_t>(node.output)].shape;
+        switch (node.op) {
+            case VocOp::Greater:
+                return ggml_step(ctx_, binary(1, a, b, out_shape));
+            case VocOp::Less: {
+                if (!b) throw std::runtime_error("mesm-tts vocoder ggml: Less without a second operand");
+                return ggml_step(ctx_, binary(1, b, a, out_shape));
+            }
+            default: {
+                // equal(a, b): |a - b| is exactly 0 iff a == b. Clamp the
+                // magnitude at 1 so any nonzero difference enters step's
+                // positive region, then invert.
+                if (!b) throw std::runtime_error("mesm-tts vocoder ggml: Equal without a second operand");
+                ggml_tensor * magnitude = ggml_abs(ctx_, binary(1, a, b, out_shape));
+                ggml_tensor * clamped =
+                    ggml_sub(ctx_, magnitude, ggml_relu(ctx_, ggml_sub(ctx_, magnitude, scalar_tensor(1.0))));
+                // 1 - step(x) == -1 * (step(x) - 1); ggml broadcasts only the
+                // smaller operand (src1), so keep the big tensor as src0.
+                return ggml_scale(ctx_, ggml_sub(ctx_, ggml_step(ctx_, clamped), scalar_tensor(1.0)), -1.0F);
+            }
+        }
+    }
+
+    ggml_tensor * emit_node(const VocNode & node) {
+
+        const auto & out_plan = plan_[static_cast<size_t>(node.output)];
+        auto input = [&](uint16_t i) -> ggml_tensor * {
+            return node.inputs[i] == 65535 ? nullptr : operand(static_cast<int64_t>(node.inputs[i]));
+        };
+        auto shape_of_in = [&](uint16_t i) { return plan_[static_cast<size_t>(node.inputs[i])].shape; };
+
+        switch (node.op) {
+            case VocOp::Add: return binary(0, input(0), input(1), out_plan.shape);
+            case VocOp::Sub: return binary(1, input(0), input(1), out_plan.shape);
+            case VocOp::Mul: return binary(2, input(0), input(1), out_plan.shape);
+            case VocOp::Div: return binary(3, input(0), input(1), out_plan.shape);
+            case VocOp::Min: {
+                // min(a, b) = 0.5 * ((a + b) - |a - b|) over the broadcast shape.
+                ggml_tensor * a = reshaped_to(input(0), shape_of_in(0));
+                ggml_tensor * b = reshaped_to(input(1), shape_of_in(1));
+                ggml_tensor * sum = binary(0, a, b, out_plan.shape);
+                ggml_tensor * diff = binary(1, a, b, out_plan.shape);
+                return ggml_scale(ctx_, ggml_sub(ctx_, sum, ggml_abs(ctx_, diff)), 0.5F);
+            }
+            case VocOp::Sin: return ggml_sin(ctx_, contig(input(0)));
+            case VocOp::Cos: return ggml_cos(ctx_, contig(input(0)));
+            case VocOp::Exp: return ggml_exp(ctx_, contig(input(0)));
+            case VocOp::Sqrt: return ggml_sqrt(ctx_, contig(input(0)));
+            case VocOp::Floor: return ggml_floor(ctx_, contig(input(0)));
+            case VocOp::Round: return ggml_round(ctx_, contig(input(0)));
+            case VocOp::Tanh: return ggml_tanh(ctx_, contig(input(0)));
+            case VocOp::Equal:
+            case VocOp::Less:
+            case VocOp::Greater:
+                return mask_of(node);
+            case VocOp::Cast: {
+                ggml_tensor * a = input(0);
+                const VocDType src = plan_[static_cast<size_t>(node.inputs[0])].type;
+                // i64 containers pass their f32 values through untouched; the
+                // only real conversion ggml performs is f32 <-> i32.
+                if (src == kVocI64 || out_plan.type == kVocI64) return a;
+                if (out_plan.type == kVocI32 && src != kVocI32) return ggml_cast(ctx_, a, GGML_TYPE_I32);
+                if (out_plan.type == kVocF32 && src == kVocI32) return ggml_cast(ctx_, a, GGML_TYPE_F32);
+                return a;
+            }
+            case VocOp::Clip: {
+                // ONNX Clip bounds are scalar constants in these exports; the
+                // the reference semantics treat a missing bound as +/- infinity.
+                float lo = -std::numeric_limits<float>::infinity();
+                float hi = std::numeric_limits<float>::infinity();
+                if (node.n_in > 1 && node.inputs[1] != 65535) {
+                    const auto & plan = plan_[static_cast<size_t>(node.inputs[1])];
+                    if (!plan.has_value || plan.values.empty())
+                        throw std::runtime_error("mesm-tts vocoder ggml: Clip bound without a value");
+                    lo = static_cast<float>(plan.values[0]);
                 }
+                if (node.n_in > 2 && node.inputs[2] != 65535) {
+                    const auto & plan = plan_[static_cast<size_t>(node.inputs[2])];
+                    if (!plan.has_value || plan.values.empty())
+                        throw std::runtime_error("mesm-tts vocoder ggml: Clip bound without a value");
+                    hi = static_cast<float>(plan.values[0]);
+                }
+                return ggml_clamp(ctx_, input(0), lo, hi);
             }
-        return out;
+            case VocOp::Where: {
+                // where(cond, x, y) = x*m + y*(1 - m) with the 0/1 mask m; for
+                // m exactly 0 or 1 the arithmetic is an exact select.
+                ggml_tensor * m = nullptr;
+                const size_t cond_id = static_cast<size_t>(node.inputs[0]);
+                if (plan_[cond_id].role == VocRole::kConst) {
+                    m = const_tensor(cond_id);
+                } else if (plan_[cond_id].role != VocRole::kGGML) {
+                    m = operand(static_cast<int64_t>(node.inputs[0]));  // prefix mask, already f32 0/1
+                } else {
+                    const int producer = producer_[cond_id];
+                    if (producer < 0)
+                        throw std::runtime_error("mesm-tts vocoder ggml: Where without a mask producer");
+                    m = mask_of(program_->nodes[static_cast<size_t>(producer)]);
+                }
+                ggml_tensor * x = reshaped_to(input(1), shape_of_in(1));
+                ggml_tensor * y = reshaped_to(input(2), shape_of_in(2));
+                ggml_tensor * xm = binary(2, x, m, out_plan.shape);
+                ggml_tensor * ym = binary(2, y, binary(1, scalar_tensor(1.0), m, out_plan.shape), out_plan.shape);
+                return binary(0, xm, ym, out_plan.shape);
+            }
+            case VocOp::MatMul:
+                return emit_matmul(node);
+            case VocOp::Concat: {
+                int axis = node.attrs.v[0];
+                if (axis < 0) axis += static_cast<int>(shape_of_in(0).size());
+                // ggml numbers dims fastest-first: numpy axis a of a rank-r
+                // operand is ggml dim r - 1 - a.
+                axis = static_cast<int>(shape_of_in(0).size()) - 1 - axis;
+                ggml_tensor * acc = contig(reshaped_to(input(0), shape_of_in(0)));
+
+                for (uint16_t i = 1; i < node.n_in; ++i) {
+                    ggml_tensor * part = contig(reshaped_to(input(i), shape_of_in(i)));
+
+                    acc = ggml_concat(ctx_, acc, part, axis);
+                }
+                return reshaped_to(acc, out_plan.shape);
+            }
+            case VocOp::Transpose: {
+                std::vector<int64_t> perm;
+                const auto & in_shape = shape_of_in(0);
+                if (node.attrs.kind == 1) {
+                    perm.assign(node.attrs.v, node.attrs.v + in_shape.size());
+                } else {
+                    perm.resize(in_shape.size());
+                    for (size_t d = 0; d < perm.size(); ++d) perm[d] = static_cast<int64_t>(perm.size() - 1 - d);
+                }
+                // ONNX perm is in numpy axes (out axis d takes in axis
+                // perm[d]). ggml_permute wants scatter args in its own
+                // fastest-first dims: input ggml dim i feeds output dim
+                // r-1-perm_inv[r-1-i].
+                std::array<int, 4> axes{0, 1, 2, 3};
+                const int rank = static_cast<int>(perm.size());
+                std::vector<int> perm_inv(static_cast<size_t>(rank), 0);
+                for (int d = 0; d < rank; ++d) perm_inv[static_cast<size_t>(perm[static_cast<size_t>(d)])] = d;
+                for (int k = 0; k < rank && k < 4; ++k)
+                    axes[k] = rank - 1 - perm_inv[static_cast<size_t>(rank - 1 - k)];
+
+                return ggml_permute(ctx_, contig(input(0)), axes[0], axes[1], axes[2], axes[3]);
+            }
+            case VocOp::Reshape:
+            case VocOp::Unsqueeze:
+                return reshaped_to(input(0), out_plan.shape);
+            case VocOp::Gather:
+                return emit_gather(node);
+            case VocOp::Slice:
+                return emit_slice(node);
+            case VocOp::Expand: {
+                ggml_tensor * a = input(0);
+                if (same_ne(a, out_plan.shape)) return a;
+                const auto ne = to_ne(out_plan.shape);
+                return ggml_repeat_4d(ctx_, a, ne[0], ne[1], ne[2], ne[3]);
+            }
+            case VocOp::Pad:
+                return emit_pad(node);
+            case VocOp::ReduceSum:
+                return emit_reduce_sum(node);
+            default:
+                throw std::runtime_error("mesm-tts vocoder ggml: node cannot be emitted (op " +
+                                         std::to_string((int)node.op) + ")");
+        }
     }
 
-    static VocValue reduce(const VocValue & in, const VocValue * axes_value, bool product, bool keepdims) {
-        const int64_t rank = static_cast<int64_t>(in.shape.size());
-        std::vector<bool> reduced(static_cast<size_t>(rank), false);
-        if (axes_value != nullptr && axes_value->count() > 0) {
-            for (int64_t i = 0; i < axes_value->count(); ++i) {
-                int64_t axis = axes_value->ival(i);
-                reduced[static_cast<size_t>(axis < 0 ? axis + rank : axis)] = true;
+    static int64_t k_shape_last2(const std::vector<int64_t> & shape) {
+        return shape.empty() ? 0 : shape[shape.size() - 2];
+    }
+
+    ggml_tensor * emit_matmul(const VocNode & node) {
+        const auto & a_shape = plan_[static_cast<size_t>(node.inputs[0])].shape;
+        const auto & b_shape = plan_[static_cast<size_t>(node.inputs[1])].shape;
+        const auto & out_shape = plan_[static_cast<size_t>(node.output)].shape;
+        if (a_shape.size() < 2 || b_shape.size() < 2)
+            throw std::runtime_error("mesm-tts vocoder ggml: MatMul rank below 2");
+        // A leading singleton batch dim on the weight is an ONNX broadcast
+        // artifact; the weight itself is a plain [K, N] matrix.
+        std::vector<int64_t> weight_shape = b_shape;
+        while (weight_shape.size() > 2 && weight_shape[0] == 1) weight_shape.erase(weight_shape.begin());
+        // True batched weight ([B, K, N] against activation [B, M, K]): run one
+        // plain mul_mat per batch and stack the results. The exports use this
+        // for the parallel noise streams (B == 2).
+        if (weight_shape.size() == 3 && weight_shape[0] > 1) {
+            const size_t weight_id = static_cast<size_t>(node.inputs[1]);
+            const int64_t batch = weight_shape[0];
+            const int64_t bk = weight_shape[1];
+            const int64_t bn = weight_shape[2];
+            const bool activation_batched = a_shape.size() == 3 && a_shape[0] == batch && a_shape[2] == bk;
+            const bool activation_shared = a_shape.size() == 2 && a_shape[1] == bk;
+            if (!activation_batched && !activation_shared) {
+                std::string shapes = "a=[";
+                for (auto d : a_shape) shapes += std::to_string(d) + ",";
+                shapes += "] b=[";
+                for (auto d : b_shape) shapes += std::to_string(d) + ",";
+                throw std::runtime_error("mesm-tts vocoder ggml: batched MatMul activation shape mismatch at node " +
+                                         std::to_string(debug_node_index) + " " + shapes);
             }
+            const int64_t m = activation_batched ? a_shape[1] : a_shape[0];
+            // The weight may be a raw constant or a folded build-time value.
+            const bool weight_const = plan_[weight_id].has_value;
+            ggml_tensor * activation = operand(static_cast<int64_t>(node.inputs[0]));
+            // A rank-2 activation broadcasts across the batch (ONNX matmul
+            // semantics); a rank-3 one carries the batch dimension.
+            activation = contig(reshaped_to(activation, activation_batched ? std::vector<int64_t>{batch, m, bk}
+                                                                           : std::vector<int64_t>{m, bk}));
+            ggml_tensor * acc = nullptr;
+            for (int64_t b = 0; b < batch; ++b) {
+                ggml_tensor * act_b = ggml_view_2d(
+                    ctx_, activation, bk, m, static_cast<size_t>(bk) * ggml_type_size(GGML_TYPE_F32),
+                    static_cast<size_t>(activation_batched ? b * m * bk : 0) * ggml_type_size(GGML_TYPE_F32));
+                ggml_tensor * w_b = nullptr;
+                if (weight_const) {
+                    const auto & values = plan_[weight_id].values;
+                    if (values.size() != static_cast<size_t>(batch) * bk * bn)
+                        throw std::runtime_error("mesm_tts vocoder ggml: batched MatMul weight size mismatch");
+                    std::vector<double> transposed(static_cast<size_t>(bk) * bn);
+                    for (int64_t i = 0; i < bk; ++i)
+                        for (int64_t j = 0; j < bn; ++j)
+                            transposed[static_cast<size_t>(j) * bk + i] =
+                                values[static_cast<size_t>(b) * bk * bn + i * bn + j];
+                    auto * tensor = ggml_new_tensor_4d(ctx_, GGML_TYPE_F32, bk, bn, 1, 1);
+                    pending_sets_.push_back(PendingSet{tensor, std::move(transposed), false});
+                    w_b = tensor;
+                } else {
+                    // The slab is a contiguous [bk, bn] numpy block: ggml dims
+                    // (bn, bk); transpose to the (K, N) layout mul_mat wants.
+                    ggml_tensor * full = contig(operand(static_cast<int64_t>(node.inputs[1])));
+                    ggml_tensor * slab = ggml_view_2d(
+                        ctx_, full, bn, bk, static_cast<size_t>(bn) * ggml_type_size(GGML_TYPE_F32),
+                        static_cast<size_t>(b) * bk * bn * ggml_type_size(GGML_TYPE_F32));
+                    w_b = ggml_cont(ctx_, ggml_transpose(ctx_, slab));
+                }
+                ggml_tensor * out_b =
+                    ggml_reshape_3d(ctx_, ggml_mul_mat(ctx_, w_b, act_b), bn, m, 1);
+                acc = (acc == nullptr) ? out_b : ggml_concat(ctx_, acc, out_b, 2);
+            }
+            return reshaped_to(acc, out_shape);
+        }
+        if (weight_shape.size() != 2) {
+            std::string shapes = "a=[";
+            for (auto d : a_shape) shapes += std::to_string(d) + ",";
+            shapes += "] b=[";
+            for (auto d : b_shape) shapes += std::to_string(d) + ",";
+            shapes += "] out=[";
+            for (auto d : out_shape) shapes += std::to_string(d) + ",";
+            throw std::runtime_error("mesm-tts vocoder ggml: batched MatMul weights are not supported at node " +
+                                     std::to_string(debug_node_index) + " " + shapes);
+        }
+        const int64_t k = weight_shape[weight_shape.size() - 2];
+        const int64_t n = weight_shape[weight_shape.size() - 1];
+        // ggml_mul_mat(a, b) computes b * a^T: the [K, N] weight goes in as an
+        // [N, K] tensor, the [.., M, K] activation as rows.
+        ggml_tensor * weight = nullptr;
+        const size_t weight_id = static_cast<size_t>(node.inputs[1]);
+        if (plan_[weight_id].role == VocRole::kConst) {
+            auto it = matmul_weights_.find(weight_id);
+            if (it == matmul_weights_.end()) {
+                const auto & values = plan_[weight_id].values;
+                if (values.size() != static_cast<size_t>(k) * n)
+                    throw std::runtime_error("mesm-tts vocoder ggml: MatMul weight size mismatch");
+                std::vector<double> transposed(static_cast<size_t>(k) * n);
+                for (int64_t i = 0; i < k; ++i)
+                    for (int64_t j = 0; j < n; ++j)
+                        transposed[static_cast<size_t>(j) * k + i] = values[static_cast<size_t>(i) * n + j];
+                auto * tensor = ggml_new_tensor_4d(ctx_, GGML_TYPE_F32, k, n, 1, 1);
+                pending_sets_.push_back(PendingSet{tensor, std::move(transposed), false});
+                it = matmul_weights_.emplace(weight_id, tensor).first;
+            }
+            weight = it->second;
         } else {
-            reduced.assign(static_cast<size_t>(rank), true);
+            weight = ggml_cont(ctx_, ggml_transpose(ctx_, operand(static_cast<int64_t>(node.inputs[1]))));
         }
-        std::vector<int64_t> shape;
-        for (int64_t d = 0; d < rank; ++d) {
-            if (!reduced[static_cast<size_t>(d)]) shape.push_back(in.shape[static_cast<size_t>(d)]);
-            else if (keepdims) shape.push_back(1);
+        ggml_tensor * activation = operand(static_cast<int64_t>(node.inputs[0]));
+        const int64_t m = a_shape[a_shape.size() - 2];
+        int64_t rows = m;
+        for (size_t d = 0; d + 2 < a_shape.size(); ++d) rows *= a_shape[d];
+        activation = reshaped_to(activation, {rows, k});
+        ggml_tensor * out = ggml_mul_mat(ctx_, weight, activation);
+        return reshaped_to(out, out_shape);
+    }
+
+    ggml_tensor * emit_gather(const VocNode & node) {
+        // Every Gather in these exports indexes with build-time-constant
+        // tensors, so the selection lowers to a static set of strided views
+        // concatenated in output order. That covers any axis/rank combination
+        // (including the scalar-index selects that drop the axis) without
+        // fighting ggml's row-oriented get_rows layout.
+        const auto & data_shape = plan_[static_cast<size_t>(node.inputs[0])].shape;
+        const auto & out_shape = plan_[static_cast<size_t>(node.output)].shape;
+        int axis = node.attrs.v[0];
+        if (axis < 0) axis += static_cast<int>(data_shape.size());
+        const auto & index_plan = plan_[static_cast<size_t>(node.inputs[1])];
+        if (!index_plan.has_value)
+            throw std::runtime_error("mesm-tts vocoder ggml: Gather with data-dependent indices at node " + std::to_string(debug_node_index));
+        const int64_t rank = static_cast<int64_t>(data_shape.size());
+        const int64_t extent = data_shape[static_cast<size_t>(axis)];
+        std::vector<int64_t> indices(index_plan.values.size());
+        for (size_t i = 0; i < index_plan.values.size(); ++i) {
+            int64_t idx = static_cast<int64_t>(std::llround(index_plan.values[i]));
+            if (idx < 0) idx += extent;
+            if (idx < 0 || idx >= extent)
+                throw std::runtime_error("mesm-tts vocoder ggml: Gather index out of range");
+            indices[i] = idx;
         }
-        VocValue out = VocValue::make(in.type, shape);
-        for (int64_t i = 0; i < out.count(); ++i) out.store(i, product ? 1.0 : 0.0);
-        // Stride of each kept dim in the output (row-major over kept dims).
-        std::vector<int64_t> out_stride(static_cast<size_t>(rank), 1);
-        {
-            int64_t prod = 1;
-            for (int64_t d = rank - 1; d >= 0; --d) {
-                out_stride[static_cast<size_t>(d)] = prod;
-                if (!reduced[static_cast<size_t>(d)]) prod *= in.shape[static_cast<size_t>(d)];
+        // Row-major strides of the data tensor.
+        std::vector<int64_t> strides(static_cast<size_t>(rank), 1);
+        for (int64_t d = rank - 1; d >= 0; --d)
+            if (d + 1 < rank) strides[static_cast<size_t>(d)] = strides[static_cast<size_t>(d + 1)] * data_shape[static_cast<size_t>(d + 1)];
+        const int64_t tail = strides[static_cast<size_t>(axis)];  // elements per selected slab
+        const int64_t outer = stdaccumulate_prefix(data_shape, axis);
+        ggml_tensor * data = operand(static_cast<int64_t>(node.inputs[0]));
+        // Slab views assume row-major-contiguous memory (views pack dim 0).
+        data = contig(data);
+        const size_t offset_size = ggml_type_size(GGML_TYPE_F32);
+        auto slab = [&](int64_t flat) {
+            // Decompose into (outer coord, index): the outer loop runs over
+            // the dims BEFORE the axis in row-major order.
+            int64_t remaining = flat;
+            const int64_t idx = remaining % static_cast<int64_t>(indices.size());
+            int64_t o = remaining / static_cast<int64_t>(indices.size());
+            int64_t offset = indices[static_cast<size_t>(idx)] * strides[static_cast<size_t>(axis)];
+            for (int64_t d = axis - 1; d >= 0; --d) {
+                int64_t stride = 1;
+                for (int64_t e = d + 1; e < axis; ++e) stride *= data_shape[static_cast<size_t>(e)];
+                offset += (o % data_shape[static_cast<size_t>(d)]) * strides[static_cast<size_t>(d)];
+                o /= data_shape[static_cast<size_t>(d)];
             }
+            return ggml_view_1d(ctx_, data, static_cast<int64_t>(tail),
+                                static_cast<size_t>(offset) * offset_size);
+        };
+        // The per-sample interpolation lookups (selection axis is the fastest
+        // numpy dim, one slab per index, no outer loop) lower to get_rows:
+        // rotate the selection dim to ggml ne1 so rows are length-1 slices.
+        if (axis == rank - 1 && outer == 1) {
+            std::vector<double> normalized(index_plan.values.size());
+            for (size_t i = 0; i < index_plan.values.size(); ++i) normalized[i] = static_cast<double>(indices[i]);
+            auto * idx = ggml_new_tensor_4d(ctx_, GGML_TYPE_I32, static_cast<int64_t>(indices.size()), 1, 1, 1);
+            pending_sets_.push_back(PendingSet{idx, std::move(normalized), true});
+            ggml_tensor * data = operand(static_cast<int64_t>(node.inputs[0]));
+            // get_rows selects along ne1 with contiguous ne0 rows; outer==1
+            // means the table is a flat [1, S], so reinterpret it as 1 x S.
+            data = ggml_reshape_2d(ctx_, contig(data), 1, data->ne[0]);
+            ggml_tensor * out = ggml_get_rows(ctx_, data, idx);
+            return reshaped_to(out, out_shape);
         }
-        std::vector<int64_t> coord(static_cast<size_t>(rank), 0);
-        for (int64_t i = 0; i < in.count(); ++i) {
-            int64_t remaining = i;
-            int64_t out_index = 0;
-            for (int64_t d = rank - 1; d >= 0; --d) {
-                coord[static_cast<size_t>(d)] = remaining % in.shape[static_cast<size_t>(d)];
-                remaining /= in.shape[static_cast<size_t>(d)];
-                out_index += (reduced[static_cast<size_t>(d)] ? 0 : coord[static_cast<size_t>(d)]) *
-                             out_stride[static_cast<size_t>(d)];
+        const int64_t slabs = outer * static_cast<int64_t>(indices.size());
+        if (slabs > 8192)
+            throw std::runtime_error("mesm-tts vocoder ggml: Gather selection too large for the view lowering at node " +
+                                     std::to_string(debug_node_index) + " outer=" + std::to_string(outer) +
+                                     " idx=" + std::to_string(indices.size()) + " tail=" + std::to_string(tail));
+        ggml_tensor * acc = slab(0);
+        for (int64_t s = 1; s < slabs; ++s) acc = ggml_concat(ctx_, acc, slab(s), 0);
+        if (slabs == 1 && out_shape == data_shape) return data;
+        return reshaped_to(acc, out_shape);
+    }
+
+    ggml_tensor * emit_slice(const VocNode & node) {
+        const auto & data_shape = plan_[static_cast<size_t>(node.inputs[0])].shape;
+        const auto & out_shape = plan_[static_cast<size_t>(node.output)].shape;
+        auto const_values = [&](uint16_t i) -> std::vector<double> {
+            if (node.n_in <= i || node.inputs[i] == 65535) return {};
+            const auto & plan = plan_[static_cast<size_t>(node.inputs[i])];
+            if (!plan.has_value)
+                throw std::runtime_error("mesm-tts vocoder ggml: Slice with data-dependent bounds");
+            return plan.values;
+        };
+        const auto starts = const_values(1);
+        const auto ends = const_values(2);
+        const auto axes = const_values(3);
+        const auto steps = const_values(4);
+        if (starts.empty() || ends.empty())
+            throw std::runtime_error("mesm-tts vocoder ggml: Slice without constant bounds");
+        std::vector<int64_t> axis_list;
+        if (!axes.empty())
+            for (double a : axes) axis_list.push_back(static_cast<int64_t>(a));
+        else
+            for (size_t d = 0; d < starts.size(); ++d) axis_list.push_back(static_cast<int64_t>(d));
+        std::vector<int64_t> step_list;
+        if (!steps.empty())
+            for (double s : steps) step_list.push_back(static_cast<int64_t>(s));
+        else
+            step_list.assign(starts.size(), 1);
+        for (int64_t step : step_list)
+            if (step != 1) throw std::runtime_error("mesm-tts vocoder ggml: Slice with a non-unit step");
+        // Resolve each lower bound exactly as the reference semantics clamp it.
+        std::vector<int64_t> lo(data_shape.size(), 0);
+        for (size_t i = 0; i < axis_list.size(); ++i) {
+            const int64_t axis =
+                axis_list[i] < 0 ? axis_list[i] + static_cast<int64_t>(data_shape.size()) : axis_list[i];
+            const int64_t dim = data_shape[static_cast<size_t>(axis)];
+            int64_t s = static_cast<int64_t>(std::llround(starts[i]));
+            if (s < 0) s += dim;
+            lo[static_cast<size_t>(axis)] = std::min(std::max(s, int64_t{0}), dim);
+        }
+        // Byte offset over the operand's ACTUAL layout: slices feed off
+        // transposed and gathered views whose numpy axes map to reversed ggml
+        // dims with non-row-major strides.
+        ggml_tensor * data = operand(static_cast<int64_t>(node.inputs[0]));
+        // nb[] is already in bytes.
+        // ggml views always pack their fastest dim, so slicing a transposed or
+        // otherwise permuted operand needs a contiguous copy first. These
+        // slices are small (band signals), so the copy is cheap. The byte
+        // offset must be computed on the CONTIGUOUS layout (row-major strides).
+        data = contig(data);
+        int64_t offset = 0;
+        for (size_t d = 0; d < data_shape.size(); ++d)
+            offset += lo[d] * static_cast<int64_t>(data->nb[data_shape.size() - 1 - d]);
+        const auto out_ne = to_ne(out_shape);
+        switch (out_shape.size()) {
+            case 1: return ggml_view_1d(ctx_, data, out_ne[0], offset);
+            case 2: return ggml_view_2d(ctx_, data, out_ne[0], out_ne[1], data->nb[1], offset);
+            case 3: return ggml_view_3d(ctx_, data, out_ne[0], out_ne[1], out_ne[2], data->nb[1], data->nb[2], offset);
+            default:
+                return ggml_view_4d(ctx_, data, out_ne[0], out_ne[1], out_ne[2], out_ne[3], data->nb[1], data->nb[2],
+                                    data->nb[3], offset);
+        }
+    }
+
+    ggml_tensor * emit_reduce_sum(const VocNode & node) {
+        ggml_tensor * data = reshaped_to(operand(static_cast<int64_t>(node.inputs[0])),
+                                         plan_[static_cast<size_t>(node.inputs[0])].shape);
+        const auto & out_shape = plan_[static_cast<size_t>(node.output)].shape;
+        // The axes operand is a build-time constant; empty/absent axes reduce
+        // every dimension to a scalar.
+        std::vector<int64_t> axes;
+        if (node.n_in > 1 && node.inputs[1] != 65535) {
+            const auto & axes_plan = plan_[static_cast<size_t>(node.inputs[1])];
+            if (!axes_plan.has_value)
+                throw std::runtime_error("mesm-tts vocoder ggml: ReduceSum with data-dependent axes");
+            const int64_t rank = static_cast<int64_t>(plan_[static_cast<size_t>(node.inputs[0])].shape.size());
+            for (double axis : axes_plan.values)
+                axes.push_back(axis < 0 ? axis + rank : static_cast<int64_t>(axis));
+        } else {
+            const int64_t rank = static_cast<int64_t>(plan_[static_cast<size_t>(node.inputs[0])].shape.size());
+            for (int64_t d = 0; d < rank; ++d) axes.push_back(d);
+        }
+        std::sort(axes.begin(), axes.end());
+        // Reduce one axis at a time: rotate it to dim 0, sum the rows, drop it.
+        for (size_t i = 0; i < axes.size(); ++i) {
+            const int64_t axis = axes[i] - static_cast<int64_t>(i);  // later removals shift indices
+            std::vector<int64_t> current = plan_[static_cast<size_t>(node.inputs[0])].shape;
+            for (size_t j = 0; j < i; ++j) current.erase(current.begin() + static_cast<long>(axes[j]) - j);
+            if (axis < 0 || axis >= static_cast<int64_t>(current.size()))
+                throw std::runtime_error("mesm-tts vocoder ggml: ReduceSum axis out of range");
+            std::array<int, 4> perm{0, 1, 2, 3};
+            std::array<int, 4> inv{0, 1, 2, 3};
+            rotate_to_front(static_cast<int>(current.size()),
+                            ggml_dim_of(static_cast<int>(current.size()), static_cast<int>(axis)), perm, inv);
+            // ggml_permute takes scatter args (out[axis_i] = in[i]); inv maps
+            // each input dim to its output position.
+            data = ggml_permute(ctx_, data, inv[0], inv[1], inv[2], inv[3]);
+            data = ggml_cont(ctx_, data);  // sum_rows requires contiguous rows
+            data = ggml_sum_rows(ctx_, data);
+            std::vector<int64_t> reduced(current.begin(), current.end());
+            reduced.erase(reduced.begin() + static_cast<long>(axis));
+            data = reshaped_to(data, reduced.empty() ? std::vector<int64_t>{1} : reduced);
+        }
+        return reshaped_to(data, out_shape);
+    }
+
+    ggml_tensor * emit_pad(const VocNode & node) {
+        const auto & data_shape = plan_[static_cast<size_t>(node.inputs[0])].shape;
+        const auto & pads_plan = plan_[static_cast<size_t>(node.inputs[1])];
+        if (!pads_plan.has_value)
+            throw std::runtime_error("mesm-tts vocoder ggml: Pad with data-dependent pads");
+        const size_t rank = data_shape.size();
+        std::vector<int64_t> lp(rank), rp(rank);
+        for (size_t d = 0; d < rank; ++d)
+            lp[d] = static_cast<int64_t>(std::llround(pads_plan.values[d]));
+        for (size_t d = 0; d < rank; ++d)
+            rp[d] = static_cast<int64_t>(std::llround(pads_plan.values[rank + d]));
+
+        ggml_tensor * data = operand(static_cast<int64_t>(node.inputs[0]));
+        if (node.attrs.v[0] == 0) {  // constant zero pad
+            // pad_ext numbers dims fastest-first: ggml dim k takes numpy axis
+            // rank - 1 - k.
+            auto pad_of = [&](const std::vector<int64_t> & pads, int numpy_axis) {
+                return numpy_axis >= 0 && numpy_axis < static_cast<int>(rank)
+                           ? static_cast<int>(pads[static_cast<size_t>(numpy_axis)])
+                           : 0;
+            };
+            return ggml_pad_ext(ctx_, data, pad_of(lp, static_cast<int>(rank) - 1),
+                                pad_of(rp, static_cast<int>(rank) - 1), pad_of(lp, static_cast<int>(rank) - 2),
+                                pad_of(rp, static_cast<int>(rank) - 2), pad_of(lp, static_cast<int>(rank) - 3),
+                                pad_of(rp, static_cast<int>(rank) - 3), pad_of(lp, static_cast<int>(rank) - 4),
+                                pad_of(rp, static_cast<int>(rank) - 4));
+        }
+        if (node.attrs.v[0] != 1)
+            throw std::runtime_error("mesm-tts vocoder ggml: unsupported Pad mode");
+        // Reflect pad: ggml reflects along dim 0 only; rotate the padded axis
+        // there when exactly one axis is padded.
+        int padded = -1;
+        int count = 0;
+        for (size_t d = 0; d < rank; ++d)
+            if (lp[d] != 0 || rp[d] != 0) {
+                padded = static_cast<int>(d);
+                ++count;
             }
-            const double value = in.at(i);
-            out.store(out_index, product ? out.at(out_index) * value : out.at(out_index) + value);
-        }
-        return out;
+        if (count != 1)
+            throw std::runtime_error("mesm-tts vocoder ggml: reflect Pad spans multiple axes");
+        // The padded numpy axis maps to ggml dim rank-1-padded; rotate it to
+        // dim 0, which pad_reflect_1d reflects along.
+        std::array<int, 4> perm{0, 1, 2, 3};
+        std::array<int, 4> inv{0, 1, 2, 3};
+        rotate_to_front(static_cast<int>(rank), ggml_dim_of(static_cast<int>(rank), padded), perm, inv);
+        data = ggml_permute(ctx_, data, inv[0], inv[1], inv[2], inv[3]);
+        data = ggml_pad_reflect_1d(ctx_, data, static_cast<int>(lp[static_cast<size_t>(padded)]),
+                                   static_cast<int>(rp[static_cast<size_t>(padded)]));
+        data = ggml_permute(ctx_, data, perm[0], perm[1], perm[2], perm[3]);
+        return reshaped_to(data, plan_[static_cast<size_t>(node.output)].shape);
     }
 
-    static VocValue shape_of(const VocValue & in) {
-        VocValue out = VocValue::make(kVocI64, {static_cast<int64_t>(in.shape.size())});
-        for (size_t d = 0; d < in.shape.size(); ++d) out.store(static_cast<int64_t>(d), static_cast<double>(in.shape[d]));
-        return out;
-    }
-
-    static VocValue constant_of_shape(const VocValue & shape_tensor, const VocNodeAttrs & attrs) {
-        std::vector<int64_t> shape;
-        for (int64_t i = 0; i < shape_tensor.count(); ++i) shape.push_back(shape_tensor.ival(i));
-        if (attrs.kind == 6) {
-            VocValue out = VocValue::make(kVocI64, shape);
-            std::fill(out.data.begin(), out.data.end(), attrs.v[0]);
-            return out;
-        }
-        VocValue out = VocValue::make(kVocF32, shape);
-        std::fill(out.data.begin(), out.data.end(), attrs.f[0]);
-        return out;
-    }
-
-    std::unordered_map<int, VocValue> constants_;
+    const core::BackendWeightStore weights_;
+    core::PreparedGraph graph_;
     const VocProgram * program_ = nullptr;
+    std::unordered_map<size_t, VocValue> constants_;
+    std::vector<VocNodePlan> plan_;
+    std::vector<int> producer_;
+    std::unordered_map<std::string, int> input_ids_;
+    std::vector<int> prefix_nodes_;
+    std::vector<ggml_tensor *> emitted_;
+    std::vector<ggml_tensor *> input_tensors_;
+    std::vector<ggml_tensor *> const_tensors_;
+    std::unordered_map<size_t, ggml_tensor *> matmul_weights_;
+    std::vector<std::pair<double, ggml_tensor *>> scalar_cache_;
+    struct PendingSet {
+        ggml_tensor * tensor;
+        std::vector<double> values;
+        bool integer;
+    };
+    std::vector<PendingSet> pending_sets_;
+    std::vector<std::pair<size_t, ggml_tensor *>> prefix_outputs_;
+    ggml_context * ctx_ = nullptr;
+    int debug_node_index = -1;
+    ggml_tensor * out_tensor_ = nullptr;
+    int64_t frames_ = 0;
 };
 
-Vocoder::Vocoder(const assets::TensorSource & source) : impl_(std::make_unique<Impl>(source)) {}
+Vocoder::Vocoder(const assets::TensorSource & source, const core::ExecutionContext & execution)
+    : impl_(std::make_unique<Impl>(source, execution)) {}
 Vocoder::~Vocoder() = default;
 
-VocoderResult Vocoder::run(const VocoderInput & input) const { return impl_->run(input); }
+VocoderResult Vocoder::run(const VocoderInput & input) { return impl_->run(input); }
 
 }  // namespace engine::community_models::mesm_tts
