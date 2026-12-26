@@ -679,25 +679,14 @@ class Decoder::Impl {
 
         // 514-channel trunk input, rebuilt before every residual block.
         auto * trunk_in = concat_channels(context, {features_, scalar1, scalar0});
-        auto * init = project(context, trunk_in, init_pw_, trunk_input_channels, trunk_width, frames);
-        auto * stem = inorm(context, trunk_in, in_norm_, trunk_input_channels, frames);
-        stem = leaky(scale_bias(stem, in_affine_));
-        stem = conv3(context, stem, init_conv1_, trunk_input_channels, trunk_width, frames);
-        stem = leaky(scale_bias(inorm(context, stem, init_norm_, trunk_width, frames), init_affine_));
-        stem = conv3(context, stem, init_conv2_, trunk_width, trunk_width, frames);
-        auto * stream = damp(ggml_add(ctx_, stem, init));
+        auto * stream = trunk_block(context, trunk_in, init_pw_, &in_norm_, &in_affine_, init_conv1_, &init_norm_,
+                                    &init_affine_, init_conv2_, trunk_input_channels, trunk_width, frames);
         trace(context, "init", stream);
         auto * concat = concat_channels(context, {stream, src, scalar1, scalar0});
         for (int block = 0; block < 3; ++block) {
-            auto * shortcut = project(context, concat, block_pw_[block], trunk_channels, trunk_width, frames);
-            auto * body = scale_bias(inorm(context, concat, block_norm_[block], trunk_channels, frames),
-                                     block_affine_[block]);
-            body = leaky(body);
-            body = conv3(context, body, block_conv1_[block], trunk_channels, trunk_width, frames);
-            body = leaky(scale_bias(inorm(context, body, block_norm2_[block], trunk_width, frames),
-                                    block_affine2_[block]));
-            body = conv3(context, body, block_conv2_[block], trunk_width, trunk_width, frames);
-            stream = damp(ggml_add(ctx_, body, shortcut));
+            stream = trunk_block(context, concat, block_pw_[block], &block_norm_[block], &block_affine_[block],
+                                 block_conv1_[block], &block_norm2_[block], &block_affine2_[block],
+                                 block_conv2_[block], trunk_channels, trunk_width, frames);
             trace(context, "block" + std::to_string(block), stream);
             concat = concat_channels(context, {stream, src, scalar1, scalar0});
         }
@@ -816,22 +805,15 @@ class Decoder::Impl {
 
         // Norm-free trunk: the v2f stack minus every InstanceNorm/affine2.
         auto * trunk_in = concat_channels(context, {features_, scalar1, scalar0});
-        auto * init = project(context, trunk_in, init_pw_, trunk_input_channels, trunk_width, frames);
-        auto * stem = leaky(scale_bias(trunk_in, in_affine_));
-        stem = conv3(context, stem, init_conv1_, trunk_input_channels, trunk_width, frames);
-        stem = leaky(stem);
-        stem = conv3(context, stem, init_conv2_, trunk_width, trunk_width, frames);
-        auto * stream = damp(ggml_add(ctx_, stem, init));
+        auto * stream = trunk_block(context, trunk_in, init_pw_, nullptr, &in_affine_, init_conv1_, nullptr,
+                                    nullptr, init_conv2_, trunk_input_channels, trunk_width, frames);
         trace(context, "init", stream);
         auto * concat = concat_channels(context, {stream, src, scalar1, scalar0});
         for (int block = 0; block < 3; ++block) {
             const auto index = static_cast<size_t>(block);
-            auto * shortcut = project(context, concat, block_pw_[index], trunk_channels, trunk_width, frames);
-            auto * body = leaky(scale_bias(concat, block_affine_[index]));
-            body = conv3(context, body, block_conv1_[index], trunk_channels, trunk_width, frames);
-            body = leaky(body);
-            body = conv3(context, body, block_conv2_[index], trunk_width, trunk_width, frames);
-            stream = damp(ggml_add(ctx_, body, shortcut));
+            stream = trunk_block(context, concat, block_pw_[index], nullptr, &block_affine_[index],
+                                 block_conv1_[index], nullptr, nullptr, block_conv2_[index], trunk_channels,
+                                 trunk_width, frames);
             trace(context, "block" + std::to_string(block), stream);
             concat = concat_channels(context, {stream, src, scalar1, scalar0});
         }
@@ -908,19 +890,25 @@ class Decoder::Impl {
     // position encoding, the content path (token features gathered to frames,
     // concatenated with the timing/position/scalar channels) and the
     // decoder-side WaveNet stack; the trunk and head follow in run_phonon.
-    // One trunk residual block: 1x1 skip plus norm/affine/leaky -> conv3 ->
-    // norm/affine/leaky -> conv3, damped onto the skip.
+    // One trunk residual block shared by every variant: 1x1 skip plus
+    // (Instance)norm/affine/leaky -> conv3 -> (norm/affine)/leaky -> conv3,
+    // damped onto the skip. The v2g trunk is norm-free -- null norms skip the
+    // InstanceNorm and null affine pairs skip the AdaIN scale/bias (the Heart
+    // variants and Phonon pass the full stack; v2g passes affine only).
     ggml_tensor * trunk_block(core::ModuleBuildContext & context, ggml_tensor * input,
-                              const modules::LinearWeights & pw, const modules::NormWeights & norm,
-                              const std::pair<core::TensorValue, core::TensorValue> & affine,
-                              const modules::LinearWeights & conv1, const modules::NormWeights & norm2,
-                              const std::pair<core::TensorValue, core::TensorValue> & affine2,
-                              const modules::LinearWeights & conv2, int64_t width, int64_t length) const {
-        auto * skip = project(context, input, pw, width, trunk_w, length);
-        auto * body = leaky(scale_bias(inorm(context, input, norm, width, length), affine));
-        body = conv3(context, body, conv1, width, trunk_w, length);
-        body = leaky(scale_bias(inorm(context, body, norm2, trunk_w, length), affine2));
-        body = conv3(context, body, conv2, trunk_w, trunk_w, length);
+                              const modules::LinearWeights & pw, const modules::NormWeights * norm,
+                              const std::pair<core::TensorValue, core::TensorValue> * affine,
+                              const modules::LinearWeights & conv1, const modules::NormWeights * norm2,
+                              const std::pair<core::TensorValue, core::TensorValue> * affine2,
+                              const modules::LinearWeights & conv2, int64_t width, int64_t out_width,
+                              int64_t length) const {
+        auto * skip = project(context, input, pw, width, out_width, length);
+        auto * normalized = norm != nullptr ? inorm(context, input, *norm, width, length) : input;
+        auto * body = affine != nullptr ? leaky(scale_bias(normalized, *affine)) : leaky(normalized);
+        body = conv3(context, body, conv1, width, out_width, length);
+        auto * second = norm2 != nullptr ? inorm(context, body, *norm2, out_width, length) : body;
+        body = affine2 != nullptr ? leaky(scale_bias(second, *affine2)) : leaky(second);
+        body = conv3(context, body, conv2, out_width, out_width, length);
         return damp(ggml_add(ctx_, body, skip));
     }
 
@@ -1061,20 +1049,20 @@ class Decoder::Impl {
         auto * mean_down = conv_scalar(context, scalar1_raw, phonon_smooth0_.tensor, phonon_smooth0_bias_);
         auto * energy_down = conv_scalar(context, energy, phonon_smooth1_.tensor, phonon_smooth1_bias_);
         auto * stream3 =
-            trunk_block(context, concat_channels(context, {summary_in, energy_down, mean_down}),
-                        phonon_in_pw_, phonon_in_norm_, phonon_in_affine_, phonon_in_conv1_, phonon_in_norm2_,
-                        phonon_in_affine2_, phonon_in_conv2_, in_w, frames);
+            trunk_block(context, concat_channels(context, {summary_in, energy_down, mean_down}), phonon_in_pw_,
+                        &phonon_in_norm_, &phonon_in_affine_, phonon_in_conv1_, &phonon_in_norm2_,
+                        &phonon_in_affine2_, phonon_in_conv2_, in_w, trunk_w, frames);
         // Each block consumes the 322-channel re-concatenation; the up-block
         // consumes the last one too (not the 256-channel stream).
         auto * trunk_concat = concat_channels(context, {stream3, summary, energy_down, mean_down});
         for (int i = 0; i < 3; ++i) {
             stream3 = trunk_block(context, trunk_concat, phonon_block_pw_[static_cast<size_t>(i)],
-                                  phonon_block_norm_[static_cast<size_t>(i)],
-                                  phonon_block_affine_[static_cast<size_t>(i)],
+                                  &phonon_block_norm_[static_cast<size_t>(i)],
+                                  &phonon_block_affine_[static_cast<size_t>(i)],
                                   phonon_block_conv1_[static_cast<size_t>(i)],
-                                  phonon_block_norm2_[static_cast<size_t>(i)],
-                                  phonon_block_affine2_[static_cast<size_t>(i)],
-                                  phonon_block_conv2_[static_cast<size_t>(i)], concat_w, frames);
+                                  &phonon_block_norm2_[static_cast<size_t>(i)],
+                                  &phonon_block_affine2_[static_cast<size_t>(i)],
+                                  phonon_block_conv2_[static_cast<size_t>(i)], concat_w, trunk_w, frames);
             trunk_concat = concat_channels(context, {stream3, summary, energy_down, mean_down});
         }
         // Up block: nearest 2x plus a 1x1 skip against a depthwise transposed

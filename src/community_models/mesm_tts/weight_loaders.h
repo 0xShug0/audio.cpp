@@ -1,9 +1,11 @@
 // Shared weight loading for the mesm-tts text side and decoder. The ONNX
 // exports store several weight families in layouts the ggml kernels do not
-// consume directly (transposed Linear weights, channel-major depthwise taps,
-// tap-interleaved convolutions); these loaders perform the one-time layout
-// conversion and bind the result through the backend weight store exactly
-// once, so both loaders speak the same dialect.
+// consume directly; these loaders perform the one-time layout conversion and
+// bind the result through the backend weight store exactly once, so both
+// loaders speak the same dialect. The transposed-Linear case delegates to the
+// framework helper; the depthwise and packed-conv layouts are export-specific
+// (they feed the hand-rolled tap/ im2col kernels, not the framework conv
+// modules), so they stay model-local.
 #pragma once
 
 #include "engine/framework/assets/tensor_source.h"
@@ -11,27 +13,21 @@
 #include "engine/framework/modules/weight_binding.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace engine::community_models::mesm_tts {
 
-// MatMul-derived Linear weights arrive in ONNX [in, out] order; transpose to
-// the [out, in] row-major layout the linear kernels expect, and bind the bias.
+// MatMul-derived Linear weights arrive in ONNX [in, out] order; the framework
+// helper transposes to [out, in] and binds the bias (always present here).
 inline modules::LinearWeights load_transposed_linear(core::BackendWeightStore & store,
                                                      const assets::TensorSource & source,
                                                      const std::string & name, int64_t in, int64_t out) {
-    modules::LinearWeights weights;
-    const auto onnx = source.require_f32(name + ".weight", {in, out});
-    std::vector<float> weight(static_cast<size_t>(in) * static_cast<size_t>(out));
-    for (int64_t i = 0; i < in; ++i)
-        for (int64_t o = 0; o < out; ++o)
-            weight[static_cast<size_t>(o) * static_cast<size_t>(in) + static_cast<size_t>(i)] =
-                onnx[static_cast<size_t>(i) * static_cast<size_t>(out) + static_cast<size_t>(o)];
-    weights.weight = store.make_f32(core::TensorShape::from_dims({out, in}), std::move(weight));
-    weights.bias = store.load_f32_tensor(source, name + ".bias", {out});
-    return weights;
+    return modules::binding::linear_from_transposed_named_source(
+        store, source, name + ".weight", std::optional<std::string>{name + ".bias"},
+        assets::TensorStorageType::F32, in, out);
 }
 
 // Depthwise kernels stored as [channels, 1, kernel]; transpose to
