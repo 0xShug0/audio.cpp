@@ -2021,7 +2021,6 @@ audiocpp_add_model(tinyasr
         engine/community_models/tinyasr/session.h
     LOADERS
         engine::community_models::tinyasr::make_tinyasr_loader
-    OBJECT_LIBRARIES utf8proc_vendor
 )
 
 audiocpp_add_model(beat_this

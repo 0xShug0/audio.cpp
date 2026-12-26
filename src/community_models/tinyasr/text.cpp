@@ -4,8 +4,6 @@
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
 
-#include <utf8proc.h>
-
 #include <algorithm>
 #include <optional>
 #include <string_view>
@@ -27,12 +25,6 @@ size_t count(std::string_view text, std::string_view piece) {
         ++result;
     }
     return result;
-}
-
-bool is_alphanumeric(char32_t cp) {
-    const auto category = utf8proc_category(static_cast<utf8proc_int32_t>(cp));
-    return (category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO) ||
-           (category >= UTF8PROC_CATEGORY_ND && category <= UTF8PROC_CATEGORY_NO);
 }
 
 }  // namespace
@@ -104,7 +96,8 @@ std::string finish_segment(std::string text, bool add_full_stop) {
         }
     }
     const auto codepoints = text::utf8_to_utf32(text);
-    if (std::none_of(codepoints.begin(), codepoints.end(), is_alphanumeric)) {
+    if (std::none_of(codepoints.begin(), codepoints.end(),
+                     [](char32_t cp) { return text::is_unicode_letter(cp) || text::is_unicode_number(cp); })) {
         return {};
     }
     return text::normalization::prepare_text(

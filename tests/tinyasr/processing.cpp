@@ -84,6 +84,15 @@ void test_text() {
     check_text("ну… - ", "Ну…");
     check_text(" ,.- ", "");
     check_text("", "");
+    // Letters and digits of every script of the packs keep a text; marks and punctuation alone do not.
+    check(ta::finish_segment("مرحبا", false) == "مرحبا" && ta::finish_segment("नमस्ते", false) == "नमस्ते" &&
+              ta::finish_segment("សួស្តី", false) == "សួស្តី" && ta::finish_segment("你好", false) == "你好" &&
+              ta::finish_segment("ətir", false) == "Ətir" && ta::finish_segment("۵", false) == "۵" &&
+              ta::finish_segment("៥", false) == "៥",
+          "scripts");
+    check(ta::finish_segment("ْ", false).empty() && ta::finish_segment("।", false).empty() &&
+              ta::finish_segment("。", false).empty(),
+          "marks only");
     check(ta::finish_segment("да,", false) == "Да", "no full stop added");
 }
 

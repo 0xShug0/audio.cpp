@@ -146,11 +146,7 @@ void Decoder::build_recurrent_branch(const assets::TensorSource & source) {
     embedded_in_ = input({1, dim});
     hidden_in_ = input({1, dim});
     cell_in_ = input({1, dim});
-    const modules::LSTMCellWeights lstm{
-        weights_.load_tensor(source, "decoder.lstm.weight_ih_l0", kNative, {4 * dim, dim}),
-        weights_.load_tensor(source, "decoder.lstm.weight_hh_l0", kNative, {4 * dim, dim}),
-        weights_.load_f32_tensor(source, "decoder.lstm.bias_ih_l0", {4 * dim}),
-        weights_.load_f32_tensor(source, "decoder.lstm.bias_hh_l0", {4 * dim})};
+    const auto lstm = modules::binding::lstm_cell_from_source(weights_, source, "decoder.lstm", 0, dim, dim, kNative);
     const auto next = modules::LSTMCellModule({dim, dim}).build(ctx, embedded_in_, hidden_in_, cell_in_, lstm);
     hidden_out_ = next.hidden;
     cell_out_ = next.cell;
