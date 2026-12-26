@@ -289,6 +289,7 @@ void ensure_sortformer_inference_graph(
             -1,
             -1,
             0,
+            core::uses_ggml_cuda_or_hip_backend(ctx.backend_type),
         }).build(
             ctx,
             x,
