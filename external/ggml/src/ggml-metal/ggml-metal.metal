@@ -1243,10 +1243,11 @@ kernel void kernel_unary_impl(
 #undef FC_CNT
 }
 
-// fused snake activation: y = x + sin(x * alpha[c])^2 / alpha[c], with c = i0 the
-// channel (fast axis). One elementwise pass replacing the mul -> sin -> mul -> div
-// -> add chain; the per-element op sequence matches the chain bit-for-bit (f32 ops,
-// precise sin), so outputs are identical.
+// fused snake activation: y = x + sin(x * alpha[c])^2 / alpha[c]. Alpha broadcasts
+// along either the fast axis (i0) or the channel axis (i1, time-fast codecs). One
+// elementwise pass replaces the mul -> sin -> mul -> div -> add chain; the
+// per-element op sequence matches the chain bit-for-bit under the default fast-math
+// build, so outputs are identical.
 kernel void kernel_snake_1d_f32(
         constant ggml_metal_kargs_snake_1d & args,
         device  const char * src0,
@@ -1255,28 +1256,56 @@ kernel void kernel_snake_1d_f32(
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
         ushort3   ntg[[threads_per_threadgroup]]) {
-    const int n = args.ne00*args.ne01;
+    device const float * a;
+    device const float * x;
+    device       float * y;
 
-    const int ith = tgpig.x*ntg.x + tpitg.x;
+    if (!args.alpha_i1) {
+        if (args.flat_32) {
+            const uint ith = tgpig.x*ntg.x + tpitg.x;
+            if (ith >= args.flat_n) {
+                return;
+            }
+            const int idx = int(ith);
+            const int i0 = idx % args.ne00;
+            a = (device const float *)(src1 + i0*4);
+            x = (device const float *)(src0 + idx*4);
+            y = (device       float *)(dst + idx*4);
+        } else {
+            const int64_t n = int64_t(args.ne00)*args.ne01*args.ne02*args.ne03;
+            const int64_t ith = int64_t(tgpig.x)*ntg.x + tpitg.x;
+            if (ith >= n) {
+                return;
+            }
+            const int i0 = int(ith % args.ne00);
+            a = (device const float *)(src1 + int64_t(i0)*4);
+            x = (device const float *)(src0 + ith*4);
+            y = (device       float *)(dst + ith*4);
+        }
+    } else {
+        const int i0 = int(tgpig.x*ntg.x + tpitg.x);
+        if (i0 >= args.ne00) {
+            return;
+        }
 
-    if (ith >= n) {
-        return;
+        const int i1 = int(tgpig.y);
+        const int i2 = int(tgpig.z % args.ne02);
+        const int i3 = int(tgpig.z / args.ne02);
+        a = (device const float *)(src1 + int64_t(i1)*4);
+        x = (device const float *)(src0 + i3*args.nb03 + i2*args.nb02 + i1*args.nb01 + i0*args.nb00);
+        y = (device       float *)(dst  + i3*args.nb3  + i2*args.nb2  + i1*args.nb1  + i0*args.nb0);
     }
-
-    const int i0 = ith % args.ne00;
-    const int i1 = ith / args.ne00;
-
-    device const float * x = (device const float *)(src0 + i0*args.nb00 + i1*args.nb01);
-    device const float * a = (device const float *)(src1 + i0*4); // alpha [C,1] contiguous f32
-    device       float * y = (device       float *)(dst  + i0*args.nb0  + i1*args.nb1);
 
     const float xv = x[0];
     const float av = a[0];
     const float ax = xv * av;
     const float s  = sin(ax);
     const float s2 = s * s;
+    const float d  = s2 / av;
 
-    y[0] = xv + s2/av;
+    // precise::fma(1, d, xv) rounds d before the add exactly like the separate
+    // div and add kernels; fast-math otherwise contracts the division into the add.
+    y[0] = precise::fma(1.0f, d, xv);
 }
 
 typedef decltype(kernel_unary_impl<float, float, float>) kernel_unary_t;
