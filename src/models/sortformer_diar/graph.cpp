@@ -16,7 +16,7 @@ namespace engine::models::sortformer_diar {
 
 namespace {
 
-constexpr size_t kInferenceGraphNodes = 1048576;
+constexpr size_t kInferenceGraphNodes = 16384;
 
 int64_t conv_output_dim(int64_t input, int64_t kernel, int64_t stride, int64_t padding) {
     return (input + 2 * padding - kernel) / stride + 1;
