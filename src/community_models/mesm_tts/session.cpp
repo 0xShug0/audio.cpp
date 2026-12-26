@@ -5,6 +5,7 @@
 #include "engine/community_models/mesm_tts/frontend.h"
 #include "engine/community_models/mesm_tts/text_side.h"
 #include "engine/community_models/mesm_tts/vocoder.h"
+#include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/text/language.h"
@@ -86,6 +87,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         mark_prepared();
     }
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
+        const auto wall_start = std::chrono::steady_clock::now();
         require_prepared("mesm_tts run");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "mesm_tts");
         for (const auto & option : request.option_arrays)
@@ -194,6 +196,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         runtime::TaskResult result;
         result.audio_output =
             runtime::AudioBuffer{static_cast<int>(assets_->sample_rate), 1, std::move(waveform)};
+        engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
         return result;
     }
 
