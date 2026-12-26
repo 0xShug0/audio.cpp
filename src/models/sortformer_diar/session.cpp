@@ -1,7 +1,6 @@
 #include "engine/models/sortformer_diar/session.h"
 
 #include "engine/framework/debug/profiler.h"
-#include "engine/framework/core/backend.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/models/sortformer_diar/frontend.h"
@@ -202,7 +201,7 @@ void SortformerDiarSession::prepare_graph_capacity(int64_t capacity) {
         capacity == base_graph_capacity_samples()
             ? base_context_
             : make_sortformer_fixed_context_contract_for_samples(capacity, *assets_);
-    auto graph = std::make_unique<SortformerInferenceGraph>();
+    std::unique_ptr<SortformerInferenceGraph> graph;
     ensure_sortformer_inference_graph(
         graph,
         execution_context(),
@@ -318,14 +317,7 @@ runtime::TaskResult SortformerDiarSession::run_offline_diarization(
     });
 
     timings.encoder_ms = measure_ms([&]() {
-        timings.encoder_compute_ms = measure_ms([&]() {
-            core::set_backend_threads(execution_context().backend(), graph.compute_threads);
-            const ggml_status status =
-                core::compute_backend_graph(execution_context().backend(), graph.graph, graph.plan);
-            if (status != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("Sortformer diar graph compute failed");
-            }
-        });
+        timings.encoder_compute_ms = measure_ms([&]() { graph.prepared.compute(); });
         timings.encoder_readback_ms = measure_ms([&]() {
             core::read_tensor_f32_into(graph.output_probabilities.tensor, probabilities_);
         });

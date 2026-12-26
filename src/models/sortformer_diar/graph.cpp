@@ -1,6 +1,5 @@
 #include "engine/models/sortformer_diar/graph.h"
 
-#include "engine/framework/core/backend.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/attention_modules.h"
 #include "engine/framework/modules/conv_modules.h"
@@ -16,7 +15,7 @@ namespace engine::models::sortformer_diar {
 
 namespace {
 
-constexpr size_t kInferenceGraphNodes = 1048576;
+constexpr size_t kInferenceGraphNodes = 16384;
 
 int64_t conv_output_dim(int64_t input, int64_t kernel, int64_t stride, int64_t padding) {
     return (input + 2 * padding - kernel) / stride + 1;
@@ -92,17 +91,11 @@ std::vector<float> build_relative_positional_encoding(
 
 }  // namespace
 
-SortformerInferenceGraph::~SortformerInferenceGraph() {
-    if (plan != nullptr) {
-        engine::core::free_backend_graph_plan(backend, plan);
-    }
-    if (buffer != nullptr) {
-        ggml_backend_buffer_free(buffer);
-    }
-    if (ggml != nullptr) {
-        ggml_free(ggml);
-    }
-}
+SortformerInferenceGraph::SortformerInferenceGraph(
+    const core::ExecutionContext & execution,
+    size_t graph_context_bytes,
+    size_t layer_count)
+    : prepared(execution, {"sortformer_diar", graph_context_bytes, kInferenceGraphNodes, layer_count * ggml_tensor_overhead()}) {}
 
 int64_t sortformer_conv_valid_length(int64_t valid, int64_t kernel, int64_t stride, int64_t padding) {
     if (valid <= 0) {
@@ -149,7 +142,7 @@ void ensure_sortformer_inference_graph(
     if (graph != nullptr &&
         graph->feature_frames == feature_frames &&
         graph->encoder_frames == encoder_frames &&
-        graph->backend == execution_context.backend()) {
+        &graph->prepared.execution() == &execution_context) {
         return;
     }
 
@@ -166,25 +159,12 @@ void ensure_sortformer_inference_graph(
     const int64_t stage2_features = conv_output_dim(stage1_features, kernel, stride, padding);
     const int64_t stage3_features = conv_output_dim(stage2_features, kernel, stride, padding);
 
-    auto next_graph = std::make_unique<SortformerInferenceGraph>();
+    auto next_graph = std::make_unique<SortformerInferenceGraph>(
+        execution_context, graph_context_bytes, weights.conformer_layers.size());
     next_graph->feature_frames = feature_frames;
     next_graph->encoder_frames = encoder_frames;
-    next_graph->backend = execution_context.backend();
-    next_graph->compute_threads = std::max(1, execution_context.config().threads);
-
-    ggml_init_params params = {};
-    params.mem_size = graph_context_bytes;
-    params.mem_buffer = nullptr;
-    params.no_alloc = true;
-    next_graph->ggml = ggml_init(params);
-    if (next_graph->ggml == nullptr) {
-        throw std::runtime_error("Failed to initialize Sortformer diar ggml context");
-    }
-
-    core::ModuleBuildContext ctx = {};
-    ctx.ggml = next_graph->ggml;
-    ctx.backend_type = execution_context.backend_type();
-    ctx.module_instance_name = "sortformer_diar";
+    auto & prepared = next_graph->prepared;
+    auto & ctx = prepared.build_context();
 
     next_graph->input = core::make_tensor(
         ctx,
@@ -194,7 +174,7 @@ void ensure_sortformer_inference_graph(
     next_graph->mask2 = core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({1, stage2_frames}));
     next_graph->encoder_keep_mask =
         core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({1, encoder_frames}));
-    next_graph->pos_emb = core::make_tensor(
+    auto pos_emb = core::make_tensor(
         ctx,
         GGML_TYPE_F32,
         core::TensorShape::from_dims({1, 2 * encoder_frames - 1, fc.hidden_size}));
@@ -202,17 +182,12 @@ void ensure_sortformer_inference_graph(
         ctx,
         GGML_TYPE_F32,
         core::TensorShape::from_dims({encoder_frames, encoder_frames}));
-    next_graph->projected_pos_emb.reserve(weights.conformer_layers.size());
-    next_graph->projected_pos_emb_computed.reserve(weights.conformer_layers.size());
-    for (const auto & layer : weights.conformer_layers) {
-        next_graph->projected_pos_emb.push_back(
-            core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 2 * encoder_frames - 1, fc.hidden_size})));
-        next_graph->projected_pos_emb_computed.push_back(
-            modules::LinearModule({fc.hidden_size, fc.hidden_size, false}).build(
-                ctx,
-                next_graph->pos_emb,
-                {layer.self_attn.pos_weight, std::nullopt}));
-    }
+    ggml_set_input(next_graph->input.tensor);
+    ggml_set_input(next_graph->mask1.tensor);
+    ggml_set_input(next_graph->mask2.tensor);
+    ggml_set_input(next_graph->encoder_keep_mask.tensor);
+    ggml_set_input(pos_emb.tensor);
+    ggml_set_input(next_graph->transformer_mask.tensor);
 
     auto x = modules::Conv2dModule({
         1,
@@ -295,8 +270,14 @@ void ensure_sortformer_inference_graph(
         x = core::wrap_tensor(ggml_scale(ctx.ggml, x.tensor, std::sqrt(static_cast<float>(fc.hidden_size))), x.shape, GGML_TYPE_F32);
     }
 
-    for (size_t layer_index = 0; layer_index < weights.conformer_layers.size(); ++layer_index) {
-        const auto & layer = weights.conformer_layers[layer_index];
+    const auto projection = prepared.add_graph("position_projection", 4096);
+    auto & persistent = prepared.persistent_build_context();
+    for (const auto & layer : weights.conformer_layers) {
+        const auto projected = modules::LinearModule({fc.hidden_size, fc.hidden_size, false}).build(
+            ctx, pos_emb, {layer.self_attn.pos_weight, std::nullopt});
+        const auto cached = core::make_tensor(persistent, GGML_TYPE_F32, pos_emb.shape);
+        ggml_build_forward_expand(prepared.graph(projection), ggml_cpy(ctx.ggml, projected.tensor, cached.tensor));
+
         const auto layer_weights = make_relative_block_weights(layer);
         x = modules::RelativeConformerBlockModule({
             fc.hidden_size,
@@ -308,6 +289,7 @@ void ensure_sortformer_inference_graph(
             -1,
             -1,
             0,
+            core::uses_ggml_cuda_or_hip_backend(ctx.backend_type),
         }).build(
             ctx,
             x,
@@ -316,7 +298,7 @@ void ensure_sortformer_inference_graph(
             next_graph->transformer_mask,
             next_graph->encoder_keep_mask,
             next_graph->encoder_keep_mask,
-            next_graph->projected_pos_emb[layer_index]);
+            cached);
     }
 
     x = modules::LinearModule({head.fc_d_model, tf.hidden_size, true}).build(ctx, x, weights.head.encoder_proj);
@@ -340,43 +322,14 @@ void ensure_sortformer_inference_graph(
     x = modules::LinearModule({head.tf_d_model, head.num_speakers, true}).build(ctx, x, weights.head.single_hidden_to_spks);
     x = modules::SigmoidModule().build(ctx, x);
     next_graph->output_probabilities = x;
+    ggml_set_output(next_graph->output_probabilities.tensor);
 
-    next_graph->pos_projection_graph = ggml_new_graph_custom(next_graph->ggml, 4096, false);
-    for (const auto & projected : next_graph->projected_pos_emb_computed) {
-        ggml_build_forward_expand(next_graph->pos_projection_graph, projected.tensor);
-    }
-
-    next_graph->graph = ggml_new_graph_custom(next_graph->ggml, kInferenceGraphNodes, false);
-    ggml_build_forward_expand(next_graph->graph, next_graph->output_probabilities.tensor);
-    next_graph->buffer = ggml_backend_alloc_ctx_tensors(next_graph->ggml, next_graph->backend);
-    if (next_graph->buffer == nullptr) {
-        throw std::runtime_error("Failed to allocate Sortformer diar backend tensors");
-    }
-    if (execution_context.uses_host_graph_plan()) {
-        next_graph->plan = engine::core::create_backend_graph_plan_if_host(next_graph->backend, next_graph->graph);
-        if (next_graph->plan == nullptr) {
-            throw std::runtime_error("Failed to create Sortformer diar backend graph plan");
-        }
-    }
+    ggml_build_forward_expand(prepared.graph(), x.tensor);
+    prepared.allocate_persistent();
+    prepared.allocate();
     core::write_tensor_f32(
-        next_graph->pos_emb,
-        build_relative_positional_encoding(
-            assets.model_config.fc_encoder.hidden_size,
-            next_graph->encoder_frames,
-            assets.model_config.fc_encoder.max_position_embeddings));
-    const ggml_status status =
-        engine::core::compute_backend_graph(next_graph->backend, next_graph->pos_projection_graph);
-    if (status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Sortformer diar pos-projection graph compute failed");
-    }
-    for (size_t i = 0; i < next_graph->projected_pos_emb.size(); ++i) {
-        ggml_backend_tensor_copy(
-            next_graph->projected_pos_emb_computed[i].tensor,
-            next_graph->projected_pos_emb[i].tensor);
-    }
-    std::vector<float> tf_mask;
-    fill_sortformer_transformer_attention_mask(tf_mask, next_graph->encoder_frames, next_graph->encoder_frames);
-    core::write_tensor_f32(next_graph->transformer_mask, tf_mask);
+        pos_emb, build_relative_positional_encoding(fc.hidden_size, encoder_frames, fc.max_position_embeddings));
+    prepared.compute(projection);
 
     graph = std::move(next_graph);
 }
