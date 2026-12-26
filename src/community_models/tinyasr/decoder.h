@@ -9,7 +9,6 @@
 #include "engine/framework/decoders/tdt_decoder_core.h"
 
 #include <cstdint>
-#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <utility>
@@ -38,10 +37,6 @@ public:
     void drop_state() { carried_.reset(); }
 
     [[nodiscard]] bool has_end_of_utterance() const { return has_end_; }
-
-    // Parity probes: called with "predictor" after every predictor step and "joint" after every joiner step.
-    using Observer = std::function<void(const char * name, const std::vector<float> & values)>;
-    void observe(Observer observer) { observer_ = std::move(observer); }
 
 private:
     struct State {
@@ -103,7 +98,6 @@ private:
     const Joiner * joiner_ = nullptr;  // of the current language
     std::vector<float> token_scores_;  // by token; -infinity for the tokens that are not allowed
     std::vector<float> duration_scores_;
-    Observer observer_;
 };
 
 }  // namespace engine::community_models::tinyasr

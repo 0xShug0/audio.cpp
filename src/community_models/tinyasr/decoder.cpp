@@ -290,9 +290,6 @@ void Decoder::predict_token(int32_t token_id) {
     }
     read(predicted_out_, state_.predicted);
     read(projected_out_, state_.projected);
-    if (observer_) {
-        observer_("predictor", state_.predicted);
-    }
 }
 
 void Decoder::joint(const float * encoder_frame, const std::vector<float> & predicted) {
@@ -313,9 +310,6 @@ void Decoder::joint(const float * encoder_frame, const std::vector<float> & pred
     }
     if (!valid) {
         throw std::runtime_error("TinyASR decoder computed non-finite scores");
-    }
-    if (observer_) {
-        observer_("joint", token_scores_);
     }
 }
 
