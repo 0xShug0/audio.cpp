@@ -207,7 +207,7 @@ TransformerWeights load_transformer(
             storage_type));
     }
     weights.position_embedding =
-        store.load_tensor(source, prefix + ".position_embeddings.weight", storage_type, {max_pos, hidden});
+        store.load_f32_tensor(source, prefix + ".position_embeddings.weight", {max_pos, hidden});
     if (source.has_tensor(prefix + ".norm_out.weight")) {
         weights.norm_out = modules::NormWeights{store.load_f32_tensor(source, prefix + ".norm_out.weight", {hidden}), std::nullopt};
     }
