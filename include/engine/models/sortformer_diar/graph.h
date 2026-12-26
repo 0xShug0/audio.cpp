@@ -8,6 +8,7 @@
 #include "engine/models/sortformer_diar/assets.h"
 #include "engine/models/sortformer_diar/modules.h"
 
+#include "ggml-alloc.h"
 #include "ggml-backend.h"
 
 #include <memory>
@@ -22,7 +23,7 @@ struct SortformerInferenceGraph {
     ggml_context * ggml = nullptr;
     ggml_cgraph * graph = nullptr;
     ggml_backend_graph_plan_t plan = nullptr;
-    ggml_backend_buffer_t buffer = nullptr;
+    ggml_gallocr_t gallocr = nullptr;
     int compute_threads = 1;
 
     core::TensorValue input;

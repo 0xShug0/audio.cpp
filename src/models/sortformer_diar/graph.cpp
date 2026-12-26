@@ -99,8 +99,8 @@ SortformerInferenceGraph::~SortformerInferenceGraph() {
     if (graph != nullptr) {
         engine::core::release_backend_graph_resources(backend, graph, true);
     }
-    if (buffer != nullptr) {
-        ggml_backend_buffer_free(buffer);
+    if (gallocr != nullptr) {
+        ggml_gallocr_free(gallocr);
     }
     if (ggml != nullptr) {
         ggml_free(ggml);
@@ -205,12 +205,21 @@ void ensure_sortformer_inference_graph(
         ctx,
         GGML_TYPE_F32,
         core::TensorShape::from_dims({encoder_frames, encoder_frames}));
+    ggml_set_input(next_graph->input.tensor);
+    ggml_set_input(next_graph->mask1.tensor);
+    ggml_set_input(next_graph->mask2.tensor);
+    ggml_set_input(next_graph->encoder_keep_mask.tensor);
+    ggml_set_input(pos_emb.tensor);
+    ggml_set_input(next_graph->transformer_mask.tensor);
+
     next_graph->projected_pos_emb.reserve(weights.conformer_layers.size());
     std::vector<core::TensorValue> projected_pos_emb_computed;
     projected_pos_emb_computed.reserve(weights.conformer_layers.size());
     for (const auto & layer : weights.conformer_layers) {
         next_graph->projected_pos_emb.push_back(
             core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 2 * encoder_frames - 1, fc.hidden_size})));
+        ggml_set_input(next_graph->projected_pos_emb.back().tensor);
+        ggml_set_output(next_graph->projected_pos_emb.back().tensor);
         projected_pos_emb_computed.push_back(
             modules::LinearModule({fc.hidden_size, fc.hidden_size, false}).build(
                 ctx,
@@ -344,16 +353,22 @@ void ensure_sortformer_inference_graph(
     x = modules::LinearModule({head.tf_d_model, head.num_speakers, true}).build(ctx, x, weights.head.single_hidden_to_spks);
     x = modules::SigmoidModule().build(ctx, x);
     next_graph->output_probabilities = x;
+    ggml_set_output(next_graph->output_probabilities.tensor);
 
     ggml_cgraph * pos_projection_graph = ggml_new_graph_custom(next_graph->ggml, 4096, false);
-    for (const auto & projected : projected_pos_emb_computed) {
-        ggml_build_forward_expand(pos_projection_graph, projected.tensor);
+    for (size_t i = 0; i < next_graph->projected_pos_emb.size(); ++i) {
+        ggml_build_forward_expand(
+            pos_projection_graph,
+            ggml_cpy(ctx.ggml, projected_pos_emb_computed[i].tensor, next_graph->projected_pos_emb[i].tensor));
     }
 
     next_graph->graph = ggml_new_graph_custom(next_graph->ggml, kInferenceGraphNodes, false);
     ggml_build_forward_expand(next_graph->graph, next_graph->output_probabilities.tensor);
-    next_graph->buffer = ggml_backend_alloc_ctx_tensors(next_graph->ggml, next_graph->backend);
-    if (next_graph->buffer == nullptr) {
+
+    next_graph->gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(next_graph->backend));
+    if (next_graph->gallocr == nullptr ||
+        !ggml_gallocr_reserve(next_graph->gallocr, next_graph->graph) ||
+        !ggml_gallocr_alloc_graph(next_graph->gallocr, next_graph->graph)) {
         throw std::runtime_error("Failed to allocate Sortformer diar backend tensors");
     }
     if (execution_context.uses_host_graph_plan()) {
@@ -361,6 +376,15 @@ void ensure_sortformer_inference_graph(
         if (next_graph->plan == nullptr) {
             throw std::runtime_error("Failed to create Sortformer diar backend graph plan");
         }
+    }
+
+    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> pos_gallocr(
+        ggml_gallocr_new(ggml_backend_get_default_buffer_type(next_graph->backend)),
+        ggml_gallocr_free);
+    if (pos_gallocr == nullptr ||
+        !ggml_gallocr_reserve(pos_gallocr.get(), pos_projection_graph) ||
+        !ggml_gallocr_alloc_graph(pos_gallocr.get(), pos_projection_graph)) {
+        throw std::runtime_error("Failed to allocate Sortformer diar pos-projection tensors");
     }
     core::write_tensor_f32(
         pos_emb,
@@ -374,11 +398,8 @@ void ensure_sortformer_inference_graph(
     if (status != GGML_STATUS_SUCCESS) {
         throw std::runtime_error("Sortformer diar pos-projection graph compute failed");
     }
-    for (size_t i = 0; i < next_graph->projected_pos_emb.size(); ++i) {
-        ggml_backend_tensor_copy(
-            projected_pos_emb_computed[i].tensor,
-            next_graph->projected_pos_emb[i].tensor);
-    }
+    pos_gallocr.reset();
+
     std::vector<float> tf_mask;
     fill_sortformer_transformer_attention_mask(tf_mask, next_graph->encoder_frames, next_graph->encoder_frames);
     core::write_tensor_f32(next_graph->transformer_mask, tf_mask);
