@@ -21,7 +21,6 @@ struct SortformerInferenceGraph {
     ggml_backend_t backend = nullptr;
     ggml_context * ggml = nullptr;
     ggml_cgraph * graph = nullptr;
-    ggml_cgraph * pos_projection_graph = nullptr;
     ggml_backend_graph_plan_t plan = nullptr;
     ggml_backend_buffer_t buffer = nullptr;
     int compute_threads = 1;
@@ -30,10 +29,8 @@ struct SortformerInferenceGraph {
     core::TensorValue mask1;
     core::TensorValue mask2;
     core::TensorValue encoder_keep_mask;
-    core::TensorValue pos_emb;
     core::TensorValue transformer_mask;
     std::vector<core::TensorValue> projected_pos_emb;
-    std::vector<core::TensorValue> projected_pos_emb_computed;
     core::TensorValue output_probabilities;
 
     ~SortformerInferenceGraph();

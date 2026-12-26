@@ -96,6 +96,9 @@ SortformerInferenceGraph::~SortformerInferenceGraph() {
     if (plan != nullptr) {
         engine::core::free_backend_graph_plan(backend, plan);
     }
+    if (graph != nullptr) {
+        engine::core::release_backend_graph_resources(backend, graph, true);
+    }
     if (buffer != nullptr) {
         ggml_backend_buffer_free(buffer);
     }
@@ -194,7 +197,7 @@ void ensure_sortformer_inference_graph(
     next_graph->mask2 = core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({1, stage2_frames}));
     next_graph->encoder_keep_mask =
         core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({1, encoder_frames}));
-    next_graph->pos_emb = core::make_tensor(
+    auto pos_emb = core::make_tensor(
         ctx,
         GGML_TYPE_F32,
         core::TensorShape::from_dims({1, 2 * encoder_frames - 1, fc.hidden_size}));
@@ -203,14 +206,15 @@ void ensure_sortformer_inference_graph(
         GGML_TYPE_F32,
         core::TensorShape::from_dims({encoder_frames, encoder_frames}));
     next_graph->projected_pos_emb.reserve(weights.conformer_layers.size());
-    next_graph->projected_pos_emb_computed.reserve(weights.conformer_layers.size());
+    std::vector<core::TensorValue> projected_pos_emb_computed;
+    projected_pos_emb_computed.reserve(weights.conformer_layers.size());
     for (const auto & layer : weights.conformer_layers) {
         next_graph->projected_pos_emb.push_back(
             core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 2 * encoder_frames - 1, fc.hidden_size})));
-        next_graph->projected_pos_emb_computed.push_back(
+        projected_pos_emb_computed.push_back(
             modules::LinearModule({fc.hidden_size, fc.hidden_size, false}).build(
                 ctx,
-                next_graph->pos_emb,
+                pos_emb,
                 {layer.self_attn.pos_weight, std::nullopt}));
     }
 
@@ -341,9 +345,9 @@ void ensure_sortformer_inference_graph(
     x = modules::SigmoidModule().build(ctx, x);
     next_graph->output_probabilities = x;
 
-    next_graph->pos_projection_graph = ggml_new_graph_custom(next_graph->ggml, 4096, false);
-    for (const auto & projected : next_graph->projected_pos_emb_computed) {
-        ggml_build_forward_expand(next_graph->pos_projection_graph, projected.tensor);
+    ggml_cgraph * pos_projection_graph = ggml_new_graph_custom(next_graph->ggml, 4096, false);
+    for (const auto & projected : projected_pos_emb_computed) {
+        ggml_build_forward_expand(pos_projection_graph, projected.tensor);
     }
 
     next_graph->graph = ggml_new_graph_custom(next_graph->ggml, kInferenceGraphNodes, false);
@@ -359,19 +363,20 @@ void ensure_sortformer_inference_graph(
         }
     }
     core::write_tensor_f32(
-        next_graph->pos_emb,
+        pos_emb,
         build_relative_positional_encoding(
             assets.model_config.fc_encoder.hidden_size,
             next_graph->encoder_frames,
             assets.model_config.fc_encoder.max_position_embeddings));
     const ggml_status status =
-        engine::core::compute_backend_graph(next_graph->backend, next_graph->pos_projection_graph);
+        engine::core::compute_backend_graph(next_graph->backend, pos_projection_graph);
+    engine::core::release_backend_graph_resources(next_graph->backend, pos_projection_graph, true);
     if (status != GGML_STATUS_SUCCESS) {
         throw std::runtime_error("Sortformer diar pos-projection graph compute failed");
     }
     for (size_t i = 0; i < next_graph->projected_pos_emb.size(); ++i) {
         ggml_backend_tensor_copy(
-            next_graph->projected_pos_emb_computed[i].tensor,
+            projected_pos_emb_computed[i].tensor,
             next_graph->projected_pos_emb[i].tensor);
     }
     std::vector<float> tf_mask;
