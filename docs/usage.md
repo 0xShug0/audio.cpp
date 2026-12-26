@@ -252,6 +252,7 @@ An explicit zero share is disabled. Active placement policies require staged exp
 | `moe_expert_cache_size` | `--moe-expert-cache-size` | Slots per staged layer; at least top-k (twice top-k for Zonos2, Zonos3 and Zonos3-Small) and at most the expert count. |
 | `moe_host_expert_cache_size` | (session option only) | RAM slots per staged layer. A positive value also enables direct SSD reads on Linux. Zero (default) disables both. Use at least the backend slot count and at most the layer's expert count. |
 | `moe_overlap_prefill` | (session option only) | CUDA only. With pinned staged experts, a step that needs more experts than the cache holds uploads the next group into one half of the cache while the other half computes. Default true. False restores whole-cache groups with upload and compute in turns, which can be faster for some workloads. |
+| `moe_disk_expert_pread` | (session option only) | Apple only. Read misses for all projections in one batch with `pread`. Off by default. Requires staged, unpinned experts and no host cache. |
 | `moe_disk_expert_read_threads` | `--moe-disk-expert-read-threads` | Host staging readers, 1–64; parallel reads require OpenMP or Apple dispatch. |
 | `moe_cpu_expert_layers` | `--moe-cpu-expert-layers` | First N routed MoE layers execute on CPU. |
 | `moe_cpu_expert_mmap` | (session option only) | Resident CPU layers read their native expert banks straight from the GGUF's read-only mapping instead of copying them into memory: no anonymous RAM for the banks and no copy at load, the pages come from (and are shared with) the page cache. Default false. A bank the file does not hold as native storage of the bound shape is copied as before. |
@@ -271,6 +272,16 @@ The CPU-layer count selects MoE ordinals `0..N-1`, not backbone indices;
 dense-only layers do not count. CPU-selected layers take precedence over
 `moe_cpu_share`. They retain full CPU banks in resident mode and bounded CPU
 caches in staged mode; selecting CPU does not implicitly pin full banks.
+
+**Positional reads on Apple platforms**
+
+For a model larger than available RAM, try
+`--moe-disk-experts true --moe-pin-experts false --moe-disk-expert-read-threads 8 --session-option moe_disk_expert_pread=true`.
+Keep `moe_host_expert_cache_size` at zero. This path uses buffered positional reads with Apple dispatch.
+The workers can read multiple projections of a single missing expert at once. Contiguous standard CPU
+tensors receive the bytes directly. Other buffers, including Metal, use the normal ggml upload path.
+Routing and cache capacity stay the same. Compare `disk_experts.read_ms` and `metrics.wall_ms` with
+`--log --metrics` on the same backend, model and input. Speed depends on storage and memory pressure.
 
 **Bounded RAM cache and direct SSD reads**
 

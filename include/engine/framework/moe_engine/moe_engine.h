@@ -61,6 +61,8 @@ struct EngineConfig {
     // Pinned staged experts: a step needing more experts than the cache holds uploads the next group into one half
     // of the cache while the other half computes. False keeps whole-cache groups in strict upload/compute turns.
     bool overlap_prefill = true;
+    // Apple only: read misses with positional I/O before publishing staged slots.
+    bool pread_experts = false;
 };
 enum class ProjectionRole { Up, Gate, Down };
 struct ExpertTensorBinding {

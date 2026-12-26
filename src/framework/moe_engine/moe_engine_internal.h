@@ -27,7 +27,7 @@ public:
     // Borrow the pinned host-bank provider while groups are registered.
     ExpertStorage(const std::filesystem::path & gguf_path, bool pin_experts,
         size_t read_threads, ggml_backend_t host_buffer_backend,
-        std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction, int64_t host_slots = 0);
+        std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction, int64_t host_slots = 0, bool pread_experts = false);
     ~ExpertStorage();
     ExpertStorage(const ExpertStorage &) = delete;
     ExpertStorage & operator=(const ExpertStorage &) = delete;
