@@ -3,16 +3,21 @@
 #include "engine/community_models/parakeet_tdt/frame_cleaner.h"
 #include "engine/community_models/parakeet_tdt/routing.h"
 #include "engine/community_models/parakeet_tdt/session.h"
+#include "engine/community_models/parakeet_tdt/weights.h"
 #include "engine/community_models/parakeet_tdt/word_timestamps.h"
+#include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/core/execution_context.h"
 #include "engine/framework/io/safetensors.h"
 #include "engine/framework/model_spec/package.h"
 #include "test_assert.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -114,6 +119,129 @@ void test_config(const std::filesystem::path & root) {
         try { (void)engine::community_models::parakeet_tdt::load_parakeet_assets(root); }
         catch (const std::runtime_error &) { rejected = true; }
         engine::test::require(rejected, "invalid or obsolete package policy rejected");
+    }
+}
+
+// Fused and halved encoder matrices keep an F16 or Q8_0 package type, and their values.
+void test_weight_storage(const std::filesystem::path & root) {
+    using namespace engine;
+    namespace parakeet = community_models::parakeet_tdt;
+    using Storage = assets::TensorStorageType;
+    const int64_t h = 64, channels = 2, frequencies = 16, kernel = 9, vocab = 3, dh = 32;
+    std::vector<io::SafeTensorWriteEntry> tensors;
+    int seed = 0;
+    const auto add = [&](const std::string & name, std::vector<int64_t> shape, const std::string & dtype = "F32") {
+        size_t count = 1;
+        for (const auto dim : shape) count *= static_cast<size_t>(dim);
+        std::vector<float> values(count);
+        ++seed;
+        for (size_t i = 0; i < count; ++i) values[i] = std::sin(static_cast<float>(i * 37 % 1009 + seed)) + 1.5F;
+        std::vector<unsigned char> bytes(count * (dtype == "F32" ? sizeof(float) : sizeof(ggml_fp16_t)));
+        if (dtype == "F16") ggml_fp32_to_fp16_row(values.data(), reinterpret_cast<ggml_fp16_t *>(bytes.data()), static_cast<int64_t>(count));
+        else if (dtype == "BF16") ggml_fp32_to_bf16_row(values.data(), reinterpret_cast<ggml_bf16_t *>(bytes.data()), static_cast<int64_t>(count));
+        else std::memcpy(bytes.data(), values.data(), bytes.size());
+        tensors.push_back({name, dtype, std::move(shape), std::move(bytes)});
+    };
+    const auto linear = [&](const std::string & name, int64_t out, int64_t in) {
+        add(name + ".weight", {out, in});
+        add(name + ".bias", {out});
+    };
+    const std::string sub = "encoder.subsampling.";
+    for (const auto * name : {"layers.0", "layers.2", "layers.3", "layers.5", "layers.6"}) {
+        const int64_t size = name[7] == '3' || name[7] == '6' ? 1 : 3;
+        add(sub + name + ".weight", {channels, size == 1 ? channels : 1, size, size});
+        add(sub + name + ".bias", {channels});
+    }
+    linear(sub + "linear", h, channels * frequencies);
+    // In the unconverted package, Q differs from K and V in layer 0 and V differs from Q and K in layer 1.
+    const std::map<std::string, std::string> dtypes = {
+        {"0.feed_forward1.linear2", "F16"}, {"0.self_attn.q_proj", "F16"}, {"1.feed_forward1.linear2", "BF16"},
+        {"1.self_attn.q_proj", "F16"}, {"1.self_attn.k_proj", "F16"}, {"1.self_attn.v_proj", "BF16"}};
+    for (const std::string layer : {"0.", "1."}) {
+        const auto p = "encoder.layers." + layer;
+        for (const auto * name : {"norm_feed_forward1", "norm_self_att", "norm_conv", "norm_feed_forward2", "norm_out", "conv.norm"}) {
+            add(p + name + ".weight", {h});
+            add(p + name + ".bias", {h});
+        }
+        add(p + "conv.norm.running_mean", {h});
+        add(p + "conv.norm.running_var", {h});
+        for (const auto * name : {"feed_forward1.linear1", "feed_forward1.linear2", "feed_forward2.linear1", "feed_forward2.linear2",
+                                  "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "self_attn.relative_k_proj"}) {
+            const auto dtype = dtypes.find(layer + name);
+            add(p + name + ".weight", {h, h}, dtype == dtypes.end() ? "F32" : dtype->second);
+        }
+        add(p + "self_attn.bias_u", {1, h});
+        add(p + "self_attn.bias_v", {1, h});
+        add(p + "conv.pointwise_conv1.weight", {2 * h, h, 1});
+        add(p + "conv.pointwise_conv2.weight", {h, h, 1});
+        add(p + "conv.depthwise_conv.weight", {h, 1, kernel});
+    }
+    add("decoder.embedding.weight", {vocab, dh});
+    for (const auto * kind : {"ih", "hh"}) {
+        add(std::string("decoder.lstm.weight_") + kind + "_l0", {4 * dh, dh});
+        add(std::string("decoder.lstm.bias_") + kind + "_l0", {4 * dh});
+    }
+    linear("decoder.decoder_projector", dh, dh);
+    linear("encoder_projector", dh, h);
+    linear("joint.head", vocab + 5, dh);
+    const auto input = root / "storage.safetensors";
+    io::write_safetensors_file(input, tensors);
+
+    parakeet::ParakeetTDTAssets package;
+    package.impl = &parakeet::kParakeetImplementation;
+    package.config.vocab_size = vocab;
+    package.config.decoder_hidden_size = dh;
+    package.config.decoder_layers = 1;
+    package.config.durations = {0, 1, 2, 3, 4};
+    package.config.frontend.feature_size = frequencies * 8;
+    auto & encoder = package.config.encoder;
+    encoder.hidden_size = encoder.intermediate_size = h;
+    encoder.layers = 2;
+    encoder.heads = 1;
+    encoder.conv_kernel = kernel;
+    encoder.subsampling_factor = 8;
+    encoder.subsampling_channels = channels;
+    encoder.subsampling_kernel = 3;
+
+    core::BackendConfig backend;
+    backend.type = core::BackendType::Cpu;
+    core::ExecutionContext execution(backend);
+    const auto require_weights = [&](Storage matmul, const std::string & label, ggml_type ff1_0, ggml_type ff1_1,
+                                     ggml_type ff2, ggml_type qkv) {
+        const auto weights = parakeet::load_parakeet_weights(package, execution.backend(), backend.type, matmul, Storage::Native, 4 * 1024 * 1024);
+        const auto check = [&](const core::TensorValue & value, const std::vector<std::string> & names, float scale, ggml_type expected_type) {
+            engine::test::require(value.tensor->type == expected_type,
+                label + ": " + names.front() + " is stored as " + ggml_type_name(value.tensor->type));
+            std::vector<uint8_t> bytes(ggml_nbytes(value.tensor));
+            ggml_backend_tensor_get(value.tensor, bytes.data(), 0, bytes.size());
+            std::vector<float> actual(static_cast<size_t>(ggml_nelements(value.tensor))), expected;
+            if (expected_type == GGML_TYPE_F32) std::memcpy(actual.data(), bytes.data(), bytes.size());
+            else ggml_get_type_traits(expected_type)->to_float(bytes.data(), actual.data(), static_cast<int64_t>(actual.size()));
+            for (const auto & name : names)
+                for (const float source : package.source->require_f32(name)) expected.push_back(source * scale);
+            engine::test::require(actual == expected, label + ": " + names.front() + " values");
+        };
+        check(weights->encoder.subsampling.linear.weight, {sub + "linear.weight"}, 8.0F, GGML_TYPE_F32);
+        for (size_t i = 0; i < 2; ++i) {
+            const auto & layer = weights->encoder.layers.at(i);
+            const auto p = "encoder.layers." + std::to_string(i) + ".";
+            check(layer.ff1_linear2.weight, {p + "feed_forward1.linear2.weight"}, 0.5F, i == 0 ? ff1_0 : ff1_1);
+            check(layer.ff2_linear2.weight, {p + "feed_forward2.linear2.weight"}, 0.5F, ff2);
+            check(*layer.self_attn.qkv_weight, {p + "self_attn.q_proj.weight", p + "self_attn.k_proj.weight",
+                                                p + "self_attn.v_proj.weight"}, 1.0F, qkv);
+        }
+    };
+    const auto f32 = GGML_TYPE_F32, f16 = GGML_TYPE_F16, q8_0 = GGML_TYPE_Q8_0;
+    package.source = assets::open_tensor_source(input);
+    require_weights(Storage::Native, "mixed", f16, f32, f32, f32);
+    for (const auto & [storage, type] : std::vector<std::pair<Storage, ggml_type>>{
+             {Storage::F32, f32}, {Storage::F16, f16}, {Storage::BF16, f32}, {Storage::Q8_0, q8_0}, {Storage::Q4_0, f32}}) {
+        const std::string label = ggml_type_name(assets::ggml_type_for_tensor_storage(storage));
+        const auto path = root / ("storage-" + label + ".gguf");
+        assets::convert_tensor_source_to_gguf(input, path, storage, true, false);
+        package.source = assets::open_tensor_source(path);
+        require_weights(Storage::Native, label, type, type, type, type);
+        require_weights(Storage::F32, label + " with f32 requested", f32, f32, f32, f32);
     }
 }
 
@@ -260,6 +388,7 @@ int main() {
     if (!std::filesystem::create_directory(root)) return 1;
     try {
         test_config(root);
+        test_weight_storage(root);
         test_token_duration_timestamps();
         test_stateless_punctuation();
         test_lone_space_starts_word();

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace engine::community_models::parakeet_tdt {
 namespace {
@@ -39,6 +40,19 @@ engine::modules::LinearWeights load_linear(
 std::vector<float> scaled_f32(std::vector<float> values, float scale) {
     for (auto & value : values) { value *= scale; }
     return values;
+}
+
+// make_from_f32 stores Native as F32. Encoder weights rebuilt from F16 or Q8_0 tensors keep that type
+// instead. BF16 stays F32, because ggml has no fast BF16 kernel for ARM CPUs.
+engine::assets::TensorStorageType rebuilt_storage_type(
+    const engine::assets::TensorSource & source, const std::vector<std::string> & names,
+    engine::assets::TensorStorageType st) {
+    using Storage = engine::assets::TensorStorageType;
+    if (st != Storage::Native) return st;
+    const auto type = engine::assets::resolve_tensor_storage_type(source, names.front(), st);
+    for (const auto & name : names)
+        if (engine::assets::resolve_tensor_storage_type(source, name, st) != type) return Storage::F32;
+    return type == Storage::F16 || type == Storage::Q8_0 ? type : Storage::F32;
 }
 
 engine::modules::Conv2dWeights load_conv2d(
@@ -130,7 +144,7 @@ ParakeetFastConformerLayerWeights load_encoder_layer(
     // after every one of the 48 feed-forward blocks. Exact — see scaled_f32.
     layer.ff1_linear2 = {store.make_from_f32(
         engine::core::TensorShape::from_dims({h, enc.intermediate_size}),
-        matmul_st,
+        rebuilt_storage_type(source, {p + ".feed_forward1.linear2.weight"}, matmul_st),
         scaled_f32(source.require_f32(p + ".feed_forward1.linear2.weight", {h, enc.intermediate_size}), 0.5f)), std::nullopt};
     layer.norm_attn = binding::norm_from_source(store, source, p + ".norm_self_att", h);
     // Fused QKV: one [3h, h] matmul instead of three separate [h, h] matmuls per
@@ -151,7 +165,10 @@ ParakeetFastConformerLayerWeights load_encoder_layer(
         qkv_f32.insert(qkv_f32.end(), k_f32.begin(), k_f32.end());
         qkv_f32.insert(qkv_f32.end(), v_f32.begin(), v_f32.end());
         layer.self_attn.qkv_weight = store.make_from_f32(
-            engine::core::TensorShape::from_dims({3 * h, h}), matmul_st, std::move(qkv_f32));
+            engine::core::TensorShape::from_dims({3 * h, h}),
+            rebuilt_storage_type(source, {p + ".self_attn.q_proj.weight", p + ".self_attn.k_proj.weight",
+                                          p + ".self_attn.v_proj.weight"}, matmul_st),
+            std::move(qkv_f32));
     }
     layer.self_attn.out_weight = store.load_tensor(source, p + ".self_attn.o_proj.weight", matmul_st, {h, h});
     layer.pos_weight = store.load_tensor(source, p + ".self_attn.relative_k_proj.weight", matmul_st, {h, h});
@@ -172,7 +189,7 @@ ParakeetFastConformerLayerWeights load_encoder_layer(
     layer.ff2_linear1 = {store.load_tensor(source, p + ".feed_forward2.linear1.weight", matmul_st, {enc.intermediate_size, h}), std::nullopt};
     layer.ff2_linear2 = {store.make_from_f32(
         engine::core::TensorShape::from_dims({h, enc.intermediate_size}),
-        matmul_st,
+        rebuilt_storage_type(source, {p + ".feed_forward2.linear2.weight"}, matmul_st),
         scaled_f32(source.require_f32(p + ".feed_forward2.linear2.weight", {h, enc.intermediate_size}), 0.5f)), std::nullopt};
     layer.norm_out = binding::norm_from_source(store, source, p + ".norm_out", h);
     return layer;
