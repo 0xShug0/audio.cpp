@@ -145,4 +145,5 @@ realtime factor (higher is better), measured with the ggml graph runtime:
 Vulkan is not faster for this family: the graphs are small and dominated by
 bandwidth-light elementwise work, so dispatch overhead offsets the kernel
 win. All variants synthesize comfortably faster than realtime on ordinary
-CPUs. `--metrics` prints per-request `session.wall_ms` and RTF.
+CPUs. `--metrics` prints per-request RTF, and with `--log` the timing log
+reports `session.wall_ms` per request.
