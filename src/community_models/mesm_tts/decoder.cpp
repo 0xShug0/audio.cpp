@@ -1,5 +1,7 @@
 #include "engine/community_models/mesm_tts/decoder.h"
 
+#include "weight_loaders.h"
+
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/activation_modules.h"
@@ -91,51 +93,22 @@ class Decoder::Impl {
             if (bias) weights.bias = weights_.load_f32_tensor(source, name + ".bias", {out});
             return weights;
         };
-        // MatMul-derived weights arrive in ONNX [in, out] order; transpose to [out, in].
+        // The layout conversions and bindings live in weight_loaders.h so the
+        // text side and the decoder cannot drift apart.
         const auto linear = [&](const std::string & name, int64_t in, int64_t out) {
-            modules::LinearWeights weights;
-            const auto onnx = source.require_f32(name + ".weight", {in, out});
-            std::vector<float> weight(static_cast<size_t>(in) * out);
-            for (int64_t i = 0; i < in; ++i)
-                for (int64_t o = 0; o < out; ++o)
-                    weight[static_cast<size_t>(o) * in + i] = onnx[static_cast<size_t>(i) * out + o];
-            weights.weight = weights_.make_f32(core::TensorShape::from_dims({out, in}), std::move(weight));
-            weights.bias = weights_.load_f32_tensor(source, name + ".bias", {out});
-            return weights;
+            return load_transposed_linear(weights_, source, name, in, out);
         };
-        // 3x3 convolutions packed as [out, tap*in + channel] for one im2col matmul.
         const auto conv3 = [&](const std::string & name, int64_t in, int64_t out) {
-            const auto onnx = source.require_f32(name + ".weight", {out, in, 3});
-            std::vector<float> packed(static_cast<size_t>(out) * 3 * in);
-            for (int64_t o = 0; o < out; ++o)
-                for (int64_t k = 0; k < 3; ++k)
-                    for (int64_t c = 0; c < in; ++c)
-                        packed[static_cast<size_t>(o) * 3 * in + k * in + c] =
-                            onnx[static_cast<size_t>(o) * in * 3 + c * 3 + k];
             modules::LinearWeights weights;
-            weights.weight = weights_.make_f32(core::TensorShape::from_dims({out, 3 * in}), std::move(packed));
+            weights.weight = load_packed_conv(weights_, source, name, in, out, 3);
             weights.bias = weights_.load_f32_tensor(source, name + ".bias", {out});
             return weights;
         };
-        // Depthwise kernels transposed to [kernel, channels] so one tap is contiguous.
         const auto dw = [&](const std::string & name, int64_t kernel, int64_t channels) {
-            const auto onnx = source.require_f32(name + ".weight", {channels, 1, kernel});
-            std::vector<float> cols(static_cast<size_t>(kernel) * channels);
-            for (int64_t c = 0; c < channels; ++c)
-                for (int64_t k = 0; k < kernel; ++k)
-                    cols[static_cast<size_t>(k) * channels + c] = onnx[static_cast<size_t>(c) * kernel + k];
-            return weights_.make_f32(core::TensorShape::from_dims({kernel, channels}), std::move(cols));
+            return load_depthwise(weights_, source, name, kernel, channels);
         };
-        // The 7-wide input projection packed as [out, tap*in + channel] for im2col matmul.
         const auto conv7 = [&](const std::string & name, int64_t in, int64_t out) {
-            const auto onnx = source.require_f32(name + ".weight", {out, in, 7});
-            std::vector<float> packed(static_cast<size_t>(out) * 7 * in);
-            for (int64_t o = 0; o < out; ++o)
-                for (int64_t k = 0; k < 7; ++k)
-                    for (int64_t c = 0; c < in; ++c)
-                        packed[static_cast<size_t>(o) * 7 * in + k * in + c] =
-                            onnx[static_cast<size_t>(o) * in * 7 + c * 7 + k];
-            return weights_.make_f32(core::TensorShape::from_dims({out, 7 * in}), std::move(packed));
+            return load_packed_conv(weights_, source, name, in, out, 7);
         };
         // Static AdaIN-style (1, C) scale/bias become (C, 1) channel broadcasts.
         const auto affine = [&](const std::string & prefix, int64_t channels) {
@@ -536,6 +509,38 @@ class Decoder::Impl {
         return out;
     }
 
+    // ConvNeXt block stack shared by the three decoder variants: depthwise ->
+    // norm -> pointwise -> GELU -> pointwise, wrapped in a gamma-scaled
+    // residual. `trace_prefix` names the per-block parity anchors (null in
+    // production, where only the head boundary tensors are traced).
+    ggml_tensor * convnext_blocks(core::ModuleBuildContext & context, ggml_tensor * state, int64_t blocks,
+                                  int64_t channels, int64_t ffn, int64_t length, const core::TensorValue * dw,
+                                  ggml_tensor * const * dw_bias, const modules::NormWeights * norms,
+                                  const modules::LinearWeights * pw1, const modules::LinearWeights * pw2,
+                                  const core::TensorValue * gamma, const char * trace_prefix) {
+        for (int64_t block = 0; block < blocks; ++block) {
+            auto * next = depthwise(context, state, dw[block], dw_bias[block], 7, channels, length);
+            next = ln_channels(context, next, norms[block], channels, length);
+            next = project(context, next, pw1[block], channels, ffn, length);
+            next = gelu(context, next);
+            next = project(context, next, pw2[block], ffn, channels, length);
+            state = ggml_add(ctx_, state, ggml_mul(ctx_, next, gamma[block].tensor));
+            if (trace_prefix != nullptr) trace(context, std::string(trace_prefix) + std::to_string(block), state);
+        }
+        return state;
+    }
+
+    // Trace anchors become graph outputs, the graph allocates, and the build
+    // counter advances; every variant finishes the same way.
+    void finish_build() {
+        for (auto & item : traces_) {
+            ggml_set_output(item.second);
+            ggml_build_forward_expand(graph_.graph(), item.second);
+        }
+        graph_.allocate();
+        ++builds_;
+    }
+
     // Nearest 2x upsample along time via a gathered row index.
     ggml_tensor * upsample(ggml_tensor * x) const { return ggml_get_rows(ctx_, x, up_index_); }
 
@@ -713,26 +718,15 @@ class Decoder::Impl {
         // ConvNeXt source-filter head at 2x resolution.
         auto * state = ln(context, conv7(context, head_input), head_pre_norm_, doubled);
         trace(context, "head_in", state);
-        for (int block = 0; block < head_blocks; ++block) {
-            auto * next = depthwise(context, state, head_dw_[block], head_dw_bias_[block], 7, head_dim, doubled);
-            next = ln(context, next, head_post_norm_[block], doubled);
-            next = project(context, next, head_pw1_[block], head_dim, head_hidden, doubled);
-            next = gelu(context, next);
-            next = project(context, next, head_pw2_[block], head_hidden, head_dim, doubled);
-            state = ggml_add(ctx_, state, ggml_mul(ctx_, next, head_gamma_[block].tensor));
-            trace(context, "head" + std::to_string(block), state);
-        }
+        state = convnext_blocks(context, state, head_blocks, head_dim, head_hidden, doubled, head_dw_.data(),
+                                head_dw_bias_.data(), head_post_norm_.data(), head_pw1_.data(), head_pw2_.data(),
+                                head_gamma_.data(), "head");
         state = ln(context, state, head_norm_, doubled);
         auto * out = project(context, state, head_out_, head_dim, 2 * 321, doubled);
         trace(context, "head_out", out);
 
-        for (auto & item : traces_) {
-            ggml_set_output(item.second);
-            ggml_build_forward_expand(graph_.graph(), item.second);
-        }
-        graph_.allocate();
+        finish_build();
         frames_ = frames;
-        ++builds_;
     }
 
     // v2g front: the decoder performs the frame expansion itself. run_v2g feeds
@@ -854,30 +848,18 @@ class Decoder::Impl {
         auto * head_input = damp(ggml_add(ctx_, stretched, raised_skip));
         trace(context, "up64", head_input);
 
-        // ConvNeXt source-filter head at 2x resolution (identical to v2f).
+        // ConvNeXt source-filter head at 2x resolution (shared with v2f).
         auto * state = ln(context, conv7(context, head_input), head_pre_norm_, doubled);
         trace(context, "head_in", state);
-        for (int block = 0; block < head_blocks; ++block) {
-            const auto index = static_cast<size_t>(block);
-            auto * next = depthwise(context, state, head_dw_[index], head_dw_bias_[index], 7, head_dim, doubled);
-            next = ln(context, next, head_post_norm_[index], doubled);
-            next = project(context, next, head_pw1_[index], head_dim, head_hidden, doubled);
-            next = gelu(context, next);
-            next = project(context, next, head_pw2_[index], head_hidden, head_dim, doubled);
-            state = ggml_add(ctx_, state, ggml_mul(ctx_, next, head_gamma_[index].tensor));
-            trace(context, "head" + std::to_string(block), state);
-        }
+        state = convnext_blocks(context, state, head_blocks, head_dim, head_hidden, doubled, head_dw_.data(),
+                                head_dw_bias_.data(), head_post_norm_.data(), head_pw1_.data(), head_pw2_.data(),
+                                head_gamma_.data(), "head");
         state = ln(context, state, head_norm_, doubled);
         auto * out = project(context, state, head_out_, head_dim, 2 * 321, doubled);
         trace(context, "head_out", out);
 
-        for (auto & item : traces_) {
-            ggml_set_output(item.second);
-            ggml_build_forward_expand(graph_.graph(), item.second);
-        }
-        graph_.allocate();
+        finish_build();
         frames_ = frames;
-        ++builds_;
     }
 
     DecoderResult run(const DecoderInput & input) {
@@ -1120,30 +1102,16 @@ class Decoder::Impl {
                              static_cast<size_t>(k) * padded->nb[1])), 0);
         auto * state = ggml_add(ctx_, ggml_mul_mat(ctx_, phonon_head_in_.tensor, im), phonon_head_in_bias_);
         state = ln_channels(context, state, phonon_head_pre_norm_, phonon_head_dim, doubled);
-        for (int block = 0; block < phonon_head_blocks; ++block) {
-            auto * next = depthwise(context, state, phonon_head_dw_[static_cast<size_t>(block)],
-                                    phonon_head_dw_bias_[static_cast<size_t>(block)], 7, phonon_head_dim, doubled);
-            next = ln_channels(context, next, phonon_head_norms_[static_cast<size_t>(block)], phonon_head_dim,
-                               doubled);
-            next = project(context, next, phonon_head_pw1_[static_cast<size_t>(block)], phonon_head_dim,
-                           phonon_head_ffn, doubled);
-            next = gelu(context, next);
-            next = project(context, next, phonon_head_pw2_[static_cast<size_t>(block)], phonon_head_ffn,
-                           phonon_head_dim, doubled);
-            state = ggml_add(ctx_, state, ggml_mul(ctx_, next, phonon_head_gamma_[static_cast<size_t>(block)].tensor));
-        }
+        state = convnext_blocks(context, state, phonon_head_blocks, phonon_head_dim, phonon_head_ffn, doubled,
+                                phonon_head_dw_, phonon_head_dw_bias_.data(), phonon_head_norms_.data(),
+                                phonon_head_pw1_.data(), phonon_head_pw2_.data(), phonon_head_gamma_, nullptr);
         state = ln_channels(context, state, phonon_head_norm_, phonon_head_dim, doubled);
         trace(context, "head_out", project(context, state, phonon_head_out_, phonon_head_dim, head_out_dim, doubled));
         trace(context, "head_scalar",
               project(context, state, phonon_head_scalar_, phonon_head_dim, head_scalar_dim, doubled));
 
-        for (auto & item : traces_) {
-            ggml_set_output(item.second);
-            ggml_build_forward_expand(graph_.graph(), item.second);
-        }
-        graph_.allocate();
+        finish_build();
         phonon_tokens_ = tokens;
-        ++builds_;
     }
 
     DecoderResult run_phonon(const DecoderInput & input) {

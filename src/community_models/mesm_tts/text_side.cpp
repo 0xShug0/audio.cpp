@@ -1,5 +1,7 @@
 #include "engine/community_models/mesm_tts/text_side.h"
 
+#include "weight_loaders.h"
+
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/activation_modules.h"
@@ -12,7 +14,6 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
-#include <cstdio>
 #include <stdexcept>
 
 namespace engine::community_models::mesm_tts {
@@ -33,31 +34,6 @@ constexpr std::array<int64_t, wnet_blocks> kDilations{1, 2, 4, 1};
 void finite(const std::vector<float> & values) {
     if (!std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); }))
         throw std::invalid_argument("mesm-tts text side produced nonfinite values");
-}
-
-// ONNX stores Linear weights transposed relative to PyTorch: [in, out] row-major.
-modules::LinearWeights load_linear(core::BackendWeightStore & store, const assets::TensorSource & source,
-                                   const std::string & name, int64_t in, int64_t out) {
-    const auto onnx_weight = source.require_f32(name + ".weight", {in, out});
-    std::vector<float> weight(static_cast<size_t>(in) * out);
-    for (int64_t i = 0; i < in; ++i)
-        for (int64_t o = 0; o < out; ++o)
-            weight[static_cast<size_t>(o) * in + i] = onnx_weight[static_cast<size_t>(i) * out + o];
-    modules::LinearWeights weights;
-    weights.weight = store.make_f32(core::TensorShape::from_dims({out, in}), std::move(weight));
-    weights.bias = store.load_f32_tensor(source, name + ".bias", {out});
-    return weights;
-}
-
-// Depthwise kernel weights stored as [kernel, channels] so one tap is contiguous.
-core::TensorValue load_depthwise(core::BackendWeightStore & store, const assets::TensorSource & source,
-                                 const std::string & name, int64_t kernel, int64_t channels) {
-    const auto onnx_weight = source.require_f32(name + ".weight", {channels, 1, kernel});
-    std::vector<float> weight(static_cast<size_t>(kernel) * channels);
-    for (int64_t c = 0; c < channels; ++c)
-        for (int64_t k = 0; k < kernel; ++k)
-            weight[static_cast<size_t>(k) * channels + c] = onnx_weight[static_cast<size_t>(c) * kernel + k];
-    return store.make_f32(core::TensorShape::from_dims({kernel, channels}), std::move(weight));
 }
 
 }  // namespace
@@ -105,29 +81,29 @@ class TextSide::Impl {
         position_weight_ = load("ts.pos_emb.weight", {kMaxTokens, token_dim});
         modules::NormConfig emb_norm{token_dim, kTransformerEps};
         emb_norm_ = modules::binding::norm_from_source(weights_, source, "ts.emb_norm", token_dim);
-        in_proj_ = load_linear(weights_, source, "ts.in_proj", token_dim, model_dim);
-        loop_qkv_ = load_linear(weights_, source, "ts.loop.qkv", model_dim, 3 * model_dim);
-        loop_attn_out_ = load_linear(weights_, source, "ts.loop.attn_out", model_dim, model_dim);
-        loop_ffn_up_ = load_linear(weights_, source, "ts.loop.ffn_up", model_dim, loop_ffn);
-        loop_ffn_down_ = load_linear(weights_, source, "ts.loop.ffn_down", loop_ffn, model_dim);
+        in_proj_ = load_transposed_linear(weights_, source, "ts.in_proj", token_dim, model_dim);
+        loop_qkv_ = load_transposed_linear(weights_, source, "ts.loop.qkv", model_dim, 3 * model_dim);
+        loop_attn_out_ = load_transposed_linear(weights_, source, "ts.loop.attn_out", model_dim, model_dim);
+        loop_ffn_up_ = load_transposed_linear(weights_, source, "ts.loop.ffn_up", model_dim, loop_ffn);
+        loop_ffn_down_ = load_transposed_linear(weights_, source, "ts.loop.ffn_down", loop_ffn, model_dim);
         // The export shares two LN parameter sets across the stack: attn_norm serves the
         // post-attention norm, ffn_norm the pre-attention norm (and the pre-MLP norm).
         loop_post_norm_ = modules::binding::norm_from_source(weights_, source, "ts.loop.attn_norm", model_dim);
         loop_pre_norm_ = modules::binding::norm_from_source(weights_, source, "ts.loop.ffn_norm", model_dim);
         if (!phonon_) {
-            mlp_up_ = load_linear(weights_, source, "ts.mlp.up", model_dim, mlp_dim);
+            mlp_up_ = load_transposed_linear(weights_, source, "ts.mlp.up", model_dim, mlp_dim);
             // v2f's MLP down-projects back to mlp_dim (== features_dim); v2g widens to
             // the 512-dim frame features, so the output width comes from its own bias.
-            mlp_down_ = load_linear(weights_, source, "ts.mlp.down", mlp_dim, features_dim);
+            mlp_down_ = load_transposed_linear(weights_, source, "ts.mlp.down", mlp_dim, features_dim);
         }
-        proj_ = load_linear(weights_, source, "ts.proj", model_dim, proj_dim);
+        proj_ = load_transposed_linear(weights_, source, "ts.proj", model_dim, proj_dim);
         for (int block = 0; block < wnet_blocks; ++block) {
             const auto prefix = "ts.wnet." + std::to_string(block);
             dw_[block] = load_depthwise(weights_, source, prefix + ".dw", 5, proj_dim);
             dw_bias_[block] = weights_.load_f32_tensor(source, prefix + ".dw.bias", {proj_dim}).tensor;
             norm_[block] = modules::binding::norm_from_source(weights_, source, prefix + ".norm", proj_dim);
-            ffn_up_[block] = load_linear(weights_, source, prefix + ".ffn_up", proj_dim, wnet_ffn);
-            ffn_down_[block] = load_linear(weights_, source, prefix + ".ffn_down", wnet_ffn, proj_dim);
+            ffn_up_[block] = load_transposed_linear(weights_, source, prefix + ".ffn_up", proj_dim, wnet_ffn);
+            ffn_down_[block] = load_transposed_linear(weights_, source, prefix + ".ffn_down", wnet_ffn, proj_dim);
         }
         // v2f keeps a dedicated post-convolution norm for the last WaveNet block;
         // v2g reuses a per-block norm2 there instead. Phonon splits the final
@@ -143,7 +119,7 @@ class TextSide::Impl {
             // InstanceNorm eps, as a graph constant.
             trunk_eps_ = weights_.make_f32(core::TensorShape::from_dims({1}), std::vector<float>{1.0e-5F});
         }
-        duration_ = load_linear(weights_, source, "ts.dur", proj_dim, phonon_ ? 1 : dur_bins);
+        duration_ = load_transposed_linear(weights_, source, "ts.dur", proj_dim, phonon_ ? 1 : dur_bins);
         if (phonon_) dur_bias_ = weights_.load_f32_tensor(source, "ts.dur.bias", {1}).tensor;
         if (!v2g_) {
             // dec.lstm: [2, 4h, proj] gates, [2, 4h, h] recurrent, [2, 8h] biases (ih then hh).
