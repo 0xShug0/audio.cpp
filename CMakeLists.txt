@@ -734,6 +734,7 @@ add_library(engine_core OBJECT
     src/framework/modules/attention/cross_attention.cpp
     src/framework/modules/transformers/transformer_blocks.cpp
     src/framework/modules/conditioning_modules.cpp
+    src/framework/modules/speech_encoders/conformer_encoder_runtime.cpp
     src/framework/modules/conformer_modules.cpp
     src/framework/modules/ebranchformer_modules.cpp
     src/framework/sampling/device_denoiser_runtime.cpp
@@ -2686,7 +2687,6 @@ audiocpp_add_model(nemotron_asr
 audiocpp_add_model(gigaam_asr
     SOURCES
         src/models/gigaam_asr/assets.cpp
-        src/models/gigaam_asr/conformer.cpp
         src/models/gigaam_asr/frontend.cpp
         src/models/gigaam_asr/weights.cpp
         src/models/gigaam_asr/runtime.cpp

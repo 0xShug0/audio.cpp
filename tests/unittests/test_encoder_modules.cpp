@@ -1,4 +1,6 @@
 #include "test_cpu_threads.h"
+#include "engine/framework/modules/asr_helpers.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
@@ -1311,6 +1313,43 @@ void test_glu_contiguous_gate_opt_in() {
     }
 }
 
+void test_conformer_position_reuse() {
+    std::vector<float> bias;
+    engine::modules::fill_asr_key_padding_bias(bias, 2, 1, -10000.f);
+    require_allclose(bias, {0, -10000, 0, -10000}, 0.f, "key-only padding");
+    engine::modules::fill_asr_key_padding_bias(bias, 2, 2, -10000.f);
+    require_allclose(bias, {0, 0, 0, 0}, 0.f, "clear key padding");
+    using namespace engine;
+    core::ExecutionContext execution({core::BackendType::Cpu, 0, engine::test::cpu_threads(4)});
+    core::BackendWeightStore store(execution.backend(), execution.backend_type(), "position projections", 1 << 20);
+    const auto shape = core::TensorShape::from_dims({2, 2});
+    const auto a = store.make_f32(shape, {1, 0, 0, 1});
+    const auto b = store.make_f32(shape, {2, 0, 0, 2});
+    store.upload();
+    modules::ConformerEncoderRuntime encoder(execution, {"conformer_test", 2u << 20, 128});
+    for (int64_t frames : {3, 17, 1, 3}) {
+        const auto table = modules::conformer_relative_positions(2, frames, 17);
+        require_allclose(modules::conformer_relative_positions(2, frames, 17,
+            modules::ConformerPositionMethod::Recurrent), table, 1e-6f, "position recurrence");
+        const auto left = encoder.project_positions(a, frames);
+        const auto right = encoder.project_positions(b, frames);
+        auto input = core::make_tensor(encoder.context(), GGML_TYPE_F32, left.shape);
+        ggml_set_input(input.tensor);
+        const auto sum = modules::AddModule().build(encoder.context(), left, right);
+        const auto output = modules::AddModule().build(encoder.context(), input, sum);
+        encoder.prepare(output);
+        encoder.initialize_positions(table);
+        for (float offset : {0.f, 2.f, 0.f}) {
+            std::vector<float> expected(table.size(), offset);
+            core::write_tensor_f32(input, expected);
+            for (size_t i = 0; i < table.size(); ++i) expected[i] += 3.f * table[i];
+            encoder.compute();
+            require_allclose(core::read_tensor_f32(output.tensor), expected, 1e-6f, "retained position projections");
+        }
+        encoder.reset();
+    }
+}
+
 void test_depthwise_subsampling_stage_masks() {
     using namespace engine;
     ModuleRunner runner;
@@ -1329,6 +1368,8 @@ void test_depthwise_subsampling_stage_masks() {
     const modules::DepthwiseConvSubsamplingModule module({4, 1, 1, 1, 2, 0, true});
     auto masked = module.build(runner.ctx, input, weights, {first_mask, second_mask});
     auto unmasked = module.build(runner.ctx, input, weights);
+    const auto between = modules::DepthwiseConvSubsamplingModule({4, 1, 1, 1, 2, 0, true,
+        modules::SubsamplingMaskPlacement::BetweenStages, 1}).build(runner.ctx, input, weights, {first_mask});
     require(masked.shape.dims[1] == 2, "two-stage subsampling output length");
     bool rejected = false;
     try {
@@ -1351,6 +1392,7 @@ void test_depthwise_subsampling_stage_masks() {
     core::write_tensor_i32(first_mask, {1, 1, 1, 0});
     core::write_tensor_i32(second_mask, {1, 0});
     require_allclose(runner.run_f32(masked), {41, 7}, 1e-6f, "subsampling tail mask");
+    require_allclose(runner.run_f32(between), {41}, 1e-6f, "subsampling trimmed output");
     require_allclose(runner.run_f32(unmasked), {41, 137}, 1e-6f, "subsampling unmasked");
     core::write_tensor_i32(first_mask, {1, 1, 0, 0});
     core::write_tensor_i32(second_mask, {1, 1});
@@ -2061,6 +2103,7 @@ int main(int argc, char ** argv) {
         test_prelu_broadcasting();
         test_interpolate_align_corners();
         test_glu_contiguous_gate_opt_in();
+        test_conformer_position_reuse();
         test_depthwise_subsampling_stage_masks();
         test_mixed_storage_binding();
         test_weight_norm_binding();

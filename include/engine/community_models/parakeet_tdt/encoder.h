@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/core/module.h"
@@ -9,7 +10,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <unordered_map>
 #include <vector>
 
 namespace engine::community_models::parakeet_tdt {
@@ -71,8 +71,7 @@ private:
     std::vector<float> attention_mask_scratch_;
 
     void ensure_graph(int64_t input_frames, int64_t feature_dim);
-    const std::vector<float> & relative_positional_encoding(int64_t frames);
-    std::unordered_map<int64_t, std::vector<float>> relative_positional_encoding_cache_;
+    modules::ConformerPositionCache positions_;
 };
 
 }  // namespace engine::community_models::parakeet_tdt

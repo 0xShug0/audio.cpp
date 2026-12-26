@@ -28,6 +28,17 @@ std::vector<float> make_asr_full_attention_bias(int64_t frames, int64_t valid_fr
     return mask;
 }
 
+// Suppress padded keys for every query, including padded query rows.
+void fill_asr_key_padding_bias(std::vector<float> & out, int64_t frames, int64_t valid_frames, float bias) {
+    if (frames < 0) throw std::runtime_error("ASR attention bias frame count must be non-negative");
+    const auto valid = std::clamp<int64_t>(valid_frames, 0, frames);
+    out.assign(static_cast<size_t>(frames * frames), 0.0f);
+    if (valid == frames) return;
+    for (int64_t q = 0; q < frames; ++q) {
+        std::fill(out.begin() + q * frames + valid, out.begin() + (q + 1) * frames, bias);
+    }
+}
+
 void fill_asr_full_attention_bias(std::vector<float> & out, int64_t frames, int64_t valid_frames) {
     if (frames < 0) {
         throw std::runtime_error("ASR attention bias frame count must be non-negative");

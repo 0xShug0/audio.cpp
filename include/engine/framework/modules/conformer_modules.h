@@ -65,6 +65,8 @@ private:
     EspnetConv2dSubsampling8Config config_;
 };
 
+enum class SubsamplingMaskPlacement { EveryConvolution, BetweenStages };
+
 struct DepthwiseConvSubsamplingConfig {
     int64_t input_features = 0;
     int64_t output_features = 0;
@@ -73,6 +75,9 @@ struct DepthwiseConvSubsamplingConfig {
     int stride = 2;
     int padding = 1;
     bool use_bias = true;
+    SubsamplingMaskPlacement mask_placement = SubsamplingMaskPlacement::EveryConvolution;
+    // Trim right padding before the projection when the chunk has a fixed output length.
+    std::optional<int64_t> output_frames = std::nullopt;
 };
 
 struct DepthwiseConvSubsamplingStageWeights {

@@ -28,6 +28,9 @@ void fill_asr_keep_mask(std::vector<int32_t> & out, int64_t frames, int64_t vali
 
 std::vector<float> make_asr_full_attention_bias(int64_t frames, int64_t valid_frames);
 
+// Suppress padded keys for every query, including padded query rows.
+void fill_asr_key_padding_bias(std::vector<float> & out, int64_t frames, int64_t valid_frames, float bias);
+
 void fill_asr_full_attention_bias(std::vector<float> & out, int64_t frames, int64_t valid_frames);
 
 void fill_asr_chunked_attention_bias(

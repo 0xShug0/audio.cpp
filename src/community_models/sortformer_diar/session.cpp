@@ -1,6 +1,7 @@
 #include "engine/community_models/sortformer_diar/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/modules/asr_helpers.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/runtime/options.h"
@@ -187,15 +188,14 @@ std::vector<float> SortformerV2Session::run_graph(
 
     core::write_tensor_f32(graph_->input, features.time_major);
     std::vector<int32_t> mask;
-    fill_sortformer_v2_keep_mask(mask, graph_->mask1.shape.dims[1], stage1_valid);
+    modules::fill_asr_keep_mask(mask, graph_->mask1.shape.dims[1], stage1_valid);
     core::write_tensor_i32(graph_->mask1, mask);
-    fill_sortformer_v2_keep_mask(mask, graph_->mask2.shape.dims[1], stage2_valid);
+    modules::fill_asr_keep_mask(mask, graph_->mask2.shape.dims[1], stage2_valid);
     core::write_tensor_i32(graph_->mask2, mask);
-    fill_sortformer_v2_keep_mask(mask, graph_->encoder_keep_mask.shape.dims[1], graph_valid);
+    modules::fill_asr_keep_mask(mask, graph_->encoder_keep_mask.shape.dims[1], graph_valid);
     core::write_tensor_i32(graph_->encoder_keep_mask, mask);
     std::vector<float> transformer_mask;
-    fill_sortformer_v2_transformer_attention_mask(
-        transformer_mask, graph_->encoder_frames, graph_valid);
+    modules::fill_asr_key_padding_bias(transformer_mask, graph_->encoder_frames, graph_valid, -10000.0f);
     core::write_tensor_f32(graph_->transformer_mask, transformer_mask);
 
     if (state_frames > 0) {
@@ -206,9 +206,7 @@ std::vector<float> SortformerV2Session::run_graph(
     }
 
     core::set_backend_threads(execution_context().backend(), graph_->compute_threads);
-    if (core::compute_backend_graph(execution_context().backend(), graph_->graph, graph_->plan) != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Sortformer v2 graph compute failed");
-    }
+    graph_->encoder->compute();
 
     std::vector<float> probabilities;
     core::read_tensor_f32_into(graph_->output_probabilities.tensor, probabilities);

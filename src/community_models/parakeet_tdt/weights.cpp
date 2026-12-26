@@ -1,4 +1,5 @@
 #include "engine/community_models/parakeet_tdt/weights.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 #include "engine/community_models/parakeet_tdt/routing.h"
 
 #include "engine/framework/debug/profiler.h"
@@ -17,16 +18,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 namespace binding = engine::modules::binding;
-
-engine::modules::LinearWeights load_linear(
-    engine::core::BackendWeightStore & store, const engine::assets::TensorSource & source,
-    const std::string & prefix, engine::assets::TensorStorageType st,
-    int64_t out_f, int64_t in_f, bool use_bias) {
-    engine::modules::LinearWeights w;
-    w.weight = store.load_tensor(source, prefix + ".weight", st, {out_f, in_f});
-    if (use_bias) w.bias = store.load_f32_tensor(source, prefix + ".bias", {out_f});
-    return w;
-}
 
 std::vector<float> scaled_f32(std::vector<float> values, float scale) {
     for (auto & value : values) { value *= scale; }
@@ -67,33 +58,19 @@ engine::core::TensorValue load_half_step(
     return store.make_from_f32(engine::core::TensorShape::from_dims({rows, cols}), type,
                                scaled_f32(source.require_f32(name, {rows, cols}), 0.5f));
 }
-
-engine::modules::Conv2dWeights load_conv2d(
-    engine::core::BackendWeightStore & store, const engine::assets::TensorSource & source,
-    const std::string & prefix, engine::assets::TensorStorageType st,
-    int64_t oc, int64_t ic, int64_t kh, int64_t kw, bool use_bias) {
-    engine::modules::Conv2dWeights w;
-    w.weight = store.load_tensor(source, prefix + ".weight", st, {oc, ic, kh, kw});
-    if (use_bias) w.bias = store.load_f32_tensor(source, prefix + ".bias", {oc});
-    return w;
-}
-
-ParakeetSubsamplingWeights load_subsampling(
+modules::DepthwiseConvSubsamplingWeights load_subsampling(
     engine::core::BackendWeightStore & store, const engine::assets::TensorSource & source,
     const ParakeetConfig & config, engine::assets::TensorStorageType matmul_st,
     engine::assets::TensorStorageType conv_st) {
-    ParakeetSubsamplingWeights w;
+    modules::DepthwiseConvSubsamplingWeights w;
     const auto & enc = config.encoder;
     const int64_t C = enc.subsampling_channels;
     const std::string sub = "encoder.subsampling";
-    w.conv_in = load_conv2d(store, source, sub + ".layers.0", conv_st, C, 1, enc.subsampling_kernel, enc.subsampling_kernel, true);
-    w.layers.resize(2);
-    w.layers[0].depthwise_weight = store.load_tensor(source, sub + ".layers.2.weight", conv_st, {C, 1, enc.subsampling_kernel, enc.subsampling_kernel});
-    w.layers[0].depthwise_bias = store.load_f32_tensor(source, sub + ".layers.2.bias", {C});
-    w.layers[0].pointwise = load_conv2d(store, source, sub + ".layers.3", conv_st, C, C, 1, 1, true);
-    w.layers[1].depthwise_weight = store.load_tensor(source, sub + ".layers.5.weight", conv_st, {C, 1, enc.subsampling_kernel, enc.subsampling_kernel});
-    w.layers[1].depthwise_bias = store.load_f32_tensor(source, sub + ".layers.5.bias", {C});
-    w.layers[1].pointwise = load_conv2d(store, source, sub + ".layers.6", conv_st, C, C, 1, 1, true);
+    modules::binding::depthwise_subsampling_from_source(store, source, w,
+        "encoder.subsampling.layers.0",
+        {{"encoder.subsampling.layers.2", "encoder.subsampling.layers.3"},
+         {"encoder.subsampling.layers.5", "encoder.subsampling.layers.6"}},
+        C, enc.subsampling_kernel, conv_st);
     const int64_t ff = config.frontend.feature_size / enc.subsampling_factor;
     // RelPositionalEncoding's xscaling (x sqrt(d_model)) folded into the
     // subsampling projection instead of running as its own ggml_scale over the
@@ -105,11 +82,11 @@ ParakeetSubsamplingWeights load_subsampling(
     // New upstream-weight packages explicitly opt into the config's scaling.
     const float xscale = enc.subsampling_scale_mode == ParakeetSubsamplingScaleMode::FromConfig && !enc.scale_input
         ? 1.0f : std::sqrt(static_cast<float>(enc.hidden_size));
-    w.linear.weight = store.make_from_f32(
+    w.projection.weight = store.make_from_f32(
         engine::core::TensorShape::from_dims({enc.hidden_size, C * ff}),
         matmul_st,
         scaled_f32(source.require_f32(sub + ".linear.weight", {enc.hidden_size, C * ff}), xscale));
-    w.linear.bias = store.make_f32(
+    w.projection.bias = store.make_f32(
         engine::core::TensorShape::from_dims({enc.hidden_size}),
         scaled_f32(source.require_f32(sub + ".linear.bias", {enc.hidden_size}), xscale));
     return w;
@@ -207,10 +184,10 @@ ParakeetTDTDecoderWeights load_decoder_weights(
     const int64_t H = config.decoder_hidden_size;
     w.embedding = store.load_tensor(source, "decoder.embedding.weight", st, {config.vocab_size, H});
     w.predictor = assets.impl->load_predictor(store, assets, st);
-    w.decoder_projector = load_linear(store, source, "decoder.decoder_projector", st, H, H, true);
-    w.joint_enc = load_linear(store, source, "encoder_projector", st, H, config.encoder.hidden_size, true);
+    w.decoder_projector = binding::linear_from_source(store, source, "decoder.decoder_projector", st, H, H, true);
+    w.joint_enc = binding::linear_from_source(store, source, "encoder_projector", st, H, config.encoder.hidden_size, true);
     const int64_t jout = config.vocab_size + static_cast<int64_t>(config.durations.size());
-    w.joint_head = load_linear(store, source, "joint.head", st, jout, H, true);
+    w.joint_head = binding::linear_from_source(store, source, "joint.head", st, jout, H, true);
     return w;
 }
 

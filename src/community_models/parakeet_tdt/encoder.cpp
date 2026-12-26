@@ -16,7 +16,6 @@
 
 #include "../../framework/modules/attention/attention_internal.h"
 
-#include "ggml-alloc.h"
 #include "ggml-backend.h"
 
 #include <algorithm>
@@ -36,15 +35,15 @@ using Clock = std::chrono::steady_clock;
 engine::core::TensorValue build_metal_subsampling(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
-    const ParakeetSubsamplingWeights & weights,
+    const modules::DepthwiseConvSubsamplingWeights & weights,
     int64_t kernel, int64_t stride,
     const std::vector<engine::core::TensorValue> & masks) {
-    const auto channels = weights.conv_in.weight.shape.dims[0];
+    const auto channels = weights.input_conv.weight.shape.dims[0];
     engine::modules::Conv2dConfig conv{1, channels, kernel, kernel,
         static_cast<int>(stride), static_cast<int>(stride), 1, 1, 1, 1, true};
     auto x = engine::modules::ReshapeModule({engine::core::TensorShape::from_dims(
         {input.shape.dims[0], input.shape.dims[2], input.shape.dims[3], 1})}).build(ctx, input);
-    x = engine::modules::Conv2dModule(conv).build(ctx, x, weights.conv_in,
+    x = engine::modules::Conv2dModule(conv).build(ctx, x, weights.input_conv,
         engine::modules::Conv2dLayout::ChannelsLast);
     auto mask = [&](const engine::core::TensorValue & value, size_t index) {
         const auto & dims = value.shape.dims;
@@ -56,10 +55,10 @@ engine::core::TensorValue build_metal_subsampling(
     x = engine::modules::ReluModule().build(ctx, mask(x, 0));
     engine::modules::DepthwiseConv2dConfig depthwise{channels, kernel, kernel,
         static_cast<int>(stride), static_cast<int>(stride), 1, 1, 1, 1, true};
-    for (size_t i = 0; i < weights.layers.size(); ++i) {
-        const auto & layer = weights.layers[i];
+    for (size_t i = 0; i < weights.stages.size(); ++i) {
+        const auto & layer = weights.stages[i];
         x = engine::modules::DepthwiseConv2dModule(depthwise).build(ctx, x,
-            {layer.depthwise_weight, layer.depthwise_bias}, engine::modules::Conv2dLayout::ChannelsLast);
+            layer.depthwise, engine::modules::Conv2dLayout::ChannelsLast);
         x = mask(x, i + 1);
         const auto weight = engine::modules::ReshapeModule({
             engine::core::TensorShape::from_dims({channels, channels})}).build(ctx, layer.pointwise.weight);
@@ -104,7 +103,7 @@ engine::core::TensorValue build_fastconformer_conv_module(
         ctx,
         input_btc,
         weights.conv_pw1);
-    x = engine::modules::GLUModule().build(ctx, x);
+    x = modules::GLUModule({core::uses_ggml_cuda_or_hip_backend(ctx.backend_type)}).build(ctx, x);
     x = engine::modules::MaskingModule().build(ctx, x, keep_mask);
     x = engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
 
@@ -118,44 +117,6 @@ engine::core::TensorValue build_fastconformer_conv_module(
     x = engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
     x = engine::modules::SiluModule().build(ctx, x);
     return engine::modules::LinearModule({d_model, d_model, false}).build(ctx, x, weights.conv_pw2);
-}
-
-std::vector<float> make_relative_positional_encoding(int64_t hidden, int64_t frames, int64_t max_frames) {
-    if (frames > max_frames) {
-        throw std::runtime_error("Parakeet TDT encoder relative position frames exceed maximum");
-    }
-    const int64_t pos_frames = 2 * frames - 1;
-    std::vector<float> values(static_cast<size_t>(pos_frames * hidden), 0.0f);
-    constexpr long double kBase = 10000.0L;
-    const int64_t half_hidden = hidden / 2;
-    std::vector<long double> inv_freq(static_cast<size_t>(half_hidden), 0.0L);
-    std::vector<long double> step_sin(static_cast<size_t>(half_hidden), 0.0L);
-    std::vector<long double> step_cos(static_cast<size_t>(half_hidden), 0.0L);
-    for (int64_t i = 0; i < half_hidden; ++i) {
-        const long double exponent = static_cast<long double>(2 * i) / static_cast<long double>(hidden);
-        inv_freq[static_cast<size_t>(i)] = 1.0L / std::pow(kBase, exponent);
-        step_sin[static_cast<size_t>(i)] = std::sin(inv_freq[static_cast<size_t>(i)]);
-        step_cos[static_cast<size_t>(i)] = std::cos(inv_freq[static_cast<size_t>(i)]);
-    }
-    std::vector<long double> sin_phase(static_cast<size_t>(half_hidden), 0.0L);
-    std::vector<long double> cos_phase(static_cast<size_t>(half_hidden), 0.0L);
-    for (int64_t i = 0; i < half_hidden; ++i) {
-        const long double phase = static_cast<long double>(frames - 1) * inv_freq[static_cast<size_t>(i)];
-        sin_phase[static_cast<size_t>(i)] = std::sin(phase);
-        cos_phase[static_cast<size_t>(i)] = std::cos(phase);
-    }
-    for (int64_t p = 0; p < pos_frames; ++p) {
-        for (int64_t i = 0; i < half_hidden; ++i) {
-            const size_t dst = static_cast<size_t>(p * hidden + 2 * i);
-            values[dst] = static_cast<float>(sin_phase[static_cast<size_t>(i)]);
-            values[dst + 1] = static_cast<float>(cos_phase[static_cast<size_t>(i)]);
-            const long double next_sin = sin_phase[i] * step_cos[i] - cos_phase[i] * step_sin[i];
-            const long double next_cos = cos_phase[i] * step_cos[i] + sin_phase[i] * step_sin[i];
-            sin_phase[i] = next_sin;
-            cos_phase[i] = next_cos;
-        }
-    }
-    return values;
 }
 
 // Transformer-XL relative shift, as a pure view.
@@ -241,13 +202,13 @@ engine::core::TensorValue build_encoder_layer(
     bool use_flash_attention) {
     namespace ai = engine::modules::attention::internal;
 
-    auto x_norm = engine::modules::LayerNormModule({hidden_size, 1.0e-5f, true, true}).build(ctx, input, weights.norm_ff1);
-    auto ff1 = engine::modules::LinearModule({hidden_size, intermediate_size, false}).build(ctx, x_norm, weights.ff1_linear1);
-    ff1 = engine::modules::SiluModule().build(ctx, ff1);
-    // The 0.5 residual half-step is folded into ff1_linear2's weights at load
-    // time (see scaled_f32 in weights.cpp), so no ggml_scale pass here.
-    ff1 = engine::modules::LinearModule({intermediate_size, hidden_size, false}).build(ctx, ff1, weights.ff1_linear2);
-    auto x = engine::core::wrap_tensor(ggml_add(ctx.ggml, input.tensor, ff1.tensor), input.shape, GGML_TYPE_F32);
+    modules::FeedForwardConfig ffn_config{hidden_size, intermediate_size, false};
+    ffn_config.activation = modules::FeedForwardActivation::Silu;
+    const modules::FeedForwardModule ffn(ffn_config);
+    // Both half-step residual scales are folded into the output weights.
+    const auto norm1 = modules::LayerNormModule({hidden_size, 1e-5f, true, true}).build(ctx, input, weights.norm_ff1);
+    auto ff1 = ffn.build(ctx, norm1, {weights.ff1_linear1.weight, std::nullopt, weights.ff1_linear2.weight, std::nullopt});
+    auto x = modules::AddModule().build(ctx, input, ff1);
 
     auto attn_input = engine::modules::LayerNormModule({hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_attn);
 
@@ -345,11 +306,9 @@ engine::core::TensorValue build_encoder_layer(
     auto conv = build_fastconformer_conv_module(ctx, conv_input, weights, keep_mask, conv_kernel);
     x = engine::core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, conv.tensor), x.shape, GGML_TYPE_F32);
 
-    auto ff2_input = engine::modules::LayerNormModule({hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_ff2);
-    auto ff2 = engine::modules::LinearModule({hidden_size, intermediate_size, false}).build(ctx, ff2_input, weights.ff2_linear1);
-    ff2 = engine::modules::SiluModule().build(ctx, ff2);
-    ff2 = engine::modules::LinearModule({intermediate_size, hidden_size, false}).build(ctx, ff2, weights.ff2_linear2);
-    x = engine::core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, ff2.tensor), x.shape, GGML_TYPE_F32);
+    const auto norm2 = modules::LayerNormModule({hidden_size, 1e-5f, true, true}).build(ctx, x, weights.norm_ff2);
+    auto ff2 = ffn.build(ctx, norm2, {weights.ff2_linear1.weight, std::nullopt, weights.ff2_linear2.weight, std::nullopt});
+    x = modules::AddModule().build(ctx, x, ff2);
 
     return engine::modules::LayerNormModule({hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_out);
 }
@@ -361,40 +320,14 @@ struct ParakeetFastConformerEncoderRuntime::Graph {
     int64_t hidden = 0;
     int64_t decoder_hidden = 0;
     ggml_backend_t backend = nullptr;
-    ggml_context * ggml = nullptr;
-    ggml_gallocr_t gallocr = nullptr;
-    ggml_gallocr_t pos_gallocr = nullptr;
-    ggml_cgraph * graph = nullptr;
-    ggml_cgraph * pos_graph = nullptr;
-    engine::core::HostGraphPlan plan;
+    std::unique_ptr<engine::modules::ConformerEncoderRuntime> encoder;
     engine::core::TensorValue input;
     engine::core::TensorValue mask1;
     engine::core::TensorValue mask2;
     engine::core::TensorValue mask3;
     engine::core::TensorValue keep_mask;
     engine::core::TensorValue attention_mask, attention_keys;
-    engine::core::TensorValue pos_emb;
-    engine::core::TensorValue xscale;
-    std::vector<engine::core::TensorValue> projected_pos_emb;
-    std::vector<engine::core::TensorValue> projected_pos_emb_computed;
     engine::core::TensorValue output;
-
-    ~Graph() {
-        plan.reset();
-        if (backend != nullptr) {
-            engine::core::release_backend_graph_resources(backend, graph, true);
-            engine::core::release_backend_graph_resources(backend, pos_graph, true);
-        }
-        if (pos_gallocr != nullptr) {
-            ggml_gallocr_free(pos_gallocr);
-        }
-        if (gallocr != nullptr) {
-            ggml_gallocr_free(gallocr);
-        }
-        if (ggml != nullptr) {
-            ggml_free(ggml);
-        }
-    }
 };
 
 ParakeetFastConformerEncoderRuntime::ParakeetFastConformerEncoderRuntime(
@@ -414,26 +347,6 @@ ParakeetFastConformerEncoderRuntime::ParakeetFastConformerEncoderRuntime(
 }
 
 ParakeetFastConformerEncoderRuntime::~ParakeetFastConformerEncoderRuntime() = default;
-
-const std::vector<float> & ParakeetFastConformerEncoderRuntime::relative_positional_encoding(int64_t frames) {
-    auto cached = relative_positional_encoding_cache_.find(frames);
-    if (cached != relative_positional_encoding_cache_.end()) {
-        return cached->second;
-    }
-    // Bounded: each entry is (2 * frames - 1) * hidden floats -- tens of MB at
-    // conversational lengths -- and the only caller is ensure_graph(), which
-    // rebuilds whenever the request size moves. A clip length that recurs hits
-    // the graph cache and never gets here, so keeping every size this process
-    // has ever seen would grow without bound to no benefit.
-    constexpr size_t kMaxCachedPositionalEncodings = 4;
-    if (relative_positional_encoding_cache_.size() >= kMaxCachedPositionalEncodings) {
-        relative_positional_encoding_cache_.clear();
-    }
-    auto inserted = relative_positional_encoding_cache_.emplace(
-        frames,
-        make_relative_positional_encoding(assets_->config.encoder.hidden_size, frames, assets_->config.encoder.max_position_embeddings));
-    return inserted.first->second;
-}
 
 void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int64_t feature_dim) {
     if (input_frames <= 0 || feature_dim <= 0) {
@@ -484,13 +397,10 @@ void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
     graph->hidden = enc.hidden_size;
     graph->decoder_hidden = enc.hidden_size;  // encoder outputs raw 1024-dim
     graph->backend = execution_context_->backend();
-    ggml_init_params params{graph_arena_bytes_, nullptr, true};
-    graph->ggml = ggml_init(params);
-    if (graph->ggml == nullptr) {
-        throw std::runtime_error("Failed to initialize Parakeet TDT encoder graph context");
-    }
-
-    engine::core::ModuleBuildContext ctx{graph->ggml, "parakeet_tdt.encoder", execution_context_->backend_type()};
+    graph->encoder = std::make_unique<engine::modules::ConformerEncoderRuntime>(
+        *execution_context_, engine::core::PreparedGraphConfig{"parakeet_tdt.encoder", graph_arena_bytes_, 1024 + static_cast<size_t>(enc.layers) * 256});
+    auto & encoder = *graph->encoder;
+    auto & ctx = encoder.context();
     graph->input = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({1, input_frames, feature_dim}));
     ggml_set_input(graph->input.tensor);
     graph->mask1 = engine::core::make_tensor(ctx, GGML_TYPE_I32, engine::core::TensorShape::from_dims({1, stage1_frames}));
@@ -503,63 +413,24 @@ void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
     graph->attention_mask = engine::core::wrap_tensor(ggml_repeat(ctx.ggml,
         graph->attention_keys.tensor, ggml_new_tensor_2d(ctx.ggml, GGML_TYPE_F32, stage3_frames, stage3_frames)),
         engine::core::TensorShape::from_dims({stage3_frames, stage3_frames}));
-    graph->pos_emb = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({1, 2 * stage3_frames - 1, enc.hidden_size}));
-    graph->xscale = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({1, 1, 1}));
     for (auto * tensor : {graph->mask1.tensor, graph->mask2.tensor, graph->mask3.tensor,
-                          graph->keep_mask.tensor,
-                          graph->pos_emb.tensor, graph->xscale.tensor}) {
+                          graph->keep_mask.tensor}) {
         ggml_set_input(tensor);
     }
 
-    auto x = engine::core::reshape_tensor(ctx, graph->input, engine::core::TensorShape::from_dims({1, 1, input_frames, feature_dim}));
-    if (ctx.backend_type == engine::core::BackendType::Metal) {
-        x = build_metal_subsampling(ctx, x, enc_weights.subsampling, k, s,
+    core::TensorValue x;
+    if (ctx.backend_type == core::BackendType::Metal) {
+        const auto input = core::reshape_tensor(ctx, graph->input, core::TensorShape::from_dims({1, 1, input_frames, feature_dim}));
+        x = build_metal_subsampling(ctx, input, enc_weights.subsampling, k, s,
             {graph->mask1, graph->mask2, graph->mask3});
+        x = modules::LinearModule({enc.subsampling_channels * stage3_features, enc.hidden_size, true})
+            .build(ctx, x, enc_weights.subsampling.projection);
     } else {
-        // NeMo uses Conv2D with pad=1 (not causal). Output matches conv_out formula.
-        x = engine::modules::Conv2dModule({1, enc.subsampling_channels, k, k, static_cast<int>(s), static_cast<int>(s), 1, 1, 1, 1, true})
-                .build(ctx, x, enc_weights.subsampling.conv_in);
-        x = engine::modules::ReluModule().build(ctx, engine::modules::TimeMask4dModule().build(ctx, x, graph->mask1));
-
-        x = engine::modules::DepthwiseConv2dModule({enc.subsampling_channels, k, k, static_cast<int>(s), static_cast<int>(s), 1, 1, 1, 1, true})
-                .build(ctx, x, {enc_weights.subsampling.layers[0].depthwise_weight, enc_weights.subsampling.layers[0].depthwise_bias});
-        x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask2);
-        x = engine::modules::Conv2dModule({enc.subsampling_channels, enc.subsampling_channels, 1, 1, 1, 1, 0, 0, 1, 1, true})
-                .build(ctx, x, enc_weights.subsampling.layers[0].pointwise);
-        x = engine::modules::ReluModule().build(ctx, engine::modules::TimeMask4dModule().build(ctx, x, graph->mask2));
-
-        x = engine::modules::DepthwiseConv2dModule({enc.subsampling_channels, k, k, static_cast<int>(s), static_cast<int>(s), 1, 1, 1, 1, true})
-                .build(ctx, x, {enc_weights.subsampling.layers[1].depthwise_weight, enc_weights.subsampling.layers[1].depthwise_bias});
-        x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask3);
-        x = engine::modules::Conv2dModule({enc.subsampling_channels, enc.subsampling_channels, 1, 1, 1, 1, 0, 0, 1, 1, true})
-                .build(ctx, x, enc_weights.subsampling.layers[1].pointwise);
-        x = engine::modules::ReluModule().build(ctx, engine::modules::TimeMask4dModule().build(ctx, x, graph->mask3));
-
-        x = engine::modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, x);
-        x = engine::core::wrap_tensor(ggml_cont(ctx.ggml, x.tensor), x.shape, GGML_TYPE_F32);
-        x = engine::core::reshape_tensor(ctx, x, engine::core::TensorShape::from_dims({1, stage3_frames, enc.subsampling_channels * stage3_features}));
+        x = modules::DepthwiseConvSubsamplingModule({feature_dim, enc.hidden_size, enc.subsampling_channels,
+            static_cast<int>(k), static_cast<int>(s), 1})
+            .build(ctx, graph->input, enc_weights.subsampling, {graph->mask1, graph->mask2, graph->mask3});
     }
-    // xscaling (multiply by sqrt(d_model), which Parakeet's RelPositionalEncoding
-    // does) is folded into this projection's weight and bias at load time — see
-    // load_subsampling in weights.cpp.
-    x = engine::modules::LinearModule({enc.subsampling_channels * stage3_features, enc.hidden_size, true}).build(ctx, x, enc_weights.subsampling.linear);
     if (enc_weights.input_block) x = enc_weights.input_block->build(ctx, x, graph->keep_mask);
-
-    graph->projected_pos_emb.reserve(static_cast<size_t>(enc.layers));
-    graph->projected_pos_emb_computed.reserve(static_cast<size_t>(enc.layers));
-    for (int64_t layer = 0; layer < enc.layers; ++layer) {
-        graph->projected_pos_emb.push_back(engine::core::make_tensor(
-            ctx,
-            GGML_TYPE_F32,
-            engine::core::TensorShape::from_dims({1, 2 * stage3_frames - 1, enc.hidden_size})));
-        ggml_set_input(graph->projected_pos_emb.back().tensor);
-        ggml_set_output(graph->projected_pos_emb.back().tensor);
-        graph->projected_pos_emb_computed.push_back(
-            engine::modules::LinearModule({enc.hidden_size, enc.hidden_size, false}).build(
-                ctx,
-                graph->pos_emb,
-                {enc_weights.layers[static_cast<size_t>(layer)].pos_weight, std::nullopt}));
-    }
 
     for (int64_t layer = 0; layer < enc.layers; ++layer) {
         x = build_encoder_layer(
@@ -567,7 +438,7 @@ void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
             x,
             graph->attention_mask,
             graph->keep_mask,
-            graph->projected_pos_emb[static_cast<size_t>(layer)],
+            encoder.project_positions(enc_weights.layers[static_cast<size_t>(layer)].pos_weight, stage3_frames),
             enc_weights.layers[static_cast<size_t>(layer)],
             enc.hidden_size,
             enc.intermediate_size,
@@ -578,73 +449,12 @@ void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
 
     // No projector here — encoder outputs raw 1024-dim. Projection to 640 happens in decoder joint_enc.
     graph->output = x;
-    ggml_set_output(graph->output.tensor);
-
-    graph->pos_graph = ggml_new_graph_custom(graph->ggml, 4096, false);
-    for (size_t i = 0; i < graph->projected_pos_emb.size(); ++i) {
-        ggml_build_forward_expand(graph->pos_graph, ggml_cpy(ctx.ggml,
-            graph->projected_pos_emb_computed[i].tensor, graph->projected_pos_emb[i].tensor));
-    }
-    // Each layer has a fixed graph structure independent of audio duration.
-    const size_t graph_nodes = 1024 + static_cast<size_t>(enc.layers) * 256;
-    graph->graph = ggml_new_graph_custom(graph->ggml, graph_nodes, false);
-    ggml_build_forward_expand(graph->graph, graph->output.tensor);
-
-    // Elides redundant nodes (broadcast repeats folded into the consuming op,
-    // identity copies) from the graph once at build time, before
-    // allocation — the cached graph is reused across every subsequent encode()
-    // call at this input length, so this cost is amortized to ~zero and every
-    // reused call benefits from the smaller node count.
-    const auto opt_backend = graph_optimizer_backend_for(execution_context_->backend_type());
-    const auto opt_options = assets_->impl->encoder_graph_options(opt_backend);
-    auto pos_options = opt_options;
-    // Copy destinations share externally allocated inputs; keep their views in
-    // the producer schedule so gallocr accounts for every referenced tensor.
-    pos_options.elide_metadata_only_ops = false;
-    const auto pos_opt_report = engine::runtime::optimize_graph(*graph->pos_graph, pos_options);
-    const auto opt_report = engine::runtime::optimize_graph(*graph->graph, opt_options);
-    debug::trace_log_scalar("parakeet_tdt.encoder.graph_optimizer.nodes_before", opt_report.nodes_before);
-    debug::trace_log_scalar("parakeet_tdt.encoder.graph_optimizer.nodes_after", opt_report.nodes_after);
-    (void)pos_opt_report;
-
+    const auto backend = graph_optimizer_backend_for(execution_context_->backend_type());
     const auto alloc_start = Clock::now();
-    graph->gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(graph->backend));
-    if (graph->gallocr == nullptr ||
-        !ggml_gallocr_reserve(graph->gallocr, graph->graph) ||
-        !ggml_gallocr_alloc_graph(graph->gallocr, graph->graph)) {
-        throw std::runtime_error("Failed to allocate Parakeet TDT encoder graph tensors");
-    }
-    debug::trace_log_scalar("parakeet_tdt.encoder.graph_buffer_bytes",
-        static_cast<int64_t>(ggml_gallocr_get_buffer_size(graph->gallocr, 0)));
-    graph->pos_gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(graph->backend));
-    if (graph->pos_gallocr == nullptr ||
-        !ggml_gallocr_reserve(graph->pos_gallocr, graph->pos_graph) ||
-        !ggml_gallocr_alloc_graph(graph->pos_gallocr, graph->pos_graph)) {
-        throw std::runtime_error("Failed to allocate Parakeet TDT encoder position graph tensors");
-    }
+    encoder.prepare(graph->output, assets_->impl->encoder_graph_options(backend));
     debug::timing_log_scalar("parakeet_tdt.encoder.graph_alloc_ms", engine::debug::elapsed_ms(alloc_start, Clock::now()));
-
-    const auto pos_upload_start = Clock::now();
-    engine::core::write_tensor_f32(
-        graph->pos_emb,
-        relative_positional_encoding(stage3_frames));
-    debug::timing_log_scalar("parakeet_tdt.encoder.pos_upload_ms", engine::debug::elapsed_ms(pos_upload_start, Clock::now()));
-
-    const auto pos_compute_start = Clock::now();
-    const auto pos_status = engine::core::compute_backend_graph(execution_context_->backend(), graph->pos_graph, nullptr, "Parakeet TDT encoder pos");
-    if (pos_status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Parakeet TDT encoder position graph compute failed");
-    }
-    debug::timing_log_scalar("parakeet_tdt.encoder.pos_compute_ms", engine::debug::elapsed_ms(pos_compute_start, Clock::now()));
-
-    // Projections are written directly to persistent main-graph inputs. Release
-    // the one-shot producer workspace after its final write completes.
-    engine::core::release_backend_graph_resources(graph->backend, graph->pos_graph, true);
-    ggml_gallocr_free(graph->pos_gallocr);
-    graph->pos_gallocr = nullptr;
-    graph->pos_graph = nullptr;
-
-    engine::core::prepare_host_graph_plan(*execution_context_, graph->graph, graph->plan);
+    debug::trace_log_scalar("parakeet_tdt.encoder.graph_buffer_bytes", static_cast<int64_t>(encoder.workspace_bytes()));
+    encoder.initialize_positions(positions_.get(enc.hidden_size, stage3_frames, enc.max_position_embeddings));
     graph_ = std::move(graph);
     const double build_ms = engine::debug::elapsed_ms(build_start, Clock::now());
     debug::timing_log_scalar("parakeet_tdt.encoder.graph_build_ms", build_ms);
@@ -720,13 +530,10 @@ ParakeetEncodedAudio ParakeetFastConformerEncoderRuntime::encode(
 
     engine::core::set_backend_threads(execution_context_->backend(), execution_context_->config().threads);
     const auto compute_start = Clock::now();
-    const auto status = engine::core::compute_graph(*execution_context_, graph.graph, graph.plan, "Parakeet TDT encoder");
+    graph.encoder->compute();
     ggml_backend_synchronize(execution_context_->backend());
     debug::timing_log_scalar("parakeet_tdt.encoder.graph.compute_ms", engine::debug::elapsed_ms(compute_start, Clock::now()));
 
-    if (status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Parakeet TDT encoder graph compute failed");
-    }
 
     output_scratch_.resize(static_cast<size_t>(graph.encoded_frames * graph.decoder_hidden));
     engine::core::read_tensor_f32_into(graph.output.tensor, output_scratch_);

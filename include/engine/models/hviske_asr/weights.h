@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/modules/conformer_modules.h"
+
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/modules/attention/types.h"
@@ -14,42 +16,9 @@
 
 namespace engine::models::hviske_asr {
 
-struct HviskeBatchNormEvalWeights {
-    engine::core::TensorValue scale;
-    engine::core::TensorValue bias;
-};
-
-struct HviskeSubsamplingWeights {
-    engine::modules::Conv2dWeights conv0;
-    engine::core::TensorValue depthwise1_weight;
-    engine::core::TensorValue depthwise1_bias;
-    engine::modules::Conv2dWeights pointwise1;
-    engine::core::TensorValue depthwise2_weight;
-    engine::core::TensorValue depthwise2_bias;
-    engine::modules::Conv2dWeights pointwise2;
-    engine::modules::LinearWeights linear;
-};
-
-struct HviskeConformerLayerWeights {
-    engine::modules::NormWeights norm_feed_forward1;
-    engine::modules::NormWeights norm_self_att;
-    engine::modules::NormWeights norm_conv;
-    engine::modules::NormWeights norm_feed_forward2;
-    engine::modules::NormWeights norm_out;
-    engine::modules::LinearWeights ff1_linear1;
-    engine::modules::LinearWeights ff1_linear2;
-    engine::modules::LinearWeights ff2_linear1;
-    engine::modules::LinearWeights ff2_linear2;
-    engine::modules::RelativeAttentionWeights self_attn;
-    engine::modules::LinearWeights conv_pointwise1;
-    engine::modules::DepthwiseConv1dWeights conv_depthwise;
-    HviskeBatchNormEvalWeights conv_norm;
-    engine::modules::LinearWeights conv_pointwise2;
-};
-
 struct HviskeConformerWeights {
-    HviskeSubsamplingWeights subsampling;
-    std::vector<HviskeConformerLayerWeights> layers;
+    modules::DepthwiseConvSubsamplingWeights subsampling;
+    std::vector<modules::RelativeConformerBlockWeights> layers;
     engine::modules::LinearWeights encoder_projector;
 };
 
