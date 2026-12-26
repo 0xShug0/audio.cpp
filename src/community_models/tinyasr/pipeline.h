@@ -3,14 +3,26 @@
 #include "segmentation.h"
 
 #include "engine/framework/core/backend.h"
+#include "engine/framework/core/execution_context.h"
 
 #include <future>
 #include <memory>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 
 namespace engine::community_models::tinyasr {
+
+// Resolves the session option auto|off: whether the session may decode a span next to the encoder pass of the following
+// one. auto: on the CPU with at least 4 threads; with fewer the encoder misses the one of the decoder more than it gains.
+inline bool select_pipeline_overlap(const std::string & policy, const core::ExecutionContext & execution) {
+    if (policy != "auto" && policy != "off") {
+        throw std::invalid_argument("tinyasr.pipeline_overlap=" + policy + " is not auto or off");
+    }
+    return policy == "auto" && execution.backend_type() == core::BackendType::Cpu && execution.config().threads >= 4;
+}
 
 // The decoder thread belongs to the run of the calling one, so cancelling the run stops it too. The library may use the
 // thread again, so the end of the scope detaches it.

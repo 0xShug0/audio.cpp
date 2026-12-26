@@ -89,7 +89,7 @@
         "default": true
       },
       {
-        "name": "pipeline",
+        "name": "pipeline_overlap",
         "type": "enum",
         "values": [
           "auto",

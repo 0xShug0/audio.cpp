@@ -58,22 +58,15 @@ bool cpu_repack(const runtime::SessionOptions & options) {
                                       "tinyasr.cpu_repack");
 }
 
-bool pipeline(const runtime::SessionOptions & options, const core::ExecutionContext & execution) {
-    const auto policy = runtime::find_option(options.options, {"tinyasr.pipeline"}).value_or("auto");
-    if (policy != "auto" && policy != "off") {
-        throw std::invalid_argument("tinyasr.pipeline=" + policy + " is not auto or off");
-    }
-    // With fewer threads the encoder misses the one of the decoder more than it gains.
-    return policy == "auto" && execution.backend_type() == core::BackendType::Cpu && execution.config().threads >= 4;
-}
-
 class TinyAsrSession final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession {
 public:
     TinyAsrSession(runtime::TaskSpec task, const runtime::SessionOptions & options, std::shared_ptr<const Assets> assets,
                    std::shared_ptr<const model_spec::ModelContract> contract)
         : RuntimeSessionBase(options), task_(task), assets_(std::move(assets)), contract_(std::move(contract)),
           // The VAD and the decoder take one 32 ms or 40 ms step per graph: threads cost more than they save.
-          cpu_({core::BackendType::Cpu, 0, 1}), pipeline_(pipeline(options, execution_context())),
+          cpu_({core::BackendType::Cpu, 0, 1}),
+          pipeline_overlap_(select_pipeline_overlap(
+              runtime::find_option(options.options, {"tinyasr.pipeline_overlap"}).value_or("auto"), execution_context())),
           encoder_(*assets_, execution_context(), encoder_kernels(options, *contract_, execution_context()),
                    cpu_repack(options)),
           decoder_(*assets_, cpu_),
@@ -190,8 +183,8 @@ public:
             return true;
         };
         // With one or two beams the decoder is so quick that the encoder can lose more by its thread than that saves.
-        process_spans(SpanPlanner(mono, speech, decoder_.has_end_of_utterance()), pipeline_ && beams > 2, encode, decode,
-                      finish);
+        process_spans(SpanPlanner(mono, speech, decoder_.has_end_of_utterance()), pipeline_overlap_ && beams > 2, encode,
+                      decode, finish);
         debug::timing_log_scalar("tinyasr.vad_ms", vad_ms);
         debug::timing_log_scalar("tinyasr.encoder_ms", encoder_ms);
         debug::timing_log_scalar("tinyasr.decoder_ms", decoder_ms);
@@ -240,7 +233,7 @@ private:
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     core::ExecutionContext cpu_;
-    const bool pipeline_;  // decode next to the encoder pass of the following span
+    const bool pipeline_overlap_;  // decode next to the encoder pass of the following span
     Encoder encoder_;
     Decoder decoder_;
     models::silero_vad::SileroRuntime vad_;

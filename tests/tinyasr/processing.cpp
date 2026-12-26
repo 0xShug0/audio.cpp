@@ -168,6 +168,14 @@ void test_samples() {
     }
 }
 
+void test_pipeline_overlap_option() {
+    using engine::core::BackendType;
+    const engine::core::ExecutionContext three({BackendType::Cpu, 0, 3}), four({BackendType::Cpu, 0, 4});
+    check(!ta::select_pipeline_overlap("auto", three) && ta::select_pipeline_overlap("auto", four), "overlap by threads");
+    check(!ta::select_pipeline_overlap("off", four), "overlap turned off");
+    check(throws<std::invalid_argument>([&] { ta::select_pipeline_overlap("on", four); }), "unknown overlap policy");
+}
+
 // Decoding next to the encoder gives the calls and results of the sequential order, for any answers of the head.
 struct Injected : std::exception {};
 
@@ -310,6 +318,7 @@ int main() {
         test_decoder();
         test_text();
         test_segmentation();
+        test_pipeline_overlap_option();
         test_pipeline();
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';

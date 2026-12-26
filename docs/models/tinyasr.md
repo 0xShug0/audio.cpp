@@ -84,8 +84,8 @@ The types, with the sizes of `en-ru-uk`:
 | `f32` | 254.4 MB | The same values as F32 |
 
 A GGUF carries the model spec of the version that wrote it, and with it the list of session options. Files made before
-`tinyasr.cpu_repack` and `tinyasr.pipeline` still load and use both by default, but reject the two options as unknown:
-download or convert the file again to set them.
+`tinyasr.cpu_repack` and `tinyasr.pipeline_overlap` still load and use both by default, but reject the two options as
+unknown: download or convert the file again to set them.
 
 The conversion is reproducible. With the embedded model spec of this version the `en-ru-uk` files have these SHA-256 hashes; a
 change to `model_specs/tinyasr.json` changes them:
@@ -127,7 +127,7 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions -F model=tinyasr -F language=
 |---|---|---|
 | `tinyasr.encoder_kernels` | `auto` | Fused CPU kernels of the encoder: `exact` gives the same bits as the ggml graph with the same `cpu_repack` on x86-64, `avx2` computes the activations approximately and is faster (see [accuracy](#accuracy)), `off` keeps the ggml graph. `auto` is `exact` on an x86-64 CPU, `avx2` there with `--backend-impl optimized_v1`, and `off` on ARM, macOS, other backends and in MSVC builds. A version that cannot run is an error |
 | `tinyasr.cpu_repack` | `true` | On the CPU, keeps the quantized matrices of the encoder in the layouts of faster kernels: ggml's `CPU_REPACK` buffer (`Q4_0` on x86 with AVX2, `Q4_0` and `Q8_0` on ARM), its AMX buffer (both types) where the build and the CPU have it, and for `Q8_0` with `--backend-impl optimized_v1` and AVX-512 VNNI the packing of that implementation. They round differently, see [accuracy](#accuracy); `false` gives the texts of the ordinary matrices |
-| `tinyasr.pipeline` | `auto` | `auto` decodes a span on one of the threads while the others encode the next one, on a CPU session with at least 4 threads, with `num_beams` of 3 or more and when the recording has more than one span; `off` does one after the other. The results are the same |
+| `tinyasr.pipeline_overlap` | `auto` | `auto` decodes a span on one of the threads while the others encode the next one, on a CPU session with at least 4 threads, with `num_beams` of 3 or more and when the recording has more than one span; `off` does one after the other. The results are the same |
 
 ## Accuracy
 
@@ -256,7 +256,7 @@ English one only touches it: 7.83 to 7.91, [+0.00; +0.17].
 
 15 Russian clips (170 s) and one file of 5 minutes, 4 beams where not noted, server requests one after another, medians of
 5 alternating rounds (3 on 1 thread and on the default backend). "Before" is the version of this port without
-`tinyasr.cpu_repack` and `tinyasr.pipeline`. RTF for the clips / the long file, before → now.
+`tinyasr.cpu_repack` and `tinyasr.pipeline_overlap`. RTF for the clips / the long file, before → now.
 
 The fast mode, `--backend-impl optimized_v1`:
 
@@ -294,7 +294,7 @@ The fast mode with one beam:
 `q8_0` on the Ryzen gains only from the pipeline: its matrices are not repacked there. The peak RSS in these runs is 194
 to 235 MB with `q4_0` and 220 to 264 MB with `q8_0`.
 
-The pipeline lends a thread of the encoder to the decoder, so `tinyasr.pipeline=auto` uses it only from 4 threads and 3
+The pipeline lends a thread of the encoder to the decoder, so `tinyasr.pipeline_overlap=auto` uses it only from 4 threads and 3
 beams on. This is the change of the time with the pipeline forced on, against forced off, as the range over both CPUs,
 both backends and both model files:
 
