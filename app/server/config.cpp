@@ -310,6 +310,8 @@ ServerConfig parse_server_config(const std::filesystem::path & path, bool parall
     if (const auto * value = root.find("cancel_on_disconnect"); value != nullptr && value->is_bool()) {
         config.cancel_on_disconnect = value->as_bool();
     }
+    config.stream_send_timeout_ms =
+        live_ingest_ms(root, "stream_send_timeout_ms", config.stream_send_timeout_ms, "server");
     config.max_loaded_models = engine::io::json::optional_i32(root, "max_loaded_models", config.max_loaded_models);
     config.idle_unload_ms = engine::io::json::optional_i32(root, "idle_unload_ms", config.idle_unload_ms);
     config.min_free_memory_mb = engine::io::json::optional_i32(root, "min_free_memory_mb", config.min_free_memory_mb);

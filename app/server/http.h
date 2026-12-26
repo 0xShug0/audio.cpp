@@ -103,6 +103,11 @@ public:
         (void) request;
         return {};
     }
+
+    // SO_SNDTIMEO for streamed responses of every other route. 0 waits for the client.
+    virtual int stream_send_timeout_ms() const {
+        return 0;
+    }
 };
 
 using ShutdownRequested = bool (*)();
