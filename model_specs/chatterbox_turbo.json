@@ -111,17 +111,6 @@
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf"
       ],
       "strip_prefix": "Chatterbox-Turbo-GGUF"
-    },
-    {
-      "id": "chatterbox_turbo_f16",
-      "display_name": "Chatterbox Turbo F16 GGUF",
-      "format": "gguf",
-      "precision": "f16",
-      "target_directory": "Chatterbox-Turbo-GGUF",
-      "files": [
-        "Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf"
-      ],
-      "strip_prefix": "Chatterbox-Turbo-GGUF"
     }
   ],
   "sources": [
