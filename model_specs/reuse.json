@@ -74,28 +74,6 @@
       "files": [
         "reuse-f32.gguf"
       ]
-    },
-    {
-      "id": "reuse_f16",
-      "display_name": "RE-USE F16 GGUF",
-      "default": false,
-      "format": "gguf",
-      "precision": "f16",
-      "target_directory": "RE-USE-GGUF",
-      "files": [
-        "reuse-f16.gguf"
-      ]
-    },
-    {
-      "id": "reuse_q8_0",
-      "display_name": "RE-USE Q8_0 GGUF",
-      "default": false,
-      "format": "gguf",
-      "precision": "q8_0",
-      "target_directory": "RE-USE-GGUF",
-      "files": [
-        "reuse-q8_0.gguf"
-      ]
     }
   ],
   "dependencies": [],
