@@ -209,21 +209,24 @@ private:
         return bias_norm(linear(x, "encoder_embed.out"), "encoder_embed.out_norm");
     }
 
+    modules::ZipformerProjectionPair projections(const std::string & prefix) const {
+        return {linear_weights(prefix + ".in_proj"), linear_weights(prefix + ".out_proj")};
+    }
+
     Tensor feed_forward(const Tensor & x, const std::string & prefix) {
+        if (isa_ == kernels::Isa::Off) {
+            return add(ctx_, x, modules::ZipformerFeedForwardModule().build(ctx_, x, projections(prefix)).output);
+        }
         const auto y = linear_swoosh(x, prefix + ".in_proj", kernels::Swoosh::Left);
         return add(ctx_, x, linear(y, prefix + ".out_proj"));
     }
 
-    Tensor self_attention(const Tensor & x, const Tensor & attention, const std::string & prefix) {
-        const int64_t frames = x.shape.dims[0];
-        const int64_t heads = attention.shape.dims[0];
-        auto values = linear(x, prefix + ".in_proj");
-        const int64_t channels = values.shape.last_dim();
-        values = reshape(ctx_, values, {frames, heads, channels / heads});
-        values = modules::TransposeModule({{1, 0, 2, 3}, 3}).build(ctx_, values);
-        values = modules::MatMulModule().build(ctx_, attention, values);
-        values = modules::TransposeModule({{1, 0, 2, 3}, 3}).build(ctx_, values);
-        return add(ctx_, x, linear(reshape(ctx_, values, {frames, 1, channels}), prefix + ".out_proj"));
+    Tensor self_attention(const Tensor & x, const modules::ZipformerRelativeAttentionOutputs & attention, size_t stack,
+                          const std::string & prefix) {
+        return add(ctx_, x, modules::ZipformerSelfAttentionModule()
+                                .build(ctx_, x, attention, {}, projections(prefix), config_.num_heads[stack],
+                                       config_.value_head_dims[stack])
+                                .output);
     }
 
     // The whole segment is one chunk of the chunk-causal convolution, so the frames before it are zeros.
@@ -307,11 +310,11 @@ private:
                                     {linear_weights(prefix + ".nonlin_attention.in_proj"),
                                      linear_weights(prefix + ".nonlin_attention.out_proj")})
                              .output);
-        x = self_attention(x, attention.batched_weights, prefix + ".self_attn1");
+        x = self_attention(x, attention, stack, prefix + ".self_attn1");
         x = convolution(x, prefix + ".conv_module1", kernel);
         x = feed_forward(x, prefix + ".feed_forward2");
         x = bypass(input, x, prefix + ".bypass_mid");
-        x = self_attention(x, attention.batched_weights, prefix + ".self_attn2");
+        x = self_attention(x, attention, stack, prefix + ".self_attn2");
         x = convolution(x, prefix + ".conv_module2", kernel);
         x = feed_forward(x, prefix + ".feed_forward3");
         if (isa_ != kernels::Isa::Off) {
