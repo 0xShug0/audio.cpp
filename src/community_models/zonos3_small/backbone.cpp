@@ -18,6 +18,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <new>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -28,6 +30,7 @@ namespace {
 
 constexpr int kPrefillChunk = 256;
 constexpr int kGraphNodes = 16384;
+constexpr size_t kMaxPrefillBytes = 160u * 1024u * 1024u;
 
 using core::TensorValue;
 
@@ -42,6 +45,24 @@ struct LayerWeights {
     modules::LinearWeights latent_down, latent_up;
     moe::LayerId expert;
     int state_index = -1;  // index into the KV caches (global layers) or GDN states
+};
+
+// Scoped to one backbone and one state allocation. The CPU buffer holds KV, GDN (including convolution
+// history) and the AttnRes bank. Expert weights and sampling state are independent of this snapshot.
+struct PrefillSnapshot {
+    std::vector<int32_t> ids;
+    std::vector<float> overrides;
+    std::vector<uint8_t> mask;
+    std::vector<float> logits;
+    std::vector<uint8_t> state;
+
+    bool matches(const int32_t * rows, int n, const float * voice, const uint8_t * override_mask) const {
+        // The row widths are fixed by the model. Compare the actual compressor output bit for bit.
+        return mask.size() == static_cast<size_t>(n) &&
+               std::memcmp(ids.data(), rows, ids.size() * sizeof(int32_t)) == 0 &&
+               std::memcmp(mask.data(), override_mask, mask.size()) == 0 &&
+               std::memcmp(overrides.data(), voice, overrides.size() * sizeof(float)) == 0;
+    }
 };
 
 // Persistent graph inputs; one set per prepared graph.
@@ -83,6 +104,7 @@ public:
         if (capacity > capacity_) {
             graphs_.clear();
             offload_.clear();
+            prefill_.reset();
             state_buffer_.reset();
             state_context_.reset();
             capacity_ = capacity;
@@ -111,6 +133,18 @@ public:
                 throw std::runtime_error("zonos3_small: text id out of range");
             }
         }
+        uint8_t * state = nullptr;
+        if (options_.reuse_prefill && position_ == 0 && head == Head::Audio && override_mask) {
+            state = snapshot_storage(n);
+            const bool hit = state && prefill_ && prefill_->matches(rows, n, overrides, override_mask);
+            debug::timing_log_scalar("zonos3_small.prefill_reused", hit);
+            if (hit) {
+                logits = prefill_->logits;
+                std::memcpy(state, prefill_->state.data(), prefill_->state.size());
+                position_ = n;
+                return;
+            }
+        }
         for (int start = 0; start < n; start += kPrefillChunk) {
             const int T = std::min(kPrefillChunk, n - start);
             const auto chunk_head = start + T == n ? head : Head::None;
@@ -135,12 +169,37 @@ public:
                 ggml_backend_tensor_get(out, logits.data(), 0, logits.size() * sizeof(float));
             }
         }
+        if (state) {
+            // Release the previous entry first to avoid holding two state copies on a miss.
+            try {
+                auto & saved = prefill_.emplace();
+                saved.ids.assign(rows, rows + static_cast<size_t>(n) * width);
+                saved.overrides.assign(overrides, overrides + static_cast<size_t>(n) * hp_.n_embd);
+                saved.mask.assign(override_mask, override_mask + n);
+                saved.logits = logits;
+                saved.state.assign(state, state + ggml_backend_buffer_get_size(state_buffer_.get()));
+            } catch (const std::bad_alloc &) {
+                // The completed prefill is still usable without a snapshot.
+                prefill_.reset();
+            }
+        }
     }
 
     int position() const { return position_; }
     int capacity() const { return capacity_; }
 
 private:
+    uint8_t * snapshot_storage(int n) const {
+        auto * buffer = state_buffer_.get();
+        if (n <= 1 || n > kPrefillChunk || capacity_ > 1024 || execution_.backend_type() != core::BackendType::Cpu ||
+            ggml_backend_buffer_get_type(buffer) != ggml_backend_cpu_buffer_type()) return nullptr;
+        const size_t row_bytes = (hp_.n_codebooks + 1) * sizeof(int32_t) + hp_.n_embd * sizeof(float) + sizeof(uint8_t);
+        const size_t logits_bytes = static_cast<size_t>(hp_.n_codebooks) * hp_.audio_vocab * sizeof(float);
+        const size_t state_bytes = ggml_backend_buffer_get_size(buffer);
+        if (state_bytes > kMaxPrefillBytes || n * row_bytes + logits_bytes > kMaxPrefillBytes - state_bytes) return nullptr;
+        return static_cast<uint8_t *>(ggml_backend_buffer_get_base(buffer));
+    }
+
     struct ForwardGraph {
         std::unique_ptr<moe::MoePreparedGraph> prepared;
         int rows = 0;
@@ -763,6 +822,7 @@ private:
     int attention_layers_ = 0;
     int gdn_layers_ = 0;
 
+    std::optional<PrefillSnapshot> prefill_;
     int capacity_ = 0;
     int position_ = 0;
     std::vector<int32_t> ids_host_, positions_host_, kv_rows_host_;
