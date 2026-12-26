@@ -1,4 +1,5 @@
 #include "engine/models/canary_asr/model.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 #include "engine/framework/audio/nemo_mel_frontend.h"
 
 #include "engine/framework/audio/waveform_ops.h"
@@ -48,14 +49,18 @@ struct Graph {
         ggml_gallocr_free(allocator);
         ggml_free(context);
     }
-    void allocate() {
+    static std::optional<runtime::GraphOptimizationOptions> optimization(const core::ExecutionContext & execution) {
         if (execution.backend_type() == core::BackendType::Cpu) {
             // Fold explicit parameter repeats into the CPU kernels' native broadcasting.
             auto options = runtime::graph_optimization_options_for_backend(runtime::GraphOptimizationBackend::Other);
             options.backend = runtime::GraphOptimizationBackend::Cpu;
             options.fold_broadcast_repeats = true;
-            runtime::optimize_graph(*graph, options);
+            return options;
         }
+        return std::nullopt;
+    }
+    void allocate() {
+        if (auto options = optimization(execution)) runtime::optimize_graph(*graph, *options);
         core::validate_backend_graph_supported(execution.backend(), graph, "Canary");
         if (!ggml_gallocr_alloc_graph(allocator, graph)) {
             throw std::runtime_error("Canary graph allocation failed");
@@ -80,12 +85,13 @@ struct CanaryRuntime::Graphs {
     std::vector<modules::CrossAttentionKeyValue> cross;
     runtime::TransformerKVCache cache;
     runtime::BoundedStaticKVDecodeCursor cursor;
-    Graph encoder, decoder;
+    modules::ConformerEncoderRuntime encoder;
+    Graph decoder;
     TensorValue features, pos, mask, keep, stage1_keep, stage2_keep;
     TensorValue token, position, slot, causal_mask, memory_mask, logits;
 
     Graphs(core::ExecutionContext & execution, const CanaryWeights & weights, int64_t frames)
-        : execution(execution), frames(frames), encoder(execution), decoder(execution) {
+        : execution(execution), frames(frames), encoder(execution, {"canary.encoder", 32 * 1024 * 1024, kGraphNodes}), decoder(execution) {
         state_context.reset(ggml_init({1024 * 1024, nullptr, true}));
         if (!state_context) {
             throw std::runtime_error("Canary cache context allocation failed");
@@ -126,10 +132,7 @@ struct CanaryRuntime::Graphs {
     }
 
     void build_encoder(const CanaryWeights & w) {
-        core::ModuleBuildContext ctx{};
-        ctx.ggml = encoder.context;
-        ctx.backend_type = execution.backend_type();
-        ctx.module_instance_name = "canary.encoder";
+        auto & ctx = encoder.context();
         for (auto input : {features, pos, mask, keep, stage1_keep, stage2_keep}) {
             ggml_set_input(input.tensor);
         }
@@ -137,29 +140,19 @@ struct CanaryRuntime::Graphs {
             .build(ctx, features, w.subsampling, {stage1_keep, stage2_keep, keep});
         modules::ConformerBlockConfig encoder_config{512, 8, 2048, 9};
         encoder_config.contiguous_glu_gate = true;
-        for (const auto & layer : w.encoder) {
-            x = modules::RelativeConformerBlockModule(encoder_config)
-                .build(ctx, x, pos, layer, mask, keep, keep);
-        }
+        x = encoder.build_relative(x, encoder_config, w.encoder, {pos, mask, keep});
         x = modules::LinearModule({512, 1024, true}).build(ctx, x, w.encoder_out);
         modules::AttentionConfig cross_config{1024, 8, true};
         cross_config.use_packed_kv = true;
         for (size_t i = 0; i < w.decoder.size(); ++i) {
             const auto projected = modules::CrossAttentionModule(cross_config)
                 .build_key_value(ctx, x, w.decoder[i].cross_attention);
-            ggml_build_forward_expand(encoder.graph, ggml_cpy(ctx.ggml, projected.key.tensor, cross[i].key.tensor));
-            ggml_build_forward_expand(encoder.graph, ggml_cpy(ctx.ggml, projected.value.tensor, cross[i].value.tensor));
+            ggml_build_forward_expand(encoder.graph(), ggml_cpy(ctx.ggml, projected.key.tensor, cross[i].key.tensor));
+            ggml_build_forward_expand(encoder.graph(), ggml_cpy(ctx.ggml, projected.value.tensor, cross[i].value.tensor));
         }
-        encoder.allocate();
-        std::vector<float> positions(static_cast<size_t>((2 * frames - 1) * 512));
-        for (int64_t p = 0; p < 2 * frames - 1; ++p) {
-            for (int64_t i = 0; i < 256; ++i) {
-                const double phase = (frames - 1 - p) * std::pow(10000.0, -2.0 * i / 512.0);
-                positions[static_cast<size_t>(p * 512 + 2 * i)] = static_cast<float>(std::sin(phase));
-                positions[static_cast<size_t>(p * 512 + 2 * i + 1)] = static_cast<float>(std::cos(phase));
-            }
-        }
-        core::write_tensor_f32(pos, positions);
+        encoder.prepare(Graph::optimization(execution));
+        const auto table = modules::conformer_relative_positions(encoder_config.hidden_size, frames, frames);
+        core::write_tensor_f32(pos, table);
     }
 
     void build_decoder(const CanaryWeights & w) {

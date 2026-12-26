@@ -1,8 +1,10 @@
 #include "engine/community_models/lfm2_audio/audio_encoder.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 
 #include "weight_stores.h"
 
 #include "engine/framework/core/backend.h"
+#include "engine/framework/core/graph_workspace.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
@@ -12,7 +14,6 @@
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/runtime/errors.h"
 
-#include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
 
@@ -22,7 +23,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -256,23 +256,6 @@ EncoderWeights load_encoder_weights(
     return out;
 }
 
-// Relative positions run from +(T-1) down to -(T-1), sin and cos interleaved
-// (RelPositionalEncoding.extend_pe, model/conformer/mha.py).
-std::vector<float> relative_position_embeddings(int64_t steps, int64_t d_model) {
-    const int64_t count = 2 * steps - 1;
-    std::vector<float> values(static_cast<size_t>(count * d_model));
-    for (int64_t p = 0; p < count; ++p) {
-        for (int64_t i = 0; i < d_model / 2; ++i) {
-            const double phase = static_cast<double>(steps - 1 - p) *
-                std::pow(10000.0, -2.0 * static_cast<double>(i) / static_cast<double>(d_model));
-            values[static_cast<size_t>(p * d_model + 2 * i)] = static_cast<float>(std::sin(phase));
-            values[static_cast<size_t>(p * d_model + 2 * i + 1)] = static_cast<float>(std::cos(phase));
-        }
-    }
-
-    return values;
-}
-
 // The table for the longest chunk so far serves every shorter one: positions
 // +(n-1) .. -(n-1) are its middle 2n-1 rows, and each value depends only on
 // the position and the channel, so they are the same numbers.
@@ -283,7 +266,7 @@ public:
     // Rows +(steps-1) .. -(steps-1), 2 * steps - 1 of them.
     [[nodiscard]] const float * rows(int64_t steps) {
         if (steps > steps_) {
-            values_ = relative_position_embeddings(steps, d_model_);
+            values_ = modules::conformer_relative_positions(d_model_, steps, steps);
             steps_ = steps;
         }
 
@@ -301,29 +284,25 @@ private:
     std::vector<float> values_;
 };
 
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept { ggml_free(ctx); }
-};
+}  // namespace
 
-struct GgmlGallocrDeleter {
-    void operator()(ggml_gallocr_t alloc) const noexcept { ggml_gallocr_free(alloc); }
-};
+struct Lfm2FastConformerEncoderRuntime::Impl {
+    Impl(std::shared_ptr<const assets::TensorSource> source_in,
+         const Lfm2FastConformerEncoderConfig & config_in,
+         core::ExecutionContext & execution_in,
+         bool cpu_repack)
+        : source(std::move(source_in)),
+          config(config_in),
+          execution(execution_in),
+          weights(load_encoder_weights(*source, config_in, execution_in, cpu_repack)),
+          positions(config_in.hidden_size) {}
 
-// The encoder graph for one input length. Its tensors live in the runtime's
-// compute buffer, so the next graph allocated there replaces this one.
-class EncoderGraph {
-public:
-    EncoderGraph(const EncoderWeights & weights, const Lfm2FastConformerEncoderConfig & config, core::ExecutionContext & execution,
-                 ggml_gallocr_t allocator, RelativePositionTable & positions, int64_t frames)
-        : config_(config), execution_(execution), frames_(frames) {
-        ctx_.reset(ggml_init({kGraphArenaBytes, nullptr, true}));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize the LFM2-Audio encoder graph context");
-        }
-
-        auto * g = ctx_.get();
-        core::ModuleBuildContext ctx{g, "lfm2_audio.encoder", execution.backend_type()};
-
+    void prepare(int64_t frames) {
+        if (encoder && frames_ == frames) return;
+        if (encoder) encoder->reset();
+        else encoder = std::make_unique<modules::ConformerEncoderRuntime>(execution,
+            core::PreparedGraphConfig{"lfm2_audio.encoder", kGraphArenaBytes, kGraphNodes});
+        auto & ctx = encoder->context();
         auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, frames, config.n_mels}));
         ggml_set_input(input.tensor);
         input_ = input.tensor;
@@ -341,9 +320,7 @@ public:
         modules::ConformerBlockConfig block_config{
             config.hidden_size, config.num_heads, config.intermediate_size, config.conv_kernel_size, config.layer_norm_eps};
         block_config.contiguous_glu_gate = true;
-        for (const auto & block : weights.blocks) {
-            x = modules::RelativeConformerBlockModule(block_config).build(ctx, x, pos, block);
-        }
+        x = encoder->build_relative(x, block_config, weights.blocks, {pos, {}, {}});
 
         x = modules::LayerNormModule({config.hidden_size, config.layer_norm_eps}).build(ctx, x, weights.adapter_norm);
         x = modules::LinearModule({config.hidden_size, config.adapter_hidden_size, true}).build(ctx, x, weights.adapter_fc1);
@@ -354,76 +331,40 @@ public:
         ggml_set_output(x.tensor);
         output_ = x.tensor;
 
-        graph_ = ggml_new_graph_custom(g, kGraphNodes, false);
-        ggml_build_forward_expand(graph_, output_);
-        core::validate_backend_graph_with_cpu_extra_buffers(execution.backend(), graph_, "LFM2-Audio encoder graph");
-
-        // The buffer is only reallocated when this graph needs more than it has.
-        if (!ggml_gallocr_alloc_graph(allocator, graph_)) {
+        ggml_build_forward_expand(encoder->graph(), output_);
+        core::validate_backend_graph_with_cpu_extra_buffers(execution.backend(), encoder->graph(), "LFM2-Audio encoder graph");
+        try {
+            encoder->prepare();
+        } catch (const core::GraphWorkspace::AllocationError &) {
             throw runtime::CapacityError(
                 "LFM2-Audio encoder graph does not fit in device memory for " + std::to_string(frames) + " feature frames");
         }
-
-        debug::timing_log_scalar("lfm2_audio.encoder.buffer_mb", ggml_gallocr_get_buffer_size(allocator, 0) / 1048576.0);
         ggml_backend_tensor_set(pos.tensor, positions.rows(steps_), 0, ggml_nbytes(pos.tensor));
+        frames_ = frames;
     }
-
-    ~EncoderGraph() { core::release_backend_graph_resources(execution_.backend(), graph_, true); }
-
-    EncoderGraph(const EncoderGraph &) = delete;
-    EncoderGraph & operator=(const EncoderGraph &) = delete;
-
-    [[nodiscard]] int64_t frames() const { return frames_; }
 
     Lfm2AudioEmbeddings run(const Lfm2AudioFeatures & features) {
         // The graph input is time-major, the features are feature-major.
-        std::vector<float> time_major(static_cast<size_t>(frames_ * config_.n_mels));
+        std::vector<float> time_major(static_cast<size_t>(frames_ * config.n_mels));
         for (int64_t t = 0; t < frames_; ++t) {
-            for (int64_t m = 0; m < config_.n_mels; ++m) {
-                time_major[static_cast<size_t>(t * config_.n_mels + m)] = features.values[static_cast<size_t>(m * frames_ + t)];
+            for (int64_t m = 0; m < config.n_mels; ++m) {
+                time_major[static_cast<size_t>(t * config.n_mels + m)] = features.values[static_cast<size_t>(m * frames_ + t)];
             }
         }
 
         ggml_backend_tensor_set(input_, time_major.data(), 0, time_major.size() * sizeof(float));
 
-        core::set_backend_threads(execution_.backend(), std::max(1, execution_.config().threads));
-        const ggml_status status = core::compute_backend_graph(execution_.backend(), graph_);
-        ggml_backend_synchronize(execution_.backend());
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("LFM2-Audio encoder graph compute failed");
-        }
+        core::set_backend_threads(execution.backend(), std::max(1, execution.config().threads));
+        encoder->compute();
+        ggml_backend_synchronize(execution.backend());
 
         Lfm2AudioEmbeddings out;
         out.tokens = steps_;
-        out.hidden_size = config_.output_size;
-        out.values.resize(static_cast<size_t>(steps_ * config_.output_size));
+        out.hidden_size = config.output_size;
+        out.values.resize(static_cast<size_t>(steps_ * config.output_size));
         ggml_backend_tensor_get(output_, out.values.data(), 0, out.values.size() * sizeof(float));
         return out;
     }
-
-private:
-    const Lfm2FastConformerEncoderConfig & config_;
-    core::ExecutionContext & execution_;
-    int64_t frames_ = 0;
-    int64_t steps_ = 0;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
-    ggml_tensor * input_ = nullptr;
-    ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
-};
-
-}  // namespace
-
-struct Lfm2FastConformerEncoderRuntime::Impl {
-    Impl(std::shared_ptr<const assets::TensorSource> source_in,
-         const Lfm2FastConformerEncoderConfig & config_in,
-         core::ExecutionContext & execution_in,
-         bool cpu_repack)
-        : source(std::move(source_in)),
-          config(config_in),
-          execution(execution_in),
-          weights(load_encoder_weights(*source, config_in, execution_in, cpu_repack)),
-          positions(config_in.hidden_size) {}
 
     // Chunks of the same length reuse the graph. A new length builds a new
     // graph in the same compute buffer, which grows to the longest chunk kept.
@@ -431,24 +372,9 @@ struct Lfm2FastConformerEncoderRuntime::Impl {
         const auto start = std::chrono::steady_clock::now();
         Lfm2AudioEmbeddings out;
         try {
-            if (graph == nullptr || graph->frames() != features.frames) {
-                graph.reset();
-                if (allocator == nullptr) {
-                    allocator.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend())));
-                    if (allocator == nullptr) {
-                        throw std::runtime_error("failed to create the LFM2-Audio encoder graph allocator");
-                    }
-                }
-
-                graph = std::make_unique<EncoderGraph>(weights, config, execution, allocator.get(), positions, features.frames);
-            }
-
-            out = graph->run(features);
+            prepare(features.frames);
+            out = run(features);
         } catch (...) {
-            // A failed allocation frees the old buffer but keeps the failed
-            // graph's plan, and a next graph that fits that plan would be
-            // placed in no buffer. So after any failure the next chunk starts
-            // afresh, as after a long chunk.
             reset();
             throw;
         }
@@ -468,8 +394,8 @@ struct Lfm2FastConformerEncoderRuntime::Impl {
     // Frees the graph, its compute buffer and the position table, as a new
     // runtime has none of them.
     void reset() {
-        graph.reset();
-        allocator.reset();
+        encoder.reset();
+        frames_ = 0;
         positions.clear();
     }
 
@@ -478,9 +404,11 @@ struct Lfm2FastConformerEncoderRuntime::Impl {
     core::ExecutionContext & execution;
     EncoderWeights weights;
     RelativePositionTable positions;
-    // Declared after the allocator, so the graph goes first.
-    std::unique_ptr<std::remove_pointer_t<ggml_gallocr_t>, GgmlGallocrDeleter> allocator;
-    std::unique_ptr<EncoderGraph> graph;
+    std::unique_ptr<modules::ConformerEncoderRuntime> encoder;
+    int64_t frames_ = 0;
+    int64_t steps_ = 0;
+    ggml_tensor * input_ = nullptr;
+    ggml_tensor * output_ = nullptr;
 };
 
 Lfm2AudioFeatureExtractor::Lfm2AudioFeatureExtractor(int64_t n_mels, int threads)

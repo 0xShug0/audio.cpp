@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/modules/conformer_modules.h"
+
 #include "engine/community_models/sortformer_diar/assets.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/modules/attention/types.h"
@@ -14,39 +16,6 @@
 #include <vector>
 
 namespace engine::community_models::sortformer_diar {
-
-struct SortformerV2BatchNormWeights {
-    core::TensorValue scale;
-    core::TensorValue bias;
-};
-
-struct SortformerV2SubsamplingWeights {
-    modules::Conv2dWeights conv0;
-    core::TensorValue depthwise1_weight;
-    core::TensorValue depthwise1_bias;
-    modules::Conv2dWeights pointwise1;
-    core::TensorValue depthwise2_weight;
-    core::TensorValue depthwise2_bias;
-    modules::Conv2dWeights pointwise2;
-    modules::LinearWeights linear;
-};
-
-struct SortformerV2ConformerLayerWeights {
-    modules::NormWeights norm_feed_forward1;
-    modules::NormWeights norm_self_att;
-    modules::NormWeights norm_conv;
-    modules::NormWeights norm_feed_forward2;
-    modules::NormWeights norm_out;
-    modules::LinearWeights ff1_linear1;
-    modules::LinearWeights ff1_linear2;
-    modules::LinearWeights ff2_linear1;
-    modules::LinearWeights ff2_linear2;
-    modules::RelativeAttentionWeights self_attn;
-    modules::LinearWeights conv_pointwise_conv1;
-    modules::DepthwiseConv1dWeights conv_depthwise_conv;
-    SortformerV2BatchNormWeights conv_norm;
-    modules::LinearWeights conv_pointwise_conv2;
-};
 
 struct SortformerV2TransformerLayerWeights {
     modules::NormWeights self_attn_layer_norm;
@@ -67,8 +36,8 @@ struct SortformerV2HeadWeights {
 
 struct SortformerV2Weights {
     std::shared_ptr<core::BackendWeightStore> store;
-    SortformerV2SubsamplingWeights subsampling;
-    std::vector<SortformerV2ConformerLayerWeights> conformer_layers;
+    modules::DepthwiseConvSubsamplingWeights subsampling;
+    std::vector<modules::RelativeConformerBlockWeights> conformer_layers;
     std::vector<SortformerV2TransformerLayerWeights> transformer_layers;
     SortformerV2HeadWeights head;
 };

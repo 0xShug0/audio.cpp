@@ -3,6 +3,7 @@
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -14,6 +15,11 @@ class PreparedGraph;
 // retain their contexts, plans and backend captures; this owns only scratch.
 class GraphWorkspace {
 public:
+    class AllocationError : public std::runtime_error {
+    public:
+        using std::runtime_error::runtime_error;
+    };
+
     explicit GraphWorkspace(ggml_backend_t backend);
     ~GraphWorkspace();
     GraphWorkspace(const GraphWorkspace &) = delete;

@@ -1,4 +1,5 @@
 #include "engine/community_models/nemo_conformer_ctc/runtime.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -33,14 +34,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 namespace binding = engine::modules::binding;
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
 
 engine::modules::LinearWeights load_conv1x1_as_linear(
     engine::core::BackendWeightStore & store,
@@ -98,9 +91,8 @@ public:
               assets_->config.subsampling_kernel,
               assets_->config.subsampling_stride,
               assets_->config.subsampling_padding)),
-          execution_context_(execution_context),
+          encoder_(execution_context, {"nemo_conformer_ctc", 64ull * 1024 * 1024, 16384}),
           backend_(execution_context.backend()),
-          backend_type_(execution_context.backend_type()),
           compute_threads_(std::max(1, execution_context.config().threads)) {
         const auto build_start = Clock::now();
         const auto & cfg = assets_->config;
@@ -114,22 +106,7 @@ public:
             throw std::runtime_error("NeMo Conformer-CTC execution backend is not initialized");
         }
 
-        pos_encoding_ = make_relative_positional_encoding(
-            cfg.hidden_size, output_frames_, cfg.max_position_embeddings);
-
-        constexpr size_t kGraphContextBytes = 64ull * 1024ull * 1024ull;
-        ggml_init_params params{kGraphContextBytes, nullptr, true};
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("Failed to initialize NeMo Conformer-CTC ggml context");
-        }
-
-        engine::core::ModuleBuildContext build_ctx{
-            ctx_.get(),
-            "nemo_conformer_ctc",
-            backend_type_,
-        };
-
+        auto & build_ctx = encoder_.context();
         input_val_ = engine::core::make_tensor(
             build_ctx,
             GGML_TYPE_F32,
@@ -141,6 +118,7 @@ public:
             GGML_TYPE_F32,
             engine::core::TensorShape::from_dims({1, 2 * output_frames_ - 1, cfg.hidden_size}));
         ggml_set_input(pos_val_.tensor);
+        ggml_set_output(pos_val_.tensor);
 
         const int64_t sub_ch = cfg.subsampling_channels;
         const int64_t k = cfg.subsampling_kernel;
@@ -168,52 +146,20 @@ public:
             x.shape,
             GGML_TYPE_F32);
 
-        engine::modules::ConformerBlockConfig block_cfg;
-        block_cfg.hidden_size = cfg.hidden_size;
-        block_cfg.num_heads = cfg.num_heads;
-        block_cfg.intermediate_size = cfg.intermediate_size;
-        block_cfg.kernel_size = cfg.conv_kernel_size;
-        block_cfg.eps = cfg.layer_norm_eps;
-        block_cfg.use_bias = true;
-        block_cfg.left_context = -1;
-        block_cfg.right_context = -1;
-        block_cfg.cache_drop_size = 0;
+        engine::modules::ConformerBlockConfig block_cfg{
+            cfg.hidden_size, cfg.num_heads, cfg.intermediate_size, cfg.conv_kernel_size, cfg.layer_norm_eps};
         block_cfg.contiguous_glu_gate = true;
-        block_cfg.ffn_activation = engine::modules::FeedForwardActivation::Silu;
-        block_cfg.legacy_position_layout = false;
-
-        const engine::modules::RelativeConformerBlockModule block_module(block_cfg);
-        for (const auto & layer_weights : weights_->layers) {
-            x = block_module.build(build_ctx, x, pos_val_, layer_weights);
-        }
+        x = encoder_.build_relative(x, block_cfg, weights_->layers, {pos_val_, {}, {}});
 
         output_val_ = engine::modules::LinearModule({cfg.hidden_size, cfg.vocab_size, true})
                           .build(build_ctx, x, weights_->ctc_head);
-        ggml_set_output(output_val_.tensor);
-
-        graph_ = ggml_new_graph_custom(ctx_.get(), 16384, false);
-        ggml_build_forward_expand(graph_, output_val_.tensor);
-        engine::core::validate_backend_graph_supported(backend_, graph_, "nemo_conformer_ctc");
-
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
-        if (gallocr_ == nullptr || !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            throw std::runtime_error("Failed to allocate NeMo Conformer-CTC ggml graph");
-        }
-        engine::core::prepare_host_graph_plan(execution_context_, graph_, plan_);
+        encoder_.prepare(output_val_);
+        engine::core::write_tensor_f32(pos_val_, make_relative_positional_encoding(
+            cfg.hidden_size, output_frames_, cfg.max_position_embeddings));
 
         engine::debug::timing_log_scalar(
             "nemo_conformer_ctc.graph.build_ms",
             engine::debug::elapsed_ms(build_start, Clock::now()));
-    }
-
-    ~Graph() {
-        plan_.reset();
-        if (graph_ != nullptr && backend_ != nullptr) {
-            engine::core::release_backend_graph_resources(backend_type_, backend_, graph_);
-        }
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
     }
 
     Graph(const Graph &) = delete;
@@ -233,16 +179,11 @@ public:
         }
 
         engine::core::write_tensor_f32(input_val_, features);
-        engine::core::write_tensor_f32(pos_val_, pos_encoding_);
         engine::core::set_backend_threads(backend_, compute_threads_);
 
         const auto compute_start = Clock::now();
-        const ggml_status status = engine::core::compute_graph(
-            execution_context_, graph_, plan_, "nemo_conformer_ctc");
+        encoder_.compute();
         ggml_backend_synchronize(backend_);
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("NeMo Conformer-CTC graph execution failed");
-        }
 
         NemoConformerCtcInferenceResult result;
         result.input_frames = input_frames_;
@@ -264,18 +205,12 @@ private:
     std::shared_ptr<const BackendWeights> weights_;
     int64_t input_frames_ = 0;
     int64_t output_frames_ = 0;
-    engine::core::ExecutionContext & execution_context_;
+    engine::modules::ConformerEncoderRuntime encoder_;
     ggml_backend_t backend_ = nullptr;
-    engine::core::BackendType backend_type_ = engine::core::BackendType::Cpu;
     int compute_threads_ = 1;
-    std::vector<float> pos_encoding_;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
     engine::core::TensorValue input_val_;
     engine::core::TensorValue pos_val_;
     engine::core::TensorValue output_val_;
-    ggml_cgraph * graph_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
-    engine::core::HostGraphPlan plan_;
 };
 
 std::vector<float> make_relative_positional_encoding(
@@ -289,29 +224,7 @@ std::vector<float> make_relative_positional_encoding(
         throw std::invalid_argument("Relative positional encoding frames out of range");
     }
 
-    const int64_t pos_frames = 2 * frames - 1;
-    std::vector<float> values(static_cast<size_t>(pos_frames * hidden_size), 0.0f);
-    // double gives the same float values; long double is emulated in software on AArch64 and slow.
-    constexpr double kBase = 10000.0;
-    const int64_t half_hidden = hidden_size / 2;
-
-    std::vector<double> inv_freq(static_cast<size_t>(half_hidden), 0.0);
-    for (int64_t i = 0; i < half_hidden; ++i) {
-        const double exponent =
-            static_cast<double>(2 * i) / static_cast<double>(hidden_size);
-        inv_freq[static_cast<size_t>(i)] = 1.0 / std::pow(kBase, exponent);
-    }
-
-    for (int64_t p = 0; p < pos_frames; ++p) {
-        const double pos = static_cast<double>((frames - 1) - p);
-        for (int64_t i = 0; i < half_hidden; ++i) {
-            const double angle = pos * inv_freq[static_cast<size_t>(i)];
-            const size_t dst = static_cast<size_t>(p * hidden_size + 2 * i);
-            values[dst] = static_cast<float>(std::sin(angle));
-            values[dst + 1] = static_cast<float>(std::cos(angle));
-        }
-    }
-    return values;
+    return engine::modules::conformer_relative_positions(hidden_size, frames, max_frames);
 }
 
 NemoConformerCtcRuntime::NemoConformerCtcRuntime(

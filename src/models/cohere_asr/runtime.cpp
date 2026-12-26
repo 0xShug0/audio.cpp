@@ -1,4 +1,5 @@
 #include "engine/models/cohere_asr/model.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 #include "engine/framework/audio/nemo_mel_frontend.h"
 
 #include "engine/framework/audio/waveform_ops.h"
@@ -51,16 +52,20 @@ struct Graph {
         ggml_gallocr_free(allocator);
         ggml_free(context);
     }
-    void allocate() {
+    static std::optional<runtime::GraphOptimizationOptions> optimization(const core::ExecutionContext & execution) {
         if (execution.backend_type() == core::BackendType::Cpu) {
             // Fold explicit parameter repeats into the CPU kernels' native broadcasting.
             auto options = runtime::graph_optimization_options_for_backend(runtime::GraphOptimizationBackend::Other);
             options.backend = runtime::GraphOptimizationBackend::Cpu;
             options.fold_broadcast_repeats = true;
-            runtime::optimize_graph(*graph, options);
+            return options;
         } else if (execution.backend_type() == core::BackendType::Cuda) {
-            runtime::optimize_graph(*graph, runtime::GraphOptimizationBackend::Gpu);
+            return runtime::graph_optimization_options_for_backend(runtime::GraphOptimizationBackend::Gpu);
         }
+        return std::nullopt;
+    }
+    void allocate() {
+        if (auto options = optimization(execution)) runtime::optimize_graph(*graph, *options);
         core::validate_backend_graph_supported(execution.backend(), graph, "Cohere");
         if (!ggml_gallocr_alloc_graph(allocator, graph)) {
             throw std::runtime_error("Cohere graph allocation failed");
@@ -83,15 +88,16 @@ struct CohereRuntime::Graphs {
     std::unique_ptr<ggml_context, decltype(&ggml_free)> state_context{nullptr, ggml_free};
     std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> state_buffer{nullptr, ggml_backend_buffer_free};
     std::vector<TensorValue> keys, values;
-    std::vector<TensorValue> projected_positions;
     std::vector<modules::CrossAttentionKeyValue> cross;
     runtime::BoundedStaticKVDecodeCursor cursor;
-    Graph encoder, decoder;
-    TensorValue features, pos, mask, keep, stage1_keep, stage2_keep;
+    modules::ConformerEncoderRuntime encoder;
+    Graph decoder;
+    TensorValue features, mask, keep, stage1_keep, stage2_keep;
+    std::optional<TensorValue> pos;
     TensorValue token, position, slot, causal_mask, memory_mask, cross_mask, logits;
 
     Graphs(core::ExecutionContext & execution, const CohereWeights & weights, int64_t frames, int64_t batch)
-        : execution(execution), frames(frames), batch(batch), encoder(execution), decoder(execution) {
+        : execution(execution), frames(frames), batch(batch), encoder(execution, {"cohere.encoder", 32 * 1024 * 1024, kGraphNodes}), decoder(execution) {
         state_context.reset(ggml_init({1024 * 1024, nullptr, true}));
         if (!state_context) {
             throw std::runtime_error("Cohere cache context allocation failed");
@@ -100,7 +106,10 @@ struct CohereRuntime::Graphs {
         state_ctx.ggml = state_context.get();
         state_ctx.backend_type = execution.backend_type();
         features = core::make_tensor(state_ctx, GGML_TYPE_F32, TensorShape::from_dims({batch, frames * 8, 128}));
-        pos = core::make_tensor(state_ctx, GGML_TYPE_F32, TensorShape::from_dims({1, 2 * frames - 1, 1280}));
+        if (execution.backend_type() != core::BackendType::Cuda) {
+            pos = core::make_tensor(state_ctx, GGML_TYPE_F32, TensorShape::from_dims({1, 2 * frames - 1, 1280}));
+            ggml_set_input(pos->tensor);
+        }
         mask = core::make_tensor(state_ctx, GGML_TYPE_F32, TensorShape::from_dims({batch, 1, frames, frames}));
         keep = core::make_tensor(state_ctx, GGML_TYPE_I32, TensorShape::from_dims({batch, frames}));
         stage1_keep = core::make_tensor(state_ctx, GGML_TYPE_I32, TensorShape::from_dims({batch, frames * 4}));
@@ -112,10 +121,6 @@ struct CohereRuntime::Graphs {
         memory_mask = core::make_tensor(state_ctx, GGML_TYPE_I32, TensorShape::from_dims({batch, frames}));
         if (execution.backend_type() == core::BackendType::Cuda) {
             cross_mask = core::make_tensor(state_ctx, GGML_TYPE_F16, TensorShape::from_dims({batch, 1, 1, frames}));
-            for (size_t layer = 0; layer < weights.encoder.size(); ++layer) {
-                projected_positions.push_back(core::make_tensor(state_ctx, GGML_TYPE_F32,
-                    TensorShape::from_dims({1, 2 * frames - 1, 1280})));
-            }
         }
         const auto cross_type = execution.backend_type() == core::BackendType::Cuda ? GGML_TYPE_F16 : GGML_TYPE_F32;
         for (size_t layer = 0; layer < weights.decoder.size(); ++layer) {
@@ -129,7 +134,6 @@ struct CohereRuntime::Graphs {
         if (!state_buffer) {
             throw std::runtime_error("Cohere KV allocation failed");
         }
-        initialize_positions(weights);
         build_encoder(weights);
         build_decoder(weights);
     }
@@ -139,62 +143,29 @@ struct CohereRuntime::Graphs {
         ggml_backend_synchronize(execution.backend());
     }
 
-    void initialize_positions(const CohereWeights & w) {
-        std::vector<float> positions(static_cast<size_t>((2 * frames - 1) * 1280));
-        for (int64_t p = 0; p < 2 * frames - 1; ++p) {
-            for (int64_t i = 0; i < 640; ++i) {
-                const double phase = (frames - 1 - p) * std::pow(10000.0, -2.0 * i / 1280.0);
-                positions[static_cast<size_t>(p * 1280 + 2 * i)] = static_cast<float>(std::sin(phase));
-                positions[static_cast<size_t>(p * 1280 + 2 * i + 1)] = static_cast<float>(std::cos(phase));
-            }
-        }
-        core::write_tensor_f32(pos, positions);
-        if (projected_positions.empty()) {
-            return;
-        }
-        // These projections depend only on weights and the cached graph's frame count.
-        Graph projection(execution);
-        core::ModuleBuildContext ctx{};
-        ctx.ggml = projection.context;
-        ctx.backend_type = execution.backend_type();
-        for (size_t i = 0; i < w.encoder.size(); ++i) {
-            const auto p = modules::LinearModule({1280, 1280, false}).build(ctx, pos,
-                {w.encoder[i].self_attention.pos_weight, std::nullopt});
-            ggml_build_forward_expand(projection.graph,
-                ggml_cpy(ctx.ggml, p.tensor, projected_positions[i].tensor));
-        }
-        projection.allocate();
-        projection.compute();
-        ggml_backend_synchronize(execution.backend());
-    }
-
     void build_encoder(const CohereWeights & w) {
-        core::ModuleBuildContext ctx{};
-        ctx.ggml = encoder.context;
-        ctx.backend_type = execution.backend_type();
-        ctx.module_instance_name = "cohere.encoder";
-        for (auto input : {features, pos, mask, keep, stage1_keep, stage2_keep}) {
+        auto & ctx = encoder.context();
+        for (auto input : {features, mask, keep, stage1_keep, stage2_keep}) {
             ggml_set_input(input.tensor);
         }
         auto x = modules::DepthwiseConvSubsamplingModule({128, 1280, 256})
             .build(ctx, features, w.subsampling, {stage1_keep, stage2_keep, keep});
         modules::ConformerBlockConfig encoder_config{1280, 8, 5120, 9};
         encoder_config.contiguous_glu_gate = true;
-        for (size_t i = 0; i < w.encoder.size(); ++i) {
-            x = modules::RelativeConformerBlockModule(encoder_config)
-                .build(ctx, x, pos, w.encoder[i], mask, keep, keep,
-                    projected_positions.empty() ? std::nullopt : std::optional<TensorValue>(projected_positions[i]));
-        }
+        x = encoder.build_relative(x, encoder_config, w.encoder, {pos, mask, keep});
         x = modules::LinearModule({1280, 1024, true}).build(ctx, x, w.encoder_out);
         modules::AttentionConfig cross_config{1024, 8, true};
         cross_config.use_packed_kv = true;
         for (size_t i = 0; i < w.decoder.size(); ++i) {
             const auto projected = modules::CrossAttentionModule(cross_config)
                 .build_key_value(ctx, x, w.decoder[i].cross_attention);
-            ggml_build_forward_expand(encoder.graph, ggml_cpy(ctx.ggml, projected.key.tensor, cross[i].key.tensor));
-            ggml_build_forward_expand(encoder.graph, ggml_cpy(ctx.ggml, projected.value.tensor, cross[i].value.tensor));
+            ggml_build_forward_expand(encoder.graph(), ggml_cpy(ctx.ggml, projected.key.tensor, cross[i].key.tensor));
+            ggml_build_forward_expand(encoder.graph(), ggml_cpy(ctx.ggml, projected.value.tensor, cross[i].value.tensor));
         }
-        encoder.allocate();
+        encoder.prepare(Graph::optimization(execution));
+        const auto table = modules::conformer_relative_positions(encoder_config.hidden_size, frames, frames);
+        if (pos) core::write_tensor_f32(*pos, table);
+        else encoder.initialize_positions(table);
     }
 
     void build_decoder(const CohereWeights & w) {

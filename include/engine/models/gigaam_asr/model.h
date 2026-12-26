@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/models/gigaam_asr/conformer.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 #include "engine/models/gigaam_asr/frontend.h"
 #include "engine/models/gigaam_asr/zapformer.h"
 #include "engine/framework/assets/resource_bundle.h"
@@ -28,7 +28,7 @@ struct GigaAMAssets {
     bool vad = false;
     double vad_window_sec = 10.0;
     std::shared_ptr<const assets::TensorSource> source;
-    ConformerConfig encoder;
+    modules::RotaryConformerConfig encoder{64, 768, 3072, 16, 5, 5, 5000.0f};
     int64_t layers = 0;
     bool rnnt = false;
     std::vector<std::string> characters;
@@ -55,7 +55,7 @@ struct GigaAMAssets {
 
 struct GigaAMWeights {
     std::unique_ptr<core::BackendWeightStore> store;
-    ConformerWeights encoder;
+    modules::RotaryConformerWeights encoder;
     ZapformerWeights zapformer;
     size_t head = 0;
     modules::LinearWeights ctc, joint_encoder, joint_predictor, joint_output;
