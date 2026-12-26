@@ -143,6 +143,18 @@ public:
         if (request.path == "/test/throw") {
             throw std::runtime_error("controlled handler error");
         }
+        if (request.body_stream && request.query == "reject") {
+            return minitts::server::json_response("{}", 400);
+        }
+        if (request.body_stream && request.query == "echo") {
+            minitts::server::HttpResponse response;
+            response.stream_body = [input = request.body_stream](minitts::server::HttpStreamWriter & writer) {
+                std::ostringstream body;
+                body << input->rdbuf();
+                writer.write(body.str());
+            };
+            return response;
+        }
         if (request.body_stream == nullptr) {
             return minitts::server::json_response(
                 "{\"stream\":false,\"buffered\":" + std::to_string(request.body.size()) + "}");
@@ -405,6 +417,57 @@ int main(int argc, char ** argv) {
     });
     try {
     // No startup sleep: connect_to_server() retries until the listener is up.
+
+    const std::string interim = "HTTP/1.1 100 Continue\r\n\r\n";
+    const auto upload = [&](const std::string & path, bool chunked, const std::string & expected) {
+        const auto handle = connect_to_server();
+#ifdef _WIN32
+        const DWORD timeout = 3000;
+#else
+        const timeval timeout{3, 0};
+#endif
+        if (setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof(timeout)) != 0) {
+            close_socket(handle);
+            require(false, "could not set receive timeout");
+        }
+        send_raw(handle, "POST " + path + " HTTP/1.1\r\nHost: test\r\nExpect: 100-Continue\r\n" +
+                         (chunked ? "Transfer-Encoding: chunked\r\n\r\n" : "Content-Length: 4\r\n\r\n"));
+        std::string first;
+        while (first.size() < interim.size()) {
+            char buf[32];
+            const auto n = recv(handle, buf, static_cast<int>(interim.size() - first.size()), 0);
+            if (n <= 0) break;
+            first.append(buf, static_cast<size_t>(n));
+        }
+        if (first != interim) {
+            close_socket(handle);
+            require(false, "expected 100 Continue before uploading to " + path + ", got " + first);
+        }
+        send_raw(handle, chunked ? "4\r\nabcd\r\n0\r\n\r\n" : "abcd");
+        const auto reply = read_reply(handle);
+        close_socket(handle);
+        require(reply.find("HTTP/1.1 200 OK") == 0 && !contains(reply, interim) && contains(reply, expected),
+                "unexpected upload response: " + reply);
+    };
+    upload("/v1/audio/speech", false, "\"buffered\":4");
+    upload("/v1/audio/speech", true, "\"buffered\":4");
+    upload(kLivePath, true, "\"bytes\":4");
+    upload(std::string(kLivePath) + "?echo", true, "abcd");
+
+    const auto final_only = [&](const std::string & request, const std::string & status) {
+        const auto handle = connect_to_server();
+        send_raw(handle, request);
+        const auto reply = read_reply(handle);
+        close_socket(handle);
+        require(reply.find("HTTP/1.1 " + status) == 0 && !contains(reply, interim), "unexpected response: " + reply);
+    };
+    const std::string headers = "POST / HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: ";
+    final_only(headers + "0\r\n\r\n", "200");
+    final_only(headers + "bad\r\n\r\n", "400");
+    final_only(headers + std::to_string(kMaxBufferedBody + 1) + "\r\n\r\n", "413");
+    final_only("POST / HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\nabcd", "200");
+    final_only(std::string("POST ") + kLivePath +
+               "?reject HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n", "400");
 
     {
         const auto handle = connect_to_server();
