@@ -91,6 +91,18 @@ void run_case(const engine::audio::ZipEnhancerModel & model, int case_index) {
     require_close(output.samples, expected, 3.0e-3f, 3.0e-4, "case " + std::to_string(case_index));
     const auto repeated = model.denoise_mono_16k(input.values);
     require(repeated.samples == output.samples, "ZipEnhancer cached graph changed repeated output");
+
+    if (case_index == 0) {
+        require(input.values.size() == 32000, "ZipEnhancer segmented test needs a two-second fixture");
+        std::vector<float> eight_seconds;
+        for (int i = 0; i < 4; ++i) {
+            eight_seconds.insert(eight_seconds.end(), input.values.begin(), input.values.end());
+        }
+        const auto segmented = model.denoise_mono_16k(eight_seconds);
+        require(segmented.samples.size() == eight_seconds.size(), "ZipEnhancer changed segmented output length");
+        require(std::equal(output.samples.end() - 4000, output.samples.end(), segmented.samples.end() - 4000),
+                "ZipEnhancer dropped the last 250 ms of the final window");
+    }
 }
 
 }  // namespace

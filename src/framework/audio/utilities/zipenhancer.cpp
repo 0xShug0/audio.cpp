@@ -1124,17 +1124,13 @@ ZipEnhancerWaveformOutput ZipEnhancerModel::denoise_mono_16k(const std::vector<f
         if (static_cast<int64_t>(segment_output.samples.size()) < window_samples) {
             throw std::runtime_error("ZipEnhancer segmented output is shorter than its input window");
         }
-        if (current == 0) {
-            std::copy(
-                segment_output.samples.begin(),
-                segment_output.samples.begin() + static_cast<std::ptrdiff_t>(window_samples - give_up_samples),
-                output.begin());
-        } else {
-            std::copy(
-                segment_output.samples.begin() + static_cast<std::ptrdiff_t>(give_up_samples),
-                segment_output.samples.begin() + static_cast<std::ptrdiff_t>(window_samples - give_up_samples),
-                output.begin() + static_cast<std::ptrdiff_t>(current + give_up_samples));
-        }
+        const int64_t first = current == 0 ? 0 : give_up_samples;
+        const int64_t last = current + window_samples == padded_samples
+            ? window_samples : window_samples - give_up_samples;
+        std::copy(
+            segment_output.samples.begin() + static_cast<std::ptrdiff_t>(first),
+            segment_output.samples.begin() + static_cast<std::ptrdiff_t>(last),
+            output.begin() + static_cast<std::ptrdiff_t>(current + first));
     }
     output.resize(static_cast<size_t>(original_samples));
     return ZipEnhancerWaveformOutput{kSampleRate, std::move(output)};
