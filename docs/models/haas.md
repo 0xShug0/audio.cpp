@@ -20,10 +20,10 @@ does not make it a native cache-aware streaming encoder. Long-form splitting
 uses the existing Parakeet runtime policy rather than upstream's quiet-point
 splitting policy.
 
-The existing `haas_asr.matmul_weight_type=q8_0` session option also keeps
-load-time packed and scaled projections in Q8_0. With `native`, projections
-constructed from float32 values retain float32 storage. Omit the override when
-using the F16 package if that precision is preferred.
+With the default `haas_asr.matmul_weight_type=native`, attention and feed-forward
+weights that are packed or scaled at load time keep the Q8_0 or F16 type of the
+package. The `q8_0` option above also stores the subsampling projection in Q8_0.
+Omit the override when using the F16 package if that precision is preferred.
 
 Timestamp word boundaries follow the tokenizer’s word markers. Continuous
 Japanese text can therefore occupy one phrase-sized span; this does not add
