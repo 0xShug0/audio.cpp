@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -602,8 +603,14 @@ class Decoder::Impl {
         return joined;
     }
 
-    // Traces must own their storage: a view's buffer can be recycled by later nodes.
+    // Traces must own their storage: a view's buffer can be recycled by later
+    // nodes. Production only reads back the tensors the vocoder consumes as
+    // boundary inputs; the remaining traces exist for the parity fixtures
+    // (retain_traces), so a production graph carries no extra cont copies,
+    // output markers or host readbacks for them.
     void trace(core::ModuleBuildContext & context, const std::string & name, ggml_tensor * tensor) {
+        static const std::set<std::string> kBoundary = {"head_out", "f0", "head_scalar", "energy", "trunk_out"};
+        if (!retain_traces_ && kBoundary.find(name) == kBoundary.end()) return;
         traces_[name] = ggml_cont(context.ggml, tensor);
     }
 
@@ -911,12 +918,6 @@ class Decoder::Impl {
         }
         result.head = result.traces["head_out"];
         result.f0 = result.traces["f0"];
-        if (!retain_traces_) {
-            for (auto it = result.traces.begin(); it != result.traces.end();) {
-                if (it->first != "head_out" && it->first != "f0") it = result.traces.erase(it);
-                else ++it;
-            }
-        }
         return result;
     }
 
@@ -1197,11 +1198,6 @@ class Decoder::Impl {
         result.head_scalar = result.traces["head_scalar"];
         result.energy = result.traces["energy"];
         result.trunk = result.traces["trunk_out"];
-        if (!retain_traces_) {
-            // The result fields carry the vocoder inputs; drop the rest.
-            for (auto it = result.traces.begin(); it != result.traces.end();)
-                it = result.traces.erase(it);
-        }
         return result;
     }
 
@@ -1284,12 +1280,6 @@ class Decoder::Impl {
         }
         result.head = result.traces["head_out"];
         result.f0 = result.traces["f0"];
-        if (!retain_traces_) {
-            for (auto it = result.traces.begin(); it != result.traces.end();) {
-                if (it->first != "head_out" && it->first != "f0") it = result.traces.erase(it);
-                else ++it;
-            }
-        }
         return result;
     }
 

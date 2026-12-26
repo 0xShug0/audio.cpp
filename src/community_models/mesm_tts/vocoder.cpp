@@ -522,7 +522,6 @@ class Vocoder::Impl {
             const auto ne = to_ne(plan.shape);
             auto * tensor = ggml_new_tensor_4d(ctx_, GGML_TYPE_F32, ne[0], ne[1], ne[2], ne[3]);
             ggml_set_input(tensor);
-            ggml_set_output(tensor);  // keep the staged value stable across compute
             input_tensors_[id] = tensor;
             prefix_outputs_.emplace_back(id, tensor);
         }
