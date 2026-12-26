@@ -9,6 +9,7 @@
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/io/safetensors.h"
 #include "engine/framework/model_spec/package.h"
+#include "ggml-cpp.h"
 #include "test_assert.h"
 
 #include <chrono>
@@ -17,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -242,6 +244,38 @@ void test_weight_storage(const std::filesystem::path & root) {
         package.source = assets::open_tensor_source(path);
         require_weights(Storage::Native, label, type, type, type, type);
         require_weights(Storage::F32, label + " with f32 requested", f32, f32, f32, f32);
+        if (storage != Storage::Q8_0) continue;
+
+        package.source.reset();
+        const ggml_fp16_t scales[] = {0x0000, 0x0001, 0x0002, 0x0003, 0x0005, 0x0400, 0x07ff, 0x3c00};
+        const ggml_fp16_t halves[] = {0x0000, 0x0000, 0x0001, 0x0002, 0x0002, 0x0200, 0x0400, 0x3800};
+        const size_t stride = ggml_type_size(q8_0);
+        std::vector<uint8_t> blocks(std::size(scales) * stride, 1);
+        for (size_t i = 0; i < std::size(scales); ++i)
+            std::memcpy(blocks.data() + i * stride, &scales[i], sizeof(scales[i]));
+        {
+            gguf_context_ptr meta(gguf_init_from_file(path.string().c_str(), {true, nullptr}));
+            engine::test::require(meta != nullptr, "Q8_0 fixture metadata");
+            std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+            for (const auto * name : {"encoder.layers.0.self_attn.q_proj.weight", "encoder.layers.0.feed_forward1.linear2.weight"}) {
+                const auto id = gguf_find_tensor(meta.get(), name);
+                engine::test::require(id >= 0 && gguf_get_tensor_type(meta.get(), id) == q8_0, name);
+                file.seekp(gguf_get_data_offset(meta.get()) + gguf_get_tensor_offset(meta.get(), id));
+                file.write(reinterpret_cast<const char *>(blocks.data()), blocks.size());
+                engine::test::require(file.good(), "write Q8_0 fixture");
+            }
+        }
+        package.source = assets::open_tensor_source(path);
+        const auto weights = parakeet::load_parakeet_weights(package, execution.backend(), backend.type,
+                                                            Storage::Native, Storage::Native, 4 * 1024 * 1024);
+        const auto & layer = weights->encoder.layers.front();
+        std::vector<uint8_t> actual(blocks.size());
+        ggml_backend_tensor_get(layer.self_attn.qkv_weight->tensor, actual.data(), 0, actual.size());
+        engine::test::require(actual == blocks, "QKV changed the original Q8_0 blocks");
+        for (size_t i = 0; i < std::size(halves); ++i)
+            std::memcpy(blocks.data() + i * stride, &halves[i], sizeof(halves[i]));
+        ggml_backend_tensor_get(layer.ff1_linear2.weight.tensor, actual.data(), 0, actual.size());
+        engine::test::require(actual == blocks, "Q8_0 scale rounding, underflow or integer payload");
     }
 }
 
