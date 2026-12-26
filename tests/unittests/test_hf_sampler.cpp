@@ -231,6 +231,8 @@ void test_matches_reference_torch_sampler() {
     HfTorchSamplingState torch_state;
     torch_state.policy = &policy;
     torch_state.seed = 5678;
+    engine::sampling::HfTorchCpuStream cpu_stream;
+    torch_state.cpu_stream = &cpu_stream;
 
     HfSampler sampler;
     HfSamplerScratch scratch;
@@ -251,6 +253,7 @@ void test_matches_reference_torch_sampler() {
         const int32_t actual = sampler.sample(logits, history, options, scratch, optimized_rng, &torch_state, "torch");
         engine::test::require_eq(actual, expected, "torch sampled token");
     }
+    engine::test::require_eq(cpu_stream.rebuilds(), 0U, "CUDA sampling uses the CPU stream");
 }
 
 void test_cuda_population_offset_matches_full_scores() {
@@ -544,6 +547,98 @@ void test_direct_torch_sampler_ignores_previous_score_buffer() {
     engine::test::require_eq(actual, expected, "direct torch stale score buffer");
 }
 
+// Independent copy of the original CPU sampler: rebuild the generator, replay
+// two words per earlier draw, then rank every token.
+int32_t replayed_cpu_sample(const std::vector<float> & scores, uint64_t seed, uint64_t call_index) {
+    std::mt19937 rng(static_cast<uint32_t>(seed));
+    rng.discard(call_index * scores.size() * 2);
+    float max_score = -std::numeric_limits<float>::infinity();
+    for (const float score : scores) {
+        if (std::isfinite(score)) max_score = std::max(max_score, score);
+    }
+    double best_rank = -std::numeric_limits<double>::infinity();
+    int32_t best = -1;
+    for (size_t token = 0; token < scores.size(); ++token) {
+        const uint64_t high = rng();
+        const uint64_t bits = ((high << 32U) | rng()) & ((uint64_t{1} << 53U) - 1U);
+        const float exponential =
+            static_cast<float>(-std::log1p(-static_cast<double>(bits) / static_cast<double>(uint64_t{1} << 53U)));
+        if (!std::isfinite(scores[token])) continue;
+        const double rank = std::exp(static_cast<double>(scores[token] - max_score)) / static_cast<double>(exponential);
+        if (rank > best_rank) {
+            best_rank = rank;
+            best = static_cast<int32_t>(token);
+        }
+    }
+    return best;
+}
+
+void test_cpu_stream_matches_replayed_generator() {
+    using engine::sampling::HfTokenSampler;
+    using engine::sampling::HfTorchCpuStream;
+    HfSamplerScratch scratch;
+    std::mt19937 fallback_rng(1);
+    const auto masked_logits = [](size_t vocab_size, int step) {
+        auto scores = make_logits(vocab_size, step);
+        for (size_t token = 0; token < vocab_size; ++token) {
+            if ((token + static_cast<size_t>(step)) % 3 != 0) scores[token] = -std::numeric_limits<float>::infinity();
+        }
+        return scores;
+    };
+    const auto check = [&](HfTorchCpuStream * stream, uint64_t seed, uint64_t call, const std::vector<float> & scores) {
+        HfTorchSamplingState state;
+        state.seed = seed;
+        state.call_index = call;
+        state.cpu_stream = stream;
+        const int32_t actual =
+            HfTokenSampler::sample_from_processed_scores(scores, scratch, fallback_rng, &state, "cpu stream");
+        engine::test::require_eq(actual, replayed_cpu_sample(scores, seed, call), "CPU stream token");
+        return actual;
+    };
+
+    HfTorchCpuStream stream;
+    std::unordered_set<int32_t> distinct;
+    for (int step = 0; step < 48; ++step) {
+        const auto scores = step % 4 == 3 ? masked_logits(2024, step) : make_logits(2024, step);
+        distinct.insert(check(&stream, 11, static_cast<uint64_t>(step), scores));
+        check(nullptr, 11, static_cast<uint64_t>(step), scores);
+    }
+    engine::test::require(distinct.size() > 8, "CPU stream walk should sample varied tokens");
+    engine::test::require_eq(stream.rebuilds(), 1U, "CPU stream rebuilds in a consecutive walk");
+    // Skipped, repeated and backward calls, a changed vocabulary and a changed seed.
+    for (const uint64_t call : {60, 60, 3, 4, 90, 0, 1}) check(&stream, 11, call, make_logits(2024, 5));
+    check(&stream, 11, 7, make_logits(513, 5));
+    check(&stream, 11, 8, make_logits(2024, 5));
+    check(&stream, 12, 9, make_logits(2024, 5));
+    check(&stream, (uint64_t{1} << 32U) + 12U, 10, make_logits(2024, 5));
+    check(&stream, (uint64_t{1} << 32U) + 12U, 11, make_logits(2024, 5));
+    // One each for the repeat, the two backward calls, the smaller vocabulary and the two seeds.
+    engine::test::require_eq(stream.rebuilds(), 7U, "CPU stream rebuilds after irregular calls");
+
+    HfTorchCpuStream left;
+    HfTorchCpuStream right;
+    for (uint64_t call = 0; call < 12; ++call) {
+        check(&left, 21, call, make_logits(300, static_cast<int>(call)));
+        check(&right, 22, call, make_logits(300, static_cast<int>(call)));
+        check(&stream, call % 2 == 0 ? 21 : 22, call, make_logits(300, static_cast<int>(call)));
+    }
+
+    // A failed draw after skipped calls must not leave the stream at the wrong position.
+    HfTorchSamplingState state;
+    state.seed = 21;
+    state.call_index = 14;
+    state.cpu_stream = &left;
+    bool rejected = false;
+    try {
+        (void)HfTokenSampler::sample_from_processed_scores(
+            std::vector<float>(300, -std::numeric_limits<float>::infinity()), scratch, fallback_rng, &state, "no finite");
+    } catch (const std::runtime_error &) {
+        rejected = true;
+    }
+    engine::test::require(rejected, "sampler must reject scores without a finite value");
+    check(&left, 21, 14, make_logits(300, 14));
+}
+
 void benchmark_sampler_path() {
     constexpr int steps = 80;
     constexpr size_t vocab_size = 32768;
@@ -601,6 +696,7 @@ int main() {
         test_no_processor_sampling_fast_path_matches_reference();
         test_no_processor_torch_fast_path_ignores_previous_candidates();
         test_direct_torch_sampler_ignores_previous_score_buffer();
+        test_cpu_stream_matches_replayed_generator();
         test_matches_reference_fallback_sampler();
         test_matches_reference_torch_sampler();
         test_cuda_population_offset_matches_full_scores();

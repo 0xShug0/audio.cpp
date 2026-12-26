@@ -1196,6 +1196,7 @@ struct MagpieTTSRuntime::Impl {
         const std::vector<float> & dec_hidden,
         const MagpieTTSGenerationOptions & generation,
         uint64_t & sample_call,
+        sampling::HfTorchCpuStream & cpu_stream,
         double & local_compute_ms,
         bool forbid_audio_eos,
         bool force_audio_eos) {
@@ -1238,6 +1239,7 @@ struct MagpieTTSRuntime::Impl {
                 torch_state.policy = &sampling_policy;
                 torch_state.seed = generation.seed;
                 torch_state.call_index = sample_call;
+                torch_state.cpu_stream = &cpu_stream;
                 token = sampling::HfTokenSampler::sample_from_processed_scores(
                     scores,
                     scratch,
@@ -1334,6 +1336,7 @@ struct MagpieTTSRuntime::Impl {
         codes = initial_stack;
         std::vector<float> audio_embedded = embed_audio_stack(initial_stack);
         uint64_t sample_call = 0;
+        sampling::HfTorchCpuStream cpu_stream;
         double decoder_compute_ms = 0.0;
         double local_compute_ms = 0.0;
         AttentionPriorState attention_prior;
@@ -1354,7 +1357,7 @@ struct MagpieTTSRuntime::Impl {
                 step * config.frame_stacking_factor < config.min_generated_frames,
                 config.ignore_finished_sentence_tracking);
             const bool force_eos = attention_prior.should_force_eos(config.ignore_finished_sentence_tracking);
-            auto next = sample_local(decoder.hidden, generation, sample_call, local_compute_ms, forbid_eos, force_eos);
+            auto next = sample_local(decoder.hidden, generation, sample_call, cpu_stream, local_compute_ms, forbid_eos, force_eos);
             auto decoder_argmax = decoder_argmax_tokens(decoder.logits, generation, forbid_eos, force_eos);
             bool hit_eos = false;
             int64_t eos_frame = config.frame_stacking_factor;
