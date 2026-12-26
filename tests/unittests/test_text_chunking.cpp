@@ -174,6 +174,17 @@ int main() {
         for (const auto & c : got) shown += "[" + c + "]";
         require(got == want, "tag_aware " + text + " -> " + shown);
     };
+    expect("The update costs $19.99 today and includes several new features for everyone.", 40,
+           {"The update costs $19.99 today and", "includes several new features for", "everyone."});
+    expect("Release v2.5.1 fixes the crash and improves startup speed on all laptops.", 35,
+           {"Release v2.5.1 fixes the crash and", "improves startup speed on all", "laptops."});
+    expect("Visit a.com for details.", 16, {"Visit a.com for", "details."});
+    expect("Go!Next time.", 6, {"Go!", "Next", "time."});
+    const auto prices = engine::text::split_text_chunks(
+        u8"価格は19.99ドルですが、今週末の特別セールではさらに割引されて購入できます。", 20,
+        engine::text::TextChunkMode::Japanese);
+    require(!prices.empty() && prices.front() == u8"価格は19.99ドルですが、",
+            "Japanese chunk splits a decimal before the comma");
     expect("He said \"stop.\" Then left.", 16, {"He said \"stop.\"", "Then left."});
     expect("He said 'stop.' Then left.", 16, {"He said 'stop.'", "Then left."});
     expect("He said \u201cstop.\u201d Then left.", 16, {"He said \u201cstop.\u201d", "Then left."});
