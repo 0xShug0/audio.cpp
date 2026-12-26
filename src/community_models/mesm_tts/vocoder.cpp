@@ -194,6 +194,11 @@ class Vocoder::Impl {
             if (tensor == nullptr) continue;  // prefix-only boundary input
             ggml_backend_tensor_set(tensor, it->second->data.data(), 0, ggml_nbytes(tensor));
         }
+        // The staged constants and gather indices must be refreshed on every
+        // run, not just when the graph is built: ggml frees a tensor's buffer
+        // for reuse after its last use, so a previous compute of a reused
+        // graph (same frame count) may have overwritten these inputs.
+        stage_pending_sets();
         for (const auto & item : prefix_outputs_) {
             const auto & value = env[item.first];
             std::vector<float> staged(static_cast<size_t>(value.count()));
@@ -545,8 +550,15 @@ class Vocoder::Impl {
         ggml_set_output(out_tensor_);
         ggml_build_forward_expand(graph_.graph(), out_tensor_);
         graph_.allocate();
-        for (const auto & item : pending_sets_) {
+        stage_pending_sets();
+    }
 
+    // (Re)write every staged constant and index tensor from its folded
+    // values. Called once after the graph is built and again before every
+    // compute, because ggml buffer reuse can clobber these inputs between
+    // runs of a reused graph.
+    void stage_pending_sets() {
+        for (const auto & item : pending_sets_) {
             if (item.integer) {
                 std::vector<int32_t> staged(item.values.size());
                 for (size_t i = 0; i < staged.size(); ++i)

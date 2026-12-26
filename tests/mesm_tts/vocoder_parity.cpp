@@ -72,7 +72,9 @@ int main(int argc, char ** argv) {
         require(!cases.empty(), "empty fixture manifest");
         Value::Array reports;
         std::set<std::string> seen;
-        for (const auto & item : cases) {
+        VocoderInput first_case;
+        for (size_t case_index = 0; case_index < cases.size(); ++case_index) {
+            const auto & item = cases[case_index];
             const auto id = item.require("id").as_string();
             require(!id.empty() && id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos &&
                 seen.insert(id).second, "unsafe or duplicate case ID");
@@ -94,6 +96,10 @@ int main(int argc, char ** argv) {
                     "fixture size mismatch for " + id);
             VocoderInput input;
             input.frames = frames;
+            if (case_index == 0) {
+                first_case.frames = frames;
+                first_case.tensors = {{"head", head}, {"f0", f0}, {"noise", noise}};
+            }
             input.tensors = {
                 VocoderTensor{"head", std::move(head)},
                 VocoderTensor{"f0", std::move(f0)},
@@ -122,6 +128,19 @@ int main(int argc, char ** argv) {
                 {"max_abs_error", number(max_error)},
                 {"mean_abs_error", number(sum_error / expected.size())}}));
             std::cerr << id << ": frames=" << result.frames << " max_err=" << max_error << " ok\n";
+        }
+        // Regression (vocoder graph reuse): ggml frees an input's buffer for
+        // reuse after its last use, so consecutive runs at the same frame
+        // count must restage every folded constant. A repeated run must be
+        // bit-identical to the first; before the fix the second run read
+        // gather indices clobbered by the first compute.
+        {
+            VocoderInput first = first_case;
+            VocoderInput second = first_case;
+            const VocoderResult a = vocoder.run(std::move(first));
+            const VocoderResult b = vocoder.run(std::move(second));
+            require(a.waveform == b.waveform, "reused-graph rerun diverged: staged constants were not refreshed");
+            std::cerr << "reuse: frames=" << a.frames << " bit-identical ok\n";
         }
         const auto text = json::stringify(Value::make_object({{"cases", Value::make_array(std::move(reports))}}));
         std::ofstream report(output / "report.json");
