@@ -11,8 +11,12 @@ implements (see docs/models/mesm_tts.md).
 
 Usage:
   python3 tools/gguf/mesm_tts/mesm_tts_convert.py \
-      --source /path/to/v2f_noint8.onnx --output models/mesm-tts-GGUF/mesm-tts-v2f-f32.gguf \
+      --source /path/to/v2f_noint8.onnx --tokenizer /path/to/tokenizer.json \
+      --output models/mesm-tts-GGUF/mesm-tts-v2f-f32.gguf \
       --converter build/debug/bin/audiocpp_gguf [--overwrite] [--type orig|f16|q8_0]
+
+--tokenizer is required: its vocabulary is embedded as the mesm_runtime.json
+sidecar the session needs to run the package.
 """
 import argparse
 import hashlib
@@ -35,6 +39,9 @@ from mesm_tts_phonon_map import NAME_MAP_PHONON, NAME_MAP_PHONON_EDWIN  # noqa: 
 
 # Pinned upstream revision of https://huggingface.co/mesmertech/mesm-tts (2026-12-22).
 REVISION = "40a3b2aa25ac9f1eea64b7ecb1da39891590820e"
+# This script lives one directory deeper than the tools/gguf/*.py converters,
+# so the repository root is parents[3].
+MODEL_SPEC = Path(__file__).resolve().parents[3] / "model_specs" / "mesm_tts.json"
 SOURCES = {
     # name: (file in the repo, sha256)
     "v2f_noint8": ("onnx/heart/v2f_noint8.onnx",
@@ -333,7 +340,7 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         root = Path(temp)
         save_file(tensors, root / "model.safetensors")
         (root / "mesm_conversion.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        extra = ["--allow-missing-model-spec"]
+        extra = ["--model-spec", str(MODEL_SPEC)]
         if tokenizer is not None:
             tok = json.loads(tokenizer.read_text(encoding="utf-8"))
             vocab = tok["model"]["vocab"]
@@ -345,8 +352,7 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
                 runtime["join"] = {"gap_scale": meta["gap_scale"],
                                    "lead_keep_s": meta["lead_keep_s"]}
             (root / "mesm_runtime.json").write_text(json.dumps(runtime, ensure_ascii=False) + "\n", encoding="utf-8")
-            extra += ["--model-spec", str(Path(__file__).resolve().parents[2] / "model_specs/mesm_tts.json"),
-                      "--sidecar", f"{root / 'mesm_runtime.json'}=mesm_runtime.json"]
+            extra += ["--sidecar", f"{root / 'mesm_runtime.json'}=mesm_runtime.json"]
         subprocess.run([str(converter.resolve()), "--input", str(root / "model.safetensors"),
                         "--root", str(root), "--family", "mesm_tts", "--type", weight_type,
                         *(arg for name in (PHONON_F16_KEEP_F32 if match in PHONON_META else F16_KEEP_F32)
@@ -360,7 +366,9 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--tokenizer", type=Path, help="the export's tokenizer.json; embedded as the runtime sidecar (vocabulary)")
+    parser.add_argument("--tokenizer", type=Path, required=True,
+                        help="the export's tokenizer.json; embedded as the runtime sidecar (vocabulary) "
+                             "without which the runtime cannot load the package")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--converter", type=Path, required=True)
     parser.add_argument("--type", choices=WEIGHT_TYPES, default="orig",
