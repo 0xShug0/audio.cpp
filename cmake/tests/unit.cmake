@@ -155,6 +155,13 @@ add_engine_test(discrete_sampling_test tests/unittests/test_discrete_sampling.cp
 # decoder_write_only_cache
 add_engine_test(decoder_write_only_cache_test tests/unittests/test_decoder_write_only_cache.cpp)
 
+# snake1d_metal: Snake1dModule numerical/dispatch parity and Metal GGML_OP_SNAKE_1D kernel
+add_engine_test(snake1d_metal_test tests/unittests/test_snake1d_metal.cpp)
+if (ENGINE_ENABLE_METAL)
+    target_compile_definitions(snake1d_metal_test PRIVATE ENGINE_TEST_EXPECT_METAL=1)
+    set_tests_properties(snake1d_metal_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # device_denoiser_runtime
 add_engine_test(device_denoiser_runtime_test
     tests/unittests/test_device_denoiser_runtime.cpp

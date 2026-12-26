@@ -970,18 +970,30 @@ int ggml_metal_op_snake_1d(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
 
+    GGML_ASSERT(ggml_is_contiguous(op));
     GGML_ASSERT(ggml_is_contiguous(op->src[0]));
-    GGML_ASSERT(op->src[1]->ne[1] == 1);
+    GGML_ASSERT(ggml_is_contiguous(op->src[1]));
+    const bool alpha_i1 = op->src[1]->ne[0] == 1 && op->src[1]->ne[1] == op->src[0]->ne[1];
+    GGML_ASSERT(alpha_i1 || op->src[1]->ne[1] == 1);
+    const int64_t n = int64_t(ne00)*ne01*ne02*ne03;
+    GGML_ASSERT(n > 0 && n <= 0x7FFFFFFFFFFFFFFFll);
 
     ggml_metal_kargs_snake_1d args = {
         /*.ne00 =*/ ne00,
         /*.ne01 =*/ ne01,
+        /*.ne02 =*/ ne02,
+        /*.ne03 =*/ ne03,
         /*.nb00 =*/ nb00,
         /*.nb01 =*/ nb01,
-        /*.ne0  =*/ ne0,
-        /*.ne1  =*/ ne1,
+        /*.nb02 =*/ nb02,
+        /*.nb03 =*/ nb03,
         /*.nb0  =*/ nb0,
         /*.nb1  =*/ nb1,
+        /*.nb2  =*/ nb2,
+        /*.nb3  =*/ nb3,
+        /*.alpha_i1 =*/ alpha_i1 ? 1 : 0,
+        /*.flat_32 =*/ n <= 0x1FFFFFFFll ? 1 : 0,
+        /*.flat_n =*/ n <= 0x1FFFFFFFll ? static_cast<uint32_t>(n) : 0U,
     };
 
     auto pipeline = ggml_metal_library_get_pipeline_snake_1d(lib, op);
@@ -992,13 +1004,16 @@ int ggml_metal_op_snake_1d(ggml_metal_op_t ctx, int idx) {
     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op), 3);
 
-    const int64_t n = int64_t(ne00)*ne01;
-
-    const int nth = MIN(1024, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
-
-    const int nk0 = int((n + nth - 1)/nth);
-
-    ggml_metal_encoder_dispatch_threadgroups(enc, nk0, 1, 1, nth, 1, 1);
+    if (!alpha_i1) {
+        const int nth = MIN(1024, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+        const int nk0 = int((n + nth - 1)/nth);
+        ggml_metal_encoder_dispatch_threadgroups(enc, nk0, 1, 1, nth, 1, 1);
+    } else {
+        const int nth_max = MIN(256, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+        const int nth = MIN(nth_max, (int) ne00);
+        const int nk0 = int((ne00 + nth - 1)/nth);
+        ggml_metal_encoder_dispatch_threadgroups(enc, nk0, ne01, ne02*ne03, nth, 1, 1);
+    }
 
     return 1;
 }

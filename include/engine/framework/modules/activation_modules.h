@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/framework/core/module.h"
+#include "engine/framework/modules/conv_modules.h"
 
 #include <optional>
 
@@ -190,6 +191,15 @@ public:
         core::ModuleBuildContext & ctx,
         const core::TensorValue & input,
         const Snake1dWeights & weights) const;
+    // ChannelsLast uses [batch, frames, channels] activations. allow_fused_metal
+    // opts into GGML_OP_SNAKE_1D on Metal when the inputs are eligible; false
+    // keeps the unfused graph on every backend.
+    core::TensorValue build(
+        core::ModuleBuildContext & ctx,
+        const core::TensorValue & input,
+        const Snake1dWeights & weights,
+        Conv1dLayout layout,
+        bool allow_fused_metal = false) const;
     static const core::ModuleSchema & static_schema() noexcept;
 
 private:

@@ -3632,8 +3632,13 @@ struct ggml_tensor * ggml_snake_1d(
     GGML_ASSERT(alpha->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(a));
     GGML_ASSERT(ggml_is_contiguous(alpha));
-    GGML_ASSERT(alpha->ne[0] == a->ne[0]);
-    GGML_ASSERT(alpha->ne[1] == 1 && alpha->ne[2] == 1 && alpha->ne[3] == 1);
+    // channel broadcast on either the fast axis (alpha [ne0]) or the
+    // batch/channel axis (alpha [1, ne1], e.g. time-fast [T, C] codecs)
+    const bool alpha_axis0 = alpha->ne[0] == a->ne[0] && alpha->ne[1] == 1 &&
+        alpha->ne[2] == 1 && alpha->ne[3] == 1;
+    const bool alpha_axis1 = alpha->ne[0] == 1 && alpha->ne[1] == a->ne[1] &&
+        alpha->ne[2] == 1 && alpha->ne[3] == 1;
+    GGML_ASSERT(alpha_axis0 || alpha_axis1);
 
     struct ggml_tensor * result = ggml_dup_tensor(ctx, a);
 
