@@ -672,10 +672,9 @@ Zyphra ZONOS3-Small: a 61B-parameter speech and text model (48 GDN/attention lay
 Resemble AI's distilled 350M Chatterbox Turbo: GPT2 T3 backbone, GPT2 BPE tokenizer, and a 2-step meanflow S3Gen decoder for fast English TTS with a built-in voice.
 
 <details>
-<summary>2 packages</summary>
+<summary>1 package</summary>
 
 - **Chatterbox Turbo Q8_0 GGUF** **(default)**: [`Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf)
-- **Chatterbox Turbo F16 GGUF**: [`Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf)
 
 </details>
 
@@ -2608,11 +2607,9 @@ Causal universal speech enhancement with selectable exit layer and lookahead.
 Sample-rate-independent speech restoration with bidirectional Mamba.
 
 <details>
-<summary>3 packages</summary>
+<summary>1 package</summary>
 
 - **RE-USE F32 GGUF** **(default)**: [`reuse-f32.gguf`](https://huggingface.co/audio-cpp/RE-USE-GGUF/resolve/main/reuse-f32.gguf)
-- **RE-USE F16 GGUF**: [`reuse-f16.gguf`](https://huggingface.co/audio-cpp/RE-USE-GGUF/resolve/main/reuse-f16.gguf)
-- **RE-USE Q8_0 GGUF**: [`reuse-q8_0.gguf`](https://huggingface.co/audio-cpp/RE-USE-GGUF/resolve/main/reuse-q8_0.gguf)
 
 </details>
 
