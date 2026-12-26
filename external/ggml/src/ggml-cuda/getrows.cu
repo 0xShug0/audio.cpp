@@ -1,6 +1,50 @@
 #include "getrows.cuh"
 #include "dequantize.cuh"
 #include "convert.cuh"
+#include "dequantize-k.cuh"
+
+// Each block decodes one 256-element super-block of a selected row.
+template<typename dst_t, void (*dequantize)(const void *, dst_t *, int64_t)>
+static __global__ void k_get_rows_kq(
+        const char * src, const int32_t * ids, dst_t * dst, int64_t blocks, int64_t batches, uint3 ne12_fdv,
+        size_t nb01, size_t nb02, size_t nb03, size_t s10, size_t s11, size_t s12,
+        size_t s1, size_t s2, size_t s3) {
+    const size_t row = blockIdx.x;
+    for (int64_t z = blockIdx.z; z < batches; z += gridDim.z) {
+        const uint2 batch = fast_div_modulo((uint32_t) z, ne12_fdv);
+        const int32_t id = ids[row*s10 + batch.x*s11 + batch.y*s12];
+        const char * in = src + id*nb01 + batch.x*nb02 + batch.y*nb03;
+        dst_t * out = dst + row*s1 + batch.x*s2 + batch.y*s3;
+        for (int64_t i = blockIdx.y; i < blocks; i += gridDim.y) {
+            dequantize(in, out, i);
+        }
+    }
+}
+
+template<int threads, typename dst_t, void (*dequantize)(const void *, dst_t *, int64_t)>
+static void get_rows_cuda_kq(
+        const void * src, const int32_t * ids, dst_t * dst,
+        int64_t ne00, size_t nb01, size_t nb02, size_t nb03,
+        int64_t ne10, int64_t ne11, int64_t ne12, size_t nb10, size_t nb11, size_t nb12,
+        size_t nb1, size_t nb2, size_t nb3, cudaStream_t stream) {
+    GGML_ASSERT(ne00 % QK_K == 0);
+    GGML_ASSERT(ne12 > 0 && ne11 <= UINT32_MAX / ne12);
+    const int64_t blocks = ne00 / QK_K;
+    const dim3 grid(ne10, MIN(blocks, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
+    k_get_rows_kq<dst_t, dequantize><<<grid, threads, 0, stream>>>(
+        (const char *) src, ids, dst, blocks, ne11*ne12, init_fastdiv_values(ne12),
+        nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t),
+        nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t));
+}
+
+// IQ4_NL rows can be as short as 32 elements, unlike the 256-element super-block formats.
+static __device__ __forceinline__ void dequantize_iq4_nl(const void * vx, int64_t ib, int iqs, float2 & v) {
+    const block_iq4_nl & block = static_cast<const block_iq4_nl *>(vx)[ib];
+    const float d = block.d;
+    const uint8_t q = block.qs[iqs];
+    v.x = d * kvalues_iq4nl[q & 0xf];
+    v.y = d * kvalues_iq4nl[q >> 4];
+}
 
 template<int qk, int qr, dequantize_kernel_t dequantize_kernel, typename dst_t>
 static __global__ void k_get_rows(
@@ -213,8 +257,55 @@ static void ggml_cuda_get_rows_switch_src0_type(
             get_rows_cuda_q<QK8_0, QR8_0, dequantize_q8_0>(src0_d, src1_d, dst_d,
                 ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
             break;
+        case GGML_TYPE_Q2_K:
+            get_rows_cuda_kq<64, dst_t, dequantize_q2_K<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_Q3_K:
+            get_rows_cuda_kq<64, dst_t, dequantize_q3_K<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_Q4_K:
+            get_rows_cuda_kq<32, dst_t, dequantize_q4_K<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_Q5_K:
+            get_rows_cuda_kq<64, dst_t, dequantize_q5_K<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_Q6_K:
+            get_rows_cuda_kq<64, dst_t, dequantize_q6_K<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ2_XXS:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq2_xxs<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ2_XS:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq2_xs<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ2_S:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq2_s<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ3_XXS:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq3_xxs<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ3_S:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq3_s<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ4_NL:
+            get_rows_cuda_q<QK4_NL, QR4_NL, dequantize_iq4_nl>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ4_XS:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq4_xs<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
         default:
-            // TODO: k-quants
             GGML_ABORT("%s: unsupported src0 type: %s\n", __func__, ggml_type_name(src0_type));
             break;
     }
