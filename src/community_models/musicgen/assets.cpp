@@ -125,10 +125,8 @@ MusicGenLmWeights load_musicgen_lm_weights(const MusicGenAssets & assets,
         const std::string prefix = "layers." + std::to_string(i);
         modules::TransformerDecoderBlockWeights layer;
         layer.norm1 = norm(prefix + ".norm1");
-        layer.self_attention.qkv_weight = store.load_tensor(source, prefix + ".self_qkv.weight",
-            storage_type, {3 * assets.dim, assets.dim});
-        const auto self_out = linear(prefix + ".self_out", assets.dim, assets.dim, false);
-        layer.self_attention.out_weight = self_out.weight;
+        layer.self_attention = binding::packed_attention_from_source(store, source, prefix + ".self_attn",
+            binding::PackedAttentionNames::QkvProj, storage_type, assets.dim, false);
         layer.norm2 = norm(prefix + ".norm_cross");
         const auto cross_q = linear(prefix + ".cross_q", assets.dim, assets.dim, false);
         layer.cross_attention.q_weight = cross_q.weight;
@@ -137,9 +135,8 @@ MusicGenLmWeights load_musicgen_lm_weights(const MusicGenAssets & assets,
         const auto cross_out = linear(prefix + ".cross_out", assets.dim, assets.dim, false);
         layer.cross_attention.out_weight = cross_out.weight;
         layer.norm3 = norm(prefix + ".norm_ffn");
-        const auto fc1 = linear(prefix + ".fc1", assets.ff_dim, assets.dim, false);
-        const auto fc2 = linear(prefix + ".fc2", assets.dim, assets.ff_dim, false);
-        layer.feed_forward = {fc1.weight, fc1.bias, fc2.weight, fc2.bias};
+        layer.feed_forward = binding::feed_forward_from_source(store, source, prefix + ".fc1", prefix + ".fc2",
+            storage_type, assets.dim, assets.ff_dim, false);
         out.layers.push_back(std::move(layer));
     }
     store.upload();
@@ -164,12 +161,18 @@ modules::T5EncoderRuntimeWeights load_musicgen_text_weights(
         modules::T5BaseEncoderLayerWeights layer;
         layer.self_attention_layer_norm = store->load_f32_tensor(source, prefix + ".layer.0.layer_norm.weight", {c.hidden_size});
         layer.ffn_layer_norm = store->load_f32_tensor(source, prefix + ".layer.1.layer_norm.weight", {c.hidden_size});
-        layer.q_proj.weight = store->load_tensor(source, prefix + ".layer.0.SelfAttention.q.weight", storage_type, {c.attention_heads * c.head_dim, c.hidden_size});
-        layer.k_proj.weight = store->load_tensor(source, prefix + ".layer.0.SelfAttention.k.weight", storage_type, {c.attention_heads * c.head_dim, c.hidden_size});
-        layer.v_proj.weight = store->load_tensor(source, prefix + ".layer.0.SelfAttention.v.weight", storage_type, {c.attention_heads * c.head_dim, c.hidden_size});
-        layer.o_proj.weight = store->load_tensor(source, prefix + ".layer.0.SelfAttention.o.weight", storage_type, {c.hidden_size, c.attention_heads * c.head_dim});
-        layer.wi_proj.weight = store->load_tensor(source, prefix + ".layer.1.DenseReluDense.wi.weight", storage_type, {c.intermediate_size, c.hidden_size});
-        layer.wo_proj.weight = store->load_tensor(source, prefix + ".layer.1.DenseReluDense.wo.weight", storage_type, {c.hidden_size, c.intermediate_size});
+        layer.q_proj = binding::linear_from_source(*store, source, prefix + ".layer.0.SelfAttention.q",
+            storage_type, c.attention_heads * c.head_dim, c.hidden_size, false);
+        layer.k_proj = binding::linear_from_source(*store, source, prefix + ".layer.0.SelfAttention.k",
+            storage_type, c.attention_heads * c.head_dim, c.hidden_size, false);
+        layer.v_proj = binding::linear_from_source(*store, source, prefix + ".layer.0.SelfAttention.v",
+            storage_type, c.attention_heads * c.head_dim, c.hidden_size, false);
+        layer.o_proj = binding::linear_from_source(*store, source, prefix + ".layer.0.SelfAttention.o",
+            storage_type, c.hidden_size, c.attention_heads * c.head_dim, false);
+        layer.wi_proj = binding::linear_from_source(*store, source, prefix + ".layer.1.DenseReluDense.wi",
+            storage_type, c.intermediate_size, c.hidden_size, false);
+        layer.wo_proj = binding::linear_from_source(*store, source, prefix + ".layer.1.DenseReluDense.wo",
+            storage_type, c.hidden_size, c.intermediate_size, false);
         weights.layers.push_back(std::move(layer));
     }
     store->upload();

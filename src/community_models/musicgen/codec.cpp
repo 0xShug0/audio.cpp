@@ -1,6 +1,7 @@
-#include "codec.h"
+#include "engine/community_models/musicgen/codec.h"
 
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/conv_modules.h"
@@ -9,7 +10,6 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
-#include "ggml-alloc.h"
 #include "ggml.h"
 
 #include <algorithm>
@@ -43,13 +43,6 @@ struct CodecWeights {
     std::vector<StageWeights> stages;
     modules::Conv1dWeights out_conv;
     std::vector<float> codebooks; // [n_q][bins][dim], host-resident for RVQ decode
-};
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * context) const noexcept { if (context) ggml_free(context); }
-};
-struct GallocrDeleter {
-    void operator()(ggml_gallocr_t allocator) const noexcept { if (allocator) ggml_gallocr_free(allocator); }
 };
 
 // StreamableConv1d padding (AudioCraft modules/conv.py): padding_total =
@@ -88,18 +81,17 @@ core::TensorValue transpose_frames_channels(core::ModuleBuildContext & ctx, cons
 struct EncodecDecoderRuntime::Impl {
     const MusicGenAssets & assets;
     core::ExecutionContext & execution;
+    // Declared before graph so graph metadata referencing these weights is
+    // released before the weight store.
     CodecWeights weights;
 
-    struct Graph {
-        std::unique_ptr<ggml_context, GgmlContextDeleter> context;
-        std::unique_ptr<std::remove_pointer_t<ggml_gallocr_t>, GallocrDeleter> allocator;
-        ggml_cgraph * graph = nullptr;
-        core::TensorValue latent;
-        std::vector<core::TensorValue> lstm_hidden, lstm_cell;
-        core::TensorValue output;
-        int64_t frames = 0;
-    };
-    std::unique_ptr<Graph> graph;
+    // Prepared graph keyed by frame count, with a lifetime independent of the
+    // LM graphs: rebuilding for a new duration never touches LM state.
+    std::unique_ptr<core::PreparedGraph> graph;
+    int64_t graph_frames = 0;
+    core::TensorValue latent;
+    std::vector<core::TensorValue> lstm_hidden, lstm_cell;
+    core::TensorValue output;
 
     Impl(const MusicGenAssets & source_assets, core::ExecutionContext & source_execution)
         : assets(source_assets), execution(source_execution) {
@@ -118,15 +110,8 @@ struct EncodecDecoderRuntime::Impl {
         // was fused by the converter, so these are plain conv weights.
         out.in_conv = binding::conv1d_from_source(store, source, "in", assets::TensorStorageType::F32,
             bottleneck, assets.codec_latent_dim, assets.codec_kernel_size, true);
-        for (int64_t layer = 0; layer < assets.codec_lstm_layers; ++layer) {
-            const std::string prefix = "lstm." + std::to_string(layer);
-            modules::LSTMCellWeights cell;
-            cell.weight_ih = store.load_f32_tensor(source, prefix + ".weight_ih", {4 * bottleneck, bottleneck});
-            cell.weight_hh = store.load_f32_tensor(source, prefix + ".weight_hh", {4 * bottleneck, bottleneck});
-            cell.bias_ih = store.load_f32_tensor(source, prefix + ".bias_ih", {4 * bottleneck});
-            cell.bias_hh = store.load_f32_tensor(source, prefix + ".bias_hh", {4 * bottleneck});
-            out.lstm_layers.push_back(std::move(cell));
-        }
+        out.lstm_layers = binding::lstm_stack_from_source(store, source, "lstm",
+            assets.codec_lstm_layers, bottleneck, bottleneck, assets::TensorStorageType::F32).layers;
         int64_t channels = bottleneck;
         for (size_t stage = 0; stage < assets.codec_ratios.size(); ++stage) {
             const int64_t ratio = assets.codec_ratios[stage];
@@ -160,39 +145,48 @@ struct EncodecDecoderRuntime::Impl {
         return out;
     }
 
-    std::unique_ptr<Graph> build_graph(int64_t frames) {
-        auto graph = std::make_unique<Graph>();
-        graph->frames = frames;
+    void build_graph(int64_t frames) {
         // LSTMSequenceModule unrolls per frame; size the arena for the unroll.
         const size_t nodes = 65536 + static_cast<size_t>(frames) * 96;
         const size_t context_bytes = ggml_tensor_overhead() * (nodes + 1024) +
             ggml_graph_overhead_custom(nodes, false) + (1ull << 20);
-        graph->context.reset(ggml_init({context_bytes, nullptr, true}));
-        if (!graph->context) throw std::runtime_error("MusicGen EnCodec graph context allocation failed");
-        core::ModuleBuildContext ctx{graph->context.get(), "musicgen.codec", execution.backend_type()};
+        auto owner = std::make_unique<core::PreparedGraph>(execution,
+            core::PreparedGraphConfig{"musicgen.codec", context_bytes, nodes, 1024 * 1024});
 
-        graph->latent = core::make_tensor(ctx, GGML_TYPE_F32,
+        auto & persistent = owner->persistent_build_context();
+        latent = core::make_tensor(persistent, GGML_TYPE_F32,
             TensorShape::from_dims({1, assets.codec_latent_dim, frames}));
-        ggml_set_input(graph->latent.tensor);
+        lstm_hidden.clear();
+        lstm_cell.clear();
         for (int64_t layer = 0; layer < assets.codec_lstm_layers; ++layer) {
-            graph->lstm_hidden.push_back(core::make_tensor(ctx, GGML_TYPE_F32,
+            lstm_hidden.push_back(core::make_tensor(persistent, GGML_TYPE_F32,
                 TensorShape::from_dims({1, assets.codec_bottleneck_channels})));
-            graph->lstm_cell.push_back(core::make_tensor(ctx, GGML_TYPE_F32,
+            lstm_cell.push_back(core::make_tensor(persistent, GGML_TYPE_F32,
                 TensorShape::from_dims({1, assets.codec_bottleneck_channels})));
-            ggml_set_input(graph->lstm_hidden.back().tensor);
-            ggml_set_input(graph->lstm_cell.back().tensor);
+        }
+        owner->allocate_persistent();
+
+        auto & ctx = owner->build_context();
+        ggml_set_input(latent.tensor);
+        for (size_t layer = 0; layer < lstm_hidden.size(); ++layer) {
+            ggml_set_input(lstm_hidden[layer].tensor);
+            ggml_set_input(lstm_cell[layer].tensor);
         }
 
         const int64_t bottleneck = assets.codec_bottleneck_channels;
-        auto x = streamable_conv1d(ctx, graph->latent, weights.in_conv,
+        auto x = streamable_conv1d(ctx, latent, weights.in_conv,
             assets.codec_latent_dim, bottleneck, assets.codec_kernel_size, 1);
 
-        // LSTM bottleneck with the StreamableLSTM residual skip.
+        // LSTM bottleneck with the StreamableLSTM residual skip. DirectWrite
+        // assembly writes each hidden state into the sequence buffer instead of
+        // the unbatched Concat tree (quadratic in frames).
         {
+            modules::LSTMSequenceConfig lstm_config{bottleneck, bottleneck, false, false};
+            lstm_config.assembly = modules::LSTMSequenceAssembly::DirectWrite;
             auto sequence = transpose_frames_channels(ctx, x);
             for (size_t layer = 0; layer < weights.lstm_layers.size(); ++layer) {
-                const auto out = modules::LSTMSequenceModule({bottleneck, bottleneck, false, false})
-                    .build(ctx, sequence, graph->lstm_hidden[layer], graph->lstm_cell[layer],
+                const auto out = modules::LSTMSequenceModule(lstm_config)
+                    .build(ctx, sequence, lstm_hidden[layer], lstm_cell[layer],
                            modules::LSTMSequenceWeights{weights.lstm_layers[layer]});
                 sequence = out.sequence;
             }
@@ -225,22 +219,20 @@ struct EncodecDecoderRuntime::Impl {
         x = modules::EluModule{}.build(ctx, x);
         x = streamable_conv1d(ctx, x, weights.out_conv, weights.stages.back().out_channels, 1,
             assets.codec_last_kernel_size, 1);
-        graph->output = x;
+        output = x;
         ggml_set_output(x.tensor);
 
-        graph->graph = ggml_new_graph_custom(graph->context.get(), nodes, false);
-        ggml_build_forward_expand(graph->graph, x.tensor);
-        graph->allocator.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend())));
-        if (!graph->allocator || !ggml_gallocr_alloc_graph(graph->allocator.get(), graph->graph))
-            throw std::runtime_error("MusicGen EnCodec graph allocation failed");
-        return graph;
+        ggml_build_forward_expand(owner->graph(), x.tensor);
+        owner->allocate();
+        graph = std::move(owner);
+        graph_frames = frames;
     }
 
     runtime::AudioBuffer decode(const std::vector<int32_t> & codes, int64_t frames) {
         if (static_cast<int64_t>(codes.size()) != assets.n_q * frames)
             throw std::runtime_error("MusicGen EnCodec codes do not hold n_q * frames values");
         // RVQ decode on the host: sum one codebook lookup per level, channel-major.
-        std::vector<float> latent(static_cast<size_t>(assets.codec_latent_dim * frames), 0.0f);
+        std::vector<float> latent_data(static_cast<size_t>(assets.codec_latent_dim * frames), 0.0f);
         const int64_t dim = assets.rvq_dim;
         for (int64_t q = 0; q < assets.n_q; ++q) {
             const float * table = weights.codebooks.data() + static_cast<size_t>(q * assets.rvq_bins * dim);
@@ -250,28 +242,27 @@ struct EncodecDecoderRuntime::Impl {
                     throw std::runtime_error("MusicGen EnCodec code is out of range");
                 const float * vector = table + static_cast<size_t>(code) * dim;
                 for (int64_t c = 0; c < dim; ++c)
-                    latent[static_cast<size_t>(c * frames + t)] += vector[c];
+                    latent_data[static_cast<size_t>(c * frames + t)] += vector[c];
             }
         }
-        if (!graph || graph->frames != frames) graph = build_graph(frames);
-        core::write_tensor_f32(graph->latent, latent);
+        if (!graph || graph_frames != frames) build_graph(frames);
+        core::write_tensor_f32(latent, latent_data);
         const int64_t bottleneck = assets.codec_bottleneck_channels;
-        for (size_t layer = 0; layer < graph->lstm_hidden.size(); ++layer) {
-            core::write_tensor_f32(graph->lstm_hidden[layer], std::vector<float>(static_cast<size_t>(bottleneck), 0.0f));
-            core::write_tensor_f32(graph->lstm_cell[layer], std::vector<float>(static_cast<size_t>(bottleneck), 0.0f));
+        for (size_t layer = 0; layer < lstm_hidden.size(); ++layer) {
+            core::write_tensor_f32(lstm_hidden[layer], std::vector<float>(static_cast<size_t>(bottleneck), 0.0f));
+            core::write_tensor_f32(lstm_cell[layer], std::vector<float>(static_cast<size_t>(bottleneck), 0.0f));
         }
         const auto started = std::chrono::steady_clock::now();
-        if (core::compute_backend_graph(execution.backend(), graph->graph) != GGML_STATUS_SUCCESS)
-            throw std::runtime_error("MusicGen EnCodec decode failed");
+        graph->compute();
         ggml_backend_synchronize(execution.backend());
         debug::timing_log_scalar("musicgen.codec_ms", debug::elapsed_ms(started));
 
         runtime::AudioBuffer audio;
         audio.sample_rate = static_cast<int>(assets.sample_rate);
         audio.channels = 1;
-        const int64_t samples = graph->output.tensor->ne[0];
+        const int64_t samples = output.tensor->ne[0];
         audio.samples.resize(static_cast<size_t>(samples));
-        ggml_backend_tensor_get(graph->output.tensor, audio.samples.data(), 0,
+        ggml_backend_tensor_get(output.tensor, audio.samples.data(), 0,
                                 audio.samples.size() * sizeof(float));
         return audio;
     }
@@ -285,6 +276,13 @@ runtime::AudioBuffer EncodecDecoderRuntime::decode(const std::vector<int32_t> & 
     return impl_->decode(codes, frames);
 }
 
-void EncodecDecoderRuntime::release_graphs() { impl_->graph.reset(); }
+void EncodecDecoderRuntime::release_graphs() {
+    impl_->graph.reset();
+    impl_->graph_frames = 0;
+    impl_->latent = {};
+    impl_->lstm_hidden.clear();
+    impl_->lstm_cell.clear();
+    impl_->output = {};
+}
 
 } // namespace engine::community_models::musicgen

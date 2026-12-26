@@ -22,7 +22,7 @@ public:
             throw runtime::InvalidRequestError("MusicGen Small supports offline text-to-music generation");
         pipeline_ = std::make_unique<MusicGenPipeline>(std::move(assets), execution_context(),
             assets::parse_tensor_storage_type(runtime::find_option(options.options,
-                {"musicgen.weight_type", "weight_type"}).value_or("native")));
+                {"musicgen.weight_type"}).value_or("native")));
     }
     std::string family() const override { return "musicgen"; }
     runtime::VoiceTaskKind task_kind() const override { return task_.task; }

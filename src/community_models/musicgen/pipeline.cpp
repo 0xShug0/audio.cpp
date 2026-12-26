@@ -1,7 +1,8 @@
 #include "engine/community_models/musicgen/pipeline.h"
 
-#include "codec.h"
+#include "engine/community_models/musicgen/codec.h"
 #include "engine/community_models/musicgen/pattern.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/attention/cross_attention.h"
 #include "engine/framework/modules/linear_module.h"
@@ -12,8 +13,6 @@
 #include "engine/framework/runtime/bounded_static_kv_decode.h"
 #include "engine/framework/runtime/graph_optimizer.h"
 #include "engine/framework/tokenizers/sentencepiece.h"
-
-#include "ggml-alloc.h"
 
 #include <algorithm>
 #include <array>
@@ -29,43 +28,6 @@ using core::TensorShape;
 using core::TensorValue;
 constexpr size_t kGraphNodes = 65536;
 
-struct Graph {
-    core::ExecutionContext & execution;
-    ggml_context * context = nullptr;
-    ggml_cgraph * graph = nullptr;
-    ggml_gallocr_t allocator = nullptr;
-    core::HostGraphPlan plan;
-
-    explicit Graph(core::ExecutionContext & source_execution) : execution(source_execution) {
-        context = ggml_init({32 * 1024 * 1024, nullptr, true});
-        if (!context) throw std::runtime_error("MusicGen graph context allocation failed");
-        graph = ggml_new_graph_custom(context, kGraphNodes, false);
-        allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend()));
-    }
-    ~Graph() {
-        plan.reset();
-        core::release_backend_graph_resources(execution.backend(), graph, true);
-        ggml_gallocr_free(allocator);
-        ggml_free(context);
-    }
-    void allocate() {
-        if (execution.backend_type() == core::BackendType::Cpu) {
-            auto options = runtime::graph_optimization_options_for_backend(runtime::GraphOptimizationBackend::Other);
-            options.backend = runtime::GraphOptimizationBackend::Cpu;
-            options.fold_broadcast_repeats = true;
-            runtime::optimize_graph(*graph, options);
-        }
-        core::validate_backend_graph_supported(execution.backend(), graph, "MusicGen");
-        if (!ggml_gallocr_alloc_graph(allocator, graph))
-            throw std::runtime_error("MusicGen graph allocation failed");
-        core::prepare_host_graph_plan(execution, graph, plan);
-    }
-    void compute() {
-        if (core::compute_graph(execution, graph, plan, "MusicGen") != GGML_STATUS_SUCCESS)
-            throw std::runtime_error("MusicGen graph execution failed");
-    }
-};
-
 } // namespace
 
 struct MusicGenPipeline::Impl {
@@ -76,61 +38,61 @@ struct MusicGenPipeline::Impl {
     MusicGenLmWeights lm;
     EncodecDecoderRuntime codec;
 
+    // One PreparedGraph owner for the LM stage: graph 0 projects the text
+    // conditioning into the persistent cross-attention KV, and the two added
+    // graphs are the conditional/null decoder steps. The three graphs run
+    // serially over shared scratch; all generation state (inputs, masks, self
+    // and cross KV) is persistent storage declared on the same owner. This
+    // owner's cache key (capacity, n_ctx) and lifetime stay independent of
+    // the EnCodec decoder graphs.
     struct Graphs {
         core::ExecutionContext & execution;
         const MusicGenAssets & assets;
         int64_t capacity = 0;
         int64_t n_ctx = 0;
-        std::unique_ptr<ggml_context, decltype(&ggml_free)> state_context{nullptr, ggml_free};
-        std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> state_buffer{nullptr, ggml_backend_buffer_free};
+        core::PreparedGraph graphs;
+        std::array<core::PreparedGraph::GraphId, 2> decoder_ids{0, 0};
         std::array<TensorValue, 4> tokens;
         TensorValue position, slot, causal_mask, memory_mask, text_hidden;
         // Stream 0 is the conditional branch, stream 1 the null (unconditional) branch.
         std::array<std::vector<TensorValue>, 2> keys, values, cross_key, cross_value;
         std::array<runtime::TransformerKVCache, 2> caches;
-        std::array<std::unique_ptr<Graph>, 2> decoders;
         std::array<std::array<TensorValue, 4>, 2> logits;
-        Graph encoder;
         runtime::BoundedStaticKVDecodeCursor cursor;
 
         Graphs(core::ExecutionContext & source_execution, const MusicGenAssets & source_assets,
                const MusicGenLmWeights & weights, int64_t required_steps, int64_t required_ctx)
             : execution(source_execution), assets(source_assets),
               capacity(((required_steps + 255) / 256) * 256), n_ctx(required_ctx),
-              encoder(execution) {
-            decoders[0] = std::make_unique<Graph>(execution);
-            decoders[1] = std::make_unique<Graph>(execution);
-            state_context.reset(ggml_init({1024 * 1024, nullptr, true}));
-            if (!state_context) throw std::runtime_error("MusicGen cache context allocation failed");
-            core::ModuleBuildContext state_ctx{};
-            state_ctx.ggml = state_context.get();
-            state_ctx.backend_type = execution.backend_type();
+              graphs(source_execution, {"musicgen.lm", 32 * 1024 * 1024, kGraphNodes, 1024 * 1024}) {
+            auto & state = graphs.persistent_build_context();
             for (auto & token : tokens)
-                token = core::make_tensor(state_ctx, GGML_TYPE_I32, TensorShape::from_dims({1, 1}));
-            position = core::make_tensor(state_ctx, GGML_TYPE_F32, TensorShape::from_dims({1, 1, assets.dim}));
-            slot = core::make_tensor(state_ctx, GGML_TYPE_I32, TensorShape::from_dims({1}));
-            causal_mask = core::make_tensor(state_ctx, GGML_TYPE_F16, TensorShape::from_dims({1, capacity}));
-            memory_mask = core::make_tensor(state_ctx, GGML_TYPE_I32, TensorShape::from_dims({1, n_ctx}));
-            text_hidden = core::make_tensor(state_ctx, GGML_TYPE_F32, TensorShape::from_dims({1, n_ctx, assets.cond_dim}));
+                token = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, 1}));
+            position = core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, 1, assets.dim}));
+            slot = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1}));
+            causal_mask = core::make_tensor(state, GGML_TYPE_F16, TensorShape::from_dims({1, capacity}));
+            memory_mask = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, n_ctx}));
+            text_hidden = core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, n_ctx, assets.cond_dim}));
             for (int stream = 0; stream < 2; ++stream) {
                 for (int64_t layer = 0; layer < assets.layers; ++layer) {
-                    keys[stream].push_back(core::make_tensor(state_ctx, GGML_TYPE_F16,
+                    keys[stream].push_back(core::make_tensor(state, GGML_TYPE_F16,
                         TensorShape::from_dims({1, capacity, assets.heads, assets.head_dim})));
-                    values[stream].push_back(core::make_tensor(state_ctx, GGML_TYPE_F16,
+                    values[stream].push_back(core::make_tensor(state, GGML_TYPE_F16,
                         TensorShape::from_dims({1, capacity, assets.heads, assets.head_dim})));
-                    cross_key[stream].push_back(core::make_tensor(state_ctx, GGML_TYPE_F32,
+                    cross_key[stream].push_back(core::make_tensor(state, GGML_TYPE_F32,
                         TensorShape::from_dims({1, assets.heads, n_ctx, assets.head_dim})));
-                    cross_value[stream].push_back(core::make_tensor(state_ctx, GGML_TYPE_F32,
+                    cross_value[stream].push_back(core::make_tensor(state, GGML_TYPE_F32,
                         TensorShape::from_dims({1, assets.heads, n_ctx, assets.head_dim})));
                 }
             }
-            state_buffer.reset(ggml_backend_alloc_ctx_tensors(state_context.get(), execution.backend()));
-            if (!state_buffer) throw std::runtime_error("MusicGen KV allocation failed");
+            graphs.allocate_persistent();
             for (int stream = 0; stream < 2; ++stream)
                 caches[stream] = runtime::TransformerKVCache(capacity, assets.dim,
                     keys[stream], values[stream], {true, false});
             build_encoder(weights);
             build_decoders(weights);
+            optimize_graphs_for_execution();
+            graphs.allocate();
             // Null-branch cross-attention context is exactly zero (zeroed after cond_proj
             // by construction here: the tensors were never written by the encoder graph).
             const std::vector<float> zeros(static_cast<size_t>(assets.heads * n_ctx * assets.head_dim), 0.0f);
@@ -144,9 +106,7 @@ struct MusicGenPipeline::Impl {
         ~Graphs() { ggml_backend_synchronize(execution.backend()); }
 
         void build_encoder(const MusicGenLmWeights & weights) {
-            core::ModuleBuildContext ctx{};
-            ctx.ggml = encoder.context;
-            ctx.backend_type = execution.backend_type();
+            auto & ctx = graphs.build_context();
             ctx.module_instance_name = "musicgen.encoder";
             ggml_set_input(text_hidden.tensor);
             auto projected = modules::LinearModule({assets.cond_dim, assets.dim, true})
@@ -156,12 +116,24 @@ struct MusicGenPipeline::Impl {
             for (int64_t layer = 0; layer < assets.layers; ++layer) {
                 const auto projected_kv = modules::CrossAttentionModule(cross_config)
                     .build_key_value(ctx, projected, weights.layers[static_cast<size_t>(layer)].cross_attention);
-                ggml_build_forward_expand(encoder.graph,
+                ggml_build_forward_expand(graphs.graph(),
                     ggml_cpy(ctx.ggml, projected_kv.key.tensor, cross_key[0][layer].tensor));
-                ggml_build_forward_expand(encoder.graph,
+                ggml_build_forward_expand(graphs.graph(),
                     ggml_cpy(ctx.ggml, projected_kv.value.tensor, cross_value[0][layer].tensor));
             }
-            encoder.allocate();
+        }
+
+        // Preserve the previous CPU-only graph rewrite (fold explicit parameter
+        // repeats into the CPU kernels' native broadcasting) before the shared
+        // workspace is prepared by allocate().
+        void optimize_graphs_for_execution() {
+            if (execution.backend_type() != core::BackendType::Cpu) return;
+            auto options = runtime::graph_optimization_options_for_backend(runtime::GraphOptimizationBackend::Other);
+            options.backend = runtime::GraphOptimizationBackend::Cpu;
+            options.fold_broadcast_repeats = true;
+            runtime::optimize_graph(*graphs.graph(), options);
+            for (const auto id : decoder_ids)
+                runtime::optimize_graph(*graphs.graph(id), options);
         }
 
         void build_decoders(const MusicGenLmWeights & weights) {
@@ -172,10 +144,9 @@ struct MusicGenPipeline::Impl {
             block_config.use_packed_qkv = true;
             block_config.use_packed_kv = true;
             for (int stream = 0; stream < 2; ++stream) {
-                Graph & decoder = *decoders[stream];
-                core::ModuleBuildContext ctx{};
-                ctx.ggml = decoder.context;
-                ctx.backend_type = execution.backend_type();
+                decoder_ids[static_cast<size_t>(stream)] = graphs.add_graph(
+                    stream == 0 ? "decoder.cond" : "decoder.null");
+                auto & ctx = graphs.build_context();
                 ctx.module_instance_name = stream == 0 ? "musicgen.decoder.cond" : "musicgen.decoder.null";
                 for (auto & token : tokens) ggml_set_input(token.tensor);
                 for (auto input : {position, slot, causal_mask, memory_mask}) ggml_set_input(input.tensor);
@@ -200,9 +171,9 @@ struct MusicGenPipeline::Impl {
                     logits[stream][index] = modules::LinearModule({assets.dim, assets.card, false})
                         .build(ctx, x, weights.heads[index]);
                     ggml_set_output(logits[stream][index].tensor);
-                    ggml_build_forward_expand(decoder.graph, logits[stream][index].tensor);
+                    ggml_build_forward_expand(graphs.graph(decoder_ids[static_cast<size_t>(stream)]),
+                        logits[stream][index].tensor);
                 }
-                decoder.allocate();
             }
         }
     };
@@ -251,7 +222,7 @@ struct MusicGenPipeline::Impl {
         auto & g = *graphs;
         if (mode != Mode::UncondOnly) {
             core::write_tensor_f32(g.text_hidden, text_rows);
-            g.encoder.compute();
+            g.graphs.compute();
         }
         for (int stream = 0; stream < 2; ++stream) g.caches[stream].clear_on_backend();
         g.cursor.reset_to_empty(g.capacity);
@@ -282,13 +253,13 @@ struct MusicGenPipeline::Impl {
             core::write_tensor_f16(g.causal_mask, causal);
 
             if (mode != Mode::UncondOnly) {
-                g.decoders[0]->compute();
+                g.graphs.compute(g.decoder_ids[0]);
                 g.caches[0].advance_after_direct_append(1);
                 for (int64_t q = 0; q < assets->n_q; ++q)
                     core::read_tensor_f32_into(g.logits[0][q].tensor, cond_logits[static_cast<size_t>(q)]);
             }
             if (mode != Mode::CondOnly) {
-                g.decoders[1]->compute();
+                g.graphs.compute(g.decoder_ids[1]);
                 g.caches[1].advance_after_direct_append(1);
                 for (int64_t q = 0; q < assets->n_q; ++q)
                     core::read_tensor_f32_into(g.logits[1][q].tensor, uncond_logits[static_cast<size_t>(q)]);

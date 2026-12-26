@@ -108,11 +108,11 @@ def build_staging(source_dir, staging):
             d = f"layers.{i}"
             put(lm, f"{d}.norm1.weight", f"{p}.self_attn_layer_norm.weight")
             put(lm, f"{d}.norm1.bias", f"{p}.self_attn_layer_norm.bias")
-            lm[f"{d}.self_qkv.weight"] = torch.cat([
+            lm[f"{d}.self_attn.qkv.weight"] = torch.cat([
                 src.get(f"{p}.self_attn.q_proj.weight"),
                 src.get(f"{p}.self_attn.k_proj.weight"),
                 src.get(f"{p}.self_attn.v_proj.weight")]).contiguous()
-            put(lm, f"{d}.self_out.weight", f"{p}.self_attn.out_proj.weight")
+            put(lm, f"{d}.self_attn.proj.weight", f"{p}.self_attn.out_proj.weight")
             put(lm, f"{d}.norm_cross.weight", f"{p}.encoder_attn_layer_norm.weight")
             put(lm, f"{d}.norm_cross.bias", f"{p}.encoder_attn_layer_norm.bias")
             put(lm, f"{d}.cross_q.weight", f"{p}.encoder_attn.q_proj.weight")
@@ -134,10 +134,9 @@ def build_staging(source_dir, staging):
         codec["in.weight"], codec["in.bias"] = weight, bias
         for layer in range(lstm_layers):
             p = f"{dec}.layers.1.lstm"
-            put(codec, f"lstm.{layer}.weight_ih", f"{p}.weight_ih_l{layer}")
-            put(codec, f"lstm.{layer}.weight_hh", f"{p}.weight_hh_l{layer}")
-            put(codec, f"lstm.{layer}.bias_ih", f"{p}.bias_ih_l{layer}")
-            put(codec, f"lstm.{layer}.bias_hh", f"{p}.bias_hh_l{layer}")
+            # Standard PyTorch LSTM names, consumed via binding::lstm_stack_from_source.
+            for name in ("weight_ih", "weight_hh", "bias_ih", "bias_hh"):
+                put(codec, f"lstm.{name}_l{layer}", f"{p}.{name}_l{layer}")
         # Decoder module walk: conv(0), LSTM(1), then per ratio (ELU, ConvTranspose1d,
         # residual block), ELU, output conv. Activations occupy a module slot without
         # owning parameters, so the indices step over them: 3/4, 6/7, 9/10, 12/13, out 15.
