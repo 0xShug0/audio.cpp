@@ -2,14 +2,12 @@
 
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/core/module.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/conformer_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/models/sortformer_diar/assets.h"
 #include "engine/models/sortformer_diar/modules.h"
-
-#include "ggml-alloc.h"
-#include "ggml-backend.h"
 
 #include <memory>
 #include <vector>
@@ -17,24 +15,17 @@
 namespace engine::models::sortformer_diar {
 
 struct SortformerInferenceGraph {
+    SortformerInferenceGraph(const core::ExecutionContext & execution, size_t graph_context_bytes, size_t layer_count);
+
+    core::PreparedGraph prepared;
     int64_t feature_frames = 0;
     int64_t encoder_frames = 0;
-    ggml_backend_t backend = nullptr;
-    ggml_context * ggml = nullptr;
-    ggml_cgraph * graph = nullptr;
-    ggml_backend_graph_plan_t plan = nullptr;
-    ggml_gallocr_t gallocr = nullptr;
-    int compute_threads = 1;
-
     core::TensorValue input;
     core::TensorValue mask1;
     core::TensorValue mask2;
     core::TensorValue encoder_keep_mask;
     core::TensorValue transformer_mask;
-    std::vector<core::TensorValue> projected_pos_emb;
     core::TensorValue output_probabilities;
-
-    ~SortformerInferenceGraph();
 };
 
 int64_t sortformer_conv_valid_length(int64_t valid, int64_t kernel, int64_t stride, int64_t padding);
