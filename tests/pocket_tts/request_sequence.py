@@ -1,0 +1,44 @@
+"""Compare a reused PocketTTS session with individual CPU requests."""
+
+import argparse
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli")
+    parser.add_argument("model", help="PocketTTS English GGUF")
+    parser.add_argument("voice_ref", help="reference WAV for the second voice")
+    args = parser.parse_args()
+    text = "This is a short test."
+    first = {"text": text, "voice_id": "alba", "seed": 7}
+    clone = {"text": text, "voice_ref": str(Path(args.voice_ref).resolve()), "seed": 7}
+    reseeded = dict(first, seed=99)
+
+    def run(directory, requests):
+        directory.mkdir()
+        sequence = directory / "requests.json"
+        sequence.write_text(json.dumps([dict(r, id=f"clip{i}") for i, r in enumerate(requests)]))
+        subprocess.run([
+            args.cli, "--task", "tts", "--family", "pocket_tts", "--model", args.model,
+            "--backend", "cpu", "--threads", "4", "--request-sequence", str(sequence),
+            "--out-dir", str(directory),
+        ], check=True)
+        return [(directory / f"clip{i}.wav").read_bytes() for i in range(len(requests))]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        clips = run(root / "batch", [first, clone, reseeded, {"text": text}])
+        for i, request in enumerate((clone, reseeded), 1):
+            expected, = run(root / f"solo{i}", [request])
+            if clips[i] != expected or clips[i] == clips[0]:
+                raise RuntimeError(f"request {i} ignored its voice or seed")
+        if clips[3] != clips[0]:
+            raise RuntimeError("request overrides changed the prepared defaults")
+
+
+if __name__ == "__main__":
+    main()
