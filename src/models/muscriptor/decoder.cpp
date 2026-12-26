@@ -1495,23 +1495,18 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
             bool ended = false;
             int64_t row = 0;
         };
+        auto normalized_score = [](const Beam & beam) {
+            const size_t length = std::max<size_t>(1, beam.tokens.size() + beam.ended);
+            return beam.score / std::pow(static_cast<float>(length), 0.75F);
+        };
         std::vector<Beam> beams;
         beams.reserve(static_cast<size_t>(options.num_beams));
         std::vector<float> beam_scores_scratch;
         beam_scores_scratch.reserve(static_cast<size_t>(kReservedVocabStart));
-        for (int64_t row = 0; row < options.num_beams; ++row) {
-            std::vector<float> row_logits(logits.begin() + static_cast<ptrdiff_t>(row * assets_->config.card),
-                                          logits.begin() + static_cast<ptrdiff_t>((row + 1) * assets_->config.card));
-            beams.push_back({prompts.front(), std::move(row_logits), 0.0F, false, row});
-        }
+        std::vector<float> first_logits(
+            logits.begin(), logits.begin() + static_cast<ptrdiff_t>(assets_->config.card));
+        beams.push_back({prompts.front(), std::move(first_logits), 0.0F, false, 0});
         for (int64_t offset = prompt_steps; offset < max_tokens; ++offset) {
-            bool all_done = true;
-            for (const auto & beam : beams) {
-                all_done = all_done && beam.ended;
-            }
-            if (all_done) {
-                break;
-            }
             struct Candidate {
                 Beam beam;
                 float normalized = -std::numeric_limits<float>::infinity();
@@ -1520,7 +1515,7 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
             std::vector<Candidate> candidates;
             for (const auto & beam : beams) {
                 if (beam.ended) {
-                    candidates.push_back({beam, beam.score});
+                    candidates.push_back({beam, normalized_score(beam)});
                     continue;
                 }
                 fill_masked_logits(
@@ -1536,13 +1531,10 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
                     candidate.ended = next.token == eos_id;
                     if (!candidate.ended) {
                         candidate.tokens.push_back(next.token);
-                    } else {
-                        candidate.logits = beam.logits;
                     }
                     candidate.row = beam.row;
-                    const int64_t length = std::max<int64_t>(1, offset + 1);
-                    const float length_penalty = 1.0F / std::pow(static_cast<float>(length), 0.75F);
-                    candidates.push_back({std::move(candidate), candidate.score * length_penalty});
+                    const float norm = normalized_score(candidate);
+                    candidates.push_back({std::move(candidate), norm});
                 }
             }
             const auto keep = static_cast<size_t>(std::min<int64_t>(options.num_beams, static_cast<int64_t>(candidates.size())));
@@ -1561,6 +1553,7 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
             std::vector<int64_t> copy_child_rows;
             copy_parent_rows.reserve(keep);
             copy_child_rows.reserve(keep);
+            bool next_all_done = true;
             for (size_t i = 0; i < keep; ++i) {
                 auto beam = std::move(candidates[i].beam);
                 const int64_t parent_row = beam.row;
@@ -1579,24 +1572,28 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
                     throw std::runtime_error("MuScriptor beam search could not assign a cache row");
                 }
                 row_taken[static_cast<size_t>(assigned_row)] = 1;
-                if (assigned_row != parent_row) {
+                if (assigned_row != parent_row && !beam.ended) {
                     copy_parent_rows.push_back(parent_row);
                     copy_child_rows.push_back(assigned_row);
                 }
                 beam.row = assigned_row;
                 if (!beam.ended) {
                     next_tokens[static_cast<size_t>(assigned_row)] = beam.tokens.back();
+                    next_all_done = false;
                 }
                 next_beams.push_back(std::move(beam));
             }
             beam_select_ms += engine::debug::elapsed_ms(select_start, Clock::now());
-            decode_cache_->copy_batch_prefixes(copy_parent_rows, copy_child_rows, decode_cache_->valid_steps());
             beams = std::move(next_beams);
-            if (offset + 1 >= max_tokens) {
+            if (next_all_done || offset + 1 >= max_tokens) {
                 break;
             }
+            decode_cache_->copy_batch_prefixes(copy_parent_rows, copy_child_rows, decode_cache_->valid_steps());
             const auto next_logits = run_decode(next_tokens);
             for (size_t i = 0; i < beams.size(); ++i) {
+                if (beams[i].ended) {
+                    continue;
+                }
                 const int64_t row = beams[i].row;
                 beams[i].logits.assign(
                     next_logits.begin() + static_cast<ptrdiff_t>(row * assets_->config.card),
@@ -1609,8 +1606,8 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
         const auto best = std::max_element(
             beams.begin(),
             beams.end(),
-            [](const Beam & lhs, const Beam & rhs) {
-                return lhs.score < rhs.score;
+            [&](const Beam & lhs, const Beam & rhs) {
+                return normalized_score(lhs) < normalized_score(rhs);
             });
         out.front().tokens = best->tokens;
         out.front().emitted_eos = best->ended;
