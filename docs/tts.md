@@ -766,15 +766,15 @@ audiocpp_cli --task tts --family pocket_tts \
 | Option | Values | Default | Meaning |
 |---|---|---:|---|
 | `frames_after_eos` | integer >= -1 | `-1` | Extra frames after EOS; -1 uses the model-derived value. |
-| `max_frames` | integer >= 0 | `0` | Maximum generated audio frames; zero estimates the cap from text length. Captured from the first request during session preparation. Legacy `max_steps` remains accepted. |
+| `max_frames` | integer >= 0 | `0` | Maximum generated audio frames; zero estimates the cap from text length. Legacy `max_steps` remains accepted. |
 | `text_chunk_tokens` | integer >= 1 | `50` | Tokenizer tokens per text chunk, not generated tokens. Legacy `max_tokens` retains this input-token meaning. |
-| `temperature` | float | model default | Positive flow noise temperature; defaults to the model configuration. Captured from the first request during session preparation. |
-| `seed` | integer >= 0 | random | Noise seed; omitted chooses a random seed. Captured from the first request during session preparation. |
-| `noise_clamp` | float | `-1` | Noise clamp; a negative value disables clamping. Captured from the first request during session preparation. |
-| `eos_threshold` | float | `-4` | EOS detection threshold. Captured from the first request during session preparation. |
-| `noise_file` | path | not set | Precomputed noise schedule file. Captured from the first request during session preparation. |
-| `voice_embedding_file` | path | not set | Precomputed voice-state embedding file. Captured from the first request during session preparation. Legacy `voice_embedding_path` remains accepted. |
-| `truncate_clone_audio` | bool | `false` | Truncate voice clone audio. Captured from the first request during session preparation. |
+| `temperature` | float | model default | Positive flow noise temperature; defaults to the model configuration. |
+| `seed` | integer >= 0 | random | Noise seed; omitted chooses a random seed. |
+| `noise_clamp` | float | `-1` | Noise clamp; a negative value disables clamping. |
+| `eos_threshold` | float | `-4` | EOS detection threshold. |
+| `noise_file` | path | not set | Precomputed noise schedule file. |
+| `voice_embedding_file` | path | not set | Precomputed voice-state embedding file. Legacy `voice_embedding_path` remains accepted. |
+| `truncate_clone_audio` | bool | `false` | Truncate voice clone audio. |
 | `text_chunk_size` | integer | not set | Optional per-request character chunk size; otherwise use sentence/token budgeting. |
 | `export_voice_state_file` | path | not set | Export the prepared voice state during session preparation. Legacy `export_voice_state_path` remains accepted. |
 
@@ -813,9 +813,13 @@ remains accepted with clone audio but does not affect voice encoding.
 | `pocket_tts.language` | text | `english` | Model language selection. |
 
 The legacy load name `language` and session name `offline_graph_capacity_mode`
-remain accepted. Use only one name for each control. Preparation-only request
-controls are captured when `prepare()` is called. With CLI `--requests`, they
-come from the first request and are retained for later requests in that batch.
+remain accepted. Use only one name for each control.
+
+With `--request-sequence`, the first request sets the default voice and generation
+options. Later requests can override them for one clip. A new voice replaces the
+prepared voice, so switching from a preset to reference audio does not mix both.
+A new seed clears the prepared noise schedule unless the request supplies a
+`noise_file`. Voice state export still runs only during preparation.
 
 ## Qwen3 TTS
 
