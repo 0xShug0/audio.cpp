@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "family": "musicgen",
+  "display_name": "MusicGen Small",
+  "description": "Meta MusicGen Small (0.4B) text-to-music generation: a T5-conditioned autoregressive transformer over 32 kHz EnCodec codes with a four-codebook delay pattern and classifier-free guidance.",
+  "category": "audio_generation",
+  "status": "experimental",
+  "tasks": [
+    "music"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "en"
+  ],
+  "runtime": {
+    "tags": ["gguf"]
+  },
+  "capabilities": {
+    "music": [
+      "instrumental"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "duration_sec",
+        "type": "float",
+        "description": "Generated audio duration in seconds, rounded to EnCodec frames at 50 fps.",
+        "min": 0.1,
+        "max": 30,
+        "default": 10,
+        "required": false
+      },
+      {
+        "name": "guidance_scale",
+        "type": "float",
+        "description": "Classifier-free guidance scale. 0 runs the unconditional branch, 1 runs the conditional branch only, values above 1 combine both. An empty prompt always runs unconditional.",
+        "min": 0,
+        "default": 3,
+        "required": false
+      },
+      {
+        "name": "temperature",
+        "type": "float",
+        "description": "Sampling temperature for codebook tokens; 0 selects greedy decoding.",
+        "min": 0,
+        "default": 1,
+        "required": false
+      },
+      {
+        "name": "top_k",
+        "type": "int",
+        "description": "Top-k sampling cutoff over the 2048 codebook entries; 0 disables the cutoff.",
+        "min": 0,
+        "max": 2048,
+        "default": 250,
+        "required": false
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Generation seed for sampling.",
+        "min": 0,
+        "default": 42,
+        "required": false
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "preset": "weight_type_full",
+        "description": "Language-model and text-encoder weight storage. EnCodec decoder weights always load at their stored F32 precision.",
+        "default": "native",
+        "required": false
+      }
+    ],
+    "load": []
+  },
+  "packages": [],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "Music",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/musicgen.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokenizer": "model:spiece.model"
+      },
+      "tensors": {
+        "lm_weights": {
+          "source": "weights:",
+          "prefix": "lm"
+        },
+        "text_weights": {
+          "source": "weights:",
+          "prefix": "text_encoder"
+        },
+        "codec_weights": {
+          "source": "weights:",
+          "prefix": "codec"
+        }
+      }
+    }
+  ]
+}
