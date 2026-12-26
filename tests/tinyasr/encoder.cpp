@@ -1,7 +1,7 @@
 // A small TinyASR encoder with random weights: one graph for changing lengths, the CPU kernels against the graph, and
 // the repacked matrices against the ordinary ones.
 
-#include "../../src/community_models/tinyasr/encoder.h"
+#include "engine/community_models/tinyasr/encoder.h"
 #include "engine/framework/core/backend.h"
 #include "memory_weights.h"
 

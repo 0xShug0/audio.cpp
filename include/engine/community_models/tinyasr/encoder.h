@@ -1,8 +1,7 @@
 #pragma once
 
-#include "assets.h"
-#include "encoder_kernels.h"
-
+#include "engine/community_models/tinyasr/assets.h"
+#include "engine/community_models/tinyasr/encoder_kernels.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/execution_context.h"
 

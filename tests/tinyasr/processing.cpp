@@ -1,12 +1,12 @@
 // Input check, text clean-up, segmentation and decoder searches of the TinyASR family; no checkpoint needed.
 
-#include "../../src/community_models/tinyasr/decoder.h"
-#include "../../src/community_models/tinyasr/pipeline.h"
-#include "../../src/community_models/tinyasr/segmentation.h"
-#include "../../src/community_models/tinyasr/text.h"
-#include "memory_weights.h"
+#include "engine/community_models/tinyasr/decoder.h"
+#include "engine/community_models/tinyasr/pipeline.h"
+#include "engine/community_models/tinyasr/segmentation.h"
+#include "engine/community_models/tinyasr/text.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/runtime/errors.h"
+#include "memory_weights.h"
 
 #include <algorithm>
 #include <chrono>

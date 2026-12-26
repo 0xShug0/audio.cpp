@@ -1,12 +1,11 @@
 #include "engine/community_models/tinyasr/session.h"
 
-#include "assets.h"
-#include "decoder.h"
-#include "encoder.h"
-#include "pipeline.h"
-#include "segmentation.h"
-#include "text.h"
-
+#include "engine/community_models/tinyasr/assets.h"
+#include "engine/community_models/tinyasr/decoder.h"
+#include "engine/community_models/tinyasr/encoder.h"
+#include "engine/community_models/tinyasr/pipeline.h"
+#include "engine/community_models/tinyasr/segmentation.h"
+#include "engine/community_models/tinyasr/text.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"

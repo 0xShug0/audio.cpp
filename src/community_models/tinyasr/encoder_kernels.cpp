@@ -1,4 +1,4 @@
-#include "encoder_kernels.h"
+#include "engine/community_models/tinyasr/encoder_kernels.h"
 
 #include "engine/framework/modules/structural_modules.h"
 

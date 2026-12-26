@@ -1,7 +1,6 @@
-#include "decoder.h"
+#include "engine/community_models/tinyasr/decoder.h"
 
-#include "text.h"
-
+#include "engine/community_models/tinyasr/text.h"
 #include "engine/framework/decoders/tdt_decoder_runner.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/linear_module.h"

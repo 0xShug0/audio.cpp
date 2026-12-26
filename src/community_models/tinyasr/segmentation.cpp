@@ -1,4 +1,4 @@
-#include "segmentation.h"
+#include "engine/community_models/tinyasr/segmentation.h"
 
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/runtime/errors.h"

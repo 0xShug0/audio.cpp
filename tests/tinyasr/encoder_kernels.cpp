@@ -1,6 +1,6 @@
 // The TinyASR encoder kernels against the ggml nodes they replace; no checkpoint needed.
 
-#include "../../src/community_models/tinyasr/encoder_kernels.h"
+#include "engine/community_models/tinyasr/encoder_kernels.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/norm_modules.h"

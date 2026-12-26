@@ -1,7 +1,7 @@
 // Recognizes one span of a recording without the VAD: greedy token ids, then the end-of-utterance score.
 
-#include "../../src/community_models/tinyasr/decoder.h"
-#include "../../src/community_models/tinyasr/encoder.h"
+#include "engine/community_models/tinyasr/decoder.h"
+#include "engine/community_models/tinyasr/encoder.h"
 #include "engine/framework/audio/wav_reader.h"
 #include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
 #include "engine/framework/runtime/options.h"

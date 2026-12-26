@@ -1,4 +1,4 @@
-#include "assets.h"
+#include "engine/community_models/tinyasr/assets.h"
 
 #include "engine/framework/io/json.h"
 #include "engine/framework/model_spec/package.h"

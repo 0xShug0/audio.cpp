@@ -1,4 +1,4 @@
-#include "encoder.h"
+#include "engine/community_models/tinyasr/encoder.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/prepared_graph.h"

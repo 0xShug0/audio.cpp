@@ -1,4 +1,4 @@
-#include "text.h"
+#include "engine/community_models/tinyasr/text.h"
 
 #include "engine/framework/io/text.h"
 #include "engine/framework/text/codepoints.h"

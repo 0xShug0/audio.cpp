@@ -1,7 +1,6 @@
 #pragma once
 
-#include "segmentation.h"
-
+#include "engine/community_models/tinyasr/segmentation.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/execution_context.h"
 
