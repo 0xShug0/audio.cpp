@@ -33,6 +33,15 @@ if (beat_this IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(beat_this_processing_test tests/beat_this/processing.cpp)
 endif()
 
+# TinyASR input check, text clean-up, segmentation and decoder searches
+if (tinyasr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(tinyasr_processing_test tests/tinyasr/processing.cpp)
+    # A search that does not end is one of the failures checked there.
+    set_tests_properties(tinyasr_processing_test PROPERTIES TIMEOUT 60)
+    add_engine_test(tinyasr_encoder_test tests/tinyasr/encoder.cpp)
+    add_engine_test(tinyasr_encoder_kernels_test tests/tinyasr/encoder_kernels.cpp)
+endif()
+
 # cancellation state
 add_engine_test(cancel_state_test tests/unittests/test_cancel_state.cpp)
 

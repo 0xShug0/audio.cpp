@@ -135,6 +135,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [supertonic_onnx_weights_prepare.py](supertonic_onnx_weights_prepare.py) | Prepare source weights or package assets |
 | [tf_gridnet_convert.py](tf_gridnet_convert.py) | Model weights to GGUF |
 | [tiny_voca_convert.py](tiny_voca_convert.py) | Model weights to GGUF |
+| [tinyasr_convert.py](tinyasr_convert.py) | TinyASR `.tzf` and Silero VAD weights to Q4_0, Q8_0, F16 or F32 GGUF |
 | [tone_color_vc_convert.py](tone_color_vc_convert.py) | Model weights to GGUF |
 | [underdog_bark3/underdog_bark3_convert.py](underdog_bark3/underdog_bark3_convert.py) | Model weights to GGUF |
 | [underdog_bark3/underdog_bark3_plus_convert.py](underdog_bark3/underdog_bark3_plus_convert.py) | Model weights to GGUF |
