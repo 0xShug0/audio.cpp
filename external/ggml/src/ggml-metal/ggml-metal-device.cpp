@@ -9,6 +9,9 @@
 #include <string>
 #include <unordered_map>
 
+static_assert(N_R0_Q8_0 == GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS,
+              "Metal Q8_0 pair lowering row group must match N_R0_Q8_0");
+
 struct ggml_metal_device_deleter {
     void operator()(ggml_metal_device_t ctx) {
         ggml_metal_device_free(ctx);
@@ -953,6 +956,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
     const ggml_type tsrc0 = op->src[0]->type;
     const ggml_type tsrc1 = op->src[1]->type;
 
+    const bool pair_q8_0 =
+        tsrc0 == GGML_TYPE_Q8_0 && tsrc1 == GGML_TYPE_F32 &&
+        ggml_get_op_params_i32(op, 1) == GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR;
+    const int ncols = pair_q8_0 ? GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS : 1;
+
     const char * suffix = "";
 
     // use custom matrix x vector kernel
@@ -1003,7 +1011,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
             {
                 nsg = N_SG_Q8_0;
                 nr0 = N_R0_Q8_0;
-                smem = 32*sizeof(float)*N_R0_Q8_0;
+                smem = (size_t) ncols*32*sizeof(float)*N_R0_Q8_0;
+                if (pair_q8_0) {
+                    suffix = "_pair";
+                }
             } break;
         case GGML_TYPE_MXFP4:
             {

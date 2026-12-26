@@ -793,6 +793,9 @@ struct FishStaticDecoderOutputs {
 
 enum class FishStaticDecoderOutputMode {
     Normal,
+    // Two-row block graph for fast-AR positions 0+1: writes both cache slots and
+    // returns the final-row logits (final norm + lm_head on the last row only).
+    BlockLastRow,
     // Returns only the static KV cache: skips the last layer tail, final norm,
     // and lm_head for the fast AR init step.
     CacheOnly,
@@ -814,6 +817,7 @@ FishStaticDecoderOutputs build_fish_static_decoder(
     int64_t lm_row_begin = 0,
     int64_t lm_rows = -1,
     FishStaticDecoderOutputMode output_mode = FishStaticDecoderOutputMode::Normal) {
+    const bool block_cache = output_mode == FishStaticDecoderOutputMode::BlockLastRow;
     if (cache_keys.size() != weights.stack.layers.size() || cache_values.size() != weights.stack.layers.size()) {
         throw std::runtime_error("Fish Audio static decoder cache layer count mismatch");
     }
@@ -835,24 +839,38 @@ FishStaticDecoderOutputs build_fish_static_decoder(
                 cache_slot);
             break;
         }
-        auto out = layer_module.build_with_static_cache_tail(
-            ctx,
-            graph,
-            x,
-            positions,
-            weights.stack.layers[layer_index],
-            cache_keys[layer_index],
-            cache_values[layer_index],
-            cache_slot,
-            attention_mask);
+        auto out = block_cache
+            ? layer_module.build_with_static_cache_block(
+                  ctx,
+                  graph,
+                  x,
+                  positions,
+                  weights.stack.layers[layer_index],
+                  cache_keys[layer_index],
+                  cache_values[layer_index],
+                  cache_slot,
+                  attention_mask)
+            : layer_module.build_with_static_cache_tail(
+                  ctx,
+                  graph,
+                  x,
+                  positions,
+                  weights.stack.layers[layer_index],
+                  cache_keys[layer_index],
+                  cache_values[layer_index],
+                  cache_slot,
+                  attention_mask);
         x = out.output;
     }
     core::TensorValue hidden;
     core::TensorValue logits;
     core::TensorValue fast_hidden;
-    if (output_mode == FishStaticDecoderOutputMode::Normal) {
+    if (output_mode == FishStaticDecoderOutputMode::Normal || block_cache) {
+        auto head_input = block_cache
+            ? modules::SliceModule({1, x.shape.dims[1] - 1, 1}).build(ctx, x)
+            : x;
         hidden = modules::RMSNormModule({config.stack.hidden_size, config.stack.rms_norm_eps, true, false})
-                     .build(ctx, x, weights.final_norm);
+                     .build(ctx, head_input, weights.final_norm);
         logits = build_fish_lm_head(ctx, hidden, weights, config, lm_row_begin, lm_rows);
         fast_hidden = norm_fastlayer_input ? hidden : x;
     }
@@ -1761,6 +1779,30 @@ private:
             input_ = ggml_new_tensor_3d(state_ctx_.get(), GGML_TYPE_F32, config.dim, 1, 1);
             position_ = ggml_new_tensor_1d(state_ctx_.get(), GGML_TYPE_I32, 1);
             mask_ = ggml_new_tensor_4d(state_ctx_.get(), GGML_TYPE_F16, config.num_codebooks, 1, 1, 1);
+            const auto pair_q8_weight_eligible = [](const ggml_tensor * weight) {
+                return weight && weight->type == GGML_TYPE_Q8_0 &&
+                    !ggml_is_transposed(weight) &&
+                    weight->ne[0] % ggml_blck_size(GGML_TYPE_Q8_0) == 0 &&
+                    weight->ne[1] % GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS == 0;
+            };
+            const bool pair_supported =
+                runtime_->backend_type() == core::BackendType::Metal &&
+                config.num_codebooks >= 2 && !weights.fast_layers.empty() &&
+                pair_q8_weight_eligible(weights.fast_output.tensor) &&
+                std::all_of(
+                    weights.fast_layers.begin(),
+                    weights.fast_layers.end(),
+                    [&](const FishLayerWeights & layer) {
+                        return pair_q8_weight_eligible(layer.qkv_proj.tensor) &&
+                            pair_q8_weight_eligible(layer.o_proj.tensor) &&
+                            pair_q8_weight_eligible(layer.gate_up_proj.tensor) &&
+                            pair_q8_weight_eligible(layer.down_proj.tensor);
+                    });
+            if (pair_supported) {
+                pair_input_ = ggml_new_tensor_3d(state_ctx_.get(), GGML_TYPE_F32, config.dim, 2, 1);
+                pair_positions_ = ggml_new_tensor_1d(state_ctx_.get(), GGML_TYPE_I32, 2);
+                pair_mask_ = ggml_new_tensor_4d(state_ctx_.get(), GGML_TYPE_F16, config.num_codebooks, 2, 1, 1);
+            }
             std::vector<core::TensorValue> cache_keys;
             std::vector<core::TensorValue> cache_values;
             cache_keys.reserve(weights.fast_layers.size());
@@ -1800,6 +1842,18 @@ private:
                 std::vector<uint8_t> zeros(static_cast<size_t>(ggml_nbytes(cache.tensor)), 0);
                 ggml_backend_tensor_set(cache.tensor, zeros.data(), 0, zeros.size());
             }
+            if (pair_supported) {
+                const int32_t pair_rows[2] = {0, 1};
+                ggml_backend_tensor_set(pair_positions_, pair_rows, 0, sizeof(pair_rows));
+                const size_t codebooks = static_cast<size_t>(config.num_codebooks);
+                std::vector<ggml_fp16_t> pair_mask_data(codebooks * 2, ggml_fp32_to_fp16(-INFINITY));
+                const auto visible = ggml_fp32_to_fp16(0.0F);
+                pair_mask_data[0] = visible;
+                pair_mask_data[codebooks] = visible;
+                pair_mask_data[codebooks + 1] = visible;
+                ggml_backend_tensor_set(
+                    pair_mask_, pair_mask_data.data(), 0, pair_mask_data.size() * sizeof(ggml_fp16_t));
+            }
 
             core::ModuleBuildContext ctx{graph_ctx_.get(), "fish_audio.ar.fast", runtime_->backend_type()};
             auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config.dim}));
@@ -1816,32 +1870,93 @@ private:
             }
             decoder_weights.final_norm = binding::norm_data(constants, weights.fast_norm);
             decoder_weights.lm_head = binding::linear_data(constants, weights.fast_output);
+            // Each layer has four packed projections. Never let a paired projection
+            // silently select the small-batch kernel's different reduction order.
+            auto apply_pair_lowering = [&](ggml_cgraph * graph) -> bool {
+                size_t projections = 0;
+                for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+                    ggml_tensor * node = ggml_graph_node(graph, i);
+                    if (node->op != GGML_OP_MUL_MAT || node->src[0]->type != GGML_TYPE_Q8_0 ||
+                        node->ne[1] == 1) {
+                        continue;
+                    }
+                    const auto * input_rows = node->src[1];
+                    if (!pair_q8_weight_eligible(node->src[0]) ||
+                        node->type != GGML_TYPE_F32 || input_rows->type != GGML_TYPE_F32 ||
+                        node->ne[1] != 2 || node->ne[2] != 1 || node->ne[3] != 1 ||
+                        ggml_is_transposed(input_rows) || !ggml_is_contiguous(input_rows) ||
+                        !ggml_is_contiguous(node)) {
+                        return false;
+                    }
+                    ggml_mul_mat_set_lowering(node, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR);
+                    ++projections;
+                }
+                return projections == 4 * weights.fast_layers.size();
+            };
             const bool metal_cache_only_init =
                 runtime_->backend_type() == core::BackendType::Metal && !weights.fast_layers.empty();
             if (metal_cache_only_init) {
                 init_graph_ = ggml_new_graph_custom(graph_ctx_.get(), 32768, false);
-                auto init_input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config.dim}));
-                init_input = core::wrap_tensor(
-                    ggml_cpy(ctx.ggml, input_, init_input.tensor), init_input.shape, init_input.type);
-                // Step 0 only fills the static KV cache; its hidden output and logits are
-                // never read, so skip the final norm, lm_head and the last layer tail.
-                auto init_decoder = build_fish_static_decoder(
-                    ctx,
-                    init_graph_,
-                    init_input,
-                    position_value,
-                    decoder_weights,
-                    make_fast_decoder_config(config, runtime_->backend_type()),
-                    config.num_codebooks,
-                    mask_value,
-                    position_value,
-                    cache_keys,
-                    cache_values,
-                    true,
-                    0,
-                    -1,
-                    FishStaticDecoderOutputMode::CacheOnly);
-                (void) init_decoder;
+                if (pair_supported) {
+                    auto pair_input = core::make_tensor(
+                        ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 2, config.dim}));
+                    pair_input = core::wrap_tensor(
+                        ggml_cpy(ctx.ggml, pair_input_, pair_input.tensor), pair_input.shape, pair_input.type);
+                    auto pair_positions = core::wrap_tensor(
+                        pair_positions_, core::TensorShape::from_dims({2}), GGML_TYPE_I32);
+                    auto pair_mask = core::wrap_tensor(
+                        pair_mask_,
+                        core::TensorShape::from_dims({1, 1, 2, config.num_codebooks}),
+                        GGML_TYPE_F16);
+                    auto pair_decoder = build_fish_static_decoder(
+                        ctx,
+                        init_graph_,
+                        pair_input,
+                        pair_positions,
+                        decoder_weights,
+                        make_fast_decoder_config(config, runtime_->backend_type()),
+                        config.num_codebooks,
+                        pair_mask,
+                        pair_positions,
+                        cache_keys,
+                        cache_values,
+                        true,
+                        0,
+                        -1,
+                        FishStaticDecoderOutputMode::BlockLastRow);
+                    pair_logits_ = pair_decoder.logits.tensor;
+                    ggml_set_output(pair_logits_);
+                    ggml_build_forward_expand(init_graph_, pair_logits_);
+                    if (!apply_pair_lowering(init_graph_)) {
+                        ggml_graph_clear(init_graph_);
+                        pair_logits_ = nullptr;
+                    }
+                }
+                if (pair_logits_ == nullptr) {
+                    auto init_input =
+                        core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, config.dim}));
+                    init_input = core::wrap_tensor(
+                        ggml_cpy(ctx.ggml, input_, init_input.tensor), init_input.shape, init_input.type);
+                    // Step 0 only fills the static KV cache; its hidden output and logits are
+                    // never read, so skip the final norm, lm_head and the last layer tail.
+                    auto init_decoder = build_fish_static_decoder(
+                        ctx,
+                        init_graph_,
+                        init_input,
+                        position_value,
+                        decoder_weights,
+                        make_fast_decoder_config(config, runtime_->backend_type()),
+                        config.num_codebooks,
+                        mask_value,
+                        position_value,
+                        cache_keys,
+                        cache_values,
+                        true,
+                        0,
+                        -1,
+                        FishStaticDecoderOutputMode::CacheOnly);
+                    (void) init_decoder;
+                }
             }
             auto decoder = build_fish_static_decoder(
                 ctx,
@@ -1986,6 +2101,53 @@ private:
             return logits;
         }
 
+        bool has_pair() const noexcept { return pair_logits_ != nullptr; }
+
+        // Positions 0 and 1 in one graph: input0 is position 0's hidden input and input1 is
+        // position 1's embedding. The two-row block graph writes both cache slots and returns
+        // the position-1 logits.
+        std::vector<float> run_pair(
+            const std::vector<float> & input0,
+            const std::vector<float> & input1,
+            FishARProfile & profile) {
+            const auto & config = runtime_->assets().config.fast;
+            if (pair_logits_ == nullptr) {
+                throw std::runtime_error("Fish Audio fast AR pair graph is unavailable");
+            }
+            if (static_cast<int64_t>(input0.size()) != config.dim ||
+                static_cast<int64_t>(input1.size()) != config.dim) {
+                throw std::runtime_error("Fish Audio fast AR pair input size mismatch");
+            }
+            profile.fast_runs += 2;
+            auto timing_start = Clock::now();
+            // Seed the single-row mask for positions 2 onward as if positions 0 and 1 had run sequentially.
+            const auto visible = ggml_fp32_to_fp16(0.0F);
+            std::fill(mask_scratch_.begin(), mask_scratch_.end(), ggml_fp32_to_fp16(-INFINITY));
+            mask_scratch_[0] = visible;
+            mask_scratch_[1] = visible;
+            ggml_backend_tensor_set(mask_, mask_scratch_.data(), 0, mask_scratch_.size() * sizeof(ggml_fp16_t));
+            profile.fast_mask_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+            timing_start = Clock::now();
+            ggml_backend_tensor_set(pair_input_, input0.data(), 0, input0.size() * sizeof(float));
+            ggml_backend_tensor_set(
+                pair_input_, input1.data(), input0.size() * sizeof(float), input1.size() * sizeof(float));
+            profile.fast_input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+            core::set_backend_threads(runtime_->backend(), runtime_->threads());
+            timing_start = Clock::now();
+            const ggml_status status = core::compute_backend_graph(
+                runtime_->backend(), init_graph_, nullptr, "fish_audio.ar.fast");
+            ggml_backend_synchronize(runtime_->backend());
+            profile.fast_graph_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+            if (status != GGML_STATUS_SUCCESS) {
+                throw std::runtime_error("Fish Audio fast AR pair graph compute failed");
+            }
+            std::vector<float> logits(static_cast<size_t>(config.vocab_size), 0.0F);
+            timing_start = Clock::now();
+            ggml_backend_tensor_get(pair_logits_, logits.data(), 0, logits.size() * sizeof(float));
+            profile.fast_output_read_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+            return logits;
+        }
+
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
         bool has_device_sampler() const noexcept { return hip_sampler_ != nullptr; }
 
@@ -2053,6 +2215,10 @@ private:
         ggml_backend_buffer_ptr state_buffer_;
         ggml_gallocr_ptr gallocr_;
         ggml_gallocr_ptr init_gallocr_;
+        ggml_tensor * pair_logits_ = nullptr;
+        ggml_tensor * pair_input_ = nullptr;
+        ggml_tensor * pair_positions_ = nullptr;
+        ggml_tensor * pair_mask_ = nullptr;
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
         void * hip_sampler_ = nullptr;
 #endif
@@ -2761,10 +2927,13 @@ private:
 #else
         const bool use_initial_step = metal_sampling;
 #endif
-        if (use_initial_step) {
-            fast_graph_->run_initial_step(slow_hidden, profile);
-        } else {
-            (void) fast_graph_->run(slow_hidden, 0, profile);
+        const bool pair_step = fast_graph_->has_pair();
+        if (!pair_step) {
+            if (use_initial_step) {
+                fast_graph_->run_initial_step(slow_hidden, profile);
+            } else {
+                (void) fast_graph_->run(slow_hidden, 0, profile);
+            }
         }
         int32_t code = std::clamp<int32_t>(
             main_token - static_cast<int32_t>(config.semantic_start_token_id),
@@ -2790,7 +2959,9 @@ private:
                 timing_start = Clock::now();
                 const auto embedding = build_fast_embedding(config, weights, code);
                 profile.fast_embedding_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
-                const auto logits = fast_graph_->run(embedding, codebook, profile);
+                const auto logits = pair_step && codebook == 1
+                    ? fast_graph_->run_pair(slow_hidden, embedding, profile)
+                    : fast_graph_->run(embedding, codebook, profile);
                 timing_start = Clock::now();
                 code = sample_from_logits(
                     logits,
