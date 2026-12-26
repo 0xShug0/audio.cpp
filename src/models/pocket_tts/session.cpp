@@ -126,10 +126,18 @@ void apply_voice_condition(const std::optional<runtime::VoiceCondition> & voice,
 }
 
 void apply_generation_options(
+    const std::optional<runtime::VoiceCondition> & voice,
     const std::unordered_map<std::string, std::string> & options,
     GenerationRequest & generation_request) {
-    if (const auto embedding_path = runtime::find_option(options, {"voice_embedding_file", "pocket_tts.voice_embedding_file", "voice_embedding_path", "pocket_tts.voice_embedding_path"})) {
-        generation_request.voice.embedding_path = *embedding_path;
+    VoiceConfig selected_voice;
+    apply_voice_condition(voice, selected_voice);
+    if (const auto embedding_path = runtime::find_option(
+            options, {"voice_embedding_file", "pocket_tts.voice_embedding_file",
+                      "voice_embedding_path", "pocket_tts.voice_embedding_path"})) {
+        selected_voice.embedding_path = *embedding_path;
+    }
+    if (has_voice_selection(selected_voice)) {
+        generation_request.voice = std::move(selected_voice);
     }
     if (const auto clone_text = runtime::find_option(options, {"voice_clone_text", "pocket_tts.voice_clone_text"})) {
         generation_request.voice.clone_prompt_text = *clone_text;
@@ -137,12 +145,6 @@ void apply_generation_options(
     if (const auto truncate = runtime::find_option(options, {"truncate_clone_audio", "pocket_tts.truncate_clone_audio"})) {
         generation_request.voice.truncate_clone_audio = runtime::parse_bool_option(*truncate, "truncate_clone_audio");
     }
-}
-
-void apply_session_generation_options(
-    const std::unordered_map<std::string, std::string> & options,
-    GenerationRequest & generation_request) {
-    apply_generation_options(options, generation_request);
     if (const auto max_steps = runtime::parse_int_option(options, {"max_frames", "max_steps", "pocket_tts.max_steps"})) {
         generation_request.max_steps = *max_steps;
     }
@@ -151,7 +153,6 @@ void apply_session_generation_options(
             {"text_chunk_tokens", "max_tokens", "pocket_tts.max_tokens"})) {
         generation_request.max_tokens = *max_tokens;
     }
-    generation_request.text_chunk_size = engine::text::parse_text_chunk_size_override(options);
     if (const auto temperature = runtime::parse_float_option(options, {"temperature", "pocket_tts.temperature"})) {
         generation_request.temperature = *temperature;
     }
@@ -161,42 +162,23 @@ void apply_session_generation_options(
     if (const auto eos_threshold = runtime::parse_float_option(options, {"eos_threshold", "pocket_tts.eos_threshold"})) {
         generation_request.eos_threshold = *eos_threshold;
     }
-    generation_request.seed = runtime::parse_u32_option(options, {"seed", "pocket_tts.seed"})
-        .value_or(runtime::random_u32_seed());
+    if (const auto seed = runtime::parse_u32_option(options, {"seed", "pocket_tts.seed"})) {
+        generation_request.seed = *seed;
+        generation_request.noise_schedule.clear();
+        generation_request.noise_schedule_path.clear();
+    }
     if (const auto noise_file = runtime::find_option(options, {"noise_file", "pocket_tts.noise_file"})) {
+        generation_request.noise_schedule.clear();
         generation_request.noise_schedule_path = *noise_file;
     }
-}
-
-void apply_request_generation_options(
-    const std::unordered_map<std::string, std::string> & options,
-    GenerationRequest & generation_request) {
     if (const auto frames_after_eos = runtime::parse_int_option(
             options,
             {"frames_after_eos", "pocket_tts.frames_after_eos"})) {
         generation_request.frames_after_eos = *frames_after_eos;
     }
-    if (const auto max_tokens = runtime::parse_int_option(
-            options,
-            {"text_chunk_tokens", "max_tokens", "pocket_tts.max_tokens"})) {
-        generation_request.max_tokens = *max_tokens;
+    if (const auto size = engine::text::parse_text_chunk_size_override(options)) {
+        generation_request.text_chunk_size = *size;
     }
-    generation_request.text_chunk_size = engine::text::parse_text_chunk_size_override(options);
-}
-
-GenerationRequest build_generation_request(const runtime::TaskRequest & request, const PocketTTSModelConfig & config) {
-    if (!request.text_input.has_value()) {
-        throw std::runtime_error("PocketTTS run requires text_input");
-    }
-    validate_supported_style(request.voice);
-
-    GenerationRequest generation_request;
-    generation_request.temperature = config.default_temperature;
-    generation_request.eos_threshold = config.default_eos_threshold;
-    generation_request.text = request.text_input->text;
-    apply_voice_condition(request.voice, generation_request.voice);
-    apply_request_generation_options(request.options, generation_request);
-    return generation_request;
 }
 
 GenerationRequest build_preparation_generation_request(
@@ -210,8 +192,8 @@ GenerationRequest build_preparation_generation_request(
     if (request.text.has_value()) {
         generation_request.text = request.text->text;
     }
-    apply_voice_condition(request.voice, generation_request.voice);
-    apply_session_generation_options(request.options, generation_request);
+    generation_request.seed = runtime::random_u32_seed();
+    apply_generation_options(request.voice, request.options, generation_request);
     return generation_request;
 }
 
@@ -902,19 +884,15 @@ runtime::TaskResult PocketTTSSession::finalize() {
 }
 
 GenerationRequest PocketTTSSession::effective_request_for_run(const runtime::TaskRequest & request) const {
-    runtime::TaskRequest effective_request = request;
-    effective_request.voice.reset();
-    GenerationRequest generation_request =
-        build_generation_request(effective_request, manifest_->model_config);
-    generation_request.max_steps = prepared_session_request_.max_steps;
-    generation_request.max_tokens = prepared_session_request_.max_tokens;
-    generation_request.temperature = prepared_session_request_.temperature;
-    generation_request.noise_clamp = prepared_session_request_.noise_clamp;
-    generation_request.eos_threshold = prepared_session_request_.eos_threshold;
-    generation_request.seed = prepared_session_request_.seed;
-    generation_request.noise_schedule = prepared_session_request_.noise_schedule;
-    generation_request.noise_schedule_path = prepared_session_request_.noise_schedule_path;
-    generation_request.voice = prepared_session_request_.voice;
+    if (!request.text_input.has_value()) {
+        throw std::runtime_error("PocketTTS run requires text_input");
+    }
+    validate_supported_style(request.voice);
+
+    GenerationRequest generation_request = prepared_session_request_;
+    generation_request.text = request.text_input->text;
+
+    apply_generation_options(request.voice, request.options, generation_request);
     return generation_request;
 }
 
