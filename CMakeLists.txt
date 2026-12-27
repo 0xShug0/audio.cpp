@@ -691,7 +691,7 @@ add_library(engine_core OBJECT
     src/framework/modules/speech_encoders/whisper_embedding.cpp
     src/framework/modules/speech_decoders/ming_flow_runtime.cpp
     src/framework/modules/speech_encoders/whisper_frontend.cpp
-    src/framework/modules/speaker_encoders/campplus_encoder.cpp
+    src/framework/modules/speaker_encoders/campplus_encoder_runtime.cpp
     src/framework/modules/speech_encoders/s3_tokenizer_runtime.cpp
     src/framework/codecs/nemo_nano_codec_runtime.cpp
     src/framework/modules/pitch_extractors/rmvpe_pitch_extractor.cpp
@@ -2446,7 +2446,6 @@ audiocpp_add_model(confucius4_tts
         src/models/confucius4_tts/s2a.cpp
         src/models/confucius4_tts/semantic_encoder.cpp
         src/models/confucius4_tts/session.cpp
-        src/models/confucius4_tts/style_encoder.cpp
         src/models/confucius4_tts/t2s.cpp
         src/models/confucius4_tts/tokenizer_text.cpp
         src/models/confucius4_tts/vocoder.cpp
@@ -2658,7 +2657,6 @@ audiocpp_add_model(index_tts2
         src/models/index_tts2/semantic_codec.cpp
         src/models/index_tts2/semantic_encoder.cpp
         src/models/index_tts2/session.cpp
-        src/models/index_tts2/style_encoder.cpp
         src/models/index_tts2/tokenizer_text.cpp
         src/models/index_tts2/vocoder.cpp
     INCLUDES
@@ -3295,7 +3293,6 @@ audiocpp_add_model(rvc
 audiocpp_add_model(chatterbox
     SOURCES
         src/models/chatterbox/assets.cpp
-        src/models/chatterbox/campplus_encoder_impl.cpp
         src/models/chatterbox/audio_features.cpp
         src/models/chatterbox/audio_processing.cpp
         src/models/chatterbox/component_weights.cpp

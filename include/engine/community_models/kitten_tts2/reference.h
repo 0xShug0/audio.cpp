@@ -11,7 +11,7 @@ namespace engine::community_models::kitten_tts2 {
 inline models::chatterbox::EmbedReferenceOutputs prepare_decoder_reference(
     runtime::AudioBuffer wav24,
     const modules::S3TokenizerRuntime & tokenizer,
-    const models::chatterbox::CAMPPlusEncoderComponent & camp) {
+    const modules::CampplusEncoderRuntime & camp) {
     if (wav24.sample_rate != 24000 || wav24.channels != 1 || wav24.samples.empty())
         throw std::runtime_error("Kitten decoder reference must be non-empty mono 24 kHz audio");
     const size_t original = wav24.samples.size();

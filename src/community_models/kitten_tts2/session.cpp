@@ -261,8 +261,9 @@ private:
             modules::S3TokenizerConfig tokenizer_config;
             tokenizer_config.weight_storage_type = assets::TensorStorageType::F32;
             auto tokenizer = std::make_unique<modules::S3TokenizerRuntime>(execution_context(), *source, tokenizer_config);
-            auto camp = std::make_unique<models::chatterbox::CAMPPlusEncoderComponent>(
-                models::chatterbox::CAMPPlusEncoderComponent::load_from_source(source, execution_context(), assets::TensorStorageType::F32));
+            auto camp = std::make_unique<modules::CampplusEncoderRuntime>(
+                *source, execution_context(), modules::CampplusEncoderConfig{},
+                modules::CampplusEncoderOptions{assets::TensorStorageType::F32});
             speaker_ = std::move(speaker);
             tokenizer_ = std::move(tokenizer);
             camp_ = std::move(camp);
@@ -511,7 +512,7 @@ private:
     std::unique_ptr<WaveformDecoder> waveform_;
     std::unique_ptr<SpeakerEncoder> speaker_;
     std::unique_ptr<modules::S3TokenizerRuntime> tokenizer_;
-    std::unique_ptr<models::chatterbox::CAMPPlusEncoderComponent> camp_;
+    std::unique_ptr<modules::CampplusEncoderRuntime> camp_;
     std::unique_ptr<Voice> clone_;
     runtime::AudioBuffer reference_cache_;
     std::unique_ptr<core::BackendWeightStore> store_;

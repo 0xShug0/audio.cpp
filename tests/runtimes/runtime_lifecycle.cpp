@@ -28,6 +28,8 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/speaker_encoders/ecapa_tdnn_runtime.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
+#include "engine/framework/audio/reference_audio_frontend.h"
 #include "engine/framework/modules/speech_encoders/s3_tokenizer_runtime.h"
 #include "engine/framework/modules/vocoders/vocos_vocoder.h"
 
@@ -791,6 +793,28 @@ void run_component(const std::string & name, int argc, char ** argv, const Runti
 #ifdef LIFECYCLE_POCKET_TTS_SMALL
         {"mimi", [&] { mimi(suite, model, audio_path); }},
 #endif
+        {"campplus", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
+            using namespace engine::modules;
+            CampplusEncoderOptions options;
+            CampplusEncoderConfig config;
+            if (minitts::cli::has_arg(argc, argv, "--fused")) options.weight_layout = CampplusEncoderWeightLayout::Fused;
+            if (minitts::cli::has_arg(argc, argv, "--include-padding")) config.segment_mean = CampplusSegmentMean::IncludePadding;
+            const auto make = [&] { return std::make_unique<CampplusEncoderRuntime>(*source, execution, config, options); };
+            const auto features = [](const auto & input) {
+                if (input.sample_rate != 16000) throw std::invalid_argument("CAMPPlus requires 16 kHz input");
+                return engine::audio::ReferenceAudioFrontend::campplus_fbank_16k(input.samples).values;
+            };
+            const auto run = [&](auto & runtime, const auto & input) {
+                auto out = runtime.embed_from_features(input, input.size() / config.feat_dim, config.feat_dim);
+                if (runtime.cached_graph_count() != 1 || out.embedding.size() != static_cast<size_t>(config.embedding_size))
+                    throw std::runtime_error("Unexpected CAMPPlus graph count or embedding size");
+                return out.embedding;
+            };
+            suite.run<true>(make, run, features(audio), features(b), features(c), features(larger), [](auto & runtime) {
+                runtime.release_runtime_graphs();
+                if (runtime.cached_graph_count() != 0) throw std::runtime_error("CAMPPlus graph retained after release");
+            }, "campplus graph execution failed");
+        })},
         {"ecapa", audio_case([&](const auto & source, auto & audio, auto & b, auto & c, auto & larger) {
             using namespace engine::modules::ecapa_tdnn;
             EcapaConfig config;

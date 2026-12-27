@@ -7,9 +7,9 @@
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/norm_modules.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/models/confucius4_tts/assets.h"
 #include "engine/models/confucius4_tts/audio_features.h"
-#include "engine/models/confucius4_tts/style_encoder.h"
 #include "engine/models/confucius4_tts/t2s.h"
 
 #include "ggml-backend.h"
@@ -122,7 +122,7 @@ public:
     ConfuciusS2AMel infer_mel(
         const ConfuciusT2SSemanticGeneration & generation,
         const ConfuciusMelOutput & reference_mel,
-        const ConfuciusStyleEmbedding & style,
+        const engine::modules::CampplusEncoderOutputs & style,
         int64_t target_frames,
         int64_t num_inference_steps,
         float guidance_scale,

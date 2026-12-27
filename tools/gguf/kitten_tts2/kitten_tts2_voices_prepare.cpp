@@ -51,7 +51,7 @@ int main(int argc, char ** argv) {
         engine::modules::S3TokenizerConfig tokenizer_config;
         tokenizer_config.weight_storage_type = assets::TensorStorageType::F32;
         engine::modules::S3TokenizerRuntime tokenizer(execution, *source, tokenizer_config);
-        auto camp = s3::CAMPPlusEncoderComponent::load_from_source(source, execution, assets::TensorStorageType::F32);
+        engine::modules::CampplusEncoderRuntime camp(*source, execution, {}, {assets::TensorStorageType::F32});
         json::Value::Object voices;
         const auto manifest = json::parse_file(argv[3]);
         for (const auto & [name, item] : manifest.as_object()) {

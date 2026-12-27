@@ -8,7 +8,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
 
 namespace engine::models::fireredtts3 {
 namespace {
@@ -16,106 +15,6 @@ namespace {
 namespace json = engine::io::json;
 
 constexpr const char * kFamily = "fireredtts3";
-
-class DotPrefixedTensorSource final : public engine::assets::TensorSource {
-public:
-    DotPrefixedTensorSource(std::shared_ptr<const engine::assets::TensorSource> source, std::string prefix)
-        : source_(std::move(source)),
-          prefix_(std::move(prefix)),
-          marker_(prefix_ + ".") {
-        if (source_ == nullptr || prefix_.empty()) {
-            throw std::runtime_error("FireRedTTS3 tensor source prefix requires source and prefix");
-        }
-    }
-
-    const std::filesystem::path & source_path() const noexcept override {
-        return source_->source_path();
-    }
-
-    bool has_tensor(std::string_view name) const noexcept override {
-        const auto stripped = strip(name);
-        return stripped.empty() ? false : source_->has_tensor(stripped);
-    }
-
-    engine::assets::TensorMetadata require_metadata(std::string_view name) const override {
-        auto metadata = source_->require_metadata(require_stripped(name));
-        metadata.name = std::string(name);
-        return metadata;
-    }
-
-    std::vector<engine::assets::TensorMetadata> tensors() const override {
-        auto out = source_->tensors();
-        for (auto & tensor : out) {
-            tensor.name = marker_ + tensor.name;
-        }
-        return out;
-    }
-
-    void release_storage() const override {
-        source_->release_storage();
-    }
-
-    engine::assets::RawTensorData require_tensor_data(std::string_view name) const override {
-        auto data = source_->require_tensor_data(require_stripped(name));
-        data.metadata.name = std::string(name);
-        return data;
-    }
-
-    std::vector<float> require_f32(
-        std::string_view name,
-        const std::optional<std::vector<int64_t>> & expected_shape) const override {
-        return source_->require_f32(require_stripped(name), expected_shape);
-    }
-
-    std::optional<std::vector<float>> optional_f32(
-        std::string_view name,
-        const std::optional<std::vector<int64_t>> & expected_shape) const override {
-        const auto stripped = strip(name);
-        if (stripped.empty() || !source_->has_tensor(stripped)) {
-            return std::nullopt;
-        }
-        return source_->require_f32(stripped, expected_shape);
-    }
-
-    void set_backend_tensor(
-        ggml_tensor * tensor,
-        std::string_view name,
-        engine::assets::TensorStorageType storage_type,
-        const std::vector<int64_t> & expected_shape) const override {
-        source_->set_backend_tensor(tensor, require_stripped(name), storage_type, expected_shape);
-    }
-
-    void set_backend_f32_tensor(
-        ggml_tensor * tensor,
-        std::string_view name,
-        const std::vector<int64_t> & expected_shape) const override {
-        source_->set_backend_f32_tensor(tensor, require_stripped(name), expected_shape);
-    }
-
-    int64_t require_i64_scalar(std::string_view name) const override {
-        return source_->require_i64_scalar(require_stripped(name));
-    }
-
-private:
-    std::string strip(std::string_view name) const {
-        if (name.size() <= marker_.size() || name.substr(0, marker_.size()) != marker_) {
-            return {};
-        }
-        return std::string(name.substr(marker_.size()));
-    }
-
-    std::string require_stripped(std::string_view name) const {
-        auto stripped = strip(name);
-        if (stripped.empty()) {
-            throw std::runtime_error("FireRedTTS3 tensor name is outside prefix: " + std::string(name));
-        }
-        return stripped;
-    }
-
-    std::shared_ptr<const engine::assets::TensorSource> source_;
-    std::string prefix_;
-    std::string marker_;
-};
 
 FireRedTTS3BaseConfig parse_core_config(const engine::assets::ResourceBundle & resources, const std::string & key) {
     const auto root = resources.parse_json(key);
@@ -303,9 +202,7 @@ std::shared_ptr<const FireRedTTS3Assets> load_fireredtts3_assets(
     if (has_base) {
         assets->variant = FireRedTTS3Variant::Base;
         assets->base = parse_core_config(assets->resources, "base_config");
-        assets->campplus_weights = std::make_shared<DotPrefixedTensorSource>(
-            assets->resources.open_tensor_source("campplus_weights"),
-            "campplus");
+        assets->campplus_weights = assets->resources.open_tensor_source("campplus_weights");
         validate_base_tensor_shapes(*assets->base_weights, assets->base);
     } else {
         assets->variant = FireRedTTS3Variant::Instruct;

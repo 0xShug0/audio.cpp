@@ -7,6 +7,7 @@
 #include "engine/models/chatterbox/assets.h"
 #include "engine/framework/codecs/s3gen_runtime.h"
 
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/modules/speech_encoders/s3_tokenizer_runtime.h"
 
 #include <cstdint>
@@ -27,11 +28,6 @@ struct EmbedReferenceOutputs : codecs::s3gen::S3GenConditioning {
 };
 
 void apply_s3_trim_fade(std::vector<float> & waveform, int sample_rate);
-
-struct SpeakerEncoderOutputs {
-    std::vector<float> embedding;
-    int64_t embedding_size = 0;
-};
 
 struct VoiceEncoderConfig {
     int64_t sample_rate = 16000;
@@ -90,35 +86,9 @@ private:
     engine::core::BackendConfig backend_;
 };
 
-class CAMPPlusEncoderComponent {
-    struct State;
-
-public:
-    static CAMPPlusEncoderComponent load_from_source(
-        std::shared_ptr<const engine::assets::TensorSource> source,
-        const engine::core::ExecutionContext & execution_context,
-        engine::assets::TensorStorageType weight_storage_type = engine::assets::TensorStorageType::Native);
-
-    CAMPPlusEncoderComponent() = default;
-    explicit CAMPPlusEncoderComponent(
-        std::shared_ptr<State> state,
-        const engine::core::ExecutionContext & execution_context);
-
-    const engine::core::BackendConfig & backend() const noexcept;
-    SpeakerEncoderOutputs embed_from_audio(const runtime::AudioBuffer & audio) const;
-    SpeakerEncoderOutputs embed_from_features(
-        const std::vector<float> & features,
-        int64_t frames,
-        int64_t dims) const;
-
-private:
-    const engine::core::ExecutionContext * execution_context_ = nullptr;
-    std::shared_ptr<State> state_;
-};
-
 EmbedReferenceOutputs prepare_s3_reference(
     const modules::S3TokenizerRuntime & tokenizer,
-    const CAMPPlusEncoderComponent & speaker_encoder,
+    const modules::CampplusEncoderRuntime & speaker_encoder,
     const runtime::AudioBuffer & audio_24k,
     const runtime::AudioBuffer & audio_16k);
 
