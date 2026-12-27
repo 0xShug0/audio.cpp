@@ -552,11 +552,10 @@ void StyleTts2PlbertModule::set_tokens(const std::vector<int32_t> & tokens, cons
 namespace {
 using debug::measure_ms;
 using Normalization = StyleTts2GeneratorConfig::Normalization;
-ggml_tensor * adain(ggml_context * ctx, ggml_tensor * x, const StyleTts2Weights::StyleAffine & weights,
+ggml_tensor * adain(core::ModuleBuildContext & build_ctx, ggml_tensor * x, const StyleTts2Weights::StyleAffine & weights,
                     const core::TensorValue & style, Normalization normalization, ggml_custom3_op_t cpu_adain) {
     const int64_t channels = x->ne[1];
-    core::ModuleBuildContext build_ctx = {};
-    build_ctx.ggml = ctx;
+    auto * ctx = build_ctx.ggml;
     const auto affine = LinearModule({style.shape.last_dim(), 2 * channels, true}).build(build_ctx, style, weights.fc);
     const auto scale_delta = modules::SliceModule({1, 0, channels}).build(build_ctx, affine);
     const auto shift = modules::SliceModule({1, channels, channels}).build(build_ctx, affine);
@@ -701,7 +700,7 @@ StyleTts2PredictorTailModule::build(core::ModuleBuildContext & ctx, const StyleT
             shortcut = Interpolate1dModule({x.shape.dims[1] * 2, Interpolate1dMode::Nearest}).build(ctx, x);
         if (block.learned_sc)
             shortcut = conv(shortcut, block.conv1x1);
-        auto y = activation.build(ctx, ct(adain(ctx.ggml, x.tensor, block.norm1, style, normalization, cpu_adain)));
+        auto y = activation.build(ctx, ct(adain(ctx, x.tensor, block.norm1, style, normalization, cpu_adain)));
         if (block.upsample) {
             const auto & pool = block.pool;
             const auto & cfg = pool.config;
@@ -720,7 +719,7 @@ StyleTts2PredictorTailModule::build(core::ModuleBuildContext & ctx, const StyleT
                                      core::TensorShape::from_dims({cfg.out_channels, frames}));
         }
         y = conv(y, block.conv1);
-        y = activation.build(ctx, ct(adain(ctx.ggml, y.tensor, block.norm2, style, normalization, cpu_adain)));
+        y = activation.build(ctx, ct(adain(ctx, y.tensor, block.norm2, style, normalization, cpu_adain)));
         auto sum = AddModule{}.build(ctx, conv(y, block.conv2), shortcut);
         return ct(ggml_scale(ctx.ggml, sum.tensor, 0.7071067811865475f));
     };
@@ -761,17 +760,17 @@ StyleTts2PredictorTailModule::build(core::ModuleBuildContext & ctx, const StyleT
 
 namespace {
 struct GeneratorBuilder {
-    ggml_context * ctx;
+    core::ModuleBuildContext & build_ctx;
     const StyleTts2GeneratorConfig & config;
     bool cpu;
     bool phase_shuffle;
+    ggml_context * const ctx = build_ctx.ggml;
+
     ggml_tensor * snake(ggml_tensor * x, const core::TensorValue & alpha) {
         if (cpu && x->type == GGML_TYPE_F32 && alpha.type == GGML_TYPE_F32 && ggml_is_contiguous(x) &&
             ggml_is_contiguous(alpha.tensor)) {
             return ggml_map_custom2(ctx, x, alpha.tensor, config.snake, GGML_N_TASKS_MAX, nullptr);
         }
-        core::ModuleBuildContext build_ctx = {};
-        build_ctx.ggml = ctx;
         const int64_t batch = x->ne[2];
         const int64_t channels = x->ne[1];
         const int64_t frames = x->ne[0];
@@ -787,8 +786,6 @@ struct GeneratorBuilder {
         if (conv.groups != 1) {
             throw std::runtime_error("StyleTTS2 generator conv1d requires groups == 1");
         }
-        core::ModuleBuildContext build_ctx = {};
-        build_ctx.ggml = ctx;
         if (cpu && conv.kernel == 1 && conv.stride == 1 && conv.padding == 0 && conv.dilation == 1 &&
             input->ne[2] == 1) {
             const auto x = core::wrap_tensor(input, core::TensorShape::from_dims({1, conv.in_channels, input->ne[0]}),
@@ -822,8 +819,6 @@ struct GeneratorBuilder {
         if (conv.groups != 1) {
             throw std::runtime_error("StyleTTS2 generator conv_transpose1d requires groups == 1");
         }
-        core::ModuleBuildContext build_ctx = {};
-        build_ctx.ggml = ctx;
         const auto input_bct =
             core::wrap_tensor(ggml_cont(ctx, input),
                               core::TensorShape::from_dims({input->ne[2], input->ne[1], input->ne[0]}), GGML_TYPE_F32);
@@ -845,10 +840,10 @@ struct GeneratorBuilder {
         ggml_tensor * current = x;
         for (size_t i = 0; i < block.convs1.size(); ++i) {
             ggml_tensor * xt =
-                adain(ctx, current, block.adain1[i], style, config.normalization, cpu ? config.adain : nullptr);
+                adain(build_ctx, current, block.adain1[i], style, config.normalization, cpu ? config.adain : nullptr);
             xt = snake(xt, block.alpha1[i]);
             xt = conv1d(xt, block.convs1[i]);
-            xt = adain(ctx, xt, block.adain2[i], style, config.normalization, cpu ? config.adain : nullptr);
+            xt = adain(build_ctx, xt, block.adain2[i], style, config.normalization, cpu ? config.adain : nullptr);
             xt = snake(xt, block.alpha2[i]);
             xt = conv1d(xt, block.convs2[i]);
             current = ggml_add(ctx, xt, current);
@@ -858,7 +853,6 @@ struct GeneratorBuilder {
 
     ggml_tensor * build(const StyleTts2Weights::GeneratorWeights & weights, ggml_tensor * current,
                         ggml_tensor * conditioning, const core::TensorValue & style) {
-        core::ModuleBuildContext build_ctx{ctx};
         auto bct = [](ggml_tensor * x) {
             return core::wrap_tensor(x, core::TensorShape::from_dims({x->ne[2], x->ne[1], x->ne[0]}), GGML_TYPE_F32);
         };
@@ -1189,7 +1183,8 @@ void StyleTts2GeneratorRuntime::prepare(int64_t frames) {
         debug::trace_log_scalar(label + ".blas_enabled", bool(g.blas));
         auto * graph = g.prepared.graph();
         const auto define_ms = measure_ms([&] {
-            auto * ctx = g.prepared.build_context().ggml;
+            auto & build_ctx = g.prepared.build_context();
+            auto * ctx = build_ctx.ggml;
             g.decoder = core::wrap_tensor(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, frames, 512, 1),
                                           core::TensorShape::from_dims({1, 512, frames}), GGML_TYPE_F32);
             g.conditioning =
@@ -1200,7 +1195,7 @@ void StyleTts2GeneratorRuntime::prepare(int64_t frames) {
             ggml_set_input(g.decoder.tensor);
             ggml_set_input(g.conditioning.tensor);
             ggml_set_input(g.style.tensor);
-            GeneratorBuilder builder{ctx, config_, cpu, !cpu || g.blas || config_.phase_shuffle_on_cpu};
+            GeneratorBuilder builder{build_ctx, config_, cpu, !cpu || g.blas || config_.phase_shuffle_on_cpu};
             g.output = builder.build(weights_, g.decoder.tensor, g.conditioning.tensor, g.style);
             ggml_set_output(g.output);
             ggml_build_forward_expand(graph, g.output);
