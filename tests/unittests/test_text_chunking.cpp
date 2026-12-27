@@ -180,6 +180,10 @@ int main() {
            {"Release v2.5.1 fixes the crash and", "improves startup speed on all", "laptops."});
     expect("Visit a.com for details.", 16, {"Visit a.com for", "details."});
     expect("Go!Next time.", 6, {"Go!", "Next", "time."});
+    expect("Go!?Next time.", 4, {"Go!?", "Next", "time."});
+    expect("Wait...Next stop.", 7, {"Wait...", "Next", "stop."});
+    const auto tight = engine::text::split_text_chunks("19.99", 3, engine::text::TextChunkMode::Japanese);
+    require(tight == std::vector<std::string>{"19.", "99"}, "Japanese chunk exceeded its hard limit");
     const auto prices = engine::text::split_text_chunks(
         u8"価格は19.99ドルですが、今週末の特別セールではさらに割引されて購入できます。", 20,
         engine::text::TextChunkMode::Japanese);

@@ -67,6 +67,9 @@ bool is_sentence_break(std::string_view token) {
 }
 
 bool sentence_boundary(const std::vector<CodepointSpan> & spans, size_t end) {
+    if (end == 0 || end > spans.size()) {
+        return false;
+    }
     const auto stop = spans[end - 1].text;
     if (!is_ascii_sentence_break(stop) || end == spans.size()) {
         return is_sentence_break(stop);
@@ -75,9 +78,11 @@ bool sentence_boundary(const std::vector<CodepointSpan> & spans, size_t end) {
     if (is_ascii_sentence_break(next.text)) {
         return false;
     }
-    return stop != "." || !(is_unicode_letter(next.codepoint) ||
-                            is_unicode_number(next.codepoint) ||
-                            is_unicode_mark(next.codepoint));
+    if (stop != "." || (end > 1 && is_ascii_sentence_break(spans[end - 2].text))) {
+        return true;
+    }
+    return !is_unicode_letter(next.codepoint) && !is_unicode_number(next.codepoint) &&
+           !is_unicode_mark(next.codepoint);
 }
 
 // Closing quotes and brackets that end a sentence together with the stop before
