@@ -69,7 +69,7 @@ audiocpp_cli --task tts --family mesm_tts \
     --request-option 'phonemes=["hɛl oʊ wɜɹld"]' --out out.wav
 ```
 
-Synthesis runs at 11-15x realtime on an ordinary CPU (see Speed). The model
+Synthesis runs at 20-25x realtime on an ordinary CPU (see Speed). The model
 draws its own excitation noise, so two runs differ slightly in the noisy
 parts; `--seed` makes a run reproducible.
 
@@ -138,12 +138,13 @@ realtime factor (higher is better), measured with the ggml graph runtime:
 
 | variant | CPU | Vulkan |
 |---|---:|---:|
-| Heart v2f (fp32) | 14.2x | 12.9x |
-| Heart v2g | 14.8x | — |
-| Phonon (bryony, fp32) | 11.6x | 10.6x |
+| Heart v2f (fp32) | 19.9x | 19.0x |
+| Heart v2g | 21.9x | 23.1x |
+| Phonon (bryony, fp32) | 25.0x | 21.4x |
 
-Vulkan is not faster for this family: the graphs are small and dominated by
-bandwidth-light elementwise work, so dispatch overhead offsets the kernel
-win. All variants synthesize comfortably faster than realtime on ordinary
-CPUs. `--metrics` prints per-request RTF, and with `--log` the timing log
-reports `session.wall_ms` per request.
+Vulkan lands in the same range as CPU for this family: the graphs are small
+and bandwidth-light, so dispatch overhead offsets the kernel win (v2g flips
+slightly ahead on Vulkan; Phonon stays slightly behind). All variants
+synthesize comfortably faster than realtime on ordinary CPUs. `--metrics`
+prints per-request RTF, and with `--log` the timing log reports
+`session.wall_ms` per request.
