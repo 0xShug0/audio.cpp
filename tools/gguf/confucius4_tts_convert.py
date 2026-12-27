@@ -96,47 +96,6 @@ def prefixed_tensors(tensors: OrderedDict[str, torch.Tensor], prefix: str) -> Or
     return OrderedDict((f"{prefix}.{key}", value) for key, value in tensors.items())
 
 
-def effective_weight_norm(v: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
-    if v.ndim < 2 or g.shape[0] != v.shape[0]:
-        raise RuntimeError(f"unsupported weight_norm tensor shapes: v={tuple(v.shape)} g={tuple(g.shape)}")
-    dims = tuple(range(1, v.ndim))
-    norm = torch.linalg.vector_norm(v.float(), ord=2, dim=dims, keepdim=True)
-    if torch.any(norm == 0):
-        raise RuntimeError("weight_norm source contains a zero norm row")
-    g_view = g.float().reshape((g.shape[0],) + (1,) * (v.ndim - 1))
-    return prepare_tensor((v.float() * (g_view / norm)).to(v.dtype))
-
-
-def materialize_weight_norm(state: OrderedDict[str, torch.Tensor]) -> OrderedDict[str, torch.Tensor]:
-    out: OrderedDict[str, torch.Tensor] = OrderedDict()
-    consumed: set[str] = set()
-    for key, value in state.items():
-        if key in consumed:
-            continue
-        if key.endswith(".parametrizations.weight.original1"):
-            prefix = key[: -len(".parametrizations.weight.original1")]
-            g_key = prefix + ".parametrizations.weight.original0"
-            if g_key in state:
-                out[prefix + ".weight"] = effective_weight_norm(value, state[g_key])
-                consumed.add(key)
-                consumed.add(g_key)
-                continue
-        if key.endswith(".weight_v"):
-            prefix = key[: -len(".weight_v")]
-            g_key = prefix + ".weight_g"
-            if g_key in state:
-                out[prefix + ".weight"] = effective_weight_norm(value, state[g_key])
-                consumed.add(key)
-                consumed.add(g_key)
-                continue
-        if key.endswith(".parametrizations.weight.original0") or key.endswith(".weight_g"):
-            continue
-        out[key] = value
-    if not out:
-        raise RuntimeError("weight_norm materialization produced an empty state")
-    return out
-
-
 def safetensors_info(path: Path) -> dict[str, Any]:
     tensor_count = 0
     total_tensor_bytes = 0
