@@ -7,7 +7,7 @@
 #include "engine/framework/audio/reference_audio_frontend.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/io/safetensors.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
@@ -300,11 +300,11 @@ private:
             assets_->config.codec, execution_context());
         if (!speaker_) {
             modules::CampplusEncoderConfig config;
-            config.weight_layout = modules::CampplusEncoderWeightLayout::Fused;
-            config.normalize_partial_segment_by_full_length = true;
-            speaker_ = std::make_unique<modules::CampplusEncoderComponent>(
-                modules::CampplusEncoderComponent::load_from_tensor_source(
-                    assets_->speaker_weights, options().backend, config));
+            config.segment_mean = engine::modules::CampplusSegmentMean::IncludePadding;
+            speaker_ = std::make_unique<modules::CampplusEncoderRuntime>(
+                *assets_->speaker_weights, execution_context(), config,
+                modules::CampplusEncoderOptions{assets::TensorStorageType::Native, "speaker_encoder",
+                                               modules::CampplusEncoderWeightLayout::Fused});
         }
         const auto features = audio::ReferenceAudioFrontend::campplus_fbank_16k(
             audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
@@ -335,7 +335,7 @@ private:
     modules::MingAudioDecoder decoder_;
     runtime::StreamingAudioController<float> streaming_audio_;
     std::unique_ptr<modules::MingAudioEncoder> encoder_;
-    std::unique_ptr<modules::CampplusEncoderComponent> speaker_;
+    std::unique_ptr<modules::CampplusEncoderRuntime> speaker_;
     int sample_rate_ = 0;
     bool reference_cache_ = true;
 };

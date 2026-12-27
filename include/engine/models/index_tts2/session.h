@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/streaming_tts_session.h"
@@ -11,7 +12,6 @@
 #include "engine/models/index_tts2/s2mel.h"
 #include "engine/models/index_tts2/semantic_codec.h"
 #include "engine/models/index_tts2/semantic_encoder.h"
-#include "engine/models/index_tts2/style_encoder.h"
 #include "engine/models/index_tts2/tokenizer_text.h"
 #include "engine/models/index_tts2/vocoder.h"
 
@@ -56,7 +56,7 @@ private:
         IndexTTS2AudioIdentity identity;
         IndexTTS2SemanticEmbedding semantic;
         IndexTTS2MelOutput reference_mel;
-        IndexTTS2StyleEmbedding style;
+        engine::modules::CampplusEncoderOutputs style;
         IndexTTS2S2MelSequence prompt_condition;
     };
 
@@ -88,7 +88,7 @@ private:
 
     std::vector<float> explicit_emotion_matrix_vector(
         const std::vector<float> & emotion_weights,
-        const IndexTTS2StyleEmbedding & style,
+        const engine::modules::CampplusEncoderOutputs & style,
         bool use_random,
         uint32_t seed) const;
 
@@ -108,7 +108,7 @@ private:
     IndexTTS2TextTokenizer tokenizer_;
     std::unique_ptr<IndexTTS2Wav2Vec2BertRuntime> semantic_encoder_;
     std::unique_ptr<IndexTTS2SemanticCodecRuntime> semantic_codec_;
-    std::unique_ptr<IndexTTS2CampplusStyleEncoder> style_encoder_;
+    std::unique_ptr<engine::modules::CampplusEncoderRuntime> style_encoder_;
     std::unique_ptr<IndexTTS2GptRuntime> gpt_;
     std::unique_ptr<IndexTTS2S2MelRuntime> s2mel_;
     std::unique_ptr<IndexTTS2BigVganVocoder> vocoder_;

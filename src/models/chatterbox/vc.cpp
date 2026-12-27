@@ -78,7 +78,7 @@ runtime::AudioBuffer normalize_chatterbox_vc_audio_mono(
 
 ChatterboxVCComponent::ChatterboxVCComponent(
     modules::S3TokenizerRuntime tokenizer_component,
-    engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder,
+    std::unique_ptr<modules::CampplusEncoderRuntime> speaker_encoder,
     std::unique_ptr<engine::codecs::s3gen::S3GenRuntime> s3gen,
     ChatterboxPromptPrepConfig prompt_prep_config,
     bool mem_saver)
@@ -116,7 +116,7 @@ EmbedReferenceOutputs ChatterboxVCComponent::prepare_target(const runtime::Audio
         normalize_chatterbox_vc_audio_mono(target_voice, 24000),
         prompt_prep_config_.decoder_condition_samples);
     const auto target_16k = normalize_chatterbox_vc_audio_mono(target_24k, 16000);
-    return prepare_s3_reference(tokenizer_, speaker_encoder_, target_24k, target_16k);
+    return prepare_s3_reference(tokenizer_, *speaker_encoder_, target_24k, target_16k);
 }
 
 ChatterboxVoiceConversionOutputs ChatterboxVCComponent::convert(

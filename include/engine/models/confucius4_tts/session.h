@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/model_spec/metadata.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/session_base.h"
@@ -8,7 +9,6 @@
 #include "engine/models/confucius4_tts/request.h"
 #include "engine/models/confucius4_tts/s2a.h"
 #include "engine/models/confucius4_tts/semantic_encoder.h"
-#include "engine/models/confucius4_tts/style_encoder.h"
 #include "engine/models/confucius4_tts/t2s.h"
 #include "engine/models/confucius4_tts/tokenizer_text.h"
 #include "engine/models/confucius4_tts/vocoder.h"
@@ -29,7 +29,7 @@ struct ConfuciusReferenceIdentity {
 struct ConfuciusPreparedVoice {
     ConfuciusPreparedReferenceAudio audio;
     ConfuciusSemanticEmbedding semantic;
-    ConfuciusStyleEmbedding style;
+    engine::modules::CampplusEncoderOutputs style;
 };
 
 class ConfuciusSession final
@@ -76,7 +76,7 @@ private:
     std::shared_ptr<const engine::model_spec::ModelContract> contract_;
     ConfuciusTextTokenizer tokenizer_;
     std::unique_ptr<ConfuciusWav2Vec2BertRuntime> semantic_encoder_;
-    std::unique_ptr<ConfuciusCampplusStyleEncoder> style_encoder_;
+    std::unique_ptr<engine::modules::CampplusEncoderRuntime> style_encoder_;
     std::unique_ptr<ConfuciusT2SRuntime> t2s_;
     std::unique_ptr<ConfuciusS2ARuntime> s2a_;
     std::unique_ptr<ConfuciusBigVganVocoder> vocoder_;

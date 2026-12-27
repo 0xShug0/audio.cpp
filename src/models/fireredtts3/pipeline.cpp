@@ -7,7 +7,7 @@
 #include "engine/framework/audio/kaldi_fbank.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/profiler.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/sampling/hf_sampler.h"
 #include "engine/framework/sampling/torch_random.h"
@@ -267,7 +267,7 @@ public:
         if (flow_) {
             flow_->release_graph();
         }
-        campplus_.release_runtime_graph();
+        if (campplus_) campplus_->release_runtime_graphs();
     }
 
 private:
@@ -292,13 +292,13 @@ private:
         }
         ensure_campplus_loaded();
         auto speaker_features = campplus_fbank(entry.prompt_audio_24k);
-        auto speaker = campplus_.embed_from_features(
+        auto speaker = campplus_->embed_from_features(
             speaker_features,
             static_cast<int64_t>(speaker_features.size()) / 80,
             80);
         entry.speaker_embedding = std::move(speaker.embedding);
         if (mem_saver_) {
-            campplus_ = modules::CampplusEncoderComponent();
+            campplus_.reset();
         }
 
         reference_voice_cache_.put(key, std::move(entry));
@@ -311,18 +311,13 @@ private:
     }
 
     void ensure_campplus_loaded() {
-        if (campplus_.weights() != nullptr) {
+        if (campplus_) {
             return;
         }
-        modules::CampplusEncoderConfig campplus_config;
-        campplus_config.feat_dim = 80;
-        campplus_config.embedding_size = assets_->base.speaker_dim;
-        campplus_config.tensor_prefix = "campplus";
-        campplus_config.weight_storage_type = storage_type_;
-        campplus_ = modules::CampplusEncoderComponent::load_from_tensor_source(
-            assets_->campplus_weights,
-            execution_.config(),
-            std::move(campplus_config));
+        campplus_ = std::make_unique<engine::modules::CampplusEncoderRuntime>(
+            *assets_->campplus_weights, execution_,
+            engine::modules::CampplusEncoderConfig{80, assets_->base.speaker_dim},
+            engine::modules::CampplusEncoderOptions{storage_type_, ""});
     }
 
     std::vector<float> flow_one_patch(
@@ -411,7 +406,7 @@ private:
     bool mem_saver_ = false;
     sampling::TorchCudaSamplingPolicy sampling_policy_;
     assets::TensorStorageType storage_type_ = assets::TensorStorageType::Native;
-    modules::CampplusEncoderComponent campplus_;
+    std::unique_ptr<engine::modules::CampplusEncoderRuntime> campplus_;
     runtime::CacheSlots<ReferenceVoiceCacheKey, ReferenceVoiceCacheEntry, ReferenceVoiceCacheKeyEqual> reference_voice_cache_;
     std::unique_ptr<FireRedQwen3ARRuntime> ar_;
     std::unique_ptr<FireRedRedAeRuntime> redae_;

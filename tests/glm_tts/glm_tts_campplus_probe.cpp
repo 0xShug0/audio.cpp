@@ -1,7 +1,7 @@
 #include "engine/community_models/glm_tts/assets.h"
 #include "engine/community_models/glm_tts/frontend.h"
 #include "engine/framework/audio/wav_reader.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 
 #include <exception>
 #include <iomanip>
@@ -27,17 +27,9 @@ int main(int argc, char ** argv) try {
         engine::models::glm_tts::compute_glm_tts_campplus_fbank(audio);
 
     engine::modules::CampplusEncoderConfig config;
-    config.feat_dim = 80;
-    config.embedding_size = 192;
-    config.weight_storage_type =
-        engine::assets::TensorStorageType::Native;
-    config.normalize_partial_segment_by_full_length = true;
-    auto encoder =
-        engine::modules::CampplusEncoderComponent::
-            load_from_tensor_source(
-                assets->campplus_weights,
-                {engine::core::BackendType::Cpu, 0, 8},
-                config);
+    config.segment_mean = engine::modules::CampplusSegmentMean::IncludePadding;
+    engine::core::ExecutionContext execution({engine::core::BackendType::Cpu, 0, 8});
+    engine::modules::CampplusEncoderRuntime encoder(*assets->campplus_weights, execution, config);
     const auto output = encoder.embed_from_features(
         fbank.values, fbank.frames, fbank.dims);
 

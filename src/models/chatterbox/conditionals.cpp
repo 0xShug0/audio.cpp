@@ -1,6 +1,7 @@
 #include "engine/models/chatterbox/conditionals.h"
 
 #include "components/audio_processing.h"
+#include "components/component_weights.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/waveform_ops.h"
 #include "engine/framework/debug/profiler.h"
@@ -52,7 +53,7 @@ runtime::AudioBuffer resample_mono_audio(
 
 EmbedReferenceOutputs prepare_s3_reference(
     const modules::S3TokenizerRuntime & tokenizer,
-    const CAMPPlusEncoderComponent & speaker_encoder,
+    const modules::CampplusEncoderRuntime & speaker_encoder,
     const runtime::AudioBuffer & audio_24k,
     const runtime::AudioBuffer & audio_16k) {
     EmbedReferenceOutputs result;
@@ -60,7 +61,8 @@ EmbedReferenceOutputs prepare_s3_reference(
     auto prompt_mel = components::compute_s3_prompt_mel(audio_24k);
     result.prompt_mel_ms = engine::debug::elapsed_ms(prompt_mel_start);
     const auto speaker_start = std::chrono::steady_clock::now();
-    auto speaker_embedding = speaker_encoder.embed_from_audio(audio_16k);
+    const auto fbank = components::compute_campplus_fbank(audio_16k);
+    auto speaker_embedding = speaker_encoder.embed_from_features(fbank.features, fbank.frames, fbank.dims);
     result.speaker_ms = engine::debug::elapsed_ms(speaker_start);
     const auto gen_tokenizer_start = std::chrono::steady_clock::now();
     auto gen_prompt_tokens = tokenizer.tokenize(audio_16k);
@@ -90,7 +92,7 @@ EmbedReferenceOutputs prepare_s3_reference(
 ChatterboxConditionalsComponent::ChatterboxConditionalsComponent(
     engine::models::chatterbox::VoiceEncoderComponent voice_encoder,
     modules::S3TokenizerRuntime tokenizer,
-    engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder,
+    std::unique_ptr<modules::CampplusEncoderRuntime> speaker_encoder,
     ChatterboxPromptPrepConfig config)
     : voice_encoder_(std::move(voice_encoder)),
       tokenizer_(std::move(tokenizer)),
@@ -128,7 +130,7 @@ ChatterboxConditionalsOutputs ChatterboxConditionalsComponent::prepare(
 
     ChatterboxConditionalsOutputs outputs;
     const auto gen_start = std::chrono::steady_clock::now();
-    outputs.gen = prepare_s3_reference(tokenizer_, speaker_encoder_, generator_audio, generator_audio_16k);
+    outputs.gen = prepare_s3_reference(tokenizer_, *speaker_encoder_, generator_audio, generator_audio_16k);
     outputs.gen_ms = engine::debug::elapsed_ms(gen_start);
     engine::debug::timing_log_scalar("chatterbox.voice_clone.prepare.gen.total_ms", outputs.gen_ms);
     engine::debug::timing_log_scalar("chatterbox.voice_clone.prepare.gen.prompt_mel_ms", outputs.gen.prompt_mel_ms);

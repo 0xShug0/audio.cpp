@@ -312,20 +312,12 @@ GlmTTSFlowRuntime & GlmTTSSession::flow() {
     return *flow_;
 }
 
-modules::CampplusEncoderComponent & GlmTTSSession::campplus() {
+modules::CampplusEncoderRuntime & GlmTTSSession::campplus() {
     if (campplus_ == nullptr) {
         modules::CampplusEncoderConfig config;
-        config.feat_dim = 80;
-        config.embedding_size = 192;
-        config.weight_storage_type = weight_storage_type_;
-        config.normalize_partial_segment_by_full_length = true;
-        campplus_ =
-            std::make_unique<modules::CampplusEncoderComponent>(
-                modules::CampplusEncoderComponent::
-                    load_from_tensor_source(
-                        assets_->campplus_weights,
-                        options().backend,
-                        config));
+        config.segment_mean = engine::modules::CampplusSegmentMean::IncludePadding;
+        campplus_ = std::make_unique<modules::CampplusEncoderRuntime>(
+            *assets_->campplus_weights, execution_context(), config, modules::CampplusEncoderOptions{weight_storage_type_});
     }
     return *campplus_;
 }

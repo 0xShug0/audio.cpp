@@ -39,7 +39,7 @@ public:
     ChatterboxConditionalsComponent(
         engine::models::chatterbox::VoiceEncoderComponent voice_encoder,
         modules::S3TokenizerRuntime tokenizer,
-        engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder,
+        std::unique_ptr<modules::CampplusEncoderRuntime> speaker_encoder,
         ChatterboxPromptPrepConfig config = {});
 
     const ChatterboxPromptPrepConfig & config() const noexcept;
@@ -51,7 +51,7 @@ public:
 private:
     engine::models::chatterbox::VoiceEncoderComponent voice_encoder_;
     modules::S3TokenizerRuntime tokenizer_;
-    engine::models::chatterbox::CAMPPlusEncoderComponent speaker_encoder_;
+    std::unique_ptr<modules::CampplusEncoderRuntime> speaker_encoder_;
     ChatterboxPromptPrepConfig config_;
 };
 

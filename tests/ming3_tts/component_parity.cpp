@@ -8,7 +8,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/safetensors.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
@@ -320,10 +320,9 @@ int main(int argc, char ** argv) try {
     }
     if (!speaker_weights.empty()) {
         engine::modules::CampplusEncoderConfig speaker_config;
-        speaker_config.weight_layout = engine::modules::CampplusEncoderWeightLayout::Fused;
-        speaker_config.normalize_partial_segment_by_full_length = true;
-        auto encoder = engine::modules::CampplusEncoderComponent::load_from_tensor_source(
-            engine::assets::open_tensor_source(speaker_weights), backend, speaker_config);
+        speaker_config.segment_mean = engine::modules::CampplusSegmentMean::IncludePadding;
+        engine::modules::CampplusEncoderRuntime encoder(*engine::assets::open_tensor_source(speaker_weights), execution, speaker_config,
+            {engine::assets::TensorStorageType::Native, "speaker_encoder", engine::modules::CampplusEncoderWeightLayout::Fused});
         const auto shape = fixture->require_metadata("speaker.features").shape;
         const auto start = std::chrono::steady_clock::now();
         const auto actual = encoder.embed_from_features(fixture->require_f32("speaker.features"), shape.at(0), shape.at(1));

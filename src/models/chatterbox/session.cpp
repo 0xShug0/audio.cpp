@@ -204,10 +204,9 @@ std::unique_ptr<ChatterboxTTSComponent> make_chatterbox_component_for_language(
     auto s3gen = std::make_unique<engine::codecs::s3gen::S3GenRuntime>(
         assets.s3gen_weights, execution_context, s3gen_config,
         engine::codecs::s3gen::S3GenRuntimeOptions{component_weight_storage_type});
-    auto campplus_encoder = CAMPPlusEncoderComponent::load_from_source(
-        assets.s3gen_weights,
-        execution_context,
-        component_weight_storage_type);
+    auto campplus_encoder = std::make_unique<modules::CampplusEncoderRuntime>(
+        *assets.s3gen_weights, execution_context, modules::CampplusEncoderConfig{},
+        modules::CampplusEncoderOptions{component_weight_storage_type});
     release_tensor_storage(assets);
     return std::make_unique<ChatterboxTTSComponent>(
         std::move(t3_weights),
@@ -234,10 +233,9 @@ std::unique_ptr<ChatterboxVCComponent> make_chatterbox_vc_component(
     auto s3gen = std::make_unique<engine::codecs::s3gen::S3GenRuntime>(
         assets.s3gen_weights, execution_context, s3gen_config,
         engine::codecs::s3gen::S3GenRuntimeOptions{component_weight_storage_type});
-    auto campplus_encoder = CAMPPlusEncoderComponent::load_from_source(
-        assets.s3gen_weights,
-        execution_context,
-        component_weight_storage_type);
+    auto campplus_encoder = std::make_unique<modules::CampplusEncoderRuntime>(
+        *assets.s3gen_weights, execution_context, modules::CampplusEncoderConfig{},
+        modules::CampplusEncoderOptions{component_weight_storage_type});
     release_tensor_storage(assets);
     return std::make_unique<ChatterboxVCComponent>(
         std::move(s3_tokenizer),

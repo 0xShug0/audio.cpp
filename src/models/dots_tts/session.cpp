@@ -468,7 +468,7 @@ DotsSession::PromptConditioning DotsSession::prepare_prompt_conditioning(const D
             assets_->config.vocoder.sample_rate,
             assets_->config.patch_size * audio_vae_.hop_size(),
             request.reference.duration_seconds);
-        auto speaker = speaker_encoder_.embed_from_features(
+        auto speaker = speaker_encoder_->embed_from_features(
             prepared.speaker_fbank.values,
             prepared.speaker_fbank.frames,
             prepared.speaker_fbank.dims);
@@ -869,7 +869,7 @@ std::vector<DotsLatentMatrix> DotsSession::generate_edit_latent_patches(
                 16000,
                 resample_options);
         const auto fbank = compute_dots_speaker_fbank_16k(source_16k);
-        auto speaker = speaker_encoder_.embed_from_features(fbank.values, fbank.frames, fbank.dims);
+        auto speaker = speaker_encoder_->embed_from_features(fbank.values, fbank.frames, fbank.dims);
         for (float & value : speaker.embedding) {
             value *= request.generation.speaker_scale;
         }
@@ -1222,19 +1222,13 @@ runtime::AudioBuffer DotsSession::synthesize_streaming_segment(
 }
 
 void DotsSession::ensure_speaker_encoder_loaded() {
-    if (speaker_encoder_.weights() != nullptr) {
+    if (speaker_encoder_) {
         return;
     }
-    engine::modules::CampplusEncoderConfig speaker_config;
-    speaker_config.feat_dim = 80;
-    speaker_config.embedding_size = assets_->config.campplus_embedding_size;
-    speaker_config.tensor_prefix = "model";
-    speaker_config.weight_storage_type = speaker_encoder_weight_storage_type_;
-    speaker_config.stats_variance_floor = 1.0e-2F;
-    speaker_encoder_ = engine::modules::CampplusEncoderComponent::load_from_tensor_source(
-        assets_->speaker_encoder_weights,
-        options().backend,
-        std::move(speaker_config));
+    speaker_encoder_ = std::make_unique<engine::modules::CampplusEncoderRuntime>(
+        *assets_->speaker_encoder_weights, execution_context(),
+        engine::modules::CampplusEncoderConfig{80, assets_->config.campplus_embedding_size, engine::modules::CampplusSegmentMean::ValidFrames, 1.0e-2F},
+        engine::modules::CampplusEncoderOptions{speaker_encoder_weight_storage_type_, "model"});
 }
 
 void DotsSession::ensure_audio_vae_loaded() {
@@ -1286,7 +1280,7 @@ void DotsSession::release_conditioning_phase_components() {
     if (!mem_saver_) {
         return;
     }
-    speaker_encoder_ = engine::modules::CampplusEncoderComponent();
+    speaker_encoder_.reset();
     audio_vae_ = DotsAudioVAEComponent();
 }
 

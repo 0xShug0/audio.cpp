@@ -54,6 +54,7 @@ Run `framework_encoder_lifecycle_test` with `--model`, `--component`, the inputs
 
 | Component | Compatible checkpoint | Prefix | Additional arguments |
 |---|---|---|---|
+| `campplus` | IndexTTS2 or CosyVoice3 GGUF | `campplus` | 16 kHz mono WAV, add `--fused --include-padding` for CosyVoice3 |
 | `ecapa` | Qwen3-TTS Base GGUF | `model_weights` | Checks fixed-size embeddings across reference length changes |
 | `qwen3` | M5-TTS GGUF | `codec` | `--attention eager` or `--attention flash` |
 | `s3` | Chatterbox GGUF or KittenTTS2 GGUF (add `--f32` for KittenTTS2) | `s3gen` | Mono speech |

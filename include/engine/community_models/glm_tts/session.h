@@ -6,7 +6,7 @@
 #include "engine/community_models/glm_tts/llama.h"
 #include "engine/community_models/glm_tts/speech_tokenizer.h"
 #include "engine/community_models/glm_tts/tokenizer_text.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/modules/vocoders/hift_vocoder.h"
 #include "engine/framework/model_spec/metadata.h"
 #include "engine/framework/runtime/cache_slots.h"
@@ -63,7 +63,7 @@ private:
     GlmTTSSpeechTokenizer & speech_tokenizer();
     GlmTTSLlamaRuntime & llama();
     GlmTTSFlowRuntime & flow();
-    modules::CampplusEncoderComponent & campplus();
+    modules::CampplusEncoderRuntime & campplus();
     modules::HiftVocoderComponent & hift();
     const ReferenceCacheEntry & resolve_reference(
         const runtime::AudioBuffer & audio);
@@ -84,7 +84,7 @@ private:
     std::unique_ptr<GlmTTSSpeechTokenizer> speech_tokenizer_;
     std::unique_ptr<GlmTTSLlamaRuntime> llama_;
     std::unique_ptr<GlmTTSFlowRuntime> flow_;
-    std::unique_ptr<modules::CampplusEncoderComponent> campplus_;
+    std::unique_ptr<modules::CampplusEncoderRuntime> campplus_;
     std::unique_ptr<modules::HiftVocoderComponent> hift_;
 };
 
