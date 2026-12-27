@@ -320,6 +320,12 @@ core::TensorValue add_bias_if_needed(
     core::validate_shape(*bias, core::TensorShape::from_dims({out_channels}), "bias");
     const auto output_contiguous = tensor_layout::ensure_contiguous_layout_if_needed(ctx, output);
     const auto bias_view = core::reshape_tensor(ctx, *bias, core::TensorShape::from_dims({1, out_channels, 1}));
+    // On CPU add an F32 bias by broadcasting: ggml_repeat would first materialize the whole [T, C] bias, which is a
+    // large share of the time of convolution-heavy decoders. Same additions, so the result is bit-exact.
+    if (ctx.backend_type == core::BackendType::Cpu && bias_view.tensor->type == GGML_TYPE_F32 &&
+        ggml_can_repeat(bias_view.tensor, output_contiguous.tensor)) {
+        return core::wrap_tensor(ggml_add(ctx.ggml, output_contiguous.tensor, bias_view.tensor), output.shape, GGML_TYPE_F32);
+    }
     const auto bias_expanded = core::wrap_tensor(ggml_repeat(ctx.ggml, bias_view.tensor, output_contiguous.tensor), output.shape, GGML_TYPE_F32);
     return core::wrap_tensor(ggml_add(ctx.ggml, output_contiguous.tensor, bias_expanded.tensor), output.shape, GGML_TYPE_F32);
 }
