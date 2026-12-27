@@ -1515,6 +1515,12 @@ endif()
 if (piper_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(piper_tts_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
     target_compile_definitions(piper_tts_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_PIPER=1)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if (Python3_Interpreter_FOUND)
+        add_test(NAME piper_tts_conversion_test
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/piper_tts/test_conversion.py")
+        set_tests_properties(piper_tts_conversion_test PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 # pocket_tts
