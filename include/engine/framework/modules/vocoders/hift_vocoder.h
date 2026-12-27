@@ -5,7 +5,7 @@
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/core/module.h"
-#include "engine/framework/modules/optimizations/conv1d_direct.h"
+#include "engine/framework/modules/conv_modules.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -82,10 +82,8 @@ struct HiftVocoderWeights {
         int64_t pad_right = 0;
         int64_t dilation = 1;
         bool use_bias = false;
-        // conv1d_direct: the packed weights and the op's parameters (set at load, read when a graph runs); empty when
-        // the convolution runs through ggml_conv_1d.
-        core::TensorValue direct_weight_tensor;
-        std::shared_ptr<const conv1d_direct::Params> direct_params;
+        Conv1dConfig direct_config;
+        engine::modules::Conv1dWeights direct_weights;
     };
 
     struct ConvTranspose1dWeights {

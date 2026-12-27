@@ -3,6 +3,7 @@
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/core/constant_tensor_cache.h"
 #include "engine/models/dbs/assets.h"
+#include "engine/framework/modules/conv_modules.h"
 #include "engine/models/dbs/lstm_cudnn.h"
 #include <unordered_map>
 
@@ -10,9 +11,14 @@ namespace engine::models::dbs {
 // Checkpoint binding and composite graph operations shared by both backbones.
 class GraphBuilder {
 public:
+    struct Projection {
+        modules::Conv1dConfig config;
+        modules::Conv1dWeights weights;
+    };
+    using PointwiseWeights = std::unordered_map<std::string, Projection>;
     GraphBuilder(core::PreparedGraph & owner, const std::unordered_map<std::string, core::TensorValue> & weights,
-                 const Assets & assets, bool cudnn_lstm, core::ConstantTensorCache * constants = nullptr)
-        : ctx(owner.build_context()), g(ctx.ggml), weights(weights), assets(assets), constants(constants), owner(owner),
+                 const PointwiseWeights & direct, const Assets & assets, bool cudnn_lstm, core::ConstantTensorCache * constants = nullptr)
+        : ctx(owner.build_context()), g(ctx.ggml), weights(weights), direct(direct), assets(assets), constants(constants), owner(owner),
           cudnn_lstm(cudnn_lstm) {}
     ggml_tensor * weight(const std::string & name) const;
     ggml_tensor * permute(ggml_tensor * x, int a, int b, int c, int d = 3) const;
@@ -38,6 +44,7 @@ private:
     ggml_tensor * injection(ggml_tensor * local, ggml_tensor * global, const std::string & name) const;
     ggml_tensor * attention(ggml_tensor * x, const std::string & name) const;
     const std::unordered_map<std::string, core::TensorValue> & weights;
+    const PointwiseWeights & direct;
     const Assets & assets;
     core::ConstantTensorCache * constants;
     core::PreparedGraph & owner;

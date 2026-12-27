@@ -2,7 +2,7 @@
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
-#include "engine/framework/modules/optimizations/conv1d_direct.h"
+#include "engine/framework/modules/conv1d_direct.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/sampling/noise.h"
 
