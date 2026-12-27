@@ -21,6 +21,8 @@ struct BackboneOptions {
     }();
     // Keep quantized expert banks in the CPU backend's repacked buffers when it has kernels for them.
     bool repack_experts = true;
+    // Keep one in-memory CPU prefill for repeated voice-cloning prompts.
+    bool reuse_prefill = false;
 };
 
 // The ZONOS3-Small backbone: 48 GDN / global-attention layers with Block AttnRes, a dense layer 0 and a 256-expert
