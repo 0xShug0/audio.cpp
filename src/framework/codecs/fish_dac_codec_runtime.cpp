@@ -396,7 +396,9 @@ core::TensorValue causal_conv1d(
         use_bias,
         bf16_compute,
     };
-    config.per_tap = layout == modules::Conv1dLayout::ChannelsLast && stride == 1 && !bf16_compute;
+    if (layout == modules::Conv1dLayout::ChannelsLast && stride == 1 && !bf16_compute) {
+        config.impl = modules::Conv1dImpl::PerTap;
+    }
     return modules::Conv1dModule(config).build(ctx, padded, weights, layout);
 }
 

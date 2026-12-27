@@ -556,7 +556,7 @@ ggml_tensor * causal_conv1d_channel_fast(
     const auto input = core::wrap_tensor(padded,
         core::TensorShape::from_dims({1, padded->ne[1], channels}), GGML_TYPE_F32);
     modules::Conv1dConfig config{channels, channels, kernel, 1, 0, dilation, true};
-    config.per_tap = true;
+    config.impl = modules::Conv1dImpl::PerTap;
     return modules::Conv1dModule(config).build(ctx, input, weights, modules::Conv1dLayout::ChannelsLast).tensor;
 }
 

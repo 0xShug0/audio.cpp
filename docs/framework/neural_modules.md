@@ -65,12 +65,12 @@ Match activation layout, masks, projection precision, activation function and ro
 | `FeedForwardConfig` | `hidden_size`, `intermediate_size`, `use_bias`, `activation`, `gelu_approximation` | `projection_precision`, `precision_policy` |
 | `GatedFeedForwardConfig` | Dimensions, `activation`, `packed_gate_first`, bias | `fused_swiglu`, projection precision, `round_projections/activation/product/output` |
 | `ScaledDotProductAttentionConfig` | `head_dim`, `causality`, optional `scale` | `lowering`, `precision` |
-| `Conv1dConfig` | Channels, `kernel_size`, `stride`, `padding`, `dilation`, bias | `bf16_compute`, `per_tap` |
+| `Conv1dConfig` | Channels, `kernel_size`, `stride`, `padding`, `dilation`, bias | `bf16_compute`, `impl` |
 | `Conv2dConfig` | Channels, per-axis kernel/stride/padding/dilation | `impl`, cuDNN/Metal lowering flags |
 
 SDPA's default `scale` is `1/sqrt(head_dim)`. For zero-padded head widths, set `head_dim` to the physical tensor width and supply the original mathematical scale explicitly. The optional tensor `score_scale` argument is supported by explicit lowering and preserves tensor arithmetic. `Flash` and `FlashPreserveViews` are separate lowerings; their name does not imply equal cost on all devices.
 
-`Conv1dModule` and `ConvTranspose1dModule` accept `Conv1dLayout::ChannelsLast` as the fourth argument to `build()` for [batch, frames, channels] input and output. The default is [batch, channels, frames]. Weight layouts stay the same. For pre-padded, stride-one convolutions, `Conv1dConfig::per_tap` lets consecutive layers keep channels contiguous. Eligible transposed convolutions consume channels-last input directly in the COL2IM path.
+`Conv1dModule` and `ConvTranspose1dModule` accept `Conv1dLayout::ChannelsLast` as the fourth argument to `build()` for [batch, frames, channels] input and output. The default is [batch, channels, frames]. Weight layouts stay the same. For pre-padded, stride-one convolutions, setting `Conv1dConfig::impl` to `Conv1dImpl::PerTap` lets consecutive layers keep channels contiguous. Eligible transposed convolutions consume channels-last input directly in the COL2IM path.
 
 `PointwiseConv1dConfig` defaults to convolution and channels-first activations. Select `PointwiseConv1dImpl::Linear` for a per-frame projection with [out, in] or [out, in, 1] weights. This replaces the former `quant` flag. The caller selects execution independently of weight precision. Set `layout` to `Conv1dLayout::ChannelsLast` when the preceding layer already produces [batch, frames, channels] to avoid transposing around the projection.
 

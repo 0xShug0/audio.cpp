@@ -491,7 +491,8 @@ core::TensorValue causal_conv1d(
         static_cast<int>(dilation),
         weights.bias.has_value(),
         false,
-        ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Vulkan,
+        ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Vulkan
+            ? modules::Conv1dImpl::PerTap : modules::Conv1dImpl::Default,
     }).build(ctx, padded, weights);
 }
 

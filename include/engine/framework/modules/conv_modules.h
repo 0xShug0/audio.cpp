@@ -8,6 +8,7 @@
 namespace engine::modules {
 
 enum class Conv1dLayout { ChannelsFirst, ChannelsLast };
+enum class Conv1dImpl { Default, PerTap };
 
 struct Conv1dConfig {
     int64_t in_channels = 0;
@@ -20,7 +21,7 @@ struct Conv1dConfig {
     // Preserve BF16 convolution and bias rounding, with F32 graph outputs.
     bool bf16_compute = false;
     // Stride-one, pre-padded convolution without an im2col matrix.
-    bool per_tap = false;
+    Conv1dImpl impl = Conv1dImpl::Default;
 };
 
 struct Conv1dWeights {
