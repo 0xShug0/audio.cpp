@@ -347,11 +347,11 @@ void test_lone_space_starts_word() {
     using namespace engine::community_models::parakeet_tdt;
     auto assets = std::make_shared<ParakeetTDTAssets>();
     assets->tokenizer = std::make_shared<engine::tokenizers::HuggingFaceTokenizerJson>(
-        std::vector<std::string>{"▁Artemis", "▁", "1", "▁flight"}, "▁", true);
+        std::vector<std::string>{"▁Artemis", "▁", "1", "▁flight", "▁normes", "▁belges", ":", "▁le"}, "▁", true);
     assets->config.frontend.hop_length = 1;
     assets->config.encoder.subsampling_factor = 1;
-    assets->config.blank_token_id = 4;
-    assets->config.pad_token_id = 5;
+    assets->config.blank_token_id = 8;
+    assets->config.pad_token_id = 9;
     auto weights = std::make_shared<ParakeetWeights>();
     weights->decoder.predictor = std::make_shared<TimestampPredictor>();
     engine::core::BackendConfig backend;
@@ -366,6 +366,20 @@ void test_lone_space_starts_word() {
         for (const auto & word : result.word_timestamps) words.push_back(word.word);
         engine::test::require(words == std::vector<std::string>({"Artemis", "1", "flight"}),
                              "a lone space token starts the next word");
+        const auto phrase = decoder.format_tokens({4, 5, 1, 6, 7}, {0, 10, 30, 40, 50},
+                                                  {5, 10, 2, 0, 5}, options, 120);
+        const auto & timed = phrase.word_timestamps;
+        if (word_end == ParakeetWordEnd::TokenDuration) {
+            engine::test::require(timed.size() == 3 && timed[1].word == "belges:" && timed[2].word == "le",
+                                  "stateless punctuation attaches across a bare marker");
+            engine::test::require(timed[1].span.start_sample == 10 && timed[1].span.end_sample == 20,
+                                  "neither the marker nor the colon extends speech");
+            engine::test::require(phrase.word_token_ends == std::vector<size_t>({1, 4, 5}),
+                                  "overlap ownership includes the marker and colon");
+        } else {
+            engine::test::require(timed.size() == 4 && timed[2].word == ":",
+                                  "next-word timing keeps the explicit boundary");
+        }
     }
 }
 

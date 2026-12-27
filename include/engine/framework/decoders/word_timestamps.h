@@ -19,6 +19,7 @@ enum class PieceRole {
     Speech,
     UntimedPunctuation, // Attach to the preceding word without extending its span or score.
     TrailingPunctuation, // Explicit tokenizer metadata. Retain spacing and duration.
+    AttachedPunctuation, // Consume a pending separator and extend the preceding token range.
 };
 
 struct WordPiece {
@@ -56,7 +57,7 @@ void group_word_pieces(size_t count, Read read, Emit emit,
         }
     };
     for (size_t i = 0; i < count; ++i) {
-        const WordPiece piece = read(i);
+        WordPiece piece = read(i);
         auto value = piece.text;
         if (value.empty()) continue;
         const bool marked = spacing == WordSpacing::Trim && value.substr(0, space.size()) == space;
@@ -81,6 +82,10 @@ void group_word_pieces(size_t count, Read read, Emit emit,
             // A decoded space closes the word even when attached to a mark.
             if (prefix) separated = true;
             continue;
+        }
+        if (piece.role == PieceRole::AttachedPunctuation) {
+            separated = false;
+            piece.role = PieceRole::TrailingPunctuation;
         }
         char32_t cp = 0;
         const bool single = boundary == WordBoundary::SpacesAndUnspacedScripts &&

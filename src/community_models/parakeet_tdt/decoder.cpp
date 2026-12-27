@@ -317,7 +317,7 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
     decoders::group_word_pieces(count, [&](size_t i) -> decoders::WordPiece {
         if (!visible(ids[i])) return {};
         return {vocab[ids[i]], natural && trailing_punctuation_[ids[i]]
-            ? decoders::PieceRole::TrailingPunctuation : decoders::PieceRole::Speech};
+            ? decoders::PieceRole::AttachedPunctuation : decoders::PieceRole::Speech};
     }, [&](const decoders::WordRange & word) {
         // Decode the complete word together for byte fallback. NeMo assigns delayed
         // punctuation to the previous emission, even across overlapping windows.
@@ -325,6 +325,8 @@ std::vector<runtime::WordTimestamp> ParakeetTDTDecoderRuntime::build_word_timest
         int64_t end = start(word.first);
         for (size_t i = word.first; i <= word.last; ++i) {
             if (!visible(ids[i])) continue;
+            // A standalone marker before delayed punctuation contributes neither text nor time.
+            if (natural && vocab[ids[i]] == "▁") continue;
             word_ids.push_back(ids[i]);
             if (natural && i != word.first && trailing_punctuation_[ids[i]]) continue;
             end = std::max(end, start(i) + std::max(durs[i], natural ? 0 : 1));
