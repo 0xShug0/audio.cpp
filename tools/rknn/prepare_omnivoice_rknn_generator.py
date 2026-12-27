@@ -296,11 +296,6 @@ def export_onnx(model_dir: Path, seq_len: int, guidance: float, out: Path,
     return out
 
 
-def input_shapes(seq_len: int, head_dim: int = 128) -> list[list[int]]:
-    return [[2, 8, seq_len], [2, seq_len], [2, 1, seq_len, seq_len],
-            [2, seq_len, head_dim // 2], [2, seq_len, head_dim // 2], [1]]
-
-
 def rope_tables(seq_len: int, head_dim: int, rope_theta: float) -> tuple[np.ndarray, np.ndarray]:
     """The ``[2,seq_len,head_dim/2]`` fp32 cos/sin RoPE tables for ``arange(seq_len)`` per row.
 
