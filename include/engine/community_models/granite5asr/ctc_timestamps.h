@@ -129,6 +129,34 @@ inline int64_t ctc_frame_to_input_sample(
         static_cast<double>(model_sample_rate)));
 }
 
+inline bool leading_symbol(uint32_t code) {
+    if (code == '"' || code == '$' || code == '(' || code == '[' || code == '{') {
+        return true;
+    }
+    if (code == 0x00A3 || code == 0x00A5 || code == 0x00AB || code == 0x00BB ||
+        code == 0x2039 || code == 0x203A) {
+        return true;
+    }
+    return (code >= 0x2018 && code <= 0x201F) ||
+        text::currency_symbols_block.contains(code) ||
+        (code >= 0x300C && code <= 0x300F);
+}
+
+// A piece that is only trailing punctuation is written onto the current word.
+// Its frames often run through the following pause, so they do not move the
+// word's end or enter its confidence. A leading symbol is ordinary word text.
+inline bool punctuation_only_piece(std::string_view piece) {
+    while (!piece.empty()) {
+        char32_t cp;
+        const auto width = text::try_decode_first(piece, cp);
+        if (!width || cp == '\'' || leading_symbol(cp)) return false;
+        if (cp < 128 ? text::is_ascii_alnum(cp) :
+            (text::is_unicode_letter(cp) || text::is_unicode_number(cp) || text::is_unicode_mark(cp))) return false;
+        piece.remove_prefix(width);
+    }
+    return true;
+}
+
 inline std::vector<runtime::WordTimestamp> words_from_decoded_ctc_pieces(
     const std::vector<DecodedCtcPiece> & pieces,
     int64_t samples_per_frame,
@@ -142,7 +170,9 @@ inline std::vector<runtime::WordTimestamp> words_from_decoded_ctc_pieces(
     std::vector<runtime::WordTimestamp> words;
     decoders::append_word_timestamps(words, pieces.size(), [&](size_t i) {
         const auto & piece = pieces[i];
-        return decoders::WordPiece{piece.text, decoders::PieceRole::AttachPunctuation, piece.log_prob_sum, piece.frames};
+        const auto role = punctuation_only_piece(piece.text)
+            ? decoders::PieceRole::UntimedPunctuation : decoders::PieceRole::Speech;
+        return decoders::WordPiece{piece.text, role, piece.log_prob_sum, piece.frames};
     }, [&](size_t first, size_t last) {
         const auto start = sample(pieces[first].start_frame);
         auto end = sample(pieces[last].end_frame);

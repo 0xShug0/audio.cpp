@@ -127,6 +127,15 @@ void test_samples_clamp_to_the_audio() {
   require_eq(past[0].span.end_sample, int64_t{5000}, "end not before start");
 }
 
+void test_punctuation_boundaries() {
+  const auto words = word_timestamps(
+      {span(0, 0, 1), span(1, 1, 2), span(2, 2, 3), span(3, 3, 4), span(4, 4, 5)},
+      {"▁hello", "▁", "!", "world", "+"}, 0, 1, 100);
+  require_eq(words.size(), size_t{2}, "separator before punctuation");
+  require_word(words[0], "hello!", 0, 1, "untimed punctuation after separator");
+  require_word(words[1], "world+", 3, 4, "untimed symbol");
+}
+
 void test_multilingual_pieces() {
   const auto words = word_timestamps(
       {span(1, 0, 1), span(2, 1, 2), span(3, 2, 3), span(4, 3, 4), span(5, 4, 5)},
@@ -140,6 +149,7 @@ void test_multilingual_pieces() {
 
 int main() {
   try {
+    test_punctuation_boundaries();
     test_multilingual_pieces();
     test_tags_are_skipped_and_frames_drop_the_query_prefix();
     test_each_cjk_character_is_a_word_and_punctuation_joins_it();

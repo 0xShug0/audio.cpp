@@ -17,7 +17,7 @@ enum class WordSpacing { Trim, Preserve };
 enum class MarkerTiming { Separator, IncludeSentencePiece, IncludeInNextWord };
 enum class PieceRole {
     Speech,
-    AttachPunctuation, // Classify after removing the boundary. Punctuation has no acoustic evidence.
+    UntimedPunctuation, // Attach to the preceding word without extending its span or score.
     TrailingPunctuation, // Explicit tokenizer metadata. Retain spacing and duration.
 };
 
@@ -47,6 +47,7 @@ void group_word_pieces(size_t count, Read read, Emit emit,
     WordRange word{};
     size_t pending = count;
     std::string pending_space;
+    bool separated = false;
     bool after_single = false;
     const auto flush = [&] {
         if (!word.text.empty()) {
@@ -69,23 +70,25 @@ void group_word_pieces(size_t count, Read read, Emit emit,
                                (marked && marker == MarkerTiming::IncludeSentencePiece);
             pending = timed ? i : count;
             if (spacing == WordSpacing::Preserve) pending_space = piece.text;
-            // A standalone marker starts a new word even before punctuation (",000").
-            flush();
+            // Keep the previous word available for untimed punctuation across a separator.
+            separated = true;
             after_single = false;
             continue;
         }
         value.remove_prefix(prefix);
+        if (piece.role == PieceRole::UntimedPunctuation) {
+            if (!word.text.empty()) word.text += value;
+            // A decoded space closes the word even when attached to a mark.
+            if (prefix) separated = true;
+            continue;
+        }
         char32_t cp = 0;
         const bool single = boundary == WordBoundary::SpacesAndUnspacedScripts &&
                             text::try_decode_first(value, cp) && text::is_unspaced_script(cp);
-        if (piece.role == PieceRole::AttachPunctuation &&
-            !(single && text::is_cjk_unified_ideograph(cp)) && text::is_trailing_punctuation(value)) {
-            if (!word.text.empty()) word.text += value;
-            continue;
-        }
         const bool trailing = piece.role == PieceRole::TrailingPunctuation ||
             (after_single && !single && !marked && !prefix && text::is_trailing_punctuation(value));
-        if (!trailing && (marked || prefix || after_single || single)) flush();
+        if (separated || (!trailing && (marked || prefix || after_single || single))) flush();
+        separated = false;
         if (word.text.empty()) {
             word.first = marked || prefix ? i : std::min(pending, i);
             if (spacing == WordSpacing::Preserve) {
