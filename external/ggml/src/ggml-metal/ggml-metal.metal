@@ -4154,6 +4154,83 @@ kernel void kernel_mul_mv_q8_0_f32(
     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
+// Opt-in two-row matvec: computes both src1 rows in one pass over src0 rows.
+// Dispatched only when the lowering guard in ggml-metal-ops.cpp and the
+// supports_op check in ggml-metal-device.m accept the op.
+[[host_name("kernel_mul_mv_q8_0_f32_pair")]]
+kernel void kernel_mul_mv_q8_0_f32_pair(
+        constant ggml_metal_kargs_mul_mv & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        threadgroup  char * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+    constexpr short NR0 = N_R0_Q8_0;
+    const short NSG = FC_mul_mv_nsg;
+    constexpr short NW  = N_SIMDWIDTH;
+    constexpr short NQ  = 8;
+
+    const int nb = args.ne00/QK8_0;
+    const int r0 = tgpig.x*NR0;
+
+    device const float * y[2];
+    y[0] = (device const float *) (src1);
+    y[1] = (device const float *) (src1 + args.nb11);
+
+    device const block_q8_0 * ax[NR0];
+    FOR_UNROLL (short row = 0; row < NR0; ++row) {
+        const uint64_t offset0 = min(r0 + row, args.ne01 - 1)*args.nb01;
+
+        ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
+    }
+
+    float sumf[2][NR0] = {};
+
+    const short ix = tiisg/(NW/NQ);
+    const short il = tiisg%(NW/NQ);
+    const int ib0 = sgitg*NQ + ix;
+
+    device const float * yb[2];
+    yb[0] = y[0] + ib0*QK8_0 + il*NQ;
+    yb[1] = y[1] + ib0*QK8_0 + il*NQ;
+
+    // each thread in a SIMD group deals with NQ quants at a time
+    for (int ib = ib0; ib < nb; ib += NSG*NQ) {
+        float yl[2][NQ];
+        FOR_UNROLL (short col = 0; col < 2; ++col) {
+            for (short i = 0; i < NQ; ++i) {
+                yl[col][i] = yb[col][i];
+            }
+        }
+
+        FOR_UNROLL (short row = 0; row < NR0; ++row) {
+            device const int8_t * qs = ax[row][ib].qs + il*NQ;
+            const float d = ax[row][ib].d;
+
+            FOR_UNROLL (short col = 0; col < 2; ++col) {
+                float sumq = 0.f;
+                FOR_UNROLL (short i = 0; i < NQ; ++i) {
+                    sumq += qs[i] * yl[col][i];
+                }
+
+                sumf[col][row] += sumq*d;
+            }
+        }
+
+        yb[0] += NSG*NQ*QK8_0;
+        yb[1] += NSG*NQ*QK8_0;
+    }
+
+    // pair lowering requires ne12 == ne13 == 1, so the result holds exactly two
+    // contiguous [ne0] rows: one per src1 row.
+    device float * dst_f32 = (device float *) dst;
+
+    helper_mv_reduce_and_write<NR0>(dst_f32,            sumf[0], r0, args.ne01, tiisg, sgitg, shmem);
+    helper_mv_reduce_and_write<NR0>(dst_f32 + args.ne0, sumf[1], r0, args.ne01, tiisg, sgitg, shmem + NW*NR0*sizeof(float));
+}
+
 template<short NR0, typename args_t>
 void kernel_mul_mv_fp8_f32_impl(
         args_t args,
