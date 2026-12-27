@@ -499,7 +499,15 @@ class TextSide::Impl {
 
   private:
     // Traces must own their storage: a view's buffer can be recycled by later nodes.
+    // Only the functionally consumed anchors are worth materializing without
+    // trace retention: the duration anchors drive the length regulator, and
+    // mlp_out / lstm_norm / proj_ln are the decoder's inputs. Everything else
+    // exists for the parity fixtures; with retention off it is neither copied
+    // into the graph nor read back.
     void trace(core::ModuleBuildContext & context, const std::string & name, ggml_tensor * tensor) {
+        if (!retain_traces_ && name != "dur_sums" && name != "dur_proj" && name != "mlp_out" &&
+            name != "lstm_norm" && name != "proj_ln")
+            return;
         traces_[name] = ggml_cont(context.ggml, tensor);
     }
 
