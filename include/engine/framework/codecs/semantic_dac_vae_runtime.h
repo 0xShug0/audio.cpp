@@ -27,6 +27,8 @@ struct SemanticDacVaeRuntimeOptions {
     size_t graph_arena_bytes = 32ull * 1024ull * 1024ull;
     size_t weight_context_bytes = 32ull * 1024ull * 1024ull;
     assets::TensorStorageType weight_storage_type = assets::TensorStorageType::Native;
+    // Enable GGML_OP_SNAKE_1D for all Snake layers when Metal is the backend.
+    bool enable_metal_snake_fusion = true;
 };
 
 // Semantic DACVAE's continuous posterior mean, with frame-major codebook_dim

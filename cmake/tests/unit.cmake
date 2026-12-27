@@ -177,6 +177,9 @@ if (ENGINE_ENABLE_METAL)
     set_tests_properties(snake1d_metal_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# semantic_dac_vae_runtime: toggle topology, parity, and graph allocation diagnostics
+add_engine_test(semantic_dac_vae_runtime_test tests/unittests/test_semantic_dac_vae_runtime.cpp)
+
 # device_denoiser_runtime
 add_engine_test(device_denoiser_runtime_test
     tests/unittests/test_device_denoiser_runtime.cpp
