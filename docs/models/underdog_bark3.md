@@ -99,7 +99,7 @@ route. These use the ordinary legacy server, without parallel-runtime flags.
 | `max_tokens` | `int` | `0` | Maximum TDT generated tokens; 0 or omitted uses the model-derived limit. Declared range: minimum 0. |
 | `keep_language_tags` | `bool` | `false` | Keep language tag tokens in decoded text; default false. |
 | `audio_chunk_mode` | `auto`, `fixed`, `vad`, `none` | `auto` | Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed. |
-| `audio_chunk_duration_sec` | `float` | Model/session default | VAD maximum chunk duration; omitted inherits the session duration. Fixed/long_form windows use the session setting, not this request override. Declared range: minimum 0.001. |
+| `audio_chunk_duration_sec` | `float` | `30` | VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override. Declared range: minimum 0.001. |
 | `hotwords` | `string` | Model/session default | Optional native vocabulary bias: comma-separated terms or a JSON list; up to 25 terms. |
 | `hotwords_score` | `float` | `2.0` | Phonon-2/Bark native matching-piece logit bonus; duration scores and blank are not biased. Declared range: minimum 0, maximum 100. |
 

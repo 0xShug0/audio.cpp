@@ -165,7 +165,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 | `max_tokens` | `int` | `0` | Maximum TDT generated tokens; 0 or omitted uses the model-derived limit. Declared range: minimum 0. |
 | `keep_language_tags` | `bool` | `false` | Keep language tag tokens in decoded text; default false. |
 | `audio_chunk_mode` | `auto`, `fixed`, `vad`, `none` | `auto` | Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed. |
-| `audio_chunk_duration_sec` | `float` | Model/session default | VAD maximum chunk duration; omitted inherits the session duration. Fixed/long_form windows use the session setting, not this request override. Declared range: minimum 0.001. |
+| `audio_chunk_duration_sec` | `float` | `30` | VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override. Declared range: minimum 0.001. |
 
 ## Session Options (use with `--session-option`)
 
@@ -337,8 +337,9 @@ unchanged unless the stateless strategy is explicitly selected.
 
 Set `--request-option audio_chunk_mode=vad` to use Silero VAD-planned speech
 spans instead of fixed windows. VAD mode uses
-`audio_chunk_duration_sec` as the maximum speech chunk duration, falling back to
-`parakeet_tdt.audio_chunk_duration_sec` when omitted. `parakeet_tdt.vad_model_path`
+`audio_chunk_duration_sec` as the maximum speech chunk duration. It defaults to
+30 seconds independently of the fixed-window center. For the previous two-second
+limit, pass `--request-option audio_chunk_duration_sec=2`. `parakeet_tdt.vad_model_path`
 locates the bundled Silero VAD model. `auto` keeps the existing Parakeet
 `offline_mode` behavior.
 
