@@ -34,6 +34,7 @@
 #include <csignal>
 #include <iostream>
 #include <istream>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -75,6 +76,19 @@ bool stop_requested() {
 
 std::atomic<bool> g_waiting_for_disconnect{false};
 std::atomic<bool> g_saw_disconnect{false};
+
+std::string payload(size_t length, unsigned char seed);
+
+// Large enough that a client which stops reading fills every socket buffer.
+constexpr size_t kLargeStreamPieces = 256;
+constexpr size_t kLargeStreamPieceBytes = 64 * 1024;
+
+// Held while a large stream is written, as the server holds a model.
+std::mutex g_model_mutex;
+std::atomic<int> g_streams_finished{0};
+std::atomic<int> g_streams_failed{0};
+std::atomic<int> g_last_stream_ms{0};
+std::atomic<int> g_stream_send_timeout_ms{0};
 
 // Reports what the body stream actually yielded, so a test can tell a complete
 // body from a truncated one and a truncation from an error.
@@ -120,6 +134,41 @@ public:
                 }
                 writer.write(bin);
                 writer.write("!");
+            };
+            return response;
+        }
+        if (request.path == "/test/large-sse" || request.path == "/test/large-raw") {
+            minitts::server::HttpResponse response;
+            response.content_type =
+                request.path == "/test/large-sse" ? "text/event-stream" : "application/octet-stream";
+            response.stream_body = [](minitts::server::HttpStreamWriter & writer) {
+                const std::lock_guard<std::mutex> model(g_model_mutex);
+                const auto start = std::chrono::steady_clock::now();
+                try {
+                    for (size_t i = 0; i < kLargeStreamPieces; ++i) {
+                        writer.write(payload(kLargeStreamPieceBytes, static_cast<unsigned char>(i)));
+                    }
+                } catch (const std::exception &) {
+                    g_streams_failed.fetch_add(1);
+                    // The client reads again by now. A recipe can still write from another thread.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    writer.write("late");
+                    return;
+                }
+                g_last_stream_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start).count());
+                g_streams_finished.fetch_add(1);
+            };
+            return response;
+        }
+        if (request.path == "/test/failing-sse" || request.path == "/test/large-failing-sse") {
+            minitts::server::HttpResponse response;
+            response.content_type = "text/event-stream";
+            const size_t extra =
+                request.path == "/test/large-failing-sse" ? kLargeStreamPieces * kLargeStreamPieceBytes : 0;
+            response.stream_body = [extra](minitts::server::HttpStreamWriter & writer) {
+                writer.write("data: first\n\n");
+                throw std::runtime_error("model failed" + std::string(extra, 'x'));
             };
             return response;
         }
@@ -196,6 +245,10 @@ public:
         return tight;
     }
 
+    int stream_send_timeout_ms() const override {
+        return g_stream_send_timeout_ms.load();
+    }
+
     mutable std::atomic<int> limits_queries{0};
 };
 
@@ -258,10 +311,16 @@ void send_raw(socket_t handle, const std::string & data) {
     }
 }
 
-std::string read_reply(socket_t handle) {
+// A positive pause makes a slow client that never stops reading.
+std::string read_reply(socket_t handle, size_t pause_every = 0, int pause_ms = 0) {
     std::string reply;
     char buffer[4096];
+    size_t next_pause = pause_every;
     for (;;) {
+        if (pause_every > 0 && reply.size() >= next_pause) {
+            next_pause += pause_every;
+            std::this_thread::sleep_for(std::chrono::milliseconds(pause_ms));
+        }
 #ifdef _WIN32
         const int received = recv(handle, buffer, sizeof(buffer), 0);
 #else
@@ -317,6 +376,43 @@ std::string round_trip(const std::vector<std::string> & chunks, bool terminate =
     close_socket(handle);
     return reply;
 }
+
+#if !defined(AUDIOCPP_TEST_PARALLEL_HTTP)
+// Returns the body of a chunked reply. `complete` is false without the final chunk.
+std::string dechunk(const std::string & reply, bool & complete) {
+    complete = false;
+    std::string body;
+    size_t at = reply.find("\r\n\r\n");
+    require(at != std::string::npos, "chunked reply has no headers");
+    at += 4;
+    for (;;) {
+        const size_t end = reply.find("\r\n", at);
+        if (end == std::string::npos) {
+            return body;
+        }
+        const size_t size = std::stoul(reply.substr(at, end - at), nullptr, 16);
+        if (size == 0) {
+            complete = reply.compare(end, std::string::npos, "\r\n\r\n") == 0;
+            return body;
+        }
+        body.append(reply, end + 2, size);
+        at = end + 2 + size + 2;
+        if (at > reply.size()) {
+            return body;
+        }
+    }
+}
+
+constexpr int kStreamSendTimeoutMs = 2000;
+
+// A fixed receive buffer keeps the kernel from absorbing a large stream.
+socket_t connect_with_small_buffer() {
+    const socket_t handle = connect_to_server();
+    const int receive_bytes = 64 * 1024;
+    setsockopt(handle, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char *>(&receive_bytes), sizeof(receive_bytes));
+    return handle;
+}
+#endif
 
 bool contains(const std::string & haystack, const std::string & needle) {
     return haystack.find(needle) != std::string::npos;
@@ -913,6 +1009,70 @@ int main(int argc, char ** argv) {
             before,
             "live-ingest limits must not be resolved for a non-live route");
     }
+
+#if !defined(AUDIOCPP_TEST_PARALLEL_HTTP)
+    // A streamed response is written while the model is held, so a client that stops
+    // reading must be dropped, and one that is only slow must not be.
+    {
+        std::string expected;
+        for (size_t i = 0; i < kLargeStreamPieces; ++i) {
+            expected += payload(kLargeStreamPieceBytes, static_cast<unsigned char>(i));
+        }
+        g_stream_send_timeout_ms = kStreamSendTimeoutMs;
+        for (const std::string path : {"/test/large-sse", "/test/large-raw"}) {
+            const int failed = g_streams_failed.load();
+            const socket_t stalled = connect_with_small_buffer();
+            send_raw(stalled, headers_for(path.c_str(), false));
+            for (int attempt = 0; attempt < 1200 && g_streams_failed.load() == failed; ++attempt) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            const bool dropped = g_streams_failed.load() == failed + 1;
+            if (!dropped) {
+                close_socket(stalled);
+            }
+            require(dropped, "a client that stopped reading must not hold the model: " + path);
+            bool complete = true;
+            const std::string partial = dechunk(read_reply(stalled), complete);
+            close_socket(stalled);
+            require(!complete, "a dropped stream must not look complete: " + path);
+            require(expected.compare(0, partial.size(), partial) == 0,
+                    "a dropped stream must hold only stream bytes: " + path);
+
+            for (const int pause_ms : {0, 100}) {
+                const int finished = g_streams_finished.load();
+                const socket_t handle = connect_with_small_buffer();
+                send_raw(handle, headers_for(path.c_str(), false));
+                const std::string body = dechunk(read_reply(handle, 512 * 1024, pause_ms), complete);
+                close_socket(handle);
+                require(complete && body == expected,
+                        "a client that keeps reading must get the whole stream: " + path);
+                require_eq(g_streams_finished.load(), finished + 1, "stream must finish: " + path);
+                require(pause_ms == 0 || g_last_stream_ms.load() > kStreamSendTimeoutMs,
+                        "the slow client must take longer than the send timeout");
+            }
+        }
+
+        // A model failure is not a send failure: the client still gets the error event
+        // and a complete body.
+        const socket_t handle = connect_to_server();
+        send_raw(handle, headers_for("/test/failing-sse", false));
+        bool complete = false;
+        const std::string body = dechunk(read_reply(handle), complete);
+        close_socket(handle);
+        require(complete && contains(body, "data: first") && contains(body, "model failed"),
+                "a failed stream must end with an error event: " + body);
+
+        // The error event itself can time out. No second response may follow the headers.
+        const socket_t late = connect_with_small_buffer();
+        send_raw(late, headers_for("/test/large-failing-sse", false));
+        std::this_thread::sleep_for(std::chrono::milliseconds(kStreamSendTimeoutMs * 5 / 2));
+        const std::string reply = read_reply(late);
+        close_socket(late);
+        g_stream_send_timeout_ms = 0;
+        require(contains(reply, "HTTP/1.1 200") && !contains(reply, "HTTP/1.1 500"),
+                "a stream that started must not turn into an error response");
+    }
+#endif
 
     } catch (const std::exception & error) {
         std::cerr << "framing failure: " << error.what() << '\n';

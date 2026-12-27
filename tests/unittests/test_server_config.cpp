@@ -851,6 +851,29 @@ void test_cancel_on_disconnect_defaults_and_overrides() {
             "an explicit false wins over the UI");
 }
 
+void test_stream_send_timeout_ms_defaults_and_overrides() {
+    const auto root = make_temp_root();
+
+    const auto load = [&](const std::string & name, const std::string & fields) {
+        return minitts::server::load_server_config(write_config(root, name, "{" + fields + kMinimalModel + "}"));
+    };
+
+    require(load("send_timeout_default.json", "").stream_send_timeout_ms == 0,
+            "stream_send_timeout_ms is off when omitted");
+    require(load("send_timeout_set.json", R"("stream_send_timeout_ms": 30000,)").stream_send_timeout_ms == 30000,
+            "stream_send_timeout_ms is read from the config");
+
+    for (const std::string value : {"-1", "1.5", "\"30000\"", "4294967296"}) {
+        bool rejected = false;
+        try {
+            (void) load("send_timeout_bad.json", "\"stream_send_timeout_ms\": " + value + ",");
+        } catch (const std::runtime_error & error) {
+            rejected = std::string(error.what()).find("stream_send_timeout_ms") != std::string::npos;
+        }
+        require(rejected, "stream_send_timeout_ms " + value + " is rejected");
+    }
+}
+
 void test_negative_idle_unload_ms_is_rejected() {
     const auto root = make_temp_root();
     const auto config_path = write_config(
@@ -1516,6 +1539,7 @@ int main() {
         test_idle_unload_ms_defaults_and_overrides();
         test_negative_idle_unload_ms_is_rejected();
         test_cancel_on_disconnect_defaults_and_overrides();
+        test_stream_send_timeout_ms_defaults_and_overrides();
         test_min_free_memory_mb_defaults_and_overrides();
         test_negative_min_free_memory_mb_is_rejected();
         test_resample_kernel_cache_mb_defaults_and_overrides();

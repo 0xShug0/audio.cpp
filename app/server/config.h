@@ -112,6 +112,10 @@ struct ServerConfig {
     bool cancels_on_disconnect() const {
         return cancel_on_disconnect.value_or(ui_enabled && ui_requested);
     }
+    // How long a streamed response waits for a client that accepts no data. The model is
+    // held meanwhile. 0 waits until the client reads or disconnects. The live routes use
+    // live_ingest.send_timeout_ms instead.
+    int stream_send_timeout_ms = 0;
     // Upper bound on how many models may be resident in memory at once. Loading a
     // model past the limit first unloads the least recently used idle model (its
     // next request reloads it), so a multi-model config can run on a device that

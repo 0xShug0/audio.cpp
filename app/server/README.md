@@ -630,6 +630,24 @@ With the setting on, in the default runtime:
 - A client that half-closes its socket after sending the request, as `nc -N`
   does, counts as disconnected.
 
+### Stalled streaming clients
+
+A streamed response is written while its model is held. By default, a client that
+stays connected but stops reading keeps the model busy until it reads again or
+disconnects. Set the top-level `"stream_send_timeout_ms": 30000` to drop a client
+that accepts no data for that long. The connection is closed without the final
+chunk, so the client can tell that the response is incomplete.
+
+- This covers every streamed response of the default runtime. The live routes use
+  [`live_ingest.send_timeout_ms`](api.md#post-v1audiotranscriptionslive) instead,
+  which is on by default. `--parallel-jobs` ignores this setting.
+- The limit applies to one send. Dropping a client can take a few seconds more than
+  twice the limit, because a send that moved some bytes before it stalled is tried
+  once more, and the system can restart its timer.
+- A client that plays audio as it arrives can make a send wait for several seconds,
+  because TCP reports free space only after a good part of the receive buffer has
+  been read. Keep the limit well above 10 s for such clients.
+
 ### Offline and streaming sessions
 
 For streaming endpoints, configure the model with `"mode": "streaming"` and
