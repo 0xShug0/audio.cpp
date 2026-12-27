@@ -667,6 +667,15 @@ int main(int argc, char ** argv) {
                 check_host_bank_failures(path, execution, names, reference, pinned);
             }
             cache_assignment_order(execution, *source);
+#if defined(__APPLE__)
+            if (execution.backend_type() == core::BackendType::Cpu || execution.backend_type() == core::BackendType::Metal) {
+                moe::EngineConfig pread;
+                pread.residency = moe::Residency::Staged;
+                pread.cache_slots = pread.read_threads = 4;
+                pread.pread_experts = true;
+                compare(execution, *source, pread, 7, true);
+            }
+#endif
             {
                 detail::ExpertStorage store(path, false, 1, execution.backend(), moe::prepare_policy({}).eviction, 3);
                 const auto group = store.add_group(names, execution.backend(), 2);

@@ -1,5 +1,6 @@
 #include "moe_engine_internal.h"
 
+#include "engine/framework/core/backend.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/binary.h"
@@ -21,8 +22,8 @@
 #include <unordered_set>
 #include <utility>
 
-#if defined(__APPLE__) && !defined(_OPENMP)
-#include <dispatch/dispatch.h>
+#if defined(__APPLE__)
+#include "apple_expert_reader.h"
 #endif
 
 namespace engine::moe::detail {
@@ -179,6 +180,43 @@ public:
         return cache.slots;
     }
 
+#if defined(__APPLE__)
+    std::unique_ptr<AppleExpertReader> positional;
+    std::vector<AppleExpertReader::Range> ranges;
+
+    // Write directly only into contiguous plain CPU tensors. Other buffers (including
+    // Metal private storage) use the normal staging and ggml upload path.
+    bool read_misses(Group & group, std::byte * staging) {
+        const auto started = std::chrono::steady_clock::now();
+        bool cpu_slots = core::is_host_backend(group.backend) &&
+            ggml_backend_buffer_get_type(group.buffer) == ggml_backend_cpu_buffer_type();
+        for (size_t p = 0; cpu_slots && p < group.tensors.size(); ++p) {
+            const auto * tensor = group.tensors[p];
+            cpu_slots = tensor->data && ggml_is_contiguous(tensor) &&
+                tensor->nb[2] == group.projections[p].expert_bytes;
+        }
+
+        ranges.clear();
+        const auto count = group.misses.size();
+        size_t offset = 0;
+        for (size_t p = 0; p < group.projections.size(); ++p) {
+            const auto & projection = group.projections[p];
+            const auto bytes = projection.expert_bytes;
+            auto * base = cpu_slots ? static_cast<std::byte *>(group.tensors[p]->data) : staging + offset;
+            for (size_t m = 0; m < count; ++m) {
+                const auto & miss = group.misses[m];
+                ranges.push_back({base + (cpu_slots ? miss.slot : m) * bytes,
+                    projection.offset + static_cast<size_t>(miss.id) * bytes, bytes});
+            }
+            offset += count * bytes;
+        }
+        positional->read(ranges, read_threads);
+        stats.bytes_read += offset;
+        stats.read_ms += debug::elapsed_ms(started);
+        return cpu_slots;
+    }
+#endif
+
     const std::vector<int32_t> & stage(const std::vector<int32_t> & ids, size_t index) {
         const auto stage_started = std::chrono::steady_clock::now();
         auto & group = *groups.at(index);
@@ -236,14 +274,22 @@ public:
             if (file.tellg() < static_cast<std::streamoff>(bank_index->blob().size()))
                 throw std::runtime_error("failed to read selected expert: GGUF was truncated");
         }
+        bool copy_mapping = !direct && !misses.empty();
+        bool in_cpu_slots = false;
+#if defined(__APPLE__)
+        if (positional && copy_mapping) {
+            in_cpu_slots = read_misses(group, staging);
+            copy_mapping = false;
+        }
+#endif
         size_t offset = 0;
-        // Projection ranges in staging do not overlap. Post each upload before
-        // reading the next projection, then wait before reusing any range.
-        for (size_t p = 0; p < group.projections.size(); ++p) {
+        // Projection ranges in staging do not overlap. The positional path fills
+        // every range before the first upload. The mapped path fills one at a time.
+        for (size_t p = 0; !in_cpu_slots && p < group.projections.size(); ++p) {
             const auto & projection = group.projections[p];
             const auto bytes = projection.expert_bytes;
             auto started = std::chrono::steady_clock::now();
-            if (!direct && !misses.empty()) {
+            if (copy_mapping) {
                 if (read_threads == 1 || misses.size() == 1) {
                     for (size_t m = 0; m < misses.size(); ++m) {
                         std::memcpy(staging + offset + m * bytes,
@@ -445,8 +491,17 @@ size_t MappedBanks::viewed_bytes() const noexcept { return impl_->bytes; }
 
 ExpertStorage::ExpertStorage(const std::filesystem::path & path, bool pin_experts, size_t read_threads,
     ggml_backend_t host_buffer_backend,
-    std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction, int64_t host_slots)
+    std::function<std::unique_ptr<EvictionPolicy>(size_t)> eviction, int64_t host_slots, bool pread_experts)
     : impl_(std::make_unique<Impl>(path, pin_experts, read_threads, host_buffer_backend, std::move(eviction))) {
+    if (pread_experts) {
+#if defined(__APPLE__)
+        if (pin_experts || host_slots)
+            throw std::invalid_argument("MoE pread is incompatible with pinned experts or a host cache");
+        impl_->positional = std::make_unique<AppleExpertReader>(path);
+#else
+        throw std::invalid_argument("MoE pread is only available on Apple platforms");
+#endif
+    }
     impl_->host_slots = host_slots;
     if (host_slots) {
 #if defined(__linux__)

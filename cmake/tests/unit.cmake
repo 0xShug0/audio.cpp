@@ -264,6 +264,11 @@ add_engine_test(model_spec_system_test tests/unittests/test_model_spec_system.cp
 target_compile_definitions(model_spec_system_test
     PRIVATE AUDIOCPP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
+# Apple positional reads on synthetic GGUF expert banks
+if (APPLE)
+    add_engine_test(apple_expert_reader_test tests/unittests/test_apple_expert_reader.cpp)
+endif()
+
 # moe_engine
 add_engine_test(moe_engine_test tests/unittests/test_moe_engine.cpp --log)
 target_sources(moe_engine_test PRIVATE tests/unittests/test_allocation_failure.cpp)
