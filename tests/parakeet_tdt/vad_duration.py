@@ -23,16 +23,22 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         sequence = Path(tmp) / "requests.json"
         sequence.write_text(json.dumps(requests))
-        result = subprocess.run([
-            args.cli, "--task", "asr", "--family", "parakeet_tdt", "--model", args.model,
-            "--backend", args.backend, "--request-sequence", str(sequence),
-        ], stdout=subprocess.PIPE, text=True, check=True)
-    lines = [line.split("=", 1)[1] for line in result.stdout.splitlines() if line.startswith("text_output=")]
-    if len(lines) != 3 or not all(lines):
-        raise RuntimeError("expected three nonempty transcripts")
-    default, short, long = lines
-    if default != long:
-        raise RuntimeError("default VAD duration differs from 30 seconds")
+
+        def transcribe(*extra):
+            result = subprocess.run([
+                args.cli, "--task", "asr", "--family", "parakeet_tdt", "--model", args.model,
+                "--backend", args.backend, "--request-sequence", str(sequence), *extra,
+            ], stdout=subprocess.PIPE, text=True, check=True)
+            return [line.split("=", 1)[1] for line in result.stdout.splitlines() if line.startswith("text_output=")]
+
+        lines = transcribe()
+        if len(lines) != 3 or not all(lines):
+            raise RuntimeError("expected three nonempty transcripts")
+        default, short, long = lines
+        if default != long:
+            raise RuntimeError("default VAD duration differs from 30 seconds")
+        if transcribe("--session-option", "parakeet_tdt.audio_chunk_duration_sec=1") != lines:
+            raise RuntimeError("the streaming center duration changed VAD output")
     if short == long:
         raise RuntimeError("use speech that produces different transcripts at 2 and 30 seconds")
 
