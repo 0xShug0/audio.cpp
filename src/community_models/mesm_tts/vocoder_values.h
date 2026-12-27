@@ -104,16 +104,18 @@ inline double fn_tanh(double x) { return std::tanh(x); }
 // ONNX Round is half-to-even; nearbyint follows the default FE_TONEAREST mode.
 inline double fn_round(double x) { return std::nearbyint(x); }
 
-inline VocValue unary(const VocValue & a, double (*fn)(double)) {
+inline VocValue unary(const VocValue & a, double (*fn)(double), bool compute = true) {
     VocValue out = VocValue::make(a.type, a.shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     for (int64_t i = 0; i < a.count(); ++i) out.store(i, fn(a.at(i)));
     return out;
 }
 
-inline VocValue elementwise(const VocValue & a, const VocValue & b, double (*fn)(double, double)) {
+inline VocValue elementwise(const VocValue & a, const VocValue & b, double (*fn)(double, double), bool compute = true) {
     const VocDType type = promote(a.type, b.type);
     const std::vector<int64_t> shape = broadcast_shape(a.shape, b.shape);
     VocValue out = VocValue::make(type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     for (int64_t i = 0; i < out.count(); ++i) {
         const double x = a.at(broadcast_index(shape, a.shape, i));
         const double y = b.at(broadcast_index(shape, b.shape, i));
@@ -122,9 +124,10 @@ inline VocValue elementwise(const VocValue & a, const VocValue & b, double (*fn)
     return out;
 }
 
-inline VocValue compare(const VocValue & a, const VocValue & b, int kind) {
+inline VocValue compare(const VocValue & a, const VocValue & b, int kind, bool compute = true) {
     const std::vector<int64_t> shape = broadcast_shape(a.shape, b.shape);
     VocValue out = VocValue::make(kVocBool, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     for (int64_t i = 0; i < out.count(); ++i) {
         const double x = a.at(broadcast_index(shape, a.shape, i));
         const double y = b.at(broadcast_index(shape, b.shape, i));
@@ -134,10 +137,11 @@ inline VocValue compare(const VocValue & a, const VocValue & b, int kind) {
     return out;
 }
 
-inline VocValue where(const VocValue & cond, const VocValue & x, const VocValue & y) {
+inline VocValue where(const VocValue & cond, const VocValue & x, const VocValue & y, bool compute = true) {
     const VocDType type = promote(x.type, y.type);
     const std::vector<int64_t> shape = broadcast_shape(cond.shape, broadcast_shape(x.shape, y.shape));
     VocValue out = VocValue::make(type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     for (int64_t i = 0; i < out.count(); ++i) {
         const double c = cond.at(broadcast_index(shape, cond.shape, i));
         out.store(i, c != 0.0 ? x.at(broadcast_index(shape, x.shape, i))
@@ -146,7 +150,7 @@ inline VocValue where(const VocValue & cond, const VocValue & x, const VocValue 
     return out;
 }
 
-inline VocValue cast(const VocValue & in, int to) {
+inline VocValue cast(const VocValue & in, int to, bool compute = true) {
     VocDType type = kVocF32;
     if (to == 1) type = kVocF32;
     else if (to == 6) type = kVocI32;
@@ -154,20 +158,22 @@ inline VocValue cast(const VocValue & in, int to) {
     else if (to == 11) type = kVocF64;
     else throw std::runtime_error("mesm-tts vocoder: unsupported Cast target");
     VocValue out = VocValue::make(type, in.shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     for (int64_t i = 0; i < in.count(); ++i) out.store(i, in.at(i));
     return out;
 }
 
-inline VocValue clip(const VocValue & in, const VocValue * lo, const VocValue * hi) {
+inline VocValue clip(const VocValue & in, const VocValue * lo, const VocValue * hi, bool compute = true) {
     const double lo_value = lo ? lo->at(0) : -std::numeric_limits<double>::infinity();
     const double hi_value = hi ? hi->at(0) : std::numeric_limits<double>::infinity();
     VocValue out = VocValue::make(in.type, in.shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     for (int64_t i = 0; i < in.count(); ++i)
         out.store(i, std::min(std::max(in.at(i), lo_value), hi_value));
     return out;
 }
 
-inline VocValue matmul(const VocValue & a, const VocValue & b) {
+inline VocValue matmul(const VocValue & a, const VocValue & b, bool compute = true) {
     const VocDType type = promote(a.type, b.type);
     // numpy semantics: broadcast the leading dims, multiply the last two.
     if (a.shape.size() < 2 || b.shape.size() < 2)
@@ -196,6 +202,7 @@ inline VocValue matmul(const VocValue & a, const VocValue & b) {
     out_shape.push_back(m);
     out_shape.push_back(n);
     VocValue out = VocValue::make(type, out_shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     const int64_t batch_count = out.count() / (m * n);
     for (int64_t bi = 0; bi < batch_count; ++bi) {
         const int64_t a_base = broadcast_index(batch, a_batch, bi) * m * k;
@@ -234,7 +241,7 @@ inline void copy_span(VocValue & out, const VocValue & part, int64_t offset, int
     }
 }
 
-inline VocValue concat(const VocNode & node, const std::vector<VocValue> & env) {
+inline VocValue concat(const VocNode & node, const std::vector<VocValue> & env, bool compute = true) {
     const auto & first = env[node.inputs[0]];
     int axis = node.attrs.v[0];
     if (axis < 0) axis += static_cast<int>(first.shape.size());
@@ -248,6 +255,7 @@ inline VocValue concat(const VocNode & node, const std::vector<VocValue> & env) 
     }
     shape[static_cast<size_t>(axis)] = total;
     VocValue out = VocValue::make(promote(first.type, env[node.inputs[node.n_in - 1]].type), shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     int64_t offset = 0;
     for (uint16_t i = 0; i < node.n_in; ++i) {
         const auto & part = env[node.inputs[i]];
@@ -258,7 +266,7 @@ inline VocValue concat(const VocNode & node, const std::vector<VocValue> & env) 
     return out;
 }
 
-inline VocValue transpose(const VocValue & in, const VocNodeAttrs & attrs) {
+inline VocValue transpose(const VocValue & in, const VocNodeAttrs & attrs, bool compute = true) {
     std::vector<int64_t> perm;
     if (attrs.kind == 1) {
         perm.assign(attrs.v, attrs.v + in.shape.size());
@@ -270,6 +278,7 @@ inline VocValue transpose(const VocValue & in, const VocNodeAttrs & attrs) {
     std::vector<int64_t> shape(in.shape.size());
     for (size_t d = 0; d < perm.size(); ++d) shape[d] = in.shape[static_cast<size_t>(perm[d])];
     VocValue out = VocValue::make(in.type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     std::vector<int64_t> in_strides(in.shape.size(), 1);
     for (size_t d = in.shape.size(); d-- > 0;)
         if (d + 1 < in.shape.size()) in_strides[d] = in_strides[d + 1] * in.shape[d + 1];
@@ -287,7 +296,7 @@ inline VocValue transpose(const VocValue & in, const VocNodeAttrs & attrs) {
     return out;
 }
 
-inline VocValue reshape(const VocValue & in, const VocValue & shape_tensor) {
+inline VocValue reshape(const VocValue & in, const VocValue & shape_tensor, bool compute = true) {
     std::vector<int64_t> shape(shape_tensor.data.size(), 0);
     int64_t inferred = -1;
     int64_t known = 1;
@@ -311,11 +320,13 @@ inline VocValue reshape(const VocValue & in, const VocValue & shape_tensor) {
     if (product != in.count())
         throw std::runtime_error("mesm-tts vocoder: reshape size mismatch");
     VocValue out = VocValue::make(in.type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     std::copy(in.data.begin(), in.data.end(), out.data.begin());
     return out;
 }
 
-inline VocValue unsqueeze_squeeze(const VocValue & in, const VocValue & axes_tensor, bool unsqueeze) {
+inline VocValue unsqueeze_squeeze(const VocValue & in, const VocValue & axes_tensor, bool unsqueeze,
+                                    bool compute = true) {
     std::vector<bool> marked(static_cast<size_t>(in.shape.size()) + 8, false);
     for (int64_t i = 0; i < axes_tensor.count(); ++i) {
         int64_t axis = axes_tensor.ival(i);
@@ -335,11 +346,12 @@ inline VocValue unsqueeze_squeeze(const VocValue & in, const VocValue & axes_ten
             if (!marked[d]) shape.push_back(in.shape[d]);
     }
     VocValue out = VocValue::make(in.type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     std::copy(in.data.begin(), in.data.end(), out.data.begin());
     return out;
 }
 
-inline VocValue gather(const VocValue & data, const VocValue & indices, int axis) {
+inline VocValue gather(const VocValue & data, const VocValue & indices, int axis, bool compute = true) {
     const int64_t norm_axis = axis < 0 ? axis + static_cast<int64_t>(data.shape.size()) : axis;
     std::vector<int64_t> shape;
     for (int64_t d = 0; d < norm_axis; ++d) shape.push_back(data.shape[static_cast<size_t>(d)]);
@@ -347,6 +359,7 @@ inline VocValue gather(const VocValue & data, const VocValue & indices, int axis
     for (size_t d = static_cast<size_t>(norm_axis) + 1; d < data.shape.size(); ++d)
         shape.push_back(data.shape[d]);
     VocValue out = VocValue::make(data.type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     const int64_t outer = std::accumulate(shape.begin(), shape.begin() + norm_axis, int64_t{1},
                                           [](int64_t a, int64_t b) { return a * b; });
     const int64_t index_count = indices.count();
@@ -364,7 +377,7 @@ inline VocValue gather(const VocValue & data, const VocValue & indices, int axis
 }
 
 inline VocValue slice(const VocValue & data, const std::vector<VocValue> & env, const VocNode & node,
-                      const VocNodeAttrs & attrs) {
+                      const VocNodeAttrs & attrs, bool compute = true) {
     (void)attrs;
     const auto & starts = env[node.inputs[1]];
     const auto & ends = env[node.inputs[2]];
@@ -419,6 +432,7 @@ inline VocValue slice(const VocValue & data, const std::vector<VocValue> & env, 
         }
     }
     VocValue out = VocValue::make(data.type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     std::vector<int64_t> in_strides(static_cast<size_t>(rank), 1);
     for (int64_t d = rank; d-- > 0;)
         if (d + 1 < rank) in_strides[static_cast<size_t>(d)] = in_strides[static_cast<size_t>(d + 1)] * data.shape[static_cast<size_t>(d + 1)];
@@ -437,7 +451,7 @@ inline VocValue slice(const VocValue & data, const std::vector<VocValue> & env, 
     return out;
 }
 
-inline VocValue expand(const VocValue & in, const VocValue & target) {
+inline VocValue expand(const VocValue & in, const VocValue & target, bool compute = true) {
     // The Expand shape operand is a 1-D vector whose VALUES are the target
     // dims. ORT is lenient here: extents where the source is larger than the
     // target keep the source extent (max-broadcast), which the export relies on.
@@ -455,6 +469,7 @@ inline VocValue expand(const VocValue & in, const VocValue & target) {
         if (d + 1 < rank) src_strides[d] = src_strides[d + 1] * src[d + 1];
     }
     VocValue out = VocValue::make(in.type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     std::vector<int64_t> coord(rank, 0);
     for (int64_t i = 0; i < out.count(); ++i) {
         int64_t remaining = i;
@@ -469,7 +484,7 @@ inline VocValue expand(const VocValue & in, const VocValue & target) {
     return out;
 }
 
-inline VocValue pad(const VocValue & in, const VocValue & pads_tensor, int mode) {
+inline VocValue pad(const VocValue & in, const VocValue & pads_tensor, int mode, bool compute = true) {
     const size_t rank = in.shape.size();
     if (pads_tensor.count() < 2 * static_cast<int64_t>(rank))
         throw std::runtime_error("mesm-tts vocoder: pad operand shorter than 2*rank");
@@ -479,6 +494,7 @@ inline VocValue pad(const VocValue & in, const VocValue & pads_tensor, int mode)
     std::vector<int64_t> shape(rank);
     for (size_t d = 0; d < rank; ++d) shape[d] = in.shape[d] + lp[d] + rp[d];
     VocValue out = VocValue::make(in.type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     std::vector<int64_t> strides(rank, 1);
     for (size_t d = rank; d-- > 0;)
         if (d + 1 < rank) strides[d] = strides[d + 1] * in.shape[d + 1];
@@ -553,7 +569,8 @@ inline VocValue cumsum(const VocValue & in, const VocValue * axis_tensor, int ax
     return out;
 }
 
-inline VocValue reduce(const VocValue & in, const VocValue * axes_value, bool product, bool keepdims) {
+inline VocValue reduce(const VocValue & in, const VocValue * axes_value, bool product, bool keepdims,
+                            bool compute = true) {
     const int64_t rank = static_cast<int64_t>(in.shape.size());
     std::vector<bool> reduced(static_cast<size_t>(rank), false);
     if (axes_value != nullptr && axes_value->count() > 0) {
@@ -570,6 +587,7 @@ inline VocValue reduce(const VocValue & in, const VocValue * axes_value, bool pr
         else if (keepdims) shape.push_back(1);
     }
     VocValue out = VocValue::make(in.type, shape);
+    if (!compute) return out;  // shape-only: type and shape are the product
     for (int64_t i = 0; i < out.count(); ++i) out.store(i, product ? 1.0 : 0.0);
     // Stride of each kept dim in the output (row-major over kept dims).
     std::vector<int64_t> out_stride(static_cast<size_t>(rank), 1);
@@ -620,49 +638,49 @@ inline VocValue constant_of_shape(const VocValue & shape_tensor, const VocNodeAt
 // is an f32 graph: ORT rounds every f32 node output to float32. Emulating that
 // boundary keeps the folded constants and the native run on the reference's
 // numeric path. Genuine f64 tensors keep full precision.
-inline VocValue eval_node(const VocNode & node, const std::vector<VocValue> & env) {
+inline VocValue eval_node(const VocNode & node, const std::vector<VocValue> & env, bool compute = true) {
     auto input_of = [&](uint16_t i) -> const VocValue * {
         return node.inputs[i] == 65535 ? nullptr : &env[node.inputs[i]];
     };
     const auto & in0 = env[node.inputs[0]];
     VocValue out;
     switch (node.op) {
-        case VocOp::Add: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x + y; }); break;
-        case VocOp::Sub: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x - y; }); break;
-        case VocOp::Mul: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x * y; }); break;
-        case VocOp::Div: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x / y; }); break;
-        case VocOp::Min: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return std::min(x, y); }); break;
-        case VocOp::Sin: out = unary(in0, fn_sin); break;
-        case VocOp::Cos: out = unary(in0, fn_cos); break;
-        case VocOp::Exp: out = unary(in0, fn_exp); break;
-        case VocOp::Sqrt: out = unary(in0, fn_sqrt); break;
-        case VocOp::Floor: out = unary(in0, fn_floor); break;
-        case VocOp::Round: out = unary(in0, fn_round); break;
-        case VocOp::Tanh: out = unary(in0, fn_tanh); break;
-        case VocOp::Equal: out = compare(in0, env[node.inputs[1]], 0); break;
-        case VocOp::Less: out = compare(in0, env[node.inputs[1]], 1); break;
-        case VocOp::Greater: out = compare(in0, env[node.inputs[1]], 2); break;
-        case VocOp::Cast: out = cast(in0, node.attrs.v[0]); break;
-        case VocOp::Clip: out = clip(in0, input_of(1), input_of(2)); break;
-        case VocOp::Where: out = where(in0, env[node.inputs[1]], env[node.inputs[2]]); break;
-        case VocOp::MatMul: out = matmul(in0, env[node.inputs[1]]); break;
-        case VocOp::Concat: out = concat(node, env); break;
-        case VocOp::Transpose: out = transpose(in0, node.attrs); break;
-        case VocOp::Reshape: out = reshape(in0, env[node.inputs[1]]); break;
-        case VocOp::Unsqueeze: out = unsqueeze_squeeze(in0, env[node.inputs[1]], true); break;
-        case VocOp::Gather: out = gather(in0, env[node.inputs[1]], node.attrs.v[0]); break;
-        case VocOp::Slice: out = slice(in0, env, node, node.attrs); break;
-        case VocOp::Expand: out = expand(in0, env[node.inputs[1]]); break;
-        case VocOp::Pad: out = pad(in0, env[node.inputs[1]], node.attrs.v[0]); break;
+        case VocOp::Add: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x + y; }, compute); break;
+        case VocOp::Sub: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x - y; }, compute); break;
+        case VocOp::Mul: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x * y; }, compute); break;
+        case VocOp::Div: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return x / y; }, compute); break;
+        case VocOp::Min: out = elementwise(in0, env[node.inputs[1]], [](double x, double y) { return std::min(x, y); }, compute); break;
+        case VocOp::Sin: out = unary(in0, fn_sin, compute); break;
+        case VocOp::Cos: out = unary(in0, fn_cos, compute); break;
+        case VocOp::Exp: out = unary(in0, fn_exp, compute); break;
+        case VocOp::Sqrt: out = unary(in0, fn_sqrt, compute); break;
+        case VocOp::Floor: out = unary(in0, fn_floor, compute); break;
+        case VocOp::Round: out = unary(in0, fn_round, compute); break;
+        case VocOp::Tanh: out = unary(in0, fn_tanh, compute); break;
+        case VocOp::Equal: out = compare(in0, env[node.inputs[1]], 0, compute); break;
+        case VocOp::Less: out = compare(in0, env[node.inputs[1]], 1, compute); break;
+        case VocOp::Greater: out = compare(in0, env[node.inputs[1]], 2, compute); break;
+        case VocOp::Cast: out = cast(in0, node.attrs.v[0], compute); break;
+        case VocOp::Clip: out = clip(in0, input_of(1), input_of(2), compute); break;
+        case VocOp::Where: out = where(in0, env[node.inputs[1]], env[node.inputs[2]], compute); break;
+        case VocOp::MatMul: out = matmul(in0, env[node.inputs[1]], compute); break;
+        case VocOp::Concat: out = concat(node, env, compute); break;
+        case VocOp::Transpose: out = transpose(in0, node.attrs, compute); break;
+        case VocOp::Reshape: out = reshape(in0, env[node.inputs[1]], compute); break;
+        case VocOp::Unsqueeze: out = unsqueeze_squeeze(in0, env[node.inputs[1]], true, compute); break;
+        case VocOp::Gather: out = gather(in0, env[node.inputs[1]], node.attrs.v[0], compute); break;
+        case VocOp::Slice: out = slice(in0, env, node, node.attrs, compute); break;
+        case VocOp::Expand: out = expand(in0, env[node.inputs[1]], compute); break;
+        case VocOp::Pad: out = pad(in0, env[node.inputs[1]], node.attrs.v[0], compute); break;
         case VocOp::Range:
             out = range({env[node.inputs[0]], env[node.inputs[1]], env[node.inputs[2]]});
             break;
         case VocOp::CumSum: out = cumsum(in0, input_of(1), node.attrs.v[0]); break;
         case VocOp::ReduceProd:
-            out = reduce(in0, input_of(1), true, node.attrs.kind == 7 ? node.attrs.v[0] != 0 : true);
+            out = reduce(in0, input_of(1), true, node.attrs.kind == 7 ? node.attrs.v[0] != 0 : true, compute);
             break;
         case VocOp::ReduceSum:
-            out = reduce(in0, input_of(1), false, node.attrs.kind == 7 ? node.attrs.v[0] != 0 : true);
+            out = reduce(in0, input_of(1), false, node.attrs.kind == 7 ? node.attrs.v[0] != 0 : true, compute);
             break;
         case VocOp::Shape: out = shape_of(in0); break;
         case VocOp::ConstantOfShape: out = constant_of_shape(env[node.inputs[0]], node.attrs); break;

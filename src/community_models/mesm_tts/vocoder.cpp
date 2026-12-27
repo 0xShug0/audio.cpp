@@ -46,6 +46,14 @@ struct VocNodePlan {
 };
 
 // ggml's 4-D view of a logical shape (numpy order -> fastest-first).
+core::TensorShape shape_of_dims(const std::vector<int64_t> & dims) {
+    if (dims.empty() || dims.size() > 4) throw std::runtime_error("mesm-tts vocoder ggml: tensor rank above 4");
+    core::TensorShape shape;
+    shape.rank = dims.size();
+    for (size_t d = 0; d < dims.size(); ++d) shape.dims[d] = dims[d];
+    return shape;
+}
+
 std::array<int64_t, 4> to_ne(const std::vector<int64_t> & shape) {
     if (shape.size() > 4) throw std::runtime_error("mesm-tts vocoder ggml: tensor rank above 4");
     std::array<int64_t, 4> ne{1, 1, 1, 1};
@@ -154,13 +162,88 @@ class Vocoder::Impl {
             }
             constants_[static_cast<size_t>(entry.id)] = std::move(value);
         }
+        // Bind the program's immutable constants once through the framework
+        // weight store -- including the transposed layouts ggml_mul_mat needs
+        // -- so the runtime graph references persistent weight tensors and no
+        // request ever restages them. Only the dynamic boundary inputs and
+        // the shape-dependent folded values (gather indices, the length
+        // scalar) are written per run.
+        bind_weights();
+    }
+
+    // One store tensor per program constant, mirroring the staged layout the
+    // runtime path used before (i32 stays i32, everything else is f32).
+    ggml_tensor * store_constant(const core::TensorShape & shape, const VocValue & value) {
+        if (value.type == kVocI32) {
+            std::vector<int32_t> ints(value.data.size());
+            for (size_t i = 0; i < ints.size(); ++i) ints[i] = static_cast<int32_t>(std::llround(value.data[i]));
+            return weights_.make_tensor(shape, GGML_TYPE_I32, ints.data(), ints.size() * sizeof(int32_t)).tensor;
+        }
+        std::vector<float> floats(value.data.size());
+        for (size_t i = 0; i < floats.size(); ++i) floats[i] = static_cast<float>(value.data[i]);
+        return weights_.make_f32(shape, std::move(floats)).tensor;
+    }
+
+    void bind_weights() {
+        for (const auto & [id, value] : constants_) {
+            // Higher-rank constants never reach the ggml body (they fold or
+            // stay in the host prefix); keep them out of the store as before.
+            if (value.shape.size() > 4) continue;
+            // Rank-0 scalars bind as {1}: to_ne() maps them to ne{1,1,1,1}
+            // either way, and TensorShape requires rank >= 1.
+            weight_tensors_[id] =
+                store_constant(value.shape.empty() ? core::TensorShape::from_dims({1}) : shape_of_dims(value.shape),
+                               value);
+        }
+        // Pre-transpose the matmul weights whose values are program constants
+        // (frame-independent by construction). Folded-data weights are not
+        // known until fold() runs and keep their per-build path.
+        for (int node_index = 0; node_index < program_->node_count; ++node_index) {
+            const auto & node = program_->nodes[static_cast<size_t>(node_index)];
+            if (node.op != VocOp::MatMul || node.n_in < 2 || node.inputs[1] == 65535) continue;
+            const size_t weight_id = static_cast<size_t>(node.inputs[1]);
+            auto constant = constants_.find(weight_id);
+            if (constant == constants_.end()) continue;
+            std::vector<int64_t> weight_shape = constant->second.shape;
+            while (weight_shape.size() > 2 && weight_shape[0] == 1) weight_shape.erase(weight_shape.begin());
+            if (weight_shape.size() == 3 && weight_shape[0] > 1) {
+                const int64_t batch = weight_shape[0], bk = weight_shape[1], bn = weight_shape[2];
+                auto & slabs = matmul_batch_tensors_[weight_id];
+                for (int64_t b = 0; b < batch; ++b) {
+                    std::vector<float> transposed(static_cast<size_t>(bk) * bn);
+                    for (int64_t i = 0; i < bk; ++i)
+                        for (int64_t j = 0; j < bn; ++j)
+                            transposed[static_cast<size_t>(j) * bk + i] =
+                                static_cast<float>(constant->second.data[static_cast<size_t>(b) * bk * bn + i * bn + j]);
+                    slabs.push_back(weights_.make_f32(core::TensorShape::from_dims({bn, bk}), std::move(transposed)).tensor);
+                }
+            } else if (weight_shape.size() == 2) {
+                const int64_t k = weight_shape[0], n = weight_shape[1];
+                std::vector<float> transposed(static_cast<size_t>(k) * n);
+                for (int64_t i = 0; i < k; ++i)
+                    for (int64_t j = 0; j < n; ++j)
+                        transposed[static_cast<size_t>(j) * k + i] =
+                            static_cast<float>(constant->second.data[static_cast<size_t>(i) * n + j]);
+                // make_f32 reverses the logical shape: {n, k} stores the
+                // row-major [N, K] mul_mat layout.
+                matmul_weight_tensors_[weight_id] =
+                    weights_.make_f32(core::TensorShape::from_dims({n, k}), std::move(transposed)).tensor;
+            }
+        }
+        weights_.upload();
     }
 
     VocoderResult run(const VocoderInput & input) {
         auto resolved = resolve_input(input);
         const int64_t frames = resolved.frames;
-        if (frames_ != frames) build(frames);
-        // Host prefix: the boundary-only control cone (f64 time base, integer
+        if (frames_ != frames) {
+            try {
+                build(frames);
+            } catch (...) {
+                frames_ = 0;  // the build reset the graph; force the next run to rebuild
+                throw;
+            }
+        }        // Host prefix: the boundary-only control cone (f64 time base, integer
         // clamps, the ops ggml cannot represent) evaluated with the reference
         // semantics over the real boundary values.
         std::vector<VocValue> env(static_cast<size_t>(program_->tensor_count));
@@ -246,7 +329,6 @@ class Vocoder::Impl {
 
     void build(int64_t frames) {
         graph_.reset();
-        frames_ = frames;
         plan_.assign(static_cast<size_t>(program_->tensor_count), VocNodePlan{});
 
         // Boundary layouts, exactly as the reference semantics bind them.
@@ -287,12 +369,21 @@ class Vocoder::Impl {
         fold();
         classify();
         emit();
+        // Only mark this frame count as prepared once the graph is fully
+        // built and allocated: a failed build must leave the cache saying
+        // "nothing prepared", so the next request rebuilds instead of
+        // computing a graph that was never allocated.
+        frames_ = frames;
     }
 
-    // Evaluates every node with the reference semantics. Constant-only chains
-    // fold to values; the remaining nodes only get their shape/type resolved
-    // (data-driven tensors are evaluated over zero placeholders, which is safe
-    // because no shape in these exports depends on a data value).
+    // Resolves every node's shape/type and folds constant-only chains to
+    // values. Data-dependent nodes are inferred in shape-only mode: no
+    // numerical execution happens here beyond the constant cones, so graph
+    // construction never runs the program's matrix multiplies on the host.
+    // Shape-only placeholders are zero-filled, which is safe because no shape
+    // in these exports depends on a data value, and the value consumers
+    // (constant folding, the ggml emitter, the gather index tables) only read
+    // tensors whose role is kConst.
     void fold() {
         std::vector<VocValue> env(static_cast<size_t>(program_->tensor_count));
         producer_.assign(static_cast<size_t>(program_->tensor_count), -1);
@@ -321,9 +412,15 @@ class Vocoder::Impl {
             const auto & node = program_->nodes[static_cast<size_t>(node_index)];
 
             producer_[node.output] = node_index;
+            bool all_const = true;
+            for (uint16_t i = 0; i < node.n_in; ++i) {
+                if (node.inputs[i] == 65535) continue;
+                if (plan_[node.inputs[i]].role != VocRole::kConst) all_const = false;
+            }
+            if (node.op == VocOp::Shape) all_const = true;  // shapes are always known
             VocValue out;
             try {
-                out = eval_node(node, env);
+                out = eval_node(node, env, all_const);
             } catch (const std::exception & error) {
                 throw std::runtime_error(std::string("fold node ") + std::to_string(node_index) + " op " +
                                          std::to_string((int)node.op) + " ins" + node_error_context(node, env) +
@@ -332,12 +429,6 @@ class Vocoder::Impl {
             auto & plan = plan_[node.output];
             plan.shape = out.shape;
             plan.type = out.type;
-            bool all_const = true;
-            for (uint16_t i = 0; i < node.n_in; ++i) {
-                if (node.inputs[i] == 65535) continue;
-                if (plan_[node.inputs[i]].role != VocRole::kConst) all_const = false;
-            }
-            if (node.op == VocOp::Shape) all_const = true;  // shapes are always known
             if (all_const) {
                 plan.role = VocRole::kConst;
                 plan.has_value = true;
@@ -575,7 +666,12 @@ class Vocoder::Impl {
     // ---- operand materialization -------------------------------------------------
 
     // A folded constant as a ggml f32 (or i32, for gather indices) tensor.
+    // Program constants are already bound in the weight store; only values
+    // that exist solely after folding (the length scalar, folded data) are
+    // materialized per build and restaged per run.
     ggml_tensor * const_tensor(size_t id) {
+        auto bound = weight_tensors_.find(id);
+        if (bound != weight_tensors_.end()) return bound->second;
         auto & cached = const_tensors_[id];
         if (cached != nullptr) return cached;
         const auto & plan = plan_[id];
@@ -879,7 +975,12 @@ class Vocoder::Impl {
                     ctx_, activation, bk, m, static_cast<size_t>(bk) * ggml_type_size(GGML_TYPE_F32),
                     static_cast<size_t>(activation_batched ? b * m * bk : 0) * ggml_type_size(GGML_TYPE_F32));
                 ggml_tensor * w_b = nullptr;
-                if (weight_const) {
+                auto bound = matmul_batch_tensors_.find(weight_id);
+                if (bound != matmul_batch_tensors_.end() && static_cast<size_t>(b) < bound->second.size()) {
+                    // Program-constant batched weight: the per-slab [N, K]
+                    // transposes were bound once in the weight store.
+                    w_b = bound->second[static_cast<size_t>(b)];
+                } else if (weight_const) {
                     const auto & values = plan_[weight_id].values;
                     if (values.size() != static_cast<size_t>(batch) * bk * bn)
                         throw std::runtime_error("mesm_tts vocoder ggml: batched MatMul weight size mismatch");
@@ -923,20 +1024,27 @@ class Vocoder::Impl {
         ggml_tensor * weight = nullptr;
         const size_t weight_id = static_cast<size_t>(node.inputs[1]);
         if (plan_[weight_id].role == VocRole::kConst) {
-            auto it = matmul_weights_.find(weight_id);
-            if (it == matmul_weights_.end()) {
-                const auto & values = plan_[weight_id].values;
-                if (values.size() != static_cast<size_t>(k) * n)
-                    throw std::runtime_error("mesm-tts vocoder ggml: MatMul weight size mismatch");
-                std::vector<double> transposed(static_cast<size_t>(k) * n);
-                for (int64_t i = 0; i < k; ++i)
-                    for (int64_t j = 0; j < n; ++j)
-                        transposed[static_cast<size_t>(j) * k + i] = values[static_cast<size_t>(i) * n + j];
-                auto * tensor = ggml_new_tensor_4d(ctx_, GGML_TYPE_F32, k, n, 1, 1);
-                pending_sets_.push_back(PendingSet{tensor, std::move(transposed), false});
-                it = matmul_weights_.emplace(weight_id, tensor).first;
+            auto bound = matmul_weight_tensors_.find(weight_id);
+            if (bound != matmul_weight_tensors_.end()) {
+                // The [N, K] transpose is a program-constant weight, bound
+                // once in the weight store at construction.
+                weight = bound->second;
+            } else {
+                auto it = matmul_weights_.find(weight_id);
+                if (it == matmul_weights_.end()) {
+                    const auto & values = plan_[weight_id].values;
+                    if (values.size() != static_cast<size_t>(k) * n)
+                        throw std::runtime_error("mesm-tts vocoder ggml: MatMul weight size mismatch");
+                    std::vector<double> transposed(static_cast<size_t>(k) * n);
+                    for (int64_t i = 0; i < k; ++i)
+                        for (int64_t j = 0; j < n; ++j)
+                            transposed[static_cast<size_t>(j) * k + i] = values[static_cast<size_t>(i) * n + j];
+                    auto * tensor = ggml_new_tensor_4d(ctx_, GGML_TYPE_F32, k, n, 1, 1);
+                    pending_sets_.push_back(PendingSet{tensor, std::move(transposed), false});
+                    it = matmul_weights_.emplace(weight_id, tensor).first;
+                }
+                weight = it->second;
             }
-            weight = it->second;
         } else {
             weight = ggml_cont(ctx_, ggml_transpose(ctx_, operand(static_cast<int64_t>(node.inputs[1]))));
         }
@@ -1180,7 +1288,7 @@ class Vocoder::Impl {
         return reshaped_to(data, plan_[static_cast<size_t>(node.output)].shape);
     }
 
-    const core::BackendWeightStore weights_;
+    core::BackendWeightStore weights_;
     core::PreparedGraph graph_;
     const VocProgram * program_ = nullptr;
     std::unordered_map<size_t, VocValue> constants_;
@@ -1192,6 +1300,11 @@ class Vocoder::Impl {
     std::vector<ggml_tensor *> input_tensors_;
     std::vector<ggml_tensor *> const_tensors_;
     std::unordered_map<size_t, ggml_tensor *> matmul_weights_;
+    // Weight-store tensors bound once at construction: every program constant,
+    // plus the pre-transposed matmul weights the runtime graph references.
+    std::unordered_map<size_t, ggml_tensor *> weight_tensors_;
+    std::unordered_map<size_t, ggml_tensor *> matmul_weight_tensors_;
+    std::unordered_map<size_t, std::vector<ggml_tensor *>> matmul_batch_tensors_;
     std::vector<std::pair<double, ggml_tensor *>> scalar_cache_;
     struct PendingSet {
         ggml_tensor * tensor;
