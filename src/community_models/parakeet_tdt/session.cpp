@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -233,16 +234,20 @@ int64_t seconds_to_samples(float seconds, int sample_rate) {
 
 float resolve_vad_chunk_seconds(
     const std::unordered_map<std::string, std::string> & request_options,
-    const std::unordered_map<std::string, std::string> & session_options) {
-    if (const auto override_sec =
-            engine::audio::parse_audio_chunk_seconds_override(request_options)) {
-        return *override_sec;
+    const std::unordered_map<std::string, std::string> & session_options,
+    int sample_rate) {
+    auto duration = engine::audio::parse_audio_chunk_seconds_override(request_options);
+    if (!duration) {
+        duration = engine::audio::parse_audio_chunk_seconds_override(session_options);
     }
-    if (const auto override_sec =
-            engine::audio::parse_audio_chunk_seconds_override(session_options)) {
-        return *override_sec;
+    const float seconds = duration.value_or(kDefaultVadChunkDurationSec);
+    if (!std::isfinite(seconds) || seconds < kMinimumPositiveDurationSec) {
+        throw runtime::InvalidRequestError("Parakeet TDT audio_chunk_duration_sec must be finite and at least 0.001");
     }
-    return kDefaultVadChunkDurationSec;
+    if (static_cast<double>(seconds) * sample_rate >= static_cast<double>(std::numeric_limits<int64_t>::max())) {
+        throw runtime::InvalidRequestError("Parakeet TDT audio_chunk_duration_sec is too large");
+    }
+    return seconds;
 }
 
 }  // namespace
@@ -421,28 +426,26 @@ void ParakeetTDTOfflineSession::prepare(const runtime::SessionPreparationRequest
         // which is free to exceed the 14 s long-form context window.
         if (chunk_mode == engine::audio::AudioChunkMode::Vad) {
             const float chunk_seconds =
-                resolve_vad_chunk_seconds(request.options, this->options().options);
-            if (std::isfinite(chunk_seconds) && chunk_seconds > 0.0F) {
-                // The duration is a ceiling on a span, not a promise of one:
-                // spans are cut from the recording, so none can be longer than
-                // the recording is. Sizing from the configured duration alone
-                // built a 600-second graph for a 10-second clip and failed the
-                // encoder's relative-position ceiling on input that fits
-                // comfortably.
-                double window_seconds = static_cast<double>(chunk_seconds);
-                if (request.audio->sample_rate > 0) {
-                    const double input_seconds =
-                        static_cast<double>(request.audio->max_input_samples /
-                                            std::max(request.audio->channels, 1)) /
-                        static_cast<double>(request.audio->sample_rate);
-                    if (input_seconds > 0.0) {
-                        window_seconds = std::min(window_seconds, input_seconds);
-                    }
+                resolve_vad_chunk_seconds(request.options, this->options().options, capacity_sample_rate);
+            // The duration is a ceiling on a span, not a promise of one:
+            // spans are cut from the recording, so none can be longer than
+            // the recording is. Sizing from the configured duration alone
+            // built a 600-second graph for a 10-second clip and failed the
+            // encoder's relative-position ceiling on input that fits
+            // comfortably.
+            double window_seconds = static_cast<double>(chunk_seconds);
+            if (request.audio->sample_rate > 0) {
+                const double input_seconds =
+                    static_cast<double>(request.audio->max_input_samples /
+                                        std::max(request.audio->channels, 1)) /
+                    static_cast<double>(request.audio->sample_rate);
+                if (input_seconds > 0.0) {
+                    window_seconds = std::min(window_seconds, input_seconds);
                 }
-                capacity_samples = std::max(
-                    capacity_samples,
-                    seconds_to_samples(static_cast<float>(window_seconds), capacity_sample_rate));
             }
+            capacity_samples = std::max(
+                capacity_samples,
+                seconds_to_samples(static_cast<float>(window_seconds), capacity_sample_rate));
         }
     }
     int64_t frames = frontend_frames_for_samples(
@@ -726,18 +729,14 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_vad_chunks(
         throw std::runtime_error("Parakeet TDT VAD mode received an invalid audio layout");
     }
     const float chunk_seconds =
-        resolve_vad_chunk_seconds(request_options, this->options().options);
-    if (!std::isfinite(chunk_seconds) || !(chunk_seconds > 0.0F)) {
-        throw std::runtime_error("Parakeet TDT audio_chunk_duration_sec must be positive");
-    }
+        resolve_vad_chunk_seconds(request_options, this->options().options, audio.sample_rate);
     const auto vad_options = engine::audio::VadAudioChunkOptions{
-        static_cast<int64_t>(
-            std::llround(static_cast<double>(chunk_seconds) * static_cast<double>(audio.sample_rate))),
+        seconds_to_samples(chunk_seconds, audio.sample_rate),
         static_cast<int64_t>(std::llround(0.5 * static_cast<double>(audio.sample_rate))),
         static_cast<int64_t>(std::llround(0.25 * static_cast<double>(audio.sample_rate))),
     };
     if (vad_options.max_chunk_samples <= 0) {
-        throw std::runtime_error("Parakeet TDT audio_chunk_duration_sec produced an empty chunk");
+        throw runtime::InvalidRequestError("Parakeet TDT audio_chunk_duration_sec produced an empty chunk");
     }
     const auto spans = engine::audio::plan_vad_audio_chunks(audio, vad_session(), vad_options);
     if (spans.empty()) {
