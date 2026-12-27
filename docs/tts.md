@@ -816,8 +816,12 @@ The legacy load name `language` and session name `offline_graph_capacity_mode`
 remain accepted. Use only one name for each control.
 
 With `--request-sequence`, the first request sets the default voice and generation
-options. Later requests can override them for one clip. A new voice replaces the
-prepared voice, so switching from a preset to reference audio does not mix both.
+options. Later requests can override them for one clip. The CLI prepares each
+request separately from the first `seed=-1` onward, so specify a voice on each
+of those requests. An explicit `text_chunk_tokens` replaces a prepared character
+budget. If both options appear on the same request, `text_chunk_size` wins.
+A new voice replaces the prepared voice. Switching from a preset to reference
+audio does not mix both.
 A new seed clears the prepared noise schedule unless the request supplies a
 `noise_file`. Voice state export still runs only during preparation.
 

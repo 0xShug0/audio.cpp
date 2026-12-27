@@ -27,7 +27,7 @@ def main():
             args.cli, "--task", "tts", "--family", "pocket_tts", "--model", args.model,
             "--backend", "cpu", "--threads", "4", "--request-sequence", str(sequence),
             "--out-dir", str(directory),
-        ], check=True)
+        ], check=True, timeout=120)
         return [(directory / f"clip{i}.wav").read_bytes() for i in range(len(requests))]
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -41,6 +41,14 @@ def main():
             raise RuntimeError("request ignored max_frames")
         if clips[4] != clips[0]:
             raise RuntimeError("request overrides changed the prepared defaults")
+
+        by_chars, by_tokens, again = run(root / "budgets", [
+            dict(first, options={"text_chunk_size": "10"}),
+            {"text": text, "options": {"text_chunk_tokens": "50"}},
+            {"text": text},
+        ])
+        if by_chars == by_tokens or by_tokens != clips[0] or again != by_chars:
+            raise RuntimeError("token budget did not override the prepared character budget for one clip")
 
 
 if __name__ == "__main__":

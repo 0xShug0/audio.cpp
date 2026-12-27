@@ -152,14 +152,15 @@ void apply_generation_options(
             options,
             {"text_chunk_tokens", "max_tokens", "pocket_tts.max_tokens"})) {
         generation_request.max_tokens = *max_tokens;
+        generation_request.text_chunk_size.reset();
     }
-    if (const auto temperature = runtime::parse_float_option(options, {"temperature", "pocket_tts.temperature"})) {
+    if (const auto temperature = runtime::parse_finite_float_option(options, {"temperature", "pocket_tts.temperature"})) {
         generation_request.temperature = *temperature;
     }
-    if (const auto noise_clamp = runtime::parse_float_option(options, {"noise_clamp", "pocket_tts.noise_clamp"})) {
+    if (const auto noise_clamp = runtime::parse_finite_float_option(options, {"noise_clamp", "pocket_tts.noise_clamp"})) {
         generation_request.noise_clamp = *noise_clamp;
     }
-    if (const auto eos_threshold = runtime::parse_float_option(options, {"eos_threshold", "pocket_tts.eos_threshold"})) {
+    if (const auto eos_threshold = runtime::parse_finite_float_option(options, {"eos_threshold", "pocket_tts.eos_threshold"})) {
         generation_request.eos_threshold = *eos_threshold;
     }
     if (const auto seed = runtime::parse_u32_option(options, {"seed", "pocket_tts.seed"})) {
