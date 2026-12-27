@@ -14,6 +14,7 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
+#include "attention_mask.h"
 #include "../../framework/modules/attention/attention_internal.h"
 
 #include <algorithm>
