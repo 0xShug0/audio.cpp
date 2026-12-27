@@ -7,7 +7,7 @@ Auto-generated from `model_specs/*.json`.
 - [Text-to-speech](#text-to-speech) (73)
 - [Voice cloning](#voice-cloning) (49)
 - [Singing voice conversion](#singing-voice-conversion) (3)
-- [Speech recognition (ASR)](#speech-recognition-asr) (45)
+- [Speech recognition (ASR)](#speech-recognition-asr) (46)
 - [Diarization](#diarization) (3)
 - [Forced alignment](#forced-alignment) (4)
 - [Voice activity detection (VAD)](#voice-activity-detection-vad) (3)
@@ -15,7 +15,7 @@ Auto-generated from `model_specs/*.json`.
 - [Turn detection](#turn-detection) (2)
 - [Speech-to-speech](#speech-to-speech) (18)
 - [Voice conversion](#voice-conversion) (8)
-- [Music generation](#music-generation) (15)
+- [Music generation](#music-generation) (16)
 - [Sound effects](#sound-effects) (9)
 - [Sound design](#sound-design) (11)
 - [Source separation](#source-separation) (9)
@@ -2316,6 +2316,12 @@ Experimental community port of the Nemotron-H speech language model for offline 
 
 </details>
 
+### TinyASR (`tinyasr`) - experimental
+
+Offline speech recognition with punctuation for 23 languages in 12 packs of 1 to 4 languages each: a 63M-parameter Zipformer2 encoder with a transducer and Silero VAD segmentation.
+
+No downloadable packages in the spec.
+
 ### Whistle ASR (`whistle_asr`) - experimental
 
 Whistle offline speech recognition with FP32 GGUF weights, a GGML encoder and a host decoder.
@@ -3074,6 +3080,12 @@ Generate cover songs from reference audio or melody/chord MIDI with new lyrics a
 - **MuLaCover F16 GGUF**: [`MuLaCover-GGUF/mulacover-f16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/MuLaCover-GGUF/mulacover-f16.gguf)
 
 </details>
+
+### MusicGen Small (`musicgen`) - experimental
+
+Meta MusicGen Small (0.4B) text-to-music generation: a T5-conditioned autoregressive transformer over 32 kHz EnCodec codes with a four-codebook delay pattern and classifier-free guidance.
+
+No downloadable packages in the spec.
 
 ## Sound effects
 
