@@ -419,7 +419,7 @@ int main(int argc, char ** argv) {
     // No startup sleep: connect_to_server() retries until the listener is up.
 
     const std::string interim = "HTTP/1.1 100 Continue\r\n\r\n";
-    const auto upload = [&](const std::string & path, bool chunked, const std::string & expected) {
+    const auto connect_for_expect = [] {
         const auto handle = connect_to_server();
 #ifdef _WIN32
         const DWORD timeout = 3000;
@@ -430,6 +430,10 @@ int main(int argc, char ** argv) {
             close_socket(handle);
             require(false, "could not set receive timeout");
         }
+        return handle;
+    };
+    const auto upload = [&](const std::string & path, bool chunked, const std::string & expected) {
+        const auto handle = connect_for_expect();
         send_raw(handle, "POST " + path + " HTTP/1.1\r\nHost: test\r\nExpect: 100-Continue\r\n" +
                          (chunked ? "Transfer-Encoding: chunked\r\n\r\n" : "Content-Length: 4\r\n\r\n"));
         std::string first;
@@ -455,7 +459,7 @@ int main(int argc, char ** argv) {
     upload(std::string(kLivePath) + "?echo", true, "abcd");
 
     const auto final_only = [&](const std::string & request, const std::string & status) {
-        const auto handle = connect_to_server();
+        const auto handle = connect_for_expect();
         send_raw(handle, request);
         const auto reply = read_reply(handle);
         close_socket(handle);
