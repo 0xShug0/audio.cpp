@@ -77,6 +77,7 @@ private:
     std::shared_ptr<const ParakeetWeights> weights_;
     engine::core::ExecutionContext * execution_context_ = nullptr;
     size_t graph_arena_bytes_ = 0;
+    std::vector<uint8_t> trailing_punctuation_;
     std::array<int64_t, 2> state_widths_{};
     std::unique_ptr<StepGraph> step_graph_;
     std::unique_ptr<JointGraph> joint_graph_;

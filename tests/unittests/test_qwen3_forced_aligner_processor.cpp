@@ -93,6 +93,8 @@ void test_language_specific_word_segmentation() {
         std::vector<std::string>{"reenter", "中", "文", "don't"}, "English removes internal punctuation");
     engine::test::require(tokenize_alignable_words("re-enter中文don't", "Chinese") ==
         std::vector<std::string>{"re", "enter", "中", "文", "don't"}, "Chinese separates at punctuation");
+    engine::test::require(tokenize_alignable_words("مرحبا\u00a0۱۲۳ 가 3×4", "English") ==
+        std::vector<std::string>{"مرحبا", "۱۲۳", "가", "34"}, "Unicode letters and numbers, excluding symbols");
     const auto dictionary = assets->resources.require_file("vocab").parent_path() / "korean_dict_jieba.dict";
     std::ofstream(dictionary) << "가나다 10 x\n가나다라 10 x\n한국어 10 x\n가 10 x\n";
     engine::models::qwen3_asr::Qwen3ASRTextTokenizer tokenizer(assets);

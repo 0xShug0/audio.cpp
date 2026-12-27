@@ -223,7 +223,7 @@ void test_weight_storage(const std::filesystem::path & root) {
                 for (const float source : package.source->require_f32(name)) expected.push_back(source * scale);
             engine::test::require(actual == expected, label + ": " + names.front() + " values");
         };
-        check(weights->encoder.subsampling.linear.weight, {sub + "linear.weight"}, 8.0F, GGML_TYPE_F32);
+        check(weights->encoder.subsampling.projection.weight, {sub + "linear.weight"}, 8.0F, GGML_TYPE_F32);
         for (size_t i = 0; i < 2; ++i) {
             const auto & layer = weights->encoder.layers.at(i);
             const auto p = "encoder.layers." + std::to_string(i) + ".";
@@ -347,11 +347,11 @@ void test_lone_space_starts_word() {
     using namespace engine::community_models::parakeet_tdt;
     auto assets = std::make_shared<ParakeetTDTAssets>();
     assets->tokenizer = std::make_shared<engine::tokenizers::HuggingFaceTokenizerJson>(
-        std::vector<std::string>{"▁Artemis", "▁", "1", "▁flight"}, "▁", true);
+        std::vector<std::string>{"▁Artemis", "▁", "1", "▁flight", "▁normes", "▁belges", ":", "▁le"}, "▁", true);
     assets->config.frontend.hop_length = 1;
     assets->config.encoder.subsampling_factor = 1;
-    assets->config.blank_token_id = 4;
-    assets->config.pad_token_id = 5;
+    assets->config.blank_token_id = 8;
+    assets->config.pad_token_id = 9;
     auto weights = std::make_shared<ParakeetWeights>();
     weights->decoder.predictor = std::make_shared<TimestampPredictor>();
     engine::core::BackendConfig backend;
@@ -366,6 +366,20 @@ void test_lone_space_starts_word() {
         for (const auto & word : result.word_timestamps) words.push_back(word.word);
         engine::test::require(words == std::vector<std::string>({"Artemis", "1", "flight"}),
                              "a lone space token starts the next word");
+        const auto phrase = decoder.format_tokens({4, 5, 1, 6, 7}, {0, 10, 30, 40, 50},
+                                                  {5, 10, 2, 0, 5}, options, 120);
+        const auto & timed = phrase.word_timestamps;
+        if (word_end == ParakeetWordEnd::TokenDuration) {
+            engine::test::require(timed.size() == 3 && timed[1].word == "belges:" && timed[2].word == "le",
+                                  "stateless punctuation attaches across a bare marker");
+            engine::test::require(timed[1].span.start_sample == 10 && timed[1].span.end_sample == 20,
+                                  "neither the marker nor the colon extends speech");
+            engine::test::require(phrase.word_token_ends == std::vector<size_t>({1, 4, 5}),
+                                  "overlap ownership includes the marker and colon");
+        } else {
+            engine::test::require(timed.size() == 4 && timed[2].word == ":",
+                                  "next-word timing keeps the explicit boundary");
+        }
     }
 }
 
@@ -387,6 +401,10 @@ void test_token_duration_timestamps() {
     engine::test::require_eq(words[1].span.end_sample, int64_t(10), "last word clamped to actual audio length");
     engine::test::require(word_piece_ends == std::vector<size_t>({3, 4}),
                          "bare markers remain part of their word token range");
+    words = token_duration_word_timestamps({
+        {"by125", 0, 2, false}, {" ", 2, 1, true}, {",", 3, 0, true}, {"000", 4, 1, false}}, 10);
+    engine::test::require(words.size() == 2 && words[1].word == ",000" && words[1].span.start_sample == 2,
+                          "a bare marker before punctuation starts a new word");
     engine::test::require(token_duration_word_timestamps({{" ", 0, 1, true}}, 10).empty(), "whitespace produces no word");
 }
 void test_fluid_speech() {

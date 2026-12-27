@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/framework/io/text.h"
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/framework/runtime/session.h"
 
 #include <algorithm>
@@ -25,40 +25,14 @@ inline std::vector<runtime::WordTimestamp> token_duration_word_timestamps(
     const std::vector<TimestampPiece> & pieces, int64_t audio_end_sample,
     std::vector<size_t> * word_piece_ends = nullptr) {
     std::vector<runtime::WordTimestamp> words;
-    std::string current;
-    bool has_piece = false;
-    int64_t start = 0;
-    int64_t end = 0;
-    size_t piece_end = 0;
-    auto flush = [&]() {
-        auto text = engine::io::trim_ascii_whitespace(std::move(current));
-        if (!text.empty()) {
-            runtime::WordTimestamp word;
-            word.word = std::move(text);
-            word.span.start_sample = start;
-            word.span.end_sample = std::max(start, std::min(end, audio_end_sample));
-            word.confidence = 0.f;
-            words.push_back(std::move(word));
-            if (word_piece_ends) word_piece_ends->push_back(piece_end);
-        }
-        current.clear();
-        has_piece = false;
-    };
-    for (const auto & piece : pieces) {
-        const bool starts_word = !piece.text.empty() && piece.text.front() == ' ';
-        if (starts_word && has_piece &&
-            (engine::io::trim_ascii_whitespace(piece.text).empty() || !piece.punctuation)) {
-            flush();
-        }
-        if (!has_piece) {
-            start = piece.start_sample;
-            has_piece = true;
-        }
-        current += piece.text;
-        end = piece.start_sample + piece.duration_samples;
-        ++piece_end;
-    }
-    flush();
+    decoders::append_word_timestamps(words, pieces.size(), [&](size_t i) {
+        return decoders::WordPiece{pieces[i].text, pieces[i].punctuation
+            ? decoders::PieceRole::TrailingPunctuation : decoders::PieceRole::Speech};
+    }, [&](size_t first, size_t last) {
+        const auto start = pieces[first].start_sample;
+        const auto end = pieces[last].start_sample + pieces[last].duration_samples;
+        return runtime::TimeSpan{start, std::max(start, std::min(end, audio_end_sample))};
+    }, decoders::WordBoundary::Spaces, decoders::MarkerTiming::IncludeInNextWord, word_piece_ends);
     return words;
 }
 

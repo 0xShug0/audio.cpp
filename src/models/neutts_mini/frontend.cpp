@@ -1,3 +1,4 @@
+#include "engine/framework/text/word_segmentation.h"
 #include "engine/models/neutts_mini/frontend.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/codepoints.h"
@@ -11,7 +12,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <sstream>
 
 namespace engine::models::neutts_mini {
 namespace {
@@ -95,14 +95,13 @@ ReferenceText Vocabulary::reference(const std::string & language, const std::str
         throw runtime::InvalidRequestError("Unsupported reference language");
     ReferenceText out;
     out.ids.push_back(4001 + (it - languages.begin()));
-    std::istringstream words(text::normalization::prepare_text(
-        transcript, {text::normalization::UnicodeForm::Preserve, text::normalization::Whitespace::Collapse}));
     int index = 0;
-    for (std::string word; words >> word; ++index) {
+    for (const auto & word : text::split_words(transcript)) {
         for (auto piece : speech.encode(encode_jamo(text::utf8_to_utf32(word)))) {
             out.ids.push_back(piece + 1);
             out.piece_word.push_back(index);
         }
+        ++index;
     }
     if (out.piece_word.empty())
         throw runtime::InvalidRequestError("NeuTTS Mini cloning requires reference_text");
@@ -127,8 +126,7 @@ Prompt Vocabulary::encode(const std::string & language, const std::string & tran
     Prompt result{{static_cast<int32_t>(4001 + index), 4011}, {}, 0};
     bool first = true, seen_speech = false;
     for (const auto * segment : {&reference, &target}) {
-        std::istringstream words(*segment);
-        for (std::string word; words >> word;) {
+        for (const auto & word : text::split_words(*segment)) {
             auto cps = text::utf8_to_utf32(word);
             bool spoken = std::any_of(cps.begin(), cps.end(),
                                       [](auto c) { return text::is_unicode_letter(c) || text::is_unicode_number(c); });

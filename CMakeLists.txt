@@ -626,6 +626,7 @@ add_library(engine_core OBJECT
     src/framework/text/transliteration/japanese_kana.cpp
     src/framework/text/transliteration/korean_hangul.cpp
     src/framework/text/chunking.cpp
+    src/framework/text/word_segmentation.cpp
     src/framework/text/codepoints.cpp
     src/framework/text/language.cpp
     src/framework/text/markup_tags.cpp

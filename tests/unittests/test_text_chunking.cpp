@@ -1,6 +1,9 @@
 // Default-mode text chunking regression: CJK text (no ASCII spaces) must still
 // split at the codepoint budget, with full-width punctuation as word boundaries.
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/framework/text/chunking.h"
+
+#include "../text/word_cases.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -38,7 +41,26 @@ void check_chunks(const std::string & text, int64_t budget, size_t min_chunks, c
 }  // namespace
 
 int main() {
+    using namespace engine::decoders;
     using engine::text::parse_text_chunk_size_override;
+    using engine::text::split_words;
+    using engine::text::WordSplit;
+    require(split_words("  a\x1c" "b\u3000c") == std::vector<std::string>{"a","b","c"}, "extended spaces");
+    require(split_words(U"a\ufeffb\u0085c", WordSplit::JavascriptWhitespace) ==
+            std::vector<std::u32string>{U"a", U"b\u0085c"}, "ECMAScript whitespace");
+    for (const auto & test : engine::test::word_cases) {
+        std::vector<engine::runtime::WordTimestamp> times;
+        append_word_timestamps(times, test.pieces.size(), [&](size_t i) { return WordPiece{test.pieces[i]}; },
+            [](size_t i, size_t j) { return engine::runtime::TimeSpan{int64_t(i), int64_t(j + 1)}; },
+            WordBoundary::SpacesAndUnspacedScripts, MarkerTiming::IncludeSentencePiece);
+        require(times.size() == test.words.size(), std::string(test.name) + " word count");
+        for (size_t i = 0; i < times.size(); ++i) {
+            const auto & expected = test.words[i];
+            require(times[i].word == expected.text && times[i].span.start_sample == int64_t(expected.first) &&
+                    times[i].span.end_sample == int64_t(expected.last + 1),
+                    std::string(test.name) + " word and span " + std::to_string(i));
+        }
+    }
     require(!parse_text_chunk_size_override({}).has_value(), "omitted budget stays unset");
     for (const std::string key : {"text_chunk_size", "chunk_size"}) {
         require(!parse_text_chunk_size_override({{key, ""}}).has_value(), key + ": empty budget stays unset");

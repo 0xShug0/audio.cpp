@@ -268,10 +268,39 @@ void test_end_sample_clamps_and_keeps_one_sample() {
         "an empty clamped span is one sample");
 }
 
+void test_punctuation_boundaries() {
+    const auto words = words_from_decoded_ctc_pieces(
+        {{" hello", 0, 1, std::log(0.9), 1}, {" .", 1, 2, -5, 1}, {"world", 2, 3},
+         {" ", 3, 4}, {"!", 4, 5}, {"“", 5, 6}, {"yes", 6, 7}, {"”", 7, 8}},
+        1, 0, 100, kRate, kRate);
+    engine::test::require_eq(words.size(), size_t{3}, "punctuation preserves boundaries");
+    engine::test::require_eq(words[0].word, std::string("hello."), "space-prefixed mark");
+    engine::test::require_eq(words[0].span.end_sample, int64_t{1}, "mark excludes pause");
+    engine::test::require_close(words[0].confidence, 0.9f, 1e-5f, "mark excludes score");
+    engine::test::require_eq(words[1].word, std::string("world!"), "mark after separator");
+    engine::test::require_eq(words[2].word, std::string("“yes”"), "quoted word");
+    engine::test::require_eq(words[2].span.start_sample, int64_t{5}, "opening quote");
+    engine::test::require_eq(words[2].span.end_sample, int64_t{8}, "closing quote");
+}
+
+void test_multilingual_pieces() {
+    const auto words = words_from_decoded_ctc_pieces(
+        {{" Доброе", 0, 1}, {" วันนี้", 1, 2}, {" مرحبا", 2, 3}, {" दुनिया", 3, 4},
+         {" cafe", 4, 5}, {"\u0301", 5, 6}}, 1, 0, 100, kRate, kRate);
+    const std::vector<std::string> expected{"Доброе", "วันนี้", "مرحبا", "दुनिया", "cafe\u0301"};
+    engine::test::require_eq(words.size(), expected.size(), "multilingual word count");
+    for (size_t i = 0; i < expected.size(); ++i) {
+        engine::test::require_eq(words[i].word, expected[i], "multilingual word");
+    }
+    engine::test::require_eq(words.back().span.end_sample, int64_t{6}, "combining mark duration");
+}
+
 }  // namespace
 
 int main() {
     try {
+        test_punctuation_boundaries();
+        test_multilingual_pieces();
         test_blank_gap_between_labels();
         test_repeated_label_is_one_piece();
         test_subword_gap_stays_inside_one_word();

@@ -29,19 +29,7 @@ KrokoTokenizer::KrokoTokenizer(
 std::string KrokoTokenizer::decode(const std::vector<int32_t> & ids) const {
     std::string text;
     for (const int32_t id : ids) {
-        if (id == blank_id_ || id == 1) {
-            continue;
-        }
-        if (id < 0 || id >= static_cast<int32_t>(pieces_.size())) {
-            continue;
-        }
-        const std::string & piece = pieces_[static_cast<size_t>(id)];
-        if (piece == "<unk>" || id == unk_id_) {
-            text.append("\xEF\xBF\xBD");
-            continue;
-        }
-        // Token pieces can contain partial UTF-8. Only interpret complete SentencePiece markers.
-        std::string_view rest = piece;
+        auto rest = decoded_piece(id);
         while (!rest.empty()) {
             const auto marker = rest.find(kSentencePieceSpace);
             text.append(rest.substr(0, marker));
@@ -53,11 +41,11 @@ std::string KrokoTokenizer::decode(const std::vector<int32_t> & ids) const {
     return engine::io::trim_ascii_whitespace(std::move(text));
 }
 
-const std::string & KrokoTokenizer::piece(int32_t id) const {
-    if (id < 0 || id >= static_cast<int32_t>(pieces_.size())) {
-        throw std::runtime_error("Kroko token id is outside the vocabulary");
-    }
-    return pieces_[static_cast<size_t>(id)];
+std::string_view KrokoTokenizer::decoded_piece(int32_t id) const {
+    if (id == blank_id_ || id == 1 || id < 0 || id >= static_cast<int32_t>(pieces_.size())) return {};
+    const auto & piece = pieces_[static_cast<size_t>(id)];
+    if (id == unk_id_ || piece == "<unk>") return "\xEF\xBF\xBD";
+    return piece;
 }
 
 int32_t KrokoTokenizer::blank_id() const noexcept {

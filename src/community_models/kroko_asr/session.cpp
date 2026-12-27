@@ -1,3 +1,4 @@
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/community_models/kroko_asr/session.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/text/language.h"
@@ -52,11 +53,6 @@ std::string normalized_language(std::string_view value) {
     return std::string(aliases.find(key).value_or(key));
 }
 
-bool starts_word(const std::string & piece) {
-    return piece.rfind("\xE2\x96\x81", 0) == 0 ||
-        (!piece.empty() && piece.front() == ' ');
-}
-
 int64_t normalized_audio_samples(const runtime::AudioBuffer & audio) {
     if (audio.sample_rate <= 0 || audio.channels <= 0) {
         return 0;
@@ -105,51 +101,19 @@ std::vector<runtime::WordTimestamp> build_word_timestamps(
     const KrokoTokenizer & tokenizer,
     const KrokoDecodedTokens & decoded,
     int64_t audio_samples) {
-    struct PendingWord {
-        std::vector<int32_t> ids;
-        int64_t frame = 0;
-    };
-    std::vector<PendingWord> pending;
-    const size_t count = std::min(
-        decoded.ids.size(), decoded.frame_indices.size());
-    for (size_t index = 0; index < count; ++index) {
-        const int32_t id = decoded.ids[index];
-        const bool boundary = starts_word(tokenizer.piece(id));
-        if (pending.empty() || boundary) {
-            pending.push_back(PendingWord{
-                {},
-                decoded.frame_indices[index],
-            });
-        }
-        pending.back().ids.push_back(id);
-    }
-
-    constexpr int64_t kSamplesPerEncoderFrame = 160 * 4;
+    constexpr int64_t samples_per_frame = 160 * 4;
     std::vector<runtime::WordTimestamp> result;
-    result.reserve(pending.size());
-    for (auto & word : pending) {
-        std::string text = tokenizer.decode(word.ids);
-        if (text.empty()) {
-            continue;
+    const auto count = std::min(decoded.ids.size(), decoded.frame_indices.size());
+    decoders::group_word_pieces(count, [&](size_t i) {
+        return decoders::WordPiece{tokenizer.decoded_piece(decoded.ids[i])};
+    }, [&](decoders::WordRange && word) {
+        const auto start = decoded.frame_indices[word.first] * samples_per_frame;
+        if (!result.empty()) {
+            auto & previous = result.back().span;
+            previous.end_sample = std::max(previous.start_sample + 1, start);
         }
-        runtime::WordTimestamp timestamp;
-        timestamp.span.start_sample =
-            word.frame * kSamplesPerEncoderFrame;
-        timestamp.span.end_sample =
-            timestamp.span.start_sample + kSamplesPerEncoderFrame;
-        timestamp.word = std::move(text);
-        result.push_back(std::move(timestamp));
-    }
-    for (size_t index = 0; index + 1 < result.size(); ++index) {
-        result[index].span.end_sample = std::max(
-            result[index].span.start_sample + 1,
-            result[index + 1].span.start_sample);
-    }
-    if (!result.empty()) {
-        result.back().span.end_sample = std::max(
-            result.back().span.start_sample + kSamplesPerEncoderFrame,
-            audio_samples);
-    }
+        result.push_back({{start, std::max(start + samples_per_frame, audio_samples)}, std::move(word.text)});
+    }, decoders::WordBoundary::Spaces, decoders::MarkerTiming::IncludeInNextWord);
     return result;
 }
 

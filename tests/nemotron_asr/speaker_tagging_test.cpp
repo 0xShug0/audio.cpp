@@ -1,5 +1,6 @@
 // Speaker-tagged transcription helpers. The segment cases port NVIDIA-NeMo/Speech
 // tests/collections/speaker_tasks/utils/test_spk_tagged_asr_utils.py (cf724ac).
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/models/nemotron_asr/masked_asr.h"
 #include "engine/models/nemotron_asr/speaker_tagging.h"
 
@@ -182,11 +183,18 @@ void test_group_words_and_attribution() {
         t.span.end_sample = (frame + 1) * kSpeakerFrameSamples;
         return t;
     };
-    const auto words = group_words({token("I", 23), token(" ", 25), token("gue", 25), token("ss", 26),
-                                    token(",", 27), token(" we", 30), token(" ", 31)});
-    require(words.size() == 3 && words[0].text == "I" && words[1].text == " guess," && words[1].first_frame == 25 &&
-                words[1].last_frame == 27 && words[2].text == " we",
+    const auto words = engine::decoders::group_word_timestamps({token("I", 23), token(" ", 25), token("gue", 25), token("ss", 26),
+                                    token(",", 27), token(" we", 30), token(" ", 31)}, engine::decoders::WordSpacing::Preserve);
+    require(words.size() == 3 && words[0].word == "I" && words[1].word == " guess," &&
+                words[1].span.start_sample == 25 * kSpeakerFrameSamples &&
+                words[1].span.end_sample == 28 * kSpeakerFrameSamples && words[2].word == " we",
         "group_words");
+
+    const auto spaced = engine::decoders::group_word_timestamps(
+        {token("  a", 0), token("b", 1), token("\t ", 2), token("c", 3), token(" ", 4)},
+        engine::decoders::WordSpacing::Preserve);
+    require(spaced.size() == 2 && spaced[0].word == "  ab" && spaced[1].word == "\t c" &&
+            spaced[1].span.start_sample == 2 * kSpeakerFrameSamples, "verbatim whitespace and source time");
 
     // NeMo TestWordDictContentOffline layout: speaker 2 active over 80 ms frames 2..4.
     const int64_t frames = 6;
@@ -196,9 +204,9 @@ void test_group_words_and_attribution() {
         native[static_cast<size_t>(row * speakers + 2)] = 1.0F;
     }
     const auto probabilities = make_speaker_probabilities(native, frames * kSpeakerRowsPerFrame, speakers);
-    require(attribute_speaker(probabilities, {"hello", 2, 4}) == 2, "attribution in the active span");
-    require(attribute_speaker(probabilities, {"x", 0, 0}) == 0, "ties go to the lowest speaker");
-    require(attribute_speaker(probabilities, {"late", 40, 41}) == 0, "past the frontier uses the last frame");
+    require(attribute_speaker(probabilities, {2 * kSpeakerFrameSamples, 5 * kSpeakerFrameSamples}) == 2, "attribution in the active span");
+    require(attribute_speaker(probabilities, {0, kSpeakerFrameSamples}) == 0, "ties go to the lowest speaker");
+    require(attribute_speaker(probabilities, {40 * kSpeakerFrameSamples, 42 * kSpeakerFrameSamples}) == 0, "past the frontier uses the last frame");
 }
 
 void test_probability_loading_and_validation() {

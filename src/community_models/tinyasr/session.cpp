@@ -1,3 +1,4 @@
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/community_models/tinyasr/session.h"
 
 #include "engine/community_models/tinyasr/assets.h"
@@ -168,11 +169,13 @@ public:
                 transcript += (transcript.empty() ? "" : " ") + text;
                 result.speech_segments.push_back({input_span(*utterance_start, span.end_sample), 0.0F, text});
                 if (timestamps) {
-                    for (auto & word : split_words(assets_->tokens, tokens)) {
-                        result.word_timestamps.push_back({input_span(token_spans[word.first_token].start_sample,
-                                                                     token_spans[word.last_token].end_sample),
-                                                          std::move(word.text)});
-                    }
+                    decoders::append_word_timestamps(result.word_timestamps, tokens.size(),
+                        [&](size_t i) {
+                            return decoders::WordPiece{token_text(assets_->tokens.at(tokens[i]))};
+                        }, [&](size_t first, size_t last) {
+                            return input_span(token_spans[first].start_sample, token_spans[last].end_sample);
+                        }, decoders::WordBoundary::SpacesAndUnspacedScripts,
+                        decoders::MarkerTiming::IncludeSentencePiece);
                 }
             }
             tokens.clear();
