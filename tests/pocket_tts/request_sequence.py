@@ -15,8 +15,9 @@ def main():
     args = parser.parse_args()
     text = "This is a short test."
     first = {"text": text, "voice_id": "alba", "seed": 7}
-    clone = {"text": text, "voice_ref": str(Path(args.voice_ref).resolve()), "seed": 7}
-    reseeded = dict(first, seed=99)
+    clone = {"text": text, "voice_ref": str(Path(args.voice_ref).resolve())}
+    reseeded = {"text": text, "seed": 99}
+    capped = {"text": text, "options": {"max_frames": "3"}}
 
     def run(directory, requests):
         directory.mkdir()
@@ -31,12 +32,14 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        clips = run(root / "batch", [first, clone, reseeded, {"text": text}])
-        for i, request in enumerate((clone, reseeded), 1):
+        clips = run(root / "batch", [first, clone, reseeded, capped, {"text": text}])
+        for i, request in enumerate((dict(clone, seed=7), dict(first, seed=99)), 1):
             expected, = run(root / f"solo{i}", [request])
             if clips[i] != expected or clips[i] == clips[0]:
                 raise RuntimeError(f"request {i} ignored its voice or seed")
-        if clips[3] != clips[0]:
+        if len(clips[3]) >= len(clips[0]):
+            raise RuntimeError("request ignored max_frames")
+        if clips[4] != clips[0]:
             raise RuntimeError("request overrides changed the prepared defaults")
 
 
