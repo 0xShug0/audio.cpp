@@ -716,6 +716,18 @@ Conv1dWeights conv1d_from_source(
 }
 
 template <typename Store>
+Conv1dWeights conv1d_from_f32(Store & store, const std::vector<float> & values,
+    const Conv1dConfig & c) {
+    const auto shape = core::TensorShape::from_dims({c.out_channels, c.in_channels, c.kernel_size});
+    if (values.size() != static_cast<size_t>(shape.num_elements()))
+        throw std::invalid_argument("Conv1d weight shape mismatch");
+    if (c.impl != Conv1dImpl::Direct) return {store.make_f32(shape, values), std::nullopt};
+    auto packed = conv1d_direct::pack_weight(values.data(), c.out_channels, c.in_channels, c.kernel_size);
+    const auto count = static_cast<int64_t>(packed.size());
+    return {store.make_f32(core::TensorShape::from_dims({count}), std::move(packed)), std::nullopt};
+}
+
+template <typename Store>
 Conv1dWeights weight_norm_conv1d_from_source(
     Store & store,
     const assets::TensorSource & source,

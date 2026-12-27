@@ -7,7 +7,7 @@
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
-#include "engine/framework/modules/optimizations/conv1d_direct.h"
+#include "engine/framework/modules/conv1d_direct.h"
 #include "engine/framework/modules/vocoders/hift_vocoder.h"
 
 #include <algorithm>

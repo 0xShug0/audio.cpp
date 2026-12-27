@@ -1,5 +1,4 @@
 #include "engine/models/dbs/graph.h"
-#include "engine/framework/modules/optimizations/conv1d_direct.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/streaming_conv_modules.h"
@@ -33,30 +32,16 @@ ggml_tensor * GraphBuilder::slice(ggml_tensor * x, int axis, int64_t start, int6
     return m::SliceModule({3 - axis, start, count}).build(ctx, core::wrap_tensor(x, shape)).tensor;
 }
 ggml_tensor * GraphBuilder::pointwise(ggml_tensor * x, const std::string & name, bool bias) const {
-    auto * w = weight(name + ".weight");
-    if (ctx.backend_type == core::BackendType::Cpu) {
-        namespace direct = m::conv1d_direct;
-        const auto isa = direct::select(direct::Policy::Auto, ctx.backend_type);
-        if (isa != direct::Isa::Off) {
-            auto state = owner.region_state<std::vector<std::unique_ptr<direct::Params>>>();
-            auto parameters = std::make_unique<direct::Params>();
-            parameters->in_channels = x->ne[1];
-            parameters->out_channels = weights.at(name + ".weight").shape.dims[0];
-            parameters->kernel = 1;
-            parameters->isa = isa;
-            // A pointwise kernel cannot cross a sequence boundary. Flatten batches
-            // into the time axis, retaining time-contiguous input for the CPU kernel.
-            auto * frames = x->ne[2] == 1 ? x : permute(x, 0, 2, 1);
-            frames = ggml_reshape_2d(g, frames, x->ne[0] * x->ne[2], x->ne[1]);
-            auto * out = direct::conv(g, frames, nullptr, weight(name + ".direct_weight"),
-                bias ? weight(name + ".bias") : nullptr, nullptr, parameters.get());
-            ggml_set_name(out, ("dbs.direct1d." + name).c_str());
-            state->push_back(std::move(parameters));
-            if (x->ne[2] == 1) return ggml_reshape_3d(g, out, x->ne[0], out->ne[1], 1);
-            out = ggml_reshape_3d(g, out, x->ne[0], x->ne[2], out->ne[1]);
-            return permute(out, 0, 2, 1);
-        }
+    if (!direct.empty()) {
+        auto layer = direct.at(name);
+        layer.config.use_bias = bias;
+        if (bias) layer.weights.bias = weights.at(name + ".bias");
+        const auto label = "dbs.direct1d." + name;
+        auto build = ctx;
+        build.module_instance_name = label.c_str();
+        return m::Conv1dModule(layer.config).build(build, sequence(x), layer.weights).tensor;
     }
+    auto * w = weight(name + ".weight");
     auto input = core::wrap_tensor(permute(x, 1, 0, 2),
                                   TensorShape::from_dims({x->ne[2], x->ne[0], x->ne[1]}));
     const auto outputs = weights.at(name + ".weight").shape.dims[0];

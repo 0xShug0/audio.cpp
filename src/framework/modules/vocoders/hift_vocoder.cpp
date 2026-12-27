@@ -5,6 +5,7 @@
 #include "engine/framework/audio/istft_graph.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/sampling/torch_random.h"
 
 #include "ggml.h"
@@ -104,19 +105,16 @@ void use_direct_conv(core::BackendWeightStore & store, Conv1dWeights & conv, con
     if (conv.stride != 1 || conv.weight_tensor.type != GGML_TYPE_F32) {
         return;
     }
-    auto packed = conv1d_direct::pack_weight(conv.weight.data(), conv.out_channels, conv.in_channels, conv.kernel);
-    const auto count = static_cast<int64_t>(packed.size());
-    conv.direct_weight_tensor = store.make_f32(core::TensorShape::from_dims({count}), std::move(packed));
-    auto params = std::make_shared<conv1d_direct::Params>();
-    params->in_channels = conv.in_channels;
-    params->out_channels = conv.out_channels;
-    params->kernel = conv.kernel;
-    params->dilation = conv.dilation;
     const bool asymmetric = conv.pad_left != 0 || conv.pad_right != 0;
-    params->pad_left = asymmetric ? conv.pad_left : conv.padding;
-    params->pad_right = asymmetric ? conv.pad_right : conv.padding;
-    params->isa = isa;
-    conv.direct_params = std::move(params);
+    auto & config = conv.direct_config;
+    config = {conv.in_channels, conv.out_channels, conv.kernel, 1,
+              asymmetric ? 0 : static_cast<int>(conv.padding), static_cast<int>(conv.dilation), conv.use_bias};
+    config.impl = Conv1dImpl::Direct;
+    config.direct_config.isa = isa;
+    config.direct_config.pad_left = conv.pad_left;
+    config.direct_config.pad_right = conv.pad_right;
+    conv.direct_weights = binding::conv1d_from_f32(store, conv.weight, config);
+    if (conv.use_bias) conv.direct_weights.bias = conv.bias_tensor;
 }
 
 Conv1dWeights load_conv1d(
@@ -360,11 +358,12 @@ ggml_tensor * reflect_pad_1d(
 }
 
 ggml_tensor * conv1d(
-    ggml_context * ctx,
+    core::ModuleBuildContext & build,
     ggml_tensor * x,
     const Conv1dWeights & conv,
     const std::string & name,
     bool allow_pointwise_fastpath) {
+    auto * ctx = build.ggml;
     if (allow_pointwise_fastpath &&
         conv.kernel == 1 &&
         conv.stride == 1 &&
@@ -383,15 +382,10 @@ ggml_tensor * conv1d(
         return named(y, name.c_str());
     }
 
-    if (conv.direct_params) {
-        ggml_tensor * input = contiguous_if_needed(ctx, x);
-        if (input->ne[2] * input->ne[3] == 1) {
-            input = ggml_reshape_2d(ctx, input, input->ne[0], input->ne[1]);
-            ggml_tensor * y = conv1d_direct::conv(ctx, input, nullptr, conv.direct_weight_tensor.tensor,
-                                                  conv.use_bias ? conv.bias_tensor.tensor : nullptr, nullptr,
-                                                  conv.direct_params.get());
-            return named(y, name.c_str());
-        }
+    if (conv.direct_config.impl == Conv1dImpl::Direct && x->ne[2] * x->ne[3] == 1) {
+        auto * frames = contiguous_if_needed(ctx, x);
+        const auto input = core::wrap_tensor(frames, core::TensorShape::from_dims({1, conv.in_channels, frames->ne[0]}));
+        return named(Conv1dModule(conv.direct_config).build(build, input, conv.direct_weights).tensor, name.c_str());
     }
 
     ggml_tensor * input = contiguous_if_needed(ctx, x);
@@ -441,11 +435,12 @@ ggml_tensor * conv_transpose1d(
 }
 
 ggml_tensor * causal_conv1d_nearest_upsample(
-    ggml_context * ctx,
+    core::ModuleBuildContext & build,
     ggml_tensor * x,
     const Conv1dWeights & conv,
     int64_t scale,
     const std::string & name) {
+    auto * ctx = build.ggml;
     if (scale <= 0) {
         throw std::runtime_error("HiFT nearest upsample scale must be positive");
     }
@@ -460,7 +455,7 @@ ggml_tensor * causal_conv1d_nearest_upsample(
         GGML_SCALE_MODE_NEAREST);
     upsampled = named(upsampled, (name + ".nearest").c_str());
     auto * padded = ggml_pad_ext(ctx, upsampled, static_cast<int>(conv.kernel - 1), 0, 0, 0, 0, 0, 0, 0);
-    return conv1d(ctx, padded, conv, name, false);
+    return conv1d(build, padded, conv, name, false);
 }
 
 ggml_tensor * snake(
@@ -476,16 +471,17 @@ ggml_tensor * snake(
 }
 
 ggml_tensor * resblock(
-    ggml_context * ctx,
+    core::ModuleBuildContext & build,
     ggml_tensor * x,
     const ResBlockWeights & block,
     const std::string & name,
     bool allow_pointwise_fastpath) {
+    auto * ctx = build.ggml;
     for (size_t index = 0; index < block.convs1.size(); ++index) {
         ggml_tensor * xt = snake(ctx, x, block.activations1[index], name + ".act1." + std::to_string(index));
-        xt = conv1d(ctx, xt, block.convs1[index], name + ".convs1." + std::to_string(index), allow_pointwise_fastpath);
+        xt = conv1d(build, xt, block.convs1[index], name + ".convs1." + std::to_string(index), allow_pointwise_fastpath);
         xt = snake(ctx, xt, block.activations2[index], name + ".act2." + std::to_string(index));
-        xt = conv1d(ctx, xt, block.convs2[index], name + ".convs2." + std::to_string(index), allow_pointwise_fastpath);
+        xt = conv1d(build, xt, block.convs2[index], name + ".convs2." + std::to_string(index), allow_pointwise_fastpath);
         x = named(ggml_add(ctx, x, xt), (name + ".residual." + std::to_string(index)).c_str());
     }
     return x;
@@ -495,9 +491,10 @@ ggml_tensor * build_f0_graph(
     ggml_context * ctx,
     const HiftVocoderWeights & weights,
     ggml_tensor * input) {
+    core::ModuleBuildContext build{ctx, nullptr, weights.execution_context->backend_type()};
     ggml_tensor * x = input;
     for (size_t index = 0; index < weights.f0_predictor.condnet.size(); ++index) {
-        x = conv1d(ctx, x, weights.f0_predictor.condnet[index], "f0.condnet." + std::to_string(index), false);
+        x = conv1d(build, x, weights.f0_predictor.condnet[index], "f0.condnet." + std::to_string(index), false);
         x = named(ggml_elu(ctx, x), ("f0.elu." + std::to_string(index)).c_str());
     }
     auto linear_as_conv = Conv1dWeights{};
@@ -512,7 +509,7 @@ ggml_tensor * build_f0_graph(
     linear_as_conv.padding = 0;
     linear_as_conv.dilation = 1;
     linear_as_conv.use_bias = weights.f0_predictor.classifier.use_bias;
-    x = conv1d(ctx, x, linear_as_conv, "f0.classifier", false);
+    x = conv1d(build, x, linear_as_conv, "f0.classifier", false);
     return named(ggml_abs(ctx, x), "f0.output");
 }
 
@@ -522,7 +519,8 @@ ggml_tensor * build_backend_graph(
     ggml_tensor * speech_in,
     ggml_tensor * source_in,
     bool allow_pointwise_fastpath) {
-    ggml_tensor * x = conv1d(ctx, speech_in, weights.conv_pre, "conv_pre", allow_pointwise_fastpath);
+    core::ModuleBuildContext build{ctx, nullptr, weights.execution_context->backend_type()};
+    ggml_tensor * x = conv1d(build, speech_in, weights.conv_pre, "conv_pre", allow_pointwise_fastpath);
     const int64_t num_kernels = static_cast<int64_t>(weights.config.resblock_kernel_sizes.size());
     const size_t upsample_count = weights.config.upsample_rates.size();
     for (size_t up_index = 0; up_index < upsample_count; ++up_index) {
@@ -533,7 +531,7 @@ ggml_tensor * build_backend_graph(
                 break;
             case HiftVocoderUpsampleMode::CausalConv1dNearest:
                 x = causal_conv1d_nearest_upsample(
-                    ctx,
+                    build,
                     x,
                     weights.up_convs[up_index],
                     weights.config.upsample_rates[up_index],
@@ -547,15 +545,15 @@ ggml_tensor * build_backend_graph(
         }
 
         ggml_tensor * si =
-            conv1d(ctx, source_in, weights.source_downs[up_index], "source_downs." + std::to_string(up_index), allow_pointwise_fastpath);
-        si = resblock(ctx, si, weights.source_resblocks[up_index], "source_resblocks." + std::to_string(up_index), allow_pointwise_fastpath);
+            conv1d(build, source_in, weights.source_downs[up_index], "source_downs." + std::to_string(up_index), allow_pointwise_fastpath);
+        si = resblock(build, si, weights.source_resblocks[up_index], "source_resblocks." + std::to_string(up_index), allow_pointwise_fastpath);
         x = named(ggml_add(ctx, x, si), ("fusion." + std::to_string(up_index)).c_str());
 
         ggml_tensor * sum = nullptr;
         for (int64_t kernel_index = 0; kernel_index < num_kernels; ++kernel_index) {
             const int64_t block_index = static_cast<int64_t>(up_index) * num_kernels + kernel_index;
             ggml_tensor * block_out = resblock(
-                ctx,
+                build,
                 x,
                 weights.resblocks[static_cast<size_t>(block_index)],
                 "resblocks." + std::to_string(block_index),
@@ -565,7 +563,7 @@ ggml_tensor * build_backend_graph(
         x = named(ggml_scale(ctx, sum, 1.0F / static_cast<float>(num_kernels)), ("upsample." + std::to_string(up_index)).c_str());
     }
     x = named(ggml_leaky_relu(ctx, x, 0.01F, false), "post.act");
-    return conv1d(ctx, x, weights.conv_post, "conv_post", allow_pointwise_fastpath);
+    return conv1d(build, x, weights.conv_post, "conv_post", allow_pointwise_fastpath);
 }
 
 int64_t upsample_scale(const HiftVocoderConfig & config) {

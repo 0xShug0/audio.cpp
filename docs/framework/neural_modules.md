@@ -76,7 +76,7 @@ SDPA's default `scale` is `1/sqrt(head_dim)`. For zero-padded head widths, set `
 
 `Conv2dLayout::ChannelsLast` means BHWC activation layout; it does not change the weight layout. `Conv2dImpl::ChannelFast` chooses an alternative implementation for that layout where supported. An activation layout and a kernel-lowering choice are separate decisions.
 
-CPU-only direct convolution: [`conv1d_direct`](../../include/engine/framework/modules/optimizations/conv1d_direct.h) is a
+CPU-only direct convolution: [`conv1d_direct`](../../include/engine/framework/modules/conv1d_direct.h) is a
 ggml custom op for F32 Conv1d / ConvTranspose1d with narrow channels (HiFi-GAN style vocoders) that skips im2col: register
 tiles of 8 output channels × 48 samples, a streaming left state, zero padding and a leaky ReLU read while gathering a
 tile, bias, a post-activation and a residual add fused into the store, ConvTranspose1d in polyphase form, weights packed
@@ -89,6 +89,11 @@ AVX2+FMA (checked at run time) on a CPU session and `Isa::Off` on every other ba
 `ggml_conv_1d` graph; a forced kernel on a non-CPU session, or one the CPU lacks, throws. The resolved kernel goes into
 every `Params::isa` and `gate_tanh_sigmoid` call. `conv1d_direct_test` compares each supported kernel with the ggml
 graph and checks the selection.
+
+For stride-one F32 convolution, set `Conv1dConfig::impl` to `Conv1dImpl::Direct` and `direct_config.isa` to the
+resolved CPU kernel when enabled. Bind with `binding::conv1d_from_f32` and supply the bias separately.
+The graph owns the kernel parameters. Direct convolution supports additional left and right zero padding
+and can batch unpadded pointwise projections. GigaEdge continues to use the low-level API for streaming and fusion.
 
 The HiFT vocoder ([`hift_vocoder`](../../include/engine/framework/modules/vocoders/hift_vocoder.h)) takes the policy in
 `HiftVocoderConfig::conv1d_direct` (default `Off`) and resolves it against its backend the same way: its stride-1

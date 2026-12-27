@@ -153,7 +153,7 @@ SDK's own WAVs, 12 phrases × 2 voices, same length, correlation ≥ 0.999998, l
 ### What is fast now
 
 The flow, the decoder and the text-side convolutions (FFN of the text encoders, duration and pause predictors) run
-through `conv1d_direct` (`src/framework/modules/optimizations/conv1d_direct.cpp`), a ggml custom op: tiles of
+through `conv1d_direct` (`src/framework/modules/conv1d_direct.cpp`), a ggml custom op: tiles of
 8 output channels × 48 output samples are accumulated in registers (AVX-512: 24 zmm accumulators; AVX2: 4 × 3 ymm per
 pass); the input of a tile is gathered once with the streaming state, the zero padding and the leaky ReLU before the
 convolution already applied; bias, the leaky ReLU after it and the residual add are applied when the tile is stored.
