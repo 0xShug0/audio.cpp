@@ -1157,6 +1157,7 @@ private:
             engine::core::ModuleBuildContext ctx = {};
             ctx.ggml = ggml_;
             ctx.module_instance_name = "s3_flow_encoder_embed_prelook";
+            ctx.backend_type = execution_context_->backend_type();
             input_tensor_ = engine::core::make_tensor(
                 ctx,
                 GGML_TYPE_F32,
@@ -1264,6 +1265,7 @@ private:
                 engine::core::ModuleBuildContext ctx = {};
                 ctx.ggml = ggml_;
                 ctx.module_instance_name = "s3_flow_encoder_attention";
+                ctx.backend_type = execution_context_->backend_type();
                 input_tensor_ = engine::core::make_tensor(
                     ctx,
                     GGML_TYPE_F32,
@@ -1351,6 +1353,7 @@ private:
                 engine::core::ModuleBuildContext ctx = {};
                 ctx.ggml = ggml_;
                 ctx.module_instance_name = "s3_flow_encoder_ff";
+                ctx.backend_type = execution_context_->backend_type();
                 input_tensor_ = engine::core::make_tensor(
                     ctx,
                     GGML_TYPE_F32,
@@ -1421,6 +1424,7 @@ private:
             engine::core::ModuleBuildContext ctx = {};
             ctx.ggml = ggml_;
             ctx.module_instance_name = "s3_flow_encoder_upsample";
+            ctx.backend_type = execution_context_->backend_type();
             input_tensor_ = engine::core::make_tensor(
                 ctx,
                 GGML_TYPE_F32,
@@ -1497,6 +1501,7 @@ private:
             engine::core::ModuleBuildContext ctx = {};
             ctx.ggml = ggml_;
             ctx.module_instance_name = "s3_flow_encoder_after_norm";
+            ctx.backend_type = execution_context_->backend_type();
             input_tensor_ = engine::core::make_tensor(
                 ctx,
                 GGML_TYPE_F32,
@@ -1622,6 +1627,7 @@ public:
         engine::core::ModuleBuildContext ctx = {};
         ctx.ggml = graph_ggml_;
         ctx.module_instance_name = "s3_flow_decoder";
+        ctx.backend_type = execution_context_->backend_type();
         engine::core::DeferredTensorWriter writer;
         backend_ = execution_context_->backend();
         if (!backend_) {
