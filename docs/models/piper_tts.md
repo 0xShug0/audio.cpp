@@ -1,8 +1,10 @@
 # Piper TTS
 
-`piper_tts` provides native GGML inference for Piper VITS voices. The initial
-package is the English `en_US-lessac-medium` voice and produces 22.05 kHz mono
-audio. eSpeak-ng supplies the phonemes; ONNX Runtime is not used at inference.
+`piper_tts` provides native GGML inference for Piper VITS voices. The packaged
+voice is the English `en_US-lessac-medium` (22.05 kHz mono). Locally converted
+voices may also use the low (16 kHz), medium, and high architectures; the
+output sample rate follows the voice. eSpeak-ng supplies the phonemes; ONNX
+Runtime is not used at inference.
 
 ## Install
 
@@ -68,6 +70,15 @@ render-affecting, not as a free performance knob.
 
 Download an ONNX voice and its matching `.onnx.json` configuration from
 [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices), then run:
+
+The converter supports **single-speaker English** voices at any quality tier
+and infers the architecture (channels, upsample stages, resblock layout,
+duration flows) from the ONNX tensors, storing it in the converted
+`config.json`. Multi-speaker voices (for example LibriTTS) and non-English
+voices are rejected with an explicit error until runtime support lands; the
+RKNN decoder sidecar remains specific to the Lessac medium voice. The runtime
+accepts FP32 (`orig`) Piper weights only; quantized GGUFs are not supported
+for this family.
 
 ```bash
 python tools/gguf/piper_tts_onnx_weights_prepare.py \
