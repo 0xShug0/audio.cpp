@@ -213,7 +213,7 @@ ModuleRun run_module_case(
     bool per_tap = false, int64_t batch = 1) {
     GraphRunner runner("conv1d_pertap_fast_path_test", build_backend, compute_backend);
     auto config = make_config(test_case, stride, padding);
-    config.per_tap = per_tap;
+    if (per_tap) config.impl = engine::modules::Conv1dImpl::PerTap;
     const int64_t frames = test_case.frames;
 
     const auto input = runner.make_f32(engine::core::TensorShape::from_dims({batch, config.in_channels, frames}));
@@ -325,7 +325,7 @@ void test_ineligible_configs_stay_on_the_reference_path() {
 void test_channels_last(bool per_tap, int64_t batch) {
     const Conv1dCase test_case{"channels-last", 32, 16, 48, 3, 2, true};
     auto config = make_config(test_case);
-    config.per_tap = per_tap;
+    if (per_tap) config.impl = engine::modules::Conv1dImpl::PerTap;
     const auto reference = run_module_case(test_case, engine::core::BackendType::Cpu, 1, 0,
         engine::core::BackendType::Cpu, false, batch);
 

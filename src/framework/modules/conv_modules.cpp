@@ -471,7 +471,7 @@ bool is_conv_transpose1d_col2im_fast_path_eligible(
 }
 
 Conv1dModule::Conv1dModule(Conv1dConfig config) : config_(config) {
-    if (config_.per_tap && (config_.stride != 1 || config_.padding != 0 || config_.bf16_compute)) {
+    if (config_.impl == Conv1dImpl::PerTap && (config_.stride != 1 || config_.padding != 0 || config_.bf16_compute)) {
         throw std::runtime_error("Conv1d per-tap lowering requires stride one, pre-padding and F32 compute");
     }
     if (config_.in_channels <= 0 || config_.out_channels <= 0 || config_.kernel_size <= 0) {
@@ -550,7 +550,7 @@ core::TensorValue Conv1dModule::build(
     }
     const auto weight_contiguous = regular_conv_weight(ctx, weights.weight, "Conv1dModule");
     core::TensorValue output;
-    if (config_.per_tap) {
+    if (config_.impl == Conv1dImpl::PerTap) {
         const auto weight_f32 = ensure_f32(ctx, weight_contiguous);
         const auto batch_shape = core::TensorShape::from_dims({1, config_.out_channels, output_shape.dims[2]});
         for (int64_t batch = 0; batch < input.shape.dims[0]; ++batch) {
@@ -607,7 +607,7 @@ core::TensorValue Conv1dModule::build(core::ModuleBuildContext & ctx,
     if (!ctx.ggml) throw std::runtime_error("ModuleBuildContext.ggml is null");
     core::validate_rank_between(input, 3, 3, "input");
     core::validate_last_dim(input, config_.in_channels, "input");
-    if (!config_.per_tap) {
+    if (config_.impl != Conv1dImpl::PerTap) {
         auto x = swap_conv1d_axes(ctx, input);
         // CPU im2col requires a unit frame stride even when GGML treats a singleton axis as contiguous.
         if (ctx.backend_type == core::BackendType::Cpu && x.tensor->nb[0] != ggml_type_size(x.type)) {
