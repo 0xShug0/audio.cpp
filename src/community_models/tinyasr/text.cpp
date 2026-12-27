@@ -29,7 +29,7 @@ size_t count(std::string_view text, std::string_view piece) {
 
 }  // namespace
 
-std::string token_text(const std::string & token) {
+std::string_view token_text(std::string_view token) {
     constexpr std::string_view kDuplicate = "<dup:";
     if (token.size() < 2 || token.front() != '<' || token.back() != '>') {
         return token;
@@ -53,28 +53,6 @@ std::string decode_tokens(const std::vector<std::string> & vocabulary, const std
         text.replace(at, kWordMarker.size(), " ");
     }
     return io::trim_ascii_whitespace(std::move(text));
-}
-
-std::vector<TokenWord> split_words(const std::vector<std::string> & vocabulary, const std::vector<int32_t> & tokens) {
-    std::vector<TokenWord> words;
-    const auto close = [&](size_t first, size_t end) {
-        auto text = decode_tokens(vocabulary, {tokens.begin() + static_cast<std::ptrdiff_t>(first),
-                                               tokens.begin() + static_cast<std::ptrdiff_t>(end)});
-        if (!text.empty()) {
-            words.push_back({std::move(text), first, end - 1});
-        }
-    };
-    size_t first = 0;
-    for (size_t i = 1; i < tokens.size(); ++i) {
-        if (token_text(vocabulary.at(static_cast<size_t>(tokens[i]))).rfind(kWordMarker, 0) == 0) {
-            close(first, i);
-            first = i;
-        }
-    }
-    if (!tokens.empty()) {
-        close(first, tokens.size());
-    }
-    return words;
 }
 
 std::string finish_segment(std::string text, bool add_full_stop) {

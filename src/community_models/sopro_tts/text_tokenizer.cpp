@@ -1,3 +1,4 @@
+#include "engine/framework/text/word_segmentation.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
 #include "engine/framework/text/language.h"
@@ -17,12 +18,13 @@ namespace {
 
 namespace prep = engine::text::normalization;
 
+// prepare_text has validated UTF-8 before packing, so counting leading bytes is sufficient.
 // sopro.text._pack: greedily join parts while they fit the codepoint budget.
 std::vector<std::string> pack(const std::vector<std::string> & parts, int64_t max_chars) {
     std::vector<std::string> out;
     size_t current = 0;
     for (const auto & part : parts) {
-        const size_t length = text::count_codepoints(part);
+        const size_t length = text::count_codepoints(part, text::CodepointCountMode::LeadingBytes);
         if (out.empty() || current + 1 + length > static_cast<size_t>(max_chars)) {
             out.push_back(part);
             current = length;
@@ -54,18 +56,6 @@ std::vector<std::string> split_after(
         }
     }
     out.push_back(text.substr(start));
-    return out;
-}
-
-std::vector<std::string> split_on_spaces(const std::string & text) {
-    std::vector<std::string> out;
-    size_t start = 0;
-    for (size_t index = 0; index <= text.size(); ++index) {
-        if (index == text.size() || text[index] == ' ') {
-            out.push_back(text.substr(start, index - start));
-            start = index + 1;
-        }
-    }
     return out;
 }
 
@@ -139,22 +129,22 @@ std::vector<std::string> split_text(const std::string & text, int64_t max_chars)
     if (max_chars < 1) {
         throw std::runtime_error("Sopro max_segment_chars must be positive");
     }
-    if (static_cast<int64_t>(text::count_codepoints(flat)) <= max_chars) {
+    if (static_cast<int64_t>(text::count_codepoints(flat, text::CodepointCountMode::LeadingBytes)) <= max_chars) {
         return flat.empty() ? std::vector<std::string>{} : std::vector<std::string>{flat};
     }
     static const std::vector<std::string> kSentenceEnd = {".", "!", "?", "\xE2\x80\xA6"};
     static const std::vector<std::string> kClauseEnd = {",", ";", ":"};
     std::vector<std::string> segments;
     for (const auto & sentence : pack(split_after(flat, kSentenceEnd), max_chars)) {
-        if (static_cast<int64_t>(text::count_codepoints(sentence)) <= max_chars) {
+        if (static_cast<int64_t>(text::count_codepoints(sentence, text::CodepointCountMode::LeadingBytes)) <= max_chars) {
             segments.push_back(sentence);
             continue;
         }
         for (const auto & clause : pack(split_after(sentence, kClauseEnd), max_chars)) {
-            if (static_cast<int64_t>(text::count_codepoints(clause)) <= max_chars) {
+            if (static_cast<int64_t>(text::count_codepoints(clause, text::CodepointCountMode::LeadingBytes)) <= max_chars) {
                 segments.push_back(clause);
             } else {
-                for (auto & piece : pack(split_on_spaces(clause), max_chars)) {
+                for (auto & piece : pack(text::split_words(clause), max_chars)) {
                     segments.push_back(std::move(piece));
                 }
             }

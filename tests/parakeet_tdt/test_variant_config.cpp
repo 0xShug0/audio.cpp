@@ -223,7 +223,7 @@ void test_weight_storage(const std::filesystem::path & root) {
                 for (const float source : package.source->require_f32(name)) expected.push_back(source * scale);
             engine::test::require(actual == expected, label + ": " + names.front() + " values");
         };
-        check(weights->encoder.subsampling.linear.weight, {sub + "linear.weight"}, 8.0F, GGML_TYPE_F32);
+        check(weights->encoder.subsampling.projection.weight, {sub + "linear.weight"}, 8.0F, GGML_TYPE_F32);
         for (size_t i = 0; i < 2; ++i) {
             const auto & layer = weights->encoder.layers.at(i);
             const auto p = "encoder.layers." + std::to_string(i) + ".";
@@ -387,6 +387,10 @@ void test_token_duration_timestamps() {
     engine::test::require_eq(words[1].span.end_sample, int64_t(10), "last word clamped to actual audio length");
     engine::test::require(word_piece_ends == std::vector<size_t>({3, 4}),
                          "bare markers remain part of their word token range");
+    words = token_duration_word_timestamps({
+        {"by125", 0, 2, false}, {" ", 2, 1, true}, {",", 3, 0, true}, {"000", 4, 1, false}}, 10);
+    engine::test::require(words.size() == 2 && words[1].word == ",000" && words[1].span.start_sample == 2,
+                          "a bare marker before punctuation starts a new word");
     engine::test::require(token_duration_word_timestamps({{" ", 0, 1, true}}, 10).empty(), "whitespace produces no word");
 }
 void test_fluid_speech() {

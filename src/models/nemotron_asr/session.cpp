@@ -1,3 +1,4 @@
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/models/nemotron_asr/session.h"
 
 #include "engine/framework/debug/profiler.h"
@@ -100,11 +101,11 @@ NemotronFrontendFeatures slice_features(const NemotronFrontendFeatures & in, int
     return out;
 }
 
-void attribute_word(SpeakerSegmentBuilder & builder, const SpeakerProbabilities & probabilities, const TaggedWord & word) {
+void attribute_word(SpeakerSegmentBuilder & builder, const SpeakerProbabilities & probabilities, const runtime::WordTimestamp & word) {
     builder.append_word(
-        attribute_speaker(probabilities, word), word.text,
-        static_cast<double>(word.first_frame) * kSpeakerFrameSeconds,
-        static_cast<double>(word.last_frame + 1) * kSpeakerFrameSeconds);
+        attribute_speaker(probabilities, word.span), word.word,
+        static_cast<double>(word.span.start_sample / kSpeakerFrameSamples) * kSpeakerFrameSeconds,
+        static_cast<double>(word.span.end_sample / kSpeakerFrameSamples) * kSpeakerFrameSeconds);
 }
 
 void attach_speaker_outputs(runtime::TaskResult & result, const std::vector<SpeakerSegment> & segments, bool masked,
@@ -413,7 +414,7 @@ runtime::TaskResult NemotronASROfflineSession::run(const runtime::TaskRequest & 
     result.word_timestamps = std::move(decoded.token_timestamps);
     if (tagging.has_value()) {
         SpeakerSegmentBuilder builder(tagging->gap_sec, tagging->max_event_sec);
-        for (const auto & word : group_words(result.word_timestamps)) {
+        for (const auto & word : decoders::group_word_timestamps(result.word_timestamps, decoders::WordSpacing::Preserve)) {
             attribute_word(builder, *speaker_probabilities, word);
         }
         attach_speaker_outputs(result, builder.segments(), false, request.audio_input->sample_rate);
@@ -588,7 +589,8 @@ void NemotronASRStreamingSession::process_feature_chunk(
 
 std::vector<runtime::SpeakerTurn> NemotronASRStreamingSession::attribute_stream_words(bool final) {
     // ponytail: rebuilds every token timestamp per chunk, O(tokens) each; make it incremental if long streams show it.
-    const auto words = group_words(decoder_->stream_result(decoder_stream_state_).token_timestamps);
+    const auto words = decoders::group_word_timestamps(
+        decoder_->stream_result(decoder_stream_state_).token_timestamps, decoders::WordSpacing::Preserve);
     // The newest word can still grow, so it waits for the next word (or the end).
     const size_t ready = final || words.empty() ? words.size() : words.size() - 1;
     for (; stream_attributed_words_ < ready; ++stream_attributed_words_) {
@@ -597,7 +599,7 @@ std::vector<runtime::SpeakerTurn> NemotronASRStreamingSession::attribute_stream_
     double stream_time = static_cast<double>(decoder_stream_state_.encoded_frames) * kSpeakerFrameSeconds;
     if (ready < words.size()) {
         // A held-back word may still extend the latest segment; do not close it by pause.
-        stream_time = std::min(stream_time, static_cast<double>(words[ready].first_frame) * kSpeakerFrameSeconds);
+        stream_time = std::min(stream_time, static_cast<double>(words[ready].span.start_sample / kSpeakerFrameSamples) * kSpeakerFrameSeconds);
     }
     return segments_to_turns(stream_segments_->take_events(stream_time, final));
 }

@@ -1,3 +1,4 @@
+#include "engine/framework/text/word_segmentation.h"
 #include "engine/community_models/mms_forced_aligner/text_processor.h"
 
 #include "engine/framework/text/codepoints.h"
@@ -80,11 +81,7 @@ MmsPreparedText prepare_mms_text(
     }
 
     // Split before decomposition so timestamps retain the original word spelling.
-    const auto words = prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse});
-    for (size_t begin = 0; begin < words.size();) {
-        const auto end = words.find(' ', begin);
-        auto original = words.substr(begin, end - begin);
-        begin += original.size() + 1;
+    for (auto & original : text::split_words(text)) {
         auto normalized = normalize_word(original, options.normalization);
         if (normalized.empty()) continue;
         prepared.original_words.push_back(std::move(original));

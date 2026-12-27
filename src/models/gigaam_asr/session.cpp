@@ -1,3 +1,4 @@
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/models/gigaam_asr/model.h"
 
 #include "engine/framework/assets/bundled_assets.h"
@@ -543,7 +544,7 @@ private:
         return decoded;
     }
 
-    std::string piece_text(int32_t id) const {
+    const std::string & piece_text(int32_t id) const {
         const auto & pieces = assets_->pieces_for(head_);
         return pieces.empty() ? assets_->characters.at(static_cast<size_t>(id)) : pieces.at(static_cast<size_t>(id)).text;
     }
@@ -570,7 +571,7 @@ private:
             words = stream_committed_words_;
             size_t count = final ? stream_ids_.size() : 0;
             for (size_t i = stream_ids_.size(); !final && i-- > 0;) {
-                const auto piece = piece_text(stream_ids_[i]);
+                const auto & piece = piece_text(stream_ids_[i]);
                 if (piece == " " || piece.compare(0, 3, "\xE2\x96\x81") == 0) {
                     count = piece == " " ? i + 1 : i;
                     break;
@@ -590,36 +591,14 @@ private:
     void append_words(const std::vector<int32_t> & ids, const std::vector<int64_t> & frames, size_t count,
         double start_sample, double frame_samples, double sample_ratio,
         std::vector<runtime::WordTimestamp> & out) const {
-        std::string word;
-        bool has_word_tokens = false;
-        int64_t first_frame = 0, last_frame = 0;
-        const auto commit_word = [&] {
-            auto trimmed = io::trim_ascii_whitespace(word);
-            if (!trimmed.empty()) {
-                out.push_back({{std::llround((start_sample + first_frame * frame_samples) * sample_ratio),
-                                std::llround((start_sample + (last_frame + 1) * frame_samples) * sample_ratio)},
-                               std::move(trimmed),
-                               0.0f});
-            }
-            word.clear();
-            has_word_tokens = false;
+        const auto sample = [&](int64_t frame) {
+            return std::llround((start_sample + frame * frame_samples) * sample_ratio);
         };
-        for (size_t i = 0; i < count; ++i) {
-            auto piece = piece_text(ids[i]);
-            if (piece.compare(0, 3, "\xE2\x96\x81") == 0) {
-                commit_word();
-                piece.erase(0, 3);
-            } else if (piece == " ") {
-                commit_word();
-                continue;
-            }
-            if (!has_word_tokens)
-                first_frame = frames[i];
-            has_word_tokens = true;
-            word += piece;
-            last_frame = frames[i];
-        }
-        commit_word();
+        decoders::append_word_timestamps(out, count,
+            [&](size_t i) { return decoders::WordPiece{piece_text(ids[i])}; },
+            [&](size_t first, size_t last) {
+                return runtime::TimeSpan{sample(frames[first]), sample(frames[last] + 1)};
+            }, decoders::WordBoundary::Spaces, decoders::MarkerTiming::IncludeSentencePiece);
     }
 
     static constexpr size_t kVadWindow = 512;  // 32 ms at 16 kHz, the Silero streaming window

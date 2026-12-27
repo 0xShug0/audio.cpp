@@ -192,28 +192,12 @@ std::string nemo_hypothesis_text(const std::string & decoded, bool strip_tags) {
     return text;
 }
 
-std::vector<TaggedWord> group_words(const std::vector<runtime::WordTimestamp> & tokens) {
-    std::vector<TaggedWord> words;
-    for (const auto & token : tokens) {
-        const int64_t frame = token.span.start_sample / kSpeakerFrameSamples;
-        if (words.empty() || (!token.word.empty() && is_space(token.word.front()))) {
-            if (!words.empty() && strip(words.back().text).empty()) words.pop_back();
-            words.push_back({token.word, frame, frame});
-        } else {
-            words.back().text += token.word;
-            words.back().last_frame = frame;
-        }
-    }
-    if (!words.empty() && strip(words.back().text).empty()) words.pop_back();
-    return words;
-}
-
-int attribute_speaker(const SpeakerProbabilities & probabilities, const TaggedWord & word) {
+int attribute_speaker(const SpeakerProbabilities & probabilities, runtime::TimeSpan span) {
     const int64_t speakers = probabilities.speakers;
     const int64_t frames = probabilities.frames;
     std::vector<double> mean(static_cast<size_t>(speakers), 0.0);
-    int64_t begin = std::max<int64_t>(word.first_frame - 1, 0);
-    int64_t end = std::min<int64_t>(word.last_frame + 1, frames);
+    int64_t begin = std::max<int64_t>(span.start_sample / kSpeakerFrameSamples - 1, 0);
+    int64_t end = std::min<int64_t>(span.end_sample / kSpeakerFrameSamples, frames);
     if (begin >= end) {  // past the diarized frontier: use the last frame
         begin = frames - 1;
         end = frames;

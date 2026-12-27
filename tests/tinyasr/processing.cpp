@@ -1,5 +1,6 @@
 // Input check, text clean-up, segmentation and decoder searches of the TinyASR family; no checkpoint needed.
 
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/community_models/tinyasr/decoder.h"
 #include "engine/community_models/tinyasr/pipeline.h"
 #include "engine/community_models/tinyasr/segmentation.h"
@@ -67,13 +68,24 @@ void test_text() {
     check(ta::token_text("<blk>").empty() && ta::token_text("<reserved23>").empty(), "special tokens");
     check(ta::token_text("<dup:ru:<unk>>").empty() && ta::token_text("<dup:ru:<>") == "<", "copy of a special token");
     check(ta::token_text("<") == "<", "single bracket");
-    const std::vector<std::string> vocabulary{"<blk>", "\xE2\x96\x81", "\xE2\x96\x81" "ab", "c", ",", "\xE2\x96\x81" "d"};
+    const std::vector<std::string> vocabulary{"<blk>", "\xE2\x96\x81", "\xE2\x96\x81" "ab", "c", ",", "\xE2\x96\x81" "d", "今", "天"};
     check(ta::decode_tokens(vocabulary, {2, 3, 4, 5, 0}) == "abc, d", "token text");
-    const auto words = ta::split_words(vocabulary, {2, 3, 4, 1, 5});
-    check(words.size() == 2 && words[0].text == "abc," && words[0].first_token == 0 && words[0].last_token == 2 &&
-              words[1].text == "d" && words[1].last_token == 4,
-          "words");
-    check(ta::split_words(vocabulary, {}).empty(), "no words");
+    using namespace engine::decoders;
+    const auto words_for = [&](const std::vector<int32_t> & ids) {
+        std::vector<WordRange> words;
+        group_word_pieces(ids.size(), [&](size_t i) { return WordPiece{ta::token_text(vocabulary.at(ids[i]))}; },
+                          [&](WordRange && word) { words.push_back(std::move(word)); },
+                          WordBoundary::SpacesAndUnspacedScripts, MarkerTiming::IncludeSentencePiece);
+        return words;
+    };
+    const auto words = words_for({2, 3, 4, 1, 5});
+    check(words.size() == 2 && words[0].text == "abc," && words[0].first == 0 && words[0].last == 2 &&
+              words[1].text == "d" && words[1].last == 4, "words");
+    const auto chinese = words_for({1, 6, 7, 4});
+    check(chinese.size() == 2 && chinese[0].text == "今" && chinese[0].first == 0 &&
+              chinese[0].last == 1 && chinese[1].text == "天," && chinese[1].first == 2 &&
+              chinese[1].last == 3, "Chinese marker and punctuation timing");
+    check(words_for({}).empty(), "no words");
 
     check_text("привет, мир", "Привет, мир.");
     check_text("ґанок", "Ґанок.");

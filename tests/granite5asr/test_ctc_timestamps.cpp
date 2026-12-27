@@ -268,10 +268,23 @@ void test_end_sample_clamps_and_keeps_one_sample() {
         "an empty clamped span is one sample");
 }
 
+void test_multilingual_pieces() {
+    const auto words = words_from_decoded_ctc_pieces(
+        {{" Доброе", 0, 1}, {" วันนี้", 1, 2}, {" مرحبا", 2, 3}, {" दुनिया", 3, 4},
+         {" cafe", 4, 5}, {"\u0301", 5, 6}}, 1, 0, 100, kRate, kRate);
+    const std::vector<std::string> expected{"Доброе", "วันนี้", "مرحبا", "दुनिया", "cafe\u0301"};
+    engine::test::require_eq(words.size(), expected.size(), "multilingual word count");
+    for (size_t i = 0; i < expected.size(); ++i) {
+        engine::test::require_eq(words[i].word, expected[i], "multilingual word");
+    }
+    engine::test::require_eq(words.back().span.end_sample, int64_t{6}, "combining mark duration");
+}
+
 }  // namespace
 
 int main() {
     try {
+        test_multilingual_pieces();
         test_blank_gap_between_labels();
         test_repeated_label_is_one_piece();
         test_subword_gap_stays_inside_one_word();

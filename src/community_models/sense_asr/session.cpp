@@ -144,8 +144,8 @@ SenseAsrDecodedTokens decode_ctc(const std::vector<float> &logits,
                                  int64_t frames, int64_t vocab_size,
                                  int64_t blank_id,
                                  const std::vector<std::string> &vocab,
-                                 bool keep_tags, bool timestamps,
-                                 int64_t prefix_frames) {
+                                 bool keep_tags,
+                                 std::vector<decoders::CtcTokenSpan> &spans) {
   SenseAsrDecodedTokens decoded;
   if (frames <= 0 || vocab_size <= 0) {
     return decoded;
@@ -153,12 +153,9 @@ SenseAsrDecodedTokens decode_ctc(const std::vector<float> &logits,
   std::vector<int32_t> ids;
   ids.reserve(static_cast<size_t>(frames));
   const auto frame_ids = decoders::CtcHostDecoder::frame_ids(logits.data(), frames, vocab_size);
-  const auto spans = decoders::CtcHostDecoder(static_cast<int32_t>(blank_id)).decode(frame_ids);
+  spans = decoders::CtcHostDecoder(static_cast<int32_t>(blank_id)).decode(frame_ids);
   for (const auto & span : spans) {
     ids.push_back(span.id);
-  }
-  if (timestamps && !vocab.empty()) {
-    decoded.words = group_words(spans, vocab, prefix_frames);
   }
   if (std::getenv("SENSE_ASR_DUMP_IDS") != nullptr) {
     std::string s = "ids(" + std::to_string(frames) + "):";
@@ -580,21 +577,21 @@ runtime::TaskResult SenseAsrSession::run_single(const AsrRequest &request) {
   const auto encoder_end = Clock::now();
 
   const auto decode_start = Clock::now();
+  std::vector<decoders::CtcTokenSpan> spans;
   const auto decoded =
       decode_ctc(encoded.logits, encoded.frames, encoded.vocab_size,
                  assets_->config.encoder.blank_id, assets_->config.vocab,
-                 request.transcription.keep_tags,
-                 request.transcription.return_timestamps,
-                 static_cast<int64_t>(queries.size()));
+                 request.transcription.keep_tags, spans);
   const auto decode_end = Clock::now();
 
   runtime::TaskResult result;
   result.text_output = runtime::Transcript{decoded.text, decoded.language};
-  if (!decoded.words.empty()) {
+  if (request.transcription.return_timestamps) {
     const auto &frontend = assets_->config.frontend;
-    result.word_timestamps = word_timestamps_from_frames(
-        decoded.words, frontend.frame_shift_ms * frontend.lfr_n,
-        request.audio.sample_rate, audio_frame_count(request.audio));
+    const double samples = static_cast<double>(frontend.frame_shift_ms * frontend.lfr_n) *
+                           request.audio.sample_rate / 1000.0;
+    result.word_timestamps = word_timestamps(spans, assets_->config.vocab, queries.size(),
+                                             samples, audio_frame_count(request.audio));
   }
 
   debug::timing_log_scalar("sense_asr.resample_ms",

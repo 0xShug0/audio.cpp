@@ -1,3 +1,4 @@
+#include "engine/framework/text/word_segmentation.h"
 #include "engine/community_models/kale_tts/ettin_tokenizer.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
@@ -201,21 +202,6 @@ EttinTokenizer::Encoded EttinTokenizer::encode_normalized(const std::u32string &
 
 namespace {
 
-std::vector<std::u32string> split_words(const std::u32string & text) {
-    std::vector<std::u32string> words;
-    std::u32string current;
-    for (const char32_t c : text) {
-        if (text::is_javascript_whitespace(c)) {
-            if (!current.empty()) words.push_back(current);
-            current.clear();
-        } else {
-            current.push_back(c);
-        }
-    }
-    if (!current.empty()) words.push_back(current);
-    return words;
-}
-
 std::u32string trim(const std::u32string & text) {
     size_t a = 0;
     size_t b = text.size();
@@ -231,7 +217,8 @@ EttinInputs ettin_inputs(const EttinTokenizer & tokenizer, const std::string & t
     // In "e\u0301 x", NFC combines the first two codepoints into é. Using the
     // original offsets puts x one position too far right, leaving it with zero token weight.
     namespace prep = engine::text::normalization;
-    const auto words = split_words(engine::text::utf8_to_utf32(prep::normalize_unicode(text, prep::UnicodeForm::NFC)));
+    const auto words = text::split_words(text::utf8_to_utf32(prep::normalize_unicode(text, prep::UnicodeForm::NFC)),
+                                         text::WordSplit::JavascriptWhitespace);
     const auto before = trim(engine::text::utf8_to_utf32(prep::normalize_unicode(previous, prep::UnicodeForm::NFC)));
     const std::u32string prefix = before.empty() ? U"" : before + U" ";
     std::u32string full = prefix;
