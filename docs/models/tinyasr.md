@@ -47,8 +47,8 @@ implement: `am`, `be`, `bg-sr-hr-bs-sl-mk`, `bn`, `el`, `fa`, `gu-bn-pa-si-or-as
 
 ## License of the weights
 
-The weights are **GPL-3.0-or-later**, also after conversion to GGUF. They are not part of audio.cpp, and there is no
-download package here: convert them yourself. The Silero VAD weights are MIT. The converter writes both licenses, the
+The weights are **GPL-3.0-or-later**, also after conversion to GGUF. They are not part of audio.cpp, and can be downloaded as
+[community GGUF packages](https://huggingface.co/amx-community/TinyASR-GGUF) or converted locally. The Silero VAD weights are MIT. The converter writes both licenses, the
 revision and the SHA-256 of the source files into the GGUF.
 
 ## Convert

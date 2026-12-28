@@ -41,6 +41,7 @@ export interface CatalogEntry {
   session_options?: StringMap;
   request_options?: string[];
   required_request_options?: string[];
+  languages?: string[];
   builtin_voices?: string[];
   default_voice?: string;
   added_timestamp?: number;
