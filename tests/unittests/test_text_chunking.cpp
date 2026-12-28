@@ -181,7 +181,15 @@ int main() {
     expect("Visit a.com for details.", 16, {"Visit a.com for", "details."});
     expect("Go!Next time.", 6, {"Go!", "Next", "time."});
     expect("Go!?Next time.", 4, {"Go!?", "Next", "time."});
+    expect("I paid $19.99 today.", 12, {"I paid", "$19.99", "today."});
+    expect("Hello.World again.", 8, {"Hello.World", "again."});
+    expect("Wait...Next stop.", 10, {"Wait...", "Next stop."});
     expect("Wait...Next stop.", 7, {"Wait...", "Next", "stop."});
+    for (const auto mode : {engine::text::TextChunkMode::TagAware, engine::text::TextChunkMode::Japanese}) {
+        const auto chunks = engine::text::split_text_chunks(u8"今日は晴れ...明日は雨です。", 10, mode);
+        require(chunks == std::vector<std::string>{u8"今日は晴れ...", u8"明日は雨です。"},
+                "expected a sentence break after the ellipsis");
+    }
     const auto tight = engine::text::split_text_chunks("19.99", 3, engine::text::TextChunkMode::Japanese);
     require(tight == std::vector<std::string>{"19.", "99"}, "Japanese chunk exceeded its hard limit");
     const auto prices = engine::text::split_text_chunks(
