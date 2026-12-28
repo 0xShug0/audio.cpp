@@ -1,5 +1,6 @@
 #include "engine/framework/assets/weight_adapter.h"
 
+#include "engine/framework/core/transient_team.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
 
@@ -13,9 +14,7 @@
 
 namespace engine::assets {
 namespace {
-#ifdef _OPENMP
 constexpr int64_t kParallelLoraMergeWorkItems = 1ll << 20;
-#endif
 
 struct WeightMergeResult {
     std::vector<float> values;
@@ -43,10 +42,7 @@ WeightMergeResult merged_f32_values(
         const auto & kron = std::get<KroneckerWeightUpdate>(update.factors);
         const auto rows = kron.left_rows * kron.right_rows;
         const auto cols = kron.left_cols * kron.right_cols;
-        #ifdef _OPENMP
-        #pragma omp parallel for if(rows * cols >= kParallelLoraMergeWorkItems) schedule(static)
-        #endif
-        for (int64_t o = 0; o < rows; ++o) {
+        core::for_each_on_transient_team(rows, rows * cols >= kParallelLoraMergeWorkItems, [&](int64_t o) {
             for (int64_t i = 0; i < cols; ++i) {
                 float delta = update.scale * (
                     kron.left[(o / kron.right_rows) * kron.left_cols + i / kron.right_cols] *
@@ -58,17 +54,14 @@ WeightMergeResult merged_f32_values(
                     values[o * cols + i] += delta;
                 }
             }
-        }
+        });
         return {std::move(values), base_read_ms, engine::debug::elapsed_ms(compute_started)};
     }
     const auto & delta = *low;
     if (update.merge_mode != WeightMergeMode::RankWiseF32) {
         std::vector<float> product(values.size(), 0.0F);
-        #ifdef _OPENMP
         const int64_t merge_work_items = delta.out * delta.in * delta.r;
-        #pragma omp parallel for if(merge_work_items >= kParallelLoraMergeWorkItems) schedule(static)
-        #endif
-        for (int64_t o = 0; o < delta.out; ++o) {
+        core::for_each_on_transient_team(delta.out, merge_work_items >= kParallelLoraMergeWorkItems, [&](int64_t o) {
             const int64_t row = o * delta.in;
             for (int64_t k = 0; k < delta.r; ++k) {
                 const float b = delta.b[static_cast<size_t>(o * delta.r + k)];
@@ -84,14 +77,11 @@ WeightMergeResult merged_f32_values(
                     values[row + i] += scaled;
                 }
             }
-        }
+        });
         return {std::move(values), base_read_ms, engine::debug::elapsed_ms(compute_started)};
     }
-    #ifdef _OPENMP
     const int64_t merge_work_items = delta.out * delta.in * delta.r;
-    #pragma omp parallel for if(merge_work_items >= kParallelLoraMergeWorkItems) schedule(static)
-    #endif
-    for (int64_t o = 0; o < delta.out; ++o) {
+    core::for_each_on_transient_team(delta.out, merge_work_items >= kParallelLoraMergeWorkItems, [&](int64_t o) {
         const int64_t row = o * delta.in;
         for (int64_t k = 0; k < delta.r; ++k) {
             const float b = update.scale * delta.b[static_cast<size_t>(o * delta.r + k)];
@@ -103,7 +93,7 @@ WeightMergeResult merged_f32_values(
                 values[static_cast<size_t>(row + i)] += b * a_row[i];
             }
         }
-    }
+    });
     return WeightMergeResult{std::move(values), base_read_ms, engine::debug::elapsed_ms(compute_started)};
 }
 

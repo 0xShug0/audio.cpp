@@ -4,6 +4,7 @@
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/assets/torch_bin.h"
 #include "engine/framework/core/backend.h"
+#include "engine/framework/core/transient_team.h"
 
 #include "engine/framework/io/binary.h"
 #include "engine/framework/io/filesystem.h"
@@ -259,18 +260,15 @@ std::vector<std::byte> quantize_f32_rows(
     // keeps the workers from queueing on it.
     ggml_quantize_init(type);
 
-    // Chunked by a row count rather than by a thread count, and with no
-    // num_threads clause, so OMP_NUM_THREADS still decides how many run -- the
+    // Chunked by a row count rather than by a thread count, and the team takes
+    // the caller's limit, so OMP_NUM_THREADS still decides how many run -- the
     // same arrangement the f32 conversions above use. Sizing the split to the
     // hardware instead would quietly override a caller who had limited it.
     const int64_t rows_per_chunk = std::max<int64_t>(1, kQuantizeChunkElements / elements_per_row);
     const int64_t chunks = (rows + rows_per_chunk - 1) / rows_per_chunk;
 
     std::vector<size_t> written(static_cast<size_t>(chunks), 0);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if(chunks > 1)
-#endif
-    for (int64_t chunk = 0; chunk < chunks; ++chunk) {
+    core::for_each_on_transient_team(chunks, true, [&](int64_t chunk) {
         const int64_t first_row = chunk * rows_per_chunk;
         const int64_t count = std::min(rows_per_chunk, rows - first_row);
         written[static_cast<size_t>(chunk)] = ggml_quantize_chunk(
@@ -281,7 +279,7 @@ std::vector<std::byte> quantize_f32_rows(
             count,
             elements_per_row,
             nullptr);
-    }
+    });
 
     const size_t total = std::accumulate(written.begin(), written.end(), size_t{0});
     if (total != bytes.size()) {
@@ -419,12 +417,11 @@ void set_backend_tensor_from_f32_parallel(
         std::vector<ggml_fp16_t> converted(values.size());
         const int64_t count = static_cast<int64_t>(values.size());
         const int64_t chunks = (count + kF32ConvertChunkElements - 1) / kF32ConvertChunkElements;
-        #pragma omp parallel for schedule(static)
-        for (int64_t chunk = 0; chunk < chunks; ++chunk) {
+        core::for_each_on_transient_team(chunks, true, [&](int64_t chunk) {
             const int64_t offset = chunk * kF32ConvertChunkElements;
             const int64_t length = std::min(kF32ConvertChunkElements, count - offset);
             ggml_fp32_to_fp16_row(values.data() + offset, converted.data() + offset, length);
-        }
+        });
         set_tensor_bytes(tensor, converted.data(), converted.size() * sizeof(ggml_fp16_t), name);
         if (retained_bytes) {
             const auto * begin = reinterpret_cast<const std::byte *>(converted.data());
@@ -436,12 +433,11 @@ void set_backend_tensor_from_f32_parallel(
     std::vector<ggml_bf16_t> converted(values.size());
     const int64_t count = static_cast<int64_t>(values.size());
     const int64_t chunks = (count + kF32ConvertChunkElements - 1) / kF32ConvertChunkElements;
-    #pragma omp parallel for schedule(static)
-    for (int64_t chunk = 0; chunk < chunks; ++chunk) {
+    core::for_each_on_transient_team(chunks, true, [&](int64_t chunk) {
         const int64_t offset = chunk * kF32ConvertChunkElements;
         const int64_t length = std::min(kF32ConvertChunkElements, count - offset);
         ggml_fp32_to_bf16_row(values.data() + offset, converted.data() + offset, length);
-    }
+    });
     set_tensor_bytes(tensor, converted.data(), converted.size() * sizeof(ggml_bf16_t), name);
     if (retained_bytes) {
         const auto * begin = reinterpret_cast<const std::byte *>(converted.data());
