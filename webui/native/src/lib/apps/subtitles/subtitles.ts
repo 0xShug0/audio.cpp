@@ -52,7 +52,8 @@ export interface CueEditResult {
 }
 
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v', '.ogv', '.avi']);
-const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+// Scripts written without spaces between words. Korean is not one of them.
+const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 const NO_SPACE_BEFORE_RE = /^[,.;:!?%)}\]"'、。，．！？；：」』）］｝》】]/;
 const NO_SPACE_AFTER_RE = /[(\[{"'「『（［｛《【]$/;
 const SENTENCE_END_RE = /[.!?。！？…]$/;
@@ -165,6 +166,24 @@ function distributeSpanAcrossChunks(chunks: string[], start: number, end: number
   return cues;
 }
 
+// Thai, or "2024" in Chinese text, comes as several words, sometimes without punctuation.
+// Marks the words the transcript writes together and puts the punctuation back.
+function followTranscript(words: Array<{ word: string; joined: boolean }>, transcript: string): void {
+  let position = 0;
+  let previous: { word: string } | undefined;
+  for (const w of [...words, undefined]) {
+    const found = w ? transcript.indexOf(w.word, position) : transcript.length;
+    if (previous && found >= 0) {
+      const between = transcript.slice(position, found);
+      const punctuation = between.match(/^[^\s\p{L}\p{N}]*/u)![0];
+      if (w) w.joined = punctuation === between;
+      previous.word += punctuation;
+    }
+    if (w && found >= 0) position = found + w.word.length;
+    previous = found >= 0 ? w : undefined;
+  }
+}
+
 export function buildCuesFromTranscript(
   response: TranscriptDetailResponse,
   rawOptions: SubtitleBuildOptions,
@@ -182,8 +201,10 @@ export function buildCuesFromTranscript(
       .map((w) => ({
         word: w.word.trim(),
         start: roundMs(Math.max(0, w.start_sample) / sampleRate),
-        end: roundMs(Math.max(w.start_sample, w.end_sample) / sampleRate)
+        end: roundMs(Math.max(w.start_sample, w.end_sample) / sampleRate),
+        joined: false
       }));
+    followTranscript(validWords, response.text || '');
 
     if (validWords.length > 0) {
       const cues: SubtitleCue[] = [];
@@ -194,7 +215,7 @@ export function buildCuesFromTranscript(
       for (let i = 1; i < validWords.length; i += 1) {
         const w = validWords[i];
         const gap = w.start - currentEnd;
-        const candidate = joinSubtitleText(currentText, w.word);
+        const candidate = w.joined ? currentText + w.word : joinSubtitleText(currentText, w.word);
         const endsSentence = SENTENCE_END_RE.test(currentText) && currentText.length >= Math.floor(maxChars * 0.6);
 
         if (gap > maxGapSec || candidate.length > maxChars || endsSentence) {

@@ -51,7 +51,24 @@ import {
   assert.equal(joinSubtitleText('你好', '世界'), '你好世界');
   assert.equal(joinSubtitleText('Hello', ','), 'Hello,');
   assert.equal(joinSubtitleText('Hello', 'world'), 'Hello world');
+  assert.equal(joinSubtitleText('안녕하세요', '여러분'), '안녕하세요 여러분');
   console.log('PASS CJK and punctuation text joining');
+}
+
+// 2b. Cues built from words keep the spacing and punctuation of the transcript.
+{
+  const cueText = (text, words) => buildCuesFromTranscript({
+    text,
+    sample_rate: 10,
+    words: words.map((word, i) => ({ word, start_sample: i, end_sample: i + 1 }))
+  }, { maxChars: 42, maxGapSec: 0.7 }).cues.map((c) => c.text).join('|');
+  assert.equal(cueText('오늘은 서울의 역사와', ['오늘은', '서울의', '역사와']), '오늘은 서울의 역사와');
+  assert.equal(cueText('สวัสดี ครับ', ['สวัส', 'ดี', 'ครับ']), 'สวัสดี ครับ');
+  assert.equal(cueText('2024年，用GPU。', ['20', '24', '年', '用', 'G', 'PU']), '2024年，用GPU。');
+  assert.equal(cueText('Well, well-known.', ['Well,', 'well', 'known']), 'Well, well-known.');
+  // Words that are not in the transcript are joined as if there were none.
+  assert.equal(cueText('Three cats', ['3', 'cats', 'sat']), '3 cats sat');
+  console.log('PASS word cues keep transcript spacing and punctuation');
 }
 
 // 3. Segment-level fallback splits overlong segments proportionally.
