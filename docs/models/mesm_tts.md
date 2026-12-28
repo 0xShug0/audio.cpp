@@ -40,7 +40,7 @@ python3 tools/gguf/mesm_tts/mesm_tts_convert.py \
 ```
 
 The converter embeds the voice gain and, for Phonon, the sentence join settings
-from upstream `voices.json`. Existing packages remain compatible.
+from upstream `voices.json`.
 
 ## Quick Start
 
