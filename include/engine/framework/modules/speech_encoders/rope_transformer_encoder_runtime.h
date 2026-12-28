@@ -66,6 +66,7 @@ struct RopeTransformerEncoderGraphConfig {
     bool masked_attention = false;
     size_t arena_bytes = 0;
     HeadBuilder head;
+    bool validate_cpu_extra_buffers = false;
 };
 
 // Weights and the execution context remain caller-owned and must outlive this.
